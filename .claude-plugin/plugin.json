@@ -1,0 +1,9 @@
+{
+  "name": "independent-implementation",
+  "version": "0.1.0",
+  "description": "Coordinate independent test writing, production implementation, fixes, and review.",
+  "author": {
+    "name": "Daniel Medeiros"
+  },
+  "license": "Apache-2.0"
+}
