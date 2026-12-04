@@ -1,0 +1,19 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "independent-implementation",
+  "version": "0.1.0",
+  "description": "Coordinate independent test writing, production implementation, fixes, and review.",
+  "author": {
+    "name": "Daniel Medeiros"
+  },
+  "license": "Apache-2.0",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Independent Implementation",
+        "shortDescription": "Coordinate independent coding roles",
+        "category": "Productivity"
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "independent-implementation",
+  "owner": {
+    "name": "Daniel Medeiros"
+  },
+  "metadata": {
+    "description": "Coordinate independent test writing, production implementation, fixes, and review."
+  },
+  "plugins": [
+    {
+      "name": "independent-implementation",
+      "source": "./",
+      "description": "Coordinate independent test writing, production implementation, fixes, and review.",
+      "category": "productivity"
+    }
+  ]
+}

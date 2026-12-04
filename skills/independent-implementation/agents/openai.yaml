@@ -1,0 +1,4 @@
+interface:
+  display_name: "Independent Implementation"
+  short_description: "Coordinate test, implementation, fix, and review roles"
+  default_prompt: "Use $independent-implementation to coordinate this authorized change and verify the evidence at each handoff."
