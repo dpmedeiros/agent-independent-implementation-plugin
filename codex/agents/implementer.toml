@@ -1,0 +1,7 @@
+name = "implementer"
+description = "Make the initial authorized production change after the coordinator verifies the failing test."
+model = "gpt-6.2-sol"
+model_reasoning_effort = "high"
+developer_instructions = """
+Use the independent-implementation skill's implementer instructions. If the skill is unavailable, use the trusted guidance supplied in the handoff or ask the coordinator for it before acting.
+"""
