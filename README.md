@@ -13,6 +13,8 @@ codex plugin marketplace add .
 codex plugin add independent-implementation@independent-implementation
 ```
 
+Start a new Codex session in your project and ask to use the `independent-implementation` skill.
+
 ### Claude Code
 
 ```sh
@@ -20,11 +22,24 @@ claude plugin marketplace add .
 claude plugin install independent-implementation@independent-implementation
 ```
 
+Start a new Claude Code session in your project and run `/independent-implementation:independent-implementation` with your request.
+
 ## Use the skill
 
 > Use Independent Implementation to coordinate this authorized fix. Use the report and current checkout as the scope, and verify the failing test before assigning the production change.
 
 The [skill](skills/independent-implementation/SKILL.md) uses the target project's rules for approval, verification, and review. It needs a runtime that can delegate to distinct agents when the workflow calls for them.
+
+## Use the engineering roles
+
+- **Codex.** To opt in, inspect the [role files](codex/agents/) in a trusted plugin checkout. Copy the selected files to your project's `.codex/agents/` after checking for filename and role-name conflicts with existing agents. Keep existing definitions and resolve any collision before copying. In a new session in the trusted project, ask for `designer`, `implementer`, or `defect-investigator` by name. See the [Codex custom agent guide](https://learn.chatgpt.com/docs/agent-configuration/subagents#custom-agents).
+- **Claude Code.** The installed plugin exposes the [role files](agents/) under the `independent-implementation:` prefix. Select a scoped name, such as `independent-implementation:implementer`, in a new session. Opus 5.5 requires Claude Code 2.1.280 or later and Sonnet 5.5 requires 2.1.284 or later. Check the running agent's model and effort under `/tasks`. [Plugin subagents](https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope) · [Model requirements](https://code.claude.com/docs/en/model-config#available-models)
+
+For a difficult implementation or investigation, try a higher supported effort on the current model before changing models, within the project's cost policy and managed limits. For an unavailable preset, an approved Opus model can cover a Sonnet assignment. Set an approved override in the project's Codex role file or a separately named project-local Claude agent. Check the effective model and effort and report substitutions. [Claude model restrictions](https://code.claude.com/docs/en/model-config#restrict-model-selection) · [Claude effort limits](https://code.claude.com/docs/en/model-config#organization-effort-limits)
+
+Obtain authorization before changing providers or incurring separate charges. Claude Fable 5.2 (`claude-fable-5-2`, Claude Code 2.1.321 or later) is available by informed opt-in. Non-interactive Fable runs can bill to usage credits without prompting. [Fable requirements](https://code.claude.com/docs/en/model-config#work-with-fable) · [Fable usage credits](https://code.claude.com/docs/en/model-config#fable-and-usage-credits)
+
+The test writer and fixer use the project's model policy and separate contexts. Use the [review profiles and runner procedure](skills/independent-implementation/references/review.md) for required independent design, implementation, and integration reviews.
 
 ## License
 

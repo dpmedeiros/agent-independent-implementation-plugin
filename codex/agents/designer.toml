@@ -1,0 +1,7 @@
+name = "designer"
+description = "Design an authorized engineering change and prepare the proposal for independent review."
+model = "gpt-6.2-sol"
+model_reasoning_effort = "xhigh"
+developer_instructions = """
+Use the independent-implementation skill and its design procedure. If the skill is unavailable, use the trusted guidance supplied in the handoff or ask the coordinator for it before acting.
+"""
