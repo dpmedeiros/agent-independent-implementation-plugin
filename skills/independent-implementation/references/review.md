@@ -36,9 +36,35 @@ Prefer the project's existing independent runner. Inspect how it starts a clean 
 - Verify the effective tool inventory, sandbox, approvals, hooks, and managed integrations before running. Check any reported built-in component for additional tool or hook paths. Use runtime configuration evidence and a harmless canary for uncertain controls, on disposable data. Preserve required managed and local policy. When controls cannot be established without bypassing that policy, keep the gate pending.
 - Confirm the allowed authentication path and evidence destinations, including telemetry, before sending the review input. Use a new conversation with automatic instructions, prior memory, and user and project plugins excluded. Keep runtime diagnostics and review artifacts with the project's protected verification records.
 
+### Staged files in a project runner
+
+If a project runner needs staged files, enforce read access to the staged snapshot separately from write protection. Before staging the candidate, use the runner's actual reader to confirm a permitted read of a harmless file inside staging and denied reads of harmless files outside it, including through any available path aliases. Keep the live checkout, prior conversations, coordinator receipts, and credentials outside the enforced read scope. If the runner cannot demonstrate this scope, use a complete stdin bundle in a qualified runner with file tools disabled or leave the gate pending.
+
+### Run the native CLI preflight before sending evidence
+
+Set `review_model` and `review_effort` to the approved values. Use a clean `evidence_dir` outside the candidate checkout and any trusted project, with no candidate data or inherited project instructions. Use distinct absolute, coordinator-owned paths for each invocation's input, output, and diagnostics, outside the review workspace.
+
+1. Record the resolved executable and version, working directory, effective policy sources, and approved authentication and evidence routes. Use the same executable, directory, settings, environment, and authentication path for preflight and review. Use an existing candidate-free startup or configuration check if it establishes the required controls and actual provider and authentication route without inference. Within authorized review usage, you can run the relevant CLI command with this harmless prompt on stdin.
+
+   ```sh
+   printf '%s\n' 'Reply only with PREFLIGHT_OK.' >"$preflight_input"
+   review_input=$preflight_input
+   review_output=$preflight_output
+   review_diagnostics=$preflight_diagnostics
+   ```
+
+2. Check the preflight observations listed for the CLI and confirm the effective settings select the approved model and effort, including any caps or environment overrides. For the prompt probe, expect a successful exit and `PREFLIGHT_OK`. If any control fails or required evidence is missing, stop with the review pending. Repeat preflight if the runner configuration or route changes.
+3. After preflight passes, put the complete review bundle in `candidate_input`, switch only the paths below, and run the same CLI command in a fresh session. Apply the CLI's postflight checks and [verify the receipt](#check-the-receipt-and-close-the-gate).
+
+   ```sh
+   review_input=$candidate_input
+   review_output=$candidate_output
+   review_diagnostics=$candidate_diagnostics
+   ```
+
 ### Codex CLI
 
-Put the complete review input in `review_input`. Set `evidence_dir` to a clean, untrusted directory outside the candidate checkout and any trusted project. Use absolute paths for input and coordinator-owned output files. Inspect `codex exec --help` and the supported feature flags before using this pattern. It supplies source evidence on stdin and disables model shell execution.
+Check `codex exec --help` and the supported feature flags. Use this pattern only when required managed and local policy still applies with `--ignore-user-config`, which omits configuration from `CODEX_HOME/config.toml`.
 
 ```sh
 codex exec --cd "$evidence_dir" --skip-git-repo-check --ephemeral \
@@ -52,26 +78,28 @@ codex exec --cd "$evidence_dir" --skip-git-repo-check --ephemeral \
   - <"$review_input" >"$review_output" 2>"$review_diagnostics"
 ```
 
-Use this pattern only when required local policy still applies with `--ignore-user-config`. Confirm that no other effective settings enable execution or integrations. In the receipt, inspect the startup model, effort, approval and sandbox values, then check diagnostics and trusted runtime evidence for request overrides or reroutes. Resolve any uncertainty about the settings that served the verdict before counting it. [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) · [Codex configuration keys](https://learn.chatgpt.com/docs/config-file/config-reference)
+During preflight, check the startup model and effort against the approved profile, along with approval `never` and the read-only sandbox. Use effective configuration and runtime diagnostics to verify the approved authentication route and that model shell execution, hooks, and integrations are disabled. Verify denied writes using harmless canaries if the read-only controls are uncertain.
+
+After the candidate run, check its own startup and runtime diagnostics for the same controls. Use trusted runtime evidence for the requests that produced its verdict to confirm model and effort and check for overrides or reroutes. [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) · [Codex configuration keys](https://learn.chatgpt.com/docs/config-file/config-reference)
 
 ### Claude Code CLI
 
-From a clean, trusted review directory, provide the input on stdin and allow `Read` for evidence staged in that directory as needed. Use Claude Code 2.1.280 or later for Opus 5.5 and check flag support in `claude --help`. Use `--bare` only if separately verified with the approved authentication path.
+Run both invocations from `evidence_dir`. Use Claude Code 2.1.280 or later for Opus 5.5 and check flag support in `claude --help`. Confirm required managed and local policy remains in force under restricted and safe mode. Use `--bare` only if the preflight verifies the approved authentication path and preserves required policy with that flag.
 
 ```sh
 claude --print --restricted --safe-mode --disable-slash-commands \
   --no-session-persistence --no-chrome --permission-mode dontAsk \
-  --permission-prompts none --tools Read --disallowed-tools 'mcp__*' \
+  --permission-prompts none --tools '' --disallowed-tools 'mcp__*' \
   --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
   --settings '{"disableClaudeAiConnectors":true}' \
   --model "$review_model" --effort "$review_effort" \
-  --output-format stream-json --verbose \
+  --output-format stream-json --verbose --include-hook-events \
   <"$review_input" >"$review_output" 2>"$review_diagnostics"
 ```
 
-Check the effective tools and permissions, including any managed MCP servers or hooks that survive these options. Inspect the initialization and result events and confirm that the session used only the approved tools. [Claude CLI flags](https://code.claude.com/docs/en/cli-reference#cli-flags) · [Managed MCP configuration](https://code.claude.com/docs/en/managed-mcp#exclusive-control-with-managed-mcp-json) · [Connector settings](https://code.claude.com/docs/en/settings#exceptions-to-managed-settings-precedence)
+During preflight, check `system/init` for the approved model and authentication source, permission mode `dontAsk`, and empty tool and MCP inventories. Confirm the callable inventory and effective connector and hook settings with trusted runtime evidence. For each built-in plugin that still appears, check the installed version's tool and hook registration or trusted loader diagnostics to establish what prevents it from acting, including any automatic instruction loads. Use hook events to corroborate those checks. [Claude CLI flags](https://code.claude.com/docs/en/cli-reference#cli-flags) · [Managed MCP configuration](https://code.claude.com/docs/en/managed-mcp#exclusive-control-with-managed-mcp-json) · [Connector settings](https://code.claude.com/docs/en/settings#exceptions-to-managed-settings-precedence)
 
-The result's `modelUsage` can identify model usage. Verify effort as well using trusted evidence from the same run, such as policy-approved `claude_code.api_request` monitoring events with `model` and `effort` for the requests that produced the review. Correlate the events with the session and check for caps, environment overrides, or fallback. [API request event](https://code.claude.com/docs/en/monitoring-usage#api-request-event)
+After the candidate run, inspect its own initialization, hook, and result events and verify the same controls. The result's `modelUsage` can identify model usage. Verify effort as well using trusted evidence such as policy-approved `claude_code.api_request` events with `model` and `effort`. Match the events to the candidate session and the requests that produced its verdict. Check for caps, environment overrides, or fallback. [API request event](https://code.claude.com/docs/en/monitoring-usage#api-request-event)
 
 ## Check the receipt and close the gate
 
