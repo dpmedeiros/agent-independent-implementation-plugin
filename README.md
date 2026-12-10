@@ -2,15 +2,15 @@
 
 Keep test writing, production implementation, and subsequent production fixes independent. The skill tells the coordinating agent what evidence to verify between roles and how to prepare a candidate for independent review.
 
-## Install from a local checkout
+## Install
 
-Run the commands for your runtime from the root of this checkout.
+Install Independent Implementation from the shared marketplace. If you installed it from this repository's old marketplace, remove that copy before installing from the shared catalog. [Agent Plugin Marketplace](https://github.com/dpmedeiros/agent-plugin-marketplace)
 
 ### Codex
 
 ```sh
-codex plugin marketplace add .
-codex plugin add independent-implementation@independent-implementation
+codex plugin marketplace add dpmedeiros/agent-plugin-marketplace --ref main
+codex plugin add independent-implementation@agent-plugin-marketplace
 ```
 
 Start a new Codex session in your project and ask to use the `independent-implementation` skill.
@@ -18,8 +18,8 @@ Start a new Codex session in your project and ask to use the `independent-implem
 ### Claude Code
 
 ```sh
-claude plugin marketplace add .
-claude plugin install independent-implementation@independent-implementation
+claude plugin marketplace add dpmedeiros/agent-plugin-marketplace
+claude plugin install independent-implementation@agent-plugin-marketplace
 ```
 
 Start a new Claude Code session in your project and run `/independent-implementation:independent-implementation` with your request.
