@@ -11,7 +11,7 @@ Review the unit of work the user asked to implement when the session has reached
 
 Use the request, acceptance criteria, conversation, handoffs, and available check results or logs. Identify the intended outcome, what was delivered and verified, and any unfinished work. Record the evidence for success, partial delivery, failure, or a blocker.
 
-Count user turns spent on the unit when the conversation is available. Identify which turns required the user to repeat a request, correct a direction, or resolve an avoidable ambiguity. Use timestamps for elapsed wall-clock time and identify material waits for tools, agents, checks, or user input where the record supports it. Report missing or partial measurements as such. Judge excess against a stated expectation, a comparable run, or concrete avoidable rework or delay.
+Count user turns spent on the unit when the conversation is available. Identify which turns required the user to repeat a request, correct a direction, or resolve an avoidable ambiguity. Measure elapsed time from the initial request to the outcome. If goal tracking started later, report its duration separately. Use timestamps to identify material waits for tools, agents, checks, or user input where the record supports it. Report missing or partial measurements as such. Judge excess against a stated expectation, a comparable run, or concrete avoidable rework or delay.
 
 ## Diagnose the causes
 
