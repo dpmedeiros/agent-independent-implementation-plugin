@@ -7,7 +7,7 @@ description: Use when a project or user requires separate engineering roles for 
 
 ## Prepare the work
 
-Read the governing requirements, current work record or request, and project rules. Confirm the authorized behavior, target checkout, relevant baseline, and required verification before assigning writers. Recheck authorization before expanding the scope. Apply the project's approval and publication rules separately.
+Read the governing requirements, current work record or request, and project rules. Follow the project's role procedure before writing code or dispatching an agent who can write code. Where the project leaves a step unspecified, use this skill. Confirm the authorized behavior, target checkout, relevant baseline, and required verification before assigning writers. Recheck authorization before expanding the scope. Apply the project's approval and publication rules separately.
 
 As engineering coordinator, sequence roles and verify handoff evidence within the authorized assignment. When a delivery coordinator assigns the work, return revision-bound results for that workstream. Keep test writing, initial production implementation, and subsequent production fixes with distinct agents in separate contexts. Give each the applicable requirement, relevant code, agreed test interface, permitted edits, and completion evidence. When a worker cannot load this skill, supply the relevant instructions from a trusted plugin revision. Sequence edits to the same behavior so the verified evidence still applies when the next agent starts.
 
@@ -17,6 +17,7 @@ Reuse the assigned test writer, implementer, and fixer for their respective role
 
 - For a delegated design, read the [design procedure](references/engineering-roles.md#design-a-change).
 - For a delegated defect investigation, read the [defect investigation procedure](references/engineering-roles.md#investigate-a-defect).
+- Before assigning work, use the [handoff and model guidance](references/engineering-roles.md#prepare-a-handoff).
 
 ## Implement one behavior
 
