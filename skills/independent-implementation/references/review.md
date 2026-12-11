@@ -22,7 +22,7 @@ Ask for the review type, candidate identifier, scope inspected, findings with se
 
 ## Qualify the runner
 
-Use the [runner qualification procedure](review-runner.md) before giving the runner candidate data.
+Use the [runner qualification procedure](review-runner.md) before giving the runner candidate data. Apply the [handoff authorization rule](engineering-roles.md#prepare-a-handoff) across review rounds.
 
 ## Check the receipt and close the gate
 
