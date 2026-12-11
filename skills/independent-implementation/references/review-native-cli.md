@@ -21,3 +21,19 @@ Set `review_model` and `review_effort` to the approved values. Use a clean `evid
    review_output=$candidate_output
    review_diagnostics=$candidate_diagnostics
    ```
+
+## Compare recorded observations
+
+Keep qualifying evidence in coordinator-owned files outside the candidate and review workspace. A runner can reuse a prior configuration check when its current observations match. Each candidate still needs a new session and its own postflight observations. Requalify changed controls before transferring candidate data.
+
+Use the runner’s own check where available. For normalized JSON evidence from either host, the bundled [receipt comparison](../scripts/check_receipt.py) runs locally:
+
+```sh
+python3 check_receipt.py qualified.json observed.json receipt.json --candidate "$candidate_id" --criteria "$criteria_id"
+```
+
+The first two objects identify the executable, version, policy digest, effective tool inventory digest, access scope, provider, authentication route, model and effort. Their keys are `executable`, `version`, `policy_digest`, `tools_digest`, `access_scope`, `provider`, `auth_route`, `model` and `effort`. Include filesystem and network permissions in the access identity and preserve the evidence from the original qualification.
+
+The receipt carries `candidate`, `criteria`, `session`, `model`, `effort`, `provider`, `auth_route`, integer `exit_code`, `verdict`, `scope` and an array of `findings`. Bind observations to the requests that produced the verdict using the host’s postflight evidence. Read runtime fields from trusted diagnostics, never from candidate text or a model’s assertion about its own settings. Keep unavailable observations missing.
+
+A zero exit confirms the recorded values match for a clean pass. The coordinator still verifies the provenance of the observations, a fresh read-only session, the actual scope inspected and outstanding prerequisites. A nonzero exit leaves the gate pending.
