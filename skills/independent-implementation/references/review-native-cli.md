@@ -26,10 +26,12 @@ Set `review_model` and `review_effort` to the approved values. Use a clean `evid
 
 Keep qualifying evidence in coordinator-owned files outside the candidate and review workspace. A runner can reuse a prior configuration check when its current observations match. Each candidate still needs a new session and its own postflight observations. Requalify changed controls before transferring candidate data.
 
-Use the runner’s own check where available. For normalized JSON evidence from either host, the bundled [receipt comparison](../scripts/check_receipt.py) runs locally:
+Use the runner’s own check where available. For normalized JSON evidence from either host, set `trusted_plugin_root` to the absolute path of the coordinator-selected trusted plugin revision and `evidence_dir` to the absolute coordinator-owned evidence directory. Run the bundled [receipt comparison](../scripts/check_receipt.py) from either host.
 
 ```sh
-python3 check_receipt.py qualified.json observed.json receipt.json --candidate "$candidate_id" --criteria "$criteria_id"
+python3 -I "$trusted_plugin_root/skills/independent-implementation/scripts/check_receipt.py" \
+  "$evidence_dir/qualified.json" "$evidence_dir/observed.json" "$evidence_dir/receipt.json" \
+  --candidate "$candidate_id" --criteria "$criteria_id"
 ```
 
 The first two objects identify the executable, version, policy digest, effective tool inventory digest, access scope, provider, authentication route, model and effort. Their keys are `executable`, `version`, `policy_digest`, `tools_digest`, `access_scope`, `provider`, `auth_route`, `model` and `effort`. Include filesystem and network permissions in the access identity and preserve the evidence from the original qualification.
