@@ -1,15 +1,17 @@
 ---
 name: independent-implementation
-description: Use when a project or user requires separate engineering roles for design, defect investigation, test-driven implementation, production fixes, or independent review.
+description: Use for every coding task, including work performed through other skills. Also use when a project or user requires separate agents for design, defect investigation or independent review.
 ---
 
 # Independent Implementation
 
 ## Prepare the work
 
+For every coding task, including work performed through other skills, use separate agents in distinct contexts for test writing, initial production implementation, and subsequent fixes.
+
 Read the governing requirements, current work record or request, and project rules. Follow the project's role procedure before writing code or dispatching an agent who can write code. Where the project leaves a step unspecified, use this skill. Confirm the authorized behavior, target checkout, relevant baseline, and required verification before assigning writers. Recheck authorization before expanding the scope. Apply the project's approval and publication rules separately.
 
-As engineering coordinator, sequence roles and verify handoff evidence within the authorized assignment. When a delivery coordinator assigns the work, return revision-bound results for that workstream. Keep test writing, initial production implementation, and subsequent production fixes with distinct agents in separate contexts. Give each the applicable requirement, relevant code, agreed test interface, permitted edits, and completion evidence. When a worker cannot load this skill, supply the relevant instructions from a trusted plugin revision. Sequence edits to the same behavior so the verified evidence still applies when the next agent starts.
+As engineering coordinator, sequence roles and verify handoff evidence within the authorized assignment. When a delivery coordinator assigns the work, return revision-bound results for that workstream. Give each agent the applicable requirement, relevant code, agreed test interface, permitted edits, and completion evidence. When a worker cannot load this skill, supply the relevant instructions from a trusted plugin revision. Sequence edits to the same behavior so the verified evidence still applies when the next agent starts.
 
 The test writer owns tests and expected results throughout the work. Send every disputed test or expected result back to that agent with the governing specification evidence.
 
