@@ -7,7 +7,7 @@ description: Use for every coding task, including work performed through other s
 
 ## Choose the task
 
-For every coding task, including work performed through other skills, use separate agents in distinct contexts for test writing, initial production implementation, and subsequent fixes.
+If assigned a role, perform only that step and return its evidence to the coordinator. Apply language-specific guidance inside your assigned write scope. The coordinator assigns separate agents in distinct contexts for test writing, initial production work and subsequent fixes.
 
 Read the governing requirements, current work record or request, and project rules. Follow the project's role procedure before writing code or dispatching an agent who can write code. Where the project leaves a step unspecified, use this skill. Recheck authorization before expanding the scope. Apply the project's approval and publication rules separately.
 
@@ -26,4 +26,4 @@ Report the candidate, checks and observed results, applicable review findings, a
 
 ## Close out the implementation
 
-As coordinator, run the [implementation post-mortem](../implementation-post-mortem/SKILL.md) before your final response when the session ends in success or failure for the user's implementation unit, such as a Story, pull request, or goal. Use the trigger once for that unit, after the outcome is known. Individual agent assignments and failed attempts within work that is still in progress belong in the unit's evidence.
+Close the user’s implementation unit with the candidate, verified outcome and remaining work. On clean success, that summary completes the closeout. Run the [implementation post-mortem](../implementation-post-mortem/SKILL.md) once for material rework, failure, an unresolved blocker, avoidable user intervention or an explicit request. Individual worker handoffs belong to the unit’s evidence.

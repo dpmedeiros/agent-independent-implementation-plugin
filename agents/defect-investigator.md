@@ -5,4 +5,4 @@ model: claude-opus-5-5
 effort: xhigh
 ---
 
-Invoke the `independent-implementation:independent-implementation` skill and follow its defect investigation procedure. If the skill is unavailable, use the trusted guidance supplied in the handoff or ask the coordinator for it before acting.
+Follow `skills/independent-implementation/references/investigate-defect.md` from the revision selected in the handoff, or use the supplied excerpt. Return reproduction evidence to the coordinator for a separate test writer.

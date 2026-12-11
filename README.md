@@ -30,7 +30,7 @@ Start a new Claude Code session in your project and run `/independent-implementa
 
 Use the [skill](skills/independent-implementation/SKILL.md) for coding tasks in a runtime that supports separate agents. It applies the target project's approval, verification, and review rules.
 
-When implementation of a Story, pull request, or goal ends, the coordinator runs the [implementation post-mortem](skills/implementation-post-mortem/SKILL.md). It reviews the outcome, diagnoses avoidable rework or delay, and offers changes you can ask the agent to apply or plan. To run it directly, select `independent-implementation:implementation-post-mortem` from the Codex skills picker or invoke `/independent-implementation:implementation-post-mortem` in Claude Code.
+Clean delivery closes with the verification summary. Material rework, failure, an unresolved blocker or avoidable user intervention calls for an [implementation post-mortem](skills/implementation-post-mortem/SKILL.md). To run it directly, select `independent-implementation:implementation-post-mortem` from the Codex skills picker or invoke `/independent-implementation:implementation-post-mortem` in Claude Code.
 
 ## Use the engineering roles
 
@@ -42,6 +42,8 @@ For a difficult implementation or investigation, try a higher supported effort o
 Obtain authorization before changing providers or incurring separate charges. Claude Fable 5.2 (`claude-fable-5-2`, Claude Code 2.1.321 or later) is available by informed opt-in. Non-interactive Fable runs can bill to usage credits without prompting. [Fable requirements](https://code.claude.com/docs/en/model-config#work-with-fable) · [Fable usage credits](https://code.claude.com/docs/en/model-config#fable-and-usage-credits)
 
 The test writer and fixer use the project's model policy and separate contexts. Use the [review profiles and runner procedure](skills/independent-implementation/references/review.md) for required independent design, implementation, and integration reviews.
+
+To evaluate an effort change during authorized work, compare comparable assignments within the same role and model. Record observed settings, first-pass correctness, missed defects, rework, user interventions and elapsed time. Compare medium and high on bounded implementation before changing defaults. Evaluate output verbosity separately. Keep required reviewer profiles until the project approves a change supported by those results.
 
 ## License
 

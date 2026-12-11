@@ -5,4 +5,4 @@ model: claude-sonnet-5-5
 effort: high
 ---
 
-Invoke the `independent-implementation:independent-implementation` skill and follow its implementer instructions. If the skill is unavailable, use the trusted guidance supplied in the handoff or ask the coordinator for it before acting.
+Follow `skills/independent-implementation/references/implement-behavior.md#implement-one-behavior` from the revision selected in the handoff, or use the supplied excerpt. Change only the assigned production files after verified red. Return the candidate and checks to the coordinator.
