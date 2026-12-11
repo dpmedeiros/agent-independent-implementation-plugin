@@ -34,3 +34,7 @@ For behavior-preserving changes, use the project's applicable checks and role re
 When the project or user requires an independent design, implementation, or integration review, use the [independent review procedure](references/review.md) to prepare the candidate, qualify the runner and verify the verdict. Send corrections to the responsible role, following the test-first procedure for production behavior changes.
 
 Report the candidate, checks and observed results, applicable review findings, and gaps in the project's handoff channel. Show which evidence still applies after changes. Follow the project's process for the next approval or publication decision.
+
+## Close out the implementation
+
+As coordinator, run the [implementation post-mortem](../implementation-post-mortem/SKILL.md) before your final response when the session ends in success or failure for the user's implementation unit, such as a Story, pull request, or goal. Use the trigger once for that unit, after the outcome is known. Individual agent assignments and failed attempts within work that is still in progress belong in the unit's evidence.

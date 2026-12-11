@@ -1,0 +1,4 @@
+interface:
+  display_name: "Implementation Post-Mortem"
+  short_description: "Diagnose friction after an implementation session"
+  default_prompt: "Use $independent-implementation:implementation-post-mortem to review this implementation session and suggest changes I can choose to apply or plan."
