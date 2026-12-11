@@ -30,6 +30,8 @@ Start a new Claude Code session in your project and run `/independent-implementa
 
 The [skill](skills/independent-implementation/SKILL.md) uses the target project's rules for approval, verification, and review. It needs a runtime that can delegate to distinct agents when the workflow calls for them.
 
+When implementation of a Story, pull request, or goal ends, the coordinator runs the [implementation post-mortem](skills/implementation-post-mortem/SKILL.md). It reviews the outcome, diagnoses avoidable rework or delay, and offers changes you can ask the agent to apply or plan. To run it directly, select `independent-implementation:implementation-post-mortem` from the Codex skills picker or invoke `/independent-implementation:implementation-post-mortem` in Claude Code.
+
 ## Use the engineering roles
 
 - **Codex.** To opt in, inspect the [role files](codex/agents/) in a trusted plugin checkout. Copy the selected files to your project's `.codex/agents/` after checking for filename and role-name conflicts with existing agents. Keep existing definitions and resolve any collision before copying. In a new session in the trusted project, ask for `designer`, `implementer`, or `defect-investigator` by name. See the [Codex custom agent guide](https://learn.chatgpt.com/docs/agent-configuration/subagents#custom-agents).

@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "independent-implementation",
-  "version": "0.1.1",
-  "description": "Coordinate independent test writing, production implementation, fixes, and review.",
+  "version": "0.2.0",
+  "description": "Coordinate independent test writing, production implementation, fixes, and review. Run post-mortems after implementation.",
   "author": {
     "name": "Daniel Medeiros"
   },
