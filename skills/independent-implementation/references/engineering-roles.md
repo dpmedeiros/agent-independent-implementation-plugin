@@ -2,11 +2,13 @@
 
 ## Prepare a handoff
 
-An authorized task includes in-scope independent handoffs and follow-up assignments. Reuse review authorization across revisions within the same scope when the kinds of evidence and the destination are covered. Ask for a new approval when the assignment or evidence transfer exceeds that authorization, or when an applicable project rule or managed control requires it. Name the specific action and the rule or tool requiring approval.
+Carry the original authorization in the first assignment and subsequent handoffs: scope, allowed actions, evidence types, destination and any expiry. Reuse it for revisions inside those terms. A change of scope, destination, evidence or billing needs fresh authority for the affected action. Honor managed denials and continue other authorized work. Keep implementation, acceptance and publication decisions separate. Name the specific action and the rule or tool requiring approval.
 
 Give each agent the applicable requirements, relevant source material, agreed interfaces, verification commands, permitted edits, and the evidence it needs to return. Specify the files or excerpts to read and which files it must leave untouched. When the change alters an existing interface, such as a function signature, have the test writer search the whole test suite for its callers and update or report each one. Gather shared paths, commands and conventions once. Agents who edit code read the required project and language guides themselves. For an independent review, [prepare the review input](review.md#prepare-the-review) and leave the verdict to the reviewer.
 
-When a worker cannot load this skill, supply the relevant instructions from a trusted plugin revision.
+Resolve each role procedure from the project’s selected plugin revision, or from the installed release when the project has no pin. Give the worker that revision and the exact reference or excerpt. A missing local copy or stale session catalog does not authorize substituting a different revision.
+
+Record the assigned role, permitted writes and actual context mode. Start the test writer or investigator with a bounded fresh handoff when inherited solution proposals could bias the result. Include governing requirements, authorizations and any verified failure they need. If a named preset is unavailable, use a separate ordinary worker with the same contract only where project policy permits. Record a runtime-confirmed model and effort when required. An assignment label alone establishes neither settings nor isolation.
 
 Use the project's model requirements. When it leaves the choice open, match the model to the work. A smaller model can follow a precise specification or handle mechanical edits. Use a stronger model for design decisions, ambiguous requirements and review.
 

@@ -1,17 +1,17 @@
 ---
 name: implementation-post-mortem
-description: Review a completed implementation session for a Story, pull request, or goal after success or failure. Diagnose rework, excess turns, delays, or failure and offer follow-up changes for the user to choose.
+description: Diagnose material rework, failure, an unresolved blocker or avoidable user intervention after an implementation unit ends. Also use for an explicitly requested post-mortem.
 ---
 
 # Implementation post-mortem
 
-Review the unit of work the user asked to implement when the session has reached an outcome. Include sessions that ended with an unresolved blocker. Keep the review brief when the work went as expected.
+Review the unit of work the user asked to implement when the session has reached an outcome. Include sessions that ended with an unresolved blocker. Use the ordinary verification summary for clean delivery unless the user requested a retrospective.
 
 ## Establish what happened
 
 Use the request, acceptance criteria, conversation, handoffs, and available check results or logs. Identify the intended outcome, what was delivered and verified, and any unfinished work. Record the evidence for success, partial delivery, failure, or a blocker.
 
-Count user turns spent on the unit when the conversation is available. Identify which turns required the user to repeat a request, correct a direction, or resolve an avoidable ambiguity. Measure elapsed time from the initial request to the outcome. If goal tracking started later, report its duration separately. Use timestamps to identify material waits for tools, agents, checks, or user input where the record supports it. Report missing or partial measurements as such. Judge excess against a stated expectation, a comparable run, or concrete avoidable rework or delay.
+When turn count or elapsed time helps explain the outcome, use the available conversation and timestamps. Identify which turns required the user to repeat a request, correct a direction, or resolve an avoidable ambiguity. Measure elapsed time from the initial request to the outcome. If goal tracking started later, report its duration separately. Use timestamps to identify material waits for tools, agents, checks, or user input where the record supports it. Report missing or partial measurements as such. Judge excess against a stated expectation, a comparable run, or concrete avoidable rework or delay.
 
 ## Diagnose the causes
 
