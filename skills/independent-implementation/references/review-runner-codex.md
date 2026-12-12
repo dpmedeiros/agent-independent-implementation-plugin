@@ -11,10 +11,12 @@ codex exec --cd "$evidence_dir" --skip-git-repo-check --ephemeral \
   -c 'skills.include_instructions=false' -c 'skills.bundled.enabled=false' \
   -c 'agents.enabled=false' -c 'mcp_servers={}' -c 'web_search="disabled"' \
   --disable apps --disable plugins --disable hooks --disable memories \
-  --disable shell_tool --disable unified_exec \
+  --disable shell_tool --disable unified_exec --disable view_image --disable image_generation \
   --model "$review_model" -c "model_reasoning_effort=\"$review_effort\"" \
   - <"$review_input" >"$review_output" 2>"$review_diagnostics"
 ```
+
+Render the instructions for the review workspace with the selected configuration. Verify that user-global instructions, project instructions and the skill catalog are absent. A zero project-document budget alone can still leave global instructions in the input. Use a clean review profile or a process-scoped instruction mount that preserves managed controls and the authorized authentication route. Check the actual callable inventory for file readers as well as writers. An image decoder rejecting a text canary does not establish read isolation.
 
 During preflight, check the startup model and effort against the approved profile, along with approval `never` and the read-only sandbox. Use effective configuration and runtime diagnostics to verify the approved authentication route and that model shell execution, hooks, and integrations are disabled. Verify denied writes using harmless canaries if the read-only controls are uncertain.
 

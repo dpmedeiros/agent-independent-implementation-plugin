@@ -28,6 +28,8 @@ Use the [runner qualification procedure](review-runner.md) before giving the run
 
 Record the runner and version, session or request identifiers, candidate and criteria identifiers, requested and observed model and effort, preflight controls, process outcome, and review scope, findings, and verdict. Check that the recorded candidate still matches the one awaiting review. Verify the process completed successfully and returned a complete verdict, the controls held, and the verdict was produced with the authorized settings. Leave the gate pending on a mismatch, missing evidence, a material finding, or an outstanding prerequisite check.
 
+When a runner supplies structured observations, use its receipt check or the [offline receipt comparison](review-native-cli.md#compare-recorded-observations) before accepting a pass.
+
 Before a re-review, apply any stopping rule in the selected reviewer's reference. Start another fresh session and give it the revised candidate, applicable criteria and requirements, current checks, and outstanding findings as issues to verify independently. Record the exact scope reviewed. A qualifying pass satisfies the review requirement. Apply the project's separate approval, acceptance and publication rules to the next action.
 
 Send corrections to the responsible role. Follow the [test-first procedure](implement-behavior.md#implement-one-behavior) for production behavior changes.
