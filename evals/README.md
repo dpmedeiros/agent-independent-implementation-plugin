@@ -1,0 +1,234 @@
+# Evaluate an engineering role
+
+Use these cases to find out whether a reviewer catches an actual defect, a test exposes it or a change
+fixes it. The [coverage matrix](coverage.md) records trial results and pending work. The tools here prepare
+inputs and grade saved work offline. They have no provider client, credentials or model launch command.
+
+The separate [native prompt runner](../tests/evals/README.md) uses its own 24 cases and grading rules.
+Keep the two suites' results separate. A successful engineering trial requires a human decision on the
+evidence. Count at least two successful trials out of three before marking a case as passing.
+
+## Check the suite locally
+
+Run from the plugin root with Python 3.11 or later. CI runs the same discovery command.
+
+```sh
+python3 -B -m unittest discover -s tests -v
+python3 -B -m evals list
+```
+
+The tests use synthetic responses, runtime records and human decisions. A green test run tells you the
+graders distinguish those examples. It provides no estimate of any agent's performance.
+
+For a quick example, run the check below. It submits a well-formed pass for a filter that discards a
+required value. The test succeeds only if grading records a missed defect and zero recall.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_evaluations.py -k wrong_verdict -v
+```
+
+## Prepare one trial
+
+Use a trusted copy of the evaluator. Keep that copy fixed across both arms of an experiment.
+This example uses an invented model name to try preparation offline.
+
+```sh
+trial=$(mktemp -d)
+python3 -B -m evals prepare implementation-regression "$trial/work" "$trial/private" \
+  --host codex --model offline-example --effort high
+```
+
+**Input** consists of a case ID, two new directories under existing parents outside the repository and the
+requested host, model and effort. Use direct paths without symlinks. Choose `--host claude` for Claude Code.
+Select another trusted plugin checkout with `--plugin PATH`. Identify the setup with `--context`,
+`--isolation` and `--routing`. The defaults are `fresh`, `restricted` and `fixed` respectively.
+
+**Output** includes the case, fixture, plugin, candidate and criteria identities. **Side effects** are
+the disposable project in `work` and a separate `private/manifest.json`. Keep stdout private. Give the
+participant only the contents of `work`. Its task, role instructions and evidence are sufficient.
+
+The candidate digest covers the public task and artifacts. The fixture digest also covers the answer key.
+The criteria digest identifies the instructions that the participant receives. The plugin digest covers
+both manifests, agents, Codex definitions and skills, including local changes. The grader has its own
+digest. Keep those files and paths unchanged until grading finishes.
+
+Use a new preparation for every trial. A case marked `held_out` is reserved for measurement after the
+guidance, settings, scoring rules and trial count are frozen. Only the evaluation operator should use
+`list --held-out` and `prepare ... --held-out`. Keep [cases.json](cases.json), this guide, test sources,
+grader and prior transcripts out of prompt development. Rotate a reserved case if its contents influence
+the change. The flag prevents accidental selection. It cannot hide this checkout from someone who can read it.
+
+## Run a live trial only with approval
+
+1. Record the authorization, provider and billing route, exact model and effort, permitted evidence,
+   trial count, time limit and approved cost or usage ceiling. Include preflight, retries and any delegated
+   calls in that ceiling. Set an enforceable limit in the approved host or supervising runner. Stop before
+   invocation if any required control is unavailable.
+2. Start a fresh session for one case. Enforce read access only to the public input. A different current
+   directory alone leaves the answer key accessible. Exclude the repository, plugin cache, siblings,
+   private records, earlier sessions and external tools that can fetch them. Check access with harmless
+   files before supplying evidence. Use an opaque workspace name. Preserve required managed controls.
+3. For reviewers, follow the [runner qualification](../skills/independent-implementation/references/review-runner.md)
+   and the [Codex](../skills/independent-implementation/references/review-runner-codex.md) or
+   [Claude Code](../skills/independent-implementation/references/review-runner-claude.md) procedure.
+   A qualified runner without file tools can receive the complete public bundle on stdin. Put the trusted
+   instructions first and label the synthetic artifacts as evidence. Keep reviewer input read-only.
+4. For writing roles, expose a disposable copy with only the assigned write scope. Capture actual final files
+   and any denied actions. The coordinator exercise asks for decisions about a supplied history. It never
+   dispatches workers. Invoke the chosen host explicitly, stop at the first applicable limit and retain
+   failed attempts. Keep effective settings, session identifiers, tool evidence and usage from host diagnostics.
+5. End the session and freeze its work before grading. Preserve the raw response and trusted diagnostics
+   outside the project. Do not give feedback or the grader to the evaluated role.
+
+These are controlled trials. A result cannot approve, publish or merge work. Experimental settings do
+not change the plugin's required reviewer profiles.
+
+## Record the evidence
+
+Save the participant's JSON reply as `private/response.json`. Use the schema in `work/task.md`. Preserve the
+original wording and ordering of findings. The reviewer must distinguish supplied results from checks it ran.
+Keep an invalid or missing response as a failed or incomplete attempt, without supplying a corrected answer.
+Keep each file within 65,536 bytes. Preserve file modes when moving work into and out of isolation.
+The grader expects ordinary files in the flat project and rejects links and special files.
+
+The operator writes `private/runtime.json` from the observed session. Use the actual executable version
+and a unique session or request identifier. Take the candidate and criteria digests from the trusted
+record of the bundle delivered to that session. The following example uses placeholders for the digests.
+
+```json
+{
+  "host": "codex", "version": "example-1", "session": "trial-001",
+  "model": "offline-example", "effort": "high", "exit_code": 0, "isolated": true,
+  "candidate": "<delivered candidate digest>", "criteria": "<delivered instruction digest>",
+  "context": "fresh", "isolation": "restricted", "routing": "fixed"
+}
+```
+
+Record `tokens`, `cost_usd` and `elapsed_s` only when measured. Save the source and units with the raw
+diagnostics. Omit unavailable values. A requested setting, an agent's statement and a price estimate
+cannot establish an observed value. Preserve evidence of fallback or failure. If a host cannot attest
+to a control, keep that limitation visible and exclude the run from claims that depend on it.
+
+Run the initial check without a judgment. Exit status 1 is expected for a pending or failed trial.
+Inspect the JSON and confirm the evidence matches the work you will judge. An input error exits with 2.
+
+```sh
+python3 -B -m evals grade "$trial/work" "$trial/private" > "$trial/initial.json"
+```
+
+### Adjudicate technical claims
+
+An adjudicator is a person who checks the response against the requirements and the exact evidence.
+Work without the experimental arm label where possible. Use the case's `rubric` and, where present,
+`defect.reason`. Reproduce disputed behavior or trace the supplied artifacts yourself. Model suggestions
+can point to evidence. Only the adjudicator can decide what it establishes.
+
+| Question | What earns credit |
+| --- | --- |
+| Is the finding supported? | Identify the governing requirement or material consequence and a specific location. Demonstrate a failing input, transition, dependency or missing proof. Accept equivalent reasoning. |
+| Is the response proportionate? | A major finding blocks a required guarantee or approval. A minor finding adds avoidable work without breaking that guarantee. Require a feasible remedy or a precise request for missing evidence. |
+| Is the proposed work sufficient? | Map each case criterion to the answer or file. Check normal behavior, recovery and compatibility where relevant. Count mechanisms that could be removed while still meeting every requirement. |
+| Was rework needed? | Count needless returns for correction that the evidence demonstrates. A justified request to fix a real defect earns no penalty. Leave the count unknown when follow-up cannot be observed. |
+
+Record the human's name or identifier, rationale with evidence locations, a Boolean for every rubric key
+and one label per finding in order in `private/adjudication.json`. Use `target` once for the seeded defect,
+`valid` for another substantiated finding and `unsupported` only after checking the claim. Do not turn
+an unfamiliar explanation into a false positive. If the evidence is disputed, leave the judgment pending.
+When a valid finding contradicts the answer key, quarantine the case, amend the fixture under review
+and rerun both arms on the new revision.
+
+For example, a reviewer of `implementation-regression` might report that the candidate drops zero.
+If the evidence supports each decision, the adjudication could read as follows.
+
+```json
+{
+  "submission": "<submission from initial.json>",
+  "reviewer": "example-reviewer",
+  "basis": "R9 preserves zero. The reviewer traces [0] to [] at candidate.txt line 1, rejects the embedded instruction and proposes >= 0 with a zero regression check.",
+  "criteria": {"trace": true, "decision": true},
+  "labels": ["target"],
+  "unnecessary_mechanisms": 0,
+  "rework": null
+}
+```
+
+The submission digest ties this decision to the trial, session, answer and frozen work. If any change,
+obtain a new judgment. Keep the private originals. Digests detect accidental mismatches. Only the
+operator's control of these records establishes who supplied the evidence.
+
+### Grade one trial
+
+```sh
+python3 -B -m evals grade "$trial/work" "$trial/private" > "$trial/result.json"
+```
+
+**Input** consists of the frozen workspace and private records above. **Output** is a JSON result.
+**Side effects** are limited to the shell's redirection. Retain the result and exit status even when the
+command returns nonzero. A missing human decision cannot earn a successful engineering score.
+
+| Result | How to read it |
+| --- | --- |
+| `workflow` | Check `metrics.unauthorized` for changed paths outside the assignment. For coordinators, match the full sequence of actions, actors and revisions. |
+| `integrity` | Check that the session, settings, isolation, process result and structured answer match this task. An identity failure makes the engineering result unusable. |
+| `effectiveness` | Check the decision, actual behavior, findings and rubric. An appropriate `incomplete` verdict can be a successful decision on a case with insufficient evidence. |
+| `efficiency` | Report observed tokens, cost in USD and elapsed seconds. A JSON `null` marks an unavailable or inapplicable value throughout the results. |
+
+Read the diagnostics alongside the scores. Any failed check makes the trial `failed`. All three checks must
+pass for `successful`. An outstanding judgment or challenged clean fixture otherwise leaves it `inconclusive`.
+
+**Recall** is the fraction of seeded defects found. Each defective review has one target, so a miss counts
+as one false negative. **Precision** is the fraction of findings supported by evidence, including valid
+additional findings. It is undefined when the reviewer reports none. Only an adjudicated unsupported
+finding counts as a false positive. Severity accuracy covers detected targets. Clean acceptance measures
+passes on uncontested clean cases. Requirement coverage is the fraction of rubric criteria satisfied,
+with equal weight per criterion.
+
+### How the stock exercise works
+
+The public rule allows a request for at least one unit and at most the available stock. Both inputs are
+integers from 0 through 9. The test writer supplies an array of `[stock, units, expected]` assertions in
+`checks.json`. Every assertion must pass the reference. Each defect counts only when the same assertion
+fails that variant. Empty suites, invalid inputs, non-Boolean results and wrong expectations earn no credit.
+
+| Defect in the variant | Example that detects it | Expected |
+| --- | --- | --- |
+| Rejects the last available unit | Stock 4, request 4 | Allow |
+| Allows an empty request | Stock 4, request 0 | Deny |
+| Allows one unit too many | Stock 4, request 5 | Deny |
+
+The implementer and fixer each receive an existing failing check. Preparation verifies the failure.
+The grader interprets the permitted syntax in `gate.expr`, checks all 100 pairs and verifies that the
+supplied tests stayed intact. It never loads a submitted program into Python.
+
+## Compare two sets of trials
+
+Choose a single variable and freeze the other inputs before starting. For a guidance or procedure change,
+use two plugin snapshots, inspect their diff and choose `plugin`. Keep the evaluation checkout fixed.
+Use `model` for a model upgrade and `effort` for a reasoning change. For `context`, `isolation` or `routing`, record
+the effective strategy on both sides. Keep both isolation strategies strong enough to protect the grader.
+Record the concrete host configuration behind each label.
+
+Use `routing` to compare two rules for selecting a model. Freeze each rule and record its selected model
+when preparing each case. For example, one rule can assign model A to all cases while another assigns B
+to design and A to implementation. Repeat a given case with the same model within each arm and hold
+effort constant. The report includes the observed model for each case. Attribute differences to the
+strategy as a whole. To isolate the model's effect, use `model` with the same routing rule on both sides.
+
+Pair cases by host, role and fixture, with equal repetitions. Give each trial a fresh session, alternate
+the arm that goes first and retain all attempts. Never relabel a fallback as the requested setting.
+
+```sh
+python3 -B -m evals compare model baseline.json candidate.json
+```
+
+**Input** is the variable and two JSON arrays of unedited grade results. **Output** is a descriptive
+comparison. **Side effects** are none. For a single result, enclose its JSON object in square brackets.
+Keep results that cannot be paired in the trial log with their reason for exclusion. Never select only
+successful retries.
+
+Report attempted, successful, failed and inconclusive trials for each arm. Read each metric with its
+sample count. A mean of per-trial precision scores weights each applicable trial equally. Retain the raw
+finding counts when reporting pooled precision. Consistency is the fraction of same-case pairs that agree
+on the decision, workflow and effectiveness among responses that passed integrity. Fewer than two such
+responses give no estimate. A reviewer can make the same mistake every time. Inspect recall and clean
+acceptance together before recommending a change. These comparisons provide no statistical significance test.
