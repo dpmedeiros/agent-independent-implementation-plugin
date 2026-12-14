@@ -1,6 +1,6 @@
 # Independent Implementation
 
-Keep test writing, production implementation, and subsequent production fixes independent. The skill tells the coordinating agent what evidence to verify between roles and how to prepare a candidate for independent review.
+Keep test writing, production implementation, and subsequent production fixes independent. The skill tells the coordinating agent what evidence to verify between roles and how to prepare a candidate for independent review. For high-impact changes, establish [independent acceptance coverage](skills/independent-implementation/references/acceptance-testing.md) before production implementation.
 
 ## Install
 
