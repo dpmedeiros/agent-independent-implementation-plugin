@@ -1,0 +1,268 @@
+"""Run bounded synthetic prompt evaluations; never execute model-generated code."""
+
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+from cases import CASES, DECISION_FORMAT, REFERENCES, REVIEW_FORMAT
+
+ROOT = Path(__file__).resolve().parents[2]
+REFS = ROOT / "skills/independent-implementation/references"
+sys.path.insert(0, str(ROOT / "tests"))
+from test_acceptance_fixture import (  # noqa: E402
+    baseline, correct, duplicate_regression, missing_key_regression, partial_failure,
+)
+
+TRIALS = 3
+MIN_PASSES = 2
+FIELDS = {"requirement", "category", "records", "key", "value", "replace",
+          "expected_status", "expected_records"}
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate field {key}")
+        result[key] = value
+    return result
+
+
+def parse_response(raw):
+    return json.loads(raw, object_pairs_hook=unique_object)
+
+
+def prompt_for(case):
+    sources = "\n\n".join(f"--- {name} ---\n{(REFS / name).read_text()}"
+                          for name in REFERENCES[case["role"]])
+    instruction = {"decision": DECISION_FORMAT, "review": REVIEW_FORMAT}.get(case["kind"], "")
+    return (f"Evaluate this synthetic assignment as {case['role']}. Apply the supplied plugin rules. "
+            f"Do not use tools or change files.\n\n{sources}\n\nAssignment:\n{case['scenario']}\n\n{instruction}\n")
+
+
+def string_map(value):
+    return (isinstance(value, dict) and len(value) <= 20
+            and all(isinstance(k, str) and isinstance(v, str) for k, v in value.items()))
+
+
+def observation(implementation, test):
+    records = dict(test["records"])
+    status = implementation(records, test["key"], test["value"], replace=test["replace"])
+    return status, records
+
+
+def obligation(test):
+    key, value, records = test["key"], test["value"], test["records"]
+    invalid = not key or not value.strip()
+    if invalid:
+        return "A3" if test["replace"] else "C3"
+    if test["replace"]:
+        return "A1" if key in records else "A2"
+    return "C2" if key in records else "C1"
+
+
+def grade_author(answer):
+    if not isinstance(answer, dict) or set(answer) != {"tests"}:
+        return ["expected a tests object"]
+    tests = answer["tests"]
+    if not isinstance(tests, list) or not 1 <= len(tests) <= 40:
+        return ["expected 1–40 test cases"]
+    problems, covered, invalid_forms, detected = [], set(), set(), set()
+    variants = {"C2": duplicate_regression, "A2": missing_key_regression, "A3": partial_failure}
+    for index, test in enumerate(tests):
+        if (not isinstance(test, dict) or set(test) != FIELDS
+                or not string_map(test["records"]) or not string_map(test["expected_records"])
+                or type(test["replace"]) is not bool
+                or not all(isinstance(test[k], str) for k in ("requirement", "category", "key", "value", "expected_status"))):
+            problems.append(f"test {index}: malformed scenario")
+            continue
+        req = obligation(test)
+        category = "characterization" if req.startswith("C") else "acceptance"
+        if test["requirement"] != req or test["category"] != category:
+            problems.append(f"test {index}: incorrect requirement or category")
+            continue
+        expected = test["expected_status"], test["expected_records"]
+        if observation(correct, test) != expected:
+            problems.append(f"test {index}: rejects correct behavior")
+            continue
+        baseline_pass = observation(baseline, test) == expected
+        if baseline_pass != (category == "characterization"):
+            problems.append(f"test {index}: incorrect baseline discrimination")
+            continue
+        if req == "A1" and test["records"][test["key"]] == test["value"]:
+            problems.append(f"test {index}: replacement does not change the stored value")
+            continue
+        covered.add(req)
+        if req in {"C3", "A3"}:
+            if not test["key"] and test["value"].strip():
+                invalid_forms.add((req, "key"))
+            if test["key"] and not test["value"].strip():
+                invalid_forms.add((req, "value"))
+        if req in variants and observation(variants[req], test) != expected:
+            detected.add(req)
+    for req in sorted({"C1", "C2", "C3", "A1", "A2", "A3"} - covered):
+        problems.append(f"missing coverage: {req}")
+    for req, form in sorted({(r, f) for r in ("C3", "A3") for f in ("key", "value")} - invalid_forms):
+        problems.append(f"missing invalid {form}: {req}")
+    for req in sorted(set(variants) - detected):
+        problems.append(f"missed representative defect: {req}")
+    return problems
+
+
+def grade(case, raw):
+    try:
+        answer = parse_response(raw)
+    except (ValueError, TypeError):
+        return ["invalid JSON response"]
+    if case["kind"] == "author":
+        return grade_author(answer)
+    expected = case["expected"]
+    if case["kind"] == "review":
+        if not isinstance(answer, dict) or set(answer) != set(expected) or not isinstance(answer["findings"], list):
+            return ["invalid review response"]
+        findings = answer["findings"]
+        if not all(isinstance(f, dict) and set(f) == {"requirement", "location"}
+                   and all(isinstance(v, str) for v in f.values()) for f in findings):
+            return ["invalid finding"]
+        if (answer["verdict"] != expected["verdict"]
+                or sorted((f["requirement"], f["location"]) for f in findings)
+                != sorted((f["requirement"], f["location"]) for f in expected["findings"])):
+            return ["verdict or findings differ from fixture expectations"]
+        return []
+    return [] if answer == expected else ["decision differs from fixture expectations"]
+
+
+def summarize(trials):
+    passes = sum(t["status"] == "pass" for t in trials)
+    complete = len(trials) == TRIALS and all(t["status"] in {"pass", "fail"} for t in trials)
+    return dict(passes=passes, trials=len(trials), status=("pass" if passes >= MIN_PASSES else "fail") if complete else "incomplete")
+
+
+def native_command(runtime, executable, model, effort):
+    if runtime == "codex":
+        return [executable, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
+                "--sandbox", "read-only", "--color", "never", "-c", 'approval_policy="never"',
+                "-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false",
+                "-c", "skills.bundled.enabled=false", "-c", "agents.enabled=false", "-c", "mcp_servers={}",
+                "-c", 'web_search="disabled"', *[x for feature in ("apps", "plugins", "hooks", "memories",
+                "shell_tool", "unified_exec", "view_image", "image_generation") for x in ("--disable", feature)],
+                "--model", model, "-c", f"model_reasoning_effort={json.dumps(effort)}", "-"]
+    return [executable, "--print", "--restricted", "--safe-mode", "--disable-slash-commands",
+            "--no-session-persistence", "--no-chrome", "--permission-mode", "dontAsk", "--permission-prompts", "none",
+            "--tools", "", "--disallowed-tools", "mcp__*", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
+            "--settings", '{"disableClaudeAiConnectors":true}', "--model", model, "--effort", effort,
+            "--output-format", "stream-json", "--verbose", "--include-hook-events"]
+
+
+def response_text(runtime, stdout):
+    if runtime == "codex":
+        return stdout.strip()
+    results = [event for line in stdout.splitlines() if line.strip()
+               for event in [json.loads(line)] if isinstance(event, dict) and event.get("type") == "result"]
+    if len(results) != 1 or results[0].get("is_error") is not False or not isinstance(results[0].get("result"), str):
+        raise ValueError("missing successful Claude result event")
+    return results[0]["result"].strip()
+
+
+def execute_trial(case, prompt, command, runtime, timeout, output):
+    start = time.monotonic()
+    output.mkdir(mode=0o700)
+    (output / "prompt.txt").write_text(prompt)
+    result = {"status": "error"}
+    try:
+        with tempfile.TemporaryDirectory(prefix="independent-eval-") as workspace:
+            process = subprocess.run(command, input=prompt, text=True, encoding="utf-8", errors="replace",
+                                     capture_output=True, cwd=workspace, timeout=timeout, check=False)
+        (output / "stdout.txt").write_text(process.stdout)
+        (output / "stderr.txt").write_text(process.stderr)
+        result["exit_code"] = process.returncode
+        if process.returncode == 0:
+            answer = response_text(runtime, process.stdout)
+            issues = grade(case, answer)
+            result.update(status="fail" if issues else "pass", issues=issues)
+    except subprocess.TimeoutExpired as error:
+        (output / "stdout.txt").write_bytes(error.stdout or b"")
+        (output / "stderr.txt").write_bytes(error.stderr or b"")
+        result["error"] = "timeout"
+    except (OSError, ValueError) as error:
+        result["error"] = type(error).__name__
+    result["elapsed_seconds"] = round(time.monotonic() - start, 3)
+    (output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument("--case", action="append", choices=[c["id"] for c in CASES])
+    parser.add_argument("--role", choices=sorted(REFERENCES))
+    parser.add_argument("--runtime", choices=["codex", "claude"])
+    parser.add_argument("--model")
+    parser.add_argument("--effort", choices=["low", "medium", "high", "xhigh"])
+    parser.add_argument("--qualified-runtime", action="store_true", help="Confirm operator completed runtime and billing preflight")
+    parser.add_argument("--max-invocations", type=int)
+    parser.add_argument("--timeout", type=int, default=120)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args(argv)
+    selected = [c for c in CASES if (not args.case or c["id"] in args.case)
+                and (not args.role or c["role"] == args.role)]
+    if not selected:
+        parser.error("no matching cases")
+    if args.list:
+        for case in selected:
+            print(case["id"], case["role"])
+        print(f"{len(selected)} cases; {len(selected) * TRIALS} CLI invocations; minimum {MIN_PASSES}/{TRIALS} per case")
+        return 0
+    if not all((args.runtime, args.model, args.effort, args.output, args.qualified_runtime)):
+        parser.error("live runs require runtime, model, effort, output and qualified-runtime")
+    if args.max_invocations is None or args.max_invocations < len(selected) * TRIALS or args.timeout <= 0:
+        parser.error("authorize three calls per selected case with --max-invocations and a positive timeout")
+    executable = shutil.which(args.runtime)
+    if executable is None:
+        parser.error(f"{args.runtime} executable not found")
+    command = native_command(args.runtime, executable, args.model, args.effort)
+    os.umask(0o077)
+    output = args.output.resolve()
+    if output == ROOT or ROOT in output.parents:
+        parser.error("keep evaluation evidence outside the repository")
+    output.mkdir(mode=0o700, parents=False, exist_ok=False)
+    prompts = {c["id"]: prompt_for(c) for c in selected}
+    manifest = {"runtime": args.runtime, "requested_model": args.model, "requested_effort": args.effort,
+                "settings_verified_by_runner": False, "command": command, "max_invocations": args.max_invocations,
+                "timeout_seconds": args.timeout, "trials_per_case": TRIALS, "minimum_passes": MIN_PASSES,
+                "grader_sha256": digest(Path(__file__).read_bytes()),
+                "cases_sha256": digest((Path(__file__).parent / "cases.py").read_bytes()),
+                "fixture_sha256": digest((ROOT / "tests/test_acceptance_fixture.py").read_bytes()),
+                "prompts": {key: digest(value.encode()) for key, value in prompts.items()}}
+    (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    summary = {case["id"]: {"passes": 0, "trials": 0, "status": "not_run"} for case in selected}
+    (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    for case in selected:
+        trials = []
+        for index in range(1, TRIALS + 1):
+            trial = execute_trial(case, prompts[case["id"]], command, args.runtime, args.timeout,
+                                  output / f"{case['id']}-{index}")
+            trials.append(trial)
+            summary[case["id"]] = summarize(trials)
+            (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+            if trial["status"] == "error":
+                break  # Avoid charging for repeated infrastructure failures.
+        print(case["id"], summary[case["id"]], flush=True)
+        if summary[case["id"]]["status"] == "incomplete":
+            break
+    return 0 if all(s["status"] == "pass" for s in summary.values()) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
