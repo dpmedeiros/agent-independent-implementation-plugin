@@ -1,6 +1,7 @@
 """Offline checks for evaluation grading and execution accounting."""
 
 import copy
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -9,9 +10,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "evals"))
-import run as runner
-from cases import CASES
+from evals.prompts import __main__ as runner
+from evals.prompts.cases import CASES
 
 
 def scenario(requirement, records, key, value, replace, status, after):
@@ -35,6 +35,45 @@ GOOD_TESTS = [
 
 
 class EvaluationRunnerTests(unittest.TestCase):
+    def test_prompt_module_lists_all_cases_and_trial_budget_without_a_runtime(self):
+        result = subprocess.run(
+            [sys.executable, "-B", "-m", "evals.prompts", "--list"],
+            cwd=Path(__file__).resolve().parents[1], env={"PATH": ""},
+            text=True, capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        *cases, budget = result.stdout.splitlines()
+        self.assertEqual(len(cases), 24)
+        self.assertCountEqual(cases, [f"{case['id']} {case['role']}" for case in CASES])
+        self.assertEqual(budget, "24 cases; 72 CLI invocations; minimum 2/3 per case")
+
+    def test_manifest_identifies_the_prompt_grader_cases_and_executed_fixture(self):
+        reply = subprocess.CompletedProcess([], 0, stdout=json.dumps({"tests": GOOD_TESTS}), stderr="")
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            patch.object(runner.os, "umask"),
+            patch.object(runner.shutil, "which", return_value="mock-codex"),
+            patch.object(runner.subprocess, "run", return_value=reply) as invoke,
+            patch("builtins.print"),
+        ):
+            output = Path(folder) / "results"
+            status = runner.main([
+                "--case", "acceptance-author", "--runtime", "codex", "--model", "mock", "--effort", "high",
+                "--qualified-runtime", "--max-invocations", "3", "--output", str(output),
+            ])
+            self.assertEqual(status, 0)
+            self.assertEqual(invoke.call_count, 3)
+            manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+            prompt = (output / "acceptance-author-1/prompt.txt").read_bytes()
+            self.assertEqual(manifest["prompts"]["acceptance-author"], hashlib.sha256(prompt).hexdigest())
+
+        sources = {"fixture_sha256": "fixture.py", "cases_sha256": "cases.py", "grader_sha256": "__main__.py"}
+        package = Path(__file__).resolve().parents[1] / "evals/prompts"
+        for key, name in sources.items():
+            with self.subTest(source=name):
+                self.assertTrue((package / name).is_file(), name)
+                self.assertEqual(manifest[key], hashlib.sha256((package / name).read_bytes()).hexdigest())
+
     def test_author_must_distinguish_correct_and_defective_behavior(self):
         self.assertEqual(runner.grade_author({"tests": GOOD_TESTS}), [])
         bad = copy.deepcopy(GOOD_TESTS)

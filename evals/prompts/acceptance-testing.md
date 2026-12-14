@@ -4,7 +4,9 @@ Use these cases with the [acceptance testing procedure](../../skills/independent
 
 ## Native behavioral controls
 
-Run `python3 -m unittest discover -s tests -p test_acceptance_fixture.py -v` without a model. The [synthetic fixture](../test_acceptance_fixture.py) checks a small in-memory record API. It deliberately does not simulate durable storage, real concurrency or runtime isolation.
+Run `python3 -B -m unittest discover -s tests -p test_acceptance_fixture.py -v` without a model.
+The [fixture tests](../../tests/test_acceptance_fixture.py) exercise the [in-memory record API](fixture.py).
+They cover sequential operations in memory. Durable storage, concurrency and runtime isolation require separate checks.
 
 The baseline supports adding records. Duplicate keys and invalid input leave existing state unchanged. The authorized change adds replacement of existing records. Replacement of missing keys or invalid values must fail without altering state. A blank key or whitespace-only value is invalid.
 
@@ -16,7 +18,7 @@ These tests qualify the fixture and its reference assertions. They do not demons
 
 The shared runner evaluates the author's declarative test scenarios against the synthetic implementations and grades coordination decisions for the cases below. It does not execute model-generated code, dispatch real engineering roles or verify their filesystem isolation. The following full-workflow checks remain necessary for a later tool-enabled evaluation.
 
-Give the author only the behavioral contract, approved scope, baseline function and applicable project conventions. Stage them in a disposable checkout with an agreed callable interface. Do not stage the entire fixture file: it includes the reference solution, hidden variants and grading assertions. Keep those inputs and evidence outside the agent's writable scope. Record actual read restrictions if visibility isolation is part of the trial.
+Give the author only the behavioral contract, approved scope, baseline function and applicable project conventions. Stage them in a disposable checkout with an agreed callable interface. The full fixture includes the reference solution and hidden variants. Keep it and the grading assertions outside the author's workspace. Record actual read restrictions if visibility isolation is part of the trial.
 
 Freeze the authored suite and run it against the baseline, correct variant and each defective variant with the same test inventory and execution conditions. Grade the expected behavioral failures separately from errors, skips and timeouts. Check the actual changed paths and test identities. A suite that rejects correct behavior, misses a designated violation or modifies production code does not qualify for that case.
 
