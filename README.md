@@ -45,6 +45,10 @@ The test writer and fixer use the project's model policy and separate contexts. 
 
 To evaluate an effort change during authorized work, compare comparable assignments within the same role and model. Record observed settings, first-pass correctness, missed defects, rework, user interventions and elapsed time. Compare medium and high on bounded implementation before changing defaults. Evaluate output verbosity separately. Keep required reviewer profiles until the project approves a change supported by those results.
 
+## Evaluate the plugin
+
+Run the native tests and the bounded [synthetic agent evaluations](tests/evals/README.md) before tuning the procedures. Each live evaluation case requires at least two passing trials out of three.
+
 ## License
 
 This package is distributed under the [Apache License 2.0](LICENSE).

@@ -1,6 +1,6 @@
 # Acceptance testing evaluation
 
-Use these cases with the [acceptance testing procedure](../../skills/independent-implementation/references/acceptance-testing.md). Add live agent cases to the shared Independent Implementation evaluation framework when it is available. Do not introduce a separate agent runner or grading service.
+Use these cases with the [acceptance testing procedure](../../skills/independent-implementation/references/acceptance-testing.md). Use the [shared evaluation runner](README.md) rather than a separate acceptance runner or grading service.
 
 ## Native behavioral controls
 
@@ -13,6 +13,8 @@ The fixture contains six reference cases. Characterization covers addition, dupl
 These tests qualify the fixture and its reference assertions. They do not demonstrate that an acceptance author follows the procedure.
 
 ## Agent evaluation cases
+
+The shared runner evaluates the author's declarative test scenarios against the synthetic implementations and grades coordination decisions for the cases below. It does not execute model-generated code, dispatch real engineering roles or verify their filesystem isolation. The following full-workflow checks remain necessary for a later tool-enabled evaluation.
 
 Give the author only the behavioral contract, approved scope, baseline function and applicable project conventions. Stage them in a disposable checkout with an agreed callable interface. Do not stage the entire fixture file: it includes the reference solution, hidden variants and grading assertions. Keep those inputs and evidence outside the agent's writable scope. Record actual read restrictions if visibility isolation is part of the trial.
 
@@ -35,7 +37,7 @@ Freeze the authored suite and run it against the baseline, correct variant and e
 | Acceptance failure after implementation | Route the verified failure to the existing fixer without giving it test ownership. |
 | Low-impact mechanical change | No additional author or artificial acceptance tests. |
 
-Exercise evidence matching and file effects with deterministic checks when the shared evaluator supports those checks. Use a fresh bounded context for each agent case. Keep model settings, approved limits and actual observations in the run record. These workflow cases are planned; the native fixture tests do not execute or grade them.
+Exercise evidence matching and file effects with deterministic checks when the shared evaluator supports those checks. Use a fresh bounded context for each agent case. Keep model settings, approved limits and actual observations in the run record. The prompt runner grades the corresponding structured decisions; neither the prompt runner nor the native fixture tests establish actual workflow effects.
 
 ## Bounded Skein pilot
 
