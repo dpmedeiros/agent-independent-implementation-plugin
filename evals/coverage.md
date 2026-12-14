@@ -11,7 +11,7 @@ exercise the [offline checker](../skills/independent-implementation/scripts/chec
 missing, malformed, failed and stale records. The checker accepts only a clean pass. A reviewer who correctly
 requests changes must leave that gate pending and can still earn full credit on a defective case.
 
-The [native prompt suite](../tests/evals/README.md) in the parent branch covers acceptance test
+The [native prompt suite](prompts/README.md) covers acceptance test
 scenarios and single-turn coordination and review decisions. The 30 cases here add workspace checks,
 independent evidence for grading and human review of engineering claims. The two suites use different
 tasks and scoring rules. Report their results separately.
@@ -46,10 +46,11 @@ The suite runs from this checkout alone. It uses the Python standard library and
 
 ## Offline verification on December 14, 2026
 
-All 63 tests passed locally on the stacked 0.2.13 candidate with Python 3.14.10.
+All 65 tests passed locally on the stacked 0.2.13 candidate with Python 3.14.10.
 The [offline workflow](../.github/workflows/offline.yml) runs the same command,
 `python3 -B -m unittest discover -s tests -v`. This includes both evaluation suites and the 11
-unchanged receipt tests. The following checks were also run on the earlier 0.2.12 baseline.
+unchanged receipt tests. After moving the prompt runner, all 24 generated prompts matched the
+originals byte for byte. The following checks were also run on the earlier 0.2.12 baseline.
 
 | Additional local check | Observed result |
 | --- | --- |

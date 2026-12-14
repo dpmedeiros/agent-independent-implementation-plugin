@@ -1,20 +1,23 @@
-# Evaluate an engineering role
+# Evaluate Independent Implementation
 
-Use these cases to find out whether a reviewer catches an actual defect, a test exposes it or a change
-fixes it. The [coverage matrix](coverage.md) records trial results and pending work. The tools here prepare
-inputs and grade saved work offline. They have no provider client, credentials or model launch command.
+Choose a suite based on the evidence you need. Both listing commands run offline from the plugin root.
 
-The separate [native prompt runner](../tests/evals/README.md) uses its own 24 cases and grading rules.
-Keep the two suites' results separate. A successful engineering trial requires a human decision on the
-evidence. Count at least two successful trials out of three before marking a case as passing.
+| Goal | Suite | List cases |
+| --- | --- | --- |
+| Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [24 prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
+| Check engineering decisions and actual workspace changes against the requirements. | [30 engineering cases](coverage.md) | `python3 -B -m evals list --held-out` |
 
-## Check the suite locally
+Omit `--held-out` to list only the 26 engineering cases available for tuning. The prompt runner can
+launch authorized live trials. The engineering commands below prepare inputs and grade saved work offline.
+Keep the results separate because the suites use different scoring rules. Each case requires at least
+two successes in three trials. Engineering success requires a human decision on the evidence.
+
+## Check both suites locally
 
 Run from the plugin root with Python 3.11 or later. CI runs the same discovery command.
 
 ```sh
 python3 -B -m unittest discover -s tests -v
-python3 -B -m evals list
 ```
 
 The tests use synthetic responses, runtime records and human decisions. A green test run tells you the
@@ -27,7 +30,7 @@ required value. The test succeeds only if grading records a missed defect and ze
 python3 -B -m unittest discover -s tests -p test_evaluations.py -k wrong_verdict -v
 ```
 
-## Prepare one trial
+## Prepare one engineering trial
 
 Use a trusted copy of the evaluator. Keep that copy fixed across both arms of an experiment.
 This example uses an invented model name to try preparation offline.

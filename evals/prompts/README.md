@@ -1,10 +1,11 @@
-# Evaluate Independent Implementation
+# Run the prompt evaluations
 
-Run the deterministic controls first:
+Run these offline checks from the plugin root. See the [evaluation guide](../README.md) for the
+engineering cases and their separate grading procedure.
 
 ```sh
-python3 -m unittest discover -s tests -v
-python3 tests/evals/run.py --list
+python3 -B -m unittest discover -s tests -v
+python3 -B -m evals.prompts --list
 ```
 
 The prompt evaluation suite contains 24 synthetic cases: one acceptance author assignment, 14 coordination decisions and nine design, implementation or integration review scenarios. It loads the applicable plugin guidance from the current checkout. The acceptance author returns declarative test scenarios, which the native fixture executes against correct, baseline and defective implementations. Review and coordination responses use a fixed structured rubric. See [acceptance testing cases](acceptance-testing.md).
@@ -16,7 +17,7 @@ Use an authenticated Codex or Claude Code CLI. Before invoking the runner, quali
 Start with a single case in three fresh sessions. Set MODEL and EFFORT to the approved evaluation settings and choose a new evidence directory outside the repository:
 
 ```sh
-python3 tests/evals/run.py --case acceptance-author \
+python3 -B -m evals.prompts --case acceptance-author \
   --runtime codex --model "$MODEL" --effort "$EFFORT" \
   --qualified-runtime --max-invocations 3 \
   --timeout 120 --output /tmp/independent-author-eval-01

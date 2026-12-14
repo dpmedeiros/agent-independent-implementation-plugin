@@ -7,18 +7,14 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 
-from cases import CASES, DECISION_FORMAT, REFERENCES, REVIEW_FORMAT
+from .cases import CASES, DECISION_FORMAT, REFERENCES, REVIEW_FORMAT
+from .fixture import baseline, correct, duplicate_regression, missing_key_regression, partial_failure
 
 ROOT = Path(__file__).resolve().parents[2]
 REFS = ROOT / "skills/independent-implementation/references"
-sys.path.insert(0, str(ROOT / "tests"))
-from test_acceptance_fixture import (  # noqa: E402
-    baseline, correct, duplicate_regression, missing_key_regression, partial_failure,
-)
 
 TRIALS = 3
 MIN_PASSES = 2
@@ -242,8 +238,8 @@ def main(argv=None):
                 "settings_verified_by_runner": False, "command": command, "max_invocations": args.max_invocations,
                 "timeout_seconds": args.timeout, "trials_per_case": TRIALS, "minimum_passes": MIN_PASSES,
                 "grader_sha256": digest(Path(__file__).read_bytes()),
-                "cases_sha256": digest((Path(__file__).parent / "cases.py").read_bytes()),
-                "fixture_sha256": digest((ROOT / "tests/test_acceptance_fixture.py").read_bytes()),
+                "cases_sha256": digest(Path(__file__).with_name("cases.py").read_bytes()),
+                "fixture_sha256": digest(Path(__file__).with_name("fixture.py").read_bytes()),
                 "prompts": {key: digest(value.encode()) for key, value in prompts.items()}}
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     summary = {case["id"]: {"passes": 0, "trials": 0, "status": "not_run"} for case in selected}
