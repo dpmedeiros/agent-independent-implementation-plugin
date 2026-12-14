@@ -11,7 +11,7 @@ If assigned a role, perform only that step and return its evidence to the coordi
 
 Read the governing requirements, current work record or request, and project rules. Follow the project's role procedure before writing code or dispatching an agent who can write code. Where the project leaves a step unspecified, use this skill. Recheck authorization before expanding the scope. Apply the project's approval and publication rules separately.
 
-- For a coding task, use the [implementation and fix procedure](references/implement-behavior.md) for test writing, initial production work, and subsequent fixes.
+- For a coding task, use the [implementation and fix procedure](references/implement-behavior.md). Assess [independent acceptance coverage](references/acceptance-testing.md#determine-applicability) before production implementation.
 - For a delegated design, use the [design procedure](references/delegate-design.md).
 - For a delegated defect investigation, use the [defect investigation procedure](references/investigate-defect.md).
 - When a project or user requires an independent review, use the [review procedure](references/review.md) to choose the reviewer, qualify the runner, and verify the verdict.

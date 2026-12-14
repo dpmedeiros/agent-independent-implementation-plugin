@@ -2,13 +2,13 @@
 
 ## Keep the coding roles independent
 
-The test writer owns tests and expected results throughout the work. Send every disputed test or expected result back to that agent with the governing specification evidence.
+The development test writer owns development tests and expected results throughout the work. The independent acceptance author owns the protected acceptance suite. Send disputed tests or expectations to their respective author with governing specification evidence.
 
 Reuse the assigned test writer, implementer, and fixer for their respective roles across cycles. If replacement is needed, carry its scope and evidence to a fresh agent that has held none of the other roles. If a required agent is unavailable, name the missing role and the blocked step. Continue only work that can meet the applicable role and approval requirements.
 
 ## Implement one behavior
 
-Confirm the authorized behavior, target checkout, relevant baseline, and required verification before assigning writers. Sequence edits to the same behavior so the verified evidence still applies when the next agent starts.
+Confirm the authorized behavior, target checkout, relevant baseline, and required verification before assigning writers. Sequence edits to the same behavior so the verified evidence still applies when the next agent starts. At the implementation-unit level, assess [independent acceptance coverage](acceptance-testing.md#determine-applicability) and establish any required frozen suite before assigning production changes. The development test writer may work concurrently with the acceptance author under the [assignment rules](acceptance-testing.md#assign-the-author).
 
 Use test-driven development for each behavior change. Write and run the test first, verify that it fails for the expected reason, then implement and rerun it.
 
@@ -17,4 +17,6 @@ Use test-driven development for each behavior change. Write and run the test fir
 3. Give the **implementer** the verified failure and authorized scope. As implementer, change production code within that scope and return the candidate revision or digest, the test result, and any blocker. As coordinator, verify the candidate identity, command, selected tests, actual test count and result in the receipt. Reuse a qualifying result while source (including local edits), dependencies, toolchain, configuration and relevant environment match. Rerun the affected checks if inputs changed, evidence is insufficient or independent execution is required.
 4. If a correction exposes another failure in the same operation or adds a layer of validation or recovery, follow the project's design procedure or [reopen the design](https://github.com/dpmedeiros/agent-design-walkthrough-plugin/blob/7da9ec74cab1ccb08c0ccfbcc5b4299ebbf77b17/skills/architectural-reduction-review/references/reopen-during-implementation.md) before assigning another fix. Assign subsequent production corrections to the **fixer**, including corrections arising from failed checks and review findings. Before any behavior-changing correction, verify a test that fails on the candidate for the expected reason. Reuse an existing test that demonstrates the failure. Obtain authorization before expanding scope. Give the fixer the failure evidence, candidate, and governing specification. Rerun affected checks after each correction.
 
-For behavior-preserving changes, use the project's applicable checks and role requirements. Keep each result tied to the revision or worktree state tested.
+For behavior-preserving changes, use the project's applicable checks and role requirements, including any required characterization coverage. Keep each result tied to the revision or worktree state tested.
+
+Before the final implementation review or delivery handoff, [verify the protected acceptance suite](acceptance-testing.md#verify-the-candidate) when applicable. Use its demonstrated failures in the existing correction procedure. Recheck affected acceptance evidence after a correction or integration.
