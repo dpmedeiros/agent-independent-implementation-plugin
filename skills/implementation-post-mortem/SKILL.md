@@ -22,6 +22,8 @@ Trace each material problem to the earliest decision, instruction, or condition 
 - Lost context after compaction or handoff, confusion about priorities, or drift from the user's goal. Identify the requirement or decision that dropped out and where it mattered.
 - Execution problems such as repeated retries, tooling or environment constraints, or a mismatch between the assignment and the effective model or reasoning effort.
 
+When a defect survives an earlier check, trace the governing requirement through the scenario, fixture, assertion and execution result to the first detection. Identify the earliest gap the evidence supports, such as an omitted combination of conditions, an assertion that could not distinguish outcomes, a skipped or mismatched run, or a later change that invalidated the result.
+
 Support observations with short references to the record. Label inferred causes and competing explanations when the evidence cannot decide between them. Preserve useful checks and decisions when proposing changes. If the evidence shows no material problem, say so and close the review.
 
 ## Offer follow-up options
@@ -33,4 +35,4 @@ Recommend the smallest change that addresses each supported cause. Prefer shared
 - For specification or context problems, propose the smallest change to the requirements, handoff, or checkpoint that would have prevented the observed problem.
 - For environment, model, or reasoning effort problems, propose a fix or a controlled comparison for a similar assignment. Use the effective settings from the run when available and identify what should improve.
 
-Present a short, numbered list in priority order. For each option, give the cause it addresses, the source or setting it would change, who can make the change, and how to verify the improvement. Offer to **apply selected options**, **write a plan for selected options**, or **defer**. A plan identifies the edits, dependencies, and verification before implementation. Wait for the user's selection before changing anything.
+Present a short, numbered list in priority order. For each option, give the cause it addresses, the source or setting it would change, who can make the change, and how to verify the improvement. Group repeated causes and rank options by the risk or rework they could prevent and the effort required. Use recorded failing and passing cases or a controlled replay to check whether the proposed earlier step would have caught a representative problem. Mark untested proposals accordingly. Carry forward existing authorization for follow-up work. When the user has left the choice open, offer to **apply selected options**, **write a plan for selected options**, or **defer**, then wait for their selection. A plan identifies the edits, dependencies and verification before implementation.

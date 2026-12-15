@@ -29,6 +29,8 @@ Map tests to applicable requirements and acceptance criteria. Prefer externally 
 - **Characterization and regression:** identify existing guarantees affected by the change. Use governing contracts and observations of baseline behavior. Cover relevant failure, recovery, compatibility and state effects. Report discrepancies between required and observed behavior to the coordinator; do not turn a defect into a required guarantee.
 - **Acceptance:** test the new or changed behavior, including success, boundary conditions, failures and recovery. Reuse existing tests where they distinguish the required outcomes.
 
+For each material decision, identify the prior states, transitions, boundaries and interacting conditions that change the expected outcome. Choose representative cases that distinguish those outcomes and check both the required result and prohibited side effects. Reuse existing cases that establish the same behavior. For example, when one decision depends on several histories, include a case where only one history satisfies its prerequisite.
+
 Identify obligations that cannot be meaningfully tested before implementation. Freeze their expected results, planned checks and any test source that can already be written. Name the prerequisite that prevents execution and the verification needed when it becomes available. For obligations that cannot be automated, identify the observable check and evidence required. Resolve ambiguous or conflicting requirements with the authorized owner rather than choosing new behavior.
 
 ## Verify the baseline and freeze expectations
@@ -60,6 +62,8 @@ Demonstrate that new or materially changed acceptance coverage accepts correct b
 For newly covered high-impact characterization guarantees or other material coverage without qualifying defect-detection evidence, select a bounded representative regression or missing-behavior variant for each distinct material risk. Run synthetic variants in disposable checkouts, never in the delivery candidate. Confirm the expected test executes and fails for the specific violated behavior. A compile error, missing test, timeout or unrelated failure does not establish effectiveness.
 
 Establish a correct-behavior pass on a known-correct variant, baseline or verified candidate as applicable. Record the tested variant, suite and relevant assertions and outcomes. An always-passing test or one that rejects correct behavior does not qualify. Reuse matching evidence; exhaustive mutation testing is not required. If a meaningful check is infeasible, record the gap and the owner's disposition rather than reporting effectiveness as established.
+
+After the complete applicable suite passes, consider a separate, optional mutation phase for important changed decisions. Use a bounded set of representative faults in a disposable checkout, such as accepting a value immediately beyond a limit. Follow the evidence rules above. Report meaningful survivors as coverage gaps, and distinguish them from equivalent mutations or invalid runs. Record the clean candidate and stop at the agreed time or scope limit.
 
 ## Correct disputed expectations
 
