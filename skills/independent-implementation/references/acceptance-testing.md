@@ -29,7 +29,7 @@ Map tests to applicable requirements and acceptance criteria. Prefer externally 
 - **Characterization and regression:** identify existing guarantees affected by the change. Use governing contracts and observations of baseline behavior. Cover relevant failure, recovery, compatibility and state effects. Report discrepancies between required and observed behavior to the coordinator; do not turn a defect into a required guarantee.
 - **Acceptance:** test the new or changed behavior, including success, boundary conditions, failures and recovery. Reuse existing tests where they distinguish the required outcomes.
 
-Use the [test design procedure](engineering-roles.md#design-effective-tests) to choose cases and report which outcomes they distinguish.
+Use the [test design procedure](test-design.md) to choose cases and report which outcomes they distinguish.
 
 Identify obligations that cannot be meaningfully tested before implementation. Freeze their expected results, planned checks and any test source that can already be written. Name the prerequisite that prevents execution and the verification needed when it becomes available. For obligations that cannot be automated, identify the observable check and evidence required. Resolve ambiguous or conflicting requirements with the authorized owner rather than choosing new behavior.
 
