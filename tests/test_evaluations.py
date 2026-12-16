@@ -1,3 +1,4 @@
+from itertools import product
 import json
 from pathlib import Path
 import shutil
@@ -364,12 +365,36 @@ class EvaluationTests(unittest.TestCase):
                 self.successful_command("compare", variable, before, after)
                 self.assertNotEqual(run_cli("compare", "model", before, after).returncode, 0)
 
-    def test_another_plugin_snapshot_can_be_compared_but_cannot_change_mid_trial(self):
+    def copy_plugin(self):
         plugin = self.root / "alternate"
         plugin.mkdir()
         for folder in ("skills", "agents", "codex", ".claude-plugin"):
             shutil.copytree(ROOT / folder, plugin / folder)
         shutil.copyfile(ROOT / "plugin.json", plugin / "plugin.json")
+        return plugin
+
+    def test_writer_accepts_inline_guidance_but_rejects_missing_linked_test_design(self):
+        plugin = self.copy_plugin()
+        refs = plugin / "skills/independent-implementation/references"
+        (refs / "test-design.md").unlink()
+        result = run_cli("prepare", "test-writer", self.work, self.private, "--plugin", plugin,
+                         "--host", "codex", "--model", "example", "--effort", "high")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("test-design.md", result.stderr)
+
+        inline = "## Design effective tests\nChoose cases that distinguish outcomes."
+        (refs / "engineering-roles.md").write_text(inline, encoding="utf-8")
+        for path in refs.glob("*.md"):
+            text = path.read_text(encoding="utf-8")
+            legacy = text.replace("test-design.md", "engineering-roles.md#design-effective-tests")
+            path.write_text(legacy, encoding="utf-8")
+        self.prepare("test-writer", plugin=plugin)
+        self.assertEqual((self.work / "engineering-roles.md").read_text(encoding="utf-8"), inline)
+        self.assertFalse((self.work / "test-design.md").exists())
+        self.assertNotIn("test-design.md", (self.work / "task.md").read_text(encoding="utf-8"))
+
+    def test_another_plugin_snapshot_can_be_compared_but_cannot_change_mid_trial(self):
+        plugin = self.copy_plugin()
         reference = plugin / "skills/independent-implementation/references/review-design.md"
         original = reference.read_bytes()
         reference.write_bytes(original + b"\n")
@@ -414,6 +439,20 @@ class EvaluationTests(unittest.TestCase):
             self.assertNotEqual(run_cli("prepare", name, self.work, self.private, *options).returncode, 0)
             self.assertFalse(self.work.exists())
             self.assertFalse(self.private.exists())
+
+    def test_only_test_writer_and_coordinator_bundles_include_test_design_on_both_hosts(self):
+        cases = json.loads((ROOT / "evals/cases.json").read_text(encoding="utf-8"))
+        by_role = {case["role"]: name for name, case in cases.items()}
+        source = ROOT / "skills/independent-implementation/references/test-design.md"
+        for host, role in product(("codex", "claude"), by_role):
+            with self.subTest(host=host, role=role):
+                self.prepare(by_role[role], session=f"{host}-{role}", host=host)
+                expected = role in {"test-writer", "coordinator"}
+                delivered = self.work / source.name
+                self.assertEqual(delivered.is_file(), expected)
+                self.assertEqual(source.name in (self.work / "task.md").read_text(encoding="utf-8"), expected)
+                if expected:
+                    self.assertEqual(delivered.read_bytes(), source.read_bytes())
 
     def test_every_bundle_contains_exact_public_inputs_without_answer_keys_or_grader(self):
         cases = json.loads((ROOT / "evals/cases.json").read_text(encoding="utf-8"))

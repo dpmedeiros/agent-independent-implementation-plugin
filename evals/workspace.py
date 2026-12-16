@@ -58,7 +58,11 @@ def instructions(plugin, role, host):
     paths.extend(plugin / SKILL / "references" / f"{name}.md" for name in ("engineering-roles", *REFERENCES[role]))
     if role in ("implementer", "designer", "defect-investigator"):
         paths.append(plugin / (f"agents/{role}.md" if host == "claude" else f"codex/agents/{role}.toml"))
-    return {path.name: path.read_bytes() for path in paths}
+    trusted = {path.name: path.read_bytes() for path in paths}
+    # Older plugin snapshots include the test design guidance inline.
+    if role in ("test-writer", "coordinator") and any(b"](test-design.md)" in data for data in trusted.values()):
+        trusted["test-design.md"] = (plugin / SKILL / "references" / "test-design.md").read_bytes()
+    return trusted
 
 
 def prompt(case, trusted, candidate, criteria):

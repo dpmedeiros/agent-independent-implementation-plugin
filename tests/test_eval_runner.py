@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -139,6 +140,17 @@ class EvaluationRunnerTests(unittest.TestCase):
             self.assertEqual(result["status"], "error")
             self.assertEqual((path / "stdout.txt").read_bytes(), b"partial")
             self.assertEqual((path / "stderr.txt").read_bytes(), b"diagnostic")
+
+    def test_only_acceptance_author_and_coordinator_prompts_include_test_design(self):
+        marker = "Synthetic test design procedure"
+        with tempfile.TemporaryDirectory() as folder:
+            refs = shutil.copytree(runner.REFS, Path(folder) / "references")
+            (refs / "test-design.md").write_text(marker, encoding="utf-8")
+            with patch.object(runner, "REFS", refs):
+                for case in CASES:
+                    with self.subTest(case=case["id"]):
+                        expected = case["role"] in {"acceptance-author", "coordinator"}
+                        self.assertEqual(marker in runner.prompt_for(case), expected)
 
     def test_prompt_excludes_private_expected_review_output_and_fixture_implementations(self):
         with tempfile.TemporaryDirectory() as folder:
