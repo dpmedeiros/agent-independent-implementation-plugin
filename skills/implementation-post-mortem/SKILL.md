@@ -30,6 +30,8 @@ Support observations with short references to the record. Label inferred causes 
 
 Recommend the smallest change that addresses each supported cause. Prefer shared guidance when the same rule would help across projects. Use repo guidance for constraints or conventions that belong to that repo.
 
+Put each fix where every session and user that meets the cause will load it: a skill, an agent instruction, project or shared guidance, a hook, or tool configuration. Don't propose agent memory as the fix. Memory reaches only the current user's later sessions, and it drifts from the source it describes. Reserve memory for a fact about the user that no shared source can hold.
+
 - For a skill or agent instruction the user can edit, identify its authoritative source, such as a user-owned marketplace repository, and propose the exact behavior to change there.
 - For an installed third-party skill, check whether a supported, scoped override, disablement, or uninstall is available and what other workflows would be affected. If the source belongs to someone else, consider an upstream report or a replacement.
 - For specification or context problems, propose the smallest change to the requirements, handoff, or checkpoint that would have prevented the observed problem.

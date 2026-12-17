@@ -1,6 +1,6 @@
 {
   "name": "independent-implementation",
-  "version": "0.2.17",
+  "version": "0.2.18",
   "description": "Coordinate independent test writing, production implementation, fixes, and review. Run post-mortems after implementation.",
   "author": {
     "name": "Daniel Medeiros"
