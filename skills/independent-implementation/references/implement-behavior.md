@@ -1,5 +1,9 @@
 # Implement and fix code
 
+## Recover from an early edit
+
+If you edited code, tests, scripts, hooks or build configuration before loading this skill, stop editing. Save only your own edits aside, as a patch file or a stash of those paths, so other uncommitted work stays in place. Restore those paths to the baseline. Don't give the saved edits to the test writer or implementer as the expected solution, because each role derives its work from the requirements. Report the deviation with the unit's evidence, then follow this procedure from the first step.
+
 ## Keep the coding roles independent
 
 The development test writer owns development tests and expected results throughout the work. The independent acceptance author owns the protected acceptance suite. Send disputed tests or expectations to their respective author with governing specification evidence.
