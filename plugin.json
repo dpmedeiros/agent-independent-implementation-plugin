@@ -11,7 +11,7 @@
     "com.openai": {
       "interface": {
         "displayName": "Independent Implementation",
-        "shortDescription": "Coordinate independent coding roles",
+        "shortDescription": "Assign independent coding work",
         "category": "Productivity"
       }
     }
