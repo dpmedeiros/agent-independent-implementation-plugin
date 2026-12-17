@@ -7,7 +7,7 @@ description: Use for every coding task, before the first edit to code, tests, sc
 
 ## Choose the task
 
-If assigned a role, perform only that step and return its evidence to the coordinator. The coordinator assigns separate agents in distinct contexts for test writing, initial production work and subsequent fixes.
+If assigned a role, perform only that step and return its evidence to the coordinator. The coordinator assigns separate agents in distinct contexts for test writing, production work and subsequent fixes.
 
 Before editing code, each writer applies the [coding standards](references/implement-behavior.md#coding-standards) within their assigned scope.
 
