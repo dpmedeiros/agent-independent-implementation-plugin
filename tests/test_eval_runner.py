@@ -305,6 +305,11 @@ class FencedResponseTests(unittest.TestCase):
             with self.subTest(raw=raw):
                 self.assertEqual(runner.grade(self.decision, raw), INVALID_JSON)
 
+    def test_whitespace_between_the_tag_and_the_newline_is_invalid_json(self):
+        for opening in ["```json \n", "```json\t\n", "``` \n"]:
+            with self.subTest(opening=opening):
+                self.assertEqual(runner.grade(self.decision, opening + self.answer() + "\n```"), INVALID_JSON)
+
     def test_raw_newline_inside_a_json_string_is_invalid_json_with_or_without_a_fence(self):
         gate = self.decision["expected"]["gate"]
         body = json.dumps({**self.decision["expected"], "gate": gate + "\n"}).replace("\\n", "\n")
