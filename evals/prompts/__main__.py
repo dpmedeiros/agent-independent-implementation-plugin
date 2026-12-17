@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -20,6 +21,7 @@ TRIALS = 3
 MIN_PASSES = 2
 FIELDS = {"requirement", "category", "records", "key", "value", "replace",
           "expected_status", "expected_records"}
+FENCED_RESPONSE = re.compile(r"```(?:json)?\n(.*)\n```", re.DOTALL | re.IGNORECASE)
 
 
 def digest(data):
@@ -35,8 +37,14 @@ def unique_object(pairs):
     return result
 
 
+def unfence(raw):
+    """Return the body of a response that is exactly one Markdown code fence, else the response unchanged."""
+    match = FENCED_RESPONSE.fullmatch(raw.strip())
+    return match.group(1) if match else raw
+
+
 def parse_response(raw):
-    return json.loads(raw, object_pairs_hook=unique_object)
+    return json.loads(unfence(raw), object_pairs_hook=unique_object)
 
 
 def prompt_for(case):

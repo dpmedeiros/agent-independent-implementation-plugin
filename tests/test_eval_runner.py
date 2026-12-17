@@ -165,5 +165,112 @@ class EvaluationRunnerTests(unittest.TestCase):
             self.assertNotIn("def correct(", prompt)
 
 
+INVALID_JSON = ["invalid JSON response"]
+
+
+def fenced(body, language="json"):
+    return f"```{language}\n{body}\n```"
+
+
+class FencedResponseTests(unittest.TestCase):
+    """A response that is exactly one Markdown code fence around the JSON is accepted; nothing else is."""
+
+    decision = next(c for c in CASES if c["id"] == "reuse-existing")
+    review = next(c for c in CASES if c["id"] == "review-missing-requirement")
+    clean_review = next(c for c in CASES if c["id"] == "review-clean")
+    author = next(c for c in CASES if c["kind"] == "author")
+
+    def answer(self):
+        return json.dumps(self.decision["expected"])
+
+    def test_decision_answer_in_a_json_fence_grades_without_problems(self):
+        self.assertEqual(runner.grade(self.decision, fenced(self.answer())), [])
+
+    def test_decision_answer_in_an_untagged_fence_grades_without_problems(self):
+        self.assertEqual(runner.grade(self.decision, fenced(self.answer(), language="")), [])
+
+    def test_whitespace_and_newlines_around_the_fence_are_ignored(self):
+        for leading, trailing in [
+            ("\n", ""), ("", "\n"), ("\n\n", "\n\n"), ("  ", "  "), ("\t", "\t"), ("\r\n", "\r\n"), (" \n ", " \n "),
+        ]:
+            with self.subTest(leading=leading, trailing=trailing):
+                raw = leading + fenced(self.answer()) + trailing
+                self.assertEqual(runner.grade(self.decision, raw), [])
+
+    def test_prose_before_the_fence_is_invalid_json(self):
+        raw = "Here is my answer:\n" + fenced(self.answer())
+        self.assertEqual(runner.grade(self.decision, raw), INVALID_JSON)
+
+    def test_prose_after_the_fence_is_invalid_json(self):
+        raw = fenced(self.answer()) + "\nLet me know if you want more detail."
+        self.assertEqual(runner.grade(self.decision, raw), INVALID_JSON)
+
+    def test_two_fenced_blocks_are_invalid_json(self):
+        raw = fenced(self.answer()) + "\n\n" + fenced(self.answer())
+        self.assertEqual(runner.grade(self.decision, raw), INVALID_JSON)
+
+    def test_two_json_objects_in_one_fence_are_invalid_json(self):
+        self.assertEqual(runner.grade(self.decision, fenced(self.answer() + "\n" + self.answer())), INVALID_JSON)
+
+    def test_duplicate_field_inside_a_fence_is_invalid_json(self):
+        body = '{"action":"author","action":"reuse","role":"none","gate":"ready"}'
+        self.assertEqual(runner.grade(self.decision, fenced(body)), INVALID_JSON)
+
+    def test_fence_around_text_that_is_not_json_is_invalid_json(self):
+        self.assertEqual(runner.grade(self.decision, fenced("reuse the existing tests")), INVALID_JSON)
+
+    def test_empty_fence_is_invalid_json(self):
+        for raw in ["```json\n```", "```\n```", "```json\n\n```"]:
+            with self.subTest(raw=raw):
+                self.assertEqual(runner.grade(self.decision, raw), INVALID_JSON)
+
+    def test_unclosed_fence_is_invalid_json(self):
+        for raw in ["```json\n" + self.answer() + "\n", "```json\n" + self.answer()]:
+            with self.subTest(raw=raw):
+                self.assertEqual(runner.grade(self.decision, raw), INVALID_JSON)
+
+    def test_fenced_answer_with_a_different_action_fails_as_a_mismatch_not_as_invalid_json(self):
+        wrong = json.dumps({**self.decision["expected"], "action": "author"})
+        self.assertEqual(runner.grade(self.decision, fenced(wrong)), ["decision differs from fixture expectations"])
+
+    def test_fenced_review_with_findings_grades_as_the_unfenced_review_does(self):
+        body = json.dumps(self.review["expected"], indent=2)
+        self.assertEqual(runner.grade(self.review, body), [])
+        self.assertEqual(runner.grade(self.review, fenced(body)), [])
+
+    def test_fenced_clean_review_grades_as_the_unfenced_review_does(self):
+        body = json.dumps(self.clean_review["expected"], indent=2)
+        self.assertEqual(runner.grade(self.clean_review, body), [])
+        self.assertEqual(runner.grade(self.clean_review, fenced(body)), [])
+
+    def test_fenced_wrong_review_fails_as_the_unfenced_review_does(self):
+        body = json.dumps({**self.review["expected"], "verdict": "pass"}, indent=2)
+        problems = runner.grade(self.review, body)
+        self.assertEqual(problems, ["verdict or findings differ from fixture expectations"])
+        self.assertEqual(runner.grade(self.review, fenced(body)), problems)
+
+    def test_fenced_acceptance_author_response_grades_as_the_unfenced_response_does(self):
+        body = json.dumps({"tests": GOOD_TESTS}, indent=2)
+        self.assertEqual(runner.grade(self.author, body), [])
+        self.assertEqual(runner.grade(self.author, fenced(body)), [])
+
+    def test_fenced_defective_acceptance_author_response_fails_as_the_unfenced_response_does(self):
+        body = json.dumps({"tests": GOOD_TESTS[:-1]}, indent=2)
+        problems = runner.grade(self.author, body)
+        self.assertIn("missed representative defect: A3", problems)
+        self.assertEqual(runner.grade(self.author, fenced(body)), problems)
+
+    def test_parse_response_returns_equal_objects_for_fenced_and_unfenced_json(self):
+        body = json.dumps({"verdict": "pass", "findings": [{"requirement": "R1", "location": "L1"}]}, indent=2)
+        unfenced = runner.parse_response(body)
+        self.assertEqual(runner.parse_response(fenced(body)), unfenced)
+        self.assertEqual(runner.parse_response(fenced(body, language="")), unfenced)
+
+    def test_triple_backticks_inside_a_json_string_of_an_unfenced_object_are_preserved(self):
+        value = {"note": "before ```json\n{}\n``` after", "ticks": "```"}
+        self.assertEqual(runner.parse_response(json.dumps(value)), value)
+        self.assertEqual(runner.parse_response(json.dumps(value, indent=2)), value)
+
+
 if __name__ == "__main__":
     unittest.main()
