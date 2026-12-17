@@ -1,5 +1,5 @@
 name = "implementer"
-description = "Make the initial authorized production change assigned by the coordinator."
+description = "Make authorized production changes assigned by the coordinator."
 model = "gpt-6.2-sol"
 model_reasoning_effort = "high"
 developer_instructions = """

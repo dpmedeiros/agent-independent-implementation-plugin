@@ -1,6 +1,6 @@
 ---
 name: implementer
-description: Make the initial authorized production change assigned by the coordinator.
+description: Make authorized production changes assigned by the coordinator.
 model: claude-sonnet-5-5
 effort: high
 ---
