@@ -16,7 +16,7 @@ Record the applicability decision and its basis with the existing work record or
 
 Use the [engineering handoff](engineering-roles.md#prepare-a-handoff). Give a fresh acceptance author the authorized requirements, applicable behavioral scenarios, governing contracts, agreed interfaces, identified baseline and testing conventions. Include required design constraints but exclude proposed implementation solutions and implementation-agent discussions. Filter existing QA plans to the behavioral evidence needed for the assignment.
 
-Keep the author distinct from the development test writer, implementer, fixer and every reviewer throughout the unit. Exclude any context that would compromise independent expectations. Allow writes only to assigned acceptance tests, fixtures and necessary test-only support. The author must not change production code or redefine authorized behavior. Return requirement mappings, tests, baseline observations, limitations and proposed effectiveness checks to the coordinator.
+Keep the author distinct from the development test writer, implementer, fixer and every reviewer throughout the unit. Exclude any context that would compromise independent expectations. Allow writes only to assigned acceptance tests, fixtures and necessary test-only support. The author must not redefine authorized behavior. Return requirement mappings, tests, baseline observations, limitations and proposed effectiveness checks to the coordinator.
 
 Use the project's model policy. A separate ordinary worker can perform this role without a named preset. Reuse the author for disputes and corrections within the unit. A replacement must qualify independently and receive the governing evidence and current suite history.
 

@@ -9,3 +9,5 @@ For each material decision, derive the expected behavior from the governing requ
 - **Bounded work.** Vary the input that could increase work while holding the expected result fixed. Measure the resource the requirement limits.
 
 Apply only the cases relevant to the contract. Check the required result and prohibited side effects. In the existing handoff, identify the assertion that detects each material mistake and the case that confirms valid behavior. Report any distinction the tests cannot establish. Exhaustive combinations are needed only when the contract requires them.
+
+As a test author, write no production code. That includes a reference or scratch implementation of the behavior under test.
