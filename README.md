@@ -4,6 +4,8 @@ Keep test writing, production implementation, and subsequent production fixes in
 
 ## Install
 
+Code writers use the [shared coding guides](skills/independent-implementation/references/implement-behavior.md#coding-standards). Install [Harness Gate](https://github.com/dpmedeiros/llm-harness-md-files#install) for local access or supply the linked guides with the assignment.
+
 Install Independent Implementation from the shared marketplace. If you installed it from this repository's old marketplace, remove that copy before installing from the shared catalog. [Agent Plugin Marketplace](https://github.com/dpmedeiros/agent-plugin-marketplace)
 
 ### Codex
