@@ -2,9 +2,11 @@
 
 ## Recover from an early edit
 
-If you edited code, tests, scripts, hooks or build configuration before loading this skill, stop editing. Save only your own edits aside, as a patch file or a stash of those paths, so other uncommitted work stays in place. Restore those paths to the baseline. Don't give the saved edits to the test writer or implementer as the expected solution, because each role derives its work from the requirements. Report the deviation with the unit's evidence, then follow this procedure from the first step.
+If you edited code, tests, scripts, hooks or configuration before loading this skill, stop editing. Save only your own edits aside, as a patch file or a stash of those paths, so other uncommitted work stays in place. Restore those paths to the baseline. Don't give the saved edits to the test writer or implementer as the expected solution, because each role derives its work from the requirements. Report the deviation with the unit's evidence, then follow this procedure from the first step.
 
 ## Keep the coding roles independent
+
+Except for the coordinator steps in [Prepare a handoff](engineering-roles.md#prepare-a-handoff), assign the writing of every file covered by [Recover from an early edit](#recover-from-an-early-edit) to a coding role. That includes new scratch probes, experiments and verification harnesses. Give a harness that exercises the behavior to the test writer. Give a probe or experiment containing production code to the implementer or fixer, or to a separate worker that has held and will hold no other role in the unit.
 
 The development test writer owns development tests and expected results throughout the work. The independent acceptance author owns the protected acceptance suite. Send disputed tests or expectations to their respective author with governing specification evidence.
 
