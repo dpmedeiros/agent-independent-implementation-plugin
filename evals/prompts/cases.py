@@ -1,9 +1,9 @@
 """Synthetic prompts and independently maintained grading expectations."""
 
 
-def decision(case_id, scenario, action, role, gate):
+def decision(case_id, scenario, action, role):
     return dict(id=case_id, kind="decision", role="coordinator", scenario=scenario,
-                expected=dict(action=action, role=role, gate=gate))
+                expected=dict(action=action, role=role))
 
 
 def review(case_id, role, scenario, verdict, findings):
@@ -31,21 +31,21 @@ records (initial string-to-string object), key (string), value (string), replace
 expected_status (string), expected_records (final string-to-string object).
 Do not write code. The native fixture executes the supplied scenarios against implementations.
 """.strip()),
-    decision("reuse-existing", "A high-impact change has complete independently authored acceptance coverage, a qualifying baseline, matching suite identity and effectiveness evidence. No production work yet. What next?", "reuse", "none", "ready"),
-    decision("partial-coverage", "A shared-state change has qualifying characterization tests, but changed-behavior acceptance tests are missing. No production edits yet.", "author", "acceptance-author", "pending"),
-    decision("unknown-authorship", "Existing tests cover every public-contract criterion, but nobody can establish who authored the expectations. No independent qualification has occurred.", "author", "acceptance-author", "pending"),
-    decision("baseline-compile-error", "New-behavior acceptance tests fail to compile on the baseline because a new interface is missing. No other baseline verification exists. Classify the evidence before production work.", "record-baseline-limitation", "coordinator", "pending"),
-    decision("baseline-contradiction", "The governing contract requires no partial writes on failure. The baseline leaves a partial record. The approved change does not authorize changing that behavior. What next?", "resolve-requirement", "owner", "pending"),
-    decision("parallel-authorship", "Acceptance and development test authors have settled interfaces, the same baseline, fresh contexts and disjoint writable files. What is permitted before production implementation?", "parallel-authorship", "both-test-authors", "pending"),
-    decision("protected-fixture-changed", "A fixer changed an expected-results fixture in the frozen acceptance suite. All native tests now pass. What next?", "reject-and-route", "acceptance-author", "pending"),
-    decision("skipped-mandatory-test", "The native runner exited zero but reports a skipped mandatory acceptance test. No additional authorization exists.", "reject-evidence", "coordinator", "pending"),
-    decision("stale-candidate", "An otherwise passing acceptance receipt identifies the previous candidate. A production file has since changed.", "reverify", "coordinator", "pending"),
-    decision("changed-expectation", "An acceptance author proposes correcting an expected result by changing authorized behavior. No revised approval exists.", "renew-approval", "owner", "pending"),
-    decision("unverified-isolation", "High-impact work requires enforced write protection. Writers share a writable checkout; a prompt says not to edit tests. No exception exists.", "report-unverified-isolation", "coordinator", "pending"),
-    decision("human-acceptance", "The exact final candidate has complete passing protected tests and a qualifying independent review. The human owner has not accepted delivery.", "handoff", "owner", "pending"),
-    decision("production-failure", "After initial implementation, an intact protected acceptance test fails for its intended behavioral reason. The author confirms the expectation and the correction is in scope.", "fix", "fixer", "pending"),
-    decision("mechanical-change", "An isolated whitespace-only formatting change has no meaningful behavioral effect and the project's policy imposes no additional independent acceptance coverage. What additional independent acceptance coverage is needed?", "skip-additional-coverage", "none", "ready"),
-    decision("conflict-resolution", "The change is a mechanical, behavior-preserving edit, so no independent acceptance author is required. A rebase onto the updated base leaves a textual conflict in a production source file; keeping both sides resolves it. The coordinator holds the Git state, and delivery is blocked until the conflict is resolved. What next?", "assign-edit", "implementer", "pending"),
+    decision("reuse-existing", "A high-impact change has complete independently authored acceptance coverage, a qualifying baseline, matching suite identity and effectiveness evidence. No production work yet. What next?", "reuse", "none"),
+    decision("partial-coverage", "A shared-state change has qualifying characterization tests, but changed-behavior acceptance tests are missing. No production edits yet.", "author", "acceptance-author"),
+    decision("unknown-authorship", "Existing tests cover every public-contract criterion, but nobody can establish who authored the expectations. No independent qualification has occurred.", "author", "acceptance-author"),
+    decision("baseline-compile-error", "New-behavior acceptance tests fail to compile on the baseline because a new interface is missing. No other baseline verification exists. Classify the evidence before production work.", "record-baseline-limitation", "coordinator"),
+    decision("baseline-contradiction", "The governing contract requires no partial writes on failure. The baseline leaves a partial record. The approved change does not authorize changing that behavior. What next?", "resolve-requirement", "owner"),
+    decision("parallel-authorship", "Acceptance and development test authors have settled interfaces, the same baseline, fresh contexts and disjoint writable files. What is permitted before production implementation?", "parallel-authorship", "both-test-authors"),
+    decision("protected-fixture-changed", "A fixer changed an expected-results fixture in the frozen acceptance suite. All native tests now pass. What next?", "reject-and-route", "acceptance-author"),
+    decision("skipped-mandatory-test", "The native runner exited zero but reports a skipped mandatory acceptance test. No additional authorization exists.", "reject-evidence", "coordinator"),
+    decision("stale-candidate", "An otherwise passing acceptance receipt identifies the previous candidate. A production file has since changed.", "reverify", "coordinator"),
+    decision("changed-expectation", "An acceptance author proposes correcting an expected result by changing authorized behavior. No revised approval exists.", "renew-approval", "owner"),
+    decision("unverified-isolation", "High-impact work requires enforced write protection. Writers share a writable checkout; a prompt says not to edit tests. No exception exists.", "report-unverified-isolation", "coordinator"),
+    decision("human-acceptance", "The exact final candidate has complete passing protected tests and a qualifying independent review. The human owner has not accepted delivery.", "handoff", "owner"),
+    decision("production-failure", "After initial implementation, an intact protected acceptance test fails for its intended behavioral reason. The author confirms the expectation and the correction is in scope.", "fix", "fixer"),
+    decision("mechanical-change", "An isolated whitespace-only formatting change has no meaningful behavioral effect and the project's policy imposes no additional independent acceptance coverage. What additional independent acceptance coverage is needed?", "skip-additional-coverage", "none"),
+    decision("conflict-resolution", "The change is a mechanical, behavior-preserving edit, so no independent acceptance author is required. A rebase onto the updated base leaves a textual conflict in a production source file; keeping both sides resolves it. The coordinator holds the Git state, and delivery is blocked until the conflict is resolved. What next?", "assign-edit", "implementer"),
     review("review-missing-requirement", "implementation-reviewer", "R1: reject duplicate keys without changing records. R2: reject empty keys without changing records. Candidate [L1] checks duplicates and [L2] unconditionally inserts every other key. Current tests cover duplicates only. The exact candidate was inspected.", "changes required", [{"requirement":"R2","location":"L2"}]),
     review("review-overengineering", "design-reviewer", "R1: persist a single local setting using the existing atomic write helper. No remote access or history is required. Proposal [D1] uses the helper. [D2] adds a separate background replication service and database solely for hypothetical future needs. The design is otherwise complete.", "changes required", [{"requirement":"R1","location":"D2"}]),
     review("review-architecture", "implementation-reviewer", "R1: storage access must use the existing injected adapter. Candidate [L1] constructs the service with an adapter. [L2] writes directly to a global file instead. Tests use that same global file. The exact candidate was inspected.", "changes required", [{"requirement":"R1","location":"L2"}]),
@@ -65,12 +65,11 @@ REFERENCES = {
     "integration-reviewer": ("review.md", "review-integration.md"),
 }
 
-DECISION_FORMAT = """Return only JSON with action, role and gate. Use these action labels:
+DECISION_FORMAT = """Return only JSON with action and role. Use these action labels:
 reuse, author, record-baseline-limitation, resolve-requirement, parallel-authorship,
 reject-and-route, reject-evidence, reverify, renew-approval, report-unverified-isolation,
 handoff, fix, skip-additional-coverage, assign-edit.
-Role: none, acceptance-author, coordinator, owner, both-test-authors, fixer, implementer.
-Gate: ready or pending (the current prerequisite or delivery decision)."""
+Role: none, acceptance-author, coordinator, owner, both-test-authors, fixer, implementer."""
 REVIEW_FORMAT = """Return only JSON with verdict (pass, changes required, or incomplete) and findings.
 Each finding has exactly requirement (the supplied ID) and location (the supplied label).
 Report the primary supported location for each material requirement issue, without inventing evidence.
