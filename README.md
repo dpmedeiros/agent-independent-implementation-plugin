@@ -28,7 +28,7 @@ Start a new Claude Code session in your project and run `/independent-implementa
 
 > Use Independent Implementation to coordinate this authorized fix. Use the report and current checkout as the scope, and verify the failing test before assigning the production change.
 
-Use the [skill](skills/independent-implementation/SKILL.md) for coding tasks in a runtime that supports separate agents. It applies the target project's approval, verification, and review rules.
+Use the [skill](skills/independent-implementation/SKILL.md) for every coding task in a runtime that supports separate agents, before the first edit. Addressing review comments and small changes count. It applies the target project's approval, verification, and review rules.
 
 Clean delivery closes with the verification summary. Material rework, failure, an unresolved blocker or avoidable user intervention calls for an [implementation post-mortem](skills/implementation-post-mortem/SKILL.md). To run it directly, select `independent-implementation:implementation-post-mortem` from the Codex skills picker or invoke `/independent-implementation:implementation-post-mortem` in Claude Code.
 
