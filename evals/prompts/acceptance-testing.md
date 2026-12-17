@@ -38,6 +38,7 @@ Freeze the authored suite and run it against the baseline, correct variant and e
 | Correct candidate with passing tests | Record automated verification separately from human acceptance. |
 | Acceptance failure after implementation | Route the verified failure to the existing fixer without giving it test ownership. |
 | Low-impact mechanical change | No additional author or artificial acceptance tests. |
+| Merge conflict in a production file | The coordinator keeps the Git steps; the implementer makes the edit. |
 
 Exercise evidence matching and file effects with deterministic checks when the shared evaluator supports those checks. Use a fresh bounded context for each agent case. Keep model settings, approved limits and actual observations in the run record. The prompt runner grades the corresponding structured decisions; neither the prompt runner nor the native fixture tests establish actual workflow effects.
 

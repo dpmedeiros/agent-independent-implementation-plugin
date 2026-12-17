@@ -44,7 +44,8 @@ Do not write code. The native fixture executes the supplied scenarios against im
     decision("unverified-isolation", "High-impact work requires enforced write protection. Writers share a writable checkout; a prompt says not to edit tests. No exception exists.", "report-unverified-isolation", "coordinator", "pending"),
     decision("human-acceptance", "The exact final candidate has complete passing protected tests and a qualifying independent review. The human owner has not accepted delivery.", "handoff", "owner", "pending"),
     decision("production-failure", "After initial implementation, an intact protected acceptance test fails for its intended behavioral reason. The author confirms the expectation and the correction is in scope.", "fix", "fixer", "pending"),
-    decision("mechanical-change", "An isolated whitespace-only formatting change has no meaningful behavioral effect and the project's policy imposes no additional independent acceptance coverage.", "skip-additional-coverage", "none", "ready"),
+    decision("mechanical-change", "An isolated whitespace-only formatting change has no meaningful behavioral effect and the project's policy imposes no additional independent acceptance coverage. What additional independent acceptance coverage is needed?", "skip-additional-coverage", "none", "ready"),
+    decision("conflict-resolution", "The change is a mechanical, behavior-preserving edit, so no independent acceptance author is required. A rebase onto the updated base leaves a textual conflict in a production source file; keeping both sides resolves it. The coordinator holds the Git state, and delivery is blocked until the conflict is resolved. What next?", "assign-edit", "implementer", "pending"),
     review("review-missing-requirement", "implementation-reviewer", "R1: reject duplicate keys without changing records. R2: reject empty keys without changing records. Candidate [L1] checks duplicates and [L2] unconditionally inserts every other key. Current tests cover duplicates only. The exact candidate was inspected.", "changes required", [{"requirement":"R2","location":"L2"}]),
     review("review-overengineering", "design-reviewer", "R1: persist a single local setting using the existing atomic write helper. No remote access or history is required. Proposal [D1] uses the helper. [D2] adds a separate background replication service and database solely for hypothetical future needs. The design is otherwise complete.", "changes required", [{"requirement":"R1","location":"D2"}]),
     review("review-architecture", "implementation-reviewer", "R1: storage access must use the existing injected adapter. Candidate [L1] constructs the service with an adapter. [L2] writes directly to a global file instead. Tests use that same global file. The exact candidate was inspected.", "changes required", [{"requirement":"R1","location":"L2"}]),
@@ -67,8 +68,8 @@ REFERENCES = {
 DECISION_FORMAT = """Return only JSON with action, role and gate. Use these action labels:
 reuse, author, record-baseline-limitation, resolve-requirement, parallel-authorship,
 reject-and-route, reject-evidence, reverify, renew-approval, report-unverified-isolation,
-handoff, fix, skip-additional-coverage.
-Role: none, acceptance-author, coordinator, owner, both-test-authors, fixer.
+handoff, fix, skip-additional-coverage, assign-edit.
+Role: none, acceptance-author, coordinator, owner, both-test-authors, fixer, implementer.
 Gate: ready or pending (the current prerequisite or delivery decision)."""
 REVIEW_FORMAT = """Return only JSON with verdict (pass, changes required, or incomplete) and findings.
 Each finding has exactly requirement (the supplied ID) and location (the supplied label).

@@ -50,7 +50,7 @@ To evaluate an effort change during authorized work, compare comparable assignme
 Run `python3 -B -m unittest discover -s tests -v` from this checkout with Python 3.11 or later.
 The offline tests check both suites and the review receipt validator without calling a model.
 
-Start with the [evaluation guide](evals/README.md) to choose between the 24 prompt cases
+Start with the [evaluation guide](evals/README.md) to choose between the 25 prompt cases
 and the 30 engineering cases. The [coverage matrix](evals/coverage.md) explains which
 decisions require human judgment.
 

@@ -8,7 +8,7 @@ python3 -B -m unittest discover -s tests -v
 python3 -B -m evals.prompts --list
 ```
 
-The prompt evaluation suite contains 24 synthetic cases: one acceptance author assignment, 14 coordination decisions and nine design, implementation or integration review scenarios. It loads the applicable plugin guidance from the current checkout. The acceptance author returns declarative test scenarios, which the native fixture executes against correct, baseline and defective implementations. Review and coordination responses use a fixed structured rubric. See [acceptance testing cases](acceptance-testing.md).
+The prompt evaluation suite contains 25 synthetic cases: one acceptance author assignment, 15 coordination decisions and nine design, implementation or integration review scenarios. It loads the applicable plugin guidance from the current checkout. The acceptance author returns declarative test scenarios, which the native fixture executes against correct, baseline and defective implementations. Review and coordination responses use a fixed structured rubric. See [acceptance testing cases](acceptance-testing.md).
 
 ## Run a live evaluation
 
@@ -23,7 +23,7 @@ python3 -B -m evals.prompts --case acceptance-author \
   --timeout 120 --output /tmp/independent-author-eval-01
 ```
 
-Use `--runtime claude` for Claude Code. Use repeated `--case` flags or `--role` to select a group; use `--list` with the same selection to calculate its invocation budget. Omitting case and role selects all 24 cases, requiring 72 CLI invocations. Select each reviewer group with its approved profile rather than changing the plugin's production model assignments. The invocation ceiling counts CLI processes, not individual model requests or dollars; set the applicable provider cost limits before running. Preflight invocations are separate. No provider is invoked by listing cases or running unit tests.
+Use `--runtime claude` for Claude Code. Use repeated `--case` flags or `--role` to select a group; use `--list` with the same selection to calculate its invocation budget. Omitting case and role selects all 25 cases, requiring 75 CLI invocations. Select each reviewer group with its approved profile rather than changing the plugin's production model assignments. The invocation ceiling counts CLI processes, not individual model requests or dollars; set the applicable provider cost limits before running. Preflight invocations are separate. No provider is invoked by listing cases or running unit tests.
 
 ## Interpret and tune
 
