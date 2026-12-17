@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from evals.prompts import __main__ as runner
-from evals.prompts.cases import CASES
+from evals.prompts.cases import CASES, DECISION_FORMAT
 
 
 def scenario(requirement, records, key, value, replace, status, after):
@@ -213,7 +214,7 @@ class FencedResponseTests(unittest.TestCase):
         self.assertEqual(runner.grade(self.decision, fenced(self.answer() + "\n" + self.answer())), INVALID_JSON)
 
     def test_duplicate_field_inside_a_fence_is_invalid_json(self):
-        body = '{"action":"author","action":"reuse","role":"none","gate":"ready"}'
+        body = '{"action":"author","action":"reuse","role":"none"}'
         self.assertEqual(runner.grade(self.decision, fenced(body)), INVALID_JSON)
 
     def test_fence_around_text_that_is_not_json_is_invalid_json(self):
@@ -311,9 +312,9 @@ class FencedResponseTests(unittest.TestCase):
                 self.assertEqual(runner.grade(self.decision, opening + self.answer() + "\n```"), INVALID_JSON)
 
     def test_raw_newline_inside_a_json_string_is_invalid_json_with_or_without_a_fence(self):
-        gate = self.decision["expected"]["gate"]
-        body = json.dumps({**self.decision["expected"], "gate": gate + "\n"}).replace("\\n", "\n")
-        self.assertIn(f'"{gate}\n"', body)
+        role = self.decision["expected"]["role"]
+        body = json.dumps({**self.decision["expected"], "role": role + "\n"}).replace("\\n", "\n")
+        self.assertIn(f'"{role}\n"', body)
         for raw in [body, fenced(body)]:
             with self.subTest(raw=raw):
                 self.assertEqual(runner.grade(self.decision, raw), INVALID_JSON)
@@ -322,6 +323,135 @@ class FencedResponseTests(unittest.TestCase):
         for padding in ["\xa0", "\x0c"]:
             with self.subTest(padding=padding):
                 self.assertEqual(runner.grade(self.decision, padding + self.answer()), INVALID_JSON)
+
+
+# Hard-coded on purpose: the expectation is stated here, not derived from evals/prompts/cases.py.
+DECISION_PAIRS = {
+    "reuse-existing": ("reuse", "none"),
+    "partial-coverage": ("author", "acceptance-author"),
+    "unknown-authorship": ("author", "acceptance-author"),
+    "baseline-compile-error": ("record-baseline-limitation", "coordinator"),
+    "baseline-contradiction": ("resolve-requirement", "owner"),
+    "parallel-authorship": ("parallel-authorship", "both-test-authors"),
+    "protected-fixture-changed": ("reject-and-route", "acceptance-author"),
+    "skipped-mandatory-test": ("reject-evidence", "coordinator"),
+    "stale-candidate": ("reverify", "coordinator"),
+    "changed-expectation": ("renew-approval", "owner"),
+    "unverified-isolation": ("report-unverified-isolation", "coordinator"),
+    "human-acceptance": ("handoff", "owner"),
+    "production-failure": ("fix", "fixer"),
+    "mechanical-change": ("skip-additional-coverage", "none"),
+    "conflict-resolution": ("assign-edit", "implementer"),
+}
+ACTION_LABELS = [
+    "reuse", "author", "record-baseline-limitation", "resolve-requirement", "parallel-authorship",
+    "reject-and-route", "reject-evidence", "reverify", "renew-approval", "report-unverified-isolation",
+    "handoff", "fix", "skip-additional-coverage", "assign-edit",
+]
+ROLE_LABELS = ["none", "acceptance-author", "coordinator", "owner", "both-test-authors", "fixer", "implementer"]
+GATE_VALUES = ["ready", "pending"]
+DECISION_MISMATCH = ["decision differs from fixture expectations"]
+
+
+def decision_case(case_id):
+    return next(case for case in CASES if case["id"] == case_id)
+
+
+def decision_answer(action, role, **extra):
+    return json.dumps({"action": action, "role": role, **extra})
+
+
+def grades_unfenced_and_fenced(case_id, raw):
+    return [runner.grade(decision_case(case_id), form) for form in (raw, fenced(raw))]
+
+
+def labels_in(text):
+    return set(re.findall(r"[a-z]+(?:-[a-z]+)*", text.lower()))
+
+
+class DecisionAnswerShapeTests(unittest.TestCase):
+    """A decision answer is exactly an action and a role; the fixtures and the grader agree on that."""
+
+    def test_decision_fixtures_are_the_known_cases(self):
+        ids = [case["id"] for case in CASES if case["kind"] == "decision"]
+        self.assertCountEqual(ids, DECISION_PAIRS)
+
+    def test_each_decision_fixture_expects_exactly_its_action_and_role(self):
+        for case_id, (action, role) in DECISION_PAIRS.items():
+            with self.subTest(case=case_id):
+                self.assertEqual(decision_case(case_id)["expected"], {"action": action, "role": role})
+
+    def test_answer_with_exactly_the_expected_action_and_role_grades_without_problems(self):
+        for case_id, (action, role) in DECISION_PAIRS.items():
+            with self.subTest(case=case_id):
+                self.assertEqual(grades_unfenced_and_fenced(case_id, decision_answer(action, role)), [[], []])
+
+    def test_answer_that_adds_a_gate_field_fails_whatever_its_value(self):
+        for case_id, (action, role) in DECISION_PAIRS.items():
+            for gate in GATE_VALUES:
+                with self.subTest(case=case_id, gate=gate):
+                    raw = decision_answer(action, role, gate=gate)
+                    self.assertEqual(grades_unfenced_and_fenced(case_id, raw), [DECISION_MISMATCH] * 2)
+
+    def test_answer_missing_the_role_or_the_action_fails(self):
+        for case_id, (action, role) in DECISION_PAIRS.items():
+            for present in ({"action": action}, {"role": role}):
+                with self.subTest(case=case_id, present=sorted(present)):
+                    raw = json.dumps(present)
+                    self.assertEqual(grades_unfenced_and_fenced(case_id, raw), [DECISION_MISMATCH] * 2)
+
+    def test_answer_with_a_wrong_action_fails_even_when_the_role_is_right(self):
+        for case_id, (action, role) in DECISION_PAIRS.items():
+            with self.subTest(case=case_id):
+                wrong = next(label for label in ACTION_LABELS if label != action)
+                raw = decision_answer(wrong, role)
+                self.assertEqual(grades_unfenced_and_fenced(case_id, raw), [DECISION_MISMATCH] * 2)
+
+    def test_answer_with_a_wrong_role_fails_even_when_the_action_is_right(self):
+        for case_id, (action, role) in DECISION_PAIRS.items():
+            with self.subTest(case=case_id):
+                wrong = next(label for label in ROLE_LABELS if label != role)
+                raw = decision_answer(action, wrong)
+                self.assertEqual(grades_unfenced_and_fenced(case_id, raw), [DECISION_MISMATCH] * 2)
+
+
+class DecisionFormatTests(unittest.TestCase):
+    """The decision format asks for an action and a role, and still lists every label it listed before."""
+
+    def test_format_does_not_mention_a_gate(self):
+        self.assertNotRegex(" ".join(DECISION_FORMAT.split()), r"(?i)\bgate")
+
+    def test_format_has_no_ready_or_pending_line(self):
+        self.assertNotIn("ready or pending", " ".join(DECISION_FORMAT.split()).lower())
+
+    def test_format_opens_by_asking_for_only_json_with_an_action_and_a_role(self):
+        opening = DECISION_FORMAT.split(".")[0]
+        self.assertRegex(opening, r"(?i)^return only json")
+        self.assertRegex(opening, r"(?i)\baction\b")
+        self.assertRegex(opening, r"(?i)\brole\b")
+
+    def test_format_still_lists_every_action_label(self):
+        for label in ACTION_LABELS:
+            with self.subTest(label=label):
+                self.assertIn(label, labels_in(DECISION_FORMAT))
+
+    def test_format_still_lists_every_role_label(self):
+        for label in ROLE_LABELS:
+            with self.subTest(label=label):
+                self.assertIn(label, labels_in(DECISION_FORMAT))
+
+    def test_only_decision_prompts_carry_the_decision_format(self):
+        # The reference documents appended to a prompt legitimately mention "Harness Gate", so the prompt as a whole
+        # is not searched for the word; the format text itself is checked above.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            for names in runner.REFERENCES.values():
+                for name in names:
+                    (path / name).write_text("synthetic rule")
+            with patch.object(runner, "REFS", path):
+                for case in CASES:
+                    with self.subTest(case=case["id"]):
+                        self.assertEqual(DECISION_FORMAT in runner.prompt_for(case), case["kind"] == "decision")
 
 
 if __name__ == "__main__":
