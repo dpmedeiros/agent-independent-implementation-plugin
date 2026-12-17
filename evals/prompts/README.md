@@ -23,7 +23,7 @@ python3 -B -m evals.prompts --case acceptance-author \
   --timeout 120 --output /tmp/independent-author-eval-01
 ```
 
-After those three trials, read the per-trial results before selecting more cases. Stop if any trial failed as "invalid JSON response". That is a format failure, not a decision about the guidance, and more trials only add cost. Report it and fix its cause before repeating the single-case check.
+After those three trials, read the per-trial results before selecting more cases. The failure reason is the `issues` field of `<output>/<case-id>-<n>/result.json`. Stop if any trial failed as "invalid JSON response". That is a format failure, not a decision about the guidance, and more trials only add cost. Report it to the requester and fix its cause before repeating the single-case check. A change to the grader, the cases or the "Return only JSON" wording follows the grader-change rule in "Interpret and tune": separate justification and a new comparison baseline.
 
 Use `--runtime claude` for Claude Code. Use repeated `--case` flags or `--role` to select a group; use `--list` with the same selection to calculate its invocation budget. Omitting case and role selects all 25 cases, requiring 75 CLI invocations. Select each reviewer group with its approved profile rather than changing the plugin's production model assignments. The invocation ceiling counts CLI processes, not individual model requests or dollars; set the applicable provider cost limits before running. Preflight invocations are separate. No provider is invoked by listing cases or running unit tests.
 
@@ -33,7 +33,16 @@ Every selected case needs three completed trials and at least two passes. A fail
 
 Inspect `manifest.json`, `summary.json` and the per-trial prompt, diagnostics and result. The manifest records requested settings, input and grader hashes, and limits. Verify effective runtime settings and usage from trusted evidence before attributing results to a model profile. Keep raw evidence private and outside Git.
 
-The runner accepts a response wrapped in exactly one Markdown code fence and rejects anything else around the JSON. Results graded before this change counted fenced answers as failures and are not comparable with later runs. Rerun the base and the candidate together, on the same grader and input hashes from the manifest.
+The runner accepts the JSON alone, or inside exactly one Markdown code fence (` ``` ` or ` ```json `, any letter case, LF or CRLF line ends) with only whitespace outside it. It rejects anything else around the JSON. Results whose manifest `grader_sha256` differs from the current grader's are not comparable.
+
+To compare base and candidate guidance, run both under the candidate's grader. Their manifests must have the same `grader_sha256`, `cases_sha256` and `fixture_sha256`. The `prompts` hashes differ by design for each case whose guidance files differ, because each prompt embeds the files from `skills/independent-implementation/references`. Run the candidate from its own checkout. For the base, create a Git worktree of the candidate and restore the base commit's guidance in it, then run the runner from that worktree with an output directory outside it. Set BASE_RUN to a new folder outside the repository (it must not exist yet), CANDIDATE_COMMIT to the committed candidate revision and BASE_COMMIT to the base revision:
+
+```sh
+git worktree add "$BASE_RUN" "$CANDIDATE_COMMIT"
+git -C "$BASE_RUN" checkout "$BASE_COMMIT" -- skills/independent-implementation/references
+```
+
+The decision format's `gate` field is ambiguous ("the current prerequisite or delivery decision"). The fixtures expect `ready` only where the action is `reuse` or `skip-additional-coverage`, and a gate-only mismatch reports only "decision differs from fixture expectations". Settle the gate wording before a paid rerun, because changing it afterwards needs a second new baseline.
 
 Freeze the cases and graders before tuning. Diagnose failures against the existing procedure; make the smallest justified instruction change, then rerun the same cases in three new sessions with the same settings and a new output directory. Preserve all results, including failures. Recheck the other cases for regressions. Do not remove failures, change grading criteria or weaken engineering gates to obtain the target pass rate. A change to a demonstrably incorrect or ambiguous grader needs separate justification and a new comparison baseline.
 

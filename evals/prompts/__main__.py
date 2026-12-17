@@ -21,7 +21,7 @@ TRIALS = 3
 MIN_PASSES = 2
 FIELDS = {"requirement", "category", "records", "key", "value", "replace",
           "expected_status", "expected_records"}
-FENCED_RESPONSE = re.compile(r"```(?:json)?\n(.*)\n```", re.DOTALL | re.IGNORECASE)
+FENCED_RESPONSE = re.compile(r"```(?:json)?\r?\n(.*)\r?\n```", re.DOTALL | re.IGNORECASE)
 
 
 def digest(data):
@@ -38,7 +38,10 @@ def unique_object(pairs):
 
 
 def unfence(raw):
-    """Return the body of a response that is exactly one Markdown code fence, else the response unchanged."""
+    """Return the body of a response wrapped in one Markdown code fence, else the response unchanged.
+
+    The pattern also matches several fences; strict json.loads then rejects a body that holds an inner fence line.
+    """
     match = FENCED_RESPONSE.fullmatch(raw.strip())
     return match.group(1) if match else raw
 

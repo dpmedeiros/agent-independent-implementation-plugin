@@ -271,6 +271,53 @@ class FencedResponseTests(unittest.TestCase):
         self.assertEqual(runner.parse_response(json.dumps(value)), value)
         self.assertEqual(runner.parse_response(json.dumps(value, indent=2)), value)
 
+    def test_json_tag_is_accepted_in_any_letter_case(self):
+        for tag in ["JSON", "Json"]:
+            with self.subTest(tag=tag):
+                self.assertEqual(runner.grade(self.decision, fenced(self.answer(), language=tag)), [])
+
+    def test_fence_with_a_tag_other_than_json_is_invalid_json(self):
+        for tag in ["jsonc", "python"]:
+            with self.subTest(tag=tag):
+                self.assertEqual(runner.grade(self.decision, fenced(self.answer(), language=tag)), INVALID_JSON)
+
+    def test_single_line_fence_is_invalid_json(self):
+        for raw in ["```json " + self.answer() + "```", "```" + self.answer() + "```"]:
+            with self.subTest(raw=raw):
+                self.assertEqual(runner.grade(self.decision, raw), INVALID_JSON)
+
+    def test_triple_backticks_inside_a_json_string_of_a_fenced_object_are_preserved(self):
+        value = {"note": "before ```json\n{}\n``` after", "ticks": "```"}
+        self.assertEqual(runner.parse_response(fenced(json.dumps(value, indent=2))), value)
+        self.assertEqual(runner.parse_response(fenced(json.dumps(value))), value)
+
+    def test_decision_answer_in_a_fence_with_crlf_line_endings_grades_without_problems(self):
+        raw = "```json\r\n" + self.answer() + "\r\n```"
+        self.assertEqual(runner.grade(self.decision, raw), [])
+
+    def test_multi_line_review_in_a_fence_with_crlf_line_endings_grades_without_problems(self):
+        body = json.dumps(self.review["expected"], indent=2).replace("\n", "\r\n")
+        raw = "```json\r\n" + body + "\r\n```\r\n"
+        self.assertEqual(runner.grade(self.review, raw), [])
+
+    def test_fence_marker_sharing_a_line_with_the_body_is_invalid_json(self):
+        for raw in ["```json " + self.answer() + "\n```", "```json\n" + self.answer() + "```"]:
+            with self.subTest(raw=raw):
+                self.assertEqual(runner.grade(self.decision, raw), INVALID_JSON)
+
+    def test_raw_newline_inside_a_json_string_is_invalid_json_with_or_without_a_fence(self):
+        gate = self.decision["expected"]["gate"]
+        body = json.dumps({**self.decision["expected"], "gate": gate + "\n"}).replace("\\n", "\n")
+        self.assertIn(f'"{gate}\n"', body)
+        for raw in [body, fenced(body)]:
+            with self.subTest(raw=raw):
+                self.assertEqual(runner.grade(self.decision, raw), INVALID_JSON)
+
+    def test_unfenced_answer_with_whitespace_that_json_does_not_skip_is_invalid_json(self):
+        for padding in ["\xa0", "\x0c"]:
+            with self.subTest(padding=padding):
+                self.assertEqual(runner.grade(self.decision, padding + self.answer()), INVALID_JSON)
+
 
 if __name__ == "__main__":
     unittest.main()
