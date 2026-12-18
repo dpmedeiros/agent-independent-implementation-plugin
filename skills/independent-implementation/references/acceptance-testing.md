@@ -1,16 +1,16 @@
 # Independently verify acceptance behavior
 
-Establish independent expectations for an implementation unit before production changes. Use the project's tests, verification commands and evidence records. The acceptance author owns characterization and acceptance expectations. The development test writer still owns the tests that guide each implementation step.
+Establish independent expectations for an implementation unit before production changes. One implementation authorization covers preparing and running tests for the authorized scope. The coordinator verifies readiness under that authorization and applies any additional project safeguards. Use the project's tests, verification commands and evidence records. The acceptance author owns characterization and acceptance expectations. The development test writer still owns the tests that guide each implementation step.
 
 ## Determine applicability
 
-Apply the project's stricter requirements and record the decision for the authorized unit. Require independent acceptance coverage for changes to public interfaces or behavioral contracts, persistence or data integrity, authorization or permissions, concurrency or shared state, compatibility, interruption or recovery. Significant behavior-preserving refactors require characterization coverage. Assess uncertain impact before production work; reassess when scope changes.
+Independently assess coverage for every implementation unit before production work. Identify the affected requirements and risks, and establish what the current checks actually prove. Apply the project's stricter requirements and reassess when scope changes. Require independent acceptance coverage for changes to public interfaces or behavioral contracts, persistence or data integrity, authorization or permissions, concurrency or shared state, compatibility, interruption or recovery. Significant behavior-preserving refactors require characterization coverage.
 
-For an isolated, reversible behavior change or small fix, require additional independent coverage when existing checks leave a material risk unverified. Documentation, formatting and mechanical changes without meaningful behavioral effects need no acceptance author, but assign edits to files covered by [Keep the coding roles independent](implement-behavior.md#keep-the-coding-roles-independent) as that section requires. Do not add artificial new-behavior tests to a behavior-preserving change.
+Apply the same assessment to an isolated, reversible change or small fix and fill any material gaps. Documentation, formatting and mechanical changes without meaningful behavioral effects need no acceptance author. Assign any covered edits under [Keep the coding roles independent](implement-behavior.md#keep-the-coding-roles-independent).
 
-Reuse qualifying tests and evidence when their expectations cover the affected requirements, independent authorship is established and their baseline, protection and effectiveness qualify below. Complete qualifying coverage needs no new author invocation. For partial coverage, assign only the gaps. When original authorship is unknown, an independent author may establish the expected behavior from governing sources and independently qualify or correct the existing tests. Do not claim that this establishes the original author's independence.
+Reuse existing unit, integration or other native checks when an independent author or verifier confirms the expected results against the governing requirements and establishes that the assertions detect relevant violations. Apply the baseline, protection and effectiveness checks below. Reuse matching prior qualification or record who independently verified the tests and what they cover. Preserve any uncertainty about original authorship. Complete qualifying coverage needs no new author invocation. For partial coverage, assign only the gaps.
 
-Record the applicability decision and its basis with the existing work record or handoff. If required independent coverage or protection cannot be established, leave the prerequisite pending. The authorized owner can approve a bounded exception where project policy permits it. Record the unmet requirement, risk and compensating evidence; do not report it as satisfied.
+Record the applicability decision and its basis with the existing work record or handoff. Leave required coverage or protection pending if it cannot be established. If the owner grants a bounded exception under project policy, record the unmet requirement, risk and compensating evidence. The coverage assessment and its gaps still apply.
 
 ## Assign the author
 
@@ -31,7 +31,7 @@ Map tests to applicable requirements and acceptance criteria. Prefer externally 
 
 Use the [test design procedure](test-design.md) to choose cases and report which outcomes they distinguish.
 
-Identify obligations that cannot be meaningfully tested before implementation. Freeze their expected results, planned checks and any test source that can already be written. Name the prerequisite that prevents execution and the verification needed when it becomes available. For obligations that cannot be automated, identify the observable check and evidence required. Resolve ambiguous or conflicting requirements with the authorized owner rather than choosing new behavior.
+When a check cannot run on the baseline, freeze the agreed behavior, cases, expected results, planned checks and available test source before implementation. Record the specific execution blocker and the first point at which the check can run. Run unaffected baseline checks and keep the deferred result pending. For obligations that cannot be automated, identify the observable check and required evidence. Resolve ambiguous or conflicting requirements with the authorized owner.
 
 ## Verify the baseline and freeze expectations
 
@@ -49,7 +49,7 @@ Implementers and fixers have no authority to change acceptance tests, expectatio
 
 Use existing enforced workspace or tool permissions when available. Prefer visible, write-protected tests. Verify the effective permissions using trusted runtime observations and harmless disposable-file checks where needed. A separate worktree, agent label or instruction alone establishes no enforced access restriction.
 
-When the runtime offers only cooperative separation, explicitly record that limitation and check the protected identities against the coordinator's authoritative snapshot before and after writer assignments. Require an explicit authorized exception for high-impact work without enforced write protection. Do not equate detected integrity drift with prevented writes. Where the project requires enforced protection and no exception is available, keep the prerequisite pending.
+Cooperative protection qualifies by default even for high-impact work. Give writers explicit boundaries and compare protected inputs with the coordinator's authoritative snapshot before and after each writer assignment. Record cooperative protection and the observed comparisons. Matching identities demonstrate equality at comparison time. If a comparison is missing or inputs differ, keep the dependent step pending until the inputs are reconciled and affected checks rerun. Where project rules require stronger protection, verify the effective controls before assigning production work.
 
 Visibility isolation is optional. When selected, establish actual read restrictions on the suite, evidence and alternate access paths before dispatching writers. Supply actionable failure evidence without disclosing withheld source. Use the smallest sufficient existing mechanism. Do not introduce separate storage or an execution service solely to hide tests.
 
@@ -79,7 +79,7 @@ Run both applicable test categories against the exact delivery candidate using t
 
 The coordinator records the exact baseline, governing sources, requirement mappings, suite and final candidate identities. Include author and context independence, actual permission controls and limitations, baseline results and deferred checks, effectiveness evidence, commands, selected test identities and counts, actual outcomes, authorized suite changes and remaining coverage gaps. Use existing project records or the implementation handoff rather than requiring a separate format.
 
-A pass requires both applicable categories to pass, completion of required deferred and nonautomated checks, and matching current evidence. Missing, skipped, incomplete, stale or mismatched evidence leaves the affected verification pending or failed. Reverify affected checks when their inputs change; do not invalidate independent evidence for unaffected scope.
+Execute deferred checks at the first runnable revision. Before delivery, demonstrate that each required deferred test detects the relevant behavioral violation and passes against the exact candidate. A pass also requires all other applicable test categories and required nonautomated checks to pass with matching current evidence. Missing, skipped, incomplete, stale or mismatched evidence leaves the affected verification pending or failed. Reverify affected checks when their inputs change and reuse qualifying evidence for unaffected scope.
 
 Apply the project's [independent review procedure](review.md). Where no project review policy is defined, require independent implementation review for high-impact work subject to this procedure. Give the reviewer the current candidate, protected suite and evidence. The reviewer assesses requirements coverage, assertions, integrity and outstanding gaps; corrections belong to the assigned authors or production roles.
 
