@@ -30,7 +30,13 @@ Start a new Claude Code session in your project and run `/independent-implementa
 
 ## Use the skill
 
-> Use Independent Implementation to coordinate this authorized fix. Use the report and current checkout as the scope, and verify the failing test before assigning the production change.
+**Implement an authorized fix**
+
+> Use Independent Implementation to fix the duplicate export in issue #42. Have an independent test writer check whether our retry test catches it. Add only missing coverage and show the baseline result before assigning production edits.
+
+**Review a candidate**
+
+> Independently review this pull request at its current head against the acceptance criteria in issue #42. Check which tests ran and flag any criterion they leave uncovered. Keep the review read-only.
 
 Use the [skill](skills/independent-implementation/SKILL.md) for every coding task in a runtime that supports separate agents, before the first edit. Addressing review comments and small changes count. It applies the target project's approval, verification, and review rules.
 
