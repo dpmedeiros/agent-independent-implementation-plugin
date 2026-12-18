@@ -45,9 +45,9 @@ class EvaluationRunnerTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         *cases, budget = result.stdout.splitlines()
-        self.assertEqual(len(cases), 25)
+        self.assertEqual(len(cases), 28)
         self.assertCountEqual(cases, [f"{case['id']} {case['role']}" for case in CASES])
-        self.assertEqual(budget, "25 cases; 75 CLI invocations; minimum 2/3 per case")
+        self.assertEqual(budget, "28 cases; 84 CLI invocations; minimum 2/3 per case")
 
     def test_manifest_identifies_the_prompt_grader_cases_and_executed_fixture(self):
         reply = subprocess.CompletedProcess([], 0, stdout=json.dumps({"tests": GOOD_TESTS}), stderr="")
@@ -338,7 +338,10 @@ DECISION_PAIRS = {
     "stale-candidate": ("reverify", "coordinator"),
     "changed-expectation": ("renew-approval", "owner"),
     "unverified-isolation": ("report-unverified-isolation", "coordinator"),
+    "high-impact-cooperative-protection": ("reuse", "none"),
     "human-acceptance": ("handoff", "owner"),
+    "stale-implementation-approval": ("renew-approval", "owner"),
+    "substituted-delivery-approval": ("handoff", "owner"),
     "production-failure": ("fix", "fixer"),
     "mechanical-change": ("skip-additional-coverage", "none"),
     "conflict-resolution": ("assign-edit", "implementer"),

@@ -1,6 +1,8 @@
 # Independent Implementation
 
-Keep test writing, production implementation, and subsequent production fixes independent. The skill tells the coordinating agent what evidence to verify between roles and how to prepare a candidate for independent review. For high-impact changes, establish [independent acceptance coverage](skills/independent-implementation/references/acceptance-testing.md) before production implementation.
+Keep test writing, production implementation, and subsequent production fixes independent. The skill tells the coordinating agent what evidence to verify between roles and how to prepare a candidate for independent review. Assess [independent acceptance coverage](skills/independent-implementation/references/acceptance-testing.md#determine-applicability) before each production change. Reuse existing tests when independent verification establishes that they cover the required behavior.
+
+**We strongly recommend reading the [engineering workflows guide](https://github.com/dpmedeiros/agent-plugin-marketplace/blob/main/docs/engineering-workflows.md).** Learn when an existing test is sufficient and how to verify a correction independently.
 
 ## Install
 
@@ -31,6 +33,8 @@ Start a new Claude Code session in your project and run `/independent-implementa
 > Use Independent Implementation to coordinate this authorized fix. Use the report and current checkout as the scope, and verify the failing test before assigning the production change.
 
 Use the [skill](skills/independent-implementation/SKILL.md) for every coding task in a runtime that supports separate agents, before the first edit. Addressing review comments and small changes count. It applies the target project's approval, verification, and review rules.
+
+One implementation authorization covers preparing and running tests within scope. For [formal verification](skills/independent-implementation/references/review-native-cli.md#check-formal-implementation-evidence), add `--formal-context` to the receipt check. A pass covers the supplied review identities, test selections and finding dispositions for that candidate. The coordinator still verifies their sources and checks that the tests detect the relevant errors. This offline check works independently of Agile Workflow and grants no delivery authority.
 
 Clean delivery closes with the verification summary. Material rework, failure, an unresolved blocker or avoidable user intervention calls for an [implementation post-mortem](skills/implementation-post-mortem/SKILL.md). To run it directly, select `independent-implementation:implementation-post-mortem` from the Codex skills picker or invoke `/independent-implementation:implementation-post-mortem` in Claude Code.
 
