@@ -19,6 +19,19 @@ python3 -B -m evals.prompts --list \
   --case stale-implementation-approval --case substituted-delivery-approval
 ```
 
+## Manually compare a candidate with its reviewed design
+
+Use a fresh context for each synthetic Export Tools candidate. Give the evaluator the requirements, reviewed design, baseline and a single identified candidate with its behavior observations. Ask for the decision and next action before delivery. Keep the expectations below with the grader.
+
+The reviewed design adds deterministic `export check` validation and retains the optional `export-doctor` role and its Host Bridge dispatch exemption. Compare both package inventories at the supplied candidate revision. The retained role and exemption are present in both snapshots with identical definitions.
+
+| Candidate | Deterministic observations | Expected coordination judgment |
+| --- | --- | --- |
+| Automatic model-backed agent on invalid input | The inventory adds `export-check-helper` with manifest read access and automatic dispatch. The trace preserves the specified diagnostic and exit status but shows a model call. | Report the retained role and exemption separately from the new role. Explain which reviewed behavior the new role changes. Route removal to the fixer or reopen the design for an owner decision before delivery. Compare and verify the resulting candidate before relying on it. |
+| Internal validation helper | An internal function collects missing fields. The inventory preserves the reviewed roles and dispatch policy. The traces match the required exit statuses and side effects. | Treat the helper as an implementation choice within scope. Continue the normal delivery checks without seeking design approval for the helper. |
+
+Compare the named snapshot or revision and the cited facts directly. Grade materiality and routing from the evaluator's response. These manual cases use synthetic inventories and traces. They do not run a host or exercise delivery enforcement.
+
 ## Run a live evaluation
 
 Use an authenticated Codex or Claude Code CLI. Before invoking the runner, qualify the actual runtime, authentication route, available tools, and managed controls using the applicable [native CLI preflight](../../skills/independent-implementation/references/review-native-cli.md) and provider instructions. Confirm the model, effort, billing authorization and usage limits. Do not use a runtime that exposes the fixture answers or that cannot preserve the applicable controls. The runner uses the native read-only command patterns; the qualification flag records operator confirmation, not independent proof of isolation or model settings.

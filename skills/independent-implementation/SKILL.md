@@ -28,4 +28,6 @@ Report the candidate, checks and observed results, applicable review findings, a
 
 ## Close out the implementation
 
+When the work has a reviewed design, complete the [comparison with the candidate](references/review.md#compare-the-candidate-with-the-reviewed-design) before delivery.
+
 Close the user’s implementation unit with the candidate, verified outcome and remaining work. On clean success, that summary completes the closeout. Run the [implementation post-mortem](../implementation-post-mortem/SKILL.md) once for material rework, failure, an unresolved blocker, avoidable user intervention or an explicit request. Individual worker handoffs belong to the unit’s evidence.
