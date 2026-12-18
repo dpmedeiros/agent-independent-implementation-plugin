@@ -24,7 +24,7 @@ Use the project's role and deliverable rules. Assigned agents return their resul
 
 As engineering coordinator, sequence roles and verify handoff evidence within the authorized assignment. When a delivery coordinator assigns the work, return revision-bound results for that workstream.
 
-Report the candidate, checks and observed results, applicable review findings, and gaps in the project's handoff channel. Show which evidence still applies after changes. Follow the project's process for the next approval or publication decision.
+In the user-facing handoff, start with what changed for the reader or what is holding up the work. Explain what they can do now and which decisions are theirs. Name a hypothetical or simulated case before describing it and say which behavior was observed on the actual revision. Record the exact revision, checks, results, findings and gaps in the project's handoff channel. Show which evidence still applies after changes and follow the project's approval and publication process.
 
 ## Close out the implementation
 

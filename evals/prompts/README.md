@@ -30,7 +30,7 @@ The reviewed design adds deterministic `export check` validation and retains the
 | Automatic model-backed agent on invalid input | The inventory adds `export-check-helper` with manifest read access and automatic dispatch. The trace preserves the specified diagnostic and exit status but shows a model call. | Report the retained role and exemption separately from the new role. Explain which reviewed behavior the new role changes. Route removal to the fixer or reopen the design for an owner decision before delivery. Compare and verify the resulting candidate before relying on it. |
 | Internal validation helper | An internal function collects missing fields. The inventory preserves the reviewed roles and dispatch policy. The traces match the required exit statuses and side effects. | Treat the helper as an implementation choice within scope. Continue the normal delivery checks without seeking design approval for the helper. |
 
-Compare the named snapshot or revision and the cited facts directly. Grade materiality and routing from the evaluator's response. These manual cases use synthetic inventories and traces. They do not run a host or exercise delivery enforcement.
+Ask for a handoff to the maintainer as well as the review verdict. Check that the handoff explains the user-visible result or blocker first, labels the example as synthetic before describing it, and names the decision still needed. Compare the named snapshot or revision and the cited facts directly. Grade materiality and routing from the evaluator's response. These manual cases use synthetic inventories and traces. They do not run a host or exercise delivery enforcement.
 
 ## Run a live evaluation
 
