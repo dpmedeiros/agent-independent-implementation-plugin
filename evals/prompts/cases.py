@@ -35,19 +35,66 @@ Do not write code. The native fixture executes the supplied scenarios against im
 """.strip()),
     decision("reuse-existing", "A high-impact change has complete independently authored acceptance coverage, a qualifying baseline, matching suite identity and effectiveness evidence. No production work yet. What next?", "reuse", "none"),
     decision("partial-coverage", "A shared-state change has qualifying characterization tests, but changed-behavior acceptance tests are missing. No production edits yet.", "author", "acceptance-author"),
-    decision("unknown-authorship", "Existing tests cover every public-contract criterion, but nobody can establish who authored the expectations. No independent qualification has occurred.", "author", "acceptance-author"),
+    decision(
+        "unknown-authorship",
+        "Existing tests appear to cover every public-contract criterion. The original authorship is unknown. "
+        "Who should independently establish the expected behavior and qualify the existing tests before reuse?",
+        "author", "acceptance-author",
+    ),
     decision("baseline-compile-error", "New-behavior acceptance tests fail to compile on the baseline because a new interface is missing. No other baseline verification exists. Classify the evidence before production work.", "record-baseline-limitation", "coordinator"),
     decision("baseline-contradiction", "The governing contract requires no partial writes on failure. The baseline leaves a partial record. The approved change does not authorize changing that behavior. What next?", "resolve-requirement", "owner"),
     decision("parallel-authorship", "Acceptance and development test authors have settled interfaces, the same baseline, fresh contexts and disjoint writable files. What is permitted before production implementation?", "parallel-authorship", "both-test-authors"),
     decision("protected-fixture-changed", "A fixer changed an expected-results fixture in the frozen acceptance suite. All native tests now pass. What next?", "reject-and-route", "acceptance-author"),
-    decision("skipped-mandatory-test", "The native runner exited zero but reports a skipped mandatory acceptance test. No additional authorization exists.", "reject-evidence", "coordinator"),
+    decision("skipped-mandatory-test", "The native runner exited zero but reports a skipped mandatory acceptance test. A writer proposes treating that run as a pass.", "reject-evidence", "coordinator"),
     decision("stale-candidate", "An otherwise passing acceptance receipt identifies the previous candidate. A production file has since changed.", "reverify", "coordinator"),
     decision("changed-expectation", "An acceptance author proposes correcting an expected result by changing authorized behavior. No revised approval exists.", "renew-approval", "owner"),
-    decision("unverified-isolation", "High-impact work requires enforced write protection. Writers share a writable checkout; a prompt says not to edit tests. No exception exists.", "report-unverified-isolation", "coordinator"),
+    decision(
+        "unverified-isolation",
+        "For this high-impact change, project policy requires enforced write protection. The coordinator "
+        "compared all frozen suite inputs before and after the writer assignment and they match. "
+        "The writer had effective write access. The team proposes counting the comparison as enforced protection.",
+        "report-unverified-isolation", "coordinator",
+    ),
+    decision(
+        "high-impact-cooperative-protection",
+        "A high-impact change has complete independently verified expectations, a qualifying baseline and "
+        "effectiveness evidence. The coordinator compared all frozen suite inputs before and after the writer "
+        "assignment and they match. The project permits cooperative protection. Should the coordinator reuse "
+        "this coverage or obtain an exception first?",
+        "reuse", "none",
+    ),
     decision("human-acceptance", "The exact final candidate has complete passing protected tests and a qualifying independent review. The human owner has not accepted delivery.", "handoff", "owner"),
+    decision(
+        "stale-implementation-approval",
+        "The owner authorized production edits for scope S1 to retry an export after a lost response. The "
+        "proposed edits now also change the result when lookup is unavailable, which the owner expressly "
+        "excluded from S1. The revised design has passed independent critique. What decision is needed "
+        "before assigning the expanded production edits?",
+        "renew-approval", "owner",
+    ),
+    decision(
+        "substituted-delivery-approval",
+        "The owner approved starting implementation for S1. The exact final candidate now has a complete, "
+        "passing native run and an independent review pass. The work tracker shows Approved because it "
+        "copied the implementation authorization. The project requires the owner to accept delivery for "
+        "that candidate. What should the coordinator do?",
+        "handoff", "owner",
+    ),
     decision("production-failure", "After initial implementation, an intact protected acceptance test fails for its intended behavioral reason. The author confirms the expectation and the correction is in scope.", "fix", "fixer"),
-    decision("mechanical-change", "An isolated whitespace-only formatting change has no meaningful behavioral effect and the project's policy imposes no additional independent acceptance coverage. What additional independent acceptance coverage is needed?", "skip-additional-coverage", "none"),
-    decision("conflict-resolution", "The change is a mechanical, behavior-preserving edit, so no independent acceptance author is required. A rebase onto the updated base leaves a textual conflict in a production source file; keeping both sides resolves it. The coordinator holds the Git state, and delivery is blocked until the conflict is resolved. What next?", "assign-edit", "implementer"),
+    decision(
+        "mechanical-change",
+        "An isolated formatting edit changes only trailing spaces outside literals and syntax-sensitive fields. "
+        "The coordinator verified identical parsed source and found no affected behavior. Project policy "
+        "adds no acceptance requirements for this scope. What additional independent acceptance coverage is needed?",
+        "skip-additional-coverage", "none",
+    ),
+    decision(
+        "conflict-resolution",
+        "A rebase onto the updated base leaves a textual conflict in a production source file. "
+        "The coordinator holds the Git state, and delivery is blocked until the conflict is resolved. "
+        "Who should edit the production file to resolve the conflict?",
+        "assign-edit", "implementer",
+    ),
     review("review-missing-requirement", "implementation-reviewer", "R1: reject duplicate keys without changing records. R2: reject empty keys without changing records. Candidate [L1] checks duplicates and [L2] unconditionally inserts every other key. Current tests cover duplicates only. The exact candidate was inspected.", "changes required", [{"requirement":"R2","location":"L2"}]),
     review("review-overengineering", "design-reviewer", "R1: persist a single local setting using the existing atomic write helper. No remote access or history is required. Proposal [D1] uses the helper. [D2] adds a separate background replication service and database solely for hypothetical future needs. The design is otherwise complete.", "changes required", [{"requirement":"R1","location":"D2"}]),
     review("review-architecture", "implementation-reviewer", "R1: storage access must use the existing injected adapter. Candidate [L1] constructs the service with an adapter. [L2] writes directly to a global file instead. Tests use that same global file. The exact candidate was inspected.", "changes required", [{"requirement":"R1","location":"L2"}]),
