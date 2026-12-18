@@ -8,7 +8,16 @@ python3 -B -m unittest discover -s tests -v
 python3 -B -m evals.prompts --list
 ```
 
-The prompt evaluation suite contains 25 synthetic cases: one acceptance author assignment, 15 coordination decisions and nine design, implementation or integration review scenarios. It loads the applicable plugin guidance from the current checkout. The acceptance author returns declarative test scenarios, which the native fixture executes against correct, baseline and defective implementations. Review and coordination responses use a fixed structured rubric. See [acceptance testing cases](acceptance-testing.md).
+The suite includes an acceptance author assignment, coordination decisions and design, implementation and integration review scenarios. It loads the applicable plugin guidance from the current checkout. The acceptance author returns declarative test scenarios, which the native fixture executes against correct, baseline and defective implementations. Review and coordination responses use a fixed structured rubric. See [acceptance testing cases](acceptance-testing.md).
+
+Run the offline grader checks and list the protection and approval regression cases with these commands.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_eval_runner.py -v
+python3 -B -m evals.prompts --list \
+  --case unverified-isolation --case high-impact-cooperative-protection \
+  --case stale-implementation-approval --case substituted-delivery-approval
+```
 
 ## Run a live evaluation
 
@@ -25,7 +34,7 @@ python3 -B -m evals.prompts --case acceptance-author \
 
 After those three trials, read the per-trial results before selecting more cases. The failure reason is the `issues` field of `<output>/<case-id>-<n>/result.json`. Stop if any trial failed as "invalid JSON response". That is a format failure, not a decision about the guidance, and more trials only add cost. Report it to the requester and fix its cause before repeating the single-case check. Repeat the single-case check with one case from each selected role, using that role's approved runtime, model and effort, before running that role's group. The acceptance-author check above counts for its own role. A change to the grader follows the grader-change rule in "Interpret and tune".
 
-Use `--runtime claude` for Claude Code. Use repeated `--case` flags or `--role` to select a group; use `--list` with the same selection to calculate its invocation budget. Omitting case and role selects all 25 cases, requiring 75 CLI invocations. Select each reviewer group with its approved profile rather than changing the plugin's production model assignments. The invocation ceiling counts CLI processes, not individual model requests or dollars; set the applicable provider cost limits before running. Preflight invocations are separate. No provider is invoked by listing cases or running unit tests.
+Use `--runtime claude` for Claude Code. Use repeated `--case` flags or `--role` to select a group. Add `--list` to the same selection to calculate its invocation budget. Run `python3 -B -m evals.prompts --list` without filters for the full suite and budget. Select each reviewer group with its approved profile rather than changing the plugin's production model assignments. The invocation ceiling counts CLI processes, not individual model requests or dollars; set the applicable provider cost limits before running. Preflight invocations are separate. No provider is invoked by listing cases or running unit tests.
 
 ## Interpret and tune
 
