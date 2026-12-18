@@ -4,7 +4,7 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 
 | Goal | Suite | List cases |
 | --- | --- | --- |
-| Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [25 prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
+| Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [Prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
 | Check engineering decisions and actual workspace changes against the requirements. | [30 engineering cases](coverage.md) | `python3 -B -m evals list --held-out` |
 
 Omit `--held-out` to list only the 26 engineering cases available for tuning. The prompt runner can
