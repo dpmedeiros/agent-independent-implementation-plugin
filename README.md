@@ -40,6 +40,8 @@ Start a new Claude Code session in your project and run `/independent-implementa
 
 Use the [skill](skills/independent-implementation/SKILL.md) for every coding task in a runtime that supports separate agents, before the first edit. Addressing review comments and small changes count. It applies the target project's approval, verification, and review rules.
 
+If the work has a reviewed design, the coordinator checks what the candidate ships and how it behaves before delivery. If a material departure surfaces, the coordinator routes a correction or brings the proposed design change to the responsible approver. [Compare the candidate with the reviewed design](skills/independent-implementation/references/review.md#compare-the-candidate-with-the-reviewed-design)
+
 One implementation authorization covers preparing and running tests within scope. For [formal verification](skills/independent-implementation/references/review-native-cli.md#check-formal-implementation-evidence), add `--formal-context` to the receipt check. A pass covers the supplied review identities, test selections and finding dispositions for that candidate. The coordinator still verifies their sources and checks that the tests detect the relevant errors. This offline check works independently of Agile Workflow and grants no delivery authority.
 
 Clean delivery closes with the verification summary. Material rework, failure, an unresolved blocker or avoidable user intervention calls for an [implementation post-mortem](skills/implementation-post-mortem/SKILL.md). To run it directly, select `independent-implementation:implementation-post-mortem` from the Codex skills picker or invoke `/independent-implementation:implementation-post-mortem` in Claude Code.
