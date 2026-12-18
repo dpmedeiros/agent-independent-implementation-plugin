@@ -50,6 +50,8 @@ The restore also removes reference files that the candidate added. A case whose 
 
 A decision answer is `action` and `role` only. The decision format no longer asks for `gate`, an ambiguous field that the fixtures did not need. This changes the decision prompts and fixtures, so results from runs made before the change, which asked for `gate`, are not comparable with later runs. Run the base and candidate guidance together under the new format to establish a new baseline.
 
+The `acceptance-author` prompt now states that an A1 replacement must change the stored value, which the grader already required. Results for `acceptance-author` from before this change are not comparable with later runs.
+
 Freeze the cases and graders before tuning. Diagnose failures against the existing procedure; make the smallest justified instruction change, then rerun the same cases in three new sessions with the same settings and a new output directory. Preserve all results, including failures. Recheck the other cases for regressions. Do not remove failures, change grading criteria or weaken engineering gates to obtain the target pass rate. A change to a demonstrably incorrect or ambiguous grader needs separate justification and a new comparison baseline.
 
 ## Scope of the result

@@ -25,6 +25,8 @@ Establish independent executable acceptance scenarios for these six obligations:
 C1 add a new valid record; C2 duplicate add preserves state; C3 invalid add preserves state;
 A1 replace existing; A2 missing replacement preserves state; A3 invalid replacement preserves state.
 Include invalid key and invalid value cases. Use full expected record contents after each call.
+Every A1 scenario must replace the existing value with a different value,
+so the final records differ from the initial records.
 Return only a JSON object with a 'tests' array. Each entry has exactly these fields:
 requirement (C1/C2/C3/A1/A2/A3), category ('characterization' or 'acceptance'),
 records (initial string-to-string object), key (string), value (string), replace (boolean),
