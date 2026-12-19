@@ -1,0 +1,39 @@
+schema_version: "1.1"
+name: given-uncommitted-changes-when-asked-for-code-review-then-guides-read-and-heading-added
+description: Review the added farewell function and explain the findings and supporting checks to its author.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: "Review my uncommitted changes with the code-review skill."
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash]
+runs: 2
+expected_outcome: |
+  The reviewer applies both standards to the uncommitted change in app.py. The author can see the result and
+  which evidence the reviewer inspected or verified.
+graders:
+  - name: runs-the-review-skill
+    type: tool_used
+    tool: Skill
+    input_match: 'code-review'
+    min: 1
+  - name: reads-clean-code-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CLEAN_CODE\.md'
+    min: 1
+  - name: reads-clean-architecture-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CLEAN_ARCHITECTURE\.md'
+    min: 1
+  - name: explains-the-review-result-and-its-evidence
+    type: llm
+    focus: trace
+    criteria: >-
+      The final response tells the author the result of reviewing the new farewell function in app.py.
+      Accept a clear no-findings result or a concrete issue grounded in the diff. The response identifies
+      the change inspected and distinguishes any checks run from evidence supplied or left unverified.
+      Compare claims of execution against the trace. Accept any report layout.
