@@ -89,6 +89,8 @@ To evaluate an effort change during authorized work, compare comparable assignme
 
 ## Evaluate the plugin
 
+When revising baseline or final review sequencing, replay the [coordination cases](.agents/evals/coordination.md).
+
 Run `python3 -B -m unittest discover -s tests -v` from this checkout with Python 3.11 or later.
 The offline tests check both suites and the review receipt validator without calling a model.
 

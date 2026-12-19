@@ -4,6 +4,8 @@
 
 Carry the original authorization in the first assignment and subsequent handoffs: scope, allowed actions, evidence types, destination and any expiry. Reuse it for revisions inside those terms. A change of scope, destination, evidence or billing needs fresh authority for the affected action. Honor managed denials and continue other authorized work. Keep implementation, acceptance and publication decisions separate. Name the specific action and the rule or tool requiring approval.
 
+Keep the inputs to a baseline check unchanged until the runner records its result. Use a separate checkout for concurrent edits or wait for the check to finish.
+
 Give each agent the applicable requirements, relevant source material, agreed interfaces, verification commands, permitted edits, and the evidence it needs to return. Specify the files or excerpts to read and which files it must leave untouched. When the change alters an existing interface, such as a function signature, have the development test writer search the whole test suite for its callers and update assigned development tests or report each one. Refer affected protected acceptance tests to their author. Gather shared paths, commands and conventions once. Agents who edit code read the required project and language guides themselves. For an independent review, [prepare the review input](review.md#prepare-the-review) and leave the verdict to the reviewer.
 
 When there is a reviewed design, include its exact revision or snapshot digest, the approved scope and the owner responsible for design or scope changes. Identify the retained components and dependencies in the affected flows as part of the design handoff.
