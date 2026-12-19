@@ -45,6 +45,10 @@ Offline tests check the selection and grading logic. Run the affected scenarios 
 
 ## Evaluate skill authoring and post-mortems
 
+When changing post-mortem recommendations, run the [remedy selection](../.agents/evals/post-mortem-remedies/case.yaml)
+and [ownership](../.agents/evals/post-mortem-remedies/ownership.yaml) cases
+using the portable replay procedure below. Check that the proposed remedy addresses the failure even when no new agent instruction is warranted.
+
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
 Give a fresh agent the applicable skill instructions and only the `execution.prompt` from each file.
