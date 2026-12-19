@@ -4,7 +4,7 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 
 | Goal | Suite | List cases |
 | --- | --- | --- |
-| Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [25 prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
+| Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [Prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
 | Check engineering decisions and actual workspace changes against the requirements. | [30 engineering cases](coverage.md) | `python3 -B -m evals list --held-out` |
 
 Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. For Codex releases, use [Verify the Codex hook](#verify-the-codex-hook).
