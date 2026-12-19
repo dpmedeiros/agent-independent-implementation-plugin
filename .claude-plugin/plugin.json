@@ -1,6 +1,6 @@
 {
   "name": "independent-implementation",
-  "version": "0.2.26",
+  "version": "0.2.31",
   "description": "Coordinate independent implementation and review, select review sources, and check skill and plugin changes. Includes Claude Code hooks.",
   "author": {
     "name": "Daniel Medeiros"
