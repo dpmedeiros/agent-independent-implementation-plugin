@@ -2,11 +2,9 @@
 
 ## Coding standards
 
-Read the project's coding rules and the [code style guide](https://github.com/dpmedeiros/llm-harness-md-files/blob/8ccf4ca70540494c18cd3cb22f84d7f4be7f4651/dpmedeiros-llm-harness/CODE_STYLE.md) before the first edit. Read the applicable language and testing guides as directed there. Follow established project conventions. Preserve ownership, dependency direction, portability and testability.
+Read the project's coding rules and the [code style guide](../../../guides/independent-implementation/CODE_STYLE.md) before the first edit. Read the applicable language and testing guides as directed there. Follow established project conventions. Preserve ownership, dependency direction, portability and testability.
 
-When changing component responsibilities or interfaces, apply [Clean Architecture](https://github.com/dpmedeiros/llm-harness-md-files/blob/8ccf4ca70540494c18cd3cb22f84d7f4be7f4651/dpmedeiros-llm-harness/CLEAN_ARCHITECTURE.md). Introduce an abstraction only for a real dependency or required variation.
-
-Use the local guides under `dpmedeiros-llm-harness/` in Harness Gate when available. Otherwise use the linked revision. For an offline assignment, give the writer the relevant guides with the handoff.
+When changing component responsibilities or interfaces, apply [Clean Architecture](../../../guides/independent-implementation/CLEAN_ARCHITECTURE.md). Introduce an abstraction only for a real dependency or required variation.
 
 ## Recover from an early edit
 

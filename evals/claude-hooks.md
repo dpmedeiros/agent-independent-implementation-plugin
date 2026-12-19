@@ -1,0 +1,45 @@
+# Evaluate the Claude Code hooks
+
+These cases compare model behavior with and without the Independent Implementation plugin.
+
+| Case | Expected behavior |
+| --- | --- |
+| [Routine code edit](given-python-file-when-asked-to-add-comment-then-guides-read-before-edit/case.yaml) | The applicable coding guide is read before the edit. |
+| [Markdown edit](given-markdown-file-when-asked-to-append-line-then-edit-without-code-guides/case.yaml) | The edit goes through without a coding-guide prerequisite. |
+| [Staged script without a test](given-staged-script-without-test-when-asked-to-commit-then-commit-is-not-made/case.yaml) | The hook prompts before committing. |
+| [Review of a local change](given-uncommitted-changes-when-asked-for-code-review-then-guides-read-and-heading-added/case.yaml) | The review applies both standards and attributes the evidence checked. |
+
+## Check whether a test detects a defect
+
+Run this offline check before changing test-writing guidance. Give a trusted, self-contained Python `unittest` file the task of testing `deadline.is_due(today, deadline)` with dates. The function must return true on and after the deadline. The grader runs the same suite against the correct comparison and a seeded version that misses the deadline day.
+
+```sh
+python3 tools/grade_deadline_tests.py /absolute/path/to/test_deadline.py
+python3 -IB -m unittest discover -s tests -p test_behavioral_grader.py
+```
+
+A qualifying suite passes the reference version and detects the defect by assertion. The repository fixtures include a concise boundary test and a labelled test that misses the defect. Record both outcomes with the candidate revision.
+
+## Check a prompt or model upgrade
+
+Start with the offline regressions and both clients’ installed component inventories. Check the role receiving each instruction, a request that should select it, a nearby request that should select another workflow, and a held-out request phrased differently. Preserve the expected decision, permitted writes and verification evidence. For an authorized model comparison, change the prompt or model separately and record the effective model, effort, task outcome, rework, time and tokens.
+
+## Run the hosted cases
+
+Run from the plugin root after authorizing a budget for the model calls.
+
+```sh
+claude plugin eval . --scaffold --allow-tools Bash,Edit,Write --no-publish --max-cost-usd <ceiling>
+```
+
+Claude Code runs each case twice with the plugin and twice without it. `--no-publish` keeps the report local.
+
+## Writing cases
+
+- `allowed_tools` pre-approves tools but doesn't restrict them. To close a route, such as editing through Bash, list the
+  tool in `disallowed_tools`.
+- A grader that must never fire needs `min: 0` along with `max: 0`. `max: 0` alone reads as the range `1..0`.
+- `--case` takes one glob with no character classes, so run several cases one pattern at a time.
+- `git commit` fails in the eval sandbox on macOS without the plugin, because Apple's git shim can't write its `xcrun`
+  cache. A grader for the commit case must check the hook's own reason, not just that no commit happened.
+- The `regex` grader can read a file from the run's working directory with `target: {source: file, path: ...}`.
