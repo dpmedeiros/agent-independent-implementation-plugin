@@ -7,24 +7,29 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 | Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [Prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
 | Check engineering decisions and actual workspace changes against the requirements. | [30 engineering cases](coverage.md) | `python3 -B -m evals list --held-out` |
 
+Use the [Claude Code hook cases](claude-hooks.md) to evaluate the bundled hooks in a Claude Code session.
+
 Omit `--held-out` to list only the 26 engineering cases available for tuning. The prompt runner can
 launch authorized live trials. The engineering commands below prepare inputs and grade saved work offline.
 Keep the results separate because the suites use different scoring rules. Each case requires at least
 two successes in three trials. Engineering success requires a human decision on the evidence.
 
-## Evaluate a post-mortem
+## Evaluate skill authoring and post-mortems
 
-The separate [post-mortem case](post-mortem-skill-regression/case.yaml) checks whether
-a retrospective pairs a proposed skill change with a behavior eval. It uses Claude Code’s
-plugin runner and is independent of the two offline suites:
+The [authoring case](given-skill-change-when-planned-then-behavior-eval/case.yaml)
+checks whether the change plan covers the behavior being changed and a nearby
+case. The [post-mortem case](post-mortem-skill-regression/case.yaml) checks whether
+a retrospective pairs a proposed skill fix with a behavior eval. These cases
+use Claude Code’s plugin runner and are separate from the two offline suites.
 
 ```sh
-claude plugin eval . --case post-mortem-skill-regression --no-publish --max-cost-usd "$budget" --output-dir "$report_dir"
+claude plugin eval . --case given-skill-change-when-planned-then-behavior-eval --no-publish --max-cost-usd "$budget" --output-dir "$authoring_report_dir"
+claude plugin eval . --case post-mortem-skill-regression --no-publish --max-cost-usd "$budget" --output-dir "$post_mortem_report_dir"
 ```
 
-Use an authorized account and an agreed budget. Keep the prompt and criteria fixed to
-compare the earlier and revised skill. Report what the trial established alongside the
-source revision.
+Use an authorized account and agree the budget for each run. Keep the prompts
+and criteria fixed when comparing the earlier and revised skills. Report what
+the trial established alongside the source revision.
 
 ## Check both suites locally
 

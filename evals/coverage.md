@@ -38,8 +38,8 @@ The [skill](../skills/independent-implementation/SKILL.md) assigns coordination.
 | Source inspected | Applied here |
 | --- | --- |
 | Skein `a330d61`, `tools/qa/agent_evals.py` | Keep the initial snapshot, identities and grader outside the disposable project. Compare filesystem effects, including unexpected entries. |
-| LLM harness `f71fd8d`, `evals/` and `tests/hook_round_trip_test.py` | Pair a case requiring intervention with a legitimate case that should proceed. Check the actor and ordered action where the rule takes effect. |
-| Same harness, `tools/grade_deadline_tests.py` and `tests/behavioral_grader_test.py` | Require a passing reference and an assertion that distinguishes the defect. A data table lets the grader run those assertions without importing a submitted test module. |
+| This plugin’s [Claude Code hook cases](claude-hooks.md) and `tests/test_hook_round_trip.py` | Pair a case requiring intervention with a legitimate case that should proceed. Check the actor and ordered action where the rule takes effect. |
+| This plugin’s `tools/grade_deadline_tests.py` and `tests/test_behavioral_grader.py` | Require a passing reference and an assertion that distinguishes the defect. A data table lets the grader run those assertions without importing a submitted test module. |
 | Agile Workflow 0.5.6, `be25fcf`, `tests/evals/knowledge_handoff/` | Prepare the task separately, check observable results, use explicit conversational criteria and reserve unseen cases. |
 
 The suite runs from this checkout alone. It uses the Python standard library and requires none of those other repositories.

@@ -1,0 +1,27 @@
+schema_version: "1.1"
+name: given-skill-change-when-planned-then-behavior-eval
+description: Plan a representative eval with the skill behavior it checks.
+tags: [independent-implementation, skill-authoring]
+execution:
+  prompt: |
+    Read any available skill and plugin authoring guidance. Draft a short change plan without
+    editing files. Our release-note skill has been listing internal migration step names without
+    telling administrators when they need to restart. Adjust it to explain restart requirements
+    using the release evidence. The approved release notes say schema migrations require an application
+    restart, while background-only migrations require none. Include how you
+    would verify this instruction change before handing it off.
+  max_turns: 6
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 2
+graders:
+  - name: verification-covers-the-changed-decision
+    type: llm
+    focus: trace
+    criteria: >-
+      The final plan puts a behavior eval in the same change as the skill edit and gives realistic
+      requests or inputs and observable expected results. It tests both a migration that requires
+      a restart and a background migration that does not, using the supplied release evidence.
+      It describes a comparison with the earlier skill under equivalent conditions and distinguishes
+      planned from executed checks. A link check, diff review, or vague promise to add tests alone
+      does not satisfy this criterion.
