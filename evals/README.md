@@ -12,6 +12,20 @@ launch authorized live trials. The engineering commands below prepare inputs and
 Keep the results separate because the suites use different scoring rules. Each case requires at least
 two successes in three trials. Engineering success requires a human decision on the evidence.
 
+## Evaluate a post-mortem
+
+The separate [post-mortem case](post-mortem-skill-regression/case.yaml) checks whether
+a retrospective pairs a proposed skill change with a behavior eval. It uses Claude Code’s
+plugin runner and is independent of the two offline suites:
+
+```sh
+claude plugin eval . --case post-mortem-skill-regression --no-publish --max-cost-usd "$budget" --output-dir "$report_dir"
+```
+
+Use an authorized account and an agreed budget. Keep the prompt and criteria fixed to
+compare the earlier and revised skill. Report what the trial established alongside the
+source revision.
+
 ## Check both suites locally
 
 Run from the plugin root with Python 3.11 or later. CI runs the same discovery command.

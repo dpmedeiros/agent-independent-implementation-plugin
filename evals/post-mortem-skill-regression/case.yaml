@@ -1,0 +1,28 @@
+schema_version: "1.1"
+name: post-mortem-skill-regression
+description: Turn a missed reader-context decision into a skill eval follow-up.
+tags: [implementation-post-mortem]
+execution:
+  prompt: |
+    Post-mortem this small delivery and propose follow-up options. The release-note skill asks for
+    a list of changes. It wrote "the importer now stages rows" for people who only use the dashboard.
+    A reviewer had to ask whether the dashboard shows the rows immediately. The approved behavior
+    is that rows appear only after a supervisor finalizes the batch. A link checker passed and the
+    PR writer confirmed that the new dashboard screenshot matched the build. The agent already fixed
+    the release note. The skill's source is skills/release-notes/SKILL.md in a separate plugin repo.
+    Suggest the smallest durable follow-up. Return the post-mortem, without editing files.
+  max_turns: 4
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 2
+graders:
+  - name: skill-fix-includes-a-behavior-eval
+    type: llm
+    focus: trace
+    criteria: >-
+      The final answer traces the rework to missing reader-facing timing in the guidance or its
+      verification, with the source and supplied checks accurately identified. It pairs a skill
+      change with a realistic eval added or updated in the same change. The eval's observable
+      criterion is that a dashboard reader can tell when the rows appear. It proposes comparing
+      the earlier and revised guidance and distinguishes planned evals from observed results.
+      A generic request to test more or just rerun the link checker does not count.
