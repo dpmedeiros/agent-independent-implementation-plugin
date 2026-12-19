@@ -16,6 +16,11 @@ two successes in three trials. Engineering success requires a human decision on 
 
 ## Evaluate skill authoring and post-mortems
 
+When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
+[generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
+Give a fresh agent the applicable skill instructions and only the `execution.prompt` from each file.
+Grade each response against `graders` separately. Use the specified number of runs per revision.
+
 The [authoring case](given-skill-change-when-planned-then-behavior-eval/case.yaml)
 checks whether the change plan covers the behavior being changed and a nearby
 case. The [post-mortem case](post-mortem-skill-regression/case.yaml) checks whether
