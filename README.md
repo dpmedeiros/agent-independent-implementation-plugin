@@ -44,6 +44,12 @@ In Claude Code, run `/independent-implementation:code-review` to call the review
 
 Use [Skill Authoring](skills/skill-authoring/SKILL.md) before changing agent instructions, including skills, prompts and hooks. Use the host’s authoring tools to create and package these resources. Skill Authoring covers how to review those changes and version the resulting package.
 
+## Inspect Java dependencies
+
+Use [Inspect Java Dependencies](skills/inspect-java-dependencies/SKILL.md) to read the source and official documentation for the exact dependency version the project uses.
+
+In Codex and Claude Code, the Bash hook blocks direct `javap` command segments and gives the Maven source archive procedure. The hook has limited visibility into nested shell invocations. If you installed Harness Gate, remove it so the Java check runs once. In Codex, review the installed hook from `hooks/codex/hooks.json` before trusting it. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
+
 ## Claude Code hooks
 
 - Before agent instruction edits, Claude Code checks that the agent read the [authoring guide](guides/independent-implementation/SKILL_AUTHORING.md). The hook covers skills and their references, `AGENTS.md`, `CLAUDE.md`, agent and command Markdown, and Markdown in hook and bundled guide directories.
@@ -54,7 +60,7 @@ Use [Skill Authoring](skills/skill-authoring/SKILL.md) before changing agent ins
 
 The read checks record guide access. An internal hook error allows the action and prints a warning. Shell-based edits bypass the code edit check. The commit check has limits when staging and committing in one Bash call or when using a different working directory.
 
-The hooks above run in Claude Code. Codex discovers the skills and uses their written procedures.
+Claude Code runs these workflow checks. Codex uses the written skill procedures and runs the Java Bash check described above.
 
 ## Use the engineering roles
 

@@ -1,4 +1,4 @@
-"""Tests for `shell_guard`: the git commit rule and `handle_shell_guard`, which needs no ledger."""
+"""Tests for `shell_guard`: the javap and git commit rules and `handle_shell_guard`, which needs no ledger."""
 import os
 from pathlib import Path
 import runpy
@@ -18,6 +18,38 @@ from test_hooks_registration import load_config, registrations_of  # noqa: E402
 ADDED_SCRIPT = ("A", "scripts/app.py")
 MODIFIED_NOTES = ("M", "docs/notes.md")
 JAVA_FILE = "/work/project/src/Service.java"
+
+JAVAP_COMMANDS = (
+    "javap Foo",
+    "javap -c Foo",
+    "/usr/bin/javap Foo",
+    "cd lib && javap Foo",
+    "cd /tmp && javap Foo",
+    "echo done; javap Foo",
+    "ls | javap Foo",
+    "ls | javap",
+    "sudo javap Foo",
+    "FOO=1 javap Foo",
+    "JAVA_HOME=/opt/jdk javap Foo",
+    "echo \"a;b\" && javap Foo",
+    "cat <<EOF\nnotes\nEOF\njavap Foo",
+)
+
+NON_JAVAP_COMMANDS = (
+    "grep javap notes.txt",
+    'echo "javap"',
+    "ls javap-notes",
+    "echo javap",
+    "git log --grep javap",
+    "cat <<EOF\njavap Foo\nEOF\n",
+    "cat /usr/bin/javap",
+)
+
+CONTINUED_JAVAP_COMMAND = "cd x && \\\n javap Foo"
+
+COMMENT_WITH_APOSTROPHE_THEN_JAVAP = "# check the file's contents\nls\njavap X"
+COMMENT_HIDING_JAVAP = "ls # note; javap"
+HASH_INSIDE_A_WORD_THEN_JAVAP = "echo foo#bar; javap X"
 
 CONTINUED_COMMIT_COMMANDS = (
     "git add . && \\\n git commit -m x",
@@ -79,6 +111,100 @@ TEST_LOOKALIKE_SCRIPTS = (
     ("A", "scripts/protests/run.sh"),
     ("A", "scripts/tester/run.sh"),
 )
+
+
+class JavapRuleTest(support.GateTestCase):
+    def test_given_javap_as_a_command_word_when_decided_then_it_is_denied_with_the_sources_jar_hint(self):
+        for command in JAVAP_COMMANDS:
+            with self.subTest(command=command):
+                # Given
+                event = support.pre_bash(command)
+
+                # When
+                decision = self.decide_shell(event)
+
+                # Then
+                self.assert_decision(decision, "deny")
+                self.assertIn("sources jar", decision.reason)
+
+    def test_given_commands_that_only_mention_javap_when_decided_then_there_is_no_opinion(self):
+        for command in NON_JAVAP_COMMANDS:
+            with self.subTest(command=command):
+                # Given
+                event = support.pre_bash(command)
+
+                # When
+                decision = self.decide_shell(event)
+
+                # Then
+                self.assertIsNone(decision)
+
+    def test_given_a_subagent_when_it_runs_javap_then_it_is_denied(self):
+        # Given
+        event = support.pre_bash("javap -c Foo", actor=support.SUBAGENT)
+
+        # When
+        decision = self.decide_shell(event)
+
+        # Then
+        self.assert_decision(decision, "deny")
+
+
+    def test_javap_denial_skips_the_commit_index_lookup(self):
+        event = support.pre_bash("git commit -m sample && javap -c Foo")
+        staged_lookup = mock.Mock(return_value=[ADDED_SCRIPT])
+        shell_guard = support.load_module("shell_guard")
+
+        decision = shell_guard.decide_shell_guard(event, staged_lookup)
+
+        self.assert_decision(decision, "deny")
+        staged_lookup.assert_not_called()
+
+
+class CommentTest(support.GateTestCase):
+    def test_given_an_apostrophe_in_a_comment_when_javap_follows_on_a_later_line_then_it_is_denied(self):
+        # Given
+        event = support.pre_bash(COMMENT_WITH_APOSTROPHE_THEN_JAVAP)
+
+        # When
+        decision = self.decide_shell(event)
+
+        # Then
+        self.assert_decision(decision, "deny")
+        self.assertIn("sources jar", decision.reason)
+
+    def test_given_javap_after_a_hash_that_starts_a_word_when_decided_then_there_is_no_opinion(self):
+        # Given
+        event = support.pre_bash(COMMENT_HIDING_JAVAP)
+
+        # When
+        decision = self.decide_shell(event)
+
+        # Then
+        self.assertIsNone(decision)
+
+    def test_given_a_hash_inside_a_word_when_javap_follows_then_the_rest_of_the_command_is_still_checked(self):
+        # Given
+        event = support.pre_bash(HASH_INSIDE_A_WORD_THEN_JAVAP)
+
+        # When
+        decision = self.decide_shell(event)
+
+        # Then
+        self.assert_decision(decision, "deny")
+        self.assertIn("sources jar", decision.reason)
+
+
+class RedirectionTest(support.GateTestCase):
+    def test_given_a_redirection_target_named_javap_when_decided_then_there_is_no_opinion(self):
+        # Given
+        event = support.pre_bash("ls &>/some/javap")
+
+        # When
+        decision = self.decide_shell(event)
+
+        # Then
+        self.assertIsNone(decision)
 
 
 class GitCommitRuleTest(support.GateTestCase):
@@ -498,6 +624,17 @@ class LineContinuationTest(support.GateTestCase):
                 # Then
                 self.assert_decision(decision, "ask")
 
+    def test_given_a_line_continuation_before_javap_when_decided_then_it_is_denied_with_the_sources_jar_hint(self):
+        # Given
+        event = support.pre_bash(CONTINUED_JAVAP_COMMAND)
+
+        # When
+        decision = self.decide_shell(event)
+
+        # Then
+        self.assert_decision(decision, "deny")
+        self.assertIn("sources jar", decision.reason)
+
 
 class HeredocInCommandSubstitutionTest(support.GateTestCase):
     def test_given_a_quote_inside_a_nested_heredoc_when_only_docs_are_staged_then_the_message_text_is_not_denied(self):
@@ -576,6 +713,28 @@ class HandleShellGuardTest(support.GateTestCase):
 
         # Then
         self.assert_pre_tool_use_output(output, "ask")
+        self.assertEqual([], created)
+
+    def test_given_javap_when_handled_then_the_output_is_a_pre_tool_use_deny_with_the_sources_jar_hint(self):
+        # Given
+        event = support.pre_bash("javap -c Foo")
+
+        # When
+        output = self.handle_shell(event)
+
+        # Then
+        self.assert_pre_tool_use_output(output, "deny")
+        self.assertIn("sources jar", output["hookSpecificOutput"]["permissionDecisionReason"])
+
+    def test_given_no_ledger_and_no_docs_root_when_javap_is_handled_then_it_is_denied_and_nothing_is_written(self):
+        # Given
+        event = support.pre_bash("javap -c Foo")
+
+        # When
+        output, created = self.handle_without_a_temp_directory_footprint(event)
+
+        # Then
+        self.assert_pre_tool_use_output(output, "deny")
         self.assertEqual([], created)
 
 

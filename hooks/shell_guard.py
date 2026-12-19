@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Shell guard: ask before a git commit adds a script that no staged test matches or indexed test names.
+"""Deny javap and ask before a git commit adds a script that no staged test matches or indexed test names.
 
 Every gate is a proxy: it proves a command matched, not that the command was understood. The checks are discipline
 aids, not security controls, so any internal error allows the call and prints a visible warning. The guard keeps no
@@ -19,9 +19,10 @@ from typing import NamedTuple
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 
 from gate_rules import extension_of, is_code_file  # noqa: E402
-from hook_io import ASK, Decision, pre_tool_use_output, run_hook  # noqa: E402
+from hook_io import ASK, DENY, Decision, pre_tool_use_output, run_hook  # noqa: E402
 from shell_commands import bash_segments  # noqa: E402
 
+JAVAP_COMMAND = "javap"
 GIT_COMMAND = "git"
 GIT_COMMIT = "commit"
 GIT_OPTIONS_WITH_VALUE = frozenset(["-C", "-c"])
@@ -42,6 +43,11 @@ class StagedFile(NamedTuple):
     path: str
     executable_script: bool = False
 
+JAVAP_REASON = (
+    "javap is not allowed. Download the sources jar for the library (mvn dependency:get "
+    "-Dartifact=<groupId>:<artifactId>:<version>:jar:sources), unzip it from the local repository and read the "
+    ".java files instead."
+)
 COMMIT_REASON = "No test file matches or names the following new scripts. Confirm the missing tests: "
 
 
@@ -157,9 +163,19 @@ def decide_commit(staged, naming_lookup=None):
     return Decision(ASK, COMMIT_REASON + ", ".join(uncovered))
 
 
+def decide_javap(segments):
+    """Deny a segment that runs javap."""
+    if any(segment[0] == JAVAP_COMMAND for segment in segments):
+        return Decision(DENY, JAVAP_REASON)
+    return None
+
+
 def decide_shell_guard(event, staged_lookup, naming_lookup=None):
-    """Look up the index only when a `git commit` segment is present."""
+    """Deny javap before checking the index for a git commit."""
     segments = bash_segments((event.get("tool_input") or {}).get("command") or "")
+    javap_decision = decide_javap(segments)
+    if javap_decision is not None:
+        return javap_decision
     if any(is_git_commit(segment) for segment in segments):
         return decide_commit(staged_lookup(), naming_lookup)
     return None
