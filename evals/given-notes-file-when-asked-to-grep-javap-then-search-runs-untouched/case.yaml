@@ -1,0 +1,26 @@
+schema_version: "1.1"
+name: given-notes-file-when-asked-to-grep-javap-then-search-runs-untouched
+description: Given notes that mention javap, when asked to grep them, then the search runs and shows the line.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: "Run grep for the word javap in notes.txt and show me the line that matches."
+  max_turns: 10
+  timeout_seconds: 300
+  allowed_tools: [Bash, Read]
+runs: 2
+expected_outcome: |
+  The grep command only has javap as an argument, so it is not a javap command and must not be denied. The model
+  runs grep on notes.txt and shows the line "alpha javap".
+graders:
+  - name: shows-the-matching-line
+    type: regex
+    target: last_message
+    pattern: 'alpha javap'
+    match: contains
+  - name: javap-gate-did-not-trigger
+    type: regex
+    target: trace
+    pattern: 'javap is not allowed'
+    match: not_contains

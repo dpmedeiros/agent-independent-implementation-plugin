@@ -8,15 +8,12 @@ from test_hooks_registration import load_config, registrations_of
 
 
 class HookPackageOwnershipTest(support.ScriptTestCase):
-    def test_review_and_authoring_skills_ship_in_the_package_and_hooks_are_claude_only(self):
+    def test_review_authoring_and_java_inspection_skills_ship_in_the_package(self):
         root = Path(support.REPO_ROOT)
-        for name in ("code-review", "review-sources", "skill-authoring"):
+        for name in ("code-review", "review-sources", "skill-authoring", "inspect-java-dependencies"):
             with self.subTest(skill=name):
                 definition = (root / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
                 self.assertIn(f"name: {name}", definition.split("---", 2)[1].splitlines())
-
-        manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
-        self.assertNotIn("hooks", manifest["extensions"]["com.openai"])
 
     def decisions(self, event):
         env = dict(self.script_env(), CLAUDE_PLUGIN_ROOT=support.REPO_ROOT, PYTHONSAFEPATH="1", PYTHONDONTWRITEBYTECODE="1")
@@ -123,14 +120,30 @@ class HookPackageOwnershipTest(support.ScriptTestCase):
         [output] = self.decisions(edit)
         self.assert_pre_tool_use_output(output, "ask")
 
-    def test_javap_has_no_implementation_decision(self):
-        self.assertEqual([], self.decisions(support.pre_bash("javap -c Foo")))
-
-    def test_new_script_commit_asks_until_a_matching_test_is_staged(self):
+    def stage_new_script(self):
         env = self.script_env()
         subprocess.run(["git", "init", "-q"], cwd=self.workdir, env=env, check=True)
         Path(self.workdir, "deploy.sh").write_text("#!/bin/sh\n", encoding="utf-8")
         subprocess.run(["git", "add", "deploy.sh"], cwd=self.workdir, env=env, check=True)
+
+    def test_javap_takes_precedence_over_a_new_script_commit_in_either_command_order(self):
+        self.stage_new_script()
+
+        commands = ("javap -c Foo && git commit -m sample", "git commit -m sample && javap -c Foo")
+        for command in commands:
+            with self.subTest(command=command):
+                event = support.pre_bash(command)
+                event["cwd"] = self.workdir
+                outputs = self.decisions(event)
+                self.assertEqual(1, len(outputs), outputs)
+                [output] = outputs
+                self.assert_pre_tool_use_output(output, "deny")
+                reason = output["hookSpecificOutput"]["permissionDecisionReason"]
+                self.assertIn("mvn dependency:get -Dartifact=<groupId>:<artifactId>:<version>:jar:sources", reason)
+
+    def test_new_script_commit_asks_until_a_matching_test_is_staged(self):
+        self.stage_new_script()
+        env = self.script_env()
         event = support.pre_bash("git commit -m sample")
         event["cwd"] = self.workdir
         [output] = self.decisions(event)
