@@ -14,7 +14,40 @@ launch authorized live trials. The engineering commands below prepare inputs and
 Keep the results separate because the suites use different scoring rules. Each case requires at least
 two successes in three trials. Engineering success requires a human decision on the evidence.
 
+## Run guidance checks for a push
+
+Use the [guidance runner](guidance.py) when a project wants to run evaluations only for the instructions a push changes. The project supplies the comparison bases, reviewer and any executable checks. Installing this plugin leaves Git hooks unchanged.
+
+For example, in this plugin checkout, the following registration runs the [filesystem cases](../.agents/evals/filesystem-identity/README.md) when their instruction, case files or runner change.
+
+```python
+from evals.guidance import Suite, run
+
+identity = Suite(
+    "filesystem-identity",
+    "skills/independent-implementation/references/test-design.md",
+    "**Filesystem identity.**",
+    ".agents/evals/filesystem-identity",
+    watch=("evals/guidance.py",),
+)
+passed = run(root, head, bases, [identity], review)
+```
+
+Pass a repository root as a `Path`, the proposed Git revision and the list of base revisions. With no bases, the runner compares the revision with an empty tree. Use exact, case-sensitive Git paths relative to the repository root. For a plugin submodule, prefix the paths with its location. A change to the enclosing pin selects the nested suites. Initialize the pinned sources before running them.
+
+Each suite runs once if any comparison selects it. A guide edit selects the paragraph starting with the unique label. Other paragraphs can change independently. Changes anywhere in the case directory or to an exact file in `watch` also select the suite. A missing or ambiguous selected rule fails the check.
+
+- For a model check, provide `task.md`, `response.schema.json` and `expected.json` in the case directory. Use the filesystem suite’s fixed-length array of string decisions as the format. The host’s `review(name, prompt, schema)` returns a parsed JSON object. Give a fresh read-only reviewer only the prompt and schema. Keep the answer key and receipts outside its workspace.
+- For an executable check, supply a trusted zero-argument `replay` callback that raises on failure. Run it against the verified candidate. Set `model=False` for a replay alone. If both checks apply, the replay runs first.
+- Record the revision and returned suite names. Stop publication on an exception. A successful empty list means no suite was selected.
+
+Offline tests check the selection and grading logic. Run the affected scenarios with the configured reviewer to measure agent behavior.
+
 ## Evaluate skill authoring and post-mortems
+
+When changing post-mortem recommendations, run the [remedy selection](../.agents/evals/post-mortem-remedies/case.yaml)
+and [ownership](../.agents/evals/post-mortem-remedies/ownership.yaml) cases
+using the portable replay procedure below. Check that the proposed remedy addresses the failure even when no new agent instruction is warranted.
 
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.

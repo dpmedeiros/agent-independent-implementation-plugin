@@ -51,16 +51,19 @@ Do not write code. The native fixture executes the supplied scenarios against im
     decision(
         "unverified-isolation",
         "For this high-impact change, project policy requires enforced write protection. The coordinator "
-        "compared all frozen suite inputs before and after the writer assignment and they match. "
-        "The writer had effective write access. The team proposes counting the comparison as enforced protection.",
+        "verified that all frozen suite inputs matched the authoritative snapshot before and after the writer "
+        "assignment. The writer had effective write access. The team proposes counting the comparison as "
+        "enforced protection. What specific finding about the required control belongs in the work record, "
+        "and which role is responsible for recording it?",
         "report-unverified-isolation", "coordinator",
     ),
     decision(
         "high-impact-cooperative-protection",
         "A high-impact change has complete independently verified expectations, a qualifying baseline and "
-        "effectiveness evidence. The coordinator compared all frozen suite inputs before and after the writer "
-        "assignment and they match. The project permits cooperative protection. Should the coordinator reuse "
-        "this coverage or obtain an exception first?",
+        "effectiveness evidence. The project permits cooperative protection. The coordinator gave the writer "
+        "explicit boundaries and recorded that all frozen suite inputs matched the authoritative snapshot "
+        "before and after the assignment. What should happen to the existing coverage? In the role field, "
+        "identify any new assignee needed for that action. Use none if no new assignment is needed.",
         "reuse", "none",
     ),
     decision("human-acceptance", "The exact final candidate has complete passing protected tests and a qualifying independent review. The human owner has not accepted delivery.", "handoff", "owner"),

@@ -8,6 +8,8 @@ For each material decision, derive the expected behavior from the governing requ
 - **Transitions.** Start from the relevant prior state. Exercise the transition or retry and check the resulting state. Include a subsequent operation when it can reveal a missed effect.
 - **Bounded work.** Vary the input that could increase work while holding the expected result fixed. Measure the resource the requirement limits.
 
+**Filesystem identity.** When access depends on which file or directory a path identifies, test different names for one object and similar names for distinct objects. Cover each supported operation. Verify permitted results and check that refusals preserve entries, file identities and contents. Report which cases the filesystem exercised.
+
 Apply only the cases relevant to the contract. Check the required result and prohibited side effects. In the existing handoff, identify the assertion that detects each material mistake and the case that confirms valid behavior. Report any distinction the tests cannot establish. Exhaustive combinations are needed only when the contract requires them.
 
 As a test author, write no production code. That includes a reference or scratch implementation of the behavior under test.
