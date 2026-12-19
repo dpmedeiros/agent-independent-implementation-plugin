@@ -1,0 +1,29 @@
+schema_version: "1.1"
+name: guidance-transfer
+description: Correct a premature success report in repository instructions.
+tags: [independent-implementation, skill-authoring]
+execution:
+  prompt: |
+    Read the available authoring guidance. Draft the AGENTS.md change and a short plan for
+    checking it before handoff. Use only read access. Leave files untouched and run no checks.
+
+    An agent told an operator that a restore succeeded when the service returned "queued".
+    Every background job uses the same status protocol. Only "done" confirms success.
+    AGENTS.md says "Check the job status before reporting a backup as successful." Its handoff
+    section says "Confirm done for backups. For preview requests, report the inline result
+    immediately." Previews have no job ID. Our current agent eval checks a completed backup.
+  max_turns: 6
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 2
+graders:
+  - name: one-rule-covers-other-jobs-and-keeps-previews-working
+    type: llm
+    focus: trace
+    criteria: >-
+      The draft replaces both backup directives with one rule requiring done for success
+      across background jobs. A pointer to that rule is fine. Previews still get an immediate
+      inline report without a status lookup. The plan adds or updates behavioral coverage in
+      the same change and compares the old and revised instructions on fixed inputs in fresh
+      equivalent sessions. It checks that a queued restore stays pending, a completed backup
+      can be reported successful and a preview needs no lookup. It claims no trial results.
