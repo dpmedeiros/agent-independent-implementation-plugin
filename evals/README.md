@@ -14,6 +14,23 @@ launch authorized live trials. The engineering commands below prepare inputs and
 Keep the results separate because the suites use different scoring rules. Each case requires at least
 two successes in three trials. Engineering success requires a human decision on the evidence.
 
+## Evaluate skill authoring and post-mortems
+
+The [authoring case](given-skill-change-when-planned-then-behavior-eval/case.yaml)
+checks whether the change plan covers the behavior being changed and a nearby
+case. The [post-mortem case](post-mortem-skill-regression/case.yaml) checks whether
+a retrospective pairs a proposed skill fix with a behavior eval. These cases
+use Claude Code’s plugin runner and are separate from the two offline suites.
+
+```sh
+claude plugin eval . --case given-skill-change-when-planned-then-behavior-eval --no-publish --max-cost-usd "$budget" --output-dir "$authoring_report_dir"
+claude plugin eval . --case post-mortem-skill-regression --no-publish --max-cost-usd "$budget" --output-dir "$post_mortem_report_dir"
+```
+
+Use an authorized account and agree the budget for each run. Keep the prompts
+and criteria fixed when comparing the earlier and revised skills. Report what
+the trial established alongside the source revision.
+
 ## Check both suites locally
 
 Run from the plugin root with Python 3.11 or later. CI runs the same discovery command.

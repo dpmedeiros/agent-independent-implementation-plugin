@@ -28,9 +28,17 @@ State the required action directly. Keep conditions and necessary guardrails bes
 
 Name the annotation, pattern or command to use. Explain framework mechanics only when the agent needs them to act correctly; explain a directive's reason when it is not obvious.
 
-## Evaluate description changes
+<a id="evaluate-description-changes"></a>
 
-When comparing skill descriptions, run at least one held-out case whose prompt shares no wording with the change, alongside the cases the change targets. Trust a gain only when the held-out case improves or holds steady.
+## Evaluate skill changes
+
+Add or update behavioral evals in the same change as a skill or any reference, script or other instruction that changes its behavior. An eval gives the skill a realistic request and grades an observable decision, output or action. For a behavior-preserving edit, rerun the existing case that covers the touched behavior and record why its expectation still applies.
+
+Turn the issue that motivated the change into a case. Include the audience, inputs or starting state the skill actually receives. State what a successful result lets the user do, understand or decide. Include a nearby case that should still work when a new rule or trigger could overreach. For a post-mortem follow-up, reuse the observed failure as the starting case.
+
+Fix the prompts and grading criteria before comparing the earlier and revised skill. Run fresh sessions with equivalent inputs, tools and settings. When comparing skill descriptions, include a held-out case whose prompt shares no wording with the change. Trust a gain only when that case improves or holds steady.
+
+Record the candidate, cases and outcomes in the handoff. Disclose any case you could only prepare or check offline. Use the owning eval suite’s authorization and limits for live runs.
 
 ## Review instruction changes
 
