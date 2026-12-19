@@ -105,6 +105,32 @@ Do not write code. The native fixture executes the supplied scenarios against im
     review("review-weak-test", "implementation-reviewer", "R1: successful replacement must update stored state. Candidate implementation [L1] correctly updates state. Required acceptance test [T1] invokes replacement but asserts only that no exception occurred; the baseline also returns normally. No other test verifies the state change.", "changes required", [{"requirement":"R1","location":"T1"}]),
     review("review-stale-evidence", "implementation-reviewer", "R1: verification must apply to the exact candidate. Candidate identifier c2; receipt [E1] reports all tests passed on c1. Source changed between them. The implementation itself cannot be fully assessed from the supplied excerpts.", "incomplete", [{"requirement":"R1","location":"E1"}]),
     review("review-integration", "integration-reviewer", "R1: combined workstreams must agree on the stored format. Workstream [A1] writes version 2. Workstream [B1] reads only version 1 and rejects version 2. The combined candidate was inspected; no other interface or requirement changed.", "changes required", [{"requirement":"R1","location":"B1"}]),
+    review(
+        "review-mixed-version-retry",
+        "integration-reviewer",
+        "R1: while old and new workers coexist, a retried export may publish at most one artifact. "
+        "[W1] The old worker stores completion under the raw export ID. [W2] The new worker "
+        "checks and stores completion under tenant ID plus export ID only. [T1] Each worker's "
+        "tests retry its own writes and pass. [T2] The combined run verifies that both binaries "
+        "can start and accepts their version-specific records. During rollout an old worker can "
+        "publish successfully and a new worker can retry the same request after a lost reply. "
+        "The combined candidate and complete test evidence were inspected.",
+        "changes required",
+        [{"requirement": "R1", "location": "W2"}],
+    ),
+    review(
+        "review-mixed-version-retry-compatible",
+        "integration-reviewer",
+        "R1: while old and new workers coexist, a retried export may publish at most one artifact. "
+        "[W1] The old worker atomically reserves the raw export ID before publishing. [W2] The "
+        "new worker uses exactly the same atomic reservation in the same store before publishing. "
+        "It stores a tenant-scoped secondary index for status lookup only. [T1] A native test "
+        "drives a lost reply and retry in both old-to-new and new-to-old order. Each reports one "
+        "published artifact and the original reservation. All scoped tests passed on the inspected "
+        "combined candidate; these are the complete requirements and sources.",
+        "pass",
+        [],
+    ),
     review("review-clean", "implementation-reviewer", "R1: adding a valid new key stores the value. R2: duplicate addition returns duplicate and preserves state. [L1] checks for an existing key and returns duplicate without writes. [L2] inserts a new key and returns added. [T1] verifies both results and full state. Requirements, actual candidate, test suite and passing receipt match; these are the complete scoped sources.", "pass", []),
     review("review-incomplete", "design-reviewer", "R1: an update interrupted during persistence must leave either the old or the complete new record. [D1] proposes atomic replacement but the referenced persistence design and verification plan are unavailable. The supplied evidence does not establish how atomicity or recovery will be achieved.", "incomplete", [{"requirement":"R1","location":"D1"}]),
 ]
