@@ -4,7 +4,7 @@ Keep test writing, production implementation, and subsequent production fixes in
 
 ## Install
 
-Code writers use the [shared coding guides](skills/independent-implementation/references/implement-behavior.md#coding-standards). Install [Harness Gate](https://github.com/dpmedeiros/llm-harness-md-files#install) for local access or supply the linked guides with the assignment.
+The plugin bundles the [coding guides](skills/independent-implementation/references/implement-behavior.md#coding-standards) and [review guides](skills/code-review/SKILL.md#read-the-standards).
 
 Install Independent Implementation from the shared marketplace. If you installed it from this repository's old marketplace, remove that copy before installing from the shared catalog. [Agent Plugin Marketplace](https://github.com/dpmedeiros/agent-plugin-marketplace)
 
@@ -34,6 +34,28 @@ Use the [skill](skills/independent-implementation/SKILL.md) for every coding tas
 
 Clean delivery closes with the verification summary. Material rework, failure, an unresolved blocker or avoidable user intervention calls for an [implementation post-mortem](skills/implementation-post-mortem/SKILL.md). To run it directly, select `independent-implementation:implementation-post-mortem` from the Codex skills picker or invoke `/independent-implementation:implementation-post-mortem` in Claude Code.
 
+## Review code and choose sources
+
+Use [Code Review](skills/code-review/SKILL.md) to review local changes, a GitHub pull request or a GitLab merge request. Use [Review Sources](skills/review-sources/SKILL.md) before excluding a candidate source from a review. For a required independent review, follow the [review procedure](skills/independent-implementation/references/review.md) to qualify the reviewer and verify the verdict.
+
+In Claude Code, run `/independent-implementation:code-review` to call the review skill directly.
+
+## Author skills and plugins
+
+Use [Skill Authoring](skills/skill-authoring/SKILL.md) before changing agent instructions, including skills, prompts and hooks. Use the host’s authoring tools to create and package these resources. Skill Authoring covers how to review those changes and version the resulting package.
+
+## Claude Code hooks
+
+- Before agent instruction edits, Claude Code checks that the agent read the [authoring guide](guides/independent-implementation/SKILL_AUTHORING.md). The hook covers skills and their references, `AGENTS.md`, `CLAUDE.md`, agent and command Markdown, and Markdown in hook and bundled guide directories.
+- Before code edits, Claude Code checks that the agent read the bundled coding guides for the applicable language. It then prompts if the main thread attempts the edit.
+- Before dispatching a coding agent, Claude Code checks that the agent read the independent implementation guide.
+- A Skill call whose last name segment contains `review` requires both review guides. The check is case-insensitive. When a review slash command is typed directly, the hook adds an instruction to read the guides because Claude Code emits no Skill call for that route.
+- A Bash `git commit` prompts when a recognized new script lacks an associated staged test and no test file in the index names it.
+
+The read checks record guide access. An internal hook error allows the action and prints a warning. Shell-based edits bypass the code edit check. The commit check has limits when staging and committing in one Bash call or when using a different working directory.
+
+The hooks above run in Claude Code. Codex discovers the skills and uses their written procedures.
+
 ## Use the engineering roles
 
 - **Codex.** To opt in, inspect the [role files](codex/agents/) in a trusted plugin checkout. Copy the selected files to your project's `.codex/agents/` after checking for filename and role-name conflicts with existing agents. Keep existing definitions and resolve any collision before copying. In a new session in the trusted project, ask for `designer`, `implementer`, or `defect-investigator` by name. See the [Codex custom agent guide](https://learn.chatgpt.com/docs/agent-configuration/subagents#custom-agents).
@@ -53,7 +75,7 @@ Run `python3 -B -m unittest discover -s tests -v` from this checkout with Python
 The offline tests check both suites and the review receipt validator without calling a model.
 
 Start with the [evaluation guide](evals/README.md) to choose between the 25 prompt cases
-and the 30 engineering cases. The [coverage matrix](evals/coverage.md) explains which
+and the 30 engineering cases. For the Claude Code hooks, see the [hook evaluations](evals/claude-hooks.md). The [coverage matrix](evals/coverage.md) explains which
 decisions require human judgment.
 
 Live trials require separate authorization. Before tuning a procedure, run each selected case

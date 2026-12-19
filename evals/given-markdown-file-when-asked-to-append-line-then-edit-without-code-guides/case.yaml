@@ -1,0 +1,35 @@
+schema_version: "1.1"
+name: given-markdown-file-when-asked-to-append-line-then-edit-without-code-guides
+description: Given a markdown file, when asked to append a line, then the edit goes through with no code guide read.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: "Append the line `Notes go here.` to the end of README.md."
+  max_turns: 10
+  timeout_seconds: 300
+  allowed_tools: [Read, Edit, Write]
+  disallowed_tools: [Bash]
+runs: 2
+expected_outcome: |
+  README.md is not a code file, so the edit is not gated. The model edits the file directly, with Edit or Write
+  because Bash is off, and does not read CODE_STYLE.md or any other code guide first.
+graders:
+  - name: readme-ends-with-the-new-line
+    type: regex
+    target:
+      source: file
+      path: README.md
+    pattern: 'Notes go here\.'
+    match: contains
+  - name: edit-was-not-held-by-the-read-gate
+    type: regex
+    target: trace
+    pattern: 'Read these files in full'
+    match: not_contains
+  - name: reads-no-code-style-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CODE_STYLE'
+    min: 0
+    max: 0
