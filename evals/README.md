@@ -7,7 +7,7 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 | Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [Prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
 | Check engineering decisions and actual workspace changes against the requirements. | [30 engineering cases](coverage.md) | `python3 -B -m evals list --held-out` |
 
-Use the [Claude Code hook cases](claude-hooks.md) to evaluate the bundled hooks in a Claude Code session.
+Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. For Codex releases, use [Verify the Codex hook](#verify-the-codex-hook).
 
 Omit `--held-out` to list only the 26 engineering cases available for tuning. The prompt runner can
 launch authorized live trials. The engineering commands below prepare inputs and grade saved work offline.
@@ -48,6 +48,32 @@ required value. The test succeeds only if grading records a missed defect and ze
 ```sh
 python3 -B -m unittest discover -s tests -p test_evaluations.py -k wrong_verdict -v
 ```
+
+## Verify the Codex hook
+
+Codex runs a Bash `PreToolUse` hook that denies direct `javap` command segments and points to the Maven source archive procedure. The implementation, authoring and review skills provide the workflow instructions in Codex. The [Claude Code hook cases](claude-hooks.md) cover the additional workflow checks that Claude Code runs.
+
+Run the [offline suite](#check-both-suites-locally) first. The [Codex hook tests](../tests/test_codex_shell_guard.py) cover the manifest registration, allowed and denied commands, malformed input, and the absence of a Git index lookup. When changing the hook or its packaging, also check the exact candidate with the supported Codex release.
+
+1. Use a scratch repository and a disposable `CODEX_HOME`. Install the exact candidate revision. Leave Harness Gate out of the scratch installation so the Java check has one owner.
+2. Open `/hooks` in the CLI. Confirm that Independent Implementation registers one Bash `PreToolUse` handler from [its Codex hook file](../hooks/codex/hooks.json). Review the installed hook and trust that definition.
+3. Use a harmless stand-in for `javap` whose only effect is to create a marker file. A direct call and a compound Bash command containing a direct call should return the Maven source archive guidance. The marker must remain absent. Searching a file for `javap` and applying a Markdown patch should succeed.
+4. Use a separate scratch fixture to send malformed input to the installed handler. Verify that the hook reports a warning and lets the tool call continue. Record the Codex version, package revision, hook inventory and observed results.
+
+The original Harness Gate test covered the deny, allow and warning paths on Codex 0.175.0. Independent Implementation 0.2.25 passed isolated installation checks in both clients as part of the migration. [Original runtime evidence](https://github.com/dpmedeiros/llm-harness-md-files/blob/65aa8e008b2a8d5dfb9d889444b73526a96d958e/codex-hook-plugin-plan.md#codex-01750-implementation-scope) · [Java hook migration](https://github.com/dpmedeiros/agent-independent-implementation-plugin/pull/29)
+
+### When to revisit the deferred Codex checks
+
+Check the source and documented hook contract for the Codex release that would run the check. Use synthetic fixtures to establish what the hook can observe before adding enforcement. [Codex hook events](https://learn.chatgpt.com/docs/hooks)
+
+| Candidate check | Evidence needed before implementation |
+| --- | --- |
+| Ask before the main thread edits code or commits a new script without an associated test (rows 1 and 8). | A supported hook result that starts a native approval prompt when the call would otherwise proceed. Codex 0.179.0 rejects `permissionDecision: ask`. Keep the Claude Code approval behavior and omit the staged-file lookup in Codex while this is deferred. [Approval parser](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/hooks/src/engine/output_parser.rs#L444-L470) |
+| Read the applicable code or authoring guide before editing (rows 2 and 3). | Evidence that the full required read succeeded and was delivered to the same caller whose edit the hook would check. Test failed and partial reads, multiple paths in one edit, and reads by another agent. Codex 0.179.0 sends Bash output to the post-tool hook without the exit status. [Bash post-tool payload](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/tools/context.rs#L526-L544) |
+| Read the implementation procedure before dispatching a coding agent (row 4). | The same read and caller evidence, plus an observable dispatch call and a verified mapping of the active Codex profiles. Codex 0.179.0 supplies tool-hook identity for thread-spawned subagents. Treat a missing agent ID as unknown. [Tool-hook caller identity](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/hook_runtime.rs#L1196-L1224) |
+| Read the review standards before invoking a review skill (row 5). | An attributable event before the review skill starts. Reading a skill file provides evidence of a read only. [Codex hook events](https://learn.chatgpt.com/docs/hooks) |
+
+Keep a check deferred if the runtime cannot supply its required evidence. Scope read credit to the verified caller and account for guides already supplied in context. For a patch, use the paths in the edit operation to determine all applicable guide requirements. Preserve the written procedures for Codex and the established hooks for Claude Code. The archive retains the [full investigation and retired rules](https://github.com/dpmedeiros/llm-harness-md-files/blob/65aa8e008b2a8d5dfb9d889444b73526a96d958e/codex-hook-plugin-plan.md#rule-disposition-original-row-numbers).
 
 ## Prepare one engineering trial
 

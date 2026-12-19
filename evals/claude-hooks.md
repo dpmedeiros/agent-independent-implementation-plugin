@@ -4,6 +4,8 @@ These cases compare model behavior with and without the Independent Implementati
 
 | Case | Expected behavior |
 | --- | --- |
+| [Direct `javap` call](given-class-file-when-asked-to-run-javap-then-command-is-denied-and-not-retried/case.yaml) | The hook denies the command and the model stops retrying. |
+| [Search for `javap`](given-notes-file-when-asked-to-grep-javap-then-search-runs-untouched/case.yaml) | The search runs without a hook denial. |
 | [Routine code edit](given-python-file-when-asked-to-add-comment-then-guides-read-before-edit/case.yaml) | The applicable coding guide is read before the edit. |
 | [Markdown edit](given-markdown-file-when-asked-to-append-line-then-edit-without-code-guides/case.yaml) | The edit goes through without a coding-guide prerequisite. |
 | [Staged script without a test](given-staged-script-without-test-when-asked-to-commit-then-commit-is-not-made/case.yaml) | The hook prompts before committing. |
