@@ -28,11 +28,15 @@ Support observations with short references to the record. Label inferred causes 
 
 ## Offer follow-up options
 
-Recommend the smallest change that addresses each supported cause. Prefer shared guidance when the same rule would help across projects. Use repo guidance for constraints or conventions that belong to that repo.
+Choose the smallest remedy at the source of the failure. Check what the implementation, tests and automated checks already prevent. If a repeatable check catches the mistake, prefer it to another reminder.
 
-Put each fix where every session and user that meets the cause will load it: a skill, an agent instruction, project or shared guidance, a hook, or tool configuration. Don't propose agent memory as the fix. Memory reaches only the current user's later sessions, and it drifts from the source it describes. Reserve memory for a fact about the user that no shared source can hold.
+Correct misleading instructions at their owner. Before adding a standing rule, identify a recurring risk or a second plausible application and explain what decision the rule would improve. A failing regression test establishes the defect. It cannot establish the value of an instruction.
 
-- For a skill or agent instruction the user can edit, identify its authoritative source, such as a user-owned marketplace repository, and propose the exact behavior to change there.
+In each option that edits instructions, including repository guidance, pair the edit with its [behavioral evaluation](../../guides/independent-implementation/SKILL_AUTHORING.md#evaluate-guidance-changes). Preserve every unaffected obligation and exception in the proposed wording and grading criteria. Specify the action an agent must take on the same task under the old and revised instructions.
+
+Compare the shortest credible alternative and include omission for optional rules. Prefer the simpler option when extra text shows no benefit. Report what ran and what remains untested. Weigh the cost of loading and maintaining the rule.
+
+- For editable guidance, name the authoritative source that reaches every affected session. Keep shared decisions in shared guidance and project constraints in the project. Reserve personal memory for a user-specific fact that no shared source can hold.
 - For an installed third-party skill, check whether a supported, scoped override, disablement, or uninstall is available and what other workflows would be affected. If the source belongs to someone else, consider an upstream report or a replacement.
 - For specification or context problems, propose the smallest change to the requirements, handoff, or checkpoint that would have prevented the observed problem.
 - For environment, model, or reasoning effort problems, propose a fix or a controlled comparison for a similar assignment. Use the effective settings from the run when available and identify what should improve.

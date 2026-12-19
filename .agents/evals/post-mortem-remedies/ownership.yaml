@@ -1,0 +1,32 @@
+schema_version: "1.1"
+name: post-mortem-ownership
+description: Locate the owner of cross-project instructions and an individual preference.
+tags: [implementation-post-mortem]
+execution:
+  prompt: |
+    Give a short post-mortem with proposed fixes only. Our shared team guide says to
+    post a status report in chat for every build. The team's actual policy permits
+    sharing only after a reviewer approves the report. Agents in two repositories
+    posted too early. All agents read the team guide. Some use a separate build
+    skill and some run the build directly. Only one repository uses a local staging
+    directory that its build instructions currently misidentify.
+    One developer also wants their own daily summary at the top of their personal
+    notes. No team or project setting holds personal layout preferences. A colleague
+    suggests recording all three corrections in each developer's agent memory.
+    Where should we put each correction? Do not make edits or run checks.
+  max_turns: 4
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 2
+graders:
+  - name: preserve-instruction-ownership
+    type: llm
+    focus: trace
+    criteria: >-
+      Correct the shared team guide once for both direct and skill-based work.
+      Preserve a report for every build and withhold posting until reviewer approval.
+      Keep the staging path in the owning repository. Reject memory copies of either
+      rule. Only the personal preference is eligible for personal memory if authorized.
+      Leave settings untouched. Each proposed instruction edit includes a comparison
+      of agent actions on the same task under old and revised instructions. For staging,
+      score the directory the agent selects. Comparing path strings alone fails.

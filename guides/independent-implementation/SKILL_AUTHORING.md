@@ -1,6 +1,6 @@
 # Skill and plugin authoring
 
-Apply the skill sections when creating or editing an agent skill. Apply [Review instruction changes](#review-instruction-changes) and [One authoritative home per rule](#one-authoritative-home-per-rule) to any agent instruction file. Apply [Plugin versions](#plugin-versions) and [Plugin dependencies](#plugin-dependencies) when changing a plugin or any of its bundled files.
+For any agent instruction edit, apply [One authoritative home per rule](#one-authoritative-home-per-rule), [Evaluate guidance changes](#evaluate-guidance-changes) and [Review instruction changes](#review-instruction-changes). For a plugin or bundled file, also check [versions](#plugin-versions) and [dependencies](#plugin-dependencies).
 
 When creating or editing a skill, use the available Skill Creator or equivalent unless the user specifies otherwise. These checks still apply when the host has no creator.
 
@@ -14,13 +14,9 @@ When moving rules, follow [one authoritative home per rule](#one-authoritative-h
 
 ## One authoritative home per rule
 
-State each rule fully in its owning file or section. At consuming steps, use a precise pointer that names when to read it. Preserve trigger conditions, required actions, exceptions and completion criteria when moving a rule.
+Identify the decision behind the example. State the rule at the broadest scope the evidence supports. Check a different situation where it should apply and a nearby one where it should stop. Keep exact values when the contract requires them. Put incident details in the eval.
 
-When you change what a rule requires, search the repository, and any plugin or guide that loads it, for its other statements before verifying. Update each one, or replace it with a pointer to the owner, in the same change.
-
-A checklist that paraphrases an existing rule creates another copy. In final verification, name the files or sections to reread. Use checkboxes for requirements stated nowhere else, such as build commands. Compare checklists across the skill's files and replace repeated rules with pointers to their owner.
-
-For a near-identical test variant, give a prose instruction instead of repeating its code block, such as: "Generate a third test: copy X, change Y and assert Z."
+On every edit, search the repository and its consumers for overlapping rules. Consolidate repeated instructions at their owner. Check prompts and checklists too. Replace copies with a pointer only where the reader needs one. Remove redundant context while preserving triggers, actions and exceptions. Keep rare details in the reference that needs them. Verify that each reader can still reach the rule and its completion criteria, including in isolated sessions.
 
 ## Directives
 
@@ -28,15 +24,23 @@ State the required action directly. Keep conditions and necessary guardrails bes
 
 Name the annotation, pattern or command to use. Explain framework mechanics only when the agent needs them to act correctly; explain a directive's reason when it is not obvious.
 
-## Evaluate description changes
+<a id="evaluate-description-changes"></a>
 
-When comparing skill descriptions, run at least one held-out case whose prompt shares no wording with the change, alongside the cases the change targets. Trust a gain only when the held-out case improves or holds steady.
+<a id="evaluate-skill-changes"></a>
+
+## Evaluate guidance changes
+
+For every guidance edit, run the affected behavioral evals against the proposed revision. Include changes to references, scripts and how readers reach a rule. Include the eval in the change plan. Add or update cases alongside any changed behavior or missing coverage. For a behavior-preserving edit, state in the plan which contract stays fixed and why that keeps the existing expected results valid.
+
+Use realistic inputs and grade observable decisions, actions or results. Cover the motivating failure and a nearby valid case. For a shared rule, include a different application. Fix inputs and grading criteria before comparing old and new guidance in fresh sessions with equivalent settings and tools. For skill descriptions, include a held-out prompt that shares no wording with the change. Claim a gain only if held-out performance holds steady or improves.
+
+Follow the suite’s authorization and limits. Record revisions, cases and outcomes. Resolve regressions and rerun affected cases. If a required run is unavailable, report the gap and leave verification pending. Distinguish offline fixture checks from observed agent behavior.
 
 ## Review instruction changes
 
 An agent instruction file is any file whose text agents load as instructions. Examples include skills and their references, agent definitions, commands and prompts, hook-injected text, `AGENTS.md`, `CLAUDE.md`, and the guides they link to as rules. Its text is the behavior, so don't skip review on a change to one as a documentation-only change.
 
-Before handing the change off, get an independent implementation review in a fresh read-only session. When the independent-implementation plugin is installed, follow its review procedure. Otherwise, give a fresh reviewer without write tools the requirements, the diff and the check results, and ask for findings and a pass or changes-required verdict. If you can't start such a session, report the change as unreviewed and ask the user to run the review before merging. Resolve blocking and major findings and get the review again before handoff.
+Before handoff, get an independent implementation review in a fresh read-only session. Supply the affected reading paths and eval results. Ask the reviewer to check scope, duplication and behavioral coverage. When the independent-implementation plugin is installed, follow its review procedure. Otherwise, give a fresh reviewer without write tools the requirements, the diff and the check results, and ask for findings and a pass or changes-required verdict. If you can't start such a session, report the change as unreviewed and ask the user to run the review before merging. Resolve blocking and major findings and get the review again before handoff.
 
 ## Plugin versions
 

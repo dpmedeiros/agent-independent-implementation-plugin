@@ -31,4 +31,6 @@ Use test-driven development for each behavior change. Write and run the test fir
 
 For behavior-preserving changes, skip the verified failure that steps 1 and 2 require. Assign each edit by file under [Keep the coding roles independent](#keep-the-coding-roles-independent): production edits go to the implementer, or to the fixer when a failed check or review finding prompts the correction. Use the project's applicable checks and role requirements, and assign any required characterization coverage to its owning author. Keep each result tied to the revision or worktree state tested.
 
+When you discover a material departure from a reviewed design, apply the [comparison and correction procedure](review.md#compare-the-candidate-with-the-reviewed-design). Complete the comparison before the final implementation review or delivery handoff.
+
 Before the final implementation review or delivery handoff, [verify the protected acceptance suite](acceptance-testing.md#verify-the-candidate) when applicable. Use its demonstrated failures in the existing correction procedure. Recheck affected acceptance evidence after a correction or integration.

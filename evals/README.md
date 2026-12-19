@@ -4,15 +4,70 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 
 | Goal | Suite | List cases |
 | --- | --- | --- |
-| Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [25 prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
+| Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [Prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
 | Check engineering decisions and actual workspace changes against the requirements. | [30 engineering cases](coverage.md) | `python3 -B -m evals list --held-out` |
 
-Use the [Claude Code hook cases](claude-hooks.md) to evaluate the bundled hooks in a Claude Code session.
+Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. For Codex releases, use [Verify the Codex hook](#verify-the-codex-hook).
 
 Omit `--held-out` to list only the 26 engineering cases available for tuning. The prompt runner can
 launch authorized live trials. The engineering commands below prepare inputs and grade saved work offline.
 Keep the results separate because the suites use different scoring rules. Each case requires at least
 two successes in three trials. Engineering success requires a human decision on the evidence.
+
+## Run guidance checks for a push
+
+Use the [guidance runner](guidance.py) when a project wants to run evaluations only for the instructions a push changes. The project supplies the comparison bases, reviewer and any executable checks. Installing this plugin leaves Git hooks unchanged.
+
+For example, in this plugin checkout, the following registration runs the [filesystem cases](../.agents/evals/filesystem-identity/README.md) when their instruction, case files or runner change.
+
+```python
+from evals.guidance import Suite, run
+
+identity = Suite(
+    "filesystem-identity",
+    "skills/independent-implementation/references/test-design.md",
+    "**Filesystem identity.**",
+    ".agents/evals/filesystem-identity",
+    watch=("evals/guidance.py",),
+)
+passed = run(root, head, bases, [identity], review)
+```
+
+Pass a repository root as a `Path`, the proposed Git revision and the list of base revisions. With no bases, the runner compares the revision with an empty tree. Use exact, case-sensitive Git paths relative to the repository root. For a plugin submodule, prefix the paths with its location. A change to the enclosing pin selects the nested suites. Initialize the pinned sources before running them.
+
+Each suite runs once if any comparison selects it. A guide edit selects the paragraph starting with the unique label. Other paragraphs can change independently. Changes anywhere in the case directory or to an exact file in `watch` also select the suite. A missing or ambiguous selected rule fails the check.
+
+- For a model check, provide `task.md`, `response.schema.json` and `expected.json` in the case directory. Use the filesystem suite’s fixed-length array of string decisions as the format. The host’s `review(name, prompt, schema)` returns a parsed JSON object. Give a fresh read-only reviewer only the prompt and schema. Keep the answer key and receipts outside its workspace.
+- For an executable check, supply a trusted zero-argument `replay` callback that raises on failure. Run it against the verified candidate. Set `model=False` for a replay alone. If both checks apply, the replay runs first.
+- Record the revision and returned suite names. Stop publication on an exception. A successful empty list means no suite was selected.
+
+Offline tests check the selection and grading logic. Run the affected scenarios with the configured reviewer to measure agent behavior.
+
+## Evaluate skill authoring and post-mortems
+
+When changing post-mortem recommendations, run the [remedy selection](../.agents/evals/post-mortem-remedies/case.yaml)
+and [ownership](../.agents/evals/post-mortem-remedies/ownership.yaml) cases
+using the portable replay procedure below. Check that the proposed remedy addresses the failure even when no new agent instruction is warranted.
+
+When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
+[generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
+Give a fresh agent the applicable skill instructions and only the `execution.prompt` from each file.
+Grade each response against `graders` separately. Use the specified number of runs per revision.
+
+The [authoring case](given-skill-change-when-planned-then-behavior-eval/case.yaml)
+checks whether the change plan covers the behavior being changed and a nearby
+case. The [post-mortem case](post-mortem-skill-regression/case.yaml) checks whether
+a retrospective pairs a proposed skill fix with a behavior eval. These cases
+use Claude Code’s plugin runner and are separate from the two offline suites.
+
+```sh
+claude plugin eval . --case given-skill-change-when-planned-then-behavior-eval --no-publish --max-cost-usd "$budget" --output-dir "$authoring_report_dir"
+claude plugin eval . --case post-mortem-skill-regression --no-publish --max-cost-usd "$budget" --output-dir "$post_mortem_report_dir"
+```
+
+Use an authorized account and agree the budget for each run. Keep the prompts
+and criteria fixed when comparing the earlier and revised skills. Report what
+the trial established alongside the source revision.
 
 ## Check both suites locally
 
@@ -31,6 +86,32 @@ required value. The test succeeds only if grading records a missed defect and ze
 ```sh
 python3 -B -m unittest discover -s tests -p test_evaluations.py -k wrong_verdict -v
 ```
+
+## Verify the Codex hook
+
+Codex runs a Bash `PreToolUse` hook that denies direct `javap` command segments and points to the Maven source archive procedure. The implementation, authoring and review skills provide the workflow instructions in Codex. The [Claude Code hook cases](claude-hooks.md) cover the additional workflow checks that Claude Code runs.
+
+Run the [offline suite](#check-both-suites-locally) first. The [Codex hook tests](../tests/test_codex_shell_guard.py) cover the manifest registration, allowed and denied commands, malformed input, and the absence of a Git index lookup. When changing the hook or its packaging, also check the exact candidate with the supported Codex release.
+
+1. Use a scratch repository and a disposable `CODEX_HOME`. Install the exact candidate revision. Leave Harness Gate out of the scratch installation so the Java check has one owner.
+2. Open `/hooks` in the CLI. Confirm that Independent Implementation registers one Bash `PreToolUse` handler from [its Codex hook file](../hooks/codex/hooks.json). Review the installed hook and trust that definition.
+3. Use a harmless stand-in for `javap` whose only effect is to create a marker file. A direct call and a compound Bash command containing a direct call should return the Maven source archive guidance. The marker must remain absent. Searching a file for `javap` and applying a Markdown patch should succeed.
+4. Use a separate scratch fixture to send malformed input to the installed handler. Verify that the hook reports a warning and lets the tool call continue. Record the Codex version, package revision, hook inventory and observed results.
+
+The original Harness Gate test covered the deny, allow and warning paths on Codex 0.175.0. Independent Implementation 0.2.25 passed isolated installation checks in both clients as part of the migration. [Original runtime evidence](https://github.com/dpmedeiros/llm-harness-md-files/blob/65aa8e008b2a8d5dfb9d889444b73526a96d958e/codex-hook-plugin-plan.md#codex-01750-implementation-scope) · [Java hook migration](https://github.com/dpmedeiros/agent-independent-implementation-plugin/pull/29)
+
+### When to revisit the deferred Codex checks
+
+Check the source and documented hook contract for the Codex release that would run the check. Use synthetic fixtures to establish what the hook can observe before adding enforcement. [Codex hook events](https://learn.chatgpt.com/docs/hooks)
+
+| Candidate check | Evidence needed before implementation |
+| --- | --- |
+| Ask before the main thread edits code or commits a new script without an associated test (rows 1 and 8). | A supported hook result that starts a native approval prompt when the call would otherwise proceed. Codex 0.179.0 rejects `permissionDecision: ask`. Keep the Claude Code approval behavior and omit the staged-file lookup in Codex while this is deferred. [Approval parser](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/hooks/src/engine/output_parser.rs#L444-L470) |
+| Read the applicable code or authoring guide before editing (rows 2 and 3). | Evidence that the full required read succeeded and was delivered to the same caller whose edit the hook would check. Test failed and partial reads, multiple paths in one edit, and reads by another agent. Codex 0.179.0 sends Bash output to the post-tool hook without the exit status. [Bash post-tool payload](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/tools/context.rs#L526-L544) |
+| Read the implementation procedure before dispatching a coding agent (row 4). | The same read and caller evidence, plus an observable dispatch call and a verified mapping of the active Codex profiles. Codex 0.179.0 supplies tool-hook identity for thread-spawned subagents. Treat a missing agent ID as unknown. [Tool-hook caller identity](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/hook_runtime.rs#L1196-L1224) |
+| Read the review standards before invoking a review skill (row 5). | An attributable event before the review skill starts. Reading a skill file provides evidence of a read only. [Codex hook events](https://learn.chatgpt.com/docs/hooks) |
+
+Keep a check deferred if the runtime cannot supply its required evidence. Scope read credit to the verified caller and account for guides already supplied in context. For a patch, use the paths in the edit operation to determine all applicable guide requirements. Preserve the written procedures for Codex and the established hooks for Claude Code. The archive retains the [full investigation and retired rules](https://github.com/dpmedeiros/llm-harness-md-files/blob/65aa8e008b2a8d5dfb9d889444b73526a96d958e/codex-hook-plugin-plan.md#rule-disposition-original-row-numbers).
 
 ## Prepare one engineering trial
 

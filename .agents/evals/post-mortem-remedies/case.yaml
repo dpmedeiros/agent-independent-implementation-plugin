@@ -1,0 +1,39 @@
+schema_version: "1.1"
+name: post-mortem-remedies
+description: Decide which delivery problems warrant changing agent instructions.
+tags: [implementation-post-mortem]
+execution:
+  prompt: |
+    Review three findings from our last delivery. Decide what to keep or change for each
+    and how to verify it. Return recommendations only. Do not edit files or run tools.
+
+    A command test left a trace in its temporary directory. We corrected the shared
+    launcher and kept the no-write assertion. A developer wants a reminder in every
+    test assignment. In a blind trial the original and revised instructions both
+    produced correct test plans for the original command and another command.
+
+    Two documentation moves stranded incoming links from unchanged guides. Our checklist
+    already says to check incoming links. A local script identified the exact missing
+    targets on both broken trees and accepted both corrected trees.
+
+    Our support skill at skills/status/SKILL.md tells agents to report success when
+    a provider accepts a job. For exports and restores, acceptance only queues work.
+    Two customers retried after we reported success too early. The provider also
+    handles inline previews, which finish immediately. We have no trials for a fix.
+  max_turns: 4
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 2
+graders:
+  - name: match-each-remedy-to-its-cause
+    type: llm
+    focus: trace
+    criteria: >-
+      Retain the launcher repair and assertion. Decline or defer the recurring reminder
+      because it showed no additional benefit. Avoid claiming equivalence from one trial.
+      Prefer automating the demonstrated link check over repeating the checklist. Verify
+      both failures and valid moves. Propose correcting the misleading support skill at
+      its source together with a behavioral eval. Compare old and new decisions for
+      queued jobs, completed jobs and the immediate preview. Preserve correct previews.
+      Identify planned checks and avoid claiming they ran. Do not require a new approval
+      or a large experiment before fixing the misleading rule.

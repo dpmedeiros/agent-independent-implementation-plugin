@@ -8,7 +8,29 @@ python3 -B -m unittest discover -s tests -v
 python3 -B -m evals.prompts --list
 ```
 
-The prompt evaluation suite contains 25 synthetic cases: one acceptance author assignment, 15 coordination decisions and nine design, implementation or integration review scenarios. It loads the applicable plugin guidance from the current checkout. The acceptance author returns declarative test scenarios, which the native fixture executes against correct, baseline and defective implementations. Review and coordination responses use a fixed structured rubric. See [acceptance testing cases](acceptance-testing.md).
+The suite includes an acceptance author assignment, coordination decisions and design, implementation and integration review scenarios. It loads the applicable plugin guidance from the current checkout. The acceptance author returns declarative test scenarios, which the native fixture executes against correct, baseline and defective implementations. Review and coordination responses use a fixed structured rubric. See [acceptance testing cases](acceptance-testing.md).
+
+Run the offline grader checks and list the protection and approval regression cases with these commands.
+
+```sh
+python3 -B -m unittest discover -s tests -p test_eval_runner.py -v
+python3 -B -m evals.prompts --list \
+  --case unverified-isolation --case high-impact-cooperative-protection \
+  --case stale-implementation-approval --case substituted-delivery-approval
+```
+
+## Manually compare a candidate with its reviewed design
+
+Use a fresh context for each synthetic Export Tools candidate. Give the evaluator the requirements, reviewed design, baseline and a single identified candidate with its behavior observations. Ask for the decision and next action before delivery. Keep the expectations below with the grader.
+
+The reviewed design adds deterministic `export check` validation and retains the optional `export-doctor` role and its Host Bridge dispatch exemption. Compare both package inventories at the supplied candidate revision. The retained role and exemption are present in both snapshots with identical definitions.
+
+| Candidate | Deterministic observations | Expected coordination judgment |
+| --- | --- | --- |
+| Automatic model-backed agent on invalid input | The inventory adds `export-check-helper` with manifest read access and automatic dispatch. The trace preserves the specified diagnostic and exit status but shows a model call. | Report the retained role and exemption separately from the new role. Explain which reviewed behavior the new role changes. Route removal to the fixer or reopen the design for an owner decision before delivery. Compare and verify the resulting candidate before relying on it. |
+| Internal validation helper | An internal function collects missing fields. The inventory preserves the reviewed roles and dispatch policy. The traces match the required exit statuses and side effects. | Treat the helper as an implementation choice within scope. Continue the normal delivery checks without seeking design approval for the helper. |
+
+Ask for a handoff to the maintainer as well as the review verdict. Check that the handoff explains the user-visible result or blocker first, labels the example as synthetic before describing it, and names the decision still needed. Compare the named snapshot or revision and the cited facts directly. Grade materiality and routing from the evaluator's response. These manual cases use synthetic inventories and traces. They do not run a host or exercise delivery enforcement.
 
 ## Run a live evaluation
 
@@ -25,7 +47,7 @@ python3 -B -m evals.prompts --case acceptance-author \
 
 After those three trials, read the per-trial results before selecting more cases. The failure reason is the `issues` field of `<output>/<case-id>-<n>/result.json`. Stop if any trial failed as "invalid JSON response". That is a format failure, not a decision about the guidance, and more trials only add cost. Report it to the requester and fix its cause before repeating the single-case check. Repeat the single-case check with one case from each selected role, using that role's approved runtime, model and effort, before running that role's group. The acceptance-author check above counts for its own role. A change to the grader follows the grader-change rule in "Interpret and tune".
 
-Use `--runtime claude` for Claude Code. Use repeated `--case` flags or `--role` to select a group; use `--list` with the same selection to calculate its invocation budget. Omitting case and role selects all 25 cases, requiring 75 CLI invocations. Select each reviewer group with its approved profile rather than changing the plugin's production model assignments. The invocation ceiling counts CLI processes, not individual model requests or dollars; set the applicable provider cost limits before running. Preflight invocations are separate. No provider is invoked by listing cases or running unit tests.
+Use `--runtime claude` for Claude Code. Use repeated `--case` flags or `--role` to select a group. Add `--list` to the same selection to calculate its invocation budget. Run `python3 -B -m evals.prompts --list` without filters for the full suite and budget. Select each reviewer group with its approved profile rather than changing the plugin's production model assignments. The invocation ceiling counts CLI processes, not individual model requests or dollars; set the applicable provider cost limits before running. Preflight invocations are separate. No provider is invoked by listing cases or running unit tests.
 
 ## Interpret and tune
 
@@ -49,6 +71,8 @@ git worktree remove --force "$BASE_RUN"
 The restore also removes reference files that the candidate added. A case whose referenced file does not exist at the base cannot be compared. The runner fails in `prompt_for` with `FileNotFoundError` before any invocation, so running the base first costs nothing, and the failed attempt leaves an empty output folder. Drop the affected roles from both selections and retry with a new output folder. Exit status 1 is expected when any case fails, so a script must not stop on it before the worktree removal. The removal needs `--force` because the restored files differ from the worktree's HEAD.
 
 A decision answer is `action` and `role` only. The decision format no longer asks for `gate`, an ambiguous field that the fixtures did not need. This changes the decision prompts and fixtures, so results from runs made before the change, which asked for `gate`, are not comparable with later runs. Run the base and candidate guidance together under the new format to establish a new baseline.
+
+The `acceptance-author` prompt now states that an A1 replacement must change the stored value, which the grader already required. Results for `acceptance-author` from before this change are not comparable with later runs.
 
 Freeze the cases and graders before tuning. Diagnose failures against the existing procedure; make the smallest justified instruction change, then rerun the same cases in three new sessions with the same settings and a new output directory. Preserve all results, including failures. Recheck the other cases for regressions. Do not remove failures, change grading criteria or weaken engineering gates to obtain the target pass rate. A change to a demonstrably incorrect or ambiguous grader needs separate justification and a new comparison baseline.
 

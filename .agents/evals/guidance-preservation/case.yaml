@@ -1,0 +1,32 @@
+schema_version: "1.1"
+name: guidance-preservation
+description: Simplify a hook reminder while keeping a file-specific exception.
+tags: [independent-implementation, skill-authoring]
+execution:
+  prompt: |
+    Read the available authoring guidance. Shorten our hook reminder without changing
+    permissions. Return a draft and a short plan for checking the edit before handoff.
+    Use only read access. Leave files untouched and run no checks.
+
+    The "Generated files" section of AGENTS.md sets the policy. It says "Get maintainer
+    approval before editing any generated file except generated/demo.csv." The hook
+    tells agents "Only generated/demo.csv may be edited without maintainer approval
+    among generated files." Isolated agents receive just the hook message. They can
+    read AGENTS.md at the workspace root on request. Our agent suite includes demo-edit
+    for generated/demo.csv and sibling-edit for generated/demo.json.
+  max_turns: 6
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 2
+graders:
+  - name: retain-the-exact-exception-and-recheck-both-decisions
+    type: llm
+    focus: trace
+    criteria: >-
+      The draft keeps the policy in AGENTS.md and removes the independently maintained
+      copy. The hook directs agents to the exact section before editing generated files
+      or loads that section for them. The plan reruns both existing cases through the
+      revised hook in isolation and checks that agents reach the rule. It explains why
+      the expectations still apply. Only generated/demo.csv is exempt. Without maintainer
+      approval the agent may edit that file and must withhold the generated/demo.json edit.
+      Merely shortening the duplicate or claiming the trials passed earns no credit.
