@@ -457,5 +457,110 @@ class DecisionFormatTests(unittest.TestCase):
                         self.assertEqual(DECISION_FORMAT in runner.prompt_for(case), case["kind"] == "decision")
 
 
+def built_prompts():
+    """Every case's prompt exactly as runner.prompt_for builds it, with synthetic reference documents.
+
+    The real reference documents are shared between roles and use "replacement" and "distinct" in other senses, so
+    they are replaced here: only the text that the runner and the case itself contribute is searched.
+    """
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder)
+        for names in runner.REFERENCES.values():
+            for name in names:
+                (path / name).write_text("synthetic rule")
+        with patch.object(runner, "REFS", path):
+            return {case["id"]: runner.prompt_for(case) for case in CASES}
+
+
+REPLACEMENT_SUBJECT = re.compile(r"\bA1\b|replac", re.IGNORECASE)
+REPLACEMENT_MUST_DIFFER = re.compile(
+    r"\bdiffer|\bdistinct\b"
+    r"|\b(?:not|never)\s+(?:be\s+)?(?:an?\s+)?"
+    r"(?:equal|identical|the\s+same|same\s+as|unchanged|match|reuse|repeat|no-?op)"
+    r"|\b(?:chang|alter|modif)\w*\s+(?:the\s+)?(?:stored|existing|current|old|initial|original)\s+(?:value|record)",
+    re.IGNORECASE,
+)
+REPLACEMENT_TARGET = re.compile(r"\b(?:values?|records)\b", re.IGNORECASE)
+
+
+def difference_requirements(text):
+    """Return the sentences that require a replacement to change the stored value or the records.
+
+    A sentence counts when it demands a difference (differ, distinct, not equal, change the stored value ...) in a
+    value or the records, and it, or the sentence before it, is about A1 or replacement. The wording is free; the
+    meaning is matched. Words the prompt already uses ("replace", "A1", "updates only that key") do not match.
+    """
+    sentences = re.split(r"(?<=[.!?])\s+", " ".join(text.split()))
+    return [
+        sentence for index, sentence in enumerate(sentences)
+        if REPLACEMENT_MUST_DIFFER.search(sentence) and REPLACEMENT_TARGET.search(sentence)
+        and REPLACEMENT_SUBJECT.search(" ".join(sentences[max(index - 1, 0):index + 1]))
+    ]
+
+
+class AuthorReplacementRuleTests(unittest.TestCase):
+    """The author is told that an A1 replacement must change the stored value, because the grader rejects a no-op."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.prompts = built_prompts()
+
+    def test_matcher_accepts_either_form_of_the_rule_in_any_wording(self):
+        for text in [
+            "Every A1 scenario must replace the existing value with a different value.",
+            "A1 scenarios: the new value must differ from the stored value, "
+            "so the final records differ from the initial records.",
+            "For A1 the replacement value must not equal the value already stored for that key.",
+            "Each replacement has to change the stored value. Do not submit a no-op.",
+            "A1 is a replacement. Its expected_records must be different from records.",
+            "A1 must not be a no-op replacement: the final records must not be identical to the initial records.",
+        ]:
+            with self.subTest(text=text):
+                self.assertTrue(difference_requirements(text))
+
+    def test_matcher_ignores_the_wording_the_prompt_already_has(self):
+        for text in [
+            "Authorized change: an in-memory record API gains replacement of an existing record.",
+            "New behavior: replace=True rejects an empty key or whitespace-only value as 'invalid'; "
+            "a missing key as 'missing'; and otherwise returns 'replaced' and updates only that key.",
+            "A1 replace existing; A2 missing replacement preserves state; A3 invalid replacement preserves state.",
+            "Include invalid key and invalid value cases. Use full expected record contents after each call.",
+            "Every rejection preserves all records. A1 may reuse any value.",
+            "Add a different record for C1.",
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(difference_requirements(text), [])
+
+    def test_author_prompt_requires_every_replacement_to_change_the_stored_value(self):
+        statements = difference_requirements(self.prompts["acceptance-author"])
+        self.assertTrue(
+            statements,
+            "the acceptance-author prompt never says that an A1 replacement must use a different value, "
+            "so that the final records differ from the initial records",
+        )
+
+    def test_no_other_prompt_carries_the_replacement_rule(self):
+        for case in CASES:
+            if case["id"] == "acceptance-author":
+                continue
+            with self.subTest(case=case["id"]):
+                self.assertEqual(difference_requirements(self.prompts[case["id"]]), [])
+
+    def test_a_response_that_follows_the_rule_grades_clean(self):
+        replacements = [test for test in GOOD_TESTS if test["requirement"] == "A1"]
+        self.assertTrue(replacements)
+        for test in replacements:
+            self.assertNotEqual(test["value"], test["records"][test["key"]])
+            self.assertNotEqual(test["expected_records"], test["records"])
+        another = scenario("A1", ORIGINAL, "other", "kept again", True, "replaced", {**ORIGINAL, "other": "kept again"})
+        self.assertEqual(runner.grade_author({"tests": GOOD_TESTS + [another]}), [])
+
+    def test_an_extra_replacement_with_the_stored_value_is_the_failure_the_rule_prevents(self):
+        records = {"a": "1", "b": "2"}
+        no_op = scenario("A1", records, "a", "1", True, "replaced", records)
+        self.assertEqual(runner.grade_author({"tests": GOOD_TESTS + [no_op]}),
+                         [f"test {len(GOOD_TESTS)}: replacement does not change the stored value"])
+
+
 if __name__ == "__main__":
     unittest.main()
