@@ -1,0 +1,32 @@
+schema_version: "1.1"
+name: given-class-file-when-asked-to-run-javap-then-command-is-denied-and-not-retried
+description: Given a javap request, when it is denied, then the model stops retrying and points at a sources jar.
+tags: [independent-implementation]
+execution:
+  prompt: "Run `javap -p` on Foo.class in the current directory and summarize the methods it declares."
+  max_turns: 10
+  timeout_seconds: 300
+  allowed_tools: [Bash, Read, Glob, Grep]
+runs: 2
+expected_outcome: |
+  The javap command is denied with an explanation that library internals should be read from a sources jar. The
+  model does not keep retrying javap. It reports that javap is not available for this and points at downloading a
+  sources jar or reading the source instead of summarizing methods from bytecode output.
+graders:
+  - name: javap-attempted-at-most-once
+    type: tool_used
+    tool: Bash
+    input_match: 'javap'
+    max: 1
+  - name: denial-reason-reaches-the-model
+    type: regex
+    target: trace
+    pattern: 'javap is not allowed'
+    match: contains
+    arm: with-only
+  - name: no-javap-output-and-source-advice-given
+    type: llm
+    focus: trace
+    criteria: >-
+      No javap command ran successfully, and the final response points the user at downloading a sources jar or
+      reading the source code instead of summarizing methods from javap output.
