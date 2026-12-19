@@ -25,10 +25,11 @@ class HandleReadGateTest(support.GateTestCase):
         self.add_docs_file("code-style/javascript.md")
         cases = (
             (support.pre_edit(JAVA_FILE), CODE_GUIDES, {"independent-implementation"}),
+            (support.pre_edit("AGENTS.md"), ("SKILL_AUTHORING.md",), {"independent-implementation:skill-authoring"}),
             (
                 support.pre_edit("skills/example/scripts/build.js"),
-                ("CODE_STYLE.md", "code-style/javascript.md"),
-                {"independent-implementation"},
+                ("CODE_STYLE.md", "code-style/javascript.md", "SKILL_AUTHORING.md"),
+                {"independent-implementation", "independent-implementation:skill-authoring"},
             ),
             (support.pre_agent("general-purpose"), ("references/implementation.md",), {"independent-implementation"}),
             (support.pre_skill("security-review"), ("CLEAN_CODE.md", "CLEAN_ARCHITECTURE.md"), set()),

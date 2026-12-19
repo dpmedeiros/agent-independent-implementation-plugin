@@ -40,8 +40,13 @@ Use [Code Review](skills/code-review/SKILL.md) to review local changes, a GitHub
 
 In Claude Code, run `/independent-implementation:code-review` to call the review skill directly.
 
+## Author skills and plugins
+
+Use [Skill Authoring](skills/skill-authoring/SKILL.md) before changing agent instructions, including skills, prompts and hooks. Use the host’s authoring tools to create and package these resources. Skill Authoring covers how to review those changes and version the resulting package.
+
 ## Claude Code hooks
 
+- Before agent instruction edits, Claude Code checks that the agent read the [authoring guide](guides/independent-implementation/SKILL_AUTHORING.md). The hook covers skills and their references, `AGENTS.md`, `CLAUDE.md`, agent and command Markdown, and Markdown in hook and bundled guide directories.
 - Before code edits, Claude Code checks that the agent read the bundled coding guides for the applicable language. It then prompts if the main thread attempts the edit.
 - Before dispatching a coding agent, Claude Code checks that the agent read the independent implementation guide.
 - A Skill call whose last name segment contains `review` requires both review guides. The check is case-insensitive. When a review slash command is typed directly, the hook adds an instruction to read the guides because Claude Code emits no Skill call for that route.

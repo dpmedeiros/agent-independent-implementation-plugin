@@ -40,7 +40,14 @@ LANGUAGE_STEMS = {
     ".go": "go",
     ".rs": "rust",
 }
+SKILL_FILE_NAME = "SKILL.md"
+SKILLS_DIRECTORY = "skills"
+INSTRUCTION_FILE_NAMES = frozenset(["AGENTS.md", "CLAUDE.md"])
+DIRECT_CHILD_INSTRUCTION_DIRECTORIES = frozenset(["agents", "commands"])
+MARKDOWN_EXTENSION = ".md"
+
 CODE_EDIT_GUIDES = ("CODE_STYLE.md",)
+SKILL_EDIT_GUIDES = ("SKILL_AUTHORING.md",)
 AGENT_DISPATCH_GUIDES = ("references/implementation.md",)
 REVIEW_GUIDES = ("CLEAN_CODE.md", "CLEAN_ARCHITECTURE.md")
 
@@ -69,6 +76,8 @@ def skill_hint(docs_root, relative):
         return "If the independent-implementation skill is unavailable, the guide links to its procedure."
     if relative in REVIEW_GUIDES:
         return None
+    if relative in SKILL_EDIT_GUIDES:
+        return "The independent-implementation:skill-authoring skill covers instruction changes."
     return (
         "The independent-implementation skill covers code changes. If the skill is unavailable, "
         f"{guide_path(docs_root, AGENT_DISPATCH_GUIDES[0])} links to its procedure."
@@ -91,6 +100,27 @@ def edited_path(event):
     return (event.get("tool_input") or {}).get(field) or ""
 
 
+def is_skill_file(path):
+    """A file named SKILL.md, or a file at least two levels below a `skills` directory (`skills/<dir>/<file>`)."""
+    parts = path.split("/")
+    return parts[-1] == SKILL_FILE_NAME or SKILLS_DIRECTORY in parts[:-2]
+
+
+def is_instruction_file(path):
+    """Match skill files, agent instructions and Markdown in the configured instruction directories."""
+    if is_skill_file(path):
+        return True
+    parts = path.split("/")
+    if parts[-1] in INSTRUCTION_FILE_NAMES:
+        return True
+    if extension_of(path) != MARKDOWN_EXTENSION:
+        return False
+    directories = parts[:-1]
+    if directories and directories[-1] in DIRECT_CHILD_INSTRUCTION_DIRECTORIES:
+        return True
+    return "hooks" in directories or f"/{DOCS_DIR_NAME}/" in f"/{path}"
+
+
 def language_guides(path, docs_root):
     """The `code-style/<language>.md` guide for this file, only when that guide exists under `docs_root`.
 
@@ -104,10 +134,14 @@ def language_guides(path, docs_root):
 
 
 def required_edit_guides(path, docs_root):
-    """Code guides required to edit `path`."""
-    if not is_code_file(path):
-        return []
-    return [*CODE_EDIT_GUIDES, *language_guides(path, docs_root)]
+    """Code and authoring guides required to edit `path`."""
+    guides = []
+    if is_code_file(path):
+        guides.extend(CODE_EDIT_GUIDES)
+        guides.extend(language_guides(path, docs_root))
+    if is_instruction_file(path):
+        guides.extend(SKILL_EDIT_GUIDES)
+    return guides
 
 
 def decide_edit(event, state, docs_root):

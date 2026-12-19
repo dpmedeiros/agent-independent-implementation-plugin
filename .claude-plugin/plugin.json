@@ -1,7 +1,7 @@
 {
   "name": "independent-implementation",
   "version": "0.2.24",
-  "description": "Coordinate independent test writing, implementation, fixes and review. Includes code review, review source selection and Claude Code hooks.",
+  "description": "Coordinate independent implementation and review, select review sources, and check skill and plugin changes. Includes Claude Code hooks.",
   "author": {
     "name": "Daniel Medeiros"
   },
