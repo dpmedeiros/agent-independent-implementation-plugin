@@ -51,6 +51,10 @@ JAVAP_REASON = (
 COMMIT_REASON = "No test file matches or names the following new scripts. Confirm the missing tests: "
 
 
+class StagedIndexReadError(Exception):
+    """Git could not return the staged file list."""
+
+
 def git_subcommand(segment):
     """The git subcommand of a segment, after any `-C <dir>` and `-c <key=value>` options, or None."""
     rest = segment[1:]
@@ -222,16 +226,16 @@ def parse_staged_files(output):
 
 
 def staged_files(cwd, failed_probes, deadline):
-    """Return added and modified index entries, or [] when git cannot say."""
-    command = ["git", "diff", "--cached", "--raw", "--diff-filter=AM", "-z"]
+    """Return added and modified index entries. Raise StagedIndexReadError if the initial read fails."""
+    # Inspect the whole index even from a subdirectory with diff.relative enabled.
+    command = ["git", "diff", "--cached", "--no-relative", "--raw", "--diff-filter=AM", "-z"]
     try:
         result = subprocess.run(
             command, cwd=cwd, capture_output=True, timeout=GIT_TIMEOUT_SECONDS
         )
-        if result.returncode != 0:
-            return []
-    except (OSError, subprocess.SubprocessError):
-        return []
+        result.check_returncode()
+    except (OSError, subprocess.SubprocessError) as error:
+        raise StagedIndexReadError from error
     entries, probes = parse_staged_files(result.stdout)
     for index in probes:
         entries[index] = probe_staged_file(cwd, entries[index], deadline, failed_probes)
@@ -264,14 +268,17 @@ def handle_shell_guard(event, staged_lookup, naming_lookup=None):
     return pre_tool_use_output(decide_shell_guard(event, staged_lookup, naming_lookup))
 
 
-def handle_with_git_lookup(event):
-    """Handle the event with the real staged-file lookup, run in the event's working directory."""
+def handle_with_git_lookup(event, *, index_read_failure=None):
+    """Inspect Git in the event's working directory. Use the caller's decision if the initial index read fails."""
     failed_probes = []
     cwd = event.get("cwd")
     deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
     staged_lookup = functools.partial(staged_files, cwd, failed_probes, deadline)
     naming_lookup = functools.partial(index_files_naming, cwd, deadline)
-    output = handle_shell_guard(event, staged_lookup, naming_lookup)
+    try:
+        output = handle_shell_guard(event, staged_lookup, naming_lookup)
+    except StagedIndexReadError:
+        return pre_tool_use_output(index_read_failure)
     if failed_probes:
         warning = "Independent implementation could not read these staged executables: " + ", ".join(failed_probes)
         return {**(output or {}), "systemMessage": warning}

@@ -33,11 +33,11 @@ class ConocidexHookTestCase(support.ScriptTestCase):
         self.script = Path(support.HOOKS_DIR) / "conocidex" / self.entry_point
         self.assertTrue(self.script.is_file(), f"Missing Conocidex entry script: {self.script.name}")
 
-    def run_hook(self, event):
+    def run_hook(self, event, env=None):
         return subprocess.run(
             [sys.executable, "-B", self.script],
             input=json.dumps(event), capture_output=True, text=True,
-            cwd=self.workdir, env=self.script_env(), timeout=10,
+            cwd=self.workdir, env=self.script_env() if env is None else env, timeout=10,
         )
 
     def assert_hook_decision(self, result, expected_decision):
@@ -46,9 +46,7 @@ class ConocidexHookTestCase(support.ScriptTestCase):
         return output["hookSpecificOutput"]["permissionDecisionReason"]
 
 
-class ConocidexCommitGuardTest(ConocidexHookTestCase):
-    entry_point = "commit_guard.py"
-
+class ConocidexGitTestCase(ConocidexHookTestCase):
     def setUp(self):
         super().setUp()
         self.repository = Path(self.workdir) / "effective-cwd"
@@ -70,6 +68,10 @@ class ConocidexCommitGuardTest(ConocidexHookTestCase):
     def commit_fixture(self, message):
         self.git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                  "commit", "--allow-empty", "-m", message)
+
+
+class ConocidexCommitGuardTest(ConocidexGitTestCase):
+    entry_point = "commit_guard.py"
 
     def stage(self, path, contents="fixture\n"):
         file = self.repository / path
@@ -100,6 +102,22 @@ class ConocidexCommitGuardTest(ConocidexHookTestCase):
         self.assertNotIn("scripts/unstaged.sh", reason)
         self.assertEqual(before, self.git("diff", "--cached", "--raw"))
 
+    def test_commit_from_nested_directory_checks_the_whole_index_with_relative_diffs_enabled(self):
+        script = "scripts/uncovered.sh"
+        self.stage(script)
+        nested = self.repository / "nested"
+        nested.mkdir()
+        event = self.bash_event("git commit -m fixture", cwd=str(nested))
+        self.git("config", "diff.relative", "false")
+        self.assertIn(script, self.assert_hook_decision(self.run_hook(event), "ask"))
+
+        self.git("config", "diff.relative", "true")
+        self.assertEqual("", self.git("-C", str(nested), "diff", "--cached", "--name-only"))
+        result = self.run_hook(event)
+
+        self.assertTrue(result.stdout, "The hook returned no approval decision")
+        self.assertIn(script, self.assert_hook_decision(result, "ask"))
+
     def test_test_file_naming_the_script_in_the_index_covers_an_added_script(self):
         self.stage("scripts/covered.sh")
         self.stage("tests/test_suite.sh", "# exercises covered.sh\n")
@@ -107,11 +125,36 @@ class ConocidexCommitGuardTest(ConocidexHookTestCase):
 
         self.assert_silent(self.run_hook(self.bash_event("git commit")))
 
+    def test_failed_initial_git_read_blocks_a_direct_commit(self):
+        self.stage("scripts/uncovered.sh")
+        event = self.bash_event("git commit -m fixture")
+        self.assertIn("scripts/uncovered.sh", self.assert_hook_decision(self.run_hook(event), "ask"))
+
+        failing_git = Path(self.workdir) / "git"
+        failing_git.write_text(
+            '#!/bin/sh\n: > "$GIT_INDEX_QUERY"\nprintf \'Fixture Git read failed\\n\' >&2\nexit 128\n',
+            encoding="utf-8",
+        )
+        failing_git.chmod(0o755)
+        query = Path(self.workdir) / "git-query"
+        env = self.script_env()
+        env.update(PATH=self.workdir + os.pathsep + env.get("PATH", os.defpath), GIT_INDEX_QUERY=str(query))
+
+        result = self.run_hook(event, env=env)
+
+        self.assertTrue(query.is_file(), "The hook did not attempt a Git read")
+        if result.returncode == 0:
+            self.assertTrue(result.stdout.strip(), "The hook silently allowed the call after Git failed")
+            self.assert_hook_decision(result, "deny")
+
     def test_supported_literal_commit_forms_ask_about_the_staged_script(self):
         self.stage("scripts/uncovered.sh")
         commands = (
             "git commit -m 'Subject\n\nBody'", 'git commit -m "Subject\n\nBody"',
-            "git commit -m fix#123", "git commit --no-verbose -m msg",
+            "git commit -m fix#123", "git commit --no-verbose -m msg", "git commit --no-quiet -m msg",
+            "git commit --no-amend -m msg", "git commit --no-allow-empty -m msg",
+            "git commit --no-allow-empty-message -m msg", "git commit --no-reset-author -m msg",
+            "git commit --post-rewrite -m msg",
         )
 
         for command in commands:
@@ -235,3 +278,38 @@ class ConocidexPatchGateTest(ConocidexHookTestCase):
         for paths in invalid_paths:
             with self.subTest(paths=paths):
                 self.assert_hook_decision(self.run_hook({**event, "paths": paths}), "deny")
+
+
+class ConocidexProfileTest(ConocidexGitTestCase):
+    entry_point = "prepare_profile.py"
+
+    def prepare_profile(self, profile):
+        return subprocess.run(
+            [sys.executable, "-B", self.script, profile],
+            cwd=self.workdir, env=self.script_env(), capture_output=True, text=True, timeout=10,
+        )
+
+    def test_profile_inside_a_normal_or_linked_worktree_is_refused_before_creation(self):
+        self.commit_fixture("Baseline")
+        linked = Path(self.workdir) / "linked-worktree"
+        self.git("worktree", "add", "--detach", str(linked))
+
+        for worktree in (self.repository, linked):
+            with self.subTest(worktree=worktree.name):
+                parent = worktree / "nested"
+                parent.mkdir()
+                profile = parent / "profile"
+
+                result = self.prepare_profile(profile)
+
+                self.assertFalse(profile.exists(), "The profile directory was created inside a Git worktree")
+                self.assertNotEqual(0, result.returncode)
+
+    def test_profile_outside_worktrees_registers_a_blocking_failure_policy(self):
+        profile = Path(self.workdir) / "outside-profile"
+
+        result = self.prepare_profile(profile)
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        config = json.loads((profile / "hooks.json").read_text(encoding="utf-8"))
+        self.assertEqual("block", config["hooks"]["PreToolUse"][0]["hooks"][0]["onFailure"])

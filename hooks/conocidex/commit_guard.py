@@ -7,7 +7,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from hook_io import run_hook  # noqa: E402
+from hook_io import DENY, Decision, run_hook  # noqa: E402
 from shell_guard import handle_with_git_lookup  # noqa: E402
 
 # Recognize literal shell words, including line breaks in quoted commit messages. Leave operators, expansions,
@@ -18,11 +18,15 @@ LITERAL = r"""[^ \t\r\n;|&<>()$~*?\[\]{}!#'"`\\]|'[^']*'|"(?:\\[^\r\n]|[^"\\$`])
 LITERAL_WORD = rf"(?:{LITERAL})(?:{LITERAL}|#|(?<![=:])~)*"
 DIRECT_COMMAND = re.compile(rf"[ \t]*git[ \t]+commit(?:[ \t]+{LITERAL_WORD})*[ \t]*")
 
-COMMIT_FLAGS = frozenset((
-    "--amend", "--no-edit", "--edit", "--quiet", "--verbose", "--no-verbose", "--signoff", "--no-signoff",
-    "--allow-empty", "--allow-empty-message", "--reset-author", "--status", "--no-status",
-    "--verify", "--no-verify", "--no-post-rewrite", "--gpg-sign", "--no-gpg-sign",
-))
+COMMIT_BOOLEAN_OPTION_NAMES = (
+    "amend", "edit", "quiet", "verbose", "signoff", "allow-empty", "allow-empty-message",
+    "reset-author", "status", "verify", "post-rewrite", "gpg-sign",
+)
+COMMIT_FLAGS = frozenset(
+    prefix + name
+    for name in COMMIT_BOOLEAN_OPTION_NAMES
+    for prefix in ("--", "--no-")
+)
 COMMIT_OPTIONS = frozenset((
     "--message", "--file", "--reuse-message", "--reedit-message", "--template",
     "--author", "--date", "--cleanup", "--trailer", "--fixup", "--squash",
@@ -30,6 +34,7 @@ COMMIT_OPTIONS = frozenset((
 SHORT_FLAGS = frozenset("eqvsn")
 SHORT_OPTIONS = frozenset("mFCct")
 MAX_REASON_BYTES = 1024
+INDEX_READ_FAILURE = Decision(DENY, "Could not read the staged Git index. Check Git in this directory and retry.")
 
 
 def short_commit_option(argument):
@@ -91,7 +96,7 @@ def handle_commit_guard(event):
         return None
     if not index_based_options(shlex.split(command)[2:]):
         return None
-    output = handle_with_git_lookup(event)
+    output = handle_with_git_lookup(event, index_read_failure=INDEX_READ_FAILURE)
     decision = (output or {}).get("hookSpecificOutput")
     if decision is not None:
         decision["permissionDecisionReason"] = bounded_approval_reason(decision["permissionDecisionReason"])

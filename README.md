@@ -79,11 +79,13 @@ Stock Codex uses the written skill procedures and runs the Java Bash check descr
 Conocidex can ask for approval before a local Bash `git commit` adds a script without an associated test. The hook uses
 the same staged-test and indexed-test rules as the Claude Code check. It inspects the index in the tool's working
 directory. Its scope is a single direct commit using the current index. Commands with chains, expansions,
-redirections, Git global options or partial-commit options fall outside this check.
+redirections, Git global options or partial-commit options fall outside this check. The hook blocks a commit in scope
+if it cannot read the staged index.
 
-From the root of a trusted Independent Implementation package, create a profile in a new directory outside any Git
-worktree. Conocidex can store provider credentials in the profile. Keep the package at its current path because the
-hook declarations refer to its scripts by absolute path.
+From the root of a trusted Independent Implementation package, create a profile in a new directory outside your Git
+worktrees to keep profile credentials out of your checkouts. The setup command checks the resolved destination's
+parent directories for Git worktree markers before creating the profile. Keep the package at its current path because
+the hook declarations refer to its scripts by absolute path.
 
 ```sh
 profile="$HOME/.conocidex-independent-implementation"
