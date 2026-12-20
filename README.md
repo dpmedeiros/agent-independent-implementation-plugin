@@ -72,7 +72,53 @@ In Codex and Claude Code, the Bash hook blocks direct `javap` command segments a
 
 The read checks record guide access. An internal hook error allows the action and prints a warning. Shell-based edits bypass the code edit check. The commit check has limits when staging and committing in one Bash call or when using a different working directory.
 
-Claude Code runs these workflow checks. Codex uses the written skill procedures and runs the Java Bash check described above.
+Stock Codex uses the written skill procedures and runs the Java Bash check described above.
+
+## Optional Conocidex hooks
+
+Conocidex can ask for approval before a local Bash `git commit` adds a script without an associated test. The hook uses
+the same staged-test and indexed-test rules as the Claude Code check. It inspects the index in the tool's working
+directory. Its scope is a single direct commit using the current index. Commands with chains, expansions,
+redirections, Git global options or partial-commit options fall outside this check.
+
+From the root of a trusted Independent Implementation package, create a profile in a new directory outside any Git
+worktree. Conocidex can store provider credentials in the profile. Keep the package at its current path because the
+hook declarations refer to its scripts by absolute path.
+
+```sh
+profile="$HOME/.conocidex-independent-implementation"
+python3 hooks/conocidex/prepare_profile.py "$profile"
+```
+
+In the same shell, change to your project directory and launch Conocidex with the new profile.
+
+```sh
+CODEX_HOME="$profile" conocidex --enable hooks --enable pre_tool_use_human_approval
+```
+
+The setup command writes the user hook declaration to the new directory. Configure your provider and credentials
+through Conocidex as needed for that profile. In Conocidex, open `/hooks` and review and trust the declaration from the
+new profile's `hooks.json`. The hook blocks an uncovered commit if native hook approval is disabled. Conocidex
+applies its approval policy when deciding whether it can ask.
+
+### Require guide delivery for direct patches
+
+To opt in, add `--patch-guide-gate` to the setup command for a new profile. The command copies the complete applicable
+guides into `guides/`, pins their contents in `hooks.json` and assembles `developer-instructions.txt`. For a local root
+session using the direct Responses HTTP route, supply that file's full contents in the app server's
+`thread/start.developerInstructions` field or set `developer_instructions` in the profile's `config.toml`. Review and trust
+the patch hook and its guide declarations in `/hooks`. Generate and review a fresh profile when the bundled guides
+change.
+
+A patch touching governed paths needs confirmed delivery of every applicable guide in the same request. For example,
+a patch that edits a Python file alongside ordinary Markdown needs the coding guide. Moving an instruction file also
+requires the authoring guide. Ordinary Markdown can proceed when the hook can determine the paths and none are governed.
+Conocidex blocks governed child patches because the installed build supplies guide proof only for the root caller. The
+check denies a patch when its path metadata is unavailable.
+
+Bash outcomes supply no guide evidence, and the build supplies no guide proof before dispatching an agent or invoking
+a skill. Continue following the written procedures for those operations. The patch hook denies governed edits when it
+cannot confirm delivery of a required guide. Native hook approval for patches remains deferred. [Conocidex verification](evals/README.md#verify-the-conocidex-hooks)
 
 ## Use the engineering roles
 
