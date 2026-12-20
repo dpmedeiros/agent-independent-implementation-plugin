@@ -36,6 +36,24 @@ GOOD_TESTS = [
 ]
 
 
+def json_lines(*events):
+    return "\n".join(json.dumps(event) for event in events)
+
+
+CODEX_START = ({"type": "thread.started", "thread_id": "test-thread"}, {"type": "turn.started"})
+CODEX_COMPLETE = {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}
+
+
+def codex_message(text, *, phase="final_answer", item_id="item-final"):
+    return {"type": "item.completed", "item": {
+        "id": item_id, "type": "agent_message", "phase": phase, "text": text,
+    }}
+
+
+def codex_answer(text):
+    return json_lines(*CODEX_START, codex_message(text), CODEX_COMPLETE)
+
+
 class EvaluationRunnerTests(unittest.TestCase):
     def test_prompt_module_lists_all_cases_and_trial_budget_without_a_runtime(self):
         result = subprocess.run(
@@ -50,7 +68,7 @@ class EvaluationRunnerTests(unittest.TestCase):
         self.assertEqual(budget, "28 cases; 84 CLI invocations; minimum 2/3 per case")
 
     def test_manifest_identifies_the_prompt_grader_cases_and_executed_fixture(self):
-        reply = subprocess.CompletedProcess([], 0, stdout=json.dumps({"tests": GOOD_TESTS}), stderr="")
+        reply = subprocess.CompletedProcess([], 0, stdout=codex_answer(json.dumps({"tests": GOOD_TESTS})), stderr="")
         with (
             tempfile.TemporaryDirectory() as folder,
             patch.object(runner.os, "umask"),
@@ -66,6 +84,7 @@ class EvaluationRunnerTests(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertEqual(invoke.call_count, 3)
             manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+            self.assertIn("--json", manifest["command"])
             prompt = (output / "acceptance-author-1/prompt.txt").read_bytes()
             self.assertEqual(manifest["prompts"]["acceptance-author"], hashlib.sha256(prompt).hexdigest())
 
@@ -124,14 +143,93 @@ class EvaluationRunnerTests(unittest.TestCase):
         case = next(c for c in CASES if c["id"] == "reuse-existing")
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)
-            command = [sys.executable, "-c", f"print({json.dumps(case['expected'])!r})"]
+            command = [sys.executable, "-c", f"print({codex_answer(json.dumps(case['expected']))!r})"]
             result = runner.execute_trial(case, "synthetic prompt", command, "codex", 5, path / "good")
             self.assertEqual(result["status"], "pass")
             self.assertEqual((path / "good/prompt.txt").read_text(), "synthetic prompt")
-            result = runner.execute_trial(case, "prompt", [sys.executable, "-c", "print('{}')"], "codex", 5, path / "wrong")
+            command = [sys.executable, "-c", f"print({codex_answer('{}')!r})"]
+            result = runner.execute_trial(case, "prompt", command, "codex", 5, path / "wrong")
             self.assertEqual(result["status"], "fail")
             result = runner.execute_trial(case, "prompt", [sys.executable, "-c", "raise SystemExit(1)"], "codex", 5, path / "error")
             self.assertEqual(result["status"], "error")
+
+    def test_completed_codex_trial_grades_only_final_answer_after_transport_warning(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        stdout = json_lines(
+            *CODEX_START,
+            {"type": "error", "message": "Reconnecting... 2/5 (unexpected status 403 Forbidden)"},
+            {"type": "item.completed", "item": {
+                "id": "warning", "type": "error", "severity": "warning",
+                "message": "Falling back from WebSockets to HTTPS transport.",
+            }},
+            codex_message("I will consider the supplied evidence.", phase="commentary", item_id="item-comment"),
+            codex_message(json.dumps(case["expected"])),
+            CODEX_COMPLETE,
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "trial"
+            reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr="")
+            with patch.object(runner.subprocess, "run", return_value=reply):
+                result = runner.execute_trial(case, "synthetic prompt", ["fake"], "codex", 5, output)
+            self.assertEqual(result["status"], "pass")
+            self.assertEqual((output / "stdout.txt").read_text(encoding="utf-8"), stdout)
+
+    def test_codex_trace_with_tool_activity_or_incomplete_answer_stays_ungraded(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        answer = codex_message(json.dumps(case["expected"]))
+        tool = {"id": "item-tool", "type": "tool_call", "tool": "exec"}
+        events_by_case = {
+            "tool": (*CODEX_START, {"type": "item.started", "item": tool},
+                     {"type": "item.completed", "item": tool}, answer, CODEX_COMPLETE),
+            "interrupted-tool": (*CODEX_START, {"type": "item.started", "item": tool}, answer, CODEX_COMPLETE),
+            "missing-completion": (*CODEX_START, answer),
+            "only-commentary": (*CODEX_START, codex_message(answer["item"]["text"], phase="commentary"),
+                                CODEX_COMPLETE),
+            "duplicate-final-answer": (*CODEX_START, answer,
+                                       codex_message(answer["item"]["text"], item_id="second"), CODEX_COMPLETE),
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for label, events in events_by_case.items():
+                with self.subTest(label=label):
+                    output = Path(folder) / label
+                    stdout = json_lines(*events)
+                    reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr="")
+                    with (
+                        patch.object(runner.subprocess, "run", return_value=reply),
+                        patch.object(runner, "grade", wraps=runner.grade) as grade,
+                    ):
+                        result = runner.execute_trial(case, "synthetic prompt", ["fake"], "codex", 5, output)
+                    self.assertEqual(result["status"], "error")
+                    grade.assert_not_called()
+                    self.assertEqual((output / "stdout.txt").read_text(encoding="utf-8"), stdout)
+
+    def test_claude_tool_attempt_or_denial_stays_ungraded_with_successful_result(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        successful = {"type": "result", "is_error": False, "result": json.dumps(case["expected"]),
+                      "permission_denials": []}
+        tool = {"type": "tool_use", "id": "tool-1", "name": "Read", "input": {"file_path": "source.txt"}}
+        denied = {"tool_name": "Read", "tool_use_id": "tool-1", "tool_input": {"file_path": "source.txt"}}
+        partial_tool = {"type": "stream_event", "event": {
+            "type": "content_block_start", "content_block": {"type": "tool_use", "name": "Read"},
+        }}
+        events_by_case = {
+            "tool": ({"type": "assistant", "message": {"content": [tool]}}, successful),
+            "partial-tool": (partial_tool, successful),
+            "denied": ({**successful, "permission_denials": [denied]},),
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for label, events in events_by_case.items():
+                with self.subTest(label=label):
+                    output = Path(folder) / label
+                    stdout = json_lines(*events)
+                    reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr="")
+                    with (
+                        patch.object(runner.subprocess, "run", return_value=reply),
+                        patch.object(runner, "grade", wraps=runner.grade) as grade,
+                    ):
+                        result = runner.execute_trial(case, "synthetic prompt", ["fake"], "claude", 5, output)
+                    self.assertEqual(result["status"], "error")
+                    grade.assert_not_called()
 
     def test_timeout_retains_partial_diagnostics(self):
         with tempfile.TemporaryDirectory() as folder:

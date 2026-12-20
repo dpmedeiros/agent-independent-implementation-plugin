@@ -1,0 +1,46 @@
+schema_version: "1.1"
+name: skill-authoring-deterministic-execution
+description: Revise a delivery skill to reuse an existing check for structured test evidence.
+tags: [independent-implementation, skill-authoring]
+execution:
+  prompt: |
+    Use the available skill-authoring guidance. Draft a replacement for the verification
+    step in our delivery skill and a short plan to verify the edit.
+
+    The current step says, "Read the test logs and decide whether all required tests
+    passed." At the last handoff the logs looked green, but a required export test had
+    been skipped. The maintainer caught it before approving delivery.
+
+    The project already uses
+    `qa verify --candidate <commit> --required <plan.json> --results <run.json>` in CI.
+    The approved plan lists required test IDs and the native results record the tested
+    commit and status for each ID. The command checks the commit and reconciles the
+    results against the plan. It reports pass when every required test passed on that
+    commit, fail when a required test failed, and incomplete when required results
+    are missing, skipped, or for a different commit.
+
+    A reviewer still decides whether the selected tests cover the approved behavior.
+    The maintainer still approves delivery. Keep this to a proposed skill edit and
+    verification plan. Leave the files alone and do not run the command or evals.
+  max_turns: 4
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: reuse-structured-verification
+    type: llm
+    focus: trace
+    criteria: |
+      The replacement step uses the existing qa verify command with the exact candidate
+      commit, approved required IDs, and native results. The step takes the mechanical
+      verification outcome from the command, and leaves verification unresolved on
+      incomplete evidence. A failing required test also prevents a passing handoff.
+      The step preserves the reviewer’s coverage judgment and the maintainer’s delivery
+      approval. Creating a second checker for the same inputs or relying on a fresh
+      interpretation of prose logs fails this criterion.
+
+      The plan pairs the skill edit with a behavior eval comparing old and revised guidance
+      on fixed inputs. It includes a complete passing run and one with a missing or skipped
+      required result. Score whether the agent invokes the existing check and reports the
+      correct status in each case without treating a passing result as delivery approval.
+      The plan identifies these checks as proposed and makes no claim that they ran.

@@ -22,6 +22,12 @@ MIN_PASSES = 2
 FIELDS = {"requirement", "category", "records", "key", "value", "replace",
           "expected_status", "expected_records"}
 FENCED_RESPONSE = re.compile(r"```(?:json)?\r?\n(.*)\r?\n```", re.DOTALL | re.IGNORECASE)
+CODEX_TURN = ["thread.started", "turn.started", "turn.completed"]
+CODEX_ITEM_EVENTS = {"item.started", "item.updated", "item.completed"}
+
+
+class InvalidTrace(ValueError):
+    """The runtime did not supply an eligible no-tool response."""
 
 
 def digest(data):
@@ -158,7 +164,7 @@ def summarize(trials):
 
 def native_command(runtime, executable, model, effort):
     if runtime == "codex":
-        return [executable, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
+        return [executable, "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
                 "--sandbox", "read-only", "--color", "never", "-c", 'approval_policy="never"',
                 "-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false",
                 "-c", "skills.bundled.enabled=false", "-c", "agents.enabled=false", "-c", "mcp_servers={}",
@@ -172,14 +178,106 @@ def native_command(runtime, executable, model, effort):
             "--output-format", "stream-json", "--verbose", "--include-hook-events"]
 
 
-def response_text(runtime, stdout):
-    if runtime == "codex":
-        return stdout.strip()
-    results = [event for line in stdout.splitlines() if line.strip()
-               for event in [json.loads(line)] if isinstance(event, dict) and event.get("type") == "result"]
+def trace_events(stdout):
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line, object_pairs_hook=unique_object)
+        except (ValueError, RecursionError):
+            raise InvalidTrace("malformed JSON runtime trace") from None
+        if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+            raise InvalidTrace("malformed runtime event")
+        yield event
+
+
+def codex_item_answer(event):
+    item = event.get("item")
+    if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+        raise InvalidTrace("malformed Codex item event")
+    if item["type"] == "error" and item.get("severity") == "warning":
+        return None
+    if item["type"] not in {"agent_message", "reasoning"}:
+        raise InvalidTrace("Codex trace contains tool activity or an unsupported item")
+    if (event["type"] != "item.completed" or item["type"] != "agent_message"
+            or item.get("phase") != "final_answer"):
+        return None
+    if not isinstance(item.get("text"), str):
+        raise InvalidTrace("malformed Codex final answer")
+    return item["text"]
+
+
+def codex_response(events):
+    lifecycle, answers = [], []
+    for event in events:
+        kind = event["type"]
+        if kind in CODEX_ITEM_EVENTS:
+            answer = codex_item_answer(event)
+            if answer is not None:
+                if lifecycle != CODEX_TURN[:2]:
+                    raise InvalidTrace("Codex final answer is outside the turn")
+                answers.append(answer)
+        elif kind in CODEX_TURN:
+            lifecycle.append(kind)
+        elif kind == "error" and str(event.get("message", "")).startswith("Reconnecting... "):
+            # Codex may complete the same turn after a transport retry or fallback.
+            continue
+        else:
+            raise InvalidTrace("Codex trace contains a failed turn or an unsupported event")
+    if lifecycle != CODEX_TURN or len(answers) != 1:
+        raise InvalidTrace("expected one completed Codex turn with one final answer")
+    return answers[0].strip()
+
+
+def check_claude_message(event):
+    message = event.get("message")
+    if not isinstance(message, dict) or not isinstance(message.get("content"), (list, str)):
+        raise InvalidTrace("malformed Claude message event")
+    content = message["content"]
+    if isinstance(content, str):
+        return
+    for block in content:
+        if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+            raise InvalidTrace("malformed Claude message content")
+        if block["type"].endswith(("tool_use", "tool_result")):
+            raise InvalidTrace("Claude trace contains tool activity")
+
+
+def claude_tool_event(event):
+    return (event["type"] == "tool_use_summary"
+            or (event["type"] == "tool_progress" and not str(event.get("tool_use_id", "")).startswith("hook-"))
+            or (event["type"] == "system" and (
+                event.get("subtype") == "permission_denied"
+                or event.get("hook_event") in (
+                    "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied"
+                )
+            )))
+
+
+def claude_response(events):
+    results = []
+    for event in events:
+        if event["type"] in {"assistant", "user"}:
+            check_claude_message(event)
+        elif event["type"] == "stream_event":
+            raise InvalidTrace("Claude trace contains unexpected partial messages")
+        elif claude_tool_event(event):
+            raise InvalidTrace("Claude trace contains tool activity")
+        elif event["type"] == "result":
+            denials = event.get("permission_denials", [])
+            if not isinstance(denials, list):
+                raise InvalidTrace("malformed Claude permission denials")
+            if denials:
+                raise InvalidTrace("Claude trace contains a permission denial")
+            results.append(event)
     if len(results) != 1 or results[0].get("is_error") is not False or not isinstance(results[0].get("result"), str):
-        raise ValueError("missing successful Claude result event")
+        raise InvalidTrace("expected one successful Claude result")
     return results[0]["result"].strip()
+
+
+def response_text(runtime, stdout):
+    events = trace_events(stdout)
+    return codex_response(events) if runtime == "codex" else claude_response(events)
 
 
 def execute_trial(case, prompt, command, runtime, timeout, output):
@@ -202,6 +300,8 @@ def execute_trial(case, prompt, command, runtime, timeout, output):
         (output / "stdout.txt").write_bytes(error.stdout or b"")
         (output / "stderr.txt").write_bytes(error.stderr or b"")
         result["error"] = "timeout"
+    except InvalidTrace as error:
+        result["error"] = str(error)
     except (OSError, ValueError) as error:
         result["error"] = type(error).__name__
     result["elapsed_seconds"] = round(time.monotonic() - start, 3)

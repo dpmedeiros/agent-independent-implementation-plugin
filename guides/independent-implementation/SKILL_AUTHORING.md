@@ -24,6 +24,10 @@ State the required action directly. Keep conditions and necessary guardrails bes
 
 Name the annotation, pattern or command to use. Explain framework mechanics only when the agent needs them to act correctly; explain a directive's reason when it is not obvious.
 
+## Prefer deterministic execution
+
+When writing or revising guidance, identify the steps with defined inputs, rules and results. Use existing trusted commands, scripts or host operations to perform those steps. Verify the outcome from their results or structured host records. Surface ambiguous or missing evidence to the responsible role. Keep interpretation and authorization with their existing owners. Add a focused helper only when existing tools cannot perform a required, repeatable step.
+
 <a id="evaluate-description-changes"></a>
 
 <a id="evaluate-skill-changes"></a>
