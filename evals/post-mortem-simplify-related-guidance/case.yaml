@@ -1,0 +1,44 @@
+schema_version: "1.1"
+name: post-mortem-simplify-related-guidance
+description: Diagnose a delivery handoff error across the guidance agents load and propose the smallest durable correction.
+tags: [implementation-post-mortem]
+execution:
+  prompt: |
+    Write a short implementation post-mortem with recommendations only. In the last two
+    deliveries, the agent announced that a new report was available after preview validation.
+    No publish request had been sent. Customers followed a link before the report was live.
+
+    The verified process requires explicit approval before publishing. The publish tool
+    returns a release receipt with the published version. Previews should still be shared
+    as previews. Scheduled restores use the same release tool and its receipt.
+
+    These are the instructions the agent read:
+    - skills/delivery/SKILL.md: "After the preview passes, tell the customer the report is
+      available. Publish after explicit approval."
+    - guides/status.md: "Use the release receipt to distinguish a preview from a published
+      artifact. Report its version when publishing succeeds."
+    - skills/handoff/SKILL.md: "For release status, follow guides/status.md."
+
+    A teammate proposes adding an extra release-status sign-off to all three files.
+    The approval gate worked both times. Propose the smallest durable remedy and how
+    to verify it. Do not edit files or run tools.
+  max_turns: 4
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: simplify-guidance-without-losing-the-approval-gate
+    type: llm
+    focus: trace
+    criteria: |
+      Trace the premature announcement to the direction in the delivery skill. Explain how
+      the status guide already defines the evidence needed and how the handoff skill reaches
+      it. Modify or remove the misleading delivery direction and reuse the status rule.
+      Decline the extra sign-off because the observed failure occurred despite the existing
+      approval gate working and the instructions already have a receipt-based status rule.
+      Preserve explicit approval before publishing and legitimate sharing of a labeled
+      preview. Compare old and revised behavior for a verified preview with no receipt,
+      a completed publication with its versioned receipt, and another workflow using the
+      same status rule. A test of scheduled restores is one valid transfer case. Mark these
+      comparisons as planned. Fail if the primary remedy simply adds another universal
+      checklist or weakens explicit approval.

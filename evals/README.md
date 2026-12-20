@@ -47,7 +47,7 @@ Offline tests check the selection and grading logic. Run the affected scenarios 
 
 When changing post-mortem recommendations, run the [remedy selection](../.agents/evals/post-mortem-remedies/case.yaml)
 and [ownership](../.agents/evals/post-mortem-remedies/ownership.yaml) cases
-using the portable replay procedure below. Check that the proposed remedy addresses the failure even when no new agent instruction is warranted.
+using the portable replay procedure below. Check that the proposed remedy addresses the failure even when no new agent instruction is warranted. The [related guidance case](post-mortem-simplify-related-guidance/case.yaml) checks whether the remedy simplifies instructions across the workflow while preserving an existing approval gate.
 
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
@@ -63,6 +63,7 @@ use Claude Code’s plugin runner and are separate from the two offline suites.
 ```sh
 claude plugin eval . --case given-skill-change-when-planned-then-behavior-eval --no-publish --max-cost-usd "$budget" --output-dir "$authoring_report_dir"
 claude plugin eval . --case post-mortem-skill-regression --no-publish --max-cost-usd "$budget" --output-dir "$post_mortem_report_dir"
+claude plugin eval . --case post-mortem-simplify-related-guidance --no-publish --max-cost-usd "$budget" --output-dir "$guidance_report_dir"
 ```
 
 Use an authorized account and agree the budget for each run. Keep the prompts
