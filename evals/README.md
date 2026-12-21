@@ -7,7 +7,7 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 | Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [Prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
 | Check engineering decisions and actual workspace changes against the requirements. | [30 engineering cases](coverage.md) | `python3 -B -m evals list --held-out` |
 
-Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. Use [Verify the Codex hooks](#verify-the-codex-hooks) for the plugin hooks shared by Codex and Conocidex. For the optional Conocidex user profile, use [Verify the Conocidex hooks](#verify-the-conocidex-hooks).
+Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. Use [Verify the Codex hooks](#verify-the-codex-hooks) for the plugin hooks shared by Codex and [Conocidex](https://github.com/dpmedeiros/codex/tree/conocidex). For the optional Conocidex user profile, use [Verify the Conocidex hooks](#verify-the-conocidex-hooks).
 
 Omit `--held-out` to list only the 26 engineering cases available for tuning. The prompt runner can
 launch authorized live trials. The engineering commands below prepare inputs and grade saved work offline.
