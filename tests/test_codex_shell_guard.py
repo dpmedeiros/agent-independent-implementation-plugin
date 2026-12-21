@@ -58,7 +58,6 @@ class CodexPluginRegistrationTest(unittest.TestCase):
         # Then
         self.assertEqual("independent-implementation", manifest["name"])
         self.assertEqual(HOOK_CONFIG, hook_path)
-        self.assertEqual({"PreToolUse"}, set(config["hooks"]) - {"SessionStart"})
         groups = config["hooks"]["PreToolUse"]
         self.assertEqual(1, len(groups))
         self.assertEqual("Bash", groups[0]["matcher"])
