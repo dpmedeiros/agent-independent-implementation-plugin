@@ -115,9 +115,11 @@ python3 -B -m evals.native_hooks --binary codex
 python3 -B -m evals.native_hooks --binary conocidex
 ```
 
-Each run executes seven cases. A local Responses fixture captures the first model request for each prompt without
+Each run executes eleven cases. A local Responses fixture captures the first model request for each prompt without
 credentials or an external model. The suite installs and trusts the candidate only in disposable profiles and
-removes the profiles after each case.
+removes the profiles after each case. A positive case requires the complete installed Markdown and its absolute
+path together in a developer message on that request. A negative case checks every message role and the
+request-level instructions for the complete Markdown.
 
 | Case | Expected behavior |
 | --- | --- |
@@ -126,6 +128,10 @@ removes the profiles after each case.
 | Unrelated coding request | The first request omits the full skill. |
 | Unrelated non-coding request | The first request omits the full skill. |
 | Install Node for an existing hook | The first request omits the full skill. |
+| Add the plugin to a Codex profile | The first request omits the full skill. |
+| Update the plugin's README | The first request omits the full skill. |
+| Explain a missing hook behavior with an explicit read-only instruction | The first request omits the full skill. |
+| Fix the hook when Node is missing | The first request contains the complete installed skill and its absolute path. |
 | Hook behavior request with an untrusted plugin | The first request omits the full skill. |
 | Trusted Java Bash guard | The host denies direct `javap` with source JAR guidance and runs an ordinary shell command. |
 

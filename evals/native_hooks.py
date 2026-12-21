@@ -309,13 +309,12 @@ def complete_turn(app, server, thread_id, prompt):
     return [body for _, body in requests], events
 
 
-def model_context_text(request):
-    return "\n".join([
-        request.get("instructions", ""),
-        *(content["text"]
-          for message in request.get("input", []) if message.get("type") == "message"
-          for content in message.get("content", []) if "text" in content),
-    ])
+def model_context_by_role(request):
+    yield "instructions", request.get("instructions", "")
+    for message in request.get("input", []):
+        if message.get("type") == "message":
+            text = "\n".join(content["text"] for content in message.get("content", []) if "text" in content)
+            yield message.get("role"), text
 
 
 class Acceptance(unittest.TestCase):
@@ -323,23 +322,29 @@ class Acceptance(unittest.TestCase):
     binary: Path
 
     def assert_activation(self, fixture, request, event, *, delivered):
-        text = model_context_text(request)
+        model_context = list(model_context_by_role(request))
         expected = fixture.skill.rstrip("\n")
         path = str(fixture.skill_path())
-        has_full_skill = expected in text
-        has_absolute_skill_path = path in text
+        skill_roles = [role for role, text in model_context if expected in text]
+        has_developer_delivery = any(role == "developer" and expected in text and path in text
+                                     for role, text in model_context)
         print(json.dumps({
             "event": event,
             "native_endpoint": "/v1/responses",
-            "has_absolute_skill_path": has_absolute_skill_path,
-            "has_full_skill": has_full_skill,
+            "has_absolute_skill_path": any(path in text for _, text in model_context),
+            "has_full_skill": bool(skill_roles),
+            "full_skill_roles": skill_roles,
+            "has_developer_delivery": has_developer_delivery,
         }), flush=True)
         if delivered:
-            self.assertTrue(has_absolute_skill_path, f"{event} first model request lacked the absolute skill path")
-        self.assertEqual(
-            has_full_skill, delivered,
-            f"{event} first model request {'lacked' if delivered else 'contained'} the entire installed skill",
-        )
+            self.assertTrue(
+                has_developer_delivery,
+                f"{event} first model request lacked a developer message with the entire installed skill "
+                f"and its absolute path. Skill appeared in roles: {skill_roles}",
+            )
+        else:
+            self.assertFalse(skill_roles,
+                             f"{event} first model request contained the entire installed skill in {skill_roles}")
 
     def assert_fresh_turn_activation(self, prompt, event, *, delivered, trusted=True):
         with run_case(self.package, self.binary) as (fixture, server):
@@ -388,6 +393,22 @@ class Acceptance(unittest.TestCase):
 
     def test_setting_up_existing_hook_omits_full_skill(self):
         self.assert_fresh_turn_activation(SETUP_ONLY, "setup-only", delivered=False)
+
+    def test_adding_plugin_to_profile_omits_full_skill(self):
+        self.assert_fresh_turn_activation("Add the plugin to my Codex profile", "add-to-profile", delivered=False)
+
+    def test_updating_plugin_readme_omits_full_skill(self):
+        self.assert_fresh_turn_activation("Update the plugin's README", "update-readme", delivered=False)
+
+    def test_explicit_read_only_diagnosis_with_expected_hook_behavior_omits_full_skill(self):
+        self.assert_fresh_turn_activation(
+            "The hook should notify the session. Explain why it doesn't. Keep this read-only.",
+            "read-only-hook-explanation",
+            delivered=False,
+        )
+
+    def test_fixing_hook_when_node_is_missing_delivers_full_skill(self):
+        self.assert_fresh_turn_activation("Fix the hook when Node is missing", "fix-missing-node", delivered=True)
 
     def test_untrusted_plugin_omits_full_skill_for_hook_behavior_request(self):
         self.assert_fresh_turn_activation(HOOK_BEHAVIOR, "untrusted-hook-behavior", delivered=False, trusted=False)
