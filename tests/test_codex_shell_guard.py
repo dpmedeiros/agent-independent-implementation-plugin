@@ -47,7 +47,7 @@ class CodexPluginRegistrationTest(unittest.TestCase):
         # Then
         self.assertEqual([], present_paths)
 
-    def test_given_the_portable_manifest_when_hooks_are_resolved_then_only_the_bash_guard_is_registered(self):
+    def test_given_the_portable_manifest_when_hooks_are_resolved_then_the_bash_guard_is_the_only_pre_tool_hook(self):
         # Given
         manifest = self.read_json(REPO_ROOT / "plugin.json")
 
@@ -58,7 +58,7 @@ class CodexPluginRegistrationTest(unittest.TestCase):
         # Then
         self.assertEqual("independent-implementation", manifest["name"])
         self.assertEqual(HOOK_CONFIG, hook_path)
-        self.assertEqual({"PreToolUse"}, set(config["hooks"]))
+        self.assertEqual({"PreToolUse"}, set(config["hooks"]) - {"SessionStart"})
         groups = config["hooks"]["PreToolUse"]
         self.assertEqual(1, len(groups))
         self.assertEqual("Bash", groups[0]["matcher"])

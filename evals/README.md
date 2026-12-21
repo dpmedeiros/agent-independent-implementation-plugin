@@ -7,7 +7,7 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 | Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [Prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
 | Check engineering decisions and actual workspace changes against the requirements. | [30 engineering cases](coverage.md) | `python3 -B -m evals list --held-out` |
 
-Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. For stock Codex releases, use [Verify the Codex hook](#verify-the-codex-hook). For the optional Conocidex user profile, use [Verify the Conocidex hooks](#verify-the-conocidex-hooks).
+Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. Use [Verify the Codex hooks](#verify-the-codex-hooks) for the bundled Codex and Conocidex hooks. For the optional Conocidex user profile, use [Verify the Conocidex hooks](#verify-the-conocidex-hooks).
 
 Omit `--held-out` to list only the 26 engineering cases available for tuning. The prompt runner can
 launch authorized live trials. The engineering commands below prepare inputs and grade saved work offline.
@@ -92,16 +92,19 @@ required value. The test succeeds only if grading records a missed defect and ze
 python3 -B -m unittest discover -s tests -p test_evaluations.py -k wrong_verdict -v
 ```
 
-## Verify the Codex hook
+<a id="verify-the-codex-hook"></a>
 
-Codex runs a Bash `PreToolUse` hook that denies direct `javap` command segments and points to the Maven source archive procedure. The implementation, authoring and review skills provide the workflow instructions in Codex. The [Claude Code hook cases](claude-hooks.md) cover the additional workflow checks that Claude Code runs.
+## Verify the Codex hooks
 
-Run the [offline suite](#check-both-suites-locally) first. The [Codex hook tests](../tests/test_codex_shell_guard.py) cover the manifest registration, allowed and denied commands, malformed input, and the absence of a Git index lookup. When changing the hook or its packaging, also check the exact candidate with the supported Codex release.
+The `SessionStart` hook supplies the installed coordinator skill as developer context on startup, resume and after compaction. The Bash `PreToolUse` hook denies direct `javap` command segments and points to the Maven source archive procedure. [Codex SessionStart](https://learn.chatgpt.com/docs/hooks#sessionstart)
+
+Run the focused checks with `python3 -B -m unittest discover -s tests -p 'test_codex_*.py' -v`. The [session tests](../tests/test_codex_session_start.py) exercise the packaged hook command for all three sources and verify it rereads the installed file after an update. The [Bash tests](../tests/test_codex_shell_guard.py) cover registration, allowed and denied commands, malformed input and the absence of a Git index lookup. When changing a hook or its packaging, also test the exact candidate with the supported runtime.
 
 1. Use a scratch repository and a disposable `CODEX_HOME`. Install the exact candidate revision. Leave Harness Gate out of the scratch installation so the Java check has one owner.
-2. Open `/hooks` in the CLI. Confirm that Independent Implementation registers one Bash `PreToolUse` handler from [its Codex hook file](../hooks/codex/hooks.json). Review the installed hook and trust that definition.
-3. Use a harmless stand-in for `javap` whose only effect is to create a marker file. A direct call and a compound Bash command containing a direct call should return the Maven source archive guidance. The marker must remain absent. Searching a file for `javap` and applying a Markdown patch should succeed.
-4. Use a separate scratch fixture to send malformed input to the installed handler. Verify that the hook reports a warning and lets the tool call continue. Record the Codex version, package revision, hook inventory and observed results.
+2. Open `/hooks` in the CLI. Confirm that [the bundled hook file](../hooks/codex/hooks.json) registers one `SessionStart` handler for startup, resume and compaction and one Bash `PreToolUse` handler. Before trusting `SessionStart`, verify that the skill is absent from the first request's developer context for an ordinary prompt. Review and trust both definitions.
+3. Capture the model requests in startup, resume and compaction trials against a local endpoint with synthetic replies. Verify the absolute installed skill path and the complete installed `SKILL.md` text in developer context on the first request for each trial, including the immediate continuation after compaction. Use prompts that make no reference to the skill.
+4. Use a harmless stand-in for `javap` whose only effect is to create a marker file. A direct call and a compound Bash command containing a direct call should return the Maven source archive guidance. The marker must remain absent. Searching a file for `javap` and applying a Markdown patch should succeed.
+5. Use a separate scratch fixture to send malformed input to the installed Bash handler. Verify that it reports a warning and lets the tool call continue. Record the runtime version, package revision, hook inventory and observed results.
 
 The original Harness Gate test covered the deny, allow and warning paths on Codex 0.175.0. Independent Implementation 0.2.25 passed isolated installation checks in both clients as part of the migration. [Original runtime evidence](https://github.com/dpmedeiros/llm-harness-md-files/blob/65aa8e008b2a8d5dfb9d889444b73526a96d958e/codex-hook-plugin-plan.md#codex-01750-implementation-scope) · [Java hook migration](https://github.com/dpmedeiros/agent-independent-implementation-plugin/pull/29)
 
