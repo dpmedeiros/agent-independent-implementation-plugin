@@ -18,6 +18,9 @@ two successes in three trials. Engineering success requires a human decision on 
 
 Use the [guidance runner](guidance.py) when a project wants to run evaluations only for the instructions a push changes. The project supplies the comparison bases, reviewer and any executable checks. Installing this plugin leaves Git hooks unchanged.
 
+The [acceptance delivery case](../.agents/evals/acceptance-delivery/case.yaml) checks the handoff for a frozen suite
+and the repository regression cases that may come from it.
+
 For example, in this plugin checkout, the following registration runs the [filesystem cases](../.agents/evals/filesystem-identity/README.md) when their instruction, case files or runner change.
 
 ```python
@@ -100,6 +103,34 @@ The `UserPromptSubmit` hook supplies the installed coordinator skill as develope
 
 Run the focused checks with `python3 -B -m unittest discover -s tests -p 'test_codex_*.py' -v`. The prompt tests exercise the installed command, its current-turn scope, and how it rereads the installed skill. The Bash tests cover registration, allowed and denied commands, malformed input and independence from the Git index. When changing a hook or its packaging, also test the exact candidate in the supported hosts. [Prompt tests](../tests/test_codex_user_prompt_submit.py) · [Bash tests](../tests/test_codex_shell_guard.py)
 
+### Run the native hook acceptance suite
+
+From the plugin root, run the [native hook suite](native_hooks.py) with each installed host. The suite requires
+Python 3.11 or later, a Unix environment with Bash, and permission to bind an ephemeral loopback TCP port.
+Pass an executable from your path or give its absolute path. Use `--package PATH` to test a different plugin checkout
+or unpacked package.
+
+```sh
+python3 -B -m evals.native_hooks --binary codex
+python3 -B -m evals.native_hooks --binary conocidex
+```
+
+Each run executes seven cases. A local Responses fixture captures the first model request for each prompt without
+credentials or an external model. The suite installs and trusts the candidate only in disposable profiles and
+removes the profiles after each case.
+
+| Case | Expected behavior |
+| --- | --- |
+| Hook dependency-failure behavior request | The first request contains the complete installed skill and its absolute path. |
+| Read-only diagnosis followed by an explicit fix | The diagnosis omits the full skill. The first request for the fix contains it and its absolute path. |
+| Unrelated coding request | The first request omits the full skill. |
+| Unrelated non-coding request | The first request omits the full skill. |
+| Install Node for an existing hook | The first request omits the full skill. |
+| Hook behavior request with an untrusted plugin | The first request omits the full skill. |
+| Trusted Java Bash guard | The host denies direct `javap` with source JAR guidance and runs an ordinary shell command. |
+
+### Check additional hook behavior manually
+
 1. Use a scratch repository and a disposable `CODEX_HOME`. Install the exact candidate revision. Leave Harness Gate out of the scratch installation so the Java check has one owner.
 2. Open `/hooks` in the CLI. Verify a `UserPromptSubmit` handler and a Bash `PreToolUse` handler, then review and trust both definitions. [Bundled hook file](../hooks/codex/hooks.json)
 3. Capture model requests against a local endpoint with synthetic replies. Submit a direct hook fix and a conditional behavior requirement for a hook. Verify the absolute installed skill path and the complete installed `SKILL.md` in developer context before the first model request for each matching turn.
@@ -127,6 +158,9 @@ Keep a check deferred if the runtime cannot supply its required evidence. Scope 
 Run `python3 -B -m unittest discover -s tests -p 'test_conocidex_*.py' -v` from the plugin root. The tests exercise
 the hook scripts with synthetic inputs and a temporary Git index. They also exercise the installer and launcher
 against simulated plugin versions.
+
+Use the [native hook acceptance suite](#run-the-native-hook-acceptance-suite) for the bundled plugin hooks shared
+with Codex.
 
 Use the [installed-binary acceptance suite](conocidex/README.md) to verify native approval and patch enforcement
 with Conocidex. Its temporary profiles and synthetic responses exercise hook discovery, declining an uncovered
