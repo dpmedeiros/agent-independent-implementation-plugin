@@ -16,7 +16,7 @@ When moving rules, follow [one authoritative home per rule](#one-authoritative-h
 
 Identify the decision behind the example. State the rule at the broadest scope the evidence supports. Check a different situation where it should apply and a nearby one where it should stop. Keep exact values when the contract requires them. Put incident details in the eval.
 
-On every edit, search the repository and its consumers for overlapping rules. Consolidate repeated instructions at their owner. Check prompts and checklists too. Replace copies with a pointer only where the reader needs one. Remove redundant context while preserving triggers, actions and exceptions. Keep rare details in the reference that needs them. Verify that each reader can still reach the rule and its completion criteria, including in isolated sessions.
+On every edit, search the repository and its consumers for overlapping rules. Check prompts, hooks and checklists too. Consolidate repeated instructions at their owner. If a hook or other reminder can direct its reader to the rule before acting, replace the repeated rule with that pointer. Verify that each reader can reach the rule and its completion criteria, including in isolated sessions. Preserve triggers, actions and exceptions when a reader needs the rule supplied in context. Keep rare details in the reference that needs them.
 
 ## Directives
 
