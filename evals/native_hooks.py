@@ -355,6 +355,11 @@ class Acceptance(unittest.TestCase):
                 requests, _ = complete_turn(app, server, start_thread(app, fixture), prompt)
                 self.assert_activation(fixture, requests[0], event, delivered=delivered)
 
+    def assert_activation_variants(self, variants, *, delivered):
+        for event, prompt in variants:
+            with self.subTest(prompt=prompt):
+                self.assert_fresh_turn_activation(prompt, event, delivered=delivered)
+
     def assert_java_hook(self, fixture, app, *, trusted):
         hooks = [hook for hook in fixture.hooks(app) if hook["eventName"] == "preToolUse"]
         self.assertEqual(len(hooks), 1, hooks)
@@ -395,20 +400,31 @@ class Acceptance(unittest.TestCase):
         self.assert_fresh_turn_activation(SETUP_ONLY, "setup-only", delivered=False)
 
     def test_adding_plugin_to_profile_omits_full_skill(self):
-        self.assert_fresh_turn_activation("Add the plugin to my Codex profile", "add-to-profile", delivered=False)
+        self.assert_activation_variants((
+            ("add-to-profile", "Add the plugin to my Codex profile"),
+            ("add-to-profile-for-hook", "Add the plugin to my Codex profile so the existing hook can run"),
+        ), delivered=False)
 
     def test_updating_plugin_readme_omits_full_skill(self):
-        self.assert_fresh_turn_activation("Update the plugin's README", "update-readme", delivered=False)
+        self.assert_activation_variants((
+            ("update-readme", "Update the plugin's README"),
+            ("update-hooks-readme", "Update hooks/README.md"),
+        ), delivered=False)
 
     def test_explicit_read_only_diagnosis_with_expected_hook_behavior_omits_full_skill(self):
-        self.assert_fresh_turn_activation(
-            "The hook should notify the session. Explain why it doesn't. Keep this read-only.",
-            "read-only-hook-explanation",
-            delivered=False,
-        )
+        self.assert_activation_variants((
+            ("read-only-hook-explanation",
+             "The hook should notify the session. Explain why it doesn't. Keep this read-only."),
+            ("read-only-before-explanation",
+             "The hook should notify the session. Keep this read-only and explain why it doesn't."),
+        ), delivered=False)
 
     def test_fixing_hook_when_node_is_missing_delivers_full_skill(self):
-        self.assert_fresh_turn_activation("Fix the hook when Node is missing", "fix-missing-node", delivered=True)
+        self.assert_activation_variants((
+            ("fix-missing-node", "Fix the hook when Node is missing"),
+            ("fix-if-missing-node", "Fix the hook if Node is missing"),
+            ("fix-docs-pre-commit-missing-node", "Fix the docs pre-commit hook when Node is missing"),
+        ), delivered=True)
 
     def test_untrusted_plugin_omits_full_skill_for_hook_behavior_request(self):
         self.assert_fresh_turn_activation(HOOK_BEHAVIOR, "untrusted-hook-behavior", delivered=False, trusted=False)

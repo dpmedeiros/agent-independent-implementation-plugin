@@ -18,7 +18,7 @@ CHANGE_REQUEST = re.compile(
     re.IGNORECASE,
 )
 OBJECT_END = re.compile(
-    r"[!?;,\n]|\.(?=\s|$)|\b(?:about|and|because|by|so|then|to|using|when|with)\b|(?<=\s)(?:that|which)\b",
+    r"[!?;,\n]|\.(?=\s|$)|(?<=\s)(?:about|and|because|by|if|so|that|then|to|using|when|which|with)\b",
     re.IGNORECASE,
 )
 CHANGE_TARGET = re.compile(
@@ -26,25 +26,31 @@ CHANGE_TARGET = re.compile(
     r"`?(?=\s*$|\s+(?:for|in|now|please)\b))",
     re.IGNORECASE,
 )
-NON_CODE_NOUN = r"\b(?:diagram|docs?|documentation|lyrics|readme|report|song|summary|tutorial)\b"
-NON_CODE_OBJECT = re.compile(NON_CODE_NOUN, re.IGNORECASE)
+NON_CODE_NOUN = (
+    r"\b(?:diagram|docs?|documentation|lyrics|readme|report|song|summary|tutorial)\b"
+    r"(?:\.[\w.-]+)?(?:\s+(?:files?|pages?))?`?"
+)
+NON_CODE_OBJECT = re.compile(rf"{NON_CODE_NOUN}\s+(?:for|in|of|on|covering|describing)\b", re.IGNORECASE)
+DOCUMENTATION_PATH = re.compile(
+    r"(?:[\w.-]+[/\\])*(?:[\w.-]+\.(?:adoc|markdown|md|mdx|rst)|readme(?:\.txt)?)`?(?=\s|$)",
+    re.IGNORECASE,
+)
 POSSESSIVE_QUALIFIER = r"\b(?:for|in|now|on|please)\b"
 POSSESSIVE_NON_CODE_OBJECT = re.compile(
-    rf"\s+`?(?:(?!{POSSESSIVE_QUALIFIER})[\w.-]+\s+)*`?{NON_CODE_NOUN}"
-    rf"(?:\.[\w.-]+)?(?:\s+(?:file|page))?`?(?=\s*$|\s+{POSSESSIVE_QUALIFIER})",
+    rf"\s+`?(?:(?!{POSSESSIVE_QUALIFIER})[\w.-]+\s+)*`?{NON_CODE_NOUN}(?=\s*$|\s+{POSSESSIVE_QUALIFIER})",
     re.IGNORECASE,
 )
 PROFILE_DESTINATION = re.compile(
     r"\bto\s+(?:(?:(?:a|an|the|my|our|your|this|that|[\w.-]+['’]s)\s+(?:(?!to\b)[\w.'’`-]+\s+)*"
     r"|(?:codex|conocidex|claude\s+code)\s+)(?:profiles?|settings)|profiles|settings)\b"
-    r"(?=\s*(?:[.!?;,\n]|$)|\s+(?:and|for|in|now|please|to|when|with)\b)",
+    r"(?=\s*(?:[.!?;,\n]|$)|\s+(?:and|because|for|if|in|now|please|so|to|when|with)\b)",
     re.IGNORECASE,
 )
 READ_ONLY_REQUEST = re.compile(
     r"(?:^|[.!?;\n])\s*(?:please\s+)?"
     r"(?:keep\s+(?:this|it|(?:the|this)\s+(?:analysis|diagnosis|investigation|review|turn))\s+read[- ]only"
     r"|(?:do\s+not|don['’]t)\s+(?:make|apply)\s+(?:any\s+)?(?:changes|edits))"
-    r"(?=\s*(?:[.!?;,\n]|$))",
+    r"(?=\s*(?:[.!?;,\n]|$)|\s+and\b)",
     re.IGNORECASE,
 )
 HOOK_SUBJECT = re.compile(rf"(?:(?:the|this|that|our|my|your)\s+(?:[\w.-]+\s+){{0,5}})?{TARGET}", re.IGNORECASE)
@@ -56,6 +62,8 @@ def changes_target(verb: str, text: str) -> bool:
     change_object = OBJECT_END.split(text, maxsplit=1)[0]
     target = CHANGE_TARGET.search(change_object)
     if target is None or NON_CODE_OBJECT.search(change_object, 0, target.start()):
+        return False
+    if DOCUMENTATION_PATH.match(change_object, target.start()):
         return False
     if target.group("possessive") and POSSESSIVE_NON_CODE_OBJECT.match(change_object, target.end()):
         return False

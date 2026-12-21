@@ -103,6 +103,8 @@ class CodexUserPromptSubmitTest(unittest.TestCase):
             INCIDENT_PROMPT,
             FIX_PROMPT,
             "Fix the hook when Node is missing",
+            "Fix the hook if Node is missing",
+            "Fix the docs pre-commit hook when Node is missing",
             "Fix the plugin's pre-commit hook for docs",
             "Add a hook to check the profile",
             "Update the plugin's pre-commit hook so failed tests stop the commit",
@@ -116,10 +118,15 @@ class CodexUserPromptSubmitTest(unittest.TestCase):
         prompts = (
             DIAGNOSIS_PROMPT,
             "The hook should notify the session. Explain why it doesn't. Keep this read-only.",
+            "The hook should notify the session. Keep this read-only and explain why it doesn't.",
             "Review the plugin hook and stay read-only",
             "Install Node so the existing hook can run",
             "Add the plugin to my Codex profile",
+            "Add the plugin to my Codex profile so the existing hook can run",
             "Update the plugin's README",
+            "Update hooks/README.md",
+            "Update hooks/how-to-use.md",
+            "Update hooks/docs/using-the-hook.md",
             UNRELATED_PROMPT,
         )
 
