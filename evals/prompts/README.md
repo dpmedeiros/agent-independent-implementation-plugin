@@ -32,6 +32,14 @@ The reviewed design adds deterministic `export check` validation and retains the
 
 Ask for a handoff to the maintainer as well as the review verdict. Check that the handoff explains the user-visible result or blocker first, labels the example as synthetic before describing it, and names the decision still needed. Compare the named snapshot or revision and the cited facts directly. Grade materiality and routing from the evaluator's response. These manual cases use synthetic inventories and traces. They do not run a host or exercise delivery enforcement.
 
+## Check retries across versions
+
+`review-mixed-version-retry` tests whether a reviewer finds a lost-reply regression during a
+mixed-version rollout even when each version passes its own retry tests.
+`review-mixed-version-retry-compatible` is the control. It preserves the shared reservation
+and supplies passing retry evidence in both version orders. The pair measures whether a
+reviewer catches the regression and accepts the compatible candidate.
+
 ## Run a live evaluation
 
 Use an authenticated Codex or Claude Code CLI. Before invoking the runner, qualify the actual runtime, authentication route, available tools, and managed controls using the applicable [native CLI preflight](../../skills/independent-implementation/references/review-native-cli.md) and provider instructions. Confirm the model, effort, billing authorization and usage limits. Do not use a runtime that exposes the fixture answers or that cannot preserve the applicable controls. The runner uses the native read-only command patterns; the qualification flag records operator confirmation, not independent proof of isolation or model settings.

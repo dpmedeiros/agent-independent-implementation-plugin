@@ -64,9 +64,9 @@ class EvaluationRunnerTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         *cases, budget = result.stdout.splitlines()
-        self.assertEqual(len(cases), 28)
+        self.assertEqual(len(cases), 30)
         self.assertCountEqual(cases, [f"{case['id']} {case['role']}" for case in CASES])
-        self.assertEqual(budget, "28 cases; 84 CLI invocations; minimum 2/3 per case")
+        self.assertEqual(budget, "30 cases; 90 CLI invocations; minimum 2/3 per case")
 
     def test_manifest_identifies_the_prompt_grader_cases_and_executed_fixture(self):
         stdout = codex_answer(json.dumps({"tests": GOOD_TESTS})).encode("utf-8")
