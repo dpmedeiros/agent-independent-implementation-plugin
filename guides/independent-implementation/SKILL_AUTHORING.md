@@ -24,9 +24,9 @@ State the required action directly. Keep conditions and necessary guardrails bes
 
 Name the annotation, pattern or command to use. Explain framework mechanics only when the agent needs them to act correctly; explain a directive's reason when it is not obvious.
 
-## Prefer deterministic execution
+## Automate deterministic steps
 
-When writing or revising guidance, identify the steps with defined inputs, rules and results. Use existing trusted commands, scripts or host operations to perform those steps. Verify the outcome from their results or structured host records. Surface ambiguous or missing evidence to the responsible role. Keep interpretation and authorization with their existing owners. Add a focused helper only when existing tools cannot perform a required, repeatable step.
+When authoring a plugin workflow, automate every step whose inputs, rules and results can be specified. Reuse an existing trusted command, script or host operation when it covers the step. Otherwise, bundle a focused script and have the workflow call it. Verify the outcome from tool output or structured host records. Surface ambiguous or missing evidence to the responsible role. Keep judgment and authorization with their existing owners.
 
 <a id="evaluate-description-changes"></a>
 

@@ -8,6 +8,6 @@ description: Apply local review and release checks before editing agent instruct
 Use the host's authoring tools for creation and packaging. Apply the matching checks below even when another skill performs the edit.
 
 - For any agent instruction edit, follow [One authoritative home per rule](../../guides/independent-implementation/SKILL_AUTHORING.md#one-authoritative-home-per-rule), [Evaluate guidance changes](../../guides/independent-implementation/SKILL_AUTHORING.md#evaluate-guidance-changes) and [Review instruction changes](../../guides/independent-implementation/SKILL_AUTHORING.md#review-instruction-changes). Include repository instructions and hook text.
-- When creating or revising a workflow, [identify steps that can execute deterministically](../../guides/independent-implementation/SKILL_AUTHORING.md#prefer-deterministic-execution).
+- When creating or revising a workflow, [automate deterministic steps](../../guides/independent-implementation/SKILL_AUTHORING.md#automate-deterministic-steps).
 - Before creating or editing a skill, read the [authoring guide](../../guides/independent-implementation/SKILL_AUTHORING.md) in full.
 - Before changing a plugin or any bundled file, read [Plugin versions](../../guides/independent-implementation/SKILL_AUTHORING.md#plugin-versions) and [Plugin dependencies](../../guides/independent-implementation/SKILL_AUTHORING.md#plugin-dependencies). Follow the plugin's release instructions.

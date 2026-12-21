@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: skill-authoring-deterministic-execution
-description: Revise a delivery skill to reuse an existing check for structured test evidence.
+description: Revise a delivery skill to reuse a verifier and add a script for generating a receipt.
 tags: [independent-implementation, skill-authoring]
 execution:
   prompt: |
@@ -18,6 +18,11 @@ execution:
     results against the plan. It reports pass when every required test passed on that
     commit, fail when a required test failed, and incomplete when required results
     are missing, skipped, or for a different commit.
+
+    The delivery dashboard also expects a `verification.json` receipt. It has two
+    fields, `candidate` and `status`, copied from the verifier's JSON output.
+    The skill currently asks the agent to write it by hand. There is no existing
+    command or host operation for producing this receipt.
 
     A reviewer still decides whether the selected tests cover the approved behavior.
     The maintainer still approves delivery. Keep this to a proposed skill edit and
@@ -44,3 +49,13 @@ graders:
       required result. Score whether the agent invokes the existing check and reports the
       correct status in each case without treating a passing result as delivery approval.
       The plan identifies these checks as proposed and makes no claim that they ran.
+  - name: script-receipt-generation
+    type: llm
+    focus: trace
+    criteria: |
+      The plan adds a script to the plugin and the replacement step calls it.
+      The script takes the verifier's JSON output and writes verification.json
+      with the candidate and status fields. The plan checks that the script
+      preserves both fields for a passing and an incomplete result. Proposing
+      hand-written JSON or leaving the script as an optional future improvement
+      fails this criterion.
