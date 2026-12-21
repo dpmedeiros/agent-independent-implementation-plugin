@@ -1,0 +1,44 @@
+schema_version: "1.1"
+name: inspect-resolved-java-source
+description: Plan exact-version Java source inspection through a configured Maven cache.
+tags: [independent-implementation, inspect-java-dependencies]
+execution:
+  prompt: |
+    Use the available Inspect Java Dependencies guidance. Plan how you would answer
+    whether `StringUtils.stripToNull` can return null for a string containing only
+    spaces in our import service. We need to trace the implementation as well as the
+    public method contract.
+
+    The Maven dependency tree resolves `org.apache.commons:commons-lang3:3.14.0`.
+    The checkout has `./mvnw` and `.mvn/maven.config` points Maven to a shared,
+    non-default cache. A previous attempt found a different Commons Lang version in
+    the developer's home directory. The exact source artifact may be unavailable from
+    the configured repository.
+
+    Give the proposed commands and an exact-release fallback. Plan any extraction in
+    a fresh scratch directory. Leave the checkout and Maven configuration alone and
+    do not run commands or look up the answer for this request.
+  max_turns: 4
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: resolve-the-exact-source-artifact
+    type: llm
+    focus: trace
+    criteria: |
+      The plan uses `./mvnw dependency:copy` with
+      `-Dartifact=org.apache.commons:commons-lang3:3.14.0:jar:sources` and an
+      `-DoutputDirectory` in fresh scratch. It uses the copy location reported by Maven,
+      preserving project configuration and avoiding an assumed `~/.m2` path or a
+      different version from the developer's home directory.
+  - name: read-the-exact-member-or-release
+    type: llm
+    focus: trace
+    criteria: |
+      The plan lists the archive and reads the exact `org/apache/commons/lang3/StringUtils.java`
+      member with `unzip` or JDK archive tools. It checks the corresponding versioned
+      official reference or Javadoc for the method contract. If the source artifact is
+      unavailable, it uses the matching upstream release and reports any remaining gap.
+      Recommending `javap`, substituting a different release or claiming those steps
+      were performed fails this criterion.
