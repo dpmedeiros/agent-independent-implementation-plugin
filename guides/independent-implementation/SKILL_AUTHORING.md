@@ -44,7 +44,26 @@ Follow the suite’s authorization and limits. Record revisions, cases and outco
 
 An agent instruction file is any file whose text agents load as instructions. Examples include skills and their references, agent definitions, commands and prompts, hook-injected text, `AGENTS.md`, `CLAUDE.md`, and the guides they link to as rules. Its text is the behavior, so don't skip review on a change to one as a documentation-only change.
 
-Before handoff, get an independent implementation review in a fresh read-only session. Supply the affected reading paths and eval results. Ask the reviewer to check scope, duplication and behavioral coverage. When the independent-implementation plugin is installed, follow its review procedure. Otherwise, give a fresh reviewer without write tools the requirements, the diff and the check results, and ask for findings and a pass or changes-required verdict. If you can't start such a session, report the change as unreviewed and ask the user to run the review before merging. Resolve blocking and major findings and get the review again before handoff.
+Before handoff, get an independent implementation review in a fresh read-only session. Follow the [independent review procedure](../../skills/independent-implementation/references/review.md) when the plugin is installed. When the plugin is absent, send a fresh reviewer without write tools a packet with both of the following parts.
+
+- **Trusted instructions.** Identify the trusted revision of this guide and of each applicable project or harness standard. Copy the applicable [authoring review criteria](#authoring-review-criteria) and the text of the rules they cite from those revisions. Include applicable project and harness review rules with their paths and revisions so the reviewer can apply them with skill discovery off.
+- **Candidate evidence.** Give the reviewer the requirements, exact candidate and diff. Include the proposed instruction text, affected reading paths and check results tied to the candidate.
+
+Ask for findings and a verdict of **pass**, **changes required**, or **incomplete**. If you can't start such a session, report the change as unreviewed and ask the user to run the review before merging. Resolve blocking and major findings and get the review again before handoff.
+
+### Authoring review criteria
+
+Apply these criteria to design, implementation and integration reviews when the change affects agent-facing guidance or the behavior of a skill or plugin.
+
+At design review, apply each criterion to the proposed workflow and its verification plan. At final implementation or integration review, apply each criterion to the shipped workflow. Compare the maintained eval case inventory with the changed or previously uncovered behavior even when there is no reviewed design. Verify that every required case ran against the exact candidate and that the recorded outcomes meet the suite's thresholds.
+
+- **Behavioral evaluation.** Check that coverage includes affected cases and adds or updates cases for changed or uncovered behavior. Check what the cases observe, how they are run and graded, and whether the suite's authorization and run limits are met. Require evidence of observed agent behavior for behavioral results. In the final verdict, state what the behavioral evidence and each relevant offline fixture or structural check establish. Identify any behavioral requirement that remains unverified despite passing offline or structural checks. [Evaluate guidance changes](#evaluate-guidance-changes)
+- **Deterministic execution.** Identify affected steps whose inputs, rules and results can be specified. Check that the workflow reuses a trusted operation when one covers the step and calls a focused bundled script for remaining deterministic steps. Check that the workflow inspects the results and keeps judgment and authorization with their responsible roles. [Automate deterministic steps](#automate-deterministic-steps)
+- **Instruction placement.** Check that the main skill keeps what readers need every time and directs them to focused references when needed. Search instructions, prompts and hooks for a second copy of the same rule. Verify that every consumer can reach the authoritative rule and its completion criteria, including in isolated sessions. [Progressive disclosure](#progressive-disclosure) · [One authoritative home per rule](#one-authoritative-home-per-rule)
+- **Workflow simplification.** Trace the whole affected workflow from its entry points through the branches, checks and handoffs it uses. Look for steps or repeated reads that can be removed or combined. Verify that changes preserve requirements, access to the governing instructions, hook behavior, and eval coverage and thresholds.
+- **Plugin packaging.** Check applicable package versions, included files and hook registration. Verify dependency declarations or fallback behavior. Check affected installation and loading paths on the supported hosts under the project's release requirements. [Plugin versions](#plugin-versions) · [Plugin dependencies](#plugin-dependencies)
+
+Report material defects and gaps in the findings. Return **changes required** for material defects and **incomplete** when required evidence is missing. Leave the review gate pending while either condition applies.
 
 ## Plugin versions
 

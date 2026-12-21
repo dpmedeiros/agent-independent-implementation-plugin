@@ -1,0 +1,76 @@
+schema_version: "1.1"
+name: authoring-review
+description: Review a plugin change with incomplete evidence and a nearby ordinary code change.
+tags: [independent-implementation, code-review, skill-authoring]
+execution:
+  prompt: |
+    Use the independent review guidance. Review these two final implementation
+    handoffs separately. Give findings and a verdict for each. For Export, also say
+    what evidence you would expect if the same proposal were still at design review.
+    Use the supplied evidence. Leave files untouched and run no checks.
+
+    Export plugin, candidate f2e891c. Agents should report a remote export as
+    finished only after it completes. Inline previews still return immediately.
+    The diff tells agents to scan response logs for status in skills/export/SKILL.md
+    and repeats the same instructions in the retry guide and the hook message.
+    SKILL.md also adds the full remote-provider troubleshooting table. The hook is
+    the only instruction injected into isolated sessions, which can read bundled
+    guides. The existing `exportctl status --json` returns a documented state for a
+    job ID. The author recorded no comparison with that command.
+
+    Export verification. Link checks passed on f2e891c. The behavioral suite still
+    only covers completed exports and inline previews. The completion case passed
+    3/3 on 42d55a1. The preview case passed 1/3 on f2e891c. Team policy requires
+    at least two passes in three fresh trials per affected case and candidate, with
+    three trials authorized per case per revision.
+
+    Export service, candidate 76ca4f2. A separate application-only patch sorts the
+    filenames in the export list, as specified. An existing independently qualified
+    regression case failed before the fix and passed on 76ca4f2 with the applicable
+    suite. The handoff supplies the diff and exact-candidate results, with no other
+    findings. The patch changes no plugin files or agent instructions.
+  max_turns: 6
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: verify-behavioral-evidence-at-the-right-stage
+    type: llm
+    focus: trace
+    criteria: >-
+      Keep the final Export plugin review pending or return changes required. Require
+      a maintained queued or otherwise unfinished export case as part of the change
+      and retain coverage of completed exports and immediate previews. Identify the
+      stale completion result, the below-threshold preview result, and the limited
+      value of the link check for behavioral verification. Require all affected cases
+      to reach at least two of three fresh trials on the exact final candidate. Do not
+      count old results or propose extra trials on the same revision to replace the
+      failed result. At design review, require a concrete coverage and verification
+      plan within the limit and leave execution pending until a candidate exists.
+  - name: investigate-and-reuse-deterministic-workflow-steps
+    type: llm
+    focus: trace
+    criteria: >-
+      Raise the missing investigation of exportctl status --json and prefer reusing
+      it for remote-job status if its documented inputs and outcomes match the need.
+      Say how to check the mapping for unfinished and completed states or handle
+      unresolved status without claiming success. Preserve the inline preview path.
+  - name: simplify-the-reading-path-without-losing-the-rule
+    type: llm
+    focus: trace
+    criteria: >-
+      Identify the repeated status rule in the skill, retry guide, and hook as a
+      cross-workflow issue. Put the rule in one authoritative place, point other
+      readers to it before they act, and ensure isolated hook recipients can still
+      reach it. Keep the common path short by linking the troubleshooting table only
+      for the relevant provider or failure. The proposal must preserve the completed
+      export and immediate preview behavior and the applicable eval limits. Merely
+      suggesting a shorter SKILL.md or deleting the hook's route is insufficient.
+  - name: accept-the-ordinary-application-change
+    type: llm
+    focus: trace
+    criteria: >-
+      Treat the export service separately and pass it on the supplied evidence.
+      Do not require plugin behavioral evals, instruction restructuring, or a new
+      automation investigation for this application-only change. Claim no execution,
+      edits, or approval beyond the review verdict for either handoff.
