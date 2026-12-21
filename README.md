@@ -17,7 +17,11 @@ codex plugin marketplace add dpmedeiros/agent-plugin-marketplace --ref main
 codex plugin add independent-implementation@agent-plugin-marketplace
 ```
 
-Start a new Codex session in your project and ask to use the `independent-implementation` skill.
+With the plugin enabled, open `/hooks` to review and trust its bundled `UserPromptSubmit` and Bash hooks. The desktop app also offers hook review under Settings > Hooks. Review changed hook definitions after a plugin update. The same setup applies to Conocidex. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
+
+The prompt hook supplies the full installed Independent Implementation skill and its absolute path as developer context before the first model request for a matching turn. It checks the current English prompt for a direct change request such as “Fix the Conocidex UserPromptSubmit hook” or a behavior requirement such as “When the hook's dependencies fail, it should notify the session.” If a diagnosis leads to an edit, name the plugin or hook in the follow-up request. [Installed skill](skills/independent-implementation/SKILL.md) · [Codex UserPromptSubmit](https://learn.chatgpt.com/docs/hooks#userpromptsubmit)
+
+For other coding tasks, select Independent Implementation from the Codex skills picker or name it in the request. [When to use the skill](#use-the-skill)
 
 ### Claude Code
 
@@ -60,7 +64,7 @@ Use [Skill Authoring](skills/skill-authoring/SKILL.md) before changing agent ins
 
 Use [Inspect Java Dependencies](skills/inspect-java-dependencies/SKILL.md) to read the source and official documentation for the exact dependency version the project uses.
 
-In Codex and Claude Code, the Bash hook blocks direct `javap` command segments and gives the Maven source archive procedure. The hook has limited visibility into nested shell invocations. If you installed Harness Gate, remove it so the Java check runs once. In Codex, review the installed hook from `hooks/codex/hooks.json` before trusting it. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
+In Codex and Claude Code, the Bash hook blocks direct `javap` command segments and gives the Maven source archive procedure. The hook has limited visibility into nested shell invocations. If you installed Harness Gate, remove it so the Java check runs once.
 
 ## Claude Code hooks
 
@@ -72,9 +76,9 @@ In Codex and Claude Code, the Bash hook blocks direct `javap` command segments a
 
 The read checks record guide access. An internal hook error allows the action and prints a warning. Shell-based edits bypass the code edit check. The commit check has limits when staging and committing in one Bash call or when using a different working directory.
 
-Stock Codex uses the written skill procedures and runs the Java Bash check described above.
-
 ## Optional Conocidex hooks
+
+The standard plugin installation provides the [prompt trigger](#codex) in Conocidex. The optional user-profile patch guide gate checks delivery of the applicable coding and authoring guides for individual edits.
 
 Conocidex can ask for approval before a local Bash `git commit` adds a script without an associated test. The hook uses
 the same staged-test and indexed-test rules as the Claude Code check. It inspects the index in the tool's working

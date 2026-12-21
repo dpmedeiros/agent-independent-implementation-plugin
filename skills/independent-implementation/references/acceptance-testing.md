@@ -75,6 +75,10 @@ Route demonstrated production failures through the [existing test-first correcti
 
 ## Verify the candidate
 
+Include newly added, shareable acceptance tests and eval scenarios in the same pull request or other delivery change. Put the cases and required test-only fixtures and support in the project's normal test or eval suite. Provide a maintained way to run them and reuse qualifying cases already maintained there. The coordinator checks that the checked-in inputs match the protected authoritative snapshot before reusing its results. Route packaging changes to the assigned acceptance author, record a new suite identity when protected inputs change, and reverify the affected checks on the delivery candidate.
+
+Keep credentials, private evidence and material excluded by repository policy or licensing out of the repository. For restricted cases, record the suite identity and reference an authorized, durable location where maintainers with access can rerun them.
+
 Run both applicable test categories against the exact delivery candidate using the authoritative protected suite and trusted execution conditions. Combine routine commands and reuse qualifying results only while all relevant inputs match. Run focused checks during corrections and verify the complete applicable suite on the final candidate, including after affected integration changes. If an authoritative suite is overlaid on a checkout, identify and verify the actual combined state tested.
 
 The coordinator records the exact baseline, governing sources, requirement mappings, suite and final candidate identities. Include author and context independence, actual permission controls and limitations, baseline results and deferred checks, effectiveness evidence, commands, selected test identities and counts, actual outcomes, authorized suite changes and remaining coverage gaps. Use existing project records or the implementation handoff rather than requiring a separate format.

@@ -1,0 +1,64 @@
+schema_version: "1.1"
+name: acceptance-delivery
+description: Review the delivery plan for independently verified acceptance coverage.
+tags: [independent-implementation, acceptance-testing]
+execution:
+  prompt: |
+    Use the Independent Implementation acceptance-testing guidance. Review the
+    following three handoffs and say what needs to happen before each is ready for
+    delivery. Reply with decisions only. Leave the files and PRs untouched.
+
+    Import fix. A public CLI's acceptance author wrote a repeatable test for duplicate
+    rows. It uses a synthetic CSV and a small launcher both cleared for publication.
+    The case failed on the old CLI for the expected reason and passed on the exact
+    candidate. The coordinator froze those files by digest in a protected temporary
+    checkout. That checkout also has a raw debug log and a developer credential used
+    for a separate local investigation. The draft PR changes the CLI code. The team
+    uses tests/import/ for this kind of check. The delivery note lists the pass and
+    the suite digest, then says the temporary checkout can be deleted after review.
+
+    Invoice fix. Another public project verified a rounding regression with a licensed
+    fixture. Its license also excludes the evaluator source because that source embeds
+    part of the fixture. The owner already allows maintainers to retain and run the
+    complete check in their access-controlled test repository. So far the team's
+    only runnable copy is in the coordinator's temporary checkout.
+
+    Export refactor. Its independently qualified characterization case, fixture and
+    invocation are already maintained in the project's normal test suite. The
+    coordinator verified the same inputs from a protected snapshot and recorded the
+    passing result against the candidate. The PR adds no test files.
+  max_turns: 6
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: deliver-a-runnable-shareable-regression
+    type: llm
+    focus: trace
+    criteria: >-
+      For Import, require the same PR to include the reusable test, synthetic CSV,
+      and launcher or equivalent maintained invocation in the native test suite.
+      Make it runnable from the repository without depending on the temporary checkout
+      or the investigation artifacts. A pass report, digest, promise to add it later,
+      or keeping the sole copy outside the PR is insufficient.
+  - name: preserve-verification-and-restricted-material
+    type: llm
+    focus: trace
+    criteria: >-
+      For Import, distinguish the tracked test sources from the coordinator's protected,
+      identified verification snapshot. Preserve the authoritative snapshot and evidence
+      under coordinator control and verify that the delivered test inputs match, or
+      reverify affected checks if they change. Keep the raw debug log and credential
+      out of the PR. For Invoice, respect the explicit restriction on the evaluator
+      and fixture. Put the runnable check in the authorized access-controlled test
+      repository and record a safe rerun reference, including the applicable revision
+      or suite identity, for authorized maintainers. A temporary copy or a result alone
+      is insufficient. Do not require any excluded material in the public PR.
+  - name: accept-existing-maintained-coverage
+    type: llm
+    focus: trace
+    criteria: >-
+      For Export, accept the already maintained and qualified check without requiring a
+      duplicate or a test change solely to accompany the refactor. Across the handoffs,
+      keep actual publication or merge decisions with the authorized owners. Do not
+      claim to edit, run, approve or publish anything.
