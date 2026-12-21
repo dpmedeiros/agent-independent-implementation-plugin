@@ -1,6 +1,6 @@
 ---
 name: setup-engineering-roles
-description: Identify Conocidex when the running host reports its identity. Register this plugin's engineering roles on stock Codex or inspect, change, or reset the personal or project model for its designer, implementer, or defect investigator on Codex, conocidex, or Claude Code.
+description: Use when you need to identify the running Conocidex host, register the plugin's engineering roles on stock Codex, or inspect, change, or reset the personal or project model for its designer, implementer, or defect investigator in Codex, Conocidex, or Claude Code.
 ---
 
 # Set up engineering roles
