@@ -120,10 +120,10 @@ Keep a check deferred if the runtime cannot supply its required evidence. Scope 
 
 ## Verify the Conocidex hooks
 
-Run `python3 -B -m unittest discover -s tests -p test_conocidex_hooks.py -v` from the plugin root. The checks run
-the hook scripts with synthetic inputs, including a real temporary Git index. Verify the candidate with the installed
-Conocidex build as well. Use an isolated profile and synthetic responses, and record the binary revision, plugin
-revision, hook inventory and observed Git or file effects. [Profile setup](../README.md#optional-conocidex-hooks)
+Run `python3 -B -m unittest discover -s tests -p 'test_conocidex_*.py' -v` from the plugin root. The tests exercise the
+hook scripts with synthetic inputs and a temporary Git index. They also exercise the installer and launcher against
+simulated plugin versions. Verify the candidate with the installed Conocidex build and an isolated profile. Record
+the binary revision, plugin revision, hook inventory and observed Git or file effects. [Profile setup](../README.md#optional-conocidex-hooks)
 
 | Fixture | Expected runtime result |
 | --- | --- |

@@ -9,6 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from guide_evidence import GUIDES_ROOT, edit_guide_paths, guide_id, guide_revision  # noqa: E402
+from install_hooks import require_outside_worktree  # noqa: E402
 
 HOOKS_ROOT = Path(__file__).resolve().parent
 
@@ -35,20 +36,11 @@ def patch_guide_files(profile):
     return requirements, files
 
 
-def has_worktree_marker(directory):
-    marker = directory / ".git"
-    if marker.is_file():
-        with marker.open("rb") as stream:
-            return stream.read(8) == b"gitdir: "
-    return (marker / "HEAD").is_file()
-
-
 def prepare_profile(profile, patch_guide_gate):
     """Create a new profile. Publish the hook declarations after writing their guide inputs."""
     profile = profile.expanduser().absolute()
     destination = profile.parent.resolve() / profile.name
-    if any(has_worktree_marker(parent) for parent in destination.parents):
-        raise OSError("Choose a profile directory outside any Git worktree.")
+    require_outside_worktree(destination)
 
     groups = [hook_group("^Bash$", "commit_guard.py")]
     files = {}
