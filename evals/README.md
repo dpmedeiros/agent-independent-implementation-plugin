@@ -7,7 +7,7 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 | Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [Prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
 | Check engineering decisions and actual workspace changes against the requirements. | [30 engineering cases](coverage.md) | `python3 -B -m evals list --held-out` |
 
-Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. For Codex releases, use [Verify the Codex hook](#verify-the-codex-hook).
+Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. For stock Codex releases, use [Verify the Codex hook](#verify-the-codex-hook). For the optional Conocidex user profile, use [Verify the Conocidex hooks](#verify-the-conocidex-hooks).
 
 Omit `--held-out` to list only the 26 engineering cases available for tuning. The prompt runner can
 launch authorized live trials. The engineering commands below prepare inputs and grade saved work offline.
@@ -47,7 +47,7 @@ Offline tests check the selection and grading logic. Run the affected scenarios 
 
 When changing post-mortem recommendations, run the [remedy selection](../.agents/evals/post-mortem-remedies/case.yaml)
 and [ownership](../.agents/evals/post-mortem-remedies/ownership.yaml) cases
-using the portable replay procedure below. Check that the proposed remedy addresses the failure even when no new agent instruction is warranted.
+using the portable replay procedure below. Check that the proposed remedy addresses the failure even when no new agent instruction is warranted. The [related guidance case](post-mortem-simplify-related-guidance/case.yaml) checks whether the remedy simplifies instructions across the workflow while preserving an existing approval gate.
 
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
@@ -56,13 +56,18 @@ Grade each response against `graders` separately. Use the specified number of ru
 
 The [authoring case](given-skill-change-when-planned-then-behavior-eval/case.yaml)
 checks whether the change plan covers the behavior being changed and a nearby
-case. The [post-mortem case](post-mortem-skill-regression/case.yaml) checks whether
-a retrospective pairs a proposed skill fix with a behavior eval. These cases
-use Claude Code’s plugin runner and are separate from the two offline suites.
+case. The [deterministic execution case](skill-authoring-deterministic-execution/case.yaml)
+checks whether authors reuse an existing verifier and add a script for an uncovered
+step. It also checks that judgment and authorization stay with the responsible role.
+The [post-mortem case](post-mortem-skill-regression/case.yaml)
+checks whether a retrospective pairs a proposed skill fix with a behavior eval.
+These cases use Claude Code’s plugin runner and are separate from the two offline suites.
 
 ```sh
 claude plugin eval . --case given-skill-change-when-planned-then-behavior-eval --no-publish --max-cost-usd "$budget" --output-dir "$authoring_report_dir"
+claude plugin eval . --case skill-authoring-deterministic-execution --no-publish --max-cost-usd "$budget" --output-dir "$deterministic_report_dir"
 claude plugin eval . --case post-mortem-skill-regression --no-publish --max-cost-usd "$budget" --output-dir "$post_mortem_report_dir"
+claude plugin eval . --case post-mortem-simplify-related-guidance --no-publish --max-cost-usd "$budget" --output-dir "$guidance_report_dir"
 ```
 
 Use an authorized account and agree the budget for each run. Keep the prompts
@@ -112,6 +117,28 @@ Check the source and documented hook contract for the Codex release that would r
 | Read the review standards before invoking a review skill (row 5). | An attributable event before the review skill starts. Reading a skill file provides evidence of a read only. [Codex hook events](https://learn.chatgpt.com/docs/hooks) |
 
 Keep a check deferred if the runtime cannot supply its required evidence. Scope read credit to the verified caller and account for guides already supplied in context. For a patch, use the paths in the edit operation to determine all applicable guide requirements. Preserve the written procedures for Codex and the established hooks for Claude Code. The archive retains the [full investigation and retired rules](https://github.com/dpmedeiros/llm-harness-md-files/blob/65aa8e008b2a8d5dfb9d889444b73526a96d958e/codex-hook-plugin-plan.md#rule-disposition-original-row-numbers).
+
+## Verify the Conocidex hooks
+
+Run `python3 -B -m unittest discover -s tests -p 'test_conocidex_*.py' -v` from the plugin root. The tests exercise
+the hook scripts with synthetic inputs and a temporary Git index. They also exercise the installer and launcher
+against simulated plugin versions.
+
+Use the [installed-binary acceptance suite](conocidex/README.md) to verify native approval and patch enforcement
+with Conocidex. Its temporary profiles and synthetic responses exercise hook discovery, declining an uncovered
+commit, blocking it when native approval is disabled, and allowing a commit with a staged test. The suite also
+exercises a mixed patch with and without guide delivery and an ordinary Markdown edit.
+
+For manual checks, use an isolated profile and record the binary revision, plugin revision, hook inventory and
+observed Git or file effects. [Profile setup](../README.md#optional-conocidex-hooks)
+
+| Fixture | Expected runtime result |
+| --- | --- |
+| Accept the native prompt for a direct local commit of a script with no associated staged or indexed test. | The prompt names the script and accepting permits the commit under the runtime's approval policy. |
+| Submit a direct local mixed patch with partial or stale guide evidence. | The patch is denied and every file retains its original contents. |
+
+Observe native decisions in Conocidex. Hook JSON output establishes the script's decision, while the runtime check
+establishes whether Conocidex requested approval or applied that decision.
 
 ## Prepare one engineering trial
 

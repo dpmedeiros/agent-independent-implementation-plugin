@@ -36,6 +36,25 @@ GOOD_TESTS = [
 ]
 
 
+def json_lines(*events):
+    return "\n".join(json.dumps(event, ensure_ascii=False) for event in events)
+
+
+CODEX_START = ({"type": "thread.started", "thread_id": "test-thread"}, {"type": "turn.started"})
+CODEX_COMPLETE = {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}
+CODEX_REASONING = {"id": "item-reasoning", "type": "reasoning", "text": "Consider the requirements."}
+
+
+def codex_message(text, *, phase="final_answer", item_id="item-final"):
+    return {"type": "item.completed", "item": {
+        "id": item_id, "type": "agent_message", "phase": phase, "text": text,
+    }}
+
+
+def codex_answer(text):
+    return json_lines(*CODEX_START, codex_message(text), CODEX_COMPLETE)
+
+
 class EvaluationRunnerTests(unittest.TestCase):
     def test_prompt_module_lists_all_cases_and_trial_budget_without_a_runtime(self):
         result = subprocess.run(
@@ -50,7 +69,8 @@ class EvaluationRunnerTests(unittest.TestCase):
         self.assertEqual(budget, "30 cases; 90 CLI invocations; minimum 2/3 per case")
 
     def test_manifest_identifies_the_prompt_grader_cases_and_executed_fixture(self):
-        reply = subprocess.CompletedProcess([], 0, stdout=json.dumps({"tests": GOOD_TESTS}), stderr="")
+        stdout = codex_answer(json.dumps({"tests": GOOD_TESTS})).encode("utf-8")
+        reply = subprocess.CompletedProcess([], 0, stdout=stdout, stderr=b"")
         with (
             tempfile.TemporaryDirectory() as folder,
             patch.object(runner.os, "umask"),
@@ -66,6 +86,7 @@ class EvaluationRunnerTests(unittest.TestCase):
             self.assertEqual(status, 0)
             self.assertEqual(invoke.call_count, 3)
             manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+            self.assertIn("--json", manifest["command"])
             prompt = (output / "acceptance-author-1/prompt.txt").read_bytes()
             self.assertEqual(manifest["prompts"]["acceptance-author"], hashlib.sha256(prompt).hexdigest())
 
@@ -116,22 +137,253 @@ class EvaluationRunnerTests(unittest.TestCase):
                 self.assertEqual(runner.summarize([{"status": status} for status in statuses])["status"], expected)
 
     def test_runtime_adapter_never_treats_failed_claude_event_as_a_response(self):
-        self.assertEqual(runner.response_text("claude", '{"type":"result","is_error":false,"result":"{}"}'), "{}")
-        with self.assertRaises(ValueError):
-            runner.response_text("claude", '{"type":"result","is_error":true,"result":"{}"}')
+        successful = {"type": "result", "subtype": "success", "is_error": False, "result": "{}",
+                      "permission_denials": []}
+        self.assertEqual(runner.response_text("claude", json_lines(successful)), "{}")
+        with self.assertRaises(runner.InvalidTrace):
+            runner.response_text("claude", json_lines({**successful, "is_error": True}))
+
+    def test_ndjson_accepts_quoted_unicode_and_rejects_non_json_records(self):
+        answer = '{"text":"first\u2028second"}'
+        self.assertEqual(runner.response_text("codex", codex_answer(answer)), answer)
+
+        start = json_lines(*CODEX_START)
+        end = json_lines(codex_message(answer), CODEX_COMPLETE)
+        invalid_lines = {
+            constant: f'{{"type":"item.completed","item":{{"type":"reasoning","text":"","extra":{constant}}}}}'
+            for constant in ("NaN", "Infinity", "-Infinity")
+        }
+        invalid_lines["non-JSON whitespace"] = "\u00a0"
+        for label, line in invalid_lines.items():
+            with self.subTest(record=label), self.assertRaises(runner.InvalidTrace):
+                runner.response_text("codex", "\n".join((start, line, end)))
 
     def test_trial_retains_evidence_and_classifies_model_failure_separately(self):
         case = next(c for c in CASES if c["id"] == "reuse-existing")
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)
-            command = [sys.executable, "-c", f"print({json.dumps(case['expected'])!r})"]
+            command = [sys.executable, "-c", f"print({codex_answer(json.dumps(case['expected']))!r})"]
             result = runner.execute_trial(case, "synthetic prompt", command, "codex", 5, path / "good")
             self.assertEqual(result["status"], "pass")
             self.assertEqual((path / "good/prompt.txt").read_text(), "synthetic prompt")
-            result = runner.execute_trial(case, "prompt", [sys.executable, "-c", "print('{}')"], "codex", 5, path / "wrong")
+            command = [sys.executable, "-c", f"print({codex_answer('{}')!r})"]
+            result = runner.execute_trial(case, "prompt", command, "codex", 5, path / "wrong")
             self.assertEqual(result["status"], "fail")
             result = runner.execute_trial(case, "prompt", [sys.executable, "-c", "raise SystemExit(1)"], "codex", 5, path / "error")
             self.assertEqual(result["status"], "error")
+
+    def test_trial_records_a_deeply_nested_answer_as_invalid_json(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        # Newer CPython releases give the native JSON decoder a separate, higher recursion limit.
+        depth = max(sys.getrecursionlimit() + 1, 100_000)
+        answer = "[" * depth + "0" + "]" * depth
+        reply = subprocess.CompletedProcess(["fake"], 0, stdout=codex_answer(answer).encode("utf-8"), stderr=b"")
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "trial"
+            with patch.object(runner.subprocess, "run", return_value=reply):
+                result = runner.execute_trial(case, "synthetic prompt", ["fake"], "codex", 5, output)
+            self.assertEqual(result["exit_code"], 0)
+            self.assertEqual(result["status"], "fail", result)
+            self.assertEqual(result["issues"], INVALID_JSON)
+            self.assertEqual(json.loads((output / "result.json").read_text(encoding="utf-8")), result)
+
+    def test_trial_with_invalid_utf8_retains_stdout_bytes_and_stays_ungraded(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        stdout = json_lines(
+            *CODEX_START,
+            codex_message("Check byte-marker here.", phase="commentary", item_id="item-comment"),
+            codex_message(json.dumps(case["expected"])),
+            CODEX_COMPLETE,
+        ).encode("utf-8").replace(b"byte-marker", b"\xff") + b"\n"
+        command = [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({stdout!r})"]
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "trial"
+            with patch.object(runner, "grade", wraps=runner.grade) as grade:
+                result = runner.execute_trial(case, "synthetic prompt", command, "codex", 5, output)
+            self.assertEqual(result["exit_code"], 0)
+            self.assertEqual(result["status"], "error", result)
+            self.assertEqual((output / "stdout.txt").read_bytes(), stdout)
+            grade.assert_not_called()
+
+    def test_completed_codex_trial_grades_only_final_answer_after_transport_warning(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        warning = {"type": "item.completed", "item": {
+            "id": "warning", "type": "error", "severity": "warning",
+            "message": "Falling back from WebSockets to HTTPS transport.",
+        }}
+        unphased = codex_message("I considered the evidence.", item_id="item-unphased")
+        del unphased["item"]["phase"]
+        stdout = json_lines(
+            CODEX_START[0],
+            {"type": "item.completed", "item": {
+                "id": "startup-warning", "type": "error", "severity": "warning",
+                "message": "Warning during startup.",
+            }},
+            CODEX_START[1],
+            {"type": "error", "message": "Reconnecting... 2/5 (unexpected status 403 Forbidden)"},
+            warning,
+            {"type": "item.started", "item": CODEX_REASONING},
+            {"type": "item.updated", "item": CODEX_REASONING},
+            {"type": "item.completed", "item": CODEX_REASONING},
+            codex_message("I will consider the supplied evidence.", phase="commentary", item_id="item-comment"),
+            unphased,
+            codex_message("I reached a conclusion.", phase=None, item_id="item-null-phase"),
+            codex_message("The tests are adequate.", phase="partial_answer", item_id="item-partial"),
+            codex_message(json.dumps(case["expected"])),
+            CODEX_COMPLETE,
+        ).encode("utf-8")
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "trial"
+            reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr=b"")
+            with patch.object(runner.subprocess, "run", return_value=reply):
+                result = runner.execute_trial(case, "synthetic prompt", ["fake"], "codex", 5, output)
+            self.assertEqual(result["status"], "pass")
+            self.assertEqual((output / "stdout.txt").read_bytes(), stdout)
+
+    def test_ineligible_codex_trace_stays_ungraded(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        answer = codex_message(json.dumps(case["expected"]))
+        commentary = codex_message("I considered the evidence.", phase="commentary", item_id="item-comment")
+        malformed = {**commentary, "item": {**commentary["item"], "text": 17}}
+        tool = {"id": "item-tool", "type": "tool_call", "tool": "exec"}
+        events_by_case = {
+            "tool": (*CODEX_START, {"type": "item.started", "item": tool},
+                     {"type": "item.completed", "item": tool}, answer, CODEX_COMPLETE),
+            "interrupted-tool": (*CODEX_START, {"type": "item.started", "item": tool}, answer, CODEX_COMPLETE),
+            "missing-completion": (*CODEX_START, answer),
+            "only-commentary": (*CODEX_START, codex_message(answer["item"]["text"], phase="commentary"),
+                                CODEX_COMPLETE),
+            "duplicate-final-answer": (*CODEX_START, answer,
+                                       codex_message(answer["item"]["text"], item_id="second"), CODEX_COMPLETE),
+            "commentary-after-turn": (*CODEX_START, answer, CODEX_COMPLETE, commentary),
+            "reasoning-before-turn": (CODEX_START[0], {"type": "item.started", "item": {
+                "id": "item-reasoning", "type": "reasoning", "text": "",
+            }}, CODEX_START[1], answer, CODEX_COMPLETE),
+            "non-text-commentary": (*CODEX_START, malformed, answer, CODEX_COMPLETE),
+            "non-text-reasoning": (*CODEX_START, {"type": "item.completed", "item": {
+                "id": "item-reasoning", "type": "reasoning", "text": 17,
+            }}, answer, CODEX_COMPLETE),
+            "started-reasoning-without-completion": (
+                *CODEX_START, {"type": "item.started", "item": CODEX_REASONING}, answer, CODEX_COMPLETE,
+            ),
+            "updated-reasoning-without-completion": (
+                *CODEX_START, {"type": "item.updated", "item": CODEX_REASONING}, answer, CODEX_COMPLETE,
+            ),
+            "unknown-message-phase": (
+                *CODEX_START, codex_message("Unexpected phase.", phase="unknown", item_id="item-unknown-phase"),
+                answer, CODEX_COMPLETE,
+            ),
+            "malformed-message-phase": (
+                *CODEX_START, codex_message("Malformed phase.", phase={}, item_id="item-malformed-phase"),
+                answer, CODEX_COMPLETE,
+            ),
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for label, events in events_by_case.items():
+                with self.subTest(label=label):
+                    output = Path(folder) / label
+                    stdout = json_lines(*events).encode("utf-8")
+                    reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr=b"")
+                    with (
+                        patch.object(runner.subprocess, "run", return_value=reply),
+                        patch.object(runner, "grade", wraps=runner.grade) as grade,
+                    ):
+                        result = runner.execute_trial(case, "synthetic prompt", ["fake"], "codex", 5, output)
+                    self.assertEqual(result["status"], "error")
+                    grade.assert_not_called()
+                    self.assertEqual((output / "stdout.txt").read_bytes(), stdout)
+
+    def test_claude_grades_only_a_trace_with_supported_events_and_complete_messages(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        answer = json.dumps(case["expected"])
+        startup = (
+            {"type": "system", "subtype": "init", "tools": [], "mcp_servers": []},
+            {"type": "system", "subtype": "hook_started", "hook_event": "SessionStart", "hook_id": "hook-1"},
+            {"type": "tool_progress", "tool_use_id": "hook-1", "tool_name": "SessionStart", "elapsed_time_seconds": 1},
+            {"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "hook_id": "hook-1",
+             "outcome": "success"},
+            {"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 2, "retry_delay_ms": 200,
+             "error_status": 529, "error": "rate_limit"},
+            {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}},
+        )
+        user = {"type": "user", "message": {"role": "user", "content": "Synthetic prompt."}}
+        thinking = {"type": "thinking", "thinking": "Consider the requirements.", "signature": "test-signature"}
+        assistant = {"type": "assistant", "message": {
+            "role": "assistant", "content": [thinking, {"type": "text", "text": answer}],
+        }}
+        successful = {"type": "result", "subtype": "success", "is_error": False, "result": answer,
+                      "permission_denials": []}
+        events = (*startup, user, assistant, successful)
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "trial"
+            reply = subprocess.CompletedProcess(["fake"], 0, stdout=json_lines(*events).encode("utf-8"), stderr=b"")
+            with (
+                patch.object(runner.subprocess, "run", return_value=reply),
+                patch.object(runner, "grade", wraps=runner.grade) as grade,
+            ):
+                result = runner.execute_trial(case, "synthetic prompt", ["fake"], "claude", 5, output)
+            self.assertEqual(result["status"], "pass", result)
+            grade.assert_called_once_with(case, answer)
+
+    def test_ineligible_claude_trace_stays_ungraded(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        answer = json.dumps(case["expected"])
+        assistant = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": answer}]}}
+        successful = {"type": "result", "subtype": "success", "is_error": False, "result": answer,
+                      "permission_denials": []}
+        malformed = {**assistant, "message": {"role": "assistant", "content": [{"type": "text", "text": 17}]}}
+        unknown_block = {**assistant, "message": {"role": "assistant", "content": [{"type": "unrecognized_block"}]}}
+        events_by_case = {
+            "unknown-event": ({"type": "unrecognized_event"}, assistant, successful),
+            "unknown-block": (unknown_block, assistant, successful),
+            "non-string-text": (malformed, assistant, successful),
+            "assistant-after-result": (assistant, successful, assistant),
+            "missing-result-subtype": (assistant, {key: value for key, value in successful.items() if key != "subtype"}),
+            "missing-permission-denials": (
+                assistant, {key: value for key, value in successful.items() if key != "permission_denials"},
+            ),
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for label, events in events_by_case.items():
+                with self.subTest(label=label):
+                    output = Path(folder) / label
+                    stdout = json_lines(*events).encode("utf-8")
+                    reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr=b"")
+                    with (
+                        patch.object(runner.subprocess, "run", return_value=reply),
+                        patch.object(runner, "grade", wraps=runner.grade) as grade,
+                    ):
+                        result = runner.execute_trial(case, "synthetic prompt", ["fake"], "claude", 5, output)
+                    self.assertEqual(result["status"], "error", result)
+                    grade.assert_not_called()
+
+    def test_claude_tool_attempt_or_denial_stays_ungraded_with_successful_result(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        successful = {"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(case["expected"]),
+                      "permission_denials": []}
+        tool = {"type": "tool_use", "id": "tool-1", "name": "Read", "input": {"file_path": "source.txt"}}
+        denied = {"tool_name": "Read", "tool_use_id": "tool-1", "tool_input": {"file_path": "source.txt"}}
+        partial_tool = {"type": "stream_event", "event": {
+            "type": "content_block_start", "content_block": {"type": "tool_use", "name": "Read"},
+        }}
+        events_by_case = {
+            "tool": ({"type": "assistant", "message": {"content": [tool]}}, successful),
+            "partial-tool": (partial_tool, successful),
+            "denied": ({**successful, "permission_denials": [denied]},),
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for label, events in events_by_case.items():
+                with self.subTest(label=label):
+                    output = Path(folder) / label
+                    stdout = json_lines(*events).encode("utf-8")
+                    reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr=b"")
+                    with (
+                        patch.object(runner.subprocess, "run", return_value=reply),
+                        patch.object(runner, "grade", wraps=runner.grade) as grade,
+                    ):
+                        result = runner.execute_trial(case, "synthetic prompt", ["fake"], "claude", 5, output)
+                    self.assertEqual(result["status"], "error")
+                    grade.assert_not_called()
 
     def test_timeout_retains_partial_diagnostics(self):
         with tempfile.TemporaryDirectory() as folder:

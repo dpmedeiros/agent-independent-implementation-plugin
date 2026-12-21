@@ -72,7 +72,105 @@ In Codex and Claude Code, the Bash hook blocks direct `javap` command segments a
 
 The read checks record guide access. An internal hook error allows the action and prints a warning. Shell-based edits bypass the code edit check. The commit check has limits when staging and committing in one Bash call or when using a different working directory.
 
-Claude Code runs these workflow checks. Codex uses the written skill procedures and runs the Java Bash check described above.
+Stock Codex uses the written skill procedures and runs the Java Bash check described above.
+
+## Optional Conocidex hooks
+
+Conocidex can ask for approval before a local Bash `git commit` adds a script without an associated test. The hook uses
+the same staged-test and indexed-test rules as the Claude Code check. It inspects the index in the tool's working
+directory. Its scope is a single direct commit using the current index. Commands with chains, expansions,
+redirections, Git global options or partial-commit options fall outside this check. The hook blocks a commit in scope
+if it cannot read the staged index.
+
+### Set up the profile and launcher
+
+The managed launcher requires Python 3.9 or later, Unix file locking and `conocidex` on your `PATH`. Run the installer
+once from the root of a trusted Independent Implementation release or checkout. Choose a dedicated `CODEX_HOME`
+directory outside your Git worktrees. The installer creates a private directory if needed. An existing profile must
+belong to you and have no manual `hooks.json`. Run `chmod 700 "$profile"` on that directory if other users have access.
+
+The profile's parent directories must belong to you or root. Any parent writable by other users needs the sticky bit,
+as on a standard `/tmp`. These rules keep other users from replacing your profile and its launcher.
+
+```sh
+profile="$HOME/.conocidex-independent-implementation"
+python3 -B hooks/conocidex/install_hooks.py install "$profile"
+```
+
+Set `profile` to the directory containing the launcher path printed by the installer. Use that resolved path for setup
+and launch, including when you supplied a symlink. Use Conocidex to configure the profile's provider and credentials.
+
+```sh
+CODEX_HOME="$profile" conocidex plugin marketplace add dpmedeiros/agent-plugin-marketplace --ref main
+CODEX_HOME="$profile" conocidex plugin add independent-implementation@agent-plugin-marketplace
+```
+
+From your project directory, start Conocidex through the launcher. Pass any Conocidex arguments after `--`.
+
+```sh
+python3 -B "$profile/conocidex-hooks.py" run
+```
+
+The launcher prepares a user hook declaration from the version enabled in this profile and starts Conocidex with hooks
+and native hook approval enabled. Open `/hooks` to review and trust the user declaration. The trusted hook blocks an
+uncovered commit if native hook approval is disabled. Conocidex applies its approval policy when deciding whether it
+can ask.
+
+### After a plugin update
+
+Refresh the marketplace and install the published update into the same profile.
+
+```sh
+CODEX_HOME="$profile" conocidex plugin marketplace upgrade agent-plugin-marketplace
+CODEX_HOME="$profile" conocidex plugin add independent-implementation@agent-plugin-marketplace
+```
+
+The next launcher run switches to the enabled version in the profile, so you can keep the same profile and provider
+configuration. Open `/hooks` to review and trust the updated declaration. To prepare the declaration without opening a
+session, run `python3 -B "$profile/conocidex-hooks.py" run --sync-only`.
+
+If the launcher reports a missing, disabled or incomplete plugin, check the installation in that profile and retry.
+
+### Require guide delivery for direct patches
+
+Add `--patch-guide-gate` to each launcher run that should enforce this check.
+
+```sh
+python3 -B "$profile/conocidex-hooks.py" run --patch-guide-gate
+```
+
+The launcher copies the installed guides into the profile, records their revisions in the user declaration and
+supplies the full guides as developer instructions for that invocation. Remove any `-c` or `--config` argument
+that sets `developer_instructions` when using this mode. Guide delivery is verified for local root sessions using
+the direct Responses HTTP route. Finish running sessions in this profile before switching hook modes because they
+share the profile's `hooks.json`. Open `/hooks` after switching to review and trust the selected declaration.
+
+A patch touching governed paths needs confirmed delivery of every applicable guide in the same request. For example,
+a patch that edits a Python file alongside ordinary Markdown needs the coding guide. Moving an instruction file also
+requires the authoring guide. Ordinary Markdown can proceed when the hook can determine the paths and none are governed.
+Conocidex blocks governed child patches because the installed build supplies guide proof only for the root caller. The
+check denies a patch when its path metadata is unavailable.
+
+Bash outcomes supply no guide evidence, and the build supplies no guide proof before dispatching an agent or invoking
+a skill. Continue following the written procedures for those operations. The patch hook denies governed edits when it
+cannot confirm delivery of a required guide. Native hook approval for patches remains deferred. [Conocidex verification](evals/README.md#verify-the-conocidex-hooks)
+
+### Manual setup
+
+Use `prepare_profile.py` when the launcher is unavailable or you prefer to manage the user hook declaration yourself.
+Run it from the trusted package root with a new profile directory outside your Git worktrees. Keep the package at
+its current path because the profile refers to its scripts.
+
+```sh
+python3 -B hooks/conocidex/prepare_profile.py "$profile"
+CODEX_HOME="$profile" conocidex --enable hooks --enable pre_tool_use_human_approval
+```
+
+For the optional patch check, add `--patch-guide-gate` to the preparation command. Supply the entire generated
+`developer-instructions.txt` as `developer_instructions` in that profile's configuration or as
+`thread/start.developerInstructions` when starting a thread through the app server. Review and trust the user
+declaration in `/hooks`. Create a fresh profile when the package or its guides change. To adopt the launcher later,
+choose a profile with no manual `hooks.json`.
 
 ## Use the engineering roles
 

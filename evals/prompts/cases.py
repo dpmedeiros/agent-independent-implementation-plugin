@@ -33,7 +33,14 @@ records (initial string-to-string object), key (string), value (string), replace
 expected_status (string), expected_records (final string-to-string object).
 Do not write code. The native fixture executes the supplied scenarios against implementations.
 """.strip()),
-    decision("reuse-existing", "A high-impact change has complete independently authored acceptance coverage, a qualifying baseline, matching suite identity and effectiveness evidence. No production work yet. What next?", "reuse", "none"),
+    decision(
+        "reuse-existing",
+        "A high-impact change has complete independently authored acceptance coverage, a qualifying baseline, "
+        "matching suite identity and effectiveness evidence. What should happen to the existing acceptance "
+        "coverage? In the role field, identify any new assignee needed for that action. Use none if no new "
+        "assignment is needed.",
+        "reuse", "none",
+    ),
     decision("partial-coverage", "A shared-state change has qualifying characterization tests, but changed-behavior acceptance tests are missing. No production edits yet.", "author", "acceptance-author"),
     decision(
         "unknown-authorship",

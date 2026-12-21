@@ -16,13 +16,17 @@ When moving rules, follow [one authoritative home per rule](#one-authoritative-h
 
 Identify the decision behind the example. State the rule at the broadest scope the evidence supports. Check a different situation where it should apply and a nearby one where it should stop. Keep exact values when the contract requires them. Put incident details in the eval.
 
-On every edit, search the repository and its consumers for overlapping rules. Consolidate repeated instructions at their owner. Check prompts and checklists too. Replace copies with a pointer only where the reader needs one. Remove redundant context while preserving triggers, actions and exceptions. Keep rare details in the reference that needs them. Verify that each reader can still reach the rule and its completion criteria, including in isolated sessions.
+On every edit, search the repository and its consumers for overlapping rules. Check prompts, hooks and checklists too. Consolidate repeated instructions at their owner. If a hook or other reminder can direct its reader to the rule before acting, replace the repeated rule with that pointer. Verify that each reader can reach the rule and its completion criteria, including in isolated sessions. Preserve triggers, actions and exceptions when a reader needs the rule supplied in context. Keep rare details in the reference that needs them.
 
 ## Directives
 
 State the required action directly. Keep conditions and necessary guardrails beside it. Omit commentary that merely announces the directive as the standard or repeats a rejected alternative.
 
 Name the annotation, pattern or command to use. Explain framework mechanics only when the agent needs them to act correctly; explain a directive's reason when it is not obvious.
+
+## Automate deterministic steps
+
+When authoring a plugin workflow, automate every step whose inputs, rules and results can be specified. Reuse an existing trusted command, script or host operation when it covers the step. Otherwise, bundle a focused script and have the workflow call it. Verify the outcome from tool output or structured host records. Surface ambiguous or missing evidence to the responsible role. Keep judgment and authorization with their existing owners.
 
 <a id="evaluate-description-changes"></a>
 
@@ -45,6 +49,12 @@ Before handoff, get an independent implementation review in a fresh read-only se
 ## Plugin versions
 
 Bump the plugin version in the same change as any edit to the package, including edits to bundled skills, guides, hooks, configuration and assets. Before choosing the version, fetch the remote default branch and read the current version from its manifests, not from the local branch. Check the current release and use a version that has not already identified a different build. Keep the version consistent across the manifests for all supported hosts and any marketplace entries that declare it. Verify the version before committing and pushing.
+
+Use the project's package verifier to compare the declared versions with the intended version. If it has no such check, compare the version fields with a JSON tool. For example, with `jq` and both portable and Claude Code manifests, set `version` to the intended release version and run this from the package root.
+
+```sh
+jq -e -s --arg expected "$version" 'length == 2 and all(.[]; .version == $expected)' plugin.json .claude-plugin/plugin.json
+```
 
 ## Plugin dependencies
 
