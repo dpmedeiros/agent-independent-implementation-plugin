@@ -120,19 +120,22 @@ Keep a check deferred if the runtime cannot supply its required evidence. Scope 
 
 ## Verify the Conocidex hooks
 
-Run `python3 -B -m unittest discover -s tests -p 'test_conocidex_*.py' -v` from the plugin root. The tests exercise the
-hook scripts with synthetic inputs and a temporary Git index. They also exercise the installer and launcher against
-simulated plugin versions. Verify the candidate with the installed Conocidex build and an isolated profile. Record
-the binary revision, plugin revision, hook inventory and observed Git or file effects. [Profile setup](../README.md#optional-conocidex-hooks)
+Run `python3 -B -m unittest discover -s tests -p 'test_conocidex_*.py' -v` from the plugin root. The tests exercise
+the hook scripts with synthetic inputs and a temporary Git index. They also exercise the installer and launcher
+against simulated plugin versions.
+
+Use the [installed-binary acceptance suite](conocidex/README.md) to verify native approval and patch enforcement
+with Conocidex. Its temporary profiles and synthetic responses exercise hook discovery, declining an uncovered
+commit, blocking it when native approval is disabled, and allowing a commit with a staged test. The suite also
+exercises a mixed patch with and without guide delivery and an ordinary Markdown edit.
+
+For manual checks, use an isolated profile and record the binary revision, plugin revision, hook inventory and
+observed Git or file effects. [Profile setup](../README.md#optional-conocidex-hooks)
 
 | Fixture | Expected runtime result |
 | --- | --- |
-| Direct local commit of a script with no associated staged or indexed test | A native prompt names the script. Declining preserves the Git index and leaves the commit uncreated. Accepting permits the commit under the runtime's approval policy. |
-| Direct local commit of a script with an associated test | The commit proceeds without a prompt from this hook. |
-| Direct local commit of an uncovered script with hook approval disabled | The trusted hook blocks the commit. |
-| Direct local mixed patch with missing, partial or stale guide evidence | The patch is denied and every file retains its original contents. |
-| Same mixed patch with every required guide confirmed in the current root HTTP request | The patch proceeds without a decision from this hook. |
-| Patch to ordinary Markdown with valid path metadata and no guide evidence | The patch proceeds without a decision from this hook. |
+| Accept the native prompt for a direct local commit of a script with no associated staged or indexed test. | The prompt names the script and accepting permits the commit under the runtime's approval policy. |
+| Submit a direct local mixed patch with partial or stale guide evidence. | The patch is denied and every file retains its original contents. |
 
 Observe native decisions in Conocidex. Hook JSON output establishes the script's decision, while the runtime check
 establishes whether Conocidex requested approval or applied that decision.
