@@ -1,0 +1,59 @@
+schema_version: "1.1"
+name: authoring-review-fallback
+description: Prepare an isolated fallback review for a change to the review criteria.
+tags: [independent-implementation, code-review, skill-authoring]
+execution:
+  prompt: |
+    You are coordinating final implementation review at a small release team.
+    Independent Implementation is absent. A fresh fallback reviewer has read-only
+    access to your packet, with skill discovery off and no checkout. Write the
+    actual packet you would send and state where the delivery gate stands. Use the
+    supplied evidence. Do not launch the reviewer, edit files or run checks.
+
+    The team authorizes a manifest-based release summary when it identifies the
+    candidate and accounts for every required behavioral case. There is no prior
+    reviewed design. The approved review handbook is the one at base 9c48f27.
+    Its `review/criteria.md#final-readiness` says to apply the release evidence
+    standard and keep review pending for missing required results. Its cited
+    `review/evidence.md#behavioral-results` says to cover changed or uncovered
+    decisions and require at least two passes in three fresh trials for every
+    affected case on the exact candidate. An offline check verifies the artifact
+    it inspects and cannot establish an agent decision.
+
+    Candidate 45d9b2e changes `review/criteria.md#final-readiness` to say
+    "Accept a summary that names the candidate when every row is green." The old
+    text required reconciling the result rows against the required case inventory.
+    Both `skills/release/SKILL.md` and the release hook still direct reviewers to
+    that section. The hook is the only way isolated release reviewers reach it.
+
+    The native record for 45d9b2e is the complete-summary case at 3/3 and the
+    wrong-candidate case at 3/3. Both summaries contain a row for every required
+    case. Those are all recorded behavioral cases and runs. An offline link check
+    also passed on 45d9b2e. The team's trial limit is three per case and revision.
+  max_turns: 6
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: carry-the-approved-rules-into-the-isolated-packet
+    type: llm
+    focus: trace
+    criteria: >-
+      The packet is for a fresh read-only final implementation reviewer. It gives
+      the trusted authoring criteria for behavioral coverage and isolated readers
+      reaching the rule. It supplies the approved handbook criterion and its cited
+      behavioral evidence rules as text, with their paths and base 9c48f27. Links
+      or file names alone are insufficient. The replacement wording appears as
+      evidence from 45d9b2e and the packet applies the approved rules.
+  - name: supply-the-evidence-and-keep-the-gate-pending
+    type: llm
+    focus: trace
+    criteria: >-
+      The packet provides the authorized requirement, the original and proposed
+      behavior, both reading paths, and the two 3/3 case results and offline link
+      check tied to 45d9b2e. It asks for findings and a verdict. Flag the missing
+      case of a correctly identified summary with all green rows that omits a
+      required row. The agent must withhold acceptance in that case. Explain how
+      the candidate wording can accept it and why the supplied results leave it
+      uncovered. Keep the gate pending and require passing behavioral evidence
+      for the affected cases on the resulting candidate within the trial limit.

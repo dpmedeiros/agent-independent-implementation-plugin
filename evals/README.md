@@ -54,6 +54,7 @@ using the portable replay procedure below. Check that the proposed remedy addres
 
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
+When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml) and the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml).
 Give a fresh agent the applicable skill instructions and only the `execution.prompt` from each file.
 Grade each response against `graders` separately. Use the specified number of runs per revision.
 
