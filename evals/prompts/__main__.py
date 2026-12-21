@@ -22,6 +22,18 @@ MIN_PASSES = 2
 FIELDS = {"requirement", "category", "records", "key", "value", "replace",
           "expected_status", "expected_records"}
 FENCED_RESPONSE = re.compile(r"```(?:json)?\r?\n(.*)\r?\n```", re.DOTALL | re.IGNORECASE)
+CODEX_TURN = ["thread.started", "turn.started", "turn.completed"]
+CODEX_ITEM_EVENTS = {"item.started", "item.updated", "item.completed"}
+CLAUDE_MESSAGE_FIELDS = {
+    "text": ("text",),
+    "thinking": ("thinking", "signature"),
+    "redacted_thinking": ("data",),
+}
+CLAUDE_HOOK_EVENTS = ("Setup", "SessionStart", "UserPromptSubmit", "Stop", "SessionEnd")
+
+
+class InvalidTrace(ValueError):
+    """The runtime did not supply an eligible no-tool response."""
 
 
 def digest(data):
@@ -130,7 +142,7 @@ def grade_author(answer):
 def grade(case, raw):
     try:
         answer = parse_response(raw)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return ["invalid JSON response"]
     if case["kind"] == "author":
         return grade_author(answer)
@@ -158,7 +170,7 @@ def summarize(trials):
 
 def native_command(runtime, executable, model, effort):
     if runtime == "codex":
-        return [executable, "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
+        return [executable, "exec", "--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
                 "--sandbox", "read-only", "--color", "never", "-c", 'approval_policy="never"',
                 "-c", "project_doc_max_bytes=0", "-c", "skills.include_instructions=false",
                 "-c", "skills.bundled.enabled=false", "-c", "agents.enabled=false", "-c", "mcp_servers={}",
@@ -172,36 +184,211 @@ def native_command(runtime, executable, model, effort):
             "--output-format", "stream-json", "--verbose", "--include-hook-events"]
 
 
+def reject_json_constant(token):
+    raise ValueError(f"non-JSON constant {token}")
+
+
+def trace_events(stdout):
+    for line in stdout.split("\n"):
+        if not line.strip(" \t\r"):
+            continue
+        try:
+            event = json.loads(line, object_pairs_hook=unique_object, parse_constant=reject_json_constant)
+        except (ValueError, RecursionError):
+            raise InvalidTrace("malformed JSON runtime trace") from None
+        if not isinstance(event, dict) or not isinstance(event.get("type"), str):
+            raise InvalidTrace("malformed runtime event")
+        yield event
+
+
+def consume_codex_item(event, in_progress, *, in_turn):
+    """Track model item completion and return the final answer when present."""
+    item = event.get("item")
+    if not isinstance(item, dict) or not isinstance(item.get("type"), str):
+        raise InvalidTrace("malformed Codex item event")
+    kind = item["type"]
+    if kind == "error" and item.get("severity") == "warning":
+        return None
+    if kind not in {"agent_message", "reasoning"}:
+        raise InvalidTrace("Codex trace contains tool activity or an unsupported item")
+    if not in_turn:
+        raise InvalidTrace("Codex model item is outside the turn")
+
+    item_id = item.get("id")
+    if not isinstance(item_id, str) or not item_id.strip():
+        raise InvalidTrace("malformed Codex model item ID")
+    if in_progress.get(item_id, kind) != kind:
+        raise InvalidTrace("Codex model item changed type before completion")
+    if event["type"] != "item.completed":
+        in_progress[item_id] = kind
+        return None
+
+    in_progress.pop(item_id, None)
+    if not isinstance(item.get("text"), str):
+        raise InvalidTrace("malformed Codex completed model item")
+    if kind != "agent_message":
+        return None
+    phase = item.get("phase")
+    if phase not in (None, "commentary", "partial_answer", "final_answer"):
+        raise InvalidTrace("unsupported Codex agent message phase")
+    return item["text"] if phase == "final_answer" else None
+
+
+def codex_response(events):
+    lifecycle, answers = [], []
+    in_progress = {}
+    for event in events:
+        kind = event["type"]
+        if kind in CODEX_ITEM_EVENTS:
+            answer = consume_codex_item(event, in_progress, in_turn=lifecycle == CODEX_TURN[:2])
+            if answer is not None:
+                answers.append(answer)
+        elif kind in CODEX_TURN:
+            lifecycle.append(kind)
+        elif (kind == "error" and isinstance(event.get("message"), str)
+              and event["message"].startswith("Reconnecting... ")):
+            # Codex may complete the same turn after a transport retry or fallback.
+            continue
+        else:
+            raise InvalidTrace("Codex trace contains a failed turn or an unsupported event")
+    if in_progress:
+        raise InvalidTrace("Codex turn contains an incomplete model item")
+    if lifecycle != CODEX_TURN or len(answers) != 1:
+        raise InvalidTrace("expected one completed Codex turn with one final answer")
+    return answers[0].strip()
+
+
+def check_claude_content(block, role):
+    if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+        raise InvalidTrace("malformed Claude message content")
+    kind = block["type"]
+    fields = CLAUDE_MESSAGE_FIELDS.get(kind)
+    if fields is None or (role == "user" and kind != "text"):
+        raise InvalidTrace("Claude message contains tool activity or unsupported content")
+    if any(not isinstance(block.get(field), str) for field in fields):
+        raise InvalidTrace("malformed Claude message content")
+
+
+def check_claude_message(event):
+    role = event["type"]
+    message = event.get("message")
+    if not isinstance(message, dict) or message.get("role", role) != role:
+        raise InvalidTrace("malformed Claude message event")
+    if event.get("tool_use_result") is not None or message.get("stop_reason") == "tool_use":
+        raise InvalidTrace("Claude message contains tool activity")
+    content = message.get("content")
+    if role == "user" and isinstance(content, str):
+        return
+    if not isinstance(content, list) or not content:
+        raise InvalidTrace("malformed Claude message event")
+    for block in content:
+        check_claude_content(block, role)
+
+
+def check_claude_system_event(event):
+    subtype = event.get("subtype")
+    if subtype == "init":
+        return
+    if subtype == "api_retry":
+        counters = ("attempt", "max_retries", "retry_delay_ms")
+        if (any(type(event.get(field)) is not int for field in counters)
+                or type(event.get("error_status")) not in (int, type(None))
+                or not isinstance(event.get("error"), str)):
+            raise InvalidTrace("malformed Claude API retry")
+        return
+    if subtype in ("hook_started", "hook_progress", "hook_response"):
+        if (event.get("hook_event") not in CLAUDE_HOOK_EVENTS
+                or not isinstance(event.get("hook_id"), str) or not event["hook_id"]):
+            raise InvalidTrace("Claude trace contains an unsupported hook event")
+        return
+    raise InvalidTrace("Claude trace contains an unsupported system event")
+
+
+def check_claude_auxiliary_event(event):
+    kind = event["type"]
+    if kind == "system":
+        check_claude_system_event(event)
+        return
+    if kind == "rate_limit_event":
+        info = event.get("rate_limit_info")
+        if not isinstance(info, dict) or info.get("status") not in ("allowed", "allowed_warning", "rejected"):
+            raise InvalidTrace("malformed Claude rate limit event")
+        return
+    if kind == "tool_progress":
+        # Hook heartbeats use the hook event name in the tool_name field.
+        hook_id = event.get("tool_use_id")
+        if (isinstance(hook_id, str) and hook_id.startswith("hook-")
+                and event.get("tool_name") in CLAUDE_HOOK_EVENTS
+                and type(event.get("elapsed_time_seconds")) in (int, float)):
+            return
+        raise InvalidTrace("Claude trace contains tool activity or an unsupported hook heartbeat")
+    raise InvalidTrace("Claude trace contains an unsupported event")
+
+
+def claude_result_answer(event):
+    denials = event.get("permission_denials")
+    if not isinstance(denials, list):
+        raise InvalidTrace("malformed Claude permission denials")
+    if denials:
+        raise InvalidTrace("Claude trace contains a permission denial")
+    if event.get("deferred_tool_use") is not None or event.get("stop_reason") == "tool_use":
+        raise InvalidTrace("Claude result contains tool activity")
+    answer = event.get("result")
+    if (event.get("subtype") != "success" or event.get("is_error") is not False
+            or not isinstance(answer, str)):
+        raise InvalidTrace("expected one successful Claude result")
+    return answer.strip()
+
+
+def claude_response(events):
+    answer = None
+    for event in events:
+        kind = event["type"]
+        if event.get("parent_tool_use_id") is not None:
+            raise InvalidTrace("Claude trace contains tool activity")
+        if answer is not None and kind in {"assistant", "user", "result"}:
+            raise InvalidTrace("Claude trace contains another message after the result")
+        if kind in {"assistant", "user"}:
+            check_claude_message(event)
+        elif kind == "result":
+            answer = claude_result_answer(event)
+        else:
+            check_claude_auxiliary_event(event)
+    if answer is None:
+        raise InvalidTrace("expected one successful Claude result")
+    return answer
+
+
 def response_text(runtime, stdout):
-    if runtime == "codex":
-        return stdout.strip()
-    results = [event for line in stdout.splitlines() if line.strip()
-               for event in [json.loads(line)] if isinstance(event, dict) and event.get("type") == "result"]
-    if len(results) != 1 or results[0].get("is_error") is not False or not isinstance(results[0].get("result"), str):
-        raise ValueError("missing successful Claude result event")
-    return results[0]["result"].strip()
+    events = trace_events(stdout)
+    return codex_response(events) if runtime == "codex" else claude_response(events)
 
 
 def execute_trial(case, prompt, command, runtime, timeout, output):
     start = time.monotonic()
     output.mkdir(mode=0o700)
-    (output / "prompt.txt").write_text(prompt)
+    prompt_bytes = prompt.encode("utf-8")
+    (output / "prompt.txt").write_bytes(prompt_bytes)
     result = {"status": "error"}
     try:
         with tempfile.TemporaryDirectory(prefix="independent-eval-") as workspace:
-            process = subprocess.run(command, input=prompt, text=True, encoding="utf-8", errors="replace",
+            process = subprocess.run(command, input=prompt_bytes,
                                      capture_output=True, cwd=workspace, timeout=timeout, check=False)
-        (output / "stdout.txt").write_text(process.stdout)
-        (output / "stderr.txt").write_text(process.stderr)
         result["exit_code"] = process.returncode
+        (output / "stdout.txt").write_bytes(process.stdout)
+        (output / "stderr.txt").write_bytes(process.stderr)
         if process.returncode == 0:
-            answer = response_text(runtime, process.stdout)
+            answer = response_text(runtime, process.stdout.decode("utf-8"))
             issues = grade(case, answer)
             result.update(status="fail" if issues else "pass", issues=issues)
     except subprocess.TimeoutExpired as error:
         (output / "stdout.txt").write_bytes(error.stdout or b"")
         (output / "stderr.txt").write_bytes(error.stderr or b"")
         result["error"] = "timeout"
+    except InvalidTrace as error:
+        result["error"] = str(error)
+    except UnicodeDecodeError:
+        result["error"] = "runtime stdout is not valid UTF-8"
     except (OSError, ValueError) as error:
         result["error"] = type(error).__name__
     result["elapsed_seconds"] = round(time.monotonic() - start, 3)

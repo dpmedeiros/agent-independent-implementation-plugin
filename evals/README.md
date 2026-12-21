@@ -56,12 +56,16 @@ Grade each response against `graders` separately. Use the specified number of ru
 
 The [authoring case](given-skill-change-when-planned-then-behavior-eval/case.yaml)
 checks whether the change plan covers the behavior being changed and a nearby
-case. The [post-mortem case](post-mortem-skill-regression/case.yaml) checks whether
-a retrospective pairs a proposed skill fix with a behavior eval. These cases
-use Claude Code’s plugin runner and are separate from the two offline suites.
+case. The [deterministic execution case](skill-authoring-deterministic-execution/case.yaml)
+checks whether authors reuse an existing verifier and add a script for an uncovered
+step. It also checks that judgment and authorization stay with the responsible role.
+The [post-mortem case](post-mortem-skill-regression/case.yaml)
+checks whether a retrospective pairs a proposed skill fix with a behavior eval.
+These cases use Claude Code’s plugin runner and are separate from the two offline suites.
 
 ```sh
 claude plugin eval . --case given-skill-change-when-planned-then-behavior-eval --no-publish --max-cost-usd "$budget" --output-dir "$authoring_report_dir"
+claude plugin eval . --case skill-authoring-deterministic-execution --no-publish --max-cost-usd "$budget" --output-dir "$deterministic_report_dir"
 claude plugin eval . --case post-mortem-skill-regression --no-publish --max-cost-usd "$budget" --output-dir "$post_mortem_report_dir"
 claude plugin eval . --case post-mortem-simplify-related-guidance --no-publish --max-cost-usd "$budget" --output-dir "$guidance_report_dir"
 ```

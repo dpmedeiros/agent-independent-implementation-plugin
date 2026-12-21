@@ -20,7 +20,7 @@ When the work has a reviewed design, the coordinator compares the exact candidat
 
 ## Prepare the review
 
-Before spending a limited round on final implementation or integration review, confirm that the checks required at this stage have finished and their results cover the candidate. Resolve failures and verify affected changes first. Honor explicit project exceptions.
+Before assigning final implementation or integration review, read the project's native results for each required check. Use native IDs or the project's verification records to bind results to the exact candidate and any applicable suite. Where a case inventory is available, use the project's tools to compare required case IDs with recorded outcomes. Distinguish failed checks, missing or skipped cases, incomplete runs and stale results. Resolve failures, rerun affected checks, and keep the review pending until required results are current and complete. Honor explicit project exceptions.
 
 Read this procedure and the selected reviewer's reference at a trusted plugin revision. Keep the two parts of the handoff explicit.
 
@@ -39,7 +39,7 @@ Use the [runner qualification procedure](review-runner.md) before giving the run
 
 Record the runner and version, session or request identifiers, candidate and criteria identifiers, requested and observed model and effort, preflight controls, process outcome, and review scope, findings, and verdict. Check that the recorded candidate still matches the one awaiting review. Verify the process completed successfully and returned a complete verdict, the controls held, and the verdict was produced with the authorized settings. Leave the gate pending on a mismatch, missing evidence, a material finding, or an outstanding prerequisite check.
 
-When a runner supplies structured observations, use its receipt check or the [offline receipt comparison](review-native-cli.md#compare-recorded-observations) before accepting a pass.
+When a runner supplies structured observations, use its receipt check or the [offline receipt comparison](review-native-cli.md#compare-recorded-observations) before accepting a pass. Where the project's configured review supplies formal implementation evidence, use the existing [`--formal-context` check](review-native-cli.md#check-formal-implementation-evidence) to compare the verification evidence with the review receipt.
 
 Before a re-review, apply any stopping rule in the selected reviewer's reference. Start another fresh session and give it the revised candidate, applicable criteria and requirements, current checks, and outstanding findings as issues to verify independently. Record the exact scope reviewed. A qualifying pass satisfies the review requirement. Apply the project's separate approval, acceptance and publication rules to the next action.
 
