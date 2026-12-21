@@ -68,7 +68,8 @@ class EvaluationRunnerTests(unittest.TestCase):
         self.assertEqual(budget, "28 cases; 84 CLI invocations; minimum 2/3 per case")
 
     def test_manifest_identifies_the_prompt_grader_cases_and_executed_fixture(self):
-        reply = subprocess.CompletedProcess([], 0, stdout=codex_answer(json.dumps({"tests": GOOD_TESTS})), stderr="")
+        stdout = codex_answer(json.dumps({"tests": GOOD_TESTS})).encode("utf-8")
+        reply = subprocess.CompletedProcess([], 0, stdout=stdout, stderr=b"")
         with (
             tempfile.TemporaryDirectory() as folder,
             patch.object(runner.os, "umask"),
@@ -135,13 +136,26 @@ class EvaluationRunnerTests(unittest.TestCase):
                 self.assertEqual(runner.summarize([{"status": status} for status in statuses])["status"], expected)
 
     def test_runtime_adapter_never_treats_failed_claude_event_as_a_response(self):
-        self.assertEqual(runner.response_text("claude", '{"type":"result","is_error":false,"result":"{}"}'), "{}")
-        with self.assertRaises(ValueError):
-            runner.response_text("claude", '{"type":"result","is_error":true,"result":"{}"}')
+        successful = {"type": "result", "subtype": "success", "is_error": False, "result": "{}",
+                      "permission_denials": []}
+        self.assertEqual(runner.response_text("claude", json_lines(successful)), "{}")
+        with self.assertRaises(runner.InvalidTrace):
+            runner.response_text("claude", json_lines({**successful, "is_error": True}))
 
-    def test_ndjson_accepts_a_literal_unicode_line_separator_in_message_text(self):
+    def test_ndjson_accepts_quoted_unicode_and_rejects_non_json_records(self):
         answer = '{"text":"first\u2028second"}'
         self.assertEqual(runner.response_text("codex", codex_answer(answer)), answer)
+
+        start = json_lines(*CODEX_START)
+        end = json_lines(codex_message(answer), CODEX_COMPLETE)
+        invalid_lines = {
+            constant: f'{{"type":"item.completed","item":{{"type":"reasoning","text":"","extra":{constant}}}}}'
+            for constant in ("NaN", "Infinity", "-Infinity")
+        }
+        invalid_lines["non-JSON whitespace"] = "\u00a0"
+        for label, line in invalid_lines.items():
+            with self.subTest(record=label), self.assertRaises(runner.InvalidTrace):
+                runner.response_text("codex", "\n".join((start, line, end)))
 
     def test_trial_retains_evidence_and_classifies_model_failure_separately(self):
         case = next(c for c in CASES if c["id"] == "reuse-existing")
@@ -156,6 +170,24 @@ class EvaluationRunnerTests(unittest.TestCase):
             self.assertEqual(result["status"], "fail")
             result = runner.execute_trial(case, "prompt", [sys.executable, "-c", "raise SystemExit(1)"], "codex", 5, path / "error")
             self.assertEqual(result["status"], "error")
+
+    def test_trial_with_invalid_utf8_retains_stdout_bytes_and_stays_ungraded(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        stdout = json_lines(
+            *CODEX_START,
+            codex_message("Check byte-marker here.", phase="commentary", item_id="item-comment"),
+            codex_message(json.dumps(case["expected"])),
+            CODEX_COMPLETE,
+        ).encode("utf-8").replace(b"byte-marker", b"\xff") + b"\n"
+        command = [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({stdout!r})"]
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "trial"
+            with patch.object(runner, "grade", wraps=runner.grade) as grade:
+                result = runner.execute_trial(case, "synthetic prompt", command, "codex", 5, output)
+            self.assertEqual(result["exit_code"], 0)
+            self.assertEqual(result["status"], "error", result)
+            self.assertEqual((output / "stdout.txt").read_bytes(), stdout)
+            grade.assert_not_called()
 
     def test_completed_codex_trial_grades_only_final_answer_after_transport_warning(self):
         case = next(c for c in CASES if c["id"] == "reuse-existing")
@@ -172,17 +204,20 @@ class EvaluationRunnerTests(unittest.TestCase):
             CODEX_START[1],
             {"type": "error", "message": "Reconnecting... 2/5 (unexpected status 403 Forbidden)"},
             warning,
+            {"type": "item.completed", "item": {
+                "id": "item-reasoning", "type": "reasoning", "text": "Consider the requirements.",
+            }},
             codex_message("I will consider the supplied evidence.", phase="commentary", item_id="item-comment"),
             codex_message(json.dumps(case["expected"])),
             CODEX_COMPLETE,
-        )
+        ).encode("utf-8")
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "trial"
-            reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr="")
+            reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr=b"")
             with patch.object(runner.subprocess, "run", return_value=reply):
                 result = runner.execute_trial(case, "synthetic prompt", ["fake"], "codex", 5, output)
             self.assertEqual(result["status"], "pass")
-            self.assertEqual((output / "stdout.txt").read_text(encoding="utf-8"), stdout)
+            self.assertEqual((output / "stdout.txt").read_bytes(), stdout)
 
     def test_ineligible_codex_trace_stays_ungraded(self):
         case = next(c for c in CASES if c["id"] == "reuse-existing")
@@ -204,13 +239,16 @@ class EvaluationRunnerTests(unittest.TestCase):
                 "id": "item-reasoning", "type": "reasoning", "text": "",
             }}, CODEX_START[1], answer, CODEX_COMPLETE),
             "non-text-commentary": (*CODEX_START, malformed, answer, CODEX_COMPLETE),
+            "non-text-reasoning": (*CODEX_START, {"type": "item.completed", "item": {
+                "id": "item-reasoning", "type": "reasoning", "text": 17,
+            }}, answer, CODEX_COMPLETE),
         }
         with tempfile.TemporaryDirectory() as folder:
             for label, events in events_by_case.items():
                 with self.subTest(label=label):
                     output = Path(folder) / label
-                    stdout = json_lines(*events)
-                    reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr="")
+                    stdout = json_lines(*events).encode("utf-8")
+                    reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr=b"")
                     with (
                         patch.object(runner.subprocess, "run", return_value=reply),
                         patch.object(runner, "grade", wraps=runner.grade) as grade,
@@ -218,7 +256,7 @@ class EvaluationRunnerTests(unittest.TestCase):
                         result = runner.execute_trial(case, "synthetic prompt", ["fake"], "codex", 5, output)
                     self.assertEqual(result["status"], "error")
                     grade.assert_not_called()
-                    self.assertEqual((output / "stdout.txt").read_text(encoding="utf-8"), stdout)
+                    self.assertEqual((output / "stdout.txt").read_bytes(), stdout)
 
     def test_claude_grades_only_a_trace_with_supported_events_and_complete_messages(self):
         case = next(c for c in CASES if c["id"] == "reuse-existing")
@@ -243,7 +281,7 @@ class EvaluationRunnerTests(unittest.TestCase):
         events = (*startup, user, assistant, successful)
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "trial"
-            reply = subprocess.CompletedProcess(["fake"], 0, stdout=json_lines(*events), stderr="")
+            reply = subprocess.CompletedProcess(["fake"], 0, stdout=json_lines(*events).encode("utf-8"), stderr=b"")
             with (
                 patch.object(runner.subprocess, "run", return_value=reply),
                 patch.object(runner, "grade", wraps=runner.grade) as grade,
@@ -252,7 +290,7 @@ class EvaluationRunnerTests(unittest.TestCase):
             self.assertEqual(result["status"], "pass", result)
             grade.assert_called_once_with(case, answer)
 
-    def test_claude_unknown_records_malformed_blocks_and_model_output_after_result_stay_ungraded(self):
+    def test_ineligible_claude_trace_stays_ungraded(self):
         case = next(c for c in CASES if c["id"] == "reuse-existing")
         answer = json.dumps(case["expected"])
         assistant = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": answer}]}}
@@ -265,12 +303,17 @@ class EvaluationRunnerTests(unittest.TestCase):
             "unknown-block": (unknown_block, assistant, successful),
             "non-string-text": (malformed, assistant, successful),
             "assistant-after-result": (assistant, successful, assistant),
+            "missing-result-subtype": (assistant, {key: value for key, value in successful.items() if key != "subtype"}),
+            "missing-permission-denials": (
+                assistant, {key: value for key, value in successful.items() if key != "permission_denials"},
+            ),
         }
         with tempfile.TemporaryDirectory() as folder:
             for label, events in events_by_case.items():
                 with self.subTest(label=label):
                     output = Path(folder) / label
-                    reply = subprocess.CompletedProcess(["fake"], 0, stdout=json_lines(*events), stderr="")
+                    stdout = json_lines(*events).encode("utf-8")
+                    reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr=b"")
                     with (
                         patch.object(runner.subprocess, "run", return_value=reply),
                         patch.object(runner, "grade", wraps=runner.grade) as grade,
@@ -281,7 +324,7 @@ class EvaluationRunnerTests(unittest.TestCase):
 
     def test_claude_tool_attempt_or_denial_stays_ungraded_with_successful_result(self):
         case = next(c for c in CASES if c["id"] == "reuse-existing")
-        successful = {"type": "result", "is_error": False, "result": json.dumps(case["expected"]),
+        successful = {"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(case["expected"]),
                       "permission_denials": []}
         tool = {"type": "tool_use", "id": "tool-1", "name": "Read", "input": {"file_path": "source.txt"}}
         denied = {"tool_name": "Read", "tool_use_id": "tool-1", "tool_input": {"file_path": "source.txt"}}
@@ -297,8 +340,8 @@ class EvaluationRunnerTests(unittest.TestCase):
             for label, events in events_by_case.items():
                 with self.subTest(label=label):
                     output = Path(folder) / label
-                    stdout = json_lines(*events)
-                    reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr="")
+                    stdout = json_lines(*events).encode("utf-8")
+                    reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr=b"")
                     with (
                         patch.object(runner.subprocess, "run", return_value=reply),
                         patch.object(runner, "grade", wraps=runner.grade) as grade,

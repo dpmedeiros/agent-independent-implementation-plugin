@@ -184,12 +184,16 @@ def native_command(runtime, executable, model, effort):
             "--output-format", "stream-json", "--verbose", "--include-hook-events"]
 
 
+def reject_json_constant(token):
+    raise ValueError(f"non-JSON constant {token}")
+
+
 def trace_events(stdout):
     for line in stdout.split("\n"):
-        if not line.strip():
+        if not line.strip(" \t\r"):
             continue
         try:
-            event = json.loads(line, object_pairs_hook=unique_object)
+            event = json.loads(line, object_pairs_hook=unique_object, parse_constant=reject_json_constant)
         except (ValueError, RecursionError):
             raise InvalidTrace("malformed JSON runtime trace") from None
         if not isinstance(event, dict) or not isinstance(event.get("type"), str):
@@ -207,11 +211,13 @@ def codex_item_answer(event, *, in_turn):
         raise InvalidTrace("Codex trace contains tool activity or an unsupported item")
     if not in_turn:
         raise InvalidTrace("Codex model item is outside the turn")
-    if event["type"] != "item.completed" or item["type"] != "agent_message":
+    if event["type"] != "item.completed":
         return None
     if not isinstance(item.get("text"), str):
-        raise InvalidTrace("malformed Codex completed agent message")
-    return item["text"] if item.get("phase") == "final_answer" else None
+        raise InvalidTrace("malformed Codex completed model item")
+    if item["type"] == "agent_message" and item.get("phase") == "final_answer":
+        return item["text"]
+    return None
 
 
 def codex_response(events):
@@ -303,7 +309,7 @@ def check_claude_auxiliary_event(event):
 
 
 def claude_result_answer(event):
-    denials = event.get("permission_denials", [])
+    denials = event.get("permission_denials")
     if not isinstance(denials, list):
         raise InvalidTrace("malformed Claude permission denials")
     if denials:
@@ -311,7 +317,7 @@ def claude_result_answer(event):
     if event.get("deferred_tool_use") is not None or event.get("stop_reason") == "tool_use":
         raise InvalidTrace("Claude result contains tool activity")
     answer = event.get("result")
-    if (event.get("subtype", "success") != "success" or event.get("is_error") is not False
+    if (event.get("subtype") != "success" or event.get("is_error") is not False
             or not isinstance(answer, str)):
         raise InvalidTrace("expected one successful Claude result")
     return answer.strip()
@@ -344,17 +350,18 @@ def response_text(runtime, stdout):
 def execute_trial(case, prompt, command, runtime, timeout, output):
     start = time.monotonic()
     output.mkdir(mode=0o700)
-    (output / "prompt.txt").write_text(prompt)
+    prompt_bytes = prompt.encode("utf-8")
+    (output / "prompt.txt").write_bytes(prompt_bytes)
     result = {"status": "error"}
     try:
         with tempfile.TemporaryDirectory(prefix="independent-eval-") as workspace:
-            process = subprocess.run(command, input=prompt, text=True, encoding="utf-8", errors="replace",
+            process = subprocess.run(command, input=prompt_bytes,
                                      capture_output=True, cwd=workspace, timeout=timeout, check=False)
-        (output / "stdout.txt").write_text(process.stdout)
-        (output / "stderr.txt").write_text(process.stderr)
         result["exit_code"] = process.returncode
+        (output / "stdout.txt").write_bytes(process.stdout)
+        (output / "stderr.txt").write_bytes(process.stderr)
         if process.returncode == 0:
-            answer = response_text(runtime, process.stdout)
+            answer = response_text(runtime, process.stdout.decode("utf-8"))
             issues = grade(case, answer)
             result.update(status="fail" if issues else "pass", issues=issues)
     except subprocess.TimeoutExpired as error:
@@ -363,6 +370,8 @@ def execute_trial(case, prompt, command, runtime, timeout, output):
         result["error"] = "timeout"
     except InvalidTrace as error:
         result["error"] = str(error)
+    except UnicodeDecodeError:
+        result["error"] = "runtime stdout is not valid UTF-8"
     except (OSError, ValueError) as error:
         result["error"] = type(error).__name__
     result["elapsed_seconds"] = round(time.monotonic() - start, 3)
