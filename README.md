@@ -178,16 +178,41 @@ choose a profile with no manual `hooks.json`.
 
 ## Use the engineering roles
 
-- **Codex.** To opt in, inspect the [role files](codex/agents/) in a trusted plugin checkout. Copy the selected files to your project's `.codex/agents/` after checking for filename and role-name conflicts with existing agents. Keep existing definitions and resolve any collision before copying. In a new session in the trusted project, ask for `designer`, `implementer`, or `defect-investigator` by name. See the [Codex custom agent guide](https://learn.chatgpt.com/docs/agent-configuration/subagents#custom-agents).
-- **Claude Code.** The installed plugin exposes the [role files](agents/) under the `independent-implementation:` prefix. Select a scoped name, such as `independent-implementation:implementer`, in a new session. Opus 5.5 requires Claude Code 2.1.280 or later and Sonnet 5.5 requires 2.1.284 or later. Check the running agent's model and effort under `/tasks`. [Plugin subagents](https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope) · [Model requirements](https://code.claude.com/docs/en/model-config#available-models)
+When a test starts failing, you can ask one agent to reproduce the failure before asking another to change production code. The **defect investigator** returns the evidence for a separate test writer. The **implementer** makes the assigned production changes. Use the **designer** when you need a proposal to review before deciding what to build.
 
-For a difficult implementation or investigation, try a higher supported effort on the current model before changing models, within the project's cost policy and managed limits. For an unavailable preset, an approved Opus model can cover a Sonnet assignment. Set an approved override in the project's Codex role file or a separately named project-local Claude agent. Check the effective model and effort and report substitutions. [Claude model restrictions](https://code.claude.com/docs/en/model-config#restrict-model-selection) · [Claude effort limits](https://code.claude.com/docs/en/model-config#organization-effort-limits)
+> Have the plugin’s defect investigator explain why this test fails. Give me the reproduction steps and the observed failure before changing production code.
 
-Obtain authorization before changing providers or incurring separate charges. Claude Fable 5.2 (`claude-fable-5-2`, Claude Code 2.1.321 or later) is available by informed opt-in. Non-interactive Fable runs can bill to usage credits without prompting. [Fable requirements](https://code.claude.com/docs/en/model-config#work-with-fable) · [Fable usage credits](https://code.claude.com/docs/en/model-config#fable-and-usage-credits)
+### Make the roles available
 
-The test writer and fixer use the project's model policy and separate contexts. Use the [review profiles and runner procedure](skills/independent-implementation/references/review.md) for required independent design, implementation, and integration reviews.
+- **Codex.** After installing the plugin, open a session in the project and ask it to use the **setup-engineering-roles** skill. Choose personal setup to make the roles available across projects or project setup for just this checkout. Start a fresh stock Codex session after setup and after each model change or reset. You can then request `independent-implementation-defect-investigator` directly. The setup script registers separate names so existing callers of a project’s `implementer` can keep using it. [Setup skill](skills/setup-engineering-roles/SKILL.md) · [Codex custom agents](https://learn.chatgpt.com/docs/agent-configuration/subagents#custom-agents)
+- **Conocidex.** On a build with plugin role discovery, enable Independent Implementation and open a fresh session. Look for `independent-implementation:defect-investigator` in the available roles. If your build lacks plugin role discovery, use the stock Codex setup procedure and its hyphenated role names.
+- **Claude Code.** Install the plugin and start a fresh session. Ask for `independent-implementation:defect-investigator`. Use `/tasks` to see the model and effort of the running agent. [Plugin subagents](https://code.claude.com/docs/en/sub-agents#choose-the-subagent-scope)
 
-To evaluate an effort change during authorized work, compare comparable assignments within the same role and model. Record observed settings, first-pass correctness, missed defects, rework, user interventions and elapsed time. Compare medium and high on bounded implementation before changing defaults. Evaluate output verbosity separately. Keep required reviewer profiles until the project approves a change supported by those results.
+### Choose the model for a role
+
+> Use setup-engineering-roles to change the plugin’s implementer model for this project. Show my personal setting and the project setting that will take precedence.
+
+Tell the skill which model you want. To go back to your personal choice, ask it to reset the project override. Setup reports the expected model. Confirm the actual role and model in the next assignment’s host activity. The workflow asks for your approval before it uses a substitute. Host-enforced file assignments are still under development in Conocidex.
+
+The packaged Claude presets require Claude Code 2.1.280 or later for Opus 5.5 and 2.1.284 or later for Sonnet 5.5. Keep provider and billing changes within your project’s authorization. In particular, noninteractive Fable 5.2 runs can charge usage credits without a prompt. [Claude model requirements](https://code.claude.com/docs/en/model-config#available-models) · [Fable usage credits](https://code.claude.com/docs/en/model-config#fable-and-usage-credits)
+
+The test writer and fixer use separate contexts and your project’s model policy. Independent reviews follow the [review profiles and runner procedure](skills/independent-implementation/references/review.md).
+
+For difficult work, try a higher supported effort on the current model within the project's cost policy. Compare similar assignments before changing defaults. Record the effective settings, first-pass correctness, missed defects, rework, user interventions and elapsed time. Evaluate verbosity separately.
+
+### Identify a running Codex or conocidex session
+
+On a Linux workstation with paired Codex and conocidex installations, ask in the session you want to identify:
+
+> Use setup-engineering-roles to tell me whether this session is running Codex or conocidex. Show the source revision.
+
+Both releases can print the same version. The [session check](skills/setup-engineering-roles/scripts/session_runtime.py) compares the running app server’s executable with the paired releases. From a trusted plugin checkout the command is:
+
+```sh
+python3 -B skills/setup-engineering-roles/scripts/session_runtime.py
+```
+
+Run the check through the session you want to identify. If its sandbox hides the server, the result is `unknown`. You can authorize the session to repeat that read-only command with host process visibility. An unrelated terminal cannot identify the chat.
 
 ## Evaluate the plugin
 
