@@ -37,7 +37,7 @@ GOOD_TESTS = [
 
 
 def json_lines(*events):
-    return "\n".join(json.dumps(event) for event in events)
+    return "\n".join(json.dumps(event, ensure_ascii=False) for event in events)
 
 
 CODEX_START = ({"type": "thread.started", "thread_id": "test-thread"}, {"type": "turn.started"})
@@ -139,6 +139,10 @@ class EvaluationRunnerTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner.response_text("claude", '{"type":"result","is_error":true,"result":"{}"}')
 
+    def test_ndjson_accepts_a_literal_unicode_line_separator_in_message_text(self):
+        answer = '{"text":"first\u2028second"}'
+        self.assertEqual(runner.response_text("codex", codex_answer(answer)), answer)
+
     def test_trial_retains_evidence_and_classifies_model_failure_separately(self):
         case = next(c for c in CASES if c["id"] == "reuse-existing")
         with tempfile.TemporaryDirectory() as folder:
@@ -155,13 +159,19 @@ class EvaluationRunnerTests(unittest.TestCase):
 
     def test_completed_codex_trial_grades_only_final_answer_after_transport_warning(self):
         case = next(c for c in CASES if c["id"] == "reuse-existing")
+        warning = {"type": "item.completed", "item": {
+            "id": "warning", "type": "error", "severity": "warning",
+            "message": "Falling back from WebSockets to HTTPS transport.",
+        }}
         stdout = json_lines(
-            *CODEX_START,
-            {"type": "error", "message": "Reconnecting... 2/5 (unexpected status 403 Forbidden)"},
+            CODEX_START[0],
             {"type": "item.completed", "item": {
-                "id": "warning", "type": "error", "severity": "warning",
-                "message": "Falling back from WebSockets to HTTPS transport.",
+                "id": "startup-warning", "type": "error", "severity": "warning",
+                "message": "Warning during startup.",
             }},
+            CODEX_START[1],
+            {"type": "error", "message": "Reconnecting... 2/5 (unexpected status 403 Forbidden)"},
+            warning,
             codex_message("I will consider the supplied evidence.", phase="commentary", item_id="item-comment"),
             codex_message(json.dumps(case["expected"])),
             CODEX_COMPLETE,
@@ -174,9 +184,11 @@ class EvaluationRunnerTests(unittest.TestCase):
             self.assertEqual(result["status"], "pass")
             self.assertEqual((output / "stdout.txt").read_text(encoding="utf-8"), stdout)
 
-    def test_codex_trace_with_tool_activity_or_incomplete_answer_stays_ungraded(self):
+    def test_ineligible_codex_trace_stays_ungraded(self):
         case = next(c for c in CASES if c["id"] == "reuse-existing")
         answer = codex_message(json.dumps(case["expected"]))
+        commentary = codex_message("I considered the evidence.", phase="commentary", item_id="item-comment")
+        malformed = {**commentary, "item": {**commentary["item"], "text": 17}}
         tool = {"id": "item-tool", "type": "tool_call", "tool": "exec"}
         events_by_case = {
             "tool": (*CODEX_START, {"type": "item.started", "item": tool},
@@ -187,6 +199,11 @@ class EvaluationRunnerTests(unittest.TestCase):
                                 CODEX_COMPLETE),
             "duplicate-final-answer": (*CODEX_START, answer,
                                        codex_message(answer["item"]["text"], item_id="second"), CODEX_COMPLETE),
+            "commentary-after-turn": (*CODEX_START, answer, CODEX_COMPLETE, commentary),
+            "reasoning-before-turn": (CODEX_START[0], {"type": "item.started", "item": {
+                "id": "item-reasoning", "type": "reasoning", "text": "",
+            }}, CODEX_START[1], answer, CODEX_COMPLETE),
+            "non-text-commentary": (*CODEX_START, malformed, answer, CODEX_COMPLETE),
         }
         with tempfile.TemporaryDirectory() as folder:
             for label, events in events_by_case.items():
@@ -202,6 +219,65 @@ class EvaluationRunnerTests(unittest.TestCase):
                     self.assertEqual(result["status"], "error")
                     grade.assert_not_called()
                     self.assertEqual((output / "stdout.txt").read_text(encoding="utf-8"), stdout)
+
+    def test_claude_grades_only_a_trace_with_supported_events_and_complete_messages(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        answer = json.dumps(case["expected"])
+        startup = (
+            {"type": "system", "subtype": "init", "tools": [], "mcp_servers": []},
+            {"type": "system", "subtype": "hook_started", "hook_event": "SessionStart", "hook_id": "hook-1"},
+            {"type": "tool_progress", "tool_use_id": "hook-1", "tool_name": "SessionStart", "elapsed_time_seconds": 1},
+            {"type": "system", "subtype": "hook_response", "hook_event": "SessionStart", "hook_id": "hook-1",
+             "outcome": "success"},
+            {"type": "system", "subtype": "api_retry", "attempt": 1, "max_retries": 2, "retry_delay_ms": 200,
+             "error_status": 529, "error": "rate_limit"},
+            {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}},
+        )
+        user = {"type": "user", "message": {"role": "user", "content": "Synthetic prompt."}}
+        thinking = {"type": "thinking", "thinking": "Consider the requirements.", "signature": "test-signature"}
+        assistant = {"type": "assistant", "message": {
+            "role": "assistant", "content": [thinking, {"type": "text", "text": answer}],
+        }}
+        successful = {"type": "result", "subtype": "success", "is_error": False, "result": answer,
+                      "permission_denials": []}
+        events = (*startup, user, assistant, successful)
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "trial"
+            reply = subprocess.CompletedProcess(["fake"], 0, stdout=json_lines(*events), stderr="")
+            with (
+                patch.object(runner.subprocess, "run", return_value=reply),
+                patch.object(runner, "grade", wraps=runner.grade) as grade,
+            ):
+                result = runner.execute_trial(case, "synthetic prompt", ["fake"], "claude", 5, output)
+            self.assertEqual(result["status"], "pass", result)
+            grade.assert_called_once_with(case, answer)
+
+    def test_claude_unknown_records_malformed_blocks_and_model_output_after_result_stay_ungraded(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        answer = json.dumps(case["expected"])
+        assistant = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": answer}]}}
+        successful = {"type": "result", "subtype": "success", "is_error": False, "result": answer,
+                      "permission_denials": []}
+        malformed = {**assistant, "message": {"role": "assistant", "content": [{"type": "text", "text": 17}]}}
+        unknown_block = {**assistant, "message": {"role": "assistant", "content": [{"type": "unrecognized_block"}]}}
+        events_by_case = {
+            "unknown-event": ({"type": "unrecognized_event"}, assistant, successful),
+            "unknown-block": (unknown_block, assistant, successful),
+            "non-string-text": (malformed, assistant, successful),
+            "assistant-after-result": (assistant, successful, assistant),
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for label, events in events_by_case.items():
+                with self.subTest(label=label):
+                    output = Path(folder) / label
+                    reply = subprocess.CompletedProcess(["fake"], 0, stdout=json_lines(*events), stderr="")
+                    with (
+                        patch.object(runner.subprocess, "run", return_value=reply),
+                        patch.object(runner, "grade", wraps=runner.grade) as grade,
+                    ):
+                        result = runner.execute_trial(case, "synthetic prompt", ["fake"], "claude", 5, output)
+                    self.assertEqual(result["status"], "error", result)
+                    grade.assert_not_called()
 
     def test_claude_tool_attempt_or_denial_stays_ungraded_with_successful_result(self):
         case = next(c for c in CASES if c["id"] == "reuse-existing")

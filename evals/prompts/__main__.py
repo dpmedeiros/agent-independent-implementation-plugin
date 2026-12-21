@@ -24,6 +24,12 @@ FIELDS = {"requirement", "category", "records", "key", "value", "replace",
 FENCED_RESPONSE = re.compile(r"```(?:json)?\r?\n(.*)\r?\n```", re.DOTALL | re.IGNORECASE)
 CODEX_TURN = ["thread.started", "turn.started", "turn.completed"]
 CODEX_ITEM_EVENTS = {"item.started", "item.updated", "item.completed"}
+CLAUDE_MESSAGE_FIELDS = {
+    "text": ("text",),
+    "thinking": ("thinking", "signature"),
+    "redacted_thinking": ("data",),
+}
+CLAUDE_HOOK_EVENTS = ("Setup", "SessionStart", "UserPromptSubmit", "Stop", "SessionEnd")
 
 
 class InvalidTrace(ValueError):
@@ -179,7 +185,7 @@ def native_command(runtime, executable, model, effort):
 
 
 def trace_events(stdout):
-    for line in stdout.splitlines():
+    for line in stdout.split("\n"):
         if not line.strip():
             continue
         try:
@@ -191,7 +197,7 @@ def trace_events(stdout):
         yield event
 
 
-def codex_item_answer(event):
+def codex_item_answer(event, *, in_turn):
     item = event.get("item")
     if not isinstance(item, dict) or not isinstance(item.get("type"), str):
         raise InvalidTrace("malformed Codex item event")
@@ -199,12 +205,13 @@ def codex_item_answer(event):
         return None
     if item["type"] not in {"agent_message", "reasoning"}:
         raise InvalidTrace("Codex trace contains tool activity or an unsupported item")
-    if (event["type"] != "item.completed" or item["type"] != "agent_message"
-            or item.get("phase") != "final_answer"):
+    if not in_turn:
+        raise InvalidTrace("Codex model item is outside the turn")
+    if event["type"] != "item.completed" or item["type"] != "agent_message":
         return None
     if not isinstance(item.get("text"), str):
-        raise InvalidTrace("malformed Codex final answer")
-    return item["text"]
+        raise InvalidTrace("malformed Codex completed agent message")
+    return item["text"] if item.get("phase") == "final_answer" else None
 
 
 def codex_response(events):
@@ -212,14 +219,13 @@ def codex_response(events):
     for event in events:
         kind = event["type"]
         if kind in CODEX_ITEM_EVENTS:
-            answer = codex_item_answer(event)
+            answer = codex_item_answer(event, in_turn=lifecycle == CODEX_TURN[:2])
             if answer is not None:
-                if lifecycle != CODEX_TURN[:2]:
-                    raise InvalidTrace("Codex final answer is outside the turn")
                 answers.append(answer)
         elif kind in CODEX_TURN:
             lifecycle.append(kind)
-        elif kind == "error" and str(event.get("message", "")).startswith("Reconnecting... "):
+        elif (kind == "error" and isinstance(event.get("message"), str)
+              and event["message"].startswith("Reconnecting... ")):
             # Codex may complete the same turn after a transport retry or fallback.
             continue
         else:
@@ -229,50 +235,105 @@ def codex_response(events):
     return answers[0].strip()
 
 
+def check_claude_content(block, role):
+    if not isinstance(block, dict) or not isinstance(block.get("type"), str):
+        raise InvalidTrace("malformed Claude message content")
+    kind = block["type"]
+    fields = CLAUDE_MESSAGE_FIELDS.get(kind)
+    if fields is None or (role == "user" and kind != "text"):
+        raise InvalidTrace("Claude message contains tool activity or unsupported content")
+    if any(not isinstance(block.get(field), str) for field in fields):
+        raise InvalidTrace("malformed Claude message content")
+
+
 def check_claude_message(event):
+    role = event["type"]
     message = event.get("message")
-    if not isinstance(message, dict) or not isinstance(message.get("content"), (list, str)):
+    if not isinstance(message, dict) or message.get("role", role) != role:
         raise InvalidTrace("malformed Claude message event")
-    content = message["content"]
-    if isinstance(content, str):
+    if event.get("tool_use_result") is not None or message.get("stop_reason") == "tool_use":
+        raise InvalidTrace("Claude message contains tool activity")
+    content = message.get("content")
+    if role == "user" and isinstance(content, str):
         return
+    if not isinstance(content, list) or not content:
+        raise InvalidTrace("malformed Claude message event")
     for block in content:
-        if not isinstance(block, dict) or not isinstance(block.get("type"), str):
-            raise InvalidTrace("malformed Claude message content")
-        if block["type"].endswith(("tool_use", "tool_result")):
-            raise InvalidTrace("Claude trace contains tool activity")
+        check_claude_content(block, role)
 
 
-def claude_tool_event(event):
-    return (event["type"] == "tool_use_summary"
-            or (event["type"] == "tool_progress" and not str(event.get("tool_use_id", "")).startswith("hook-"))
-            or (event["type"] == "system" and (
-                event.get("subtype") == "permission_denied"
-                or event.get("hook_event") in (
-                    "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied"
-                )
-            )))
+def check_claude_system_event(event):
+    subtype = event.get("subtype")
+    if subtype == "init":
+        return
+    if subtype == "api_retry":
+        counters = ("attempt", "max_retries", "retry_delay_ms")
+        if (any(type(event.get(field)) is not int for field in counters)
+                or type(event.get("error_status")) not in (int, type(None))
+                or not isinstance(event.get("error"), str)):
+            raise InvalidTrace("malformed Claude API retry")
+        return
+    if subtype in ("hook_started", "hook_progress", "hook_response"):
+        if (event.get("hook_event") not in CLAUDE_HOOK_EVENTS
+                or not isinstance(event.get("hook_id"), str) or not event["hook_id"]):
+            raise InvalidTrace("Claude trace contains an unsupported hook event")
+        return
+    raise InvalidTrace("Claude trace contains an unsupported system event")
+
+
+def check_claude_auxiliary_event(event):
+    kind = event["type"]
+    if kind == "system":
+        check_claude_system_event(event)
+        return
+    if kind == "rate_limit_event":
+        info = event.get("rate_limit_info")
+        if not isinstance(info, dict) or info.get("status") not in ("allowed", "allowed_warning", "rejected"):
+            raise InvalidTrace("malformed Claude rate limit event")
+        return
+    if kind == "tool_progress":
+        # Hook heartbeats use the hook event name in the tool_name field.
+        hook_id = event.get("tool_use_id")
+        if (isinstance(hook_id, str) and hook_id.startswith("hook-")
+                and event.get("tool_name") in CLAUDE_HOOK_EVENTS
+                and type(event.get("elapsed_time_seconds")) in (int, float)):
+            return
+        raise InvalidTrace("Claude trace contains tool activity or an unsupported hook heartbeat")
+    raise InvalidTrace("Claude trace contains an unsupported event")
+
+
+def claude_result_answer(event):
+    denials = event.get("permission_denials", [])
+    if not isinstance(denials, list):
+        raise InvalidTrace("malformed Claude permission denials")
+    if denials:
+        raise InvalidTrace("Claude trace contains a permission denial")
+    if event.get("deferred_tool_use") is not None or event.get("stop_reason") == "tool_use":
+        raise InvalidTrace("Claude result contains tool activity")
+    answer = event.get("result")
+    if (event.get("subtype", "success") != "success" or event.get("is_error") is not False
+            or not isinstance(answer, str)):
+        raise InvalidTrace("expected one successful Claude result")
+    return answer.strip()
 
 
 def claude_response(events):
-    results = []
+    answer = None
     for event in events:
-        if event["type"] in {"assistant", "user"}:
-            check_claude_message(event)
-        elif event["type"] == "stream_event":
-            raise InvalidTrace("Claude trace contains unexpected partial messages")
-        elif claude_tool_event(event):
+        kind = event["type"]
+        if event.get("parent_tool_use_id") is not None:
             raise InvalidTrace("Claude trace contains tool activity")
-        elif event["type"] == "result":
-            denials = event.get("permission_denials", [])
-            if not isinstance(denials, list):
-                raise InvalidTrace("malformed Claude permission denials")
-            if denials:
-                raise InvalidTrace("Claude trace contains a permission denial")
-            results.append(event)
-    if len(results) != 1 or results[0].get("is_error") is not False or not isinstance(results[0].get("result"), str):
+        if answer is not None and kind in {"assistant", "user", "result"}:
+            raise InvalidTrace("Claude trace contains another message after the result")
+        if kind in {"assistant", "user"}:
+            check_claude_message(event)
+        elif kind == "result":
+            answer = claude_result_answer(event)
+        else:
+            check_claude_auxiliary_event(event)
+    if answer is None:
         raise InvalidTrace("expected one successful Claude result")
-    return results[0]["result"].strip()
+    return answer
 
 
 def response_text(runtime, stdout):

@@ -53,7 +53,9 @@ Use `--runtime claude` for Claude Code. Use repeated `--case` flags or `--role` 
 
 Every selected case needs three completed trials and at least two passes. A failed response counts as a failure; an infrastructure error or timeout leaves the case incomplete and stops the run. No automatic retries are made. A run exits successfully only if every selected case meets its threshold.
 
-The runner checks the native event stream before grading the answer. Codex needs one completed turn and one message labeled `final_answer`. Claude Code needs one successful result. Observed tool attempts or denials and malformed or incomplete traces leave the case incomplete. Codex commentary and transport retries do not affect a completed, otherwise eligible turn. Read the `error` field and the saved trace when a trial is incomplete.
+The runner checks the native event stream before grading the answer. Codex needs one completed turn containing all model events and one message labeled `final_answer`. Claude Code needs one successful result that follows all model messages. Both can emit supported runtime metadata such as transport retries. Tool attempts, permission denials and malformed or unsupported events leave the case incomplete.
+
+For an incomplete trial, check `exit_code` and `error` in the trial's `result.json` when those fields are present. Read the runtime output saved in `stdout.txt` and `stderr.txt`.
 
 Inspect `manifest.json`, `summary.json` and the per-trial prompt, diagnostics and result. The manifest records requested settings, input and grader hashes, and limits. Verify effective runtime settings and usage from trusted evidence before attributing results to a model profile. Keep raw evidence private and outside Git.
 
