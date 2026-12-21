@@ -1,6 +1,6 @@
 ---
 name: setup-engineering-roles
-description: Identify whether a running Linux session uses stock Codex or conocidex. Register this plugin's engineering roles on stock Codex or inspect, change, or reset the personal or project model for its designer, implementer, or defect investigator on Codex, conocidex, or Claude Code.
+description: Identify Conocidex when the running host reports its identity. Register this plugin's engineering roles on stock Codex or inspect, change, or reset the personal or project model for its designer, implementer, or defect investigator on Codex, conocidex, or Claude Code.
 ---
 
 # Set up engineering roles
@@ -9,12 +9,9 @@ Use the installed skill's [setup command](scripts/setup_roles.py) with Python 3.
 
 ## Identify the running client
 
-From the current Linux Codex session, run the installed [session runtime check](scripts/session_runtime.py) by absolute path.
+If the host offers the native `conocidex_runtime_identity` tool, call it. Use the reported product name and version. Report the source revision if the tool supplies one.
 
-```sh
-python3 -B /absolute/path/to/scripts/session_runtime.py
-```
-It identifies the app server by comparing its executable with retained paired releases. If the check sees only a sandbox helper, repeat the same read-only command with host process visibility when authorized. Report `unknown` if the evidence remains inconclusive and ask which client to configure.
+If the host cannot identify itself and the user hasn’t named the client, ask which client to configure. Check whether the plugin’s scoped roles are available before choosing the setup path.
 
 ## Configure a role
 

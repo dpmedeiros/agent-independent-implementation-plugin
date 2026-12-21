@@ -46,7 +46,7 @@ Before a coding task, select Independent Implementation in the skills picker or 
 
 Use the [setup skill](skills/setup-engineering-roles/SKILL.md) to set a role’s model. A project choice overrides your personal default. Reset the project choice to inherit the personal setting again. The workflow asks before it substitutes another agent. Host-enforced file assignments in Conocidex are still under development.
 
-On paired Linux installs, the setup skill can also identify the running Codex or Conocidex session and its source revision.
+If you’re unsure which client is running, use the [host identity check](skills/setup-engineering-roles/SKILL.md#identify-the-running-client).
 
 ## Optional Conocidex hooks
 
