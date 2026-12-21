@@ -1,6 +1,6 @@
 ---
 name: inspect-java-dependencies
-description: Inspect a third-party Java or Maven dependency's source, implementation or documented behavior. Read the exact version's source JAR and official documentation.
+description: Use when inspecting a third-party Java or Maven dependency's source, implementation or documented behavior. Read the exact version's source JAR and official documentation.
 ---
 
 # Inspect Java dependencies
