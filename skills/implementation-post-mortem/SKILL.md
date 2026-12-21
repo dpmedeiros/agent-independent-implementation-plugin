@@ -30,7 +30,7 @@ Support observations with short references to the record. Label inferred causes 
 
 Choose the smallest remedy at the source of the failure. Check what the implementation, tests and automated checks already prevent. If a repeatable check catches the mistake, prefer it to another reminder.
 
-Correct misleading instructions at their owner. Before adding a standing rule, identify a recurring risk or a second plausible application and explain what decision the rule would improve. A failing regression test establishes the defect. It cannot establish the value of an instruction.
+When correcting agent behavior, review all related guidance the affected roles load. Correct misleading instructions at their source. Prefer revising, combining or removing existing instructions before adding a procedure. For an added rule, identify the gap that simpler changes leave, a recurring risk or second plausible application, and the decision it improves. A failing regression test establishes the defect. Use a behavioral eval to establish the value of an instruction.
 
 In each option that edits instructions, including repository guidance, pair the edit with its [behavioral evaluation](../../guides/independent-implementation/SKILL_AUTHORING.md#evaluate-guidance-changes). Preserve every unaffected obligation and exception in the proposed wording and grading criteria. Specify the action an agent must take on the same task under the old and revised instructions.
 

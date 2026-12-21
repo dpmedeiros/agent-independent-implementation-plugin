@@ -15,7 +15,7 @@ For a GitHub pull request or GitLab merge request, verify the source and target 
 
 ## Report findings
 
-Identify the relevant lines, the condition that exposes the issue, the impact, and the requirement or existing behavior affected. For a proposed design change, apply independent architectural judgment and use the architectural-reduction-review skill where it applies.
+Identify the relevant lines, the condition that exposes the issue, the impact, and the requirement or existing behavior affected. For a design change, check whether existing behavior or a smaller change meets the requirement. Identify any component or dependency without a current need. Use Architectural Reduction Review when available.
 
 For an independent review, return the required verdict to the requesting agent in the review procedure's format. Verify that the reviewer received the relevant standards. A coordinator's later inspection is separate evidence.
 
