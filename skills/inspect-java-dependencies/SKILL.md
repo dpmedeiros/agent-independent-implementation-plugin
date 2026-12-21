@@ -5,6 +5,12 @@ description: Inspect a third-party Java or Maven dependency's source, implementa
 
 # Inspect Java dependencies
 
-Identify the resolved group ID, artifact ID and version from the project's dependency information. Substitute those values into `mvn dependency:get -Dartifact=<groupId>:<artifactId>:<version>:jar:sources`.
+Identify the resolved group ID, artifact ID and version from the project's dependency information. Use its Maven wrapper when available. Ask Maven to copy that exact source artifact into a fresh scratch directory. Replace the coordinate and directory in this example.
 
-Extract the matching `*-sources.jar` from the local Maven repository, usually `~/.m2/repository`, into a scratch directory. Read the relevant `.java` files. Use the source JAR for implementation details and the versioned official reference or Javadoc for behavior callers can rely on. If the source JAR is unavailable, check the upstream repository for the matching release. Report any question the available sources leave open. Avoid `javap` for dependency inspection.
+```sh
+mvn dependency:copy -Dartifact=org.example:component:1.2.3:jar:sources -DoutputDirectory=/path/to/scratch
+```
+
+Set `sources_jar` to the destination reported by Maven. List members with `unzip -Z1 "$sources_jar"`. Set `member` to the exact `.java` path from that list and read it with `unzip -p "$sources_jar" "$member"`. With JDK tools, use `jar tf` to list members and extract the selected file into scratch.
+
+If you started with `mvn dependency:get -Dartifact=<groupId>:<artifactId>:<version>:jar:sources`, use the same coordinates with `dependency:copy` to locate the downloaded artifact through Maven's configured repository. Use the source JAR for implementation details and the versioned official reference or Javadoc for behavior callers can rely on. If the source JAR is unavailable, check upstream for the matching release. Report any question the available sources leave open. Avoid `javap` for dependency inspection.
