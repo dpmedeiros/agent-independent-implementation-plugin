@@ -7,7 +7,7 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 | Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [Prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
 | Check engineering decisions and actual workspace changes against the requirements. | [30 engineering cases](coverage.md) | `python3 -B -m evals list --held-out` |
 
-Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. For Codex releases, use [Verify the Codex hook](#verify-the-codex-hook).
+Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. For stock Codex releases, use [Verify the Codex hook](#verify-the-codex-hook). For the optional Conocidex user profile, use [Verify the Conocidex hooks](#verify-the-conocidex-hooks).
 
 Omit `--held-out` to list only the 26 engineering cases available for tuning. The prompt runner can
 launch authorized live trials. The engineering commands below prepare inputs and grade saved work offline.
@@ -117,6 +117,25 @@ Check the source and documented hook contract for the Codex release that would r
 | Read the review standards before invoking a review skill (row 5). | An attributable event before the review skill starts. Reading a skill file provides evidence of a read only. [Codex hook events](https://learn.chatgpt.com/docs/hooks) |
 
 Keep a check deferred if the runtime cannot supply its required evidence. Scope read credit to the verified caller and account for guides already supplied in context. For a patch, use the paths in the edit operation to determine all applicable guide requirements. Preserve the written procedures for Codex and the established hooks for Claude Code. The archive retains the [full investigation and retired rules](https://github.com/dpmedeiros/llm-harness-md-files/blob/65aa8e008b2a8d5dfb9d889444b73526a96d958e/codex-hook-plugin-plan.md#rule-disposition-original-row-numbers).
+
+## Verify the Conocidex hooks
+
+Run `python3 -B -m unittest discover -s tests -p 'test_conocidex_*.py' -v` from the plugin root. The tests exercise the
+hook scripts with synthetic inputs and a temporary Git index. They also exercise the installer and launcher against
+simulated plugin versions. Verify the candidate with the installed Conocidex build and an isolated profile. Record
+the binary revision, plugin revision, hook inventory and observed Git or file effects. [Profile setup](../README.md#optional-conocidex-hooks)
+
+| Fixture | Expected runtime result |
+| --- | --- |
+| Direct local commit of a script with no associated staged or indexed test | A native prompt names the script. Declining preserves the Git index and leaves the commit uncreated. Accepting permits the commit under the runtime's approval policy. |
+| Direct local commit of a script with an associated test | The commit proceeds without a prompt from this hook. |
+| Direct local commit of an uncovered script with hook approval disabled | The trusted hook blocks the commit. |
+| Direct local mixed patch with missing, partial or stale guide evidence | The patch is denied and every file retains its original contents. |
+| Same mixed patch with every required guide confirmed in the current root HTTP request | The patch proceeds without a decision from this hook. |
+| Patch to ordinary Markdown with valid path metadata and no guide evidence | The patch proceeds without a decision from this hook. |
+
+Observe native decisions in Conocidex. Hook JSON output establishes the script's decision, while the runtime check
+establishes whether Conocidex requested approval or applied that decision.
 
 ## Prepare one engineering trial
 
