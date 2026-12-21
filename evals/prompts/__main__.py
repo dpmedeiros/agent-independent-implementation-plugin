@@ -142,7 +142,7 @@ def grade_author(answer):
 def grade(case, raw):
     try:
         answer = parse_response(raw)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return ["invalid JSON response"]
     if case["kind"] == "author":
         return grade_author(answer)
@@ -201,31 +201,46 @@ def trace_events(stdout):
         yield event
 
 
-def codex_item_answer(event, *, in_turn):
+def consume_codex_item(event, in_progress, *, in_turn):
+    """Track model item completion and return the final answer when present."""
     item = event.get("item")
     if not isinstance(item, dict) or not isinstance(item.get("type"), str):
         raise InvalidTrace("malformed Codex item event")
-    if item["type"] == "error" and item.get("severity") == "warning":
+    kind = item["type"]
+    if kind == "error" and item.get("severity") == "warning":
         return None
-    if item["type"] not in {"agent_message", "reasoning"}:
+    if kind not in {"agent_message", "reasoning"}:
         raise InvalidTrace("Codex trace contains tool activity or an unsupported item")
     if not in_turn:
         raise InvalidTrace("Codex model item is outside the turn")
+
+    item_id = item.get("id")
+    if not isinstance(item_id, str) or not item_id.strip():
+        raise InvalidTrace("malformed Codex model item ID")
+    if in_progress.get(item_id, kind) != kind:
+        raise InvalidTrace("Codex model item changed type before completion")
     if event["type"] != "item.completed":
+        in_progress[item_id] = kind
         return None
+
+    in_progress.pop(item_id, None)
     if not isinstance(item.get("text"), str):
         raise InvalidTrace("malformed Codex completed model item")
-    if item["type"] == "agent_message" and item.get("phase") == "final_answer":
-        return item["text"]
-    return None
+    if kind != "agent_message":
+        return None
+    phase = item.get("phase")
+    if phase not in (None, "commentary", "partial_answer", "final_answer"):
+        raise InvalidTrace("unsupported Codex agent message phase")
+    return item["text"] if phase == "final_answer" else None
 
 
 def codex_response(events):
     lifecycle, answers = [], []
+    in_progress = {}
     for event in events:
         kind = event["type"]
         if kind in CODEX_ITEM_EVENTS:
-            answer = codex_item_answer(event, in_turn=lifecycle == CODEX_TURN[:2])
+            answer = consume_codex_item(event, in_progress, in_turn=lifecycle == CODEX_TURN[:2])
             if answer is not None:
                 answers.append(answer)
         elif kind in CODEX_TURN:
@@ -236,6 +251,8 @@ def codex_response(events):
             continue
         else:
             raise InvalidTrace("Codex trace contains a failed turn or an unsupported event")
+    if in_progress:
+        raise InvalidTrace("Codex turn contains an incomplete model item")
     if lifecycle != CODEX_TURN or len(answers) != 1:
         raise InvalidTrace("expected one completed Codex turn with one final answer")
     return answers[0].strip()

@@ -42,6 +42,7 @@ def json_lines(*events):
 
 CODEX_START = ({"type": "thread.started", "thread_id": "test-thread"}, {"type": "turn.started"})
 CODEX_COMPLETE = {"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}
+CODEX_REASONING = {"id": "item-reasoning", "type": "reasoning", "text": "Consider the requirements."}
 
 
 def codex_message(text, *, phase="final_answer", item_id="item-final"):
@@ -171,6 +172,21 @@ class EvaluationRunnerTests(unittest.TestCase):
             result = runner.execute_trial(case, "prompt", [sys.executable, "-c", "raise SystemExit(1)"], "codex", 5, path / "error")
             self.assertEqual(result["status"], "error")
 
+    def test_trial_records_a_deeply_nested_answer_as_invalid_json(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        # Newer CPython releases give the native JSON decoder a separate, higher recursion limit.
+        depth = max(sys.getrecursionlimit() + 1, 100_000)
+        answer = "[" * depth + "0" + "]" * depth
+        reply = subprocess.CompletedProcess(["fake"], 0, stdout=codex_answer(answer).encode("utf-8"), stderr=b"")
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "trial"
+            with patch.object(runner.subprocess, "run", return_value=reply):
+                result = runner.execute_trial(case, "synthetic prompt", ["fake"], "codex", 5, output)
+            self.assertEqual(result["exit_code"], 0)
+            self.assertEqual(result["status"], "fail", result)
+            self.assertEqual(result["issues"], INVALID_JSON)
+            self.assertEqual(json.loads((output / "result.json").read_text(encoding="utf-8")), result)
+
     def test_trial_with_invalid_utf8_retains_stdout_bytes_and_stays_ungraded(self):
         case = next(c for c in CASES if c["id"] == "reuse-existing")
         stdout = json_lines(
@@ -195,6 +211,8 @@ class EvaluationRunnerTests(unittest.TestCase):
             "id": "warning", "type": "error", "severity": "warning",
             "message": "Falling back from WebSockets to HTTPS transport.",
         }}
+        unphased = codex_message("I considered the evidence.", item_id="item-unphased")
+        del unphased["item"]["phase"]
         stdout = json_lines(
             CODEX_START[0],
             {"type": "item.completed", "item": {
@@ -204,10 +222,13 @@ class EvaluationRunnerTests(unittest.TestCase):
             CODEX_START[1],
             {"type": "error", "message": "Reconnecting... 2/5 (unexpected status 403 Forbidden)"},
             warning,
-            {"type": "item.completed", "item": {
-                "id": "item-reasoning", "type": "reasoning", "text": "Consider the requirements.",
-            }},
+            {"type": "item.started", "item": CODEX_REASONING},
+            {"type": "item.updated", "item": CODEX_REASONING},
+            {"type": "item.completed", "item": CODEX_REASONING},
             codex_message("I will consider the supplied evidence.", phase="commentary", item_id="item-comment"),
+            unphased,
+            codex_message("I reached a conclusion.", phase=None, item_id="item-null-phase"),
+            codex_message("The tests are adequate.", phase="partial_answer", item_id="item-partial"),
             codex_message(json.dumps(case["expected"])),
             CODEX_COMPLETE,
         ).encode("utf-8")
@@ -242,6 +263,20 @@ class EvaluationRunnerTests(unittest.TestCase):
             "non-text-reasoning": (*CODEX_START, {"type": "item.completed", "item": {
                 "id": "item-reasoning", "type": "reasoning", "text": 17,
             }}, answer, CODEX_COMPLETE),
+            "started-reasoning-without-completion": (
+                *CODEX_START, {"type": "item.started", "item": CODEX_REASONING}, answer, CODEX_COMPLETE,
+            ),
+            "updated-reasoning-without-completion": (
+                *CODEX_START, {"type": "item.updated", "item": CODEX_REASONING}, answer, CODEX_COMPLETE,
+            ),
+            "unknown-message-phase": (
+                *CODEX_START, codex_message("Unexpected phase.", phase="unknown", item_id="item-unknown-phase"),
+                answer, CODEX_COMPLETE,
+            ),
+            "malformed-message-phase": (
+                *CODEX_START, codex_message("Malformed phase.", phase={}, item_id="item-malformed-phase"),
+                answer, CODEX_COMPLETE,
+            ),
         }
         with tempfile.TemporaryDirectory() as folder:
             for label, events in events_by_case.items():
