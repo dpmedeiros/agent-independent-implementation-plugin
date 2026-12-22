@@ -1,6 +1,6 @@
 ---
 name: review-sources
-description: Choose which sources, documents or catalog entries a review should cover. Use before excluding candidates from any review, including one run through another skill.
+description: Use when choosing which sources, documents or catalog entries a review should cover. Apply before excluding candidates from any review, including one run through another skill.
 ---
 
 # Select review sources

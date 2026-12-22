@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: Review source code, a branch, a GitHub pull request or a GitLab merge request. Apply the shared code and architecture standards when this or another skill conducts a code review.
+description: Use when reviewing source code, a branch, a GitHub pull request or a GitLab merge request. Apply the shared code and architecture standards even when another skill conducts the review.
 ---
 
 # Code review

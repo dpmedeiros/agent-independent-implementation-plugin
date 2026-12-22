@@ -1,6 +1,6 @@
 ---
 name: independent-implementation
-description: Use for every coding task, before the first edit to code, tests, scripts, hooks or configuration. That includes a feature, a bug fix, a refactor, addressing review comments and a small tweak, work performed through other skills, and a request to read, review or triage that turns into edits. Also use when a project or user requires separate agents for design, defect investigation or independent review.
+description: Use when starting any coding task, before the first edit to code, tests, scripts, hooks or configuration. This includes features, bug fixes, refactors, review fixes, small edits, work through other skills, and read-only requests that turn into edits. Also use when a project or user requires separate agents for design, defect investigation or independent review.
 ---
 
 # Independent Implementation
