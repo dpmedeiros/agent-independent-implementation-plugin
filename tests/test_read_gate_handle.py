@@ -64,6 +64,22 @@ class HandleReadGateTest(support.GateTestCase):
         for path in self.docs_paths(*CODE_GUIDES):
             self.assertIn(path, reason)
 
+    def test_given_a_denied_code_edit_when_the_guide_is_read_and_retried_then_the_ask_sentence_led_the_deny(self):
+        # Given the edit, denied while code style is unread
+        event = support.pre_edit(JAVA_FILE)
+        denied = self.handle_read(event)
+
+        # When code style is read and recorded, and the same edit is retried
+        self.record(*self.docs_reads(*CODE_GUIDES))
+        asked = self.handle_read(event)
+
+        # Then the retry asks, and the deny that came first began with the sentence the ask carries
+        self.assert_pre_tool_use_output(denied, "deny")
+        self.assert_pre_tool_use_output(asked, "ask")
+        sentence = asked["hookSpecificOutput"]["permissionDecisionReason"]
+        deny_reason = denied["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertEqual(sentence, deny_reason[:len(sentence)])
+
     def test_given_code_style_was_read_when_a_main_thread_edits_code_then_the_edit_asks(self):
         # Given
         self.record(*self.docs_reads(*CODE_GUIDES))

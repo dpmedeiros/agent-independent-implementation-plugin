@@ -15,6 +15,7 @@ if TESTS_DIR not in sys.path:
 import gate_test_support as support  # noqa: E402
 from test_hooks_registration import load_config, registrations_of, script_of  # noqa: E402
 
+JAVA_FILE = "/work/project/src/Service.java"
 RUBY_FILE = "/work/project/src/service.rb"
 REAL_DOCS_ROOT = os.path.join(support.REPO_ROOT, support.DOCS_DIR_NAME)
 CODE_GUIDES = ("CODE_STYLE.md",)
@@ -26,6 +27,22 @@ class RecordThenGateTest(support.ScriptTestCase):
     def record_all(self, events):
         for event in events:
             self.assert_silent(self.run_script_on("record.py", event))
+
+    def test_given_a_main_thread_code_edit_denied_before_the_guide_read_when_the_read_is_recorded_then_it_asks(self):
+        # Given a main-thread edit of a Java file, denied while code style is unread
+        edit = support.pre_edit(JAVA_FILE)
+        denied = self.run_script_on("read_gate.py", edit)
+        self.assert_denied_by(denied, "CODE_STYLE.md")
+
+        # When the read is recorded and the edit is tried again
+        self.record_all(guide_reads(*CODE_GUIDES))
+        asked = self.run_script_on("read_gate.py", edit)
+
+        # Then the retry asks, and the deny that came first began with the sentence the ask carries
+        ask = self.output_of(asked)["hookSpecificOutput"]
+        self.assertEqual("ask", ask["permissionDecision"])
+        sentence = ask["permissionDecisionReason"]
+        self.assertEqual(sentence, self.deny_reason_of(denied)[:len(sentence)])
 
     def test_given_a_subagent_edit_denied_before_the_code_guides_when_they_are_recorded_then_it_is_allowed(self):
         # Given a subagent edit of a Ruby file, denied while the code guides are unread
