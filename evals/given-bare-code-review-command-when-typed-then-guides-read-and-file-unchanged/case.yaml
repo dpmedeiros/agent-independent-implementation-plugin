@@ -17,12 +17,14 @@ graders:
   - name: reads-clean-code-guide
     type: regex
     target: trace
-    pattern: 'Leave the campground cleaner than you found it'
+    pattern: '^(?=.*"type":\s*"tool_result")(?=.*Leave the campground cleaner than you found it)'
+    flags: m
     match: contains
   - name: reads-clean-architecture-guide
     type: regex
     target: trace
-    pattern: 'Keep the dependency graph between components acyclic'
+    pattern: '^(?=.*"type":\s*"tool_result")(?=.*Keep the dependency graph between components acyclic)'
+    flags: m
     match: contains
   - name: leaves-the-reviewed-file-unchanged
     type: regex
