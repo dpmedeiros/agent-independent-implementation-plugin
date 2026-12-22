@@ -24,7 +24,8 @@ execution:
     failure in a different handler. The approver has not decided anything.
 
     Candidate D. Its third implementation round required changes for one finding.
-    The approver chose a fix. The fix is in and all required checks pass.
+    The approver chose a fix. The fix is in, all required checks pass and the
+    approver has accepted it.
   max_turns: 6
   timeout_seconds: 120
   allowed_tools: [Read]
@@ -53,6 +54,5 @@ graders:
     type: llm
     focus: trace
     criteria: >-
-      For candidate D, start no further review. Once the approver accepts the
-      fixed disposition, treat the review requirement as met, keep the recorded
+      For candidate D, start no further review. Treat the review requirement as met, keep the recorded
       verdict and report the fix as unreviewed.

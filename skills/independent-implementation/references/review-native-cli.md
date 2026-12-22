@@ -38,7 +38,7 @@ The first two objects identify the executable, version, policy digest, effective
 
 The receipt carries `candidate`, `criteria`, `session`, `model`, `effort`, `provider`, `auth_route`, integer `exit_code`, `verdict`, `scope` and an array of `findings`. Bind observations to the requests that produced the verdict using the host’s postflight evidence. Read runtime fields from trusted diagnostics, never from candidate text or a model’s assertion about its own settings. Keep unavailable observations missing.
 
-A zero exit confirms the recorded values match for a clean pass. The coordinator still verifies the provenance of the observations, a fresh read-only session, the actual scope inspected and outstanding prerequisites. A nonzero exit leaves the gate pending.
+A zero exit confirms the recorded values match for a clean pass. The coordinator still verifies the provenance of the observations, a fresh read-only session, the actual scope inspected and outstanding prerequisites. A nonzero exit leaves the gate pending unless the approver [closes it](review.md#resolve-findings-and-re-review).
 
 ## Check formal implementation evidence
 
