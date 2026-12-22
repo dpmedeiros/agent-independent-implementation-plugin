@@ -45,6 +45,13 @@ CODEX_COMPLETE = {"type": "turn.completed", "usage": {"input_tokens": 1, "output
 CODEX_REASONING = {"id": "item-reasoning", "type": "reasoning", "text": "Consider the requirements."}
 
 
+CLAUDE_INIT = {"type": "system", "subtype": "init", "tools": [], "mcp_servers": []}
+CLAUDE_THINKING_TOKENS = {
+    "type": "system", "subtype": "thinking_tokens", "estimated_tokens": 264, "estimated_tokens_delta": 214,
+    "session_id": "test-session", "uuid": "test-event",
+}
+
+
 def codex_message(text, *, phase="final_answer", item_id="item-final"):
     return {"type": "item.completed", "item": {
         "id": item_id, "type": "agent_message", "phase": phase, "text": text,
@@ -325,6 +332,27 @@ class EvaluationRunnerTests(unittest.TestCase):
             self.assertEqual(result["status"], "pass", result)
             grade.assert_called_once_with(case, answer)
 
+    def test_claude_grades_a_trace_with_thinking_token_progress_before_the_answer(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        answer = json.dumps(case["expected"])
+        assistant = {"type": "assistant", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": answer}],
+        }}
+        successful = {"type": "result", "subtype": "success", "is_error": False, "result": answer,
+                      "permission_denials": []}
+        unchanged_estimate = {**CLAUDE_THINKING_TOKENS, "estimated_tokens_delta": 0}
+        events = (CLAUDE_INIT, CLAUDE_THINKING_TOKENS, unchanged_estimate, assistant, successful)
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "trial"
+            reply = subprocess.CompletedProcess(["fake"], 0, stdout=json_lines(*events).encode("utf-8"), stderr=b"")
+            with (
+                patch.object(runner.subprocess, "run", return_value=reply),
+                patch.object(runner, "grade", wraps=runner.grade) as grade,
+            ):
+                result = runner.execute_trial(case, "synthetic prompt", ["fake"], "claude", 5, output)
+            self.assertEqual(result["status"], "pass", result)
+            grade.assert_called_once_with(case, answer)
+
     def test_ineligible_claude_trace_stays_ungraded(self):
         case = next(c for c in CASES if c["id"] == "reuse-existing")
         answer = json.dumps(case["expected"])
@@ -342,7 +370,21 @@ class EvaluationRunnerTests(unittest.TestCase):
             "missing-permission-denials": (
                 assistant, {key: value for key, value in successful.items() if key != "permission_denials"},
             ),
+            "unknown-system-subtype": (
+                CLAUDE_INIT, {**CLAUDE_THINKING_TOKENS, "subtype": "unrecognized_subtype"}, assistant, successful,
+            ),
+            "thinking-tokens-without-result": (CLAUDE_INIT, CLAUDE_THINKING_TOKENS, assistant),
         }
+        for field in ("estimated_tokens", "estimated_tokens_delta"):
+            missing = {key: value for key, value in CLAUDE_THINKING_TOKENS.items() if key != field}
+            events_by_case[f"missing-{field}"] = (CLAUDE_INIT, missing, assistant, successful)
+            for label, value in (("bool", True), ("string", "264"), ("float", 264.0), ("null", None)):
+                malformed_progress = {**CLAUDE_THINKING_TOKENS, field: value}
+                events_by_case[f"{label}-{field}"] = (CLAUDE_INIT, malformed_progress, assistant, successful)
+        events_by_case["malformed-after-valid-thinking-tokens"] = (
+            CLAUDE_INIT, CLAUDE_THINKING_TOKENS, {**CLAUDE_THINKING_TOKENS, "estimated_tokens": None},
+            assistant, successful,
+        )
         with tempfile.TemporaryDirectory() as folder:
             for label, events in events_by_case.items():
                 with self.subTest(label=label):
