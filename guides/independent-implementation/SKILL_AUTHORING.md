@@ -49,7 +49,7 @@ Before handoff, get an independent implementation review in a fresh read-only se
 - **Trusted instructions.** Identify the trusted revision of this guide and of each applicable project or harness standard. Copy the applicable [authoring review criteria](#authoring-review-criteria) and the text of the rules they cite from those revisions. Include applicable project and harness review rules with their paths and revisions so the reviewer can apply them with skill discovery off.
 - **Candidate evidence.** Give the reviewer the requirements, exact candidate and diff. Include the proposed instruction text, affected reading paths and check results tied to the candidate.
 
-Ask for findings and a verdict of **pass**, **changes required**, or **incomplete**. If you can't start such a session, report the change as unreviewed and ask the user to run the review before merging. Resolve blocking and major findings and get the review again before handoff.
+Ask for findings and a verdict of **pass**, **changes required**, or **incomplete**. If you can't start such a session, report the change as unreviewed and ask the user to run the review before merging. Resolve blocking findings and get the review again before handoff.
 
 ### Authoring review criteria
 
@@ -63,7 +63,7 @@ At design review, apply each criterion to the proposed workflow and its verifica
 - **Workflow simplification.** Trace the whole affected workflow from its entry points through the branches, checks and handoffs it uses. Look for steps or repeated reads that can be removed or combined. Verify that changes preserve requirements, access to the governing instructions, hook behavior, and eval coverage and thresholds.
 - **Plugin packaging.** Check applicable package versions, included files and hook registration. Verify dependency declarations or fallback behavior. Check affected installation and loading paths on the supported hosts under the project's release requirements. [Plugin versions](#plugin-versions) · [Plugin dependencies](#plugin-dependencies)
 
-Report material defects and gaps in the findings. Return **changes required** for material defects and **incomplete** when required evidence is missing. Leave the review gate pending while either condition applies.
+Report defects and gaps in the findings. Apply the [blocking findings](../../skills/independent-implementation/references/review.md#blocking-findings) rule to choose the verdict.
 
 ## Plugin versions
 
