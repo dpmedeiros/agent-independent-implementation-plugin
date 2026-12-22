@@ -75,7 +75,7 @@ Route demonstrated production failures through the [existing test-first correcti
 
 ## Verify the candidate
 
-Include newly added, shareable acceptance tests and eval scenarios in the same pull request or other delivery change. Put the cases and required test-only fixtures and support in the project's normal test or eval suite. Provide a maintained way to run them and reuse qualifying cases already maintained there. The coordinator checks that the checked-in inputs match the protected authoritative snapshot before reusing its results. Route packaging changes to the assigned acceptance author, record a new suite identity when protected inputs change, and reverify the affected checks on the delivery candidate.
+Include newly added, shareable acceptance tests and eval scenarios in the same pull request or other delivery change. Put the cases and required test-only fixtures and support in the project's normal test or eval suite. Provide a maintained way to run them and reuse qualifying cases already maintained there. The coordinator checks that the checked-in inputs match the protected authoritative snapshot before reusing its results. Route packaging changes to the assigned acceptance author, record a new suite identity when protected inputs change, and reverify the affected checks on the delivery candidate. Before a temporary checkout is deleted, move the authoritative snapshot and its evidence to coordinator-controlled storage, without unrelated logs or credentials.
 
 Keep credentials, private evidence and material excluded by repository policy or licensing out of the repository. For restricted cases, record the suite identity and reference an authorized, durable location where maintainers with access can rerun them.
 
