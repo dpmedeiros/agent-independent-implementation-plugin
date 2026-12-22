@@ -63,7 +63,7 @@ At design review, apply each criterion to the proposed workflow and its verifica
 - **Workflow simplification.** Trace the whole affected workflow from its entry points through the branches, checks and handoffs it uses. Look for steps or repeated reads that can be removed or combined. Verify that changes preserve requirements, access to the governing instructions, hook behavior, and eval coverage and thresholds.
 - **Plugin packaging.** Check applicable package versions, included files and hook registration. Verify dependency declarations or fallback behavior. Check affected installation and loading paths on the supported hosts under the project's release requirements. [Plugin versions](#plugin-versions) · [Plugin dependencies](#plugin-dependencies)
 
-Apply the [blocking findings](../../skills/independent-implementation/references/review.md#blocking-findings) rule to sort findings from notes and choose the verdict. Leave the gate pending on **changes required** or **incomplete** until the findings are resolved.
+Apply the [blocking findings](../../skills/independent-implementation/references/review.md#blocking-findings) rule to sort findings from notes and choose the verdict. An unmet authoring review criterion is an unmet requirement, so it blocks. Leave the gate pending on **changes required** or **incomplete** until the findings are resolved.
 
 ## Plugin versions
 
