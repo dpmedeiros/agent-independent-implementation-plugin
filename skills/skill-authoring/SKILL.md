@@ -1,6 +1,6 @@
 ---
 name: skill-authoring
-description: Apply local review and release checks before editing agent instructions, skills, prompts, hooks or plugin files. Use alongside the host's authoring tools, including for Markdown-only changes.
+description: Use when preparing to edit agent instructions, skills, prompts, hooks or plugin files. Apply local review and release checks alongside the host's authoring tools, including for Markdown-only changes.
 ---
 
 # Skill authoring

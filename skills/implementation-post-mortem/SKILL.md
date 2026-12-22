@@ -1,6 +1,6 @@
 ---
 name: implementation-post-mortem
-description: Diagnose material rework, failure, an unresolved blocker or avoidable user intervention after an implementation unit ends. Also use for an explicitly requested post-mortem.
+description: Use when an implementation unit ends with material rework, failure, an unresolved blocker or avoidable user intervention, or when the user explicitly requests a post-mortem.
 ---
 
 # Implementation post-mortem
