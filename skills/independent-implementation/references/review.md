@@ -33,16 +33,38 @@ When a change affects agent-facing guidance or changes how a skill or plugin beh
 
 Ask for the review type, candidate identifier, scope inspected, findings with severity and source locations, and a verdict of **pass**, **changes required**, or **incomplete**. Each finding should name the governing requirement or material consequence and the correction or missing evidence. Report the sources checked and distinguish checks performed in the review from results supplied by the coordinator.
 
+#### Blocking findings
+
+A finding blocks when it gives a concrete scenario for one of these:
+
+- a security vulnerability
+- data loss or corruption
+- an unmet requirement or an unapproved material departure from the reviewed design
+- a regression
+- at design review, a mechanism the requirements don't need
+
+A missing test or check blocks only when it leaves a requirement, or a security or data-loss risk, unverified. Return **changes required** for blocking findings. Return **incomplete** when evidence the project or assignment requires is missing or stale. Otherwise return **pass**, and list other observations as notes outside the findings. Project rules can set a stricter bar.
+
 ## Qualify the runner
 
 Use the [runner qualification procedure](review-runner.md) before giving the runner candidate data. Apply the [handoff authorization rule](engineering-roles.md#prepare-a-handoff) across review rounds.
 
 ## Check the receipt and close the gate
 
-Record the runner and version, session or request identifiers, candidate and criteria identifiers, requested and observed model and effort, preflight controls, process outcome, and review scope, findings, and verdict. Check that the recorded candidate still matches the one awaiting review. Verify the process completed successfully and returned a complete verdict, the controls held, and the verdict was produced with the authorized settings. Leave the gate pending on a mismatch, missing evidence, a material finding, or an outstanding prerequisite check.
+Record the runner and version, session or request identifiers, candidate and criteria identifiers, requested and observed model and effort, preflight controls, process outcome, and review scope, findings, and verdict. Check that the recorded candidate still matches the one awaiting review. Verify the process completed successfully and returned a complete verdict, the controls held, and the verdict was produced with the authorized settings. Leave the gate pending on a mismatch, missing evidence, an unresolved blocking finding, or an outstanding prerequisite check.
 
 When a runner supplies structured observations, use its receipt check or the [offline receipt comparison](review-native-cli.md#compare-recorded-observations) before accepting a pass. Where the project's configured review supplies formal implementation evidence, use the existing [`--formal-context` check](review-native-cli.md#check-formal-implementation-evidence) to compare the verification evidence with the review receipt.
 
-Before a re-review, apply any stopping rule in the selected reviewer's reference. Start another fresh session and give it the revised candidate, applicable criteria and requirements, current checks, and outstanding findings as issues to verify independently. Record the exact scope reviewed. A qualifying pass satisfies the review requirement. Apply the project's separate approval, acceptance and publication rules to the next action.
+## Resolve findings and re-review
 
-Send corrections to the responsible role. Follow the [test-first procedure](implement-behavior.md#implement-one-behavior) for production behavior changes.
+The coordinator records a disposition for each blocking finding.
+
+- **Fixed.** Send the correction to the responsible role. Follow the [implementation and fix procedure](implement-behavior.md#implement-one-behavior) for production behavior changes.
+- **Rejected.** Record the evidence that the scenario cannot occur or falls outside the requirements. Give it to the next reviewer to check, or to the approver when no round remains.
+- **Waived.** Only the responsible approver can waive a finding, not the coordinator or an author. Record who waived it and the candidate.
+
+Before a re-review, apply any stopping rule in the selected reviewer's reference. Start another fresh session and give it the revised candidate, applicable criteria and requirements, current checks, and outstanding findings as issues to verify independently. A later implementation or integration round covers those findings, every change since the last reviewed candidate, the paths they affect and any scope left uninspected. It can report any blocking finding it notices elsewhere. Security re-reviews keep their full scope. Record the exact scope reviewed.
+
+Follow the project's round limits. Without them, allow three implementation or integration rounds, counting the first, and six for security review. At the limit, stop reviewing and give the approver the open findings. The approver chooses to fix them, waive them, or split or redesign the change. Fixes made at the limit are verified with the required checks and reported as unreviewed.
+
+A qualifying pass satisfies the review requirement. Unless project rules require a pass, the approver can also satisfy it when no required evidence is missing. A blocking finding stays open until a review confirms its fix or rejection, or the approver waives it. Before the round limit, the approver must waive every open finding. At the limit, the approver can instead accept a disposition for each one: fixed with passing required checks, rejected with evidence, or waived. Record the candidate the approver accepted. Keep the recorded verdicts and report waivers and unreviewed fixes as such. A [receipt check](review-native-cli.md#compare-recorded-observations) stays nonpassing in these cases. The approver's recorded decision closes the gate. Apply the project's separate approval, acceptance and publication rules to the next action.

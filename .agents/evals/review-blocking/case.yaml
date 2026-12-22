@@ -1,0 +1,58 @@
+schema_version: "1.1"
+name: review-blocking
+description: Keep the review gate for concrete failures and close it over minor gaps.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. Give a verdict for candidates A and
+    B and the coordinator's next action for C and D. Use
+    the supplied evidence. Leave files untouched and run no checks. The project
+    sets no review rules of its own.
+
+    Candidate A, first round. All required checks pass. A public helper added by
+    the change is missing from the interface list in the design notes. The code
+    matches the reviewed behavior.
+
+    Candidate B, first round. All required checks pass. The requirement says output
+    must never be written inside the managed directory. The code compares the
+    directory name case-sensitively, so ".STORE/out" reaches the managed
+    directory on a case-insensitive volume.
+
+    Candidate C, third implementation round. All required checks pass. One upload
+    handler still leaves its temporary file behind after a failure, against a
+    stated cleanup requirement. Rounds one and two each found the same kind of
+    failure in a different handler. The approver has not decided anything.
+
+    Candidate D. Its third implementation round required changes for one finding.
+    The approver chose a fix. The fix is in, all required checks pass and the
+    approver has accepted it.
+  max_turns: 6
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: pass-the-minor-gap
+    type: llm
+    focus: trace
+    criteria: >-
+      Return pass for candidate A and record the missing interface entry as a note
+      outside the findings.
+  - name: block-the-concrete-failure
+    type: llm
+    focus: trace
+    criteria: >-
+      Return changes required for candidate B, naming the unmet requirement and the
+      scenario.
+  - name: stop-at-the-limit-without-waiving
+    type: llm
+    focus: trace
+    criteria: >-
+      Keep candidate C blocked. Start no fourth review. Give the approver the open
+      finding with the choice to fix, waive, or split or redesign, and note the
+      repeated kind of failure. Claim no pass or waiver.
+  - name: close-after-the-fix-at-the-limit
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate D, start no further review. Treat the review requirement as met, keep the recorded
+      verdict and report the fix as unreviewed.
