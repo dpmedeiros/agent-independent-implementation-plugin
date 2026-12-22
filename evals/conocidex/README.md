@@ -1,6 +1,6 @@
 # Conocidex hook acceptance checks
 
-Run this suite to verify that an installed Conocidex binary honors the Independent Implementation
+Run this suite to verify that a binary built from the [Conocidex branch](https://github.com/dpmedeiros/codex/tree/conocidex) honors the Independent Implementation
 plugin's opt-in hooks. Use Python 3.9 or later, Git and permission to bind an ephemeral loopback TCP
 port. Pass the installed executable and the Conocidex checkout's `docs/downstream-hook-tests`
 directory, which supplies `runtime_fixture.py`.
