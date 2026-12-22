@@ -22,8 +22,15 @@ EXISTING_ROUTES = (
     ("PreToolUse", "Bash", "shell_guard.py"),
 )
 REVIEW_COMMAND_ROUTE = ("UserPromptExpansion", None, "review_command.py")
-EXPECTED_ROUTES = EXISTING_ROUTES + (REVIEW_COMMAND_ROUTE,)
-EXPECTED_SCRIPTS = ("record.py", "read_gate.py", "shell_guard.py", "review_command.py")
+# The improvement loop's session hooks, with their own timeouts.
+LOOP_ROUTES = (
+    ("SessionEnd", None, "hook_end.py"),
+    ("SessionStart", None, "hook_start.py"),
+)
+LOOP_TIMEOUTS = {"hook_end.py": 5, "hook_start.py": 10}
+LOOP_EVENTS = tuple(event for event, _, _ in LOOP_ROUTES)
+EXPECTED_ROUTES = EXISTING_ROUTES + (REVIEW_COMMAND_ROUTE,) + LOOP_ROUTES
+EXPECTED_SCRIPTS = ("record.py", "read_gate.py", "shell_guard.py", "review_command.py", "hook_end.py", "hook_start.py")
 
 Registration = collections.namedtuple("Registration", ["event", "matcher", "type", "command", "timeout"])
 
@@ -69,13 +76,15 @@ def script_of(command):
 
 def expected_registrations():
     return [
-        Registration(event, matcher, "command", command_for(script), COMMAND_TIMEOUT)
+        Registration(event, matcher, "command", command_for(script), LOOP_TIMEOUTS.get(script, COMMAND_TIMEOUT))
         for event, matcher, script in EXPECTED_ROUTES
     ]
 
 
 class HooksRegistrationTest(unittest.TestCase):
-    def test_given_the_hook_config_when_read_then_it_registers_exactly_the_four_routes_with_the_exact_commands(self):
+    def test_given_the_hook_config_when_read_then_it_registers_exactly_the_expected_routes_with_the_exact_commands(
+        self,
+    ):
         # Given
         config = load_config()
 
@@ -94,7 +103,9 @@ class HooksRegistrationTest(unittest.TestCase):
         ]
 
         # When
-        registrations = [r for r in registrations_of(config) if r.event != REVIEW_COMMAND_ROUTE[0]]
+        registrations = [
+            r for r in registrations_of(config) if r.event not in (REVIEW_COMMAND_ROUTE[0], *LOOP_EVENTS)
+        ]
 
         # Then
         self.assertCountEqual(existing, registrations)
@@ -120,7 +131,21 @@ class HooksRegistrationTest(unittest.TestCase):
         # Then
         self.assertCountEqual(EXPECTED_ROUTES, routes)
 
-    def test_given_the_hook_config_when_read_then_no_hook_beyond_the_four_is_registered(self):
+    def test_given_the_hook_config_when_read_then_each_loop_session_event_has_one_unmatched_hook(self):
+        # Given
+        config = load_config()
+
+        # When
+        registrations = [r for r in registrations_of(config) if r.event in LOOP_EVENTS]
+
+        # Then
+        expected = [
+            Registration(event, matcher, "command", command_for(script), LOOP_TIMEOUTS[script])
+            for event, matcher, script in LOOP_ROUTES
+        ]
+        self.assertCountEqual(expected, registrations)
+
+    def test_given_the_hook_config_when_read_then_no_hook_beyond_the_expected_routes_is_registered(self):
         # Given
         config = load_config()
 

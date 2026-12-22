@@ -1,0 +1,187 @@
+"""Stand-in for the claude command that the worker runs.
+
+Each run appends one JSON line to STUB_CLAUDE_RECORD with:
+- its argv, environment, cwd, pid and session id (from the last fenced json block of the `-p` prompt)
+- the entries of its GH_CONFIG_DIR
+- the names in `<state>/queue` and `<state>/queue/processing`, where `<state>` is
+  `$XDG_STATE_HOME/improvement-loop`
+- `clones`: for each path in the block's `repos`, its raw `remote.origin.url`, local `user.name` and
+  `user.email`, and every ref with its sha, read with the real git while the run is in progress
+
+It prints a marker to stdout and to stderr. Optional behavior, all from the environment:
+- STUB_CLAUDE_EXIT_CODES: a JSON object mapping a session id to the exit code for that session.
+- STUB_CLAUDE_ENQUEUE: a JSON object {"on": <session id>, "source": <file>, "target": <file>}. When the
+  run is for that session and the source still exists, the source is moved (renamed) to the target before
+  the stub exits, so it happens once. With "stamp": true, the moved item's `queued_at` is first set to the
+  current UTC time, as the SessionEnd hook would set it when the session ends again during the run.
+- STUB_CLAUDE_NOTE: a JSON object mapping a session id to a list of note lines. Each line that is a string
+  is written as is; any other value is written as JSON. They go to the block's `notes_path`.
+- STUB_CLAUDE_COMMIT: a JSON object {"branch": <name>, "files": {path: content}}. In the first clone of
+  `repos`, the stub commits the files on that new branch off origin/main, as the agent would.
+- STUB_CLAUDE_CHILD_PID_FILE: start a background child in the stub's process group that sleeps for a
+  minute, and write its pid to this file, so a caller can check that the worker kills the group.
+- STUB_CLAUDE_NOTE_KIND: a JSON object mapping a session id to "symlink", "fifo" or "large". Instead of a
+  plain note, `notes_path` becomes a symlink to a file holding a valid note, a FIFO with no writer, or a
+  file whose valid note line comes only after 70 KiB of padding.
+- STUB_CLAUDE_ESCAPED_CHILD_PID_FILE: start a child in a new session (outside the stub's process group) that
+  keeps every inherited descriptor and sleeps for a minute; write its pid to this file.
+- STUB_CLAUDE_SLEEP: seconds to wait after recording, so a caller can observe a long run.
+"""
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+FENCED_JSON = re.compile(r"```json\s*\n(.*?)\n\s*```", re.DOTALL)
+
+
+def prompt_argument(argv):
+    if "-p" not in argv:
+        return None
+    position = argv.index("-p")
+    return argv[position + 1] if position + 1 < len(argv) else None
+
+
+def block_from_prompt(prompt):
+    blocks = FENCED_JSON.findall(prompt or "")
+    if not blocks:
+        return {}
+    try:
+        block = json.loads(blocks[-1])
+    except ValueError:
+        return {}
+    return block if isinstance(block, dict) else {}
+
+
+def git(clone, *arguments):
+    result = subprocess.run(
+        [os.environ.get("FAKE_SSH_GIT", "git"), "-C", str(clone), *arguments], capture_output=True, text=True,
+        check=False,
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def describe_clone(clone):
+    refs = git(clone, "for-each-ref", "--format=%(refname) %(objectname)") or ""
+    return {
+        "exists": Path(clone).is_dir(),
+        "origin_url": git(clone, "config", "--get", "remote.origin.url"),
+        "user_name": git(clone, "config", "--local", "--get", "user.name"),
+        "user_email": git(clone, "config", "--local", "--get", "user.email"),
+        "refs": dict(line.split(" ", 1) for line in refs.splitlines() if line),
+    }
+
+
+def gh_config_entries():
+    config = os.environ.get("GH_CONFIG_DIR")
+    return sorted(os.listdir(config)) if config and os.path.isdir(config) else None
+
+
+def names_in(directory):
+    return sorted(path.name for path in directory.iterdir() if path.is_file()) if directory.is_dir() else None
+
+
+def record_run(argv, block):
+    state = Path(os.environ.get("XDG_STATE_HOME", "/nonexistent")) / "improvement-loop"
+    queue = state / "queue"
+    repos = block.get("repos") if isinstance(block.get("repos"), list) else []
+    entry = {
+        "argv": argv, "env": dict(os.environ), "cwd": os.getcwd(), "pid": os.getpid(),
+        "session": block.get("session_id"), "gh_config_entries": gh_config_entries(),
+        "queue_entries": names_in(queue), "processing_entries": names_in(queue / "processing"),
+        "clones": {str(repo): describe_clone(repo) for repo in repos},
+    }
+    with open(os.environ["STUB_CLAUDE_RECORD"], "a", encoding="utf-8") as record:
+        record.write(json.dumps(entry) + "\n")
+
+
+def enqueue_if_requested(session):
+    request = json.loads(os.environ.get("STUB_CLAUDE_ENQUEUE", "null"))
+    if request and request["on"] == session and Path(request["source"]).exists():
+        if request.get("stamp"):
+            item = json.loads(Path(request["source"]).read_text(encoding="utf-8"))
+            item["queued_at"] = datetime.now(timezone.utc).isoformat()
+            Path(request["source"]).write_text(json.dumps(item), encoding="utf-8")
+        os.replace(request["source"], request["target"])
+
+
+def write_note(block):
+    notes = json.loads(os.environ.get("STUB_CLAUDE_NOTE", "{}")).get(block.get("session_id"))
+    if notes is None or not block.get("notes_path"):
+        return
+    with open(block["notes_path"], "a", encoding="utf-8") as note:
+        for line in notes:
+            note.write((line if isinstance(line, str) else json.dumps(line)) + "\n")
+
+
+def write_unusual_note(block):
+    kind = json.loads(os.environ.get("STUB_CLAUDE_NOTE_KIND", "{}")).get(block.get("session_id"))
+    if not kind or not block.get("notes_path"):
+        return
+    path = Path(block["notes_path"])
+    valid = json.dumps({"session": block["session_id"], "verdict": "clean", "cause": "valid but unusual"}) + "\n"
+    if kind == "symlink":
+        target = Path(os.environ["STUB_CLAUDE_RECORD"] + ".note-target")
+        target.write_text(valid, encoding="utf-8")
+        path.symlink_to(target)
+    elif kind == "fifo":
+        os.mkfifo(path)
+    elif kind == "large":
+        path.write_text("x" * (70 * 1024) + "\n" + valid, encoding="utf-8")
+
+
+def commit_if_requested(block):
+    request = json.loads(os.environ.get("STUB_CLAUDE_COMMIT", "null"))
+    repos = block.get("repos") or []
+    if not request or not repos:
+        return
+    clone = Path(repos[0])
+    git(clone, "switch", "-q", "-c", request["branch"], "origin/main")
+    for relative, content in request["files"].items():
+        path = clone / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+    git(clone, "add", "-A")
+    git(clone, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Agent change")
+    with open(os.environ["STUB_CLAUDE_RECORD"] + ".commits", "a", encoding="utf-8") as record:
+        record.write(json.dumps({"branch": request["branch"], "sha": git(clone, "rev-parse", "HEAD")}) + "\n")
+
+
+def leave_escaped_child():
+    pid_file = os.environ.get("STUB_CLAUDE_ESCAPED_CHILD_PID_FILE")
+    if not pid_file:
+        return
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=False,
+                             start_new_session=True)
+    Path(pid_file).write_text(str(child.pid), encoding="utf-8")
+
+
+def leave_background_child():
+    pid_file = os.environ.get("STUB_CLAUDE_CHILD_PID_FILE")
+    if not pid_file:
+        return
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    Path(pid_file).write_text(str(child.pid), encoding="utf-8")
+
+
+arguments = sys.argv[1:]
+session_block = block_from_prompt(prompt_argument(arguments))
+session_id = session_block.get("session_id")
+record_run(arguments, session_block)
+print(f"stub-claude-stdout {session_id}")
+print(f"stub-claude-stderr {session_id}", file=sys.stderr)
+enqueue_if_requested(session_id)
+write_note(session_block)
+write_unusual_note(session_block)
+commit_if_requested(session_block)
+leave_background_child()
+leave_escaped_child()
+time.sleep(float(os.environ.get("STUB_CLAUDE_SLEEP", "0")))
+sys.exit(json.loads(os.environ.get("STUB_CLAUDE_EXIT_CODES", "{}")).get(session_id, 0))

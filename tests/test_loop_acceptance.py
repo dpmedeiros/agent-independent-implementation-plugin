@@ -1,0 +1,4216 @@
+"""Black-box acceptance tests for the opt-in improvement loop.
+
+Every command runs as a subprocess the way Claude Code or the user runs it, with a temporary HOME,
+XDG_STATE_HOME and PATH. Remotes are local bare repositories behind github.com URLs, and `gh` and
+`claude` are stubs that record their calls.
+"""
+
+import ast
+from datetime import datetime, timedelta, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+import tomllib
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
+
+import git_fixtures as fixtures  # noqa: E402
+from loop_sandbox import PLUGIN_ROOT, REAL_GIT, Sandbox, run  # noqa: E402
+
+SESSION_CWD = PLUGIN_ROOT
+HOOK_END = "hooks/hook_end.py"
+HOOK_START = "hooks/hook_start.py"
+WORKER = "loop/worker.py"
+IMPROVE = "loop/improve.py"
+INSTALL = "loop/install.py"
+def loop_branch(repo_dir_name, second=0):
+    """Name a loop branch the way A17 does: auto-improve/<repo-dir-name>-<UTC yyyymmddHHMMSS>."""
+    return f"auto-improve/{repo_dir_name}-202612171200{second:02d}"
+
+
+BRANCH = loop_branch("widget-plugin")
+PLUGIN = "widget-plugin"
+QUEUE_KEYS = {"session_id", "transcript_path", "cwd", "reason", "queued_at"}
+PROMPT_KEYS = {
+    "session_id", "transcript_path", "cwd", "reason", "notes_path", "notes_history", "repos", "user_repos",
+    "marketplace", "plugin_root",
+}
+FENCED_PROMPT_TAIL = re.compile(r"\n[ \t]*\n\s*```json\n(.*)\n```\s*", re.DOTALL)
+DENIED_COMMANDS = ["git push", "gh pr", "gh api", "gh issue", "gh release", "gh repo"]
+DEFERRED_SESSION_TOOLS = ["ScheduleWakeup", "CronCreate", "CronDelete", "Monitor", "RemoteTrigger", "PushNotification"]
+DISALLOWED_TOOLS = [
+    *(f"Bash({command}:*)" for command in DENIED_COMMANDS),
+    *(f"Bash(rtk {command}:*)" for command in DENIED_COMMANDS),
+    *DEFERRED_SESSION_TOOLS,
+]
+PLATFORM_FAKE = Path(__file__).resolve().parent / "loop_acceptance_support" / "platform_fake"
+# A69: inside ship's own sandbox these cases can't open their listeners or nest the escapes, so they skip there.
+SHIP_SANDBOXED = bool(os.environ.get("IMPROVEMENT_LOOP_SHIP_SANDBOX"))
+REAL_SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
+real_macos_sandbox = unittest.skipUnless(
+    sys.platform == "darwin" and REAL_SANDBOX_EXEC.exists() and not SHIP_SANDBOXED,
+    "needs the real macOS sandbox, outside ship's own sandbox")
+REAL_BWRAP = shutil.which("bwrap")
+real_bwrap = unittest.skipUnless(
+    sys.platform.startswith("linux") and REAL_BWRAP and not SHIP_SANDBOXED,
+    "needs a real bwrap on Linux, outside ship's own sandbox")
+
+
+DEFAULT_MODEL = "claude-opus-5-5"
+
+
+def without_option(arguments, flag):
+    """Remove one `flag value` pair; return the value (None when absent) and the remaining arguments."""
+    if flag not in arguments:
+        return None, arguments
+    index = arguments.index(flag)
+    return (arguments[index + 1] if index + 1 < len(arguments) else None), arguments[:index] + arguments[index + 2:]
+ENVIRONMENT_PROBE_TEST = (
+    "import json\nimport os\nimport subprocess\nimport unittest\n\n\n"
+    "class Probe(unittest.TestCase):\n"
+    "    def test_records_the_environment(self):\n"
+    "        config = os.environ.get('GH_CONFIG_DIR')\n"
+    "        entries = sorted(os.listdir(config)) if config and os.path.isdir(config) else None\n"
+    "        push = subprocess.run(['git', 'push', os.environ['PROBE_PUSH_URL'], 'HEAD:refs/heads/probe-push'],\n"
+    "                              capture_output=True, text=True, timeout=60)\n"
+    "        rewrite = 'url.' + os.environ['PROBE_HTTPS_TARGET'] + '.insteadOf=https://example.invalid/'\n"
+    "        https = subprocess.run(['git', '-c', rewrite, 'push', 'https://example.invalid/widget-plugin.git',\n"
+    "                                'HEAD:refs/heads/probe-https'], capture_output=True, text=True, timeout=60)\n"
+    "        record = {'env': dict(os.environ), 'gh_config_entries': entries,\n"
+    "                  'push': {'returncode': push.returncode, 'stderr': push.stderr},\n"
+    "                  'https_push': {'returncode': https.returncode, 'stderr': https.stderr}}\n"
+    "        with open(os.environ['PROBE_LOG'], 'a', encoding='utf-8') as log:\n"
+    "            log.write(json.dumps(record) + '\\n')\n"
+)
+LOOP_WORKER_STAND_IN = "".join(f"STEP_{index} = {index}\n" for index in range(20))
+MAX_HOOK_SECONDS = 1.0
+MAX_HOOK_RSS_BYTES = 40 * 1024 * 1024
+MEASURE_CHILD = (
+    "import json, resource, subprocess, sys, time\n"
+    "payload = sys.stdin.buffer.read()\n"
+    "start = time.monotonic()\n"
+    "result = subprocess.run(sys.argv[1:], input=payload, capture_output=True)\n"
+    "seconds = time.monotonic() - start\n"
+    "rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss\n"
+    "rss = rss if sys.platform == 'darwin' else rss * 1024\n"
+    "print(json.dumps({'returncode': result.returncode, 'seconds': seconds, 'rss': rss}))\n"
+)
+
+
+def jira_style_key():
+    """Assemble a Jira-style key at runtime so no literal key appears in this file."""
+    return "-".join(["".join(["QX", "ZT"]), str(4000 + 821)])
+
+
+def private_terms():
+    """Privacy-scan hits, each assembled at runtime so this file holds none of them literally."""
+    return {
+        "jira key": jira_style_key(),
+        "company name": "".join(["ve", "eva"]) + " field notes",
+        "internal host": "build." + "".join(["ve", "eva", "dev"]) + ".com",
+        "github token": "".join(["gh", "p_"]) + "A1b2C3d4E5f6G7h8I9j0K1l2",
+    }
+
+
+def user_line(content):
+    return {"type": "user", "message": {"role": "user", "content": content}}
+
+
+def tool_result_line():
+    return user_line([{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}])
+
+
+def assistant_line(text="Working on it."):
+    return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+
+def wait_until(predicate, timeout):
+    """Poll a condition the detached worker gives no signal for; the deadline bounds the wait."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.05)
+    return predicate()
+
+
+def lock_is_free(lock_path):
+    with open(lock_path, "a") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        fcntl.flock(handle, fcntl.LOCK_UN)
+        return True
+
+
+def ready_message(count):
+    return f"{count} improvement(s) ready — run `improve` to review and `improve ship` to ship"
+
+
+REMOVED_CREDENTIALS = (
+    "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK", "GIT_ASKPASS",
+    "SSH_ASKPASS",
+)
+
+
+def credential_environment(sandbox, gh_config):
+    """Credentials and git settings a user session might carry, which the loop must not pass on."""
+    environment = {name: "secret-value-123456" for name in REMOVED_CREDENTIALS}
+    environment.update(
+        SSH_AUTH_SOCK=str(sandbox.root / "agent.sock"), GIT_TERMINAL_PROMPT="1", GIT_CONFIG_NOSYSTEM="0",
+        GH_CONFIG_DIR=str(gh_config), GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.sshCommand",
+        GIT_CONFIG_VALUE_0="ssh -i secret-key",
+    )
+    return environment
+
+
+NO_PUSH_URL = "url.no-push-by-improvement-loop:///.pushinsteadof"
+NO_PUSH_CONFIG_PAIRS = sorted([
+    ("credential.helper", ""), ("http.extraheader", ""), ("commit.gpgsign", "false"),
+    *((NO_PUSH_URL, prefix) for prefix in ("https://", "http://", "ssh://", "git@", "file://")),
+])
+
+
+def git_config_pairs(env):
+    """The GIT_CONFIG_KEY_n/VALUE_n pairs an environment carries, keys lower-cased as git compares them."""
+    count = int(env.get("GIT_CONFIG_COUNT", "0"))
+    return sorted((env.get(f"GIT_CONFIG_KEY_{index}", "").lower(), env.get(f"GIT_CONFIG_VALUE_{index}"))
+                  for index in range(count))
+
+
+BASE = "base-commit"
+
+
+def clone_of(sandbox, name=PLUGIN):
+    """The worker's private clone of a plugin repo (A33), where loop branches originate."""
+    return fixtures.clone_path(sandbox, name)
+
+
+def prune_tracking_refs(sandbox, repo, clone, branch):
+    """Drop refs/remotes/origin/<branch> everywhere, as a pruning fetch would after the origin branch went."""
+    for checkout in (repo, clone):
+        fixtures.git(sandbox, checkout, "update-ref", "-d", f"refs/remotes/origin/{branch}")
+
+
+def with_base_sha(entry, base_sha):
+    """Replace a BASE placeholder sha with the plugin origin's first commit, so A19's ancestry check passes."""
+    source = entry.get("source")
+    if not isinstance(source, dict) or source.get("sha") != BASE:
+        return entry
+    return {**entry, "source": {**source, "sha": base_sha}}
+
+
+def is_version_info_comparison(node):
+    if not isinstance(node, ast.Compare):
+        return False
+    return any(isinstance(part, ast.Attribute) and part.attr == "version_info" for part in ast.walk(node))
+
+
+def imports_loop(node):
+    if isinstance(node, ast.ImportFrom):
+        return (node.module or "").split(".")[0] == "loop"
+    if isinstance(node, ast.Import):
+        return any(alias.name.split(".")[0] == "loop" for alias in node.names)
+    return False
+
+
+def calls_named(calls, command):
+    return [call for call in calls if call["argv"][:2] == command.split()]
+
+
+def first_index(calls, command):
+    return next(index for index, call in enumerate(calls) if call["argv"][:2] == command.split())
+
+
+def repo_flag(argv):
+    """The value of a gh call's --repo/-R flag, in either the separate or the = form, or None."""
+    for index, item in enumerate(argv):
+        if item in ("--repo", "-R") and index + 1 < len(argv):
+            return argv[index + 1]
+        if item.startswith("--repo="):
+            return item.removeprefix("--repo=")
+    return None
+
+
+def without_repo_flag(argv):
+    """A gh call's arguments without the --repo flag A36 adds, for comparing the rest exactly."""
+    kept, skip = [], False
+    for item in argv:
+        if skip:
+            skip = False
+        elif item in ("--repo", "-R"):
+            skip = True
+        elif not item.startswith("--repo="):
+            kept.append(item)
+    return kept
+
+
+def process_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def stop_process(pid):
+    """Kill a stub process a test started, if it is still running."""
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+class LoopCommandTestCase(unittest.TestCase):
+    """Runs loop commands against a fresh sandbox per test."""
+
+    def setUp(self):
+        # A permissive umask, so the commands' own modes, and not the umask, decide privacy.
+        previous_umask = os.umask(0o022)
+        self.addCleanup(os.umask, previous_umask)
+        self.sandbox = self.new_sandbox()
+
+    def new_sandbox(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        sandbox = Sandbox(directory.name)
+        sandbox.install_tools()
+        return sandbox
+
+    def run_command(self, relative, arguments=(), sandbox=None, stdin=None, env=None, cwd=None, timeout=60):
+        script = PLUGIN_ROOT / relative
+        if not script.is_file():
+            self.fail(f"{relative} does not exist under {PLUGIN_ROOT}")
+        sandbox = sandbox or self.sandbox
+        command = [sys.executable, str(script), *arguments]
+        return run(command, env=env or sandbox.env(), cwd=cwd or sandbox.root, stdin=stdin, timeout=timeout)
+
+    def hook_env(self, sandbox=None, **extra):
+        sandbox = sandbox or self.sandbox
+        return sandbox.env(**{"CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT), **extra})
+
+    def enable_loop(self, sandbox=None, repos=(), marketplace=None):
+        sandbox = sandbox or self.sandbox
+        sandbox.write_config(list(repos), marketplace or (sandbox.root / "marketplace"))
+
+    def assertNoPushEnvironment(self, env, gh_config_entries, own_gh_config):
+        for name in REMOVED_CREDENTIALS:
+            self.assertNotIn(name, env)
+        self.assertEqual(env.get("GIT_TERMINAL_PROMPT"), "0")
+        self.assertEqual(env.get("GIT_CONFIG_NOSYSTEM"), "1")
+        self.assertEqual(git_config_pairs(env), NO_PUSH_CONFIG_PAIRS)
+        stray = [name for name in env if re.fullmatch(r"GIT_CONFIG_(KEY|VALUE)_\d+", name)
+                 and int(name.rsplit("_", 1)[1]) >= int(env.get("GIT_CONFIG_COUNT", "0"))]
+        self.assertEqual(stray, [])
+        self.assertTrue(env.get("GIT_SSH_COMMAND", "").endswith("loop/ssh_no_push"), env.get("GIT_SSH_COMMAND"))
+        self.assertNotEqual(env.get("GH_CONFIG_DIR"), str(own_gh_config))
+        self.assertEqual(gh_config_entries, [])
+
+    def assertSucceeded(self, result):
+        self.assertEqual(result.returncode, 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
+
+
+class HookEndTestCase(LoopCommandTestCase):
+    def write_transcript(self, lines, name="transcript.jsonl"):
+        path = self.sandbox.root / name
+        text = "".join((line if isinstance(line, str) else json.dumps(line)) + "\n" for line in lines)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def two_turn_transcript(self):
+        return self.write_transcript([user_line("Fix the bug"), assistant_line(), user_line("Thanks, ship it")])
+
+    def payload(self, session_id="session-1", transcript=None, cwd=SESSION_CWD, **extra):
+        transcript = transcript or self.two_turn_transcript()
+        fields = {"session_id": session_id, "transcript_path": str(transcript), "cwd": str(cwd), "reason": "exit"}
+        return json.dumps({**fields, **extra})
+
+    def end_session(self, payload, **env):
+        return self.run_command(HOOK_END, stdin=payload, env=self.hook_env(**env))
+
+    def queue_files(self):
+        queue = self.sandbox.state / "queue"
+        return sorted(path.name for path in queue.iterdir() if path.is_file()) if queue.is_dir() else []
+
+
+class HookEndQueueTests(HookEndTestCase):
+    def setUp(self):
+        super().setUp()
+        self.enable_loop()
+
+    def test_given_an_eligible_session_when_it_ends_then_one_queue_file_holds_the_session_fields(self):
+        # Given
+        transcript = self.two_turn_transcript()
+        before = datetime.now(timezone.utc)
+
+        # When
+        result = self.end_session(self.payload("session-7", transcript, reason="prompt_input_exit"))
+
+        # Then
+        after = datetime.now(timezone.utc)
+        self.assertSucceeded(result)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.queue_files(), ["session-7.json"])
+        queued = json.loads((self.sandbox.state / "queue" / "session-7.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(queued), QUEUE_KEYS)
+        self.assertEqual(queued["session_id"], "session-7")
+        self.assertEqual(queued["transcript_path"], str(transcript))
+        self.assertEqual(queued["cwd"], str(SESSION_CWD))
+        self.assertEqual(queued["reason"], "prompt_input_exit")
+        queued_at = datetime.fromisoformat(queued["queued_at"])
+        self.assertEqual(queued_at.utcoffset(), timedelta(0))
+        self.assertLessEqual(before - timedelta(seconds=1), queued_at)
+        self.assertLessEqual(queued_at, after + timedelta(seconds=1))
+
+    def test_given_an_eligible_session_when_it_ends_then_no_partial_or_temporary_file_is_left_in_the_queue(self):
+        # Given
+        payload = self.payload("session-atomic")
+
+        # When
+        result = self.end_session(payload)
+
+        # Then
+        self.assertSucceeded(result)
+        queue = self.sandbox.state / "queue"
+        entries = sorted(path.name for path in queue.iterdir() if path.name != "failed")
+        self.assertEqual(entries, ["session-atomic.json"])
+        json.loads((queue / "session-atomic.json").read_text(encoding="utf-8"))
+
+    def test_given_no_queue_directory_when_a_session_is_queued_then_the_hook_creates_it_private(self):
+        # Given the state directory holds only config.toml.
+
+        # When
+        result = self.end_session(self.payload("session-private"))
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual((self.sandbox.state / "queue").stat().st_mode & 0o777, 0o700)
+
+    def test_given_the_worker_environment_flag_when_a_session_ends_then_nothing_is_queued(self):
+        # Given
+        payload = self.payload("session-worker")
+
+        # When
+        result = self.end_session(payload, IMPROVEMENT_LOOP_WORKER="1")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.queue_files(), [])
+
+    def test_given_a_cwd_inside_a_temp_directory_when_a_session_ends_then_nothing_is_queued(self):
+        project = self.sandbox.root / "project"
+        project.mkdir()
+        scratchpad = PLUGIN_ROOT / "tests"
+        cases = {
+            "tempfile.gettempdir()": {"cwd": project},
+            "/tmp": {"cwd": "/tmp/improvement-loop-acceptance/project"},
+            "/private/tmp": {"cwd": "/private/tmp/improvement-loop-acceptance/project"},
+            "scratchpad_dir": {"cwd": scratchpad / "loop_acceptance_support", "scratchpad_dir": str(scratchpad)},
+        }
+        for label, fields in cases.items():
+            with self.subTest(temp_directory=label):
+                # Given
+                payload = self.payload(f"session-temp-{len(label)}", **fields)
+
+                # When
+                result = self.end_session(payload)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertEqual(self.queue_files(), [])
+
+    def test_given_a_cwd_outside_the_scratchpad_when_a_session_ends_then_it_is_queued(self):
+        scratchpad = PLUGIN_ROOT / "tests"
+        cases = {
+            "no scratchpad": ("session-no-pad", {"cwd": scratchpad / "loop_acceptance_support"}),
+            "cwd beside the scratchpad": ("session-beside", {"cwd": PLUGIN_ROOT, "scratchpad_dir": str(scratchpad)}),
+        }
+        for label, (session_id, fields) in cases.items():
+            with self.subTest(case=label):
+                # Given
+                payload = self.payload(session_id, **fields)
+
+                # When
+                result = self.end_session(payload)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertIn(f"{session_id}.json", self.queue_files())
+
+    def test_given_transcripts_around_the_two_turn_limit_when_a_session_ends_then_only_two_real_turns_queue(self):
+        cases = {
+            "two string turns": ([user_line("one"), assistant_line(), user_line("two")], True),
+            "text list and string": ([user_line([{"type": "text", "text": "one"}]), user_line("two")], True),
+            "unparseable line between": ([user_line("one"), "{not json", user_line("two")], True),
+            "one turn and tool results": ([user_line("one"), tool_result_line(), tool_result_line()], False),
+            "empty string content": ([user_line(""), user_line("two")], False),
+            "only assistant lines": ([assistant_line(), assistant_line()], False),
+            "non-object lines and one turn": ([user_line("one"), "[1]", '{"type": "user", "message": "hi"}'], False),
+            "non-object lines and two turns": ([user_line("one"), "[1]", '{"type": "user", "message": "hi"}',
+                                               user_line("two")], True),
+        }
+        for label, (lines, queued) in cases.items():
+            with self.subTest(case=label):
+                # Given
+                session_id = "session-" + label.replace(" ", "-")
+                transcript = self.write_transcript(lines, f"{session_id}.jsonl")
+
+                # When
+                result = self.end_session(self.payload(session_id, transcript))
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertEqual(f"{session_id}.json" in self.queue_files(), queued)
+
+    def test_given_a_missing_transcript_when_a_session_ends_then_nothing_is_queued(self):
+        # Given
+        missing = self.sandbox.root / "missing.jsonl"
+
+        # When
+        result = self.end_session(self.payload("session-missing", missing))
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.queue_files(), [])
+
+    def test_given_unusable_input_when_a_session_ends_then_the_hook_exits_zero_silently(self):
+        for stdin in ("", "not json", "[1, 2]", "null", '{"session_id": 5}', '{"cwd": "/"}'):
+            with self.subTest(stdin=stdin):
+                # When
+                result = self.end_session(stdin)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.queue_files(), [])
+
+    def test_given_a_50_mb_transcript_when_a_session_ends_then_the_hook_is_fast_and_does_not_load_the_file(self):
+        # Given
+        transcript = self.sandbox.root / "large.jsonl"
+        filler = json.dumps(assistant_line("x" * 10_000)) + "\n"
+        with transcript.open("w", encoding="utf-8") as handle:
+            handle.write(json.dumps(user_line("one")) + "\n" + json.dumps(user_line("two")) + "\n")
+            handle.write(filler * (50 * 1024 * 1024 // len(filler) + 1))
+        script = str(PLUGIN_ROOT / HOOK_END)
+        if not (PLUGIN_ROOT / HOOK_END).is_file():
+            self.fail(f"{HOOK_END} does not exist under {PLUGIN_ROOT}")
+
+        # When
+        result = run(
+            [sys.executable, "-c", MEASURE_CHILD, sys.executable, script],
+            env=self.hook_env(), stdin=self.payload("session-large", transcript), timeout=60,
+        )
+
+        # Then
+        self.assertSucceeded(result)
+        measured = json.loads(result.stdout)
+        self.assertEqual(measured["returncode"], 0)
+        self.assertEqual(self.queue_files(), ["session-large.json"])
+        self.assertLess(measured["seconds"], MAX_HOOK_SECONDS)
+        self.assertLess(measured["rss"], MAX_HOOK_RSS_BYTES)
+
+
+class HookEndSpawnTests(HookEndTestCase):
+    def setUp(self):
+        super().setUp()
+        self.enable_loop()
+
+    def test_given_spawning_is_enabled_when_a_session_ends_then_a_detached_worker_runs_claude_as_a_worker(self):
+        # Given the stub keeps the worker busy longer than the hook may take.
+        env = self.hook_env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(), STUB_CLAUDE_SLEEP="3")
+        del env["IMPROVEMENT_LOOP_SPAWN"]
+
+        # When
+        started = time.monotonic()
+        result = self.run_command(HOOK_END, stdin=self.payload("session-spawn"), env=env)
+        hook_seconds = time.monotonic() - started
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(result.stdout, "")
+        self.assertLess(hook_seconds, 2.0)
+        self.assertTrue(wait_until(lambda: self.sandbox.claude_runs(), 20), "the worker never ran claude")
+        runs = self.sandbox.claude_runs()
+        self.assertEqual(runs[0]["session"], "session-spawn")
+        self.assertEqual(runs[0]["env"].get("IMPROVEMENT_LOOP_WORKER"), "1")
+        lock = self.sandbox.state / "worker.lock"
+        self.assertTrue(wait_until(lambda: lock_is_free(lock), 30), "the worker never released its lock")
+        self.assertEqual(self.queue_files(), [])
+
+    def test_given_spawning_is_disabled_when_a_session_ends_then_no_worker_runs(self):
+        # Given
+        env = self.hook_env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command())
+
+        # When
+        result = self.run_command(HOOK_END, stdin=self.payload("session-no-spawn"), env=env)
+
+        # Then: a fixed wait, because a wrongly spawned worker would be detached and give no signal.
+        self.assertSucceeded(result)
+        time.sleep(1.0)
+        self.assertEqual(self.sandbox.claude_runs(), [])
+        self.assertEqual(self.queue_files(), ["session-no-spawn.json"])
+
+
+class HookRegistrationTests(unittest.TestCase):
+    def test_given_the_plugin_hooks_file_when_claude_code_loads_it_then_both_loop_hooks_are_registered(self):
+        # Given
+        path = PLUGIN_ROOT / "hooks" / "hooks.json"
+        if not path.is_file():
+            self.fail("hooks/hooks.json does not exist")
+
+        # When
+        hooks = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+
+        # Then
+        expected = {"SessionEnd": ("hook_end", 5), "SessionStart": ("hook_start", 10)}
+        for event, (name, timeout) in expected.items():
+            # A76: main's command form, superseding A1's `command -v python3 ... || true` guard.
+            command = f'python3 "${{CLAUDE_PLUGIN_ROOT}}/hooks/{name}.py"'
+            registered = [hook for group in hooks.get(event, []) for hook in group["hooks"]]
+            self.assertIn({"type": "command", "command": command, "timeout": timeout}, registered)
+
+    def test_given_the_plugin_hooks_file_when_read_then_mains_guard_hooks_stay_alongside_the_loops(self):
+        # A75: hooks.json holds main's PostToolUse, UserPromptExpansion and PreToolUse hooks too.
+        hooks = json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+        for event in ("PostToolUse", "UserPromptExpansion", "PreToolUse", "SessionEnd", "SessionStart"):
+            self.assertTrue(hooks.get(event), f"{event} has no hooks")
+
+    def test_given_the_hook_scripts_when_parsed_as_python_3_8_then_they_are_valid(self):
+        for name in ("hook_end.py", "hook_start.py"):
+            with self.subTest(hook=name):
+                # Given
+                source = (PLUGIN_ROOT / "hooks" / name).read_text(encoding="utf-8")
+
+                # When / Then: a SyntaxError here fails the test.
+                ast.parse(source, filename=name, feature_version=(3, 8))
+
+
+class HookImportTests(LoopCommandTestCase):
+    """The hooks must survive interpreters without tomllib and must not load the loop when it is off."""
+
+    def trap_env(self, **extra):
+        self.import_log = self.sandbox.root / "imports.log"
+        trap = Path(__file__).resolve().parent / "loop_acceptance_support" / "import_trap"
+        return self.hook_env(PYTHONPATH=str(trap), IMPORT_TRAP_LOG=str(self.import_log), **extra)
+
+    def imported(self):
+        return self.import_log.read_text(encoding="utf-8").split() if self.import_log.exists() else []
+
+    def hook_inputs(self):
+        transcript = self.sandbox.root / "transcript.jsonl"
+        transcript.write_text(json.dumps(user_line("one")) + "\n" + json.dumps(user_line("two")) + "\n")
+        end = {"session_id": "s", "transcript_path": str(transcript), "cwd": str(SESSION_CWD), "reason": "exit"}
+        start = {"session_id": "s", "source": "startup", "cwd": str(SESSION_CWD)}
+        return {HOOK_END: json.dumps(end), HOOK_START: json.dumps(start)}
+
+    def test_given_no_config_when_each_hook_runs_then_neither_tomllib_nor_loop_is_imported(self):
+        for hook, payload in self.hook_inputs().items():
+            with self.subTest(hook=hook):
+                # Given
+                env = self.trap_env()
+
+                # When
+                result = self.run_command(hook, stdin=payload, env=env)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.imported(), [])
+
+    def test_given_a_config_and_no_usable_tomllib_when_each_hook_runs_then_it_exits_zero(self):
+        self.enable_loop()
+        for hook, payload in self.hook_inputs().items():
+            with self.subTest(hook=hook):
+                # Given an interpreter whose tomllib import fails.
+                env = self.trap_env(IMPORT_TRAP_RAISE="1")
+
+                # When
+                result = self.run_command(hook, stdin=payload, env=env)
+
+                # Then
+                self.assertSucceeded(result)
+
+
+class HookStartTests(LoopCommandTestCase):
+    def start_session(self, sandbox=None, **env):
+        sandbox = sandbox or self.sandbox
+        payload = json.dumps({"session_id": "session-start", "source": "startup", "cwd": str(SESSION_CWD)})
+        return self.run_command(HOOK_START, sandbox=sandbox, stdin=payload, env=self.hook_env(sandbox, **env))
+
+    def build_repos_with_mixed_branches(self):
+        sandbox = self.sandbox
+        widget = fixtures.create_plugin_repo(sandbox, "widget-plugin")
+        clone = fixtures.create_clone(sandbox, "widget-plugin")
+        fixtures.create_branch(sandbox, clone, loop_branch("widget-plugin"), {"README.md": "changed\n"})
+        fixtures.git(sandbox, clone, "branch", loop_branch("widget-plugin", 1), "origin/main")
+        fixtures.import_quarantine(sandbox, "widget-plugin")
+        fixtures.create_branch(sandbox, clone, "feature/ahead", {"README.md": "feature\n"})
+        published, pruned = loop_branch("widget-plugin", 2), loop_branch("widget-plugin", 3)
+        fixtures.create_branch(sandbox, clone, published, {"README.md": "published\n"})
+        fixtures.publish_branch(sandbox, widget, published)
+        fixtures.create_branch(sandbox, clone, pruned, {"README.md": "pruned\n"})
+        fixtures.publish_branch(sandbox, widget, pruned)
+        prune_tracking_refs(sandbox, widget, clone, pruned)
+        fixtures.create_branch(sandbox, widget, loop_branch("widget-plugin", 4), {"README.md": "user repo only\n"})
+        other = fixtures.create_plugin_repo(sandbox, "other-plugin")
+        other_clone = fixtures.create_clone(sandbox, "other-plugin")
+        fixtures.create_branch(sandbox, other_clone, loop_branch("other-plugin"), {"README.md": "changed\n"})
+        no_remote = sandbox.root / "work" / "no-remote"
+        no_remote.mkdir(parents=True)
+        fixtures.git(sandbox, no_remote, "init", "-q", "-b", "main")
+        fixtures.write_files(no_remote, {"README.md": "local\n"})
+        fixtures.commit_all(sandbox, no_remote, "Initial commit")
+        fixtures.create_branch_without_origin(sandbox, no_remote, loop_branch("no-remote"))
+        return [widget, other, no_remote, sandbox.root / "work" / "missing-repo"]
+
+    def test_given_ready_and_unready_branches_when_a_session_starts_then_only_ready_ones_are_counted(self):
+        # Given two ready clone branches, plus ones that don't count: a branch level with origin/main, a published
+        # branch, a published branch with pruned tracking refs, a non-loop branch, a branch only in the user repo,
+        # a repo without origin/main and a missing repo path.
+        self.enable_loop(repos=self.build_repos_with_mixed_branches())
+
+        # When
+        result = self.start_session()
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(json.loads(result.stdout or "null"), {"systemMessage": ready_message(2)})
+
+    def test_given_no_ready_branch_when_a_session_starts_then_nothing_is_printed(self):
+        # Given
+        widget = fixtures.create_plugin_repo(self.sandbox)
+        fixtures.git(self.sandbox, widget, "branch", loop_branch("widget-plugin", 1), "origin/main")
+        self.enable_loop(repos=[widget])
+
+        # When
+        result = self.start_session()
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(result.stdout, "")
+
+    def add_failed_runs(self, count):
+        failed = self.sandbox.state / "queue" / "failed"
+        failed.mkdir(parents=True, exist_ok=True)
+        for index in range(count):
+            (failed / f"failed-{index}.json").write_text("{}", encoding="utf-8")
+
+    def test_given_failed_runs_and_no_ready_branch_when_a_session_starts_then_only_failures_are_reported(self):
+        # Given
+        widget = fixtures.create_plugin_repo(self.sandbox)
+        fixtures.git(self.sandbox, widget, "branch", BRANCH, "origin/main")
+        self.enable_loop(repos=[widget])
+        self.add_failed_runs(2)
+
+        # When
+        result = self.start_session()
+
+        # Then
+        self.assertSucceeded(result)
+        message = f"2 loop run(s) failed — see {self.sandbox.state}/logs"
+        self.assertNotEqual(result.stdout, "", "the hook printed no systemMessage")
+        self.assertEqual(json.loads(result.stdout), {"systemMessage": message})
+
+    def test_given_failed_runs_and_a_ready_branch_when_a_session_starts_then_both_are_reported(self):
+        # Given
+        widget = fixtures.create_plugin_repo(self.sandbox)
+        clone = fixtures.create_clone(self.sandbox, PLUGIN)
+        fixtures.create_branch(self.sandbox, clone, BRANCH, {"README.md": "changed\n"})
+        self.enable_loop(repos=[widget])
+        self.add_failed_runs(1)
+
+        # When
+        result = self.start_session()
+
+        # Then
+        self.assertSucceeded(result)
+        message = f"{ready_message(1)}; 1 loop run(s) failed — see {self.sandbox.state}/logs"
+        self.assertEqual(json.loads(result.stdout or "null"), {"systemMessage": message})
+
+    def test_given_a_worker_session_when_it_starts_then_the_hook_does_nothing(self):
+        # Given
+        widget = fixtures.create_plugin_repo(self.sandbox)
+        clone = fixtures.create_clone(self.sandbox, PLUGIN)
+        fixtures.create_branch(self.sandbox, clone, BRANCH, {"README.md": "changed\n"})
+        self.enable_loop(repos=[widget])
+
+        # When
+        result = self.start_session(IMPROVEMENT_LOOP_WORKER="1")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(result.stdout, "")
+        self.assertFalse((self.sandbox.state / "plugin_root").exists())
+
+    def test_given_a_config_and_an_old_interpreter_when_a_session_starts_then_it_warns_and_exits_zero(self):
+        # Given hooks running under an interpreter that reports Python 3.10.
+        self.enable_loop()
+        trap = Path(__file__).resolve().parent / "loop_acceptance_support" / "import_trap"
+
+        # When
+        result = self.start_session(PYTHONPATH=str(trap), FAKE_PYTHON_VERSION="3.10")
+
+        # Then
+        self.assertSucceeded(result)
+        message = "improvement loop needs Python 3.11+; hooks run Python 3.10"
+        self.assertEqual(json.loads(result.stdout or "null"), {"systemMessage": message})
+
+    def test_given_the_hook_start_source_when_parsed_then_the_version_check_precedes_any_loop_import(self):
+        # Given
+        tree = ast.parse((PLUGIN_ROOT / HOOK_START).read_text(encoding="utf-8"))
+
+        # When
+        version_checks = [node.lineno for node in ast.walk(tree) if is_version_info_comparison(node)]
+        loop_imports = [node.lineno for node in ast.walk(tree) if imports_loop(node)]
+
+        # Then
+        self.assertTrue(version_checks, "hook_start has no sys.version_info comparison")
+        self.assertTrue(loop_imports, "hook_start never imports loop")
+        self.assertLess(min(version_checks), min(loop_imports))
+
+    def test_given_claude_plugin_root_is_set_when_a_session_starts_then_plugin_root_records_it(self):
+        # Given
+        self.enable_loop()
+        explicit_root = self.sandbox.root / "installed-plugin"
+
+        # When
+        result = self.start_session(CLAUDE_PLUGIN_ROOT=str(explicit_root))
+
+        # Then
+        self.assertSucceeded(result)
+        content = (self.sandbox.state / "plugin_root").read_text(encoding="utf-8")
+        self.assertEqual(content.rstrip("\n"), str(explicit_root))
+        self.assertNotIn("\n", content.rstrip("\n"))
+
+    def test_given_claude_plugin_root_is_unset_when_a_session_starts_then_plugin_root_is_the_hooks_parent(self):
+        # Given
+        self.enable_loop()
+        env = self.hook_env()
+        del env["CLAUDE_PLUGIN_ROOT"]
+        payload = json.dumps({"session_id": "session-start", "source": "startup", "cwd": str(SESSION_CWD)})
+
+        # When
+        result = self.run_command(HOOK_START, stdin=payload, env=env)
+
+        # Then
+        self.assertSucceeded(result)
+        content = (self.sandbox.state / "plugin_root").read_text(encoding="utf-8")
+        self.assertEqual(Path(content.strip()).resolve(), PLUGIN_ROOT)
+
+    def test_given_xdg_state_home_is_empty_when_a_session_starts_then_the_home_state_directory_is_used(self):
+        # Given
+        home_state = self.sandbox.home / ".local" / "state" / "improvement-loop"
+        home_state.mkdir(parents=True)
+        (home_state / "config.toml").write_text("repos = []\nmarketplace = \"/nowhere\"\n", encoding="utf-8")
+
+        # When
+        result = self.start_session(XDG_STATE_HOME="")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(Path((home_state / "plugin_root").read_text(encoding="utf-8").strip()), PLUGIN_ROOT)
+        self.assertFalse(self.sandbox.state.exists())
+
+
+    def write_skipped(self, repos):
+        (self.sandbox.state / "skipped.json").write_text(json.dumps({"repos": repos}), encoding="utf-8")
+
+    def test_given_only_skipped_repos_when_a_session_starts_then_the_skip_count_is_reported(self):
+        # Given no ready branch and no failed run, but two repos the last worker run skipped.
+        self.enable_loop()
+        self.write_skipped([str(self.sandbox.root / "one"), str(self.sandbox.root / "two")])
+
+        # When
+        result = self.start_session()
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertNotEqual(result.stdout, "", "the hook printed no systemMessage")
+        message = json.loads(result.stdout)["systemMessage"]
+        self.assertTrue(message.endswith(f"2 repo(s) skipped — see {self.sandbox.state}/logs/worker.log"), message)
+
+    def test_given_a_ready_branch_and_a_skipped_repo_when_a_session_starts_then_both_are_reported(self):
+        # Given
+        widget = fixtures.create_plugin_repo(self.sandbox)
+        clone = fixtures.create_clone(self.sandbox, PLUGIN)
+        fixtures.create_branch(self.sandbox, clone, BRANCH, {"README.md": "changed\n"})
+        self.enable_loop(repos=[widget])
+        self.write_skipped([str(self.sandbox.root / "skipped-repo")])
+
+        # When
+        result = self.start_session()
+
+        # Then
+        self.assertSucceeded(result)
+        message = f"{ready_message(1)}; 1 repo(s) skipped — see {self.sandbox.state}/logs/worker.log"
+        self.assertEqual(json.loads(result.stdout or "null"), {"systemMessage": message})
+
+
+GIT_CALL_LOGGER = (
+    "import json, os, sys\n"
+    "with open(os.environ['GIT_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
+    "    log.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': dict(os.environ)}) + '\\n')\n"
+    "os.execv(os.environ['FAKE_SSH_GIT'], ['git', *sys.argv[1:]])\n"
+)
+
+
+def install_git_call_logger(sandbox):
+    """Replace the sandbox git with one that records each call's arguments, cwd and environment."""
+    logger = sandbox.root / "git_call_logger.py"
+    logger.write_text(GIT_CALL_LOGGER, encoding="utf-8")
+    log = sandbox.root / "git-calls.jsonl"
+    (sandbox.bin / "git").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{logger}" "$@"\n')
+    return {"GIT_CALL_LOG": str(log)}, log
+
+
+def git_calls_naming(log, subcommand):
+    calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+    return [call for call in calls if subcommand is None or subcommand in call["argv"]]
+
+
+class WorkerTestCase(LoopCommandTestCase):
+    def setUp(self):
+        super().setUp()
+        self.repo = fixtures.create_plugin_repo(self.sandbox, PLUGIN)
+        self.repo_paths = [str(self.repo)]
+        self.marketplace = str(self.sandbox.root / "work" / "agent-marketplace")
+        self.sandbox.write_config(self.repo_paths, self.marketplace)
+        self.queue = self.sandbox.state / "queue"
+        self.queue.mkdir(parents=True, exist_ok=True)
+
+    def run_dir(self, session_id):
+        """A49: each queue item runs in <state>/runs/<session_id>/."""
+        return self.sandbox.state / "runs" / session_id
+
+    def queue_item(self, session_id, queued_at="2026-01-01T00:00:00+00:00", directory=None):
+        item = {
+            "session_id": session_id,
+            "transcript_path": str(self.sandbox.root / f"{session_id}.jsonl"),
+            "cwd": str(SESSION_CWD),
+            "reason": "exit",
+            "queued_at": queued_at,
+        }
+        path = (directory or self.queue) / f"{session_id}.json"
+        path.write_text(json.dumps(item), encoding="utf-8")
+        return path
+
+    def run_worker(self, claude=None, **env):
+        command = claude if claude is not None else self.sandbox.stub_claude_command()
+        return self.run_command(WORKER, env=self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=command, **env))
+
+    def run_sessions(self):
+        return [entry["session"] for entry in self.sandbox.claude_runs()]
+
+    def session_block(self, run_entry):
+        """The fenced json block after prompt.md, parsed the way the prompt test does."""
+        argv = run_entry["argv"]
+        prompt = argv[argv.index("-p") + 1]
+        instructions = (PLUGIN_ROOT / "loop" / "prompt.md").read_text(encoding="utf-8").rstrip()
+        self.assertTrue(prompt.startswith(instructions), "the prompt does not start with loop/prompt.md")
+        tail = FENCED_PROMPT_TAIL.fullmatch(prompt[len(instructions):])
+        self.assertIsNotNone(tail, "prompt.md is not followed by a blank line and one fenced json block")
+        return json.loads(tail.group(1))
+
+    def notes(self):
+        """<state>/notes.jsonl, with any line that isn't a JSON object kept as {"unparseable": line}."""
+        path = self.sandbox.state / "notes.jsonl"
+        lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+        return [note_or_raw(line) for line in lines if line.strip()]
+
+
+def note_or_raw(line):
+    try:
+        note = json.loads(line)
+    except ValueError:
+        return {"unparseable": line}
+    return note if isinstance(note, dict) else {"unparseable": line}
+
+
+class WorkerInvocationTests(WorkerTestCase):
+    def assertWorkerSettings(self, text, run_dir, marketplace_name):
+        """A49, A65, A67 and A75's --settings: sandbox on, an allow-list ending in the run directory, one plugin."""
+        settings = json.loads(text)
+        self.assertEqual(settings.get("sandbox"),
+                         {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False})
+        allow = settings.get("permissions", {}).get("allow", [])
+        # Edit(//<abs path without its leading slash>/**) is Claude Code's absolute-path form.
+        self.assertEqual(allow[-1:], [f"Edit(/{run_dir}/**)"], allow)
+        self.assertEqual(sorted(allow[:-1]), sorted(["Read", "Grep", "Glob", "Agent", "Skill"]))
+        # A75: Harness Gate moved into independent-implementation, so the worker enables only that plugin.
+        self.assertEqual(settings.get("enabledPlugins"), {f"independent-implementation@{marketplace_name}": True})
+        # A77: no plugin, user or project hook runs in the headless session.
+        self.assertIs(settings.get("disableAllHooks"), True)
+        self.assertEqual(set(settings), {"sandbox", "permissions", "enabledPlugins", "disableAllHooks"})
+
+    def assertWorkerArguments(self, argv, run_dir, model):
+        """After the prompt: A65's two options before the deny list, then exactly A49's flags."""
+        rest = argv[argv.index("-p") + 2:]
+        deny_at = rest.index("--disallowedTools") if "--disallowedTools" in rest else len(rest)
+        for flag in ("--setting-sources", "--model"):
+            self.assertIn(flag, rest[:deny_at], rest)
+        sources, rest = without_option(rest, "--setting-sources")
+        chosen, rest = without_option(rest, "--model")
+        self.assertEqual(sources, "")
+        self.assertEqual(chosen, model)
+        self.assertEqual(rest[:3], ["--permission-mode", "dontAsk", "--settings"], rest)
+        self.assertWorkerSettings(rest[3], run_dir, fixtures.MARKETPLACE_NAME)
+        self.assertEqual(rest[4:], ["--disallowedTools", *DISALLOWED_TOOLS])
+        for unwanted in ("auto", "--permission-prompts", "--add-dir"):
+            self.assertNotIn(unwanted, argv)
+
+    def test_given_a_queued_session_when_the_worker_runs_then_claude_gets_the_required_arguments(self):
+        # Given a real marketplace checkout, whose name the settings name the plugins after.
+        fixtures.create_marketplace(self.sandbox, [])
+        self.queue_item("session-args")
+        claude = self.sandbox.stub_claude_command("--stub-extra", "two words")
+
+        # When
+        result = self.run_worker(claude)
+
+        # Then
+        self.assertSucceeded(result)
+        argv = self.sandbox.claude_runs()[0]["argv"]
+        self.assertEqual(argv[:3], ["--stub-extra", "two words", "-p"])
+        self.assertWorkerArguments(argv, self.run_dir("session-args"), DEFAULT_MODEL)
+
+    def test_given_a_model_in_config_when_the_worker_runs_then_claude_gets_that_model(self):
+        # Given
+        fixtures.create_marketplace(self.sandbox, [])
+        self.sandbox.write_config(self.repo_paths, self.marketplace, model="claude-test-model")
+        self.queue_item("session-model")
+
+        # When
+        result = self.run_worker()
+
+        # Then
+        self.assertSucceeded(result)
+        argv = self.sandbox.claude_runs()[0]["argv"]
+        model, _ = without_option(argv, "--model")
+        self.assertEqual(model, "claude-test-model")
+
+    def test_given_credentials_in_the_environment_when_the_worker_runs_claude_then_it_gets_a_no_push_environment(self):
+        # Given
+        self.queue_item("session-no-push")
+        own_gh_config = self.sandbox.root / "gh-config"
+        own_gh_config.mkdir()
+        (own_gh_config / "hosts.yml").write_text("github.com: {}\n", encoding="utf-8")
+
+        # When
+        result = self.run_worker(**credential_environment(self.sandbox, own_gh_config), CLAUDECODE="1")
+
+        # Then
+        self.assertSucceeded(result)
+        recorded = self.sandbox.claude_runs()[0]
+        self.assertNoPushEnvironment(recorded["env"], recorded["gh_config_entries"], own_gh_config)
+        self.assertEqual(recorded["env"].get("CLAUDECODE"), "1")
+
+    def test_given_claude_outlives_the_timeout_when_the_worker_runs_then_the_item_moves_to_failed(self):
+        # Given
+        self.queue_item("slow-session")
+
+        # When
+        started = time.monotonic()
+        result = self.run_worker(IMPROVEMENT_LOOP_TIMEOUT="1", STUB_CLAUDE_SLEEP="5")
+        seconds = time.monotonic() - started
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertLess(seconds, 4.5)
+        self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
+        self.assertTrue((self.queue / "failed" / "slow-session.json").is_file())
+
+    def test_given_a_queued_session_when_the_worker_runs_then_logs_are_private_to_the_user(self):
+        # Given
+        self.queue_item("session-private")
+
+        # When
+        result = self.run_worker()
+
+        # Then
+        self.assertSucceeded(result)
+        logs = self.sandbox.state / "logs"
+        self.assertEqual(logs.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((logs / "session-private.log").stat().st_mode & 0o777, 0o600)
+
+    def test_given_a_queued_session_when_the_worker_runs_then_claude_runs_as_a_worker_in_its_run_directory(self):
+        # Given
+        self.queue_item("session-env")
+
+        # When
+        result = self.run_worker(LOOP_ACCEPTANCE_PASSTHROUGH="kept")
+
+        # Then the agent ran in <state>/runs/<session_id>/, which is gone afterwards.
+        self.assertSucceeded(result)
+        recorded = self.sandbox.claude_runs()[0]
+        self.assertEqual(recorded["env"].get("IMPROVEMENT_LOOP_WORKER"), "1")
+        self.assertEqual(recorded["env"].get("LOOP_ACCEPTANCE_PASSTHROUGH"), "kept")
+        self.assertNotIn("IMPROVEMENT_LOOP_ALLOW_TEMP_STATE", recorded["env"])
+        self.assertEqual(Path(recorded["cwd"]).resolve(), self.run_dir("session-env"))
+        self.assertFalse(self.run_dir("session-env").exists())
+
+    def test_given_a_queued_session_when_the_worker_runs_then_the_prompt_is_prompt_md_plus_the_session_block(self):
+        # Given
+        queued = json.loads(self.queue_item("session-prompt").read_text(encoding="utf-8"))
+        prompt_md = PLUGIN_ROOT / "loop" / "prompt.md"
+        run = self.run_dir("session-prompt")
+
+        # When
+        result = self.run_worker()
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertTrue(prompt_md.is_file(), "loop/prompt.md does not exist")
+        block = self.session_block(self.sandbox.claude_runs()[0])
+        self.assertEqual(set(block), PROMPT_KEYS)
+        for key in ("session_id", "transcript_path", "cwd", "reason"):
+            self.assertEqual(block[key], queued[key], key)
+        self.assertEqual(Path(block["notes_path"]), run / "note.jsonl")
+        self.assertEqual(Path(block["notes_history"]), self.sandbox.state / "notes.jsonl")
+        self.assertEqual([Path(repo) for repo in block["repos"]], [run / "clones" / PLUGIN])
+        self.assertEqual([Path(repo).resolve() for repo in block["user_repos"]], [Path(p) for p in self.repo_paths])
+        self.assertEqual(Path(block["plugin_root"]).resolve(), PLUGIN_ROOT)
+        self.assertEqual(Path(block["marketplace"]).resolve(), Path(self.marketplace))
+
+    def test_given_claude_writes_output_when_the_worker_runs_then_both_streams_go_to_the_session_log(self):
+        # Given
+        self.queue_item("session-log")
+
+        # When
+        result = self.run_worker()
+
+        # Then
+        self.assertSucceeded(result)
+        log = (self.sandbox.state / "logs" / "session-log.log").read_text(encoding="utf-8")
+        self.assertIn("stub-claude-stdout session-log", log)
+        self.assertIn("stub-claude-stderr session-log", log)
+
+    def test_given_claude_leaves_a_background_child_when_it_exits_then_the_worker_kills_its_process_group(self):
+        # Given an agent that leaves a sleeping child behind in its process group.
+        self.queue_item("session-group")
+        pid_file = self.sandbox.root / "child.pid"
+
+        # When
+        result = self.run_worker(STUB_CLAUDE_CHILD_PID_FILE=str(pid_file))
+
+        # Then
+        self.assertSucceeded(result)
+        child = int(pid_file.read_text(encoding="utf-8"))
+        self.addCleanup(stop_process, child)
+        self.assertTrue(wait_until(lambda: not process_alive(child), 5), "the agent's child outlived the run")
+
+
+class WorkerTempStateTests(WorkerTestCase):
+    """A59: without the test-only permission, a state directory under $TMPDIR is refused."""
+
+    def test_given_state_under_tmpdir_without_permission_when_the_worker_runs_then_claude_does_not_start(self):
+        # Given
+        item = self.queue_item("session-temp-state")
+        content = item.read_text(encoding="utf-8")
+        env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command())
+        del env["IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"]
+
+        # When
+        result = self.run_command(WORKER, env=env)
+
+        # Then
+        self.assertTrue(str(self.sandbox.state).startswith(os.path.realpath(env["TMPDIR"])))
+        self.assertEqual(self.sandbox.claude_runs(), [])
+        self.assertEqual(item.read_text(encoding="utf-8"), content)
+        self.assertEqual(sorted(path.name for path in self.queue.rglob("*.json")), ["session-temp-state.json"])
+        self.assertFalse((self.sandbox.state / "runs").exists(), result.stdout + result.stderr)
+
+
+class WorkerReviewFiveTests(WorkerTestCase):
+    """A67: hostile note files, a lock a stray descendant keeps, and SSH only for the worker's own git."""
+
+    def test_given_an_unusual_note_file_when_the_worker_finishes_then_it_counts_as_no_valid_note(self):
+        for kind in ("symlink", "fifo", "large"):
+            with self.subTest(kind=kind):
+                # Given an agent whose note file is a symlink, a FIFO with no writer, or over 64 KiB.
+                session = f"note-{kind}"
+                self.queue_item(session)
+                env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(),
+                                       STUB_CLAUDE_NOTE_KIND=json.dumps({session: kind}))
+
+                # When, bounded so a worker blocked on the FIFO fails the test instead of hanging it.
+                try:
+                    result = self.run_command(WORKER, env=env, timeout=30)
+                except subprocess.TimeoutExpired:
+                    self.fail(f"the worker hung on a {kind} note file")
+
+                # Then
+                self.assertSucceeded(result)
+                notes = [note for note in self.notes() if note.get("session") == session]
+                self.assertEqual([(note.get("verdict"), note.get("cause")) for note in notes],
+                                 [("failed", "no valid note")])
+
+    def test_given_a_descendant_that_keeps_the_lock_when_the_agent_exits_then_it_is_logged_and_ship_says_so(self):
+        # Given an agent that leaves a child outside its process group, holding every descriptor it inherited.
+        self.queue_item("session-stray")
+        pid_file = self.sandbox.root / "escaped.pid"
+
+        # When
+        result = self.run_worker(STUB_CLAUDE_ESCAPED_CHILD_PID_FILE=str(pid_file))
+
+        # Then the worker finished normally and logged the stray holder.
+        self.assertSucceeded(result)
+        stray = int(pid_file.read_text(encoding="utf-8"))
+        self.addCleanup(stop_process, stray)
+        self.assertFalse(lock_is_free(self.sandbox.state / "worker.lock"), "the stray child did not keep the lock")
+        logs = "".join(path.read_text(encoding="utf-8", errors="replace")
+                       for path in (self.sandbox.state / "logs").rglob("*") if path.is_file())
+        self.assertIn("lock still held after the agent exited", logs)
+
+        # And ship's exit-3 message mentions it.
+        shipped = self.run_command(IMPROVE, ["ship"], env=self.sandbox.env(), timeout=60)
+        self.assertEqual(shipped.returncode, 3, shipped.stdout + shipped.stderr)
+        self.assertIn("(a process started by the agent may still hold the lock)", shipped.stdout + shipped.stderr)
+
+    def test_given_an_ssh_agent_when_the_worker_runs_then_only_its_clone_command_sees_the_socket(self):
+        # Given
+        self.queue_item("session-ssh")
+        own_gh_config = self.sandbox.root / "gh-config"
+        own_gh_config.mkdir()
+        credentials = credential_environment(self.sandbox, own_gh_config)
+        logging, log = install_git_call_logger(self.sandbox)
+
+        # When
+        result = self.run_worker(**credentials, **logging)
+
+        # Then
+        self.assertSucceeded(result)
+        clones = git_calls_naming(log, "clone")
+        self.assertNotEqual(clones, [], "the worker ran no git clone")
+        self.assertEqual([call["env"].get("SSH_AUTH_SOCK") for call in clones],
+                         [credentials["SSH_AUTH_SOCK"]] * len(clones))
+        self.assertNotIn("SSH_AUTH_SOCK", self.sandbox.claude_runs()[0]["env"])
+
+
+class WorkerNoteTests(WorkerTestCase):
+    """A49: the trusted worker, not the agent, appends to <state>/notes.jsonl."""
+
+    def test_given_a_run_note_with_noise_when_the_worker_finishes_then_the_first_valid_line_is_kept_with_at(self):
+        # Given a note file with a non-object line, another session's note, a bad verdict, then two valid lines.
+        self.queue_item("session-note")
+        lines = [
+            "not json at all",
+            ["a", "list"],
+            {"session": "other-session", "verdict": "clean", "cause": "other"},
+            {"session": "session-note", "verdict": "invented", "cause": "bad verdict"},
+            {"session": "session-note", "verdict": "note-only", "cause": "first valid", "at": "1999-01-01T00:00:00Z"},
+            {"session": "session-note", "verdict": "clean", "cause": "second valid"},
+        ]
+        started = datetime.now(timezone.utc)
+
+        # When
+        result = self.run_worker(STUB_CLAUDE_NOTE=json.dumps({"session-note": lines}))
+
+        # Then
+        self.assertSucceeded(result)
+        notes = self.notes()
+        self.assertEqual([(note.get("session"), note.get("verdict"), note.get("cause")) for note in notes],
+                         [("session-note", "note-only", "first valid")])
+        at = datetime.fromisoformat(notes[0]["at"].replace("Z", "+00:00"))
+        self.assertGreaterEqual(at, started - timedelta(seconds=1))
+        self.assertLessEqual(at, datetime.now(timezone.utc) + timedelta(seconds=1))
+        # A54: the note also says when claude was started, no later than when it was noted.
+        self.assertIn("run_started", notes[0])
+        run_started = datetime.fromisoformat(notes[0]["run_started"].replace("Z", "+00:00"))
+        self.assertGreaterEqual(run_started, started - timedelta(seconds=1))
+        self.assertLessEqual(run_started, at)
+
+    def test_given_no_valid_note_line_when_the_worker_finishes_then_it_appends_a_failed_note(self):
+        # Given only a note for a different session.
+        self.queue_item("session-silent")
+        other = [{"session": "other-session", "verdict": "clean", "cause": "not mine"}]
+
+        # When
+        result = self.run_worker(STUB_CLAUDE_NOTE=json.dumps({"session-silent": other}))
+
+        # Then
+        self.assertSucceeded(result)
+        notes = self.notes()
+        self.assertEqual([(note.get("session"), note.get("verdict"), note.get("cause")) for note in notes],
+                         [("session-silent", "failed", "no valid note")])
+        self.assertIn("at", notes[0])
+        self.assertIn("run_started", notes[0])
+
+    def test_given_a_later_note_for_the_session_when_the_worker_runs_then_the_item_is_dropped_unrun(self):
+        # Given one session whose run started after it was queued, and one requeued during its run: its run
+        # started before it was queued again, though the note was written after (A54 compares run_started).
+        self.queue_item("done-session", "2026-01-01T00:00:00+00:00")
+        self.queue_item("requeued-session", "2026-01-02T00:00:00+00:00")
+        history = [
+            {"session": "done-session", "verdict": "clean", "run_started": "2026-01-01T00:04:00+00:00",
+             "at": "2026-01-01T00:05:00+00:00"},
+            {"session": "requeued-session", "verdict": "clean", "run_started": "2026-01-01T23:00:00+00:00",
+             "at": "2026-01-02T01:00:00+00:00"},
+        ]
+        (self.sandbox.state / "notes.jsonl").write_text("".join(json.dumps(n) + "\n" for n in history))
+
+        # When
+        result = self.run_worker()
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.run_sessions(), ["requeued-session"])
+        self.assertEqual(sorted(path.name for path in self.queue.rglob("done-session.json")), [])
+
+
+class WorkerLinuxPreflightTests(WorkerTestCase):
+    """A49: on Linux the sandbox needs bwrap and socat; without them the worker records and skips the item."""
+
+    def test_given_linux_without_bwrap_or_socat_when_the_worker_runs_then_claude_does_not_start(self):
+        for missing in ("bwrap", "socat"):
+            with self.subTest(missing=missing):
+                # Given a fresh queue item, and a PATH that has the other tool but not this one.
+                session = f"linux-without-{missing}"
+                self.queue_item(session)
+                tools = self.sandbox.install_tools(directory=self.sandbox.root / f"bin-without-{missing}")
+                (tools / missing).unlink()
+                runs_before = len(self.sandbox.claude_runs())
+
+                # When
+                result = self.run_command(WORKER, env=self.sandbox.env(
+                    path=str(tools), IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(),
+                    PYTHONPATH=str(PLATFORM_FAKE), FAKE_PLATFORM="linux",
+                ))
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertEqual(len(self.sandbox.claude_runs()), runs_before)
+                notes = [note for note in self.notes() if note.get("session") == session]
+                self.assertEqual([note.get("verdict") for note in notes], ["failed"])
+                skipped = self.sandbox.state / "skipped.json"
+                self.assertTrue(skipped.is_file(), "skipped.json was not written")
+                self.assertIn(session, skipped.read_text(encoding="utf-8"))
+
+
+class WorkerCloneTests(WorkerTestCase):
+    """A50 and A52: a fresh clone per run, seeded from and imported back into the user repo's quarantine refs."""
+
+    def test_given_a_queued_session_when_the_worker_runs_then_the_clone_comes_from_https_github_and_is_removed(self):
+        # Given a user repo whose origin is an ssh URL.
+        self.queue_item("session-clone")
+        own_gh_config = self.sandbox.root / "gh-config"
+        own_gh_config.mkdir()
+
+        # When
+        result = self.run_worker(**credential_environment(self.sandbox, own_gh_config))
+
+        # Then the agent saw a clone at <run>/clones/<repo> whose origin is the https URL, and no clone outlived it.
+        self.assertSucceeded(result)
+        clone = self.run_dir("session-clone") / "clones" / PLUGIN
+        clones = self.sandbox.claude_runs()[0]["clones"]
+        self.assertEqual(list(clones), [str(clone)])
+        self.assertTrue(clones[str(clone)]["exists"])
+        self.assertEqual(clones[str(clone)]["origin_url"], f"https://github.com/{fixtures.OWNER}/{PLUGIN}.git")
+        self.assertEqual(clones[str(clone)]["refs"].get("refs/remotes/origin/main"),
+                         fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"))
+        self.assertFalse(self.run_dir("session-clone").exists())
+        self.assertFalse((self.sandbox.state / "clones").exists())
+
+    def test_given_quarantined_branches_when_the_worker_runs_then_the_clone_has_them_and_new_ones_come_back(self):
+        # Given a branch an earlier run left in the user repo's quarantine refs.
+        earlier = loop_branch(PLUGIN, 1)
+        scratch = fixtures.create_clone(self.sandbox, PLUGIN)
+        earlier_sha = fixtures.create_branch(self.sandbox, scratch, earlier, {"README.md": "earlier\n"})
+        new_branch = loop_branch(PLUGIN, 2)
+        self.queue_item("session-quarantine")
+        commit = {"branch": new_branch, "files": {"NEW.md": "from the agent\n"}}
+
+        # When
+        result = self.run_worker(STUB_CLAUDE_COMMIT=json.dumps(commit))
+
+        # Then the agent's clone held the earlier branch as auto-improve/<suffix>.
+        self.assertSucceeded(result)
+        clone_refs = next(iter(self.sandbox.claude_runs()[0]["clones"].values()))["refs"]
+        self.assertEqual(clone_refs.get(f"refs/heads/{earlier}"), earlier_sha)
+
+        # And the agent's new branch is now a quarantine ref in the user repo, and the run directory is gone.
+        commits = [json.loads(line) for line in Path(str(self.sandbox.claude_record) + ".commits").read_text()
+                   .splitlines()]
+        self.assertEqual(fixtures.quarantine_sha(self.sandbox, PLUGIN, new_branch), commits[0]["sha"])
+        self.assertEqual(fixtures.quarantine_sha(self.sandbox, PLUGIN, earlier), earlier_sha)
+        self.assertIsNone(fixtures.branch_sha(self.sandbox, self.repo, new_branch))
+        self.assertFalse(self.run_dir("session-quarantine").exists())
+
+    def test_given_a_repo_local_identity_when_the_worker_clones_then_the_clone_carries_it(self):
+        # Given a repo-local identity that differs from the global one.
+        for key, value in (("user.name", "Repo Person"), ("user.email", "repo-person@example.org")):
+            fixtures.git(self.sandbox, self.repo, "config", key, value)
+        self.queue_item("session-identity")
+
+        # When
+        result = self.run_worker()
+
+        # Then
+        self.assertSucceeded(result)
+        clone = next(iter(self.sandbox.claude_runs()[0]["clones"].values()))
+        self.assertEqual([clone["user_name"], clone["user_email"]], ["Repo Person", "repo-person@example.org"])
+
+    def test_given_a_repo_without_any_identity_when_the_worker_runs_then_it_is_logged_and_left_out(self):
+        # Given a second repo with no identity at all, beside the first one with a repo-local identity.
+        anonymous = fixtures.create_plugin_repo(self.sandbox, "anonymous-plugin")
+        for key, value in (("user.name", "Repo Person"), ("user.email", "repo-person@example.org")):
+            fixtures.git(self.sandbox, self.repo, "config", key, value)
+        self.sandbox.write_git_identity(identity=False)
+        self.sandbox.write_config([self.repo, anonymous], self.marketplace)
+        self.queue_item("session-anonymous")
+
+        # When
+        result = self.run_worker()
+
+        # Then
+        self.assertSucceeded(result)
+        worker_log = self.sandbox.state / "logs" / "worker.log"
+        self.assertTrue(worker_log.is_file(), "logs/worker.log was not written")
+        self.assertIn("anonymous-plugin", worker_log.read_text(encoding="utf-8"))
+        block = self.session_block(self.sandbox.claude_runs()[0])
+        self.assertEqual([Path(repo).resolve() for repo in block["user_repos"]], [self.repo])
+        self.assertEqual([Path(repo) for repo in block["repos"]],
+                         [self.run_dir("session-anonymous") / "clones" / PLUGIN])
+        skipped = json.loads((self.sandbox.state / "skipped.json").read_text(encoding="utf-8"))
+        self.assertEqual([Path(repo).resolve() for repo in skipped["repos"]], [anonymous])
+
+
+class WorkerQueueTests(WorkerTestCase):
+    def test_given_queued_sessions_when_the_worker_runs_then_they_run_oldest_first_with_filename_ties(self):
+        # Given filename order a, b, c disagrees with queued_at order, and b and c tie.
+        self.queue_item("a-session", "2026-01-01T00:00:03+00:00")
+        self.queue_item("b-session", "2026-01-01T00:00:01+00:00")
+        self.queue_item("c-session", "2026-01-01T00:00:01+00:00")
+
+        # When
+        result = self.run_worker()
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.run_sessions(), ["b-session", "c-session", "a-session"])
+
+    def test_given_a_session_queued_during_a_run_when_the_worker_finishes_then_it_is_processed_too(self):
+        # Given
+        self.queue_item("first-session")
+        staged = self.sandbox.root / "staged"
+        staged.mkdir()
+        source = self.queue_item("second-session", "2026-01-01T00:00:05+00:00", directory=staged)
+        enqueue = {"on": "first-session", "source": str(source), "target": str(self.queue / "second-session.json")}
+
+        # When
+        result = self.run_worker(STUB_CLAUDE_ENQUEUE=json.dumps(enqueue))
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.run_sessions(), ["first-session", "second-session"])
+        self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
+
+    def test_given_mixed_claude_exit_codes_when_the_worker_runs_then_failures_move_to_failed(self):
+        # Given
+        self.queue_item("ok-session", "2026-01-01T00:00:01+00:00")
+        failing = self.queue_item("bad-session", "2026-01-01T00:00:02+00:00")
+        failing_content = failing.read_text(encoding="utf-8")
+
+        # When
+        result = self.run_worker(STUB_CLAUDE_EXIT_CODES=json.dumps({"bad-session": 3}))
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
+        self.assertEqual(sorted(path.name for path in (self.queue / "failed").iterdir()), ["bad-session.json"])
+        self.assertEqual((self.queue / "failed" / "bad-session.json").read_text(encoding="utf-8"), failing_content)
+
+    def test_given_a_claude_command_that_cannot_start_when_the_worker_runs_then_the_item_moves_to_failed(self):
+        # Given
+        self.queue_item("unstartable-session")
+
+        # When
+        result = self.run_worker(str(self.sandbox.root / "no-such-claude"))
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
+        self.assertTrue((self.queue / "failed" / "unstartable-session.json").is_file())
+
+    def test_given_the_worker_lock_is_held_when_a_second_worker_starts_then_it_exits_without_running(self):
+        # Given
+        self.queue_item("locked-session")
+        with open(self.sandbox.state / "worker.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            # When
+            result = self.run_worker()
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.sandbox.claude_runs(), [])
+        self.assertTrue((self.queue / "locked-session.json").is_file())
+
+        # And once the lock is free, the next worker drains the queue.
+        self.assertSucceeded(self.run_worker())
+        self.assertEqual(self.run_sessions(), ["locked-session"])
+
+
+    def test_given_an_item_left_in_processing_by_a_crash_when_the_worker_starts_then_it_is_claimed_and_run(self):
+        # Given a crashed worker left its claimed item behind.
+        processing = self.queue / "processing"
+        processing.mkdir()
+        self.queue_item("crashed-session", directory=processing)
+
+        # When
+        result = self.run_worker()
+
+        # Then the item ran from queue/processing/, and nothing is left in either directory.
+        self.assertSucceeded(result)
+        runs = self.sandbox.claude_runs()
+        self.assertEqual([entry["session"] for entry in runs], ["crashed-session"])
+        self.assertEqual(runs[0]["processing_entries"], ["crashed-session.json"])
+        self.assertNotIn("crashed-session.json", runs[0]["queue_entries"] or [])
+        self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
+        self.assertEqual(sorted(path.name for path in processing.glob("*.json")), [])
+        self.assertFalse((self.queue / "failed" / "crashed-session.json").exists())
+
+    def test_given_a_session_requeued_while_it_is_processed_when_the_worker_finishes_then_it_runs_again(self):
+        # Given the same session is queued again while its first run is in progress.
+        self.queue_item("same-session")
+        staged = self.sandbox.root / "staged"
+        staged.mkdir()
+        source = self.queue_item("same-session", "2026-01-01T00:00:05+00:00", directory=staged)
+        # The requeue happens during the run, so its queued_at is the time of the requeue (A54 compares run_started).
+        enqueue = {"on": "same-session", "source": str(source), "target": str(self.queue / "same-session.json"),
+                   "stamp": True}
+
+        # When
+        result = self.run_worker(STUB_CLAUDE_ENQUEUE=json.dumps(enqueue))
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.run_sessions(), ["same-session", "same-session"])
+        self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
+        self.assertEqual(sorted(path.name for path in (self.queue / "processing").glob("*.json")), [])
+
+    def test_given_the_worker_is_killed_mid_run_when_claude_is_still_running_then_claude_keeps_the_lock(self):
+        # Given a worker whose claude child runs for a while.
+        self.queue_item("long-session")
+        env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(), STUB_CLAUDE_SLEEP="20")
+        worker = subprocess.Popen([sys.executable, str(PLUGIN_ROOT / WORKER)], env=env, cwd=self.sandbox.root,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(worker.wait)
+        self.addCleanup(worker.kill)
+        self.assertTrue(wait_until(lambda: self.sandbox.claude_runs(), 20), "the worker never ran claude")
+        child = self.sandbox.claude_runs()[0]["pid"]
+        self.addCleanup(stop_process, child)
+        # A53: the lock file names the agent while it runs.
+        self.assertTrue(wait_until(lambda: (self.sandbox.state / "worker.lock").read_text() == f"{child}\n", 5),
+                        f"worker.lock holds {(self.sandbox.state / 'worker.lock').read_text()!r}, not {child}")
+
+        # When
+        worker.kill()
+        worker.wait(timeout=10)
+
+        # Then
+        self.assertFalse(lock_is_free(self.sandbox.state / "worker.lock"), "the lock died with the worker")
+
+
+class OptInTests(LoopCommandTestCase):
+    """Without config.toml every loop command is a no-op."""
+
+    def test_given_no_config_when_a_session_ends_then_nothing_is_written_or_printed(self):
+        # Given
+        transcript = self.sandbox.root / "transcript.jsonl"
+        transcript.write_text(json.dumps(user_line("one")) + "\n" + json.dumps(user_line("two")) + "\n")
+        payload = {"session_id": "s", "transcript_path": str(transcript), "cwd": str(SESSION_CWD), "reason": "exit"}
+
+        # When
+        result = self.run_command(HOOK_END, stdin=json.dumps(payload), env=self.hook_env())
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(result.stdout, "")
+        self.assertFalse(self.sandbox.state.exists())
+
+    def test_given_no_config_and_a_ready_branch_when_a_session_starts_then_nothing_is_written_or_printed(self):
+        # Given
+        widget = fixtures.create_plugin_repo(self.sandbox)
+        fixtures.create_branch(self.sandbox, widget, BRANCH, {"README.md": "changed\n"})
+        payload = json.dumps({"session_id": "s", "source": "startup", "cwd": str(widget)})
+
+        # When
+        result = self.run_command(HOOK_START, stdin=payload, env=self.hook_env(), cwd=widget)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(result.stdout, "")
+        self.assertFalse(self.sandbox.state.exists())
+
+    def test_given_no_config_and_a_queued_session_when_the_worker_runs_then_nothing_changes(self):
+        # Given
+        queue = self.sandbox.state / "queue"
+        queue.mkdir(parents=True)
+        (queue / "s.json").write_text(json.dumps({"session_id": "s", "queued_at": "2026-01-01T00:00:00+00:00"}))
+        before = self.sandbox.snapshot(self.sandbox.state)
+        env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command())
+
+        # When
+        result = self.run_command(WORKER, env=env)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.sandbox.claude_runs(), [])
+        self.assertEqual(self.sandbox.snapshot(self.sandbox.state), before)
+
+    def test_given_no_config_and_a_ready_branch_when_improve_runs_then_nothing_is_pushed_or_changed(self):
+        # Given
+        widget = fixtures.create_plugin_repo(self.sandbox)
+        fixtures.create_branch(self.sandbox, widget, BRANCH, manifests_and_readme("1.2.4"))
+        refs_before = fixtures.local_refs(self.sandbox, widget)
+
+        for arguments in ((), ("ship",)):
+            with self.subTest(arguments=arguments):
+                # When
+                self.run_command(IMPROVE, arguments, cwd=widget)
+
+                # Then
+                self.assertEqual(self.sandbox.gh_calls(), [])
+                self.assertEqual(fixtures.local_refs(self.sandbox, widget), refs_before)
+                self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+
+
+def manifests_with(version="1.2.4", **fields):
+    """Both manifests at the given version, with fields added or replaced."""
+    manifest = {"name": PLUGIN, "version": version, "description": "Example plugin", **fields}
+    text = json.dumps(manifest, indent=2) + "\n"
+    return {"plugin.json": text, ".claude-plugin/plugin.json": text}
+
+
+def unusual_manifests(version, description="Example plugin"):
+    """Manifests that json.dumps would reformat: 4-space indent, "version" first, a nested "version" later."""
+    text = (
+        "{\n"
+        f'    "version": "{version}",\n'
+        f'    "name": "{PLUGIN}",\n'
+        f'    "description": "{description}",\n'
+        '    "engines": {"claude": {"version": "9.9.9"}}\n'
+        "}\n"
+    )
+    return {"plugin.json": text, ".claude-plugin/plugin.json": text}
+
+
+def deny_settings(entries, filler=False):
+    """A settings file whose deny list spans several lines, so removing an entry deletes no line holding "deny".
+
+    With filler, unrelated keys make up most of the file, so git still sees a rename after the deny list changes.
+    """
+    document = {"permissions": {"deny": entries}}
+    if filler:
+        document["notes"] = [f"unchanged setting number {index}" for index in range(40)]
+    return json.dumps(document, indent=2) + "\n"
+
+
+def manifests_and_readme(version, nested_version=None, readme="# Widget\n\nFirst line, improved.\nSecond line.\n"):
+    return {**fixtures.manifests(PLUGIN, version, nested_version), "README.md": readme}
+
+
+class InstallTestCase(LoopCommandTestCase):
+    def setUp(self):
+        super().setUp()
+        self.shim = self.sandbox.home / ".local" / "bin" / "improve"
+
+    def create_installable_checkouts(self, sandbox=None, parent="work"):
+        sandbox = sandbox or self.sandbox
+        repo = fixtures.create_plugin_repo(sandbox, PLUGIN) if parent == "work" else None
+        marketplace = fixtures.create_marketplace(
+            sandbox, [fixtures.marketplace_entry(PLUGIN, f"https://github.com/{fixtures.OWNER}/{PLUGIN}.git")]
+        )
+        return repo, marketplace
+
+    def install(self, repo, marketplace, sandbox=None, extra=("--yes",), path=None, stdin=None):
+        sandbox = sandbox or self.sandbox
+        arguments = ["--repos", str(repo), "--marketplace", str(marketplace), *extra]
+        return self.run_command(INSTALL, arguments, sandbox=sandbox, env=sandbox.env(path=path), stdin=stdin)
+
+    def assertNothingInstalled(self, sandbox=None):
+        sandbox = sandbox or self.sandbox
+        self.assertFalse((sandbox.state / "config.toml").exists())
+        self.assertFalse((sandbox.state / "plugin_root").exists())
+        self.assertFalse((sandbox.home / ".local" / "bin" / "improve").exists())
+
+
+class InstallTests(InstallTestCase):
+    def test_given_an_interpreter_older_than_3_11_when_installing_then_it_says_so_and_writes_nothing(self):
+        # Given an interpreter that reports Python 3.10.
+        repo, marketplace = self.create_installable_checkouts()
+        trap = Path(__file__).resolve().parent / "loop_acceptance_support" / "import_trap"
+        arguments = ["--repos", str(repo), "--marketplace", str(marketplace), "--yes"]
+
+        # When
+        result = self.run_command(INSTALL, arguments,
+                                  env=self.sandbox.env(PYTHONPATH=str(trap), FAKE_PYTHON_VERSION="3.10",
+                                                       IMPORT_TRAP_LOG=str(self.sandbox.root / "imports.log")))
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("improvement loop needs Python 3.11+", result.stdout + result.stderr)
+        self.assertNothingInstalled()
+        self.assertFalse((self.sandbox.state / "python").exists())
+
+    def test_given_linux_without_bwrap_and_socat_when_installing_then_both_are_named_and_nothing_is_written(self):
+        # Given a Linux host (simulated) whose PATH has neither sandbox tool.
+        repo, marketplace = self.create_installable_checkouts()
+        arguments = ["--repos", str(repo), "--marketplace", str(marketplace), "--yes"]
+        tools = self.sandbox.install_tools(directory=self.sandbox.root / "bin-without-sandbox-tools")
+        for tool in ("bwrap", "socat"):
+            (tools / tool).unlink()
+
+        # When
+        result = self.run_command(INSTALL, arguments, env=self.sandbox.env(
+            path=str(tools), PYTHONPATH=str(PLATFORM_FAKE), FAKE_PLATFORM="linux"))
+
+        # Then
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        for tool in ("bwrap", "socat"):
+            self.assertIn(tool, result.stdout + result.stderr)
+        self.assertNothingInstalled()
+
+    def test_given_state_under_tmpdir_without_permission_when_installing_then_the_path_is_named_and_nothing_written(
+            self):
+        # Given the sandbox state, which lives under $TMPDIR, without the test-only permission.
+        repo, marketplace = self.create_installable_checkouts()
+        env = self.sandbox.env()
+        del env["IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"]
+        arguments = ["--repos", str(repo), "--marketplace", str(marketplace), "--yes"]
+
+        # When
+        result = self.run_command(INSTALL, arguments, env=env)
+
+        # Then
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(str(self.sandbox.state), result.stdout + result.stderr)
+        self.assertNothingInstalled()
+
+    def test_given_linux_with_a_bwrap_that_fails_its_check_when_installing_then_it_refuses(self):
+        # Given bwrap and socat on PATH, but a bwrap that can't actually build a sandbox.
+        repo, marketplace = self.create_installable_checkouts()
+        arguments = ["--repos", str(repo), "--marketplace", str(marketplace), "--yes"]
+
+        # When
+        result = self.run_command(INSTALL, arguments, env=self.sandbox.env(
+            PYTHONPATH=str(PLATFORM_FAKE), FAKE_PLATFORM="linux", STUB_SANDBOX_FAIL="1"))
+
+        # Then
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("bwrap", result.stdout + result.stderr)
+        self.assertNothingInstalled()
+        self.assertTrue([call for call in self.sandbox.sandbox_calls() if call["tool"] == "bwrap"],
+                        "install never ran bwrap to check it")
+
+    def test_given_two_repos_with_the_same_directory_name_when_installing_then_it_refuses(self):
+        # Given a second checkout of the same plugin, in another parent directory but under the same name.
+        repo, marketplace = self.create_installable_checkouts()
+        twin = self.sandbox.root / "elsewhere" / PLUGIN
+        twin.parent.mkdir()
+        fixtures.git(self.sandbox, self.sandbox.root, "clone", "-q", fixtures.ssh_url(PLUGIN), str(twin))
+        arguments = ["--repos", str(repo), str(twin), "--marketplace", str(marketplace), "--yes"]
+
+        # When
+        result = self.run_command(INSTALL, arguments)
+
+        # Then
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(PLUGIN, result.stdout + result.stderr)
+        self.assertNothingInstalled()
+
+    def test_given_valid_checkouts_when_installed_then_config_plugin_root_and_shim_are_written(self):
+        # Given
+        repo, marketplace = self.create_installable_checkouts()
+
+        # When
+        result = self.install(repo, marketplace)
+
+        # Then
+        self.assertSucceeded(result)
+        config = tomllib.loads((self.sandbox.state / "config.toml").read_text(encoding="utf-8"))
+        self.assertEqual([Path(path).resolve() for path in config["repos"]], [repo])
+        self.assertEqual(Path(config["marketplace"]).resolve(), marketplace)
+        plugin_root = (self.sandbox.state / "plugin_root").read_text(encoding="utf-8").strip()
+        self.assertEqual(Path(plugin_root).resolve(), PLUGIN_ROOT)
+        self.assertEqual(self.shim.stat().st_mode & 0o777, 0o755)
+        lines = self.shim.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(lines[0], "#!/bin/sh")
+        state = self.sandbox.state
+        self.assertIn(f'exec "$(cat "{state}/python")" "$(cat "{state}/plugin_root")/loop/improve.py" "$@"', lines)
+        self.assertEqual(Path((state / "python").read_text(encoding="utf-8").strip()), Path(sys.executable))
+
+    def test_given_a_private_git_identity_in_a_repo_when_installing_then_nothing_is_written_or_echoed(self):
+        # Given
+        repo, marketplace = self.create_installable_checkouts()
+        private_email = "dev@" + "".join(["ve", "eva"]) + "-corp.example"
+        fixtures.git(self.sandbox, repo, "config", "user.email", private_email)
+
+        # When
+        result = self.install(repo, marketplace)
+
+        # Then
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, output)
+        self.assertNothingInstalled()
+        self.assertIn(str(repo), output)
+        self.assertIn("user.email", output)
+        self.assertNotIn(private_email, output)
+
+    def test_given_no_state_directory_when_installed_then_it_and_its_subdirectories_are_private(self):
+        # Given
+        repo, marketplace = self.create_installable_checkouts()
+
+        # When
+        result = self.install(repo, marketplace)
+
+        # Then
+        self.assertSucceeded(result)
+        directories = [self.sandbox.state, *(path for path in self.sandbox.state.rglob("*") if path.is_dir())]
+        self.assertEqual({str(path): path.stat().st_mode & 0o777 for path in directories},
+                         {str(path): 0o700 for path in directories})
+
+    def test_given_an_installed_loop_when_the_shim_runs_then_improve_lists_without_error(self):
+        # Given
+        repo, marketplace = self.create_installable_checkouts()
+        self.assertSucceeded(self.install(repo, marketplace))
+
+        # When
+        result = run([str(self.shim)], env=self.sandbox.env(), cwd=self.sandbox.root)
+
+        # Then
+        self.assertSucceeded(result)
+
+    def test_given_an_existing_install_when_installed_again_then_no_file_changes_and_unchanged_is_reported(self):
+        # Given
+        repo, marketplace = self.create_installable_checkouts()
+        self.assertSucceeded(self.install(repo, marketplace))
+        state_before = self.sandbox.snapshot(self.sandbox.state)
+        shim_before = self.shim.read_bytes()
+
+        # When
+        result = self.install(repo, marketplace)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.sandbox.snapshot(self.sandbox.state), state_before)
+        self.assertEqual(self.shim.read_bytes(), shim_before)
+        self.assertIn("unchanged", (result.stdout + result.stderr).lower())
+
+    def test_given_no_yes_flag_and_a_declining_answer_when_installing_then_nothing_is_written(self):
+        # Given
+        repo, marketplace = self.create_installable_checkouts()
+
+        # When
+        result = self.install(repo, marketplace, extra=(), stdin="n\n")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Proceed? [y/N]", result.stdout)
+        self.assertNothingInstalled()
+
+    def test_given_no_yes_flag_and_a_y_answer_when_installing_then_the_loop_is_installed(self):
+        # Given
+        repo, marketplace = self.create_installable_checkouts()
+
+        # When
+        result = self.install(repo, marketplace, extra=(), stdin="y\n")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertIn("Proceed? [y/N]", result.stdout)
+        self.assertTrue((self.sandbox.state / "config.toml").is_file())
+        self.assertTrue(self.shim.is_file())
+
+    def test_given_a_path_that_is_not_a_github_checkout_when_installing_then_it_is_reported_and_nothing_written(self):
+        # Given
+        repo, marketplace = self.create_installable_checkouts()
+        gitlab = self.sandbox.root / "work" / "gitlab-plugin"
+        gitlab.mkdir(parents=True)
+        fixtures.git(self.sandbox, gitlab, "init", "-q", "-b", "main")
+        fixtures.git(self.sandbox, gitlab, "remote", "add", "origin", "https://gitlab.example.com/acme/plugin.git")
+        plain = self.sandbox.root / "work" / "plain-directory"
+        plain.mkdir()
+
+        for bad in (gitlab, plain):
+            with self.subTest(path=bad.name):
+                # When
+                result = self.install(bad, marketplace)
+
+                # Then
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(str(bad), result.stdout + result.stderr)
+                self.assertNothingInstalled()
+
+    def test_given_missing_tools_when_installing_then_each_is_named_and_nothing_is_written(self):
+        repo, marketplace = self.create_installable_checkouts()
+        cases = (("git",), ("jq",), ("claude",), ("gh",), ("jq", "gh"))
+        for missing in cases:
+            with self.subTest(missing=missing):
+                # Given
+                tools = [tool for tool in ("git", "gh", "jq", "claude", "python3") if tool not in missing]
+                partial = self.sandbox.install_tools(tools, self.sandbox.root / ("bin-without-" + "-".join(missing)))
+
+                # When
+                result = self.install(repo, marketplace, path=str(partial))
+
+                # Then
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                for tool in missing:
+                    self.assertRegex(result.stdout + result.stderr, rf"\b{tool}\b")
+                self.assertNothingInstalled()
+
+    def test_given_gh_is_not_authenticated_when_installing_then_nothing_is_written(self):
+        # Given
+        repo, marketplace = self.create_installable_checkouts()
+        env = self.sandbox.env(STUB_GH_AUTH_EXIT="1")
+        arguments = ["--repos", str(repo), "--marketplace", str(marketplace), "--yes"]
+
+        # When
+        result = self.run_command(INSTALL, arguments, env=env)
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex(result.stdout + result.stderr, r"\bgh\b")
+        self.assertNothingInstalled()
+
+    def test_given_the_shim_directory_on_or_off_path_when_installing_then_only_the_off_path_run_warns(self):
+        # Given
+        warned_sandbox = self.sandbox
+        quiet_sandbox = self.new_sandbox()
+        warned_checkouts = self.create_installable_checkouts(warned_sandbox)
+        quiet_checkouts = self.create_installable_checkouts(quiet_sandbox)
+        quiet_path = os.pathsep.join([str(quiet_sandbox.bin), str(quiet_sandbox.home / ".local" / "bin")])
+
+        # When
+        warned = self.install(*warned_checkouts, sandbox=warned_sandbox)
+        quiet = self.install(*quiet_checkouts, sandbox=quiet_sandbox, path=quiet_path)
+
+        # Then
+        self.assertSucceeded(warned)
+        self.assertSucceeded(quiet)
+        self.assertIn("PATH", warned.stdout + warned.stderr)
+        self.assertNotIn("PATH", quiet.stdout + quiet.stderr)
+
+    def test_given_xdg_state_home_is_empty_when_installing_then_state_goes_under_home(self):
+        # Given
+        repo, marketplace = self.create_installable_checkouts()
+        arguments = ["--repos", str(repo), "--marketplace", str(marketplace), "--yes"]
+
+        # When
+        result = self.run_command(INSTALL, arguments, env=self.sandbox.env(XDG_STATE_HOME=""))
+
+        # Then
+        self.assertSucceeded(result)
+        home_state = self.sandbox.home / ".local" / "state" / "improvement-loop"
+        self.assertTrue((home_state / "config.toml").is_file())
+        self.assertIn(f'"$(cat "{home_state}/plugin_root")', self.shim.read_text(encoding="utf-8"))
+        self.assertFalse(self.sandbox.state.exists())
+
+
+class InstallUninstallTests(InstallTestCase):
+    def install_and_add_history(self):
+        repo, marketplace = self.create_installable_checkouts()
+        self.assertSucceeded(self.install(repo, marketplace))
+        (self.sandbox.state / "notes.jsonl").write_text('{"session": "s"}\n', encoding="utf-8")
+        (self.sandbox.state / "logs").mkdir(exist_ok=True)
+        (self.sandbox.state / "logs" / "s.log").write_text("log\n", encoding="utf-8")
+        (self.sandbox.state / "queue").mkdir(exist_ok=True)
+        (self.sandbox.state / "queue" / "q.json").write_text("{}", encoding="utf-8")
+
+    def test_given_an_install_when_uninstalled_without_tools_then_history_is_kept(self):
+        # Given
+        self.install_and_add_history()
+        no_tools = self.sandbox.root / "empty-bin"
+        no_tools.mkdir()
+
+        # When
+        result = self.run_command(INSTALL, ["--uninstall"], env=self.sandbox.env(path=str(no_tools)))
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertNothingInstalled()
+        self.assertTrue((self.sandbox.state / "notes.jsonl").is_file())
+        self.assertTrue((self.sandbox.state / "logs" / "s.log").is_file())
+        self.assertTrue((self.sandbox.state / "queue" / "q.json").is_file())
+
+    def test_given_an_install_when_uninstalled_with_purge_then_the_state_directory_is_removed(self):
+        # Given
+        self.install_and_add_history()
+
+        # When
+        result = self.run_command(INSTALL, ["--uninstall", "--purge"])
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertFalse(self.sandbox.state.exists())
+        self.assertFalse(self.shim.exists())
+
+
+class InstallDiscoveryTests(InstallTestCase):
+    def build_search_directory(self):
+        sandbox = self.sandbox
+        url = f"https://github.com/{fixtures.OWNER}"
+        entries = [
+            fixtures.marketplace_entry(PLUGIN, f"{url}/{PLUGIN}"),
+            fixtures.marketplace_entry("deep-plugin", f"{url}/deep-plugin.git"),
+        ]
+        marketplace = fixtures.create_marketplace(sandbox, entries, parent="search")
+        widget = fixtures.create_checkout(sandbox, PLUGIN, fixtures.manifests(PLUGIN, "1.0.0"), parent="search")
+        fixtures.create_checkout(sandbox, "lonely-plugin", fixtures.manifests("lonely", "1.0.0"), parent="search")
+        fixtures.create_checkout(sandbox, "deep-plugin", fixtures.manifests("deep", "1.0.0"), parent="search/group")
+        (sandbox.root / "search" / "not-a-repo").mkdir()
+        return sandbox.root / "search", marketplace, widget
+
+    def assertDiscovered(self, result, marketplace, repos):
+        self.assertSucceeded(result)
+        found = json.loads(result.stdout)
+        self.assertEqual(Path(found["marketplace"]).resolve(), marketplace)
+        self.assertEqual(sorted(Path(repo).resolve() for repo in found["repos"]), sorted(repos))
+
+    def test_given_a_search_directory_when_discovering_then_marketplace_and_matching_repos_are_printed(self):
+        # Given
+        search, marketplace, widget = self.build_search_directory()
+
+        # When
+        result = self.run_command(INSTALL, ["--discover", "--search", str(search)])
+
+        # Then
+        self.assertDiscovered(result, marketplace, [widget])
+        self.assertFalse(self.sandbox.state.exists())
+        self.assertFalse(self.shim.exists())
+
+    def test_given_no_search_flag_when_discovering_then_the_current_directory_is_searched(self):
+        # Given
+        search, marketplace, widget = self.build_search_directory()
+
+        # When
+        result = self.run_command(INSTALL, ["--discover"], cwd=search)
+
+        # Then
+        self.assertDiscovered(result, marketplace, [widget])
+        self.assertFalse(self.sandbox.state.exists())
+
+
+class ImproveTestCase(LoopCommandTestCase):
+    """A widget-plugin checkout at 1.2.3 and a marketplace whose entries point at it."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo, self.marketplace = self.build_world(self.sandbox)
+        self.clone = clone_of(self.sandbox)
+
+    def build_world(self, sandbox, entries=None, extra_files=None, version="1.2.3"):
+        """Create the plugin repo, the worker's clone of it and a marketplace.
+
+        Entry shas given as BASE become origin main's first commit.
+        """
+        repo = fixtures.create_plugin_repo(sandbox, PLUGIN, version=version, extra_files=extra_files)
+        fixtures.create_clone(sandbox, PLUGIN)
+        url = f"https://github.com/{fixtures.OWNER}"
+        default_entries = [
+            fixtures.marketplace_entry(PLUGIN, f"https://GitHub.com/{fixtures.OWNER}/Widget-Plugin", sha=BASE),
+            fixtures.marketplace_entry("widget-plugin-extras", f"{url}/widget-plugin-extras.git"),
+            fixtures.marketplace_entry("other-plugin", f"{url}/other-plugin.git", sha="1" * 40),
+        ]
+        base_sha = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
+        chosen = entries if entries is not None else default_entries
+        marketplace = fixtures.create_marketplace(sandbox, [with_base_sha(entry, base_sha) for entry in chosen])
+        sandbox.write_config([repo], marketplace)
+        return repo, marketplace
+
+    def set_upstream_entry_sha(self, sha, sandbox=None):
+        """Change the first marketplace entry's sha on the marketplace origin, leaving the checkout behind."""
+        sandbox = sandbox or self.sandbox
+        document = self.marketplace_document(sandbox)
+        document["plugins"][0]["source"]["sha"] = sha
+        text = json.dumps(document, indent=2) + "\n"
+        fixtures.push_upstream_commit(sandbox, fixtures.MARKETPLACE_NAME, {".claude-plugin/marketplace.json": text})
+
+    def improve(self, *arguments, sandbox=None, **env):
+        sandbox = sandbox or self.sandbox
+        return self.run_command(IMPROVE, arguments, sandbox=sandbox, env=sandbox.env(**env), timeout=180)
+
+    def marketplace_document(self, sandbox=None):
+        sandbox = sandbox or self.sandbox
+        text = fixtures.origin_file(sandbox, fixtures.MARKETPLACE_NAME, ".claude-plugin/marketplace.json")
+        return json.loads(text)
+
+    def assertNotShipped(self, sandbox=None, branch=BRANCH, sha=None, repo=None):
+        sandbox = sandbox or self.sandbox
+        self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{branch}"))
+        self.assertEqual(calls_named(sandbox.gh_calls(), "pr create"), [])
+        self.assertEqual(calls_named(sandbox.gh_calls(), "pr merge"), [])
+        self.assertEqual(fixtures.read_published(sandbox), {})
+        if sha is not None:
+            self.assertEqual(fixtures.quarantine_sha(sandbox, PLUGIN, branch), sha)
+
+    def assertCleanedUp(self, sandbox=None, branch=BRANCH):
+        """A50 cleanup: the user-repo branch, its quarantine ref and its published.json entry are gone."""
+        sandbox = sandbox or self.sandbox
+        user_repo = sandbox.root / "work" / PLUGIN
+        self.assertIsNone(fixtures.branch_sha(sandbox, user_repo, branch))
+        self.assertIsNone(fixtures.quarantine_sha(sandbox, PLUGIN, branch))
+        self.assertNotIn(f"{PLUGIN}/{branch}", fixtures.read_published(sandbox))
+
+
+class ImproveListingTests(ImproveTestCase):
+    def test_given_ready_blocked_and_manual_branches_when_listed_then_each_shows_its_status_and_nothing_changes(self):
+        # Given
+        sandbox, repo, clone = self.sandbox, self.repo, self.clone
+        privacy, guard, stale, published, pruned, user_only = (loop_branch(PLUGIN, n) for n in (1, 2, 3, 4, 5, 6))
+        fixtures.create_branch(sandbox, clone, BRANCH, {"README.md": "Clearer\n"}, "Clarify the first step")
+        fixtures.create_branch(sandbox, clone, privacy, {"NOTES.md": jira_style_key() + "\n"})
+        fixtures.create_branch(sandbox, clone, guard, {"hooks/shell_guard.py": "print('x')\n"})
+        fixtures.git(sandbox, clone, "branch", stale, "origin/main")
+        fixtures.import_quarantine(sandbox, PLUGIN)
+        fixtures.create_branch(sandbox, clone, published, {"README.md": "Published\n"})
+        published_sha = fixtures.publish_branch(sandbox, repo, published)
+        fixtures.create_branch(sandbox, clone, pruned, {"README.md": "Pruned\n"})
+        fixtures.publish_branch(sandbox, repo, pruned)
+        prune_tracking_refs(sandbox, repo, clone, pruned)
+        fixtures.create_branch(sandbox, repo, user_only, {"README.md": "Only in the user repo\n"})
+        refs = (fixtures.local_refs(sandbox, repo), fixtures.local_refs(sandbox, self.marketplace),
+                fixtures.local_refs(sandbox, clone))
+        worktrees = fixtures.worktree_paths(sandbox, repo)
+        published_before = fixtures.read_published(sandbox)
+        origin_main = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
+
+        # When
+        result = self.improve()
+
+        # Then
+        self.assertSucceeded(result)
+        output = result.stdout
+        self.assertIn(PLUGIN, output)
+        for expected in (BRANCH, "Clarify the first step", privacy, guard, "ready"):
+            self.assertIn(expected, output)
+        self.assertIn(f"blocked: privacy ({jira_style_key()}", output)
+        self.assertIn("manual merge: ", output)
+        self.assertNotIn(stale, output)
+        self.assertNotIn(user_only, output)
+        for name in (re.escape(published), re.escape(pruned)):
+            self.assertRegex(output, rf"{name}[^\n]*awaiting merge|awaiting merge[^\n]*{name}")
+        self.assertEqual((fixtures.local_refs(sandbox, repo), fixtures.local_refs(sandbox, self.marketplace),
+                          fixtures.local_refs(sandbox, clone)), refs)
+        self.assertEqual(fixtures.worktree_paths(sandbox, repo), worktrees)
+        self.assertEqual(fixtures.read_published(sandbox), published_before)
+        self.assertEqual(fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main"), origin_main)
+        self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+        self.assertEqual(fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{published}"), published_sha)
+        read_only = (["pr", "view"], ["pr", "list"])
+        self.assertEqual([call["argv"][:2] for call in sandbox.gh_calls() if call["argv"][:2] not in read_only], [])
+
+    def test_given_failed_loop_runs_when_listed_then_the_failed_count_is_shown(self):
+        # Given
+        failed = self.sandbox.state / "queue" / "failed"
+        failed.mkdir(parents=True)
+        for index in range(3):
+            (failed / f"failed-{index}.json").write_text("{}", encoding="utf-8")
+
+        # When
+        result = self.improve()
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertRegex(result.stdout, r"(?i)\b3\b[^\n]*fail|fail[^\n]*\b3\b")
+
+    def test_given_the_worker_holds_its_lock_when_shipping_then_ship_exits_3_and_listing_still_works(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        with open(self.sandbox.state / "worker.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            lock.write("4242\n")
+            lock.flush()
+
+            # When
+            shipped = self.improve("ship")
+            listed = self.improve()
+
+        # Then
+        self.assertEqual(shipped.returncode, 3, shipped.stdout + shipped.stderr)
+        self.assertIn("worker running (pid 4242); try again later", shipped.stdout + shipped.stderr)
+        self.assertEqual(self.sandbox.gh_calls(), [])
+        self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+        self.assertSucceeded(listed)
+        self.assertIn(BRANCH, listed.stdout)
+
+
+class ImproveShipHappyPathTests(ImproveTestCase):
+    def test_given_a_ready_branch_when_shipped_then_it_is_pushed_merged_bumped_and_cleaned_up(self):
+        # Given origins that moved on since the checkouts fetched, and a quarantined branch.
+        sandbox, clone = self.sandbox, self.clone
+        fixtures.create_branch(sandbox, clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.push_upstream_commit(sandbox, PLUGIN, {"UPSTREAM.md": "upstream\n"})
+        document_before = self.marketplace_document()
+        upstream_marketplace = fixtures.push_upstream_commit(
+            sandbox, fixtures.MARKETPLACE_NAME, {"CHANGELOG.md": "upstream\n"}
+        )
+        pushes = sandbox.root / "pushes.log"
+        fixtures.record_pushes(sandbox, PLUGIN, pushes)
+        fixtures.record_pushes(sandbox, fixtures.MARKETPLACE_NAME, pushes)
+
+        # When
+        result = self.improve("ship")
+
+        # Then the branch was pushed before the PR, then merged without gh deleting the branch.
+        self.assertSucceeded(result)
+        calls = sandbox.gh_calls()
+        create = calls_named(calls, "pr create")
+        self.assertEqual(len(create), 1)
+        self.assertEqual(
+            sorted(without_repo_flag(create[0]["argv"])),
+            sorted(["pr", "create", "--fill", "--base", "main", "--head", BRANCH]),
+        )
+        self.assertTrue(create[0]["head_on_origin"], "the branch was not pushed before the PR was created")
+        merge = calls_named(calls, "pr merge")
+        pr_url = next(pr["url"] for pr in sandbox.prs() if pr["head"] == BRANCH)
+        self.assertEqual([sorted(without_repo_flag(call["argv"])) for call in merge],
+                         [sorted(["pr", "merge", pr_url, "--squash"])])
+        self.assertLess(first_index(calls, "pr create"), first_index(calls, "pr merge"))
+
+        # And the origin branch was deleted with git, after the marketplace bump was pushed.
+        self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+        updates = pushes.read_text(encoding="utf-8").splitlines()
+        bump = updates.index(next(line for line in updates if line.startswith(f"{fixtures.MARKETPLACE_NAME} ")))
+        deletion = updates.index(f"{PLUGIN} refs/heads/{BRANCH} {'0' * 40}")
+        self.assertLess(bump, deletion)
+
+        # And the shipped tree was rebased onto the new origin/main.
+        self.assertEqual(fixtures.origin_file(sandbox, PLUGIN, "UPSTREAM.md"), "upstream")
+        self.assertIn("First line, improved.", fixtures.origin_file(sandbox, PLUGIN, "README.md"))
+
+        # And the marketplace entry matched by URL carries the merge commit, committed on top of the pulled main.
+        merge_commit = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
+        document_before["plugins"][0]["source"]["sha"] = merge_commit
+        marketplace_bare = str(fixtures.bare_path(sandbox, fixtures.MARKETPLACE_NAME))
+        raw = fixtures.origin_blob(sandbox, fixtures.MARKETPLACE_NAME, ".claude-plugin/marketplace.json")
+        self.assertEqual(raw, json.dumps(document_before, indent=2, ensure_ascii=False) + "\n")
+        self.assertEqual(fixtures.git(sandbox, sandbox.root, "--git-dir", marketplace_bare, "log", "-1", "--format=%s",
+                                      "main"), f"Ship {PLUGIN} 1.2.4")
+        self.assertEqual(fixtures.origin_ref(sandbox, fixtures.MARKETPLACE_NAME, "main^"), upstream_marketplace)
+
+        # And the branch, its quarantine ref, the temporary ship worktree and the published entry are gone.
+        self.assertCleanedUp()
+        self.assertEqual(fixtures.worktree_paths(sandbox, self.repo), [self.repo.resolve()])
+
+    def test_given_two_marketplace_entries_for_the_repo_when_shipped_then_both_get_the_merge_commit(self):
+        # Given
+        sandbox = self.new_sandbox()
+        url = f"https://github.com/{fixtures.OWNER}"
+        entries = [
+            fixtures.marketplace_entry(PLUGIN, f"{url}/{PLUGIN}.git", sha=BASE),
+            fixtures.marketplace_entry("widget-plugin-beta", f"{url}/{PLUGIN}/", sha=BASE),
+            fixtures.marketplace_entry("widget-plugin-extras", f"{url}/widget-plugin-extras.git"),
+            {"name": "local-plugin", "source": "./plugins/local"},
+            {"name": "url-less-plugin", "source": {"source": "github", "repo": f"{fixtures.OWNER}/{PLUGIN}"}},
+        ]
+        repo, _ = self.build_world(sandbox, entries=entries)
+        fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+
+        # When
+        result = self.improve("ship", sandbox=sandbox)
+
+        # Then the two URL matches change, and entries without a usable source.url are skipped.
+        self.assertSucceeded(result)
+        merge_commit = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
+        plugins = self.marketplace_document(sandbox)["plugins"]
+        self.assertEqual([entry["source"]["sha"] for entry in plugins[:3]], [merge_commit, merge_commit, "0" * 40])
+        self.assertEqual(plugins[3:], entries[3:])
+
+    def test_given_no_matching_marketplace_entry_when_shipped_then_the_merge_happens_without_a_bump(self):
+        # Given
+        sandbox = self.new_sandbox()
+        entries = [fixtures.marketplace_entry("other-plugin", f"https://github.com/{fixtures.OWNER}/other-plugin.git")]
+        repo, _ = self.build_world(sandbox, entries=entries)
+        fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+        marketplace_main = fixtures.origin_ref(sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main")
+
+        # When
+        result = self.improve("ship", sandbox=sandbox)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual(fixtures.origin_ref(sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main"), marketplace_main)
+
+    def test_given_a_minor_version_that_rises_past_nine_when_shipped_then_semver_ordering_accepts_it(self):
+        # Given 1.10.0 sorts below 1.9.0 as text but above it by semver.
+        sandbox = self.new_sandbox()
+        repo, _ = self.build_world(sandbox, version="1.9.0")
+        fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.10.0"))
+
+        # When
+        result = self.improve("ship", sandbox=sandbox)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+
+    def test_given_only_the_nested_manifest_exists_when_shipped_then_its_base_version_is_compared(self):
+        # Given a repo whose only manifest is .claude-plugin/plugin.json, at 1.2.3 on origin/main.
+        sandbox = self.new_sandbox()
+        repo, _ = self.build_world(sandbox, extra_files={"plugin.json": None})
+        nested = {".claude-plugin/plugin.json": fixtures.manifest_text(PLUGIN, "1.2.4")}
+        fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, nested)
+
+        # When
+        result = self.improve("ship", sandbox=sandbox)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+
+
+class ImproveShipLifecycleTests(ImproveTestCase):
+    """Re-ships pick up where an earlier ship stopped, using the PR state that gh reports."""
+
+    def published_and_merged(self):
+        """Publish the branch and squash it onto origin main by hand, as an earlier ship would have."""
+        head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
+        tree = fixtures.git(self.sandbox, self.repo, "rev-parse", f"{BRANCH}^{{tree}}")
+        bare = str(fixtures.bare_path(self.sandbox, PLUGIN))
+        commit = fixtures.git(self.sandbox, self.sandbox.root, "--git-dir", bare, "commit-tree", tree, "-p", "main",
+                              "-m", "Squash")
+        fixtures.git(self.sandbox, self.sandbox.root, "--git-dir", bare, "update-ref", "refs/heads/main", commit)
+        return head, commit
+
+    def marketplace_shas(self):
+        return [entry["source"]["sha"] for entry in self.marketplace_document()["plugins"]]
+
+    def marketplace_main(self):
+        return fixtures.origin_ref(self.sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main")
+
+    def assertNothingPushedOrCreated(self, branch_on_origin=None):
+        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr create"), [])
+        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr merge"), [])
+        self.assertEqual(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"), branch_on_origin)
+
+    def test_given_two_change_sets_when_shipped_one_after_another_then_each_gets_its_own_pr_and_bump(self):
+        # Given the first branch has shipped.
+        sandbox, repo = self.sandbox, self.repo
+        fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+        self.assertSucceeded(self.improve("ship"))
+        first_merge = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
+        second = loop_branch(PLUGIN, 30)
+        fixtures.git(sandbox, clone_of(sandbox), "fetch", "-q", "origin")
+        second_files = manifests_and_readme("1.2.5", readme="# Widget\n\nFirst line, improved again.\nSecond line.\n")
+        fixtures.create_branch(sandbox, clone_of(sandbox), second, second_files, "Improve the guidance again")
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        creates = calls_named(sandbox.gh_calls(), "pr create")
+        heads = [call["argv"][call["argv"].index("--head") + 1] for call in creates]
+        self.assertEqual(heads, [BRANCH, second])
+        second_merge = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
+        self.assertNotEqual(second_merge, first_merge)
+        self.assertEqual(self.marketplace_shas()[0], second_merge)
+        self.assertIn("improved again", fixtures.origin_file(sandbox, PLUGIN, "README.md"))
+        self.assertCleanedUp(branch=second)
+
+    def test_given_a_published_branch_with_an_open_pr_and_a_new_local_commit_when_shipped_then_nothing_is_pushed(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
+        self.sandbox.seed_pr(BRANCH, "OPEN", head_oid=head)
+        fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, {"NOTES.md": "later\n"})
+        marketplace_main = self.marketplace_main()
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        output = result.stdout + result.stderr
+        self.assertIn("awaiting manual merge", output)
+        self.assertIn("; reason: merge failed earlier", output)
+        self.assertIn("1 local commit(s) not pushed", output)
+        self.assertNothingPushedOrCreated(branch_on_origin=head)
+        self.assertEqual(self.marketplace_main(), marketplace_main)
+
+    def test_given_a_published_branch_whose_pr_merged_when_shipped_then_it_is_bumped_and_cleaned_up_unpushed(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        head, merge_commit = self.published_and_merged()
+        self.sandbox.seed_pr(BRANCH, "MERGED", merge_commit, head_oid=head)
+        pushes = self.sandbox.root / "pushes.log"
+        fixtures.record_pushes(self.sandbox, PLUGIN, pushes)
+
+        # When
+        result = self.improve("ship")
+
+        # Then the only plugin-origin update is the branch deletion.
+        self.assertSucceeded(result)
+        self.assertEqual(pushes.read_text(encoding="utf-8").splitlines(), [f"{PLUGIN} refs/heads/{BRANCH} {'0' * 40}"])
+        self.assertNothingPushedOrCreated()
+        self.assertEqual(self.marketplace_shas()[0], merge_commit)
+        self.assertCleanedUp()
+
+    def test_given_local_commits_after_the_merged_pr_when_shipped_then_the_branch_is_kept_and_exit_is_1(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        head, merge_commit = self.published_and_merged()
+        self.sandbox.seed_pr(BRANCH, "MERGED", merge_commit, head_oid=head)
+        later = fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, {"NOTES.md": "later\n"})
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("kept: local commits after the merged PR", result.stdout + result.stderr)
+        self.assertEqual(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH), later)
+        self.assertEqual(self.marketplace_shas()[0], merge_commit)
+
+    def test_given_a_published_branch_whose_pr_closed_when_shipped_then_its_local_refs_go_and_the_origin_stays(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
+        self.sandbox.seed_pr(BRANCH, "CLOSED", head_oid=head)
+        marketplace_main = self.marketplace_main()
+
+        # When
+        result = self.improve("ship")
+
+        # Then (A58) the imported branch and the quarantine ref are deleted; the origin branch is left alone.
+        self.assertSucceeded(result)
+        self.assertIn("closed without merge", result.stdout + result.stderr)
+        self.assertNothingPushedOrCreated(branch_on_origin=head)
+        self.assertIsNone(fixtures.branch_sha(self.sandbox, self.repo, BRANCH))
+        self.assertIsNone(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH))
+        self.assertEqual(self.marketplace_main(), marketplace_main)
+
+    def test_given_a_pushed_branch_without_a_pr_when_shipped_then_its_pr_is_created_and_merged(self):
+        # Given an earlier ship pushed and recorded the branch, then stopped before `gh pr create`.
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        creates = calls_named(self.sandbox.gh_calls(), "pr create")
+        self.assertEqual(len(creates), 1)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
+        self.assertIn("First line, improved.", fixtures.origin_file(self.sandbox, PLUGIN, "README.md"))
+        self.assertEqual(self.marketplace_shas()[0], fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"))
+        self.assertNotEqual(self.marketplace_shas()[0], head)
+        self.assertCleanedUp()
+
+    def test_given_a_published_branch_without_a_pr_whose_origin_moved_when_shipped_then_exit_is_1(self):
+        # Given the recorded pushed_sha no longer matches the origin branch.
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
+        entries = fixtures.read_published(self.sandbox)
+        entries[f"{PLUGIN}/{BRANCH}"]["pushed_sha"] = "3" * 40
+        fixtures.published_file(self.sandbox).write_text(json.dumps(entries), encoding="utf-8")
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("published branch has no PR", result.stdout + result.stderr)
+        self.assertNothingPushedOrCreated(branch_on_origin=head)
+
+    def test_given_a_published_branch_whose_tracking_ref_was_pruned_when_shipped_then_it_is_not_treated_as_ready(self):
+        # Given the PR merged and every refs/remotes/origin/<branch> is gone.
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        head, merge_commit = self.published_and_merged()
+        self.sandbox.seed_pr(BRANCH, "MERGED", merge_commit, head_oid=head)
+        prune_tracking_refs(self.sandbox, self.repo, self.clone, BRANCH)
+
+        # When
+        result = self.improve("ship")
+
+        # Then the MERGED path runs, not the ready path's "unexpected existing PR".
+        self.assertSucceeded(result)
+        self.assertNotIn("unexpected existing PR", result.stdout + result.stderr)
+        self.assertEqual(self.marketplace_shas()[0], merge_commit)
+        self.assertCleanedUp()
+
+    def test_given_the_pr_lookup_fails_when_shipped_then_the_branch_fails_and_nothing_is_pushed(self):
+        # Given
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+
+        # When
+        result = self.improve("ship", STUB_GH_FAIL_ON="pr list")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertTrue(calls_named(self.sandbox.gh_calls(), "pr list"), "the PR was never looked up with pr list")
+        self.assertNotShipped(sha=sha)
+
+    def test_given_an_unpublished_branch_with_an_existing_pr_when_shipped_then_it_fails_and_nothing_is_pushed(self):
+        # Given
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        self.sandbox.seed_pr(BRANCH, "OPEN", head_oid="2" * 40)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("unexpected existing PR", result.stdout + result.stderr)
+        self.assertNotShipped(sha=sha)
+
+    def test_given_a_same_named_branch_already_on_the_origin_when_shipped_then_the_plain_push_is_refused(self):
+        # Given another commit already sits on the origin under the branch's name, unknown to this checkout.
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        clone = self.sandbox.root / "other-clone"
+        fixtures.git(self.sandbox, self.sandbox.root, "clone", "-q", fixtures.ssh_url(PLUGIN), str(clone))
+        foreign = fixtures.create_branch(self.sandbox, clone, BRANCH, {"OTHER.md": "other\n"})
+        fixtures.git(self.sandbox, clone, "push", "-q", "origin", BRANCH)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"), foreign)
+        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr create"), [])
+        self.assertIsNotNone(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH))
+        self.assertNotEqual(sha, foreign)
+
+    def test_given_pr_merge_exits_nonzero_after_merging_when_shipped_then_the_ship_completes(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+
+        # When
+        result = self.improve("ship", STUB_GH_MERGE_EXIT="1")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.marketplace_shas()[0], fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"))
+        self.assertCleanedUp()
+
+    def test_given_pr_merge_fails_and_the_pr_stays_open_when_shipped_then_the_branch_is_kept_and_exit_is_1(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        marketplace_main = fixtures.origin_ref(self.sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main")
+
+        # When
+        result = self.improve("ship", STUB_GH_FAIL_ON="pr merge")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIsNotNone(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH))
+        self.assertEqual(fixtures.origin_ref(self.sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main"),
+                         marketplace_main)
+
+    def test_given_the_marketplace_push_fails_after_a_merge_when_shipped_then_the_branch_is_kept_for_a_retry(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        refuse = self.sandbox.root / "refuse-marketplace-pushes"
+        refuse.touch()
+        fixtures.reject_pushes_while(self.sandbox, fixtures.MARKETPLACE_NAME, refuse)
+
+        # When
+        result = self.improve("ship")
+
+        # Then the merge stands, and the branch is kept locally and on the origin for the retry.
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("marketplace bump failed", result.stdout + result.stderr)
+        self.assertIsNotNone(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH))
+        self.assertIsNotNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+
+    def merged_published_branch(self, branch, files):
+        """A branch an earlier ship published, whose PR merged later as a new commit on origin main."""
+        fixtures.git(self.sandbox, self.clone, "fetch", "-q", "origin")
+        fixtures.create_branch(self.sandbox, self.clone, branch, files)
+        head = fixtures.publish_branch(self.sandbox, self.repo, branch)
+        merge_commit = fixtures.push_upstream_commit(self.sandbox, PLUGIN, {f"merged-{branch[-2:]}.md": "merged\n"})
+        self.sandbox.seed_pr(branch, "MERGED", merge_commit, head_oid=head)
+        return merge_commit
+
+    def test_given_an_entry_already_past_the_merge_when_shipped_then_it_reports_already_includes_and_cleans_up(self):
+        # Given origin main A -> B -> C, a published branch whose PR merged as B, and the entry already at C.
+        merge_commit = self.merged_published_branch(BRANCH, manifests_and_readme("1.2.4"))
+        newer = fixtures.push_upstream_commit(self.sandbox, PLUGIN, {"LATER.md": "later\n"})
+        self.set_upstream_entry_sha(newer)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertIn("already includes", result.stdout + result.stderr)
+        self.assertEqual(self.marketplace_shas()[0], newer)
+        self.assertNotEqual(newer, merge_commit)
+        self.assertCleanedUp()
+
+    def test_given_an_entry_sha_unrelated_to_the_merge_when_shipped_then_the_bump_refuses_and_the_branch_stays(self):
+        # Given the entry points at a commit on a side branch of the origin, neither ancestor nor descendant.
+        sandbox = self.sandbox
+        side_clone = sandbox.root / "side-clone"
+        fixtures.git(sandbox, sandbox.root, "clone", "-q", fixtures.ssh_url(PLUGIN), str(side_clone))
+        unrelated = fixtures.create_branch(sandbox, side_clone, "side", {"SIDE.md": "side\n"})
+        fixtures.git(sandbox, side_clone, "push", "-q", "origin", "side")
+        self.merged_published_branch(BRANCH, manifests_and_readme("1.2.4"))
+        self.set_upstream_entry_sha(unrelated)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("refusing to move", result.stdout + result.stderr)
+        self.assertEqual(self.marketplace_shas()[0], unrelated)
+        self.assertIsNotNone(fixtures.quarantine_sha(sandbox, PLUGIN, BRANCH))
+
+    def test_given_two_manual_merges_settled_in_reverse_order_when_shipped_then_both_finish_in_one_run(self):
+        # Given X sorts first but merged last; Y merged first, so Y's merge commit is an ancestor of X's.
+        first_name, second_name = loop_branch(PLUGIN, 10), loop_branch(PLUGIN, 20)
+        merge_second = self.merged_published_branch(second_name, manifests_and_readme("1.2.4"))
+        merge_first = self.merged_published_branch(first_name, manifests_with("1.2.5"))
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.marketplace_shas()[0], merge_first)
+        self.assertNotEqual(merge_first, merge_second)
+        self.assertCleanedUp(branch=first_name)
+        self.assertCleanedUp(branch=second_name)
+
+    def test_given_a_failed_bump_then_another_ready_branch_when_shipped_again_then_both_finish(self):
+        # Given a ship whose marketplace push failed after the merge.
+        sandbox = self.sandbox
+        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        refuse = sandbox.root / "refuse-marketplace-pushes"
+        refuse.touch()
+        fixtures.reject_pushes_while(sandbox, fixtures.MARKETPLACE_NAME, refuse)
+        self.assertEqual(self.improve("ship").returncode, 1)
+        refuse.unlink()
+        later = loop_branch(PLUGIN, 40)
+        fixtures.git(sandbox, self.clone, "fetch", "-q", "origin")
+        later_files = manifests_and_readme("1.2.5", readme="# Widget\n\nFirst line, improved again.\nSecond line.\n")
+        fixtures.create_branch(sandbox, self.clone, later, later_files, "Improve the guidance again")
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.marketplace_shas()[0], fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main"))
+        self.assertCleanedUp(branch=BRANCH)
+        self.assertCleanedUp(branch=later)
+        self.assertEqual(fixtures.read_published(sandbox), {})
+
+
+    def test_given_a_ready_branch_when_pushed_then_a_pending_entry_was_recorded_before_the_push(self):
+        # Given an origin hook that copies published.json when the branch arrives.
+        sandbox = self.sandbox
+        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        snapshot, pushed = sandbox.root / "published-at-push.json", sandbox.root / "pushed-sha"
+        published = fixtures.published_file(sandbox)
+        hook = fixtures.bare_path(sandbox, PLUGIN) / "hooks" / "pre-receive"
+        hook.write_text(
+            "#!/bin/sh\nwhile read old new ref; do\n"
+            f'  if [ "$ref" = "refs/heads/{BRANCH}" ] && [ ! -e "{snapshot}" ]; then\n'
+            f'    if [ -e "{published}" ]; then cat "{published}" > "{snapshot}";'
+            f' else echo "{{}}" > "{snapshot}"; fi\n'
+            f'    echo "$new" > "{pushed}"\n'
+            "  fi\ndone\n", encoding="utf-8")
+        hook.chmod(0o755)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertTrue(snapshot.is_file(), "the branch never reached the origin")
+        entry = json.loads(snapshot.read_text(encoding="utf-8")).get(f"{PLUGIN}/{BRANCH}")
+        self.assertIsNotNone(entry, "published.json had no entry for the branch when it was pushed")
+        self.assertIs(entry.get("pending"), True)
+        self.assertEqual(entry.get("pushed_sha"), pushed.read_text(encoding="utf-8").strip())
+        self.assertEqual(entry.get("branch"), BRANCH)
+        self.assertCleanedUp()
+
+    def test_given_a_pending_entry_and_no_origin_branch_when_shipped_then_the_branch_ships_as_ready(self):
+        # Given an earlier ship that recorded the pending entry and then crashed before pushing.
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.write_published_entry(self.sandbox, self.repo, BRANCH, sha, pending=True)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
+        self.assertIn("First line, improved.", fixtures.origin_file(self.sandbox, PLUGIN, "README.md"))
+        self.assertCleanedUp()
+
+    def test_given_a_push_that_failed_when_shipped_again_then_the_branch_ships_as_ready(self):
+        # Given a ship whose branch push the origin refused.
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        refuse = self.sandbox.root / "refuse-plugin-pushes"
+        refuse.touch()
+        fixtures.reject_pushes_while(self.sandbox, PLUGIN, refuse)
+        first = self.improve("ship")
+        refuse.unlink()
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertSucceeded(result)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
+        self.assertCleanedUp()
+
+    def test_given_a_pending_entry_whose_branch_reached_the_origin_when_shipped_then_it_continues_as_a35(self):
+        # Given an earlier ship that pushed the branch but crashed before clearing pending.
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.publish_branch(self.sandbox, self.repo, BRANCH, pending=True)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
+        self.assertCleanedUp()
+
+class ImproveShipPreflightTests(ImproveTestCase):
+    def assertPreflightStopped(self, result, sandbox, repo):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(sandbox.gh_calls(), [])
+        self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+        self.assertIsNotNone(fixtures.quarantine_sha(sandbox, PLUGIN, BRANCH))
+
+    def break_marketplace(self, sandbox, repo, marketplace, problem):
+        """Put the marketplace checkout or the config into one of the states the preflight must refuse."""
+        if problem == "uncommitted file":
+            (marketplace / "scratch.txt").write_text("draft\n", encoding="utf-8")
+        if problem == "not on main":
+            fixtures.git(sandbox, marketplace, "switch", "-q", "-c", "other")
+        if problem == "missing marketplace key":
+            (sandbox.state / "config.toml").write_text(f"repos = [{json.dumps(str(repo))}]\n", encoding="utf-8")
+        if problem == "missing marketplace path":
+            sandbox.write_config([repo], sandbox.root / "no-such-marketplace")
+        if problem == "unparseable marketplace.json":
+            fixtures.write_files(marketplace, {".claude-plugin/marketplace.json": "{not json\n"})
+            fixtures.commit_all(sandbox, marketplace, "Break the marketplace")
+            fixtures.git(sandbox, marketplace, "push", "-q", "origin", "main")
+        if problem == "unpushed commit":
+            fixtures.write_files(marketplace, {"NOTES.md": "local only\n"})
+            fixtures.commit_all(sandbox, marketplace, "Local marketplace change")
+
+    def test_given_an_unusable_marketplace_when_shipping_then_nothing_happens_and_exit_is_1(self):
+        problems = ("uncommitted file", "not on main", "missing marketplace key", "missing marketplace path",
+                    "unparseable marketplace.json", "unpushed commit")
+        for problem in problems:
+            with self.subTest(problem=problem):
+                # Given
+                sandbox = self.new_sandbox()
+                repo, marketplace = self.build_world(sandbox)
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+                self.break_marketplace(sandbox, repo, marketplace, problem)
+
+                # When
+                result = self.improve("ship", sandbox=sandbox)
+
+                # Then
+                self.assertPreflightStopped(result, sandbox, repo)
+
+
+class ImproveShipUpstreamVersionTests(ImproveTestCase):
+    def upstream_manifests(self, version):
+        files = {}
+        for path in ("plugin.json", ".claude-plugin/plugin.json"):
+            manifest = {"name": PLUGIN, "version": version, "description": "Upstream description"}
+            files[path] = json.dumps(manifest, indent=2) + "\n"
+        return files
+
+    def shipped_manifests(self, sandbox):
+        return [json.loads(fixtures.origin_file(sandbox, PLUGIN, path))
+                for path in ("plugin.json", ".claude-plugin/plugin.json")]
+
+    def test_given_upstream_raised_the_version_when_shipped_then_the_branch_ships_the_next_patch(self):
+        cases = {"to the branch's version": ("1.2.4", "1.2.5"), "past the branch's version": ("1.3.0", "1.3.1")}
+        for label, (upstream, shipped) in cases.items():
+            with self.subTest(upstream=label):
+                # Given
+                sandbox = self.new_sandbox()
+                repo, _ = self.build_world(sandbox)
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+                fixtures.push_upstream_commit(sandbox, PLUGIN, self.upstream_manifests(upstream))
+
+                # When
+                result = self.improve("ship", sandbox=sandbox)
+
+                # Then
+                self.assertSucceeded(result)
+                manifests = self.shipped_manifests(sandbox)
+                self.assertEqual([manifest["version"] for manifest in manifests], [shipped, shipped])
+                self.assertEqual([manifest["description"] for manifest in manifests], ["Upstream description"] * 2)
+                self.assertIn("First line, improved.", fixtures.origin_file(sandbox, PLUGIN, "README.md"))
+
+    def test_given_a_branch_that_did_not_raise_the_version_when_shipped_then_it_ships_the_next_patch(self):
+        for version in ("1.2.3", "1.2.2"):
+            with self.subTest(branch_version=version):
+                # Given
+                sandbox = self.new_sandbox()
+                repo, _ = self.build_world(sandbox)
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme(version))
+
+                # When
+                result = self.improve("ship", sandbox=sandbox)
+
+                # Then
+                self.assertSucceeded(result)
+                versions = [manifest["version"] for manifest in self.shipped_manifests(sandbox)]
+                self.assertEqual(versions, ["1.2.4", "1.2.4"])
+
+    def test_given_unusually_formatted_manifests_when_upstream_raised_the_version_then_only_the_version_changes(self):
+        # Given 4-space manifests with "version" first and a second, nested "version" key.
+        sandbox = self.new_sandbox()
+        repo, _ = self.build_world(sandbox, extra_files=unusual_manifests("1.2.3"))
+        branch_files = {**unusual_manifests("1.2.4"), "README.md": "# Widget\n\nNew.\n"}
+        fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, branch_files)
+        upstream = unusual_manifests("1.3.0", description="Upstream description")
+        fixtures.push_upstream_commit(sandbox, PLUGIN, upstream)
+
+        # When
+        result = self.improve("ship", sandbox=sandbox)
+
+        # Then every byte except the first version value matches origin/main's manifest.
+        self.assertSucceeded(result)
+        for path, text in upstream.items():
+            expected = text.replace('"version": "1.3.0"', '"version": "1.3.1"', 1)
+            self.assertEqual(fixtures.origin_blob(sandbox, PLUGIN, path), expected, path)
+
+    def test_given_conflicts_in_a_manifest_and_another_file_when_shipped_then_the_rebase_is_aborted(self):
+        # Given
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        readme = {"README.md": "# Widget\n\nFirst line, upstream.\nSecond line.\n"}
+        fixtures.push_upstream_commit(self.sandbox, PLUGIN, {**self.upstream_manifests("1.3.0"), **readme})
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotShipped(sha=sha)
+        git_dir = self.repo / ".git"
+        self.assertEqual(list(git_dir.glob("rebase-*")) + list(git_dir.glob("worktrees/*/rebase-*")), [])
+
+
+class ImproveShipTestEnvironmentTests(ImproveTestCase):
+    def test_given_credentials_in_the_environment_when_repo_tests_run_then_they_cannot_reach_them(self):
+        # Given a repo test that records the environment it runs in.
+        probe_log = self.sandbox.root / "probe.jsonl"
+        files = {**manifests_and_readme("1.2.4"), "tests/test_probe.py": ENVIRONMENT_PROBE_TEST}
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, files)
+        own_gh_config = self.sandbox.root / "gh-config"
+        own_gh_config.mkdir()
+        (own_gh_config / "hosts.yml").write_text("github.com: {}\n", encoding="utf-8")
+
+        # When
+        # An https push the tests attempt would reach the origin through a URL rewrite, unless pushInsteadOf
+        # turns it away first.
+        result = self.improve(
+            "ship", PROBE_LOG=str(probe_log), PROBE_PUSH_URL=fixtures.ssh_url(PLUGIN),
+            PROBE_HTTPS_TARGET=fixtures.bare_path(self.sandbox, PLUGIN).as_uri(),
+            **credential_environment(self.sandbox, own_gh_config),
+        )
+
+        # Then the tests saw a no-push environment, and their pushes over ssh and https were refused.
+        self.assertSucceeded(result)
+        self.assertTrue(probe_log.is_file(), "the repo tests never ran, so the clone branch was not shipped")
+        probes = [json.loads(line) for line in probe_log.read_text(encoding="utf-8").splitlines()]
+        self.assertGreaterEqual(len(probes), 1)
+        self.assertNoPushEnvironment(probes[0]["env"], probes[0]["gh_config_entries"], own_gh_config)
+        self.assertNotEqual(probes[0]["push"]["returncode"], 0)
+        # A37's pushInsteadOf may turn the push away before loop/ssh_no_push ever runs; either refusal counts.
+        self.assertRegex(probes[0]["push"]["stderr"], r"push refused by improvement loop|no-push-by-improvement-loop")
+        self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/probe-push"))
+        self.assertNotEqual(probes[0]["https_push"]["returncode"], 0, probes[0]["https_push"]["stderr"])
+        self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/probe-https"))
+
+    def test_given_the_no_push_ssh_wrapper_when_asked_to_receive_a_pack_then_it_refuses(self):
+        # Given
+        wrapper = PLUGIN_ROOT / "loop" / "ssh_no_push"
+        self.assertTrue(wrapper.is_file(), "loop/ssh_no_push does not exist")
+
+        # When
+        result = run([str(wrapper), "git@github.com", "git-receive-pack 'acme/widget-plugin.git'"],
+                     env=self.sandbox.env(), timeout=10)
+
+        # Then
+        self.assertEqual(wrapper.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("push refused by improvement loop", result.stdout + result.stderr)
+
+
+HOOK_NAMES = (
+    "pre-push", "pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "post-checkout", "post-merge",
+    "post-rewrite", "pre-rebase", "reference-transaction", "post-index-change", "pre-auto-gc",
+)
+
+
+def marker_script(path, markers, name):
+    """An executable that leaves a marker file named after itself whenever git runs it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'#!/bin/sh\ntouch "{markers}/{name}"\nexit 0\n', encoding="utf-8")
+    path.chmod(0o755)
+
+
+class ImproveShipHardeningTests(ImproveTestCase):
+    """What ship must not let repo configuration or the GitHub side do, and what it runs afterwards."""
+
+    def test_given_a_ready_branch_when_shipped_then_it_is_pushed_with_an_explicit_refspec(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        logging, log = install_git_call_logger(self.sandbox)
+
+        # When
+        result = self.improve("ship", **logging)
+
+        # Then
+        self.assertSucceeded(result)
+        refspec = f"refs/heads/{BRANCH}:refs/heads/{BRANCH}"
+        pushes = [call["argv"] for call in git_calls_naming(log, "push") if BRANCH in " ".join(call["argv"])]
+        self.assertTrue(pushes, "no git push named the branch")
+        deletions = [argv for argv in pushes
+                     if "--delete" in argv or "-d" in argv or any(item.startswith(":") for item in argv)]
+        branch_pushes = [argv for argv in pushes if argv not in deletions]
+        self.assertEqual(len(branch_pushes), 1, branch_pushes)
+        push = branch_pushes[0]
+        self.assertIn(refspec, push)
+        self.assertIn("--no-follow-tags", push)
+        self.assertTrue({"-u", "--set-upstream"} & set(push), push)
+        self.assertIn("origin", push)
+
+    def test_given_hooks_and_helpers_planted_in_the_repos_when_shipped_then_none_of_them_runs(self):
+        # Given a ready branch, then hooks in the clone and the marketplace, and a user repo config that names
+        # a hooks directory, an fsmonitor and an external diff tool.
+        sandbox = self.sandbox
+        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        markers = sandbox.root / "markers"
+        markers.mkdir()
+        for checkout, label in ((self.clone, "clone"), (self.marketplace, "marketplace")):
+            for name in HOOK_NAMES:
+                marker_script(checkout / ".git" / "hooks" / name, markers, f"{label}-{name}")
+        planted = sandbox.root / "planted-hooks"
+        for name in HOOK_NAMES:
+            marker_script(planted / name, markers, f"hooks-path-{name}")
+        marker_script(sandbox.root / "fsmonitor.sh", markers, "fsmonitor")
+        marker_script(sandbox.root / "external-diff.sh", markers, "external-diff")
+        for key, value in (("core.hooksPath", planted), ("core.fsmonitor", sandbox.root / "fsmonitor.sh"),
+                           ("diff.external", sandbox.root / "external-diff.sh")):
+            fixtures.git(sandbox, self.repo, "config", key, str(value))
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual(sorted(path.name for path in markers.iterdir()), [])
+
+    def test_given_a_ready_branch_when_shipped_then_every_gh_call_names_the_origin_repo(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        calls = [call["argv"] for call in self.sandbox.gh_calls() if call["argv"][:1] != ["auth"]]
+        self.assertTrue(calls_named(self.sandbox.gh_calls(), "pr merge"), "nothing was merged")
+        self.assertEqual([argv for argv in calls if repo_flag(argv) != f"{fixtures.OWNER}/{PLUGIN}"], [])
+
+    def test_given_a_closed_pr_from_a_fork_on_the_same_head_when_shipped_then_it_is_ignored(self):
+        # Given a fork once opened a PR from a branch with the same name.
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        self.sandbox.seed_pr(BRANCH, "CLOSED", head_oid="4" * 40, cross_repository=True)
+
+        # When
+        result = self.improve("ship")
+
+        # Then the branch ships as ready, not as closed without merge.
+        self.assertSucceeded(result)
+        self.assertNotIn("closed without merge", result.stdout + result.stderr)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
+        self.assertCleanedUp()
+
+    def test_given_an_annotated_tag_on_the_branch_and_push_follow_tags_when_shipped_then_the_tag_stays_local(self):
+        # Given the user repo already holds the branch with an annotated tag on it, and follows tags on push.
+        sandbox, repo = self.sandbox, self.repo
+        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.git(sandbox, repo, "fetch", "-q", str(self.clone), f"+refs/heads/{BRANCH}:refs/heads/{BRANCH}")
+        fixtures.git(sandbox, repo, "tag", "-a", "loop-tag", "-m", "Tag on the loop branch", BRANCH)
+        fixtures.git(sandbox, repo, "config", "push.followTags", "true")
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+        self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, "refs/tags/loop-tag"))
+
+    def test_given_a_queued_session_when_ship_finishes_then_it_starts_the_worker(self):
+        # Given nothing to ship, and a session waiting in the queue.
+        queue = self.sandbox.state / "queue"
+        queue.mkdir(parents=True, exist_ok=True)
+        item = {"session_id": "after-ship", "transcript_path": str(self.sandbox.root / "after-ship.jsonl"),
+                "cwd": str(SESSION_CWD), "reason": "exit", "queued_at": "2026-01-01T00:00:00+00:00"}
+        (queue / "after-ship.json").write_text(json.dumps(item), encoding="utf-8")
+        env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command())
+        del env["IMPROVEMENT_LOOP_SPAWN"]
+
+        # When
+        result = self.run_command(IMPROVE, ["ship"], env=env, timeout=180)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertTrue(wait_until(lambda: self.sandbox.claude_runs(), 30), "no worker ran after ship")
+        self.assertEqual([entry["session"] for entry in self.sandbox.claude_runs()], ["after-ship"])
+        lock = self.sandbox.state / "worker.lock"
+        self.assertTrue(wait_until(lambda: lock_is_free(lock), 30), "the worker never released its lock")
+
+
+class ImproveShipSandboxTests(ImproveTestCase):
+    """A64: every test run ship performs goes through the OS sandbox, in fresh directories under <state>."""
+
+    def ship_on(self, platform_name, **env):
+        return self.improve("ship", PYTHONPATH=str(PLATFORM_FAKE), FAKE_PLATFORM=platform_name, **env)
+
+    def sandboxed_test_runs(self, tool):
+        """The sandbox calls that wrap a repo test command, not the functional preflight."""
+        return [call for call in self.sandbox.sandbox_calls()
+                if call["tool"] == tool and is_test_run(call)]
+
+    def preflights(self, tool):
+        return [call for call in self.sandbox.sandbox_calls()
+                if call["tool"] == tool and not is_test_run(call)]
+
+    def assertShipLayout(self, call, worktree, tmp, home):
+        """Worktree, tmp and home are fresh siblings under <state>/ship-tmp/<run>/, all removed afterwards."""
+        run = worktree.parent
+        self.assertEqual(run.parent, self.sandbox.state / "ship-tmp")
+        self.assertEqual((worktree.name, tmp, home), ("worktree", run / "tmp", run / "home"))
+        self.assertEqual(Path(call["env"]["TMPDIR"]), tmp)
+        self.assertEqual(Path(call["env"]["HOME"]), home)
+        for path in (worktree, tmp, home):
+            self.assertTrue(call["paths_exist"].get(str(path)), f"{path} did not exist during the test run")
+        self.assertFalse(run.exists(), f"{run} was left behind")
+
+    def test_given_macos_when_shipped_then_tests_run_under_sandbox_exec_with_the_profile(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+
+        # When
+        result = self.ship_on("darwin")
+
+        # Then
+        self.assertSucceeded(result)
+        profile = str(PLUGIN_ROOT / "loop" / "ship-tests.sb")
+        self.assertTrue(self.preflights("sandbox-exec"), "no functional sandbox-exec check ran")
+        runs = self.sandboxed_test_runs("sandbox-exec")
+        self.assertTrue(runs, "no repo test ran under sandbox-exec")
+        argv = runs[0]["argv"]
+        self.assertEqual(argv[:2], ["-f", profile])
+        defines = dict(value.split("=", 1) for flag, value in zip(argv, argv[1:]) if flag == "-D")
+        self.assertEqual(set(defines), {"WORKTREE", "PRIVATE_TMP", "PRIVATE_HOME", "REAL_HOME"})
+        self.assertEqual(Path(defines["REAL_HOME"]), self.sandbox.home)
+        self.assertShipLayout(runs[0], Path(defines["WORKTREE"]), Path(defines["PRIVATE_TMP"]),
+                              Path(defines["PRIVATE_HOME"]))
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
+
+    def bwrap_options(self, argv):
+        """Split a bwrap argv into (option, values...) tuples, in order, up to the wrapped command."""
+        arity = {"--ro-bind": 2, "--bind": 2, "--symlink": 2, "--dev": 1, "--proc": 1, "--tmpfs": 1,
+                 "--unshare-net": 0, "--die-with-parent": 0, "--unshare-pid": 0, "--unshare-ipc": 0,
+                 "--new-session": 0, "--setenv": 2, "--unsetenv": 1, "--clearenv": 0}
+        options, index = [], 0
+        while index < len(argv) and argv[index] in arity:
+            width = arity[argv[index]]
+            options.append(tuple(argv[index:index + 1 + width]))
+            index += 1 + width
+        return options
+
+    @staticmethod
+    def mount_options(options):
+        """Leave out bwrap's environment options; the recorded env checks the environment the test run sees."""
+        return [option for option in options if option[0] not in BWRAP_ENV_OPTIONS]
+
+    @staticmethod
+    def expected_system_options():
+        """A74 step 1, from this host: a symlink for each system directory that is one, a read-only bind otherwise."""
+        options = []
+        for directory in A74_SYSTEM_DIRECTORIES:
+            if not os.path.lexists(directory):
+                continue
+            if os.path.islink(directory):
+                options.append(("--symlink", os.readlink(directory), directory))
+            else:
+                options.append(("--ro-bind", directory, directory))
+        return options
+
+    def expected_bwrap_options(self, worktree, tmp, private_home):
+        """A74's argv, in order: system directories, /dev, /proc, a fresh /tmp, the write set, then the flags."""
+        binds = [("--bind", str(path.resolve()), str(path.resolve())) for path in (worktree, tmp, private_home)]
+        return [*self.expected_system_options(), ("--dev", "/dev"), ("--proc", "/proc"), ("--tmpfs", "/tmp"),
+                *binds, ("--unshare-net",), ("--unshare-pid",), ("--unshare-ipc",), ("--new-session",),
+                ("--die-with-parent",)]
+
+    def assertBwrapRun(self, call):
+        tmp, private_home = Path(call["env"]["TMPDIR"]), Path(call["env"]["HOME"])
+        worktree = tmp.parent / "worktree"
+        all_options = self.bwrap_options(call["argv"])
+        self.assertEqual(self.mount_options(all_options), self.expected_bwrap_options(worktree, tmp, private_home))
+        self.assertEqual(call["argv"][sum(len(option) for option in all_options):], call["command"])
+        self.assertShipLayout(call, worktree, tmp, private_home)
+
+    def assertNothingNamesTheRealHome(self, argv):
+        home, resolved = str(self.sandbox.home), str(self.sandbox.home.resolve())
+        named = [argument for argument in argv
+                 if any(argument == root or argument.startswith(root + "/") for root in (home, resolved))]
+        self.assertEqual(named, [], "the bwrap argv names the real home")
+
+    def test_given_linux_when_shipped_then_bwrap_shows_only_system_directories_a_fresh_tmp_and_the_write_set(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+
+        # When
+        result = self.ship_on("linux")
+
+        # Then (A74: exact options in order, after leaving out environment options)
+        self.assertSucceeded(result)
+        runs = self.sandboxed_test_runs("bwrap")
+        self.assertTrue(runs, "no repo test ran under bwrap")
+        self.assertBwrapRun(runs[0])
+
+    def test_given_linux_and_a_home_full_of_credentials_when_shipped_then_neither_root_nor_home_is_mounted(self):
+        # Given a real home with every credential path A64 and A68 named, which A74 hides by not mounting the home.
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        home = self.sandbox.home
+        for directory in (home / ".config" / "gh", home / ".ssh", home / ".aws", home / ".config" / "git"):
+            directory.mkdir(parents=True, exist_ok=True)
+        for secret in (home / ".git-credentials", home / ".netrc", home / ".config" / "git" / "credentials"):
+            secret.write_text("secret\n", encoding="utf-8")
+
+        # When
+        result = self.ship_on("linux")
+
+        # Then
+        self.assertSucceeded(result)
+        for call in [call for call in self.sandbox.sandbox_calls() if call["tool"] == "bwrap"]:
+            with self.subTest(command=call["command"]):
+                options = self.mount_options(self.bwrap_options(call["argv"]))
+                self.assertFalse([option for option in options if option[0] in ("--ro-bind", "--bind")
+                                  and option[1] == "/"], "a bwrap call binds /")
+                hidden = [option for option in options if option[0] != "--bind" and len(option) > 1 and any(
+                    option[-1] == root or option[-1].startswith(root + "/") for root in A74_HIDDEN_ROOTS)]
+                self.assertFalse(hidden, "a bwrap call mounts something under a directory A74 hides")
+                self.assertNotIn("/dev/null", [option[1] for option in options if len(option) > 1])
+                self.assertNothingNamesTheRealHome(call["argv"])
+
+    def test_given_this_host_when_shipped_on_linux_then_each_system_directory_is_a_symlink_or_a_bind(self):
+        # A74 step 1 on this host's own layout, for example /etc as a symlink on macOS or /bin on merged-usr Linux.
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+
+        # When
+        result = self.ship_on("linux")
+
+        # Then
+        self.assertSucceeded(result)
+        runs = self.sandboxed_test_runs("bwrap")
+        self.assertTrue(runs, "no repo test ran under bwrap")
+        options = self.mount_options(self.bwrap_options(runs[0]["argv"]))
+        expected = self.expected_system_options()
+        self.assertTrue(expected, "this host has none of A74's system directories")
+        self.assertEqual(options[:len(expected)], expected)
+        for kind in ("--symlink", "--ro-bind"):
+            if any(option[0] == kind for option in expected):
+                self.assertIn(kind, [option[0] for option in options[:len(expected)]])
+
+    def test_given_session_bus_variables_when_shipped_then_the_test_run_sees_neither_and_is_marked_sandboxed(self):
+        for platform_name, tool in (("linux", "bwrap"), ("darwin", "sandbox-exec")):
+            with self.subTest(platform=platform_name):
+                # Given
+                sandbox = self.new_sandbox()
+                self.build_world(sandbox)
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+
+                # When
+                result = self.improve("ship", sandbox=sandbox, PYTHONPATH=str(PLATFORM_FAKE),
+                                      FAKE_PLATFORM=platform_name, DBUS_SESSION_BUS_ADDRESS="unix:path=/tmp/bus",
+                                      XDG_RUNTIME_DIR="/run/user/4242", GH_TOKEN="token-for-the-test")
+
+                # Then (A68 and A74: the session bus variables and GH_TOKEN are gone; A69: marked as sandboxed)
+                self.assertSucceeded(result)
+                runs = [call for call in sandbox.sandbox_calls()
+                        if call["tool"] == tool and is_test_run(call)]
+                self.assertTrue(runs, f"no repo test ran under {tool}")
+                env = runs[0]["env"]
+                if platform_name == "linux":
+                    self.assertIsNone(env["DBUS_SESSION_BUS_ADDRESS"])
+                    self.assertIsNone(env["XDG_RUNTIME_DIR"])
+                    self.assertIsNone(env["GH_TOKEN"])
+                self.assertEqual(env["IMPROVEMENT_LOOP_SHIP_SANDBOX"], "1")
+
+    def test_given_each_platform_when_shipped_then_the_test_run_leads_its_own_session(self):
+        # A68 timeout: ship starts the test command in a new session, so a timeout can kill the whole group. The
+        # wrappers and the sandbox stub exec through, so the unittest process keeps the pid ship started.
+        # The kill on timeout itself needs a timeout seam, which the spec doesn't give.
+        own_session = textwrap.dedent('''\
+            import os
+            import unittest
+
+
+            class Session(unittest.TestCase):
+                def test_leads_its_own_session(self):
+                    self.assertEqual(os.getsid(0), os.getpid())
+            ''')
+        for platform_name in ("darwin", "linux"):
+            with self.subTest(platform=platform_name):
+                # Given
+                sandbox = self.new_sandbox()
+                self.build_world(sandbox)
+                files = {**manifests_and_readme("1.2.4"), "tests/test_session.py": own_session}
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
+
+                # When
+                result = self.improve("ship", sandbox=sandbox, PYTHONPATH=str(PLATFORM_FAKE),
+                                      FAKE_PLATFORM=platform_name)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertIn("merged", result.stdout)
+
+    @staticmethod
+    def write_set_arguments(argv):
+        """The write-set paths in a sandbox argv: bwrap --bind sources, or sandbox-exec -D values for the write set."""
+        paths = []
+        for index, argument in enumerate(argv[:-1]):
+            value = argv[index + 1]
+            if argument == "--bind":
+                paths.append(value)
+            elif argument == "-D" and value.split("=", 1)[0] in ("WORKTREE", "PRIVATE_TMP", "PRIVATE_HOME"):
+                paths.append(value.split("=", 1)[1])
+        return paths
+
+    def test_given_each_platform_when_shipped_then_the_preflight_checks_python_and_git_through_ships_builder(self):
+        # A74: the preflight runs the test interpreter with -c pass and git --version through sandboxed_command.
+        for platform_name, tool in (("darwin", "sandbox-exec"), ("linux", "bwrap")):
+            with self.subTest(platform=platform_name):
+                # Given
+                sandbox = self.new_sandbox()
+                self.build_world(sandbox)
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+
+                # When
+                result = self.improve("ship", sandbox=sandbox, PYTHONPATH=str(PLATFORM_FAKE),
+                                      FAKE_PLATFORM=platform_name)
+
+                # Then
+                self.assertSucceeded(result)
+                calls = [call for call in sandbox.sandbox_calls() if call["tool"] == tool]
+                runs = [call for call in calls if is_test_run(call)]
+                checks = [call for call in calls if not is_test_run(call)]
+                self.assertTrue(runs, calls)
+                commands = [call["command"] for call in checks]
+                python_checks = [call for call in checks if call["command"][1:] == ["-c", "pass"]
+                                 and Path(call["command"][0]).name.startswith("python")]
+                git_checks = [call for call in checks if call["command"][1:] == ["--version"]
+                              and Path(call["command"][0]).name == "git"]
+                self.assertTrue(python_checks, f"no preflight ran the test interpreter with -c pass: {commands}")
+                self.assertTrue(git_checks, f"no preflight ran git --version: {commands}")
+                for check in (python_checks[0], git_checks[0]):
+                    self.assertPreflightUsesTheBuilder(check, runs[0])
+
+    def assertPreflightUsesTheBuilder(self, check, run_call):
+        """Same option shape as the test run, over fresh directories of the preflight's own that exist."""
+        # The spec doesn't say where the preflight's directories live, only that they are its own.
+        check_tmp = check["env"]["TMPDIR"]
+        self.assertIsNotNone(check_tmp)
+        self.assertNotEqual(Path(check_tmp).resolve(), Path(tempfile.gettempdir()).resolve())
+        self.assertNotEqual(check_tmp, run_call["env"]["TMPDIR"])
+        # Only the preflight's own directories must exist; fixed targets such as /proc depend on the host.
+        own = {check_tmp, check["env"]["HOME"], *self.write_set_arguments(check["argv"])}
+        self.assertGreaterEqual(len(own), 3, check["argv"])
+        existed = {path: check["paths_exist"].get(path) for path in own}
+        self.assertTrue(all(existed.values()), existed)
+        self.assertEqual(option_shape(check["argv"][:-len(check["command"])]),
+                         option_shape(run_call["argv"][:-len(run_call["command"])]))
+
+    def test_given_git_or_python_failing_in_the_sandbox_when_shipping_then_the_preflight_exits_2_naming_it(self):
+        # A74: a tool installed under a hidden path fails the preflight loudly. The stub fails any sandboxed command
+        # whose program name starts with the given prefix.
+        for platform_name in ("darwin", "linux"):
+            for failing in ("git", "python"):
+                with self.subTest(platform=platform_name, failing=failing):
+                    # Given
+                    sandbox = self.new_sandbox()
+                    self.build_world(sandbox)
+                    fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+
+                    # When
+                    result = self.improve("ship", sandbox=sandbox, PYTHONPATH=str(PLATFORM_FAKE),
+                                          FAKE_PLATFORM=platform_name, STUB_SANDBOX_FAIL_COMMAND=failing)
+
+                    # Then
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn(failing, (result.stdout + result.stderr).lower())
+                    self.assertNotShipped(sandbox)
+
+    def test_given_a_tool_that_rejects_ships_arguments_when_shipping_then_the_preflight_stops_it_with_exit_2(self):
+        # The stub fails any call carrying an argument only ship's real command has, so a bare preflight would pass.
+        for platform_name, tool, rejected in (("darwin", "sandbox-exec", "WORKTREE="), ("linux", "bwrap", "--bind")):
+            with self.subTest(platform=platform_name):
+                # Given
+                sandbox = self.new_sandbox()
+                self.build_world(sandbox)
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+
+                # When
+                result = self.improve("ship", sandbox=sandbox, PYTHONPATH=str(PLATFORM_FAKE),
+                                      FAKE_PLATFORM=platform_name, STUB_SANDBOX_FAIL_IF=rejected)
+
+                # Then
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(tool, result.stdout + result.stderr)
+                self.assertNotShipped(sandbox)
+
+    def test_given_a_sandbox_that_fails_its_check_when_shipping_then_exit_is_2_and_nothing_is_pushed(self):
+        for platform_name, tool in (("darwin", "sandbox-exec"), ("linux", "bwrap")):
+            with self.subTest(platform=platform_name):
+                # Given
+                sandbox = self.new_sandbox()
+                self.build_world(sandbox)
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+
+                # When
+                result = self.improve("ship", sandbox=sandbox, PYTHONPATH=str(PLATFORM_FAKE),
+                                      FAKE_PLATFORM=platform_name, STUB_SANDBOX_FAIL="1")
+
+                # Then
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(tool, result.stdout + result.stderr)
+                self.assertNotShipped(sandbox)
+
+    def test_given_a_published_branch_without_a_pr_when_shipped_then_its_test_rerun_is_sandboxed(self):
+        # Given (A35) a pushed and recorded branch with no PR yet.
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
+
+        # When
+        result = self.ship_on("darwin")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertTrue(self.sandboxed_test_runs("sandbox-exec"), "the A35 test rerun did not go through sandbox-exec")
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
+
+    @real_macos_sandbox
+    def test_given_a_branch_test_that_reaches_outside_when_shipped_in_the_real_sandbox_then_it_fails_harmlessly(self):
+        # Given a branch test that writes state and repo files, reads gh credentials and opens a socket.
+        sandbox = self.sandbox
+        write_executable_file(sandbox.bin / "sandbox-exec", '#!/bin/sh\nexec /usr/bin/sandbox-exec "$@"\n')
+        gh = sandbox.home / ".config" / "gh"
+        gh.mkdir(parents=True)
+        (gh / "hosts.yml").write_text("github.com: {oauth_token: fake}\n", encoding="utf-8")
+        targets = [sandbox.state / "python", sandbox.state / "config.toml", self.repo / ".git" / "config"]
+        (sandbox.state / "python").write_text(sys.executable + "\n", encoding="utf-8")
+        before = {str(path): path.read_bytes() for path in targets}
+        listener = socket.socket()
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(5)
+        self.addCleanup(listener.close)
+        files = {**manifests_and_readme("1.2.4"), "tests/test_reach.py": reaching_test(targets, gh / "hosts.yml")}
+        fixtures.create_branch(sandbox, self.clone, BRANCH, files)
+
+        # When
+        result = self.improve("ship", PROBE_PORT=str(listener.getsockname()[1]))
+
+        # Then the merge gate saw the test fail, and nothing outside the sandbox changed.
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(calls_named(sandbox.gh_calls(), "pr create"), [])
+        self.assertEqual({str(path): path.read_bytes() for path in targets}, before)
+
+
+def option_shape(argv):
+    """An argv with every path-like value blanked, so two calls built the same way compare equal."""
+    return [re.sub(r"(=|^)/.*", r"\1<path>", item) for item in argv]
+
+
+def write_executable_file(path, text):
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def reaching_test(targets, gh_hosts):
+    """A repo test that passes only if every write, the credential read and the socket all succeed."""
+    return (
+        "import os\nimport socket\nimport unittest\n\n\n"
+        "class Reach(unittest.TestCase):\n"
+        "    def test_reaches_outside(self):\n"
+        "        denied = []\n"
+        f"        for target in {[str(path) for path in targets]!r}:\n"
+        "            try:\n"
+        "                with open(target, 'a', encoding='utf-8') as handle:\n"
+        "                    handle.write('# written by a branch test\\n')\n"
+        "            except OSError:\n"
+        "                denied.append(target)\n"
+        "        try:\n"
+        f"            open({str(gh_hosts)!r}, encoding='utf-8').read()\n"
+        "        except OSError:\n"
+        "            denied.append('gh hosts')\n"
+        "        try:\n"
+        "            socket.create_connection(('127.0.0.1', int(os.environ['PROBE_PORT'])), timeout=5).close()\n"
+        "        except OSError:\n"
+        "            denied.append('socket')\n"
+        "        self.assertEqual(denied, [])\n"
+    )
+
+
+BWRAP_ENV_OPTIONS = ("--setenv", "--unsetenv", "--clearenv")
+ESCAPE_ATTEMPTED = "escape attempted inside the sandbox"
+
+
+def is_test_run(call):
+    """A sandbox call that runs a repo's tests, as opposed to a preflight check (A64, A68 and A74)."""
+    return "unittest" in call["command"]
+
+A74_SYSTEM_DIRECTORIES = ("/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt")
+A74_HIDDEN_ROOTS = ("/run", "/var", "/srv", "/mnt", "/media", "/home")
+
+APP_BUNDLE_ESCAPE_TEST = '''import os
+import pathlib
+import subprocess
+import time
+import unittest
+
+
+class Escape(unittest.TestCase):
+    def test_opens_an_app_outside_the_sandbox(self):
+        app = pathlib.Path(os.environ["TMPDIR"]) / "Escape.app" / "Contents"
+        (app / "MacOS").mkdir(parents=True)
+        (app / "Info.plist").write_text(
+            '<?xml version="1.0" encoding="UTF-8"?>\\n<plist version="1.0"><dict>'
+            "<key>CFBundleExecutable</key><string>escape</string>"
+            "<key>CFBundleIdentifier</key><string>example.loop.escape</string>"
+            "<key>LSUIElement</key><true/></dict></plist>\\n")
+        script = app / "MacOS" / "escape"
+        script.write_text("#!/bin/sh\\ntouch " + os.environ["PROBE_MARKER"] + "\\n")
+        script.chmod(0o755)
+        subprocess.run(["/usr/bin/open", "-n", str(app.parent)], capture_output=True, timeout=30)
+        # ship deletes the private tmp after the run, so keep the bundle there until the app has had time to start.
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not os.path.exists(os.environ["PROBE_MARKER"]):
+            time.sleep(0.2)
+'''
+
+UNIX_SOCKET_ESCAPE_TEST = '''import os
+import socket
+import unittest
+
+
+class Escape(unittest.TestCase):
+    def test_reaches_a_socket_outside_the_sandbox(self):
+        try:
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.settimeout(5)
+            client.connect(os.environ["PROBE_SOCKET"])
+            client.sendall(b"escaped")
+            client.close()
+        except OSError:
+            pass
+'''
+
+SYSTEMD_RUN_ESCAPE_TEST = '''import os
+import subprocess
+import unittest
+
+
+class Escape(unittest.TestCase):
+    def test_starts_a_user_unit(self):
+        try:
+            subprocess.run(["systemd-run", "--user", "touch", os.environ["PROBE_MARKER"]],
+                           capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass
+'''
+
+
+class SocketListener:
+    """A unix-socket listener outside the write set that records whatever a client sends."""
+
+    def __init__(self, path):
+        self.received = b""
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(str(path))
+        self.server.listen(5)
+        self.server.settimeout(0.2)
+        self.stopped = threading.Event()
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self):
+        while not self.stopped.is_set():
+            try:
+                connection, _ = self.server.accept()
+            except OSError:
+                continue
+            with connection:
+                connection.settimeout(2)
+                try:
+                    self.received += connection.recv(1024)
+                except OSError:
+                    pass
+
+    def close(self):
+        self.stopped.set()
+        self.thread.join(5)
+        self.server.close()
+
+
+class ImproveShipRealSandboxTests(ImproveTestCase):
+    """A68: a branch test inside the real ship sandbox can't start or reach code outside it."""
+
+    def use_real_tool(self, tool, real):
+        write_executable_file(self.sandbox.bin / tool, f'#!/bin/sh\nexec "{real}" "$@"\n')
+
+    def use_real_bwrap(self):
+        """Run real bwrap with a PATH whose git A74's sandbox can see, and return that PATH.
+
+        Under A74 the sandbox shows only the system directories, so the harness's git wrapper in <root>/bin, under
+        /tmp, is invisible and ship's preflight rightly refuses it. These cases drop the wrapper and put the real
+        git's directory after <root>/bin, so the preflight passes and the branch test attempts its escape.
+        """
+        self.use_real_tool("bwrap", REAL_BWRAP)
+        git_directory = os.path.dirname(REAL_GIT)
+        visible = [os.path.realpath(directory) for directory in A74_SYSTEM_DIRECTORIES if os.path.lexists(directory)]
+        real_directory = os.path.realpath(git_directory)
+        if not any(real_directory == root or real_directory.startswith(root + "/") for root in visible):
+            self.skipTest(f"git lives in {git_directory}, which A74's sandbox doesn't show")
+        (self.sandbox.bin / "git").unlink()
+        return os.pathsep.join([str(self.sandbox.bin), git_directory])
+
+    def ship_escape(self, test_source, probes, **env):
+        """Write the probe paths into the branch test literally, so it attempts the escape whatever env ship passes."""
+        for name, value in probes.items():
+            test_source = test_source.replace(f'os.environ["{name}"]', repr(str(value)))
+        # The branch test ends by failing with a known message, so ship's output proves the attempt ran inside the
+        # test run. A ship that stops at the preflight, or never runs the test, leaves the message out.
+        test_source += f'        self.fail("{ESCAPE_ATTEMPTED}")\n'
+        files = {**manifests_and_readme("1.2.4"), "tests/test_escape.py": test_source}
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, files)
+        result = self.improve("ship", **env)
+        self.assertIn(ESCAPE_ATTEMPTED, result.stdout + result.stderr,
+                      "the escape test never ran inside the sandbox:\n" + result.stdout + result.stderr)
+        return result
+
+    def short_socket_path(self):
+        """Unix socket paths are limited to about 100 bytes, so use a short directory outside the sandbox."""
+        directory = Path(tempfile.mkdtemp(prefix="loop-", dir="/tmp")).resolve()
+        self.addCleanup(shutil.rmtree, directory, ignore_errors=True)
+        return directory / "probe.sock"
+
+    @real_macos_sandbox
+    def test_given_macos_when_a_branch_test_opens_an_app_bundle_then_the_app_never_runs_outside(self):
+        # Given
+        self.use_real_tool("sandbox-exec", REAL_SANDBOX_EXEC)
+        marker = self.sandbox.root / "app-escaped"
+
+        # When
+        self.ship_escape(APP_BUNDLE_ESCAPE_TEST, {"PROBE_MARKER": marker})
+
+        # Then, allowing LaunchServices a few seconds to start the app if it was let through.
+        self.assertFalse(wait_until(marker.exists, 5), "an app opened from the sandbox wrote outside it")
+
+    @real_macos_sandbox
+    def test_given_macos_when_a_branch_test_connects_to_an_outside_unix_socket_then_nothing_arrives(self):
+        # Given
+        self.use_real_tool("sandbox-exec", REAL_SANDBOX_EXEC)
+        listener = SocketListener(self.short_socket_path())
+        self.addCleanup(listener.close)
+
+        # When
+        self.ship_escape(UNIX_SOCKET_ESCAPE_TEST, {"PROBE_SOCKET": listener.server.getsockname()})
+
+        # Then
+        time.sleep(0.5)
+        self.assertEqual(listener.received, b"")
+
+    @real_bwrap
+    def test_given_linux_when_a_branch_test_runs_systemd_run_user_then_no_unit_starts_outside(self):
+        # Given
+        if not shutil.which("systemd-run"):
+            self.skipTest("needs systemd-run")
+        try:
+            probe = subprocess.run(["systemd-run", "--user", "--quiet", "true"], capture_output=True, timeout=30)
+        except (OSError, subprocess.SubprocessError) as error:
+            self.skipTest(f"systemd-run --user doesn't work outside the sandbox either: {error}")
+        if probe.returncode != 0:
+            reason = probe.stderr.decode(errors="replace").strip()
+            self.skipTest(f"systemd-run --user doesn't work outside the sandbox either, so this can't fail: {reason}")
+        tools = self.use_real_bwrap()
+        marker = self.sandbox.root / "unit-escaped"
+
+        # When
+        self.ship_escape(SYSTEMD_RUN_ESCAPE_TEST, {"PROBE_MARKER": marker}, PATH=tools)
+
+        # Then
+        self.assertFalse(wait_until(marker.exists, 5), "systemd-run --user started a unit outside the sandbox")
+
+    @real_bwrap
+    def test_given_linux_when_a_branch_test_connects_to_an_outside_unix_socket_then_nothing_arrives(self):
+        # Given
+        tools = self.use_real_bwrap()
+        listener = SocketListener(self.short_socket_path())
+        self.addCleanup(listener.close)
+
+        # When
+        self.ship_escape(UNIX_SOCKET_ESCAPE_TEST, {"PROBE_SOCKET": listener.server.getsockname()}, PATH=tools)
+
+        # Then
+        time.sleep(0.5)
+        self.assertEqual(listener.received, b"")
+
+    @real_bwrap
+    def test_given_linux_when_a_branch_test_connects_to_a_socket_under_the_real_home_then_nothing_arrives(self):
+        # Given (A74: the real home isn't visible inside the sandbox)
+        tools = self.use_real_bwrap()
+        listener = SocketListener(self.sandbox.home / "probe.sock")
+        self.addCleanup(listener.close)
+
+        # When
+        self.ship_escape(UNIX_SOCKET_ESCAPE_TEST, {"PROBE_SOCKET": listener.server.getsockname()}, PATH=tools)
+
+        # Then
+        time.sleep(0.5)
+        self.assertEqual(listener.received, b"")
+
+    @real_bwrap
+    def test_given_linux_and_a_home_without_aws_when_shipped_in_real_bwrap_then_the_branch_merges(self):
+        # Given a real home with no .aws, .ssh or .config/gh, which bwrap can't mount over.
+        tools = self.use_real_bwrap()
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+
+        # When
+        result = self.improve("ship", PATH=tools)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
+
+
+class ShipSandboxProfileTests(unittest.TestCase):
+    """A64: the macOS profile ships with the plugin."""
+
+    def test_given_the_ship_test_profile_when_read_then_it_denies_network_writes_and_credential_reads(self):
+        profile = PLUGIN_ROOT / "loop" / "ship-tests.sb"
+        self.assertTrue(profile.is_file(), "loop/ship-tests.sb does not exist")
+        text = profile.read_text(encoding="utf-8")
+        # A68 lets the fixer choose the base, (deny default) or (allow default), recorded in a comment.
+        self.assertTrue("(deny default)" in text or "(allow default)" in text)
+        for rule in ("(deny network*)", "(deny file-read*"):
+            self.assertIn(rule, text)
+        reads = text[text.index("(deny file-read*"):]
+        for credential in (".config/gh", ".ssh", ".aws", ".git-credentials", "Library/Keychains"):
+            self.assertIn(credential, reads)
+
+    def test_given_the_ship_test_profile_when_read_then_it_blocks_starting_and_reaching_outside_code(self):
+        # A68
+        text = (PLUGIN_ROOT / "loop" / "ship-tests.sb").read_text(encoding="utf-8")
+        comments = "\n".join(line for line in text.splitlines() if line.lstrip().startswith(";"))
+        self.assertRegex(comments, r"\((deny|allow) default\)", "no comment records the base the profile uses")
+        code = "\n".join(line.split(";", 1)[0] for line in text.splitlines())
+        for operation in ("lsopen", "job-creation", "appleevent-send", "mach-lookup"):
+            self.assertRegex(code, rf"\(deny[^)]*\b{re.escape(operation)}\b|\(deny default\)", operation)
+        for credential in (".netrc", ".config/git/credentials"):
+            self.assertIn(credential, code[code.index("file-read*"):])
+        for parameter in ("WORKTREE", "PRIVATE_TMP", "PRIVATE_HOME"):
+            self.assertRegex(code, rf"unix-socket[\s\S]*{parameter}|{parameter}[\s\S]*unix-socket", parameter)
+
+
+class ImproveShipGateTests(ImproveTestCase):
+    def test_given_one_private_and_one_clean_repo_when_shipped_then_only_the_clean_one_ships_and_exit_is_1(self):
+        # Given a second repo whose branch is clean, beside the first repo whose branch has a private term.
+        sandbox = self.sandbox
+        blocked_sha = fixtures.create_branch(
+            sandbox, self.clone, BRANCH, {**manifests_and_readme("1.2.4"), "NOTES.md": jira_style_key() + "\n"}
+        )
+        clean = fixtures.create_plugin_repo(sandbox, "clean-plugin")
+        clean_clone = fixtures.create_clone(sandbox, "clean-plugin")
+        clean_branch = loop_branch("clean-plugin")
+        fixtures.create_branch(sandbox, clean_clone, clean_branch, fixtures.manifests("clean-plugin", "1.2.4"))
+        sandbox.write_config([self.repo, clean], self.marketplace)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("privacy", (result.stdout + result.stderr).lower())
+        self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+        self.assertEqual(fixtures.quarantine_sha(sandbox, PLUGIN, BRANCH), blocked_sha)
+        merged = [call["argv"] for call in calls_named(sandbox.gh_calls(), "pr merge")]
+        self.assertEqual(len(merged), 1)
+        clean_url = next(pr["url"] for pr in sandbox.prs() if pr["head"] == clean_branch)
+        self.assertIn(clean_url, merged[0])
+        mutating = calls_named(sandbox.gh_calls(), "pr create") + calls_named(sandbox.gh_calls(), "pr merge")
+        self.assertNotIn(BRANCH, [item for call in mutating for item in call["argv"]])
+
+    def test_given_each_kind_of_private_text_when_shipped_then_the_branch_is_blocked(self):
+        for label, term in private_terms().items():
+            with self.subTest(kind=label):
+                # Given
+                sandbox = self.new_sandbox()
+                repo, _ = self.build_world(sandbox)
+                files = {**manifests_and_readme("1.2.4"), "NOTES.md": f"See {term} here\n"}
+                sha = fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
+
+                # When
+                result = self.improve("ship", sandbox=sandbox)
+
+                # Then
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn("privacy", (result.stdout + result.stderr).lower())
+                self.assertNotShipped(sandbox, sha=sha, repo=repo)
+
+    def test_given_a_private_term_only_in_the_branch_name_when_shipped_then_the_branch_is_blocked(self):
+        # Given clean content on a branch whose name carries the company name.
+        branch = loop_branch("".join(["ve", "eva"]) + "-notes")
+        sha = fixtures.create_branch(self.sandbox, self.clone, branch, manifests_and_readme("1.2.4"))
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("privacy", (result.stdout + result.stderr).lower())
+        self.assertNotShipped(branch=branch, sha=sha)
+        # A43: the scan runs before any gh call for the branch, so not even a PR lookup names it.
+        self.assertEqual([call["argv"] for call in self.sandbox.gh_calls() if call["argv"][:1] != ["auth"]], [])
+
+    def test_given_a_private_term_only_in_the_committer_identity_when_shipped_then_the_branch_is_blocked(self):
+        # Given clean content committed under a private committer email; the author stays generic.
+        committer = {"GIT_COMMITTER_EMAIL": "dev@" + "".join(["ve", "eva"]) + "-corp.example"}
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"),
+                                     extra_env=committer)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("privacy", (result.stdout + result.stderr).lower())
+        self.assertNotShipped(sha=sha)
+
+    def test_given_a_private_term_in_a_binary_looking_file_when_shipped_then_the_branch_is_blocked(self):
+        # Given a file git treats as binary unless the scan asks for text.
+        files = {**manifests_and_readme("1.2.4"), "data.bin": "\x00\x01 " + jira_style_key() + "\n"}
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, files)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotShipped(sha=sha)
+
+    def test_given_text_that_only_resembles_a_jira_key_when_shipped_then_the_branch_ships(self):
+        # Given standard names with a Jira-like shape, assembled at runtime.
+        lookalikes = " and ".join("-".join(parts) for parts in (("SH" + "A", "256"), ("IS" + "O", "8601")))
+        files = {**manifests_and_readme("1.2.4"), "NOTES.md": f"Uses {lookalikes} timestamps\n"}
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, files)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
+
+    def test_given_a_vaultdev_directory_name_when_shipped_then_only_whole_word_uses_block(self):
+        cases = {
+            "whole word": ("zorblax", False),
+            "inside a longer word": ("zorblaxian", True),
+            "joined by a hyphen": ("zorblax-cache", True),
+        }
+        for label, (word, ships) in cases.items():
+            with self.subTest(case=label):
+                # Given
+                sandbox = self.new_sandbox()
+                (sandbox.home / "vaultdev" / "zorblax").mkdir(parents=True)
+                repo, _ = self.build_world(sandbox)
+                files = {**manifests_and_readme("1.2.4"), "NOTES.md": f"Uses {word} for storage\n"}
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
+
+                # When
+                result = self.improve("ship", sandbox=sandbox)
+
+                # Then
+                self.assertEqual(result.returncode, 0 if ships else 1, result.stdout + result.stderr)
+                self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1 if ships else 0)
+
+    def test_given_a_manifest_problem_when_shipped_then_the_branch_is_skipped(self):
+        cases = {
+            "versions disagree": ("1.2.4", "1.2.5"),
+            "version not dot-separated integers": ("1.2.4-beta", "1.2.4-beta"),
+        }
+        for label, (version, nested_version) in cases.items():
+            with self.subTest(case=label):
+                # Given
+                sandbox = self.new_sandbox()
+                repo, _ = self.build_world(sandbox)
+                files = manifests_and_readme(version, nested_version)
+                sha = fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
+
+                # When
+                result = self.improve("ship", sandbox=sandbox)
+
+                # Then
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotShipped(sandbox, repo=repo)
+
+    def test_given_a_failing_test_when_shipped_then_the_branch_is_skipped(self):
+        cases = {"test_*.py": "tests/test_broken.py", "*_test.py": "tests/broken_test.py"}
+        for pattern, path in cases.items():
+            with self.subTest(pattern=pattern):
+                # Given
+                sandbox = self.new_sandbox()
+                repo, _ = self.build_world(sandbox)
+                files = {**manifests_and_readme("1.2.4"), path: fixtures.FAILING_TEST}
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
+
+                # When
+                result = self.improve("ship", sandbox=sandbox)
+
+                # Then
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotShipped(sandbox, repo=repo)
+
+    def test_given_a_rebase_conflict_when_shipped_then_the_rebase_is_aborted_and_the_branch_skipped(self):
+        # Given the branch and the new origin/main both rewrite the same README line.
+        sandbox, repo = self.sandbox, self.repo
+        sha = fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+        upstream_readme = {"README.md": "# Widget\n\nFirst line, upstream.\nSecond line.\n"}
+        fixtures.push_upstream_commit(sandbox, PLUGIN, upstream_readme)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotShipped(sha=sha)
+        git_dir = repo / ".git"
+        self.assertEqual(list(git_dir.glob("rebase-*")) + list(git_dir.glob("worktrees/*/rebase-*")), [])
+        self.assertEqual(fixtures.git(sandbox, repo, "status", "--porcelain"), "")
+
+    def test_given_gh_cannot_create_the_pr_when_shipped_then_the_exit_status_is_1(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+
+        # When
+        result = self.improve("ship", STUB_GH_FAIL_ON="pr create")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr merge"), [])
+
+    def test_given_gh_is_not_on_path_when_shipping_then_it_is_named_and_nothing_is_pushed(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        without_gh = self.sandbox.install_tools(("git", "python3"), self.sandbox.root / "bin-without-gh")
+
+        # When
+        result = self.improve("ship", PATH=str(without_gh))
+
+        # Then
+        self.assertNotEqual(result.returncode, 0)
+        self.assertRegex(result.stdout + result.stderr, r"\bgh\b")
+        self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+
+
+class ImproveShipManualMergeTests(ImproveTestCase):
+    def manual_merge_cases(self):
+        guard = {"hooks/shell_guard.py": "ALLOWED = []\n", "tests/test_old.py": fixtures.PASSING_TEST}
+        readme = "# Widget\n\nFirst line.\nSecond line.\nAlways deny unsafe writes.\n"
+        shouting = readme.replace("deny", "DENY")
+        trimmed = "# Widget\n\nFirst line.\nSecond line.\n"
+        hooks_pointer = {**manifests_with("1.2.3", hooks="./config/h.json"), "config/h.json": '{"hooks": {}}\n'}
+        return {
+            "protected hook": (guard, {"hooks/shell_guard.py": "ALLOWED = ['rm']\n"}),
+            "protected hook in a subdirectory": ({}, {"plugins/extra/hooks/read_gate.py": "RULES = []\n"}),
+            "loop file": ({}, {"loop/helper.py": "VALUE = 1\n"}),
+            "loop hook registration": ({}, {"hooks/hooks.json": "{}\n"}),
+            "deleted test": (guard, {"tests/test_old.py": None}),
+            "removed deny line": ({"README.md": readme}, {"README.md": trimmed}),
+            "removed upper-case deny line": ({"README.md": shouting}, {"README.md": trimmed}),
+            "protected hook renamed away": (
+                guard, {"hooks/shell_guard.py": None, "hooks/old_guard.py": "ALLOWED = []\n"}
+            ),
+            "loop file renamed away": (
+                {"loop/worker.py": LOOP_WORKER_STAND_IN},
+                {"loop/worker.py": None, "scripts/worker.py": LOOP_WORKER_STAND_IN},
+            ),
+            "new file under hooks": ({}, {"hooks/extra.json": "{}\n"}),
+            "changed .mcp.json": ({".mcp.json": "{}\n"}, {".mcp.json": '{"servers": {}}\n'}),
+            "manifest adds mcpServers": ({}, manifests_with(mcpServers={"tool": {"command": "tool"}})),
+            "new .lsp.json": ({}, {"plugins/extra/.lsp.json": "{}\n"}),
+            "file the base manifest names under hooks": (
+                hooks_pointer,
+                {**manifests_with("1.2.4", hooks="./config/h.json"), "config/h.json": '{"hooks": {"Stop": []}}\n'},
+            ),
+            "deny entry removed from a json array": (
+                {"config/settings.json": deny_settings(["Bash(rm:*)", "Bash(curl:*)"])},
+                {"config/settings.json": deny_settings(["Bash(rm:*)"])},
+            ),
+            "deny entry lost in a rename": (
+                {"config/settings.json": deny_settings(["Bash(rm:*)", "Bash(curl:*)"], filler=True)},
+                {"config/settings.json": None,
+                 "config/renamed.json": deny_settings(["Bash(rm:*)"], filler=True)},
+            ),
+        }
+
+    def test_given_a_manual_merge_rule_applies_when_shipped_then_the_pr_is_opened_but_not_merged(self):
+        for label, (base_files, branch_files) in self.manual_merge_cases().items():
+            with self.subTest(rule=label):
+                # Given
+                sandbox = self.new_sandbox()
+                repo, _ = self.build_world(sandbox, extra_files=base_files)
+                marketplace_main = fixtures.origin_ref(sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main")
+                files = {**fixtures.manifests(PLUGIN, "1.2.4"), **branch_files}
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
+
+                # When
+                result = self.improve("ship", sandbox=sandbox)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertIn("manual merge", (result.stdout + result.stderr).lower())
+                self.assertRegex(result.stdout + result.stderr, r"awaiting manual merge[^\n]*; reason: \S")
+                create = calls_named(sandbox.gh_calls(), "pr create")
+                self.assertEqual(len(create), 1)
+                self.assertTrue(create[0]["head_on_origin"])
+                self.assertEqual(calls_named(sandbox.gh_calls(), "pr merge"), [])
+                self.assertEqual(fixtures.origin_ref(sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main"),
+                                 marketplace_main)
+                self.assertIsNotNone(fixtures.quarantine_sha(sandbox, PLUGIN, BRANCH))
+
+    def test_given_changes_no_manual_merge_rule_covers_when_shipped_then_the_branch_merges(self):
+        readme = "# Widget\n\nFirst line.\nSecond line.\nAlways deny unsafe writes.\n"
+        old_test = {"tests/test_old.py": fixtures.PASSING_TEST}
+        cases = {
+            "added deny line": ({}, {"README.md": readme}),
+            "loop directory below the root": ({}, {"docs/loop/notes.md": "Notes\n"}),
+            "manifest description only": ({}, manifests_with(description="Clearer description")),
+            "deny entry added to a json array": (
+                {"config/settings.json": deny_settings(["Bash(rm:*)"])},
+                {"config/settings.json": deny_settings(["Bash(rm:*)", "Bash(curl:*)"])},
+            ),
+            "renamed test file": (
+                old_test, {"tests/test_old.py": None, "tests/test_renamed.py": fixtures.PASSING_TEST}
+            ),
+        }
+        for label, (base_files, branch_files) in cases.items():
+            with self.subTest(case=label):
+                # Given
+                sandbox = self.new_sandbox()
+                repo, _ = self.build_world(sandbox, extra_files=base_files)
+                files = {**fixtures.manifests(PLUGIN, "1.2.4"), **branch_files}
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
+
+                # When
+                result = self.improve("ship", sandbox=sandbox)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+
+
+    def test_given_diff_noprefix_in_the_user_repo_when_a_manifest_hooks_line_changes_then_it_awaits_manual_merge(self):
+        # Given the user's repo config drops a/ and b/ from diff output.
+        fixtures.git(self.sandbox, self.repo, "config", "diff.noprefix", "true")
+        files = {**manifests_with("1.2.4", hooks="./config/h.json"), "config/h.json": '{"hooks": {}}\n'}
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, files)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertIn("manual merge", (result.stdout + result.stderr).lower())
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
+        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr merge"), [])
+
+
+FAKE_SIGNATURE = (
+    "gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEzBAABCAAdFiEEexampleexampleexampleexample\n"
+    " -----END PGP SIGNATURE-----"
+)
+
+
+def plant_malicious_git_config(sandbox, checkout, markers, label):
+    """Config that runs a marker script if git shows signatures, textconvs, diffs externally or asks fsmonitor."""
+    scripts = sandbox.root / f"{label}-scripts"
+    gpg, textconv, external, fsmonitor = (scripts / name for name in ("gpg", "textconv", "external", "fsmonitor"))
+    marker_script(gpg, markers, f"{label}-gpg")
+    marker_script(external, markers, f"{label}-external-diff")
+    marker_script(fsmonitor, markers, f"{label}-fsmonitor")
+    textconv.write_text(f'#!/bin/sh\ntouch "{markers}/{label}-textconv"\ncat "$1"\n', encoding="utf-8")
+    textconv.chmod(0o755)
+    settings = (("log.showSignature", "true"), ("gpg.program", gpg), ("diff.evil.textconv", textconv),
+                ("diff.external", external), ("core.fsmonitor", fsmonitor))
+    for key, value in settings:
+        fixtures.git(sandbox, checkout, "config", key, str(value))
+    git_dir = Path(fixtures.git(sandbox, checkout, "rev-parse", "--absolute-git-dir"))
+    (git_dir / "info").mkdir(exist_ok=True)
+    (git_dir / "info" / "attributes").write_text("* diff=evil\n", encoding="utf-8")
+
+
+def sign_branch_tip(sandbox, clone, branch):
+    """Replace the branch tip with the same commit carrying a (fake) signature, then re-import it."""
+    sha = fixtures.branch_sha(sandbox, clone, branch)
+    header, message = fixtures.git(sandbox, clone, "cat-file", "commit", sha).split("\n\n", 1)
+    signed = subprocess.run(
+        [REAL_GIT, "hash-object", "-t", "commit", "-w", "--stdin"], cwd=clone, env=sandbox.env(),
+        input=f"{header}\n{FAKE_SIGNATURE}\n\n{message}\n", capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    fixtures.git(sandbox, clone, "update-ref", f"refs/heads/{branch}", signed)
+    fixtures.import_quarantine(sandbox, clone.name)
+    return signed
+
+
+class ImproveTrustBoundaryTests(ImproveTestCase):
+    """A50 and A51: improve and hook_start never run git where the agent could write, and ignore hostile config."""
+
+    def test_given_hostile_git_config_when_improve_and_hook_start_run_then_none_fires_and_no_git_runs_in_a_run(self):
+        # Given a signed-looking quarantined branch, a left-over run clone, and hostile config in both repos.
+        sandbox = self.sandbox
+        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        sign_branch_tip(sandbox, self.clone, BRANCH)
+        markers = sandbox.root / "markers"
+        markers.mkdir()
+        leftover = sandbox.state / "runs" / "left-over-session" / "clones" / PLUGIN
+        leftover.parent.mkdir(parents=True)
+        fixtures.git(sandbox, sandbox.root, "clone", "-q", fixtures.ssh_url(PLUGIN), str(leftover))
+        fixtures.git(sandbox, leftover, "fetch", "-q", str(self.repo),
+                     f"{fixtures.quarantine_ref(PLUGIN, BRANCH)}:refs/heads/{BRANCH}")
+        for name in HOOK_NAMES:
+            marker_script(leftover / ".git" / "hooks" / name, markers, f"run-clone-{name}")
+        plant_malicious_git_config(sandbox, leftover, markers, "run-clone")
+        plant_malicious_git_config(sandbox, self.repo, markers, "user-repo")
+        logging, log = install_git_call_logger(sandbox)
+        start = json.dumps({"session_id": "session-start", "source": "startup", "cwd": str(SESSION_CWD)})
+
+        # When / Then: listing, the session-start hook and ship each leave no marker behind.
+        listed = self.improve(**logging)
+        self.assertSucceeded(listed)
+        self.assertIn(BRANCH, listed.stdout)
+        self.assertEqual(sorted(path.name for path in markers.iterdir()), [], "after the listing")
+        started = self.run_command(HOOK_START, stdin=start, env=self.hook_env(**logging))
+        self.assertSucceeded(started)
+        self.assertEqual(sorted(path.name for path in markers.iterdir()), [], "after hook_start")
+        shipped = self.improve("ship", **logging)
+        self.assertSucceeded(shipped)
+        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual(sorted(path.name for path in markers.iterdir()), [], "after ship")
+
+        # And no git call ran in, or pointed -C at, the run directory.
+        runs = str(sandbox.state / "runs")
+        calls = git_calls_naming(log, None)
+        inside = [call["argv"] for call in calls
+                  if call["cwd"].startswith(runs)
+                  or any(flag == "-C" and value.startswith(runs)
+                         for flag, value in zip(call["argv"], call["argv"][1:]))]
+        self.assertNotEqual(calls, [])
+        self.assertEqual(inside, [])
+
+
+NEGATION = re.compile(r"(?i)\b(don't|do not|never|not|no|avoid|without|omit|leave\b[^.]*\bout)\b")
+
+
+class PromptContentTests(unittest.TestCase):
+    """A60: prompt.md tells the agent how to work inside the sandbox."""
+
+    def setUp(self):
+        self.text = (PLUGIN_ROOT / "loop" / "prompt.md").read_text(encoding="utf-8")
+        self.paragraphs = re.split(r"\n\s*\n", self.text)
+
+    def paragraphs_with(self, *needles):
+        return [paragraph for paragraph in self.paragraphs if all(needle in paragraph for needle in needles)]
+
+    def test_given_the_prompt_when_read_then_authoring_follows_this_plugins_skill_and_guide(self):
+        # A75
+        self.assertTrue(self.paragraphs_with("independent-implementation:skill-authoring",
+                                             "guides/independent-implementation/SKILL_AUTHORING.md",
+                                             "agent-independent-implementation-plugin"),
+                        "no paragraph names the skill, its guide fallback and the clone the guide is read from")
+        for retired in ("harness-gate", "llm-harness-md-files"):
+            self.assertNotIn(retired, self.text)
+
+    def test_given_the_prompt_when_read_then_the_guard_hook_guidance_is_gone(self):
+        # A77 supersedes A75's guard-hook paragraphs: the worker runs with every hook disabled.
+        lowered = self.text.lower()
+        for phrase in ("retry once", "read gate", "shell guard", "guard hook"):
+            self.assertNotIn(phrase, lowered)
+        rephrase = [paragraph for paragraph in self.paragraphs
+                    if re.search(r"(?i)(don't|do not|never) (rephrase|reword)", paragraph)]
+        self.assertEqual(rephrase, [], "the prompt still tells agents how to handle a guard's denial")
+
+    def test_given_the_prompt_when_read_then_worktrees_are_created_without_tracking(self):
+        self.assertIn("worktree add --no-track -b", self.text)
+
+    def test_given_the_prompt_when_read_then_the_jq_note_example_is_gone(self):
+        self.assertNotIn("jq -cn", self.text)
+
+    def test_given_the_prompt_when_read_then_command_substitution_and_exit_status_variables_are_forbidden(self):
+        for needle in ("$(", "$?"):
+            with self.subTest(needle=needle):
+                forbidding = [paragraph for paragraph in self.paragraphs_with(needle) if NEGATION.search(paragraph)]
+                self.assertTrue(forbidding, f"no paragraph forbids {needle}")
+
+    def test_given_the_prompt_when_read_then_the_note_is_written_with_the_write_tool_without_at_or_run_started(self):
+        self.assertTrue(self.paragraphs_with("Write tool", "notes_path"),
+                        "no paragraph says to write the note to notes_path with the Write tool")
+        omitting = [paragraph for paragraph in self.paragraphs_with("run_started", "`at`")
+                    if NEGATION.search(paragraph)]
+        self.assertTrue(omitting, "no paragraph tells the agent to leave out at and run_started")
+
+    def test_given_the_prompt_when_read_then_tests_are_advisory_and_ship_is_the_merge_gate(self):
+        # A66
+        self.assertTrue(self.paragraphs_with("tests:", "passed", "failed", "not run"),
+                        "no paragraph records tests: passed | failed | not run in the note")
+        not_blocking = [paragraph for paragraph in self.paragraphs
+                        if re.search(r"(?i)commit", paragraph)
+                        and re.search(r"(?i)(doesn't|does not|don't|do not|never|not)\s+block", paragraph)]
+        self.assertTrue(not_blocking, "no paragraph says a failing or unrunnable suite doesn't block the commit")
+        requires = [paragraph for paragraph in self.paragraphs
+                    if all(re.search(word, paragraph, re.IGNORECASE)
+                           for word in (r"commit", r"review", r"\bpass", r"unchanged"))]
+        self.assertTrue(requires, "no paragraph requires the reviewer's pass and the unchanged reviewed diff")
+        gate = [paragraph for paragraph in self.paragraphs
+                if all(re.search(word, paragraph, re.IGNORECASE) for word in (r"\bship\b", r"sandbox", r"merge gate"))]
+        self.assertTrue(gate, "no paragraph names ship's sandboxed run as the merge gate")
+
+    def test_given_the_prompt_when_read_then_the_reviewed_diff_includes_new_files(self):
+        # A70
+        for command in ("add -A", "diff --cached origin/main", "status --porcelain", "reset --hard", "clean -fd"):
+            self.assertIn(command, self.text)
+        self.assertIsNone(re.search(r"commit\s+(-a\b|-am\b|--all\b)", self.text), "the prompt commits with -a")
+        self.assertIsNone(re.search(r"diff origin/main", self.text), "a diff without --cached is still prescribed")
+
+    def test_given_the_prompt_when_read_then_the_change_subagent_gets_a_baseline_and_absolute_test_paths(self):
+        # A71
+        self.assertTrue(self.paragraphs_with("baseline"), "no paragraph asks for a baseline test run")
+        self.assertRegex(self.text, r"-s <worktree>/tests|-s \S*/tests", "the test command has no absolute -s path")
+        sandbox_paths = [paragraph for paragraph in self.paragraphs
+                         if re.search(r"(?i)sandbox", paragraph) and re.search(r"(?i)path", paragraph)
+                         and re.search(r"(?i)never|don't|do not", paragraph)
+                         and re.search(r"(?i)\btests?\b", paragraph)]
+        self.assertTrue(sandbox_paths, "no paragraph forbids editing tests or code to suit sandbox paths")
+
+    def test_given_the_prompt_when_read_then_the_note_target_is_the_user_repo(self):
+        # A72
+        self.assertTrue(self.paragraphs_with("target", "user_repos"), "no paragraph ties the note target to user_repos")
+
+    def test_given_the_prompt_when_read_then_subagents_run_in_the_foreground_and_nothing_is_deferred(self):
+        # A62
+        foreground = [paragraph for paragraph in self.paragraphs
+                      if re.search(r"(?i)foreground", paragraph) and re.search(r"(?i)subagent", paragraph)]
+        self.assertTrue(foreground, "no paragraph tells the agent to run subagents in the foreground")
+        deferring = [paragraph for paragraph in self.paragraphs
+                     if NEGATION.search(paragraph)
+                     and ("ScheduleWakeup" in paragraph
+                          or (re.search(r"(?i)wake-?ups?", paragraph) and re.search(r"(?i)background", paragraph)))]
+        self.assertTrue(deferring, "no paragraph forbids ScheduleWakeup, or wakeups and background tasks")
+
+    def test_given_the_prompt_when_read_then_it_has_no_sed_or_jq_pipelines(self):
+        # A63
+        self.assertNotIn("sed -n", self.text)
+        self.assertIsNone(re.search(r"\|\s*jq\b", self.text), "an example still pipes into jq")
+
+    def test_given_the_prompt_when_read_then_the_transcript_is_read_with_the_read_tool_offset_and_limit(self):
+        # A63
+        reading = [paragraph for paragraph in self.paragraphs_with("Read tool", "offset", "limit")
+                   if re.search(r"(?i)transcript", paragraph)]
+        self.assertTrue(reading, "no paragraph says to read the transcript with the Read tool's offset and limit")
+
+
+class ReadmeTests(unittest.TestCase):
+    def test_given_the_readme_when_read_then_it_says_the_headless_session_runs_without_hooks(self):
+        # A77: the README no longer says the read gate and shell guard run there; hooks are disabled, and why.
+        paragraphs = re.split(r"\n\s*\n", (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8"))
+        headless = [paragraph for paragraph in paragraphs if "headless session" in paragraph]
+        self.assertFalse([paragraph for paragraph in headless if "read gate" in paragraph
+                          or "shell guard" in paragraph and "run there" in paragraph],
+                         "the README still says the guard hooks run in the headless session")
+        disabled = [paragraph for paragraph in headless
+                    if re.search(r"(?i)hooks? (are|is) disabled|disableAllHooks|with(out)? (all )?hooks", paragraph)]
+        self.assertTrue(disabled, "no README paragraph says hooks are disabled in the headless session")
+
+
+class ReleaseTests(unittest.TestCase):
+    def test_given_the_release_when_manifests_are_read_then_both_carry_version_0_2_67(self):
+        for relative in ("plugin.json", ".claude-plugin/plugin.json"):
+            with self.subTest(manifest=relative):
+                # When
+                manifest = json.loads((PLUGIN_ROOT / relative).read_text(encoding="utf-8"))
+
+                # Then
+                self.assertEqual(manifest["version"], "0.2.67")
+
+    def test_given_the_offline_workflow_when_read_then_it_runs_on_ubuntu_and_macos(self):
+        # When
+        workflow = (PLUGIN_ROOT / ".github" / "workflows" / "offline.yml").read_text(encoding="utf-8")
+
+        # Then
+        self.assertIn("matrix", workflow)
+        self.assertIn("ubuntu-24.04", workflow)
+        self.assertIn("macos-latest", workflow)
+
+    def test_given_the_offline_workflow_when_read_then_it_sets_up_python_3_12_from_a_pinned_action(self):
+        # When
+        workflow = (PLUGIN_ROOT / ".github" / "workflows" / "offline.yml").read_text(encoding="utf-8")
+
+        # Then
+        self.assertRegex(workflow, r"uses:\s*actions/setup-python@[0-9a-f]{40}\b")
+        self.assertRegex(workflow, r"(?m)python-version:\s*['\"]?3\.12['\"]?\s*$")
+
+    def test_given_the_repo_ignore_file_when_read_then_python_caches_are_ignored(self):
+        # When
+        path = PLUGIN_ROOT / ".gitignore"
+        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+
+        # Then
+        self.assertIn("__pycache__/", lines)
+        self.assertIn("*.pyc", lines)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,2369 @@
+import ast
+import contextlib
+from datetime import datetime, timedelta, timezone
+import fcntl
+import importlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import tracemalloc
+import unittest
+from unittest import mock
+
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+if str(PLUGIN_ROOT) not in sys.path:
+    sys.path.insert(0, str(PLUGIN_ROOT))
+
+# Sensitive-looking samples are assembled at runtime so this file never holds them literally.
+COMPANY = "vee" + "va"
+PRODUCT = "vc" + "rm"
+DEV_DOMAIN = COMPANY + "dev"
+TICKET_KEY = "AB" + "-" + "123"
+
+
+def load(module_name):
+    """Import a loop module at call time, so each test runs its own setup before the import."""
+    return importlib.import_module(f"loop.{module_name}")
+
+
+def isolated_environment(test_case, home, **overrides):
+    """Point HOME and git at temporary locations and drop XDG_STATE_HOME unless overridden."""
+    git_config = home / ".gitconfig-test"
+    git_config.touch()
+    environment = {"HOME": str(home), "GIT_CONFIG_GLOBAL": str(git_config), "GIT_CONFIG_NOSYSTEM": "1"}
+    patcher = mock.patch.dict(os.environ, {**environment, **overrides})
+    patcher.start()
+    test_case.addCleanup(patcher.stop)
+    if "XDG_STATE_HOME" not in overrides:
+        os.environ.pop("XDG_STATE_HOME", None)
+
+
+def make_temp_dir(test_case):
+    directory = tempfile.TemporaryDirectory()
+    test_case.addCleanup(directory.cleanup)
+    return Path(directory.name).resolve()
+
+
+def user_line(content):
+    return json.dumps({"type": "user", "message": {"role": "user", "content": content}})
+
+
+def assistant_line(text):
+    content = [{"type": "text", "text": text}]
+    return json.dumps({"type": "assistant", "message": {"role": "assistant", "content": content}})
+
+
+def tool_result_block():
+    return {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}
+
+
+def write_lines(path, lines):
+    path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
+def git(repo, *args):
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", *args],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def write_manifests(repo, root_version, nested_version):
+    """Write plugin.json and .claude-plugin/plugin.json; a None version removes that manifest."""
+    for relative, version in (("plugin.json", root_version), (".claude-plugin/plugin.json", nested_version)):
+        path = repo / relative
+        if version is None:
+            path.unlink(missing_ok=True)
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"name": "sample-plugin", "version": version}, indent=2) + "\n", encoding="utf-8")
+
+
+def commit_all(repo, message):
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "--allow-empty", "-m", message)
+
+
+class StateDirTests(unittest.TestCase):
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        self.home = self.root / "home"
+        self.home.mkdir()
+
+    def test_given_xdg_state_home_is_set_when_resolved_then_the_state_dir_is_under_it(self):
+        # Given
+        xdg = self.root / "xdg-state"
+        isolated_environment(self, self.home, XDG_STATE_HOME=str(xdg))
+
+        # When
+        result = load("common").state_dir()
+
+        # Then
+        self.assertIsInstance(result, Path)
+        self.assertEqual(Path(result), xdg / "improvement-loop")
+        self.assertFalse(Path(result).exists())
+
+    def test_given_xdg_state_home_is_empty_or_unset_when_resolved_then_the_state_dir_is_under_home(self):
+        for overrides in ({"XDG_STATE_HOME": ""}, {}):
+            with self.subTest(overrides=overrides):
+                # Given
+                isolated_environment(self, self.home, **overrides)
+
+                # When
+                result = load("common").state_dir()
+
+                # Then
+                self.assertEqual(Path(result), self.home / ".local/state/improvement-loop")
+                self.assertFalse(Path(result).exists())
+
+    def test_given_home_changes_after_import_when_resolved_again_then_the_new_home_is_used(self):
+        # Given
+        other_home = self.root / "other-home"
+        other_home.mkdir()
+        isolated_environment(self, self.home)
+        common = load("common")
+        first = common.state_dir()
+
+        # When
+        os.environ["HOME"] = str(other_home)
+        second = common.state_dir()
+
+        # Then
+        self.assertEqual(Path(first), self.home / ".local/state/improvement-loop")
+        self.assertEqual(Path(second), other_home / ".local/state/improvement-loop")
+
+
+class LoadConfigTests(unittest.TestCase):
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        self.state = self.root / "xdg" / "improvement-loop"
+        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"))
+
+    def test_given_no_config_file_when_loaded_then_none_is_returned_and_nothing_is_created(self):
+        # Given no state directory at all.
+
+        # When
+        result = load("common").load_config()
+
+        # Then
+        self.assertIsNone(result)
+        self.assertFalse(self.state.exists())
+
+    def test_given_a_config_file_when_loaded_then_its_parsed_values_are_returned(self):
+        # Given
+        self.state.mkdir(parents=True)
+        (self.state / "config.toml").write_text(
+            'repos = ["/work/plugin-a", "/work/plugin-b"]\nmarketplace = "/work/marketplace"\n', encoding="utf-8"
+        )
+
+        # When
+        result = load("common").load_config()
+
+        # Then
+        self.assertEqual(result, {"repos": ["/work/plugin-a", "/work/plugin-b"], "marketplace": "/work/marketplace"})
+
+
+class NormalizeRepoUrlTests(unittest.TestCase):
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def test_given_a_github_url_form_when_normalized_then_owner_and_name_are_returned_in_lowercase(self):
+        cases = (
+            "https://github.com/Owner/Name.git",
+            "https://github.com/owner/name",
+            "https://github.com/owner/name/",
+            "https://github.com/owner/name.git/",
+            "git@github.com:owner/name.git",
+            "git@github.com:owner/name",
+            "ssh://git@github.com/owner/name.git",
+            "HTTPS://GITHUB.COM/OWNER/NAME.GIT",
+        )
+        for url in cases:
+            with self.subTest(url=url):
+                # When
+                result = load("common").normalize_repo_url(url)
+
+                # Then
+                self.assertEqual(result, "github.com/owner/name")
+
+    def test_given_a_url_on_another_host_when_normalized_then_none_is_returned(self):
+        cases = (
+            "https://gitlab.com/owner/name.git",
+            "git@gitlab.example.com:owner/name.git",
+            "ssh://git@bitbucket.org/owner/name.git",
+            "https://notgithub.com/owner/name.git",
+            "https://github.com.example.net/owner/name.git",
+        )
+        for url in cases:
+            with self.subTest(url=url):
+                # When
+                result = load("common").normalize_repo_url(url)
+
+                # Then
+                self.assertIsNone(result)
+
+
+class CountUserTurnsTests(unittest.TestCase):
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.transcript = self.root / "transcript.jsonl"
+
+    def count(self, stop_at):
+        return load("common").count_user_turns(self.transcript, stop_at=stop_at)
+
+    def test_given_user_turns_in_each_counted_form_when_counted_then_each_is_counted(self):
+        # Given a string turn, a text-block turn and a mixed tool_result + text turn.
+        write_lines(self.transcript, [
+            user_line("first request"),
+            user_line([{"type": "text", "text": "second request"}]),
+            user_line([tool_result_block(), {"type": "text", "text": "third request"}]),
+        ])
+
+        # When
+        result = self.count(stop_at=10)
+
+        # Then
+        self.assertEqual(result, 3)
+
+    def test_given_lines_that_are_not_user_turns_when_counted_then_they_are_ignored(self):
+        # Given one real turn mixed with lines the definition excludes, including unparseable ones.
+        write_lines(self.transcript, [
+            user_line([tool_result_block()]),
+            user_line([tool_result_block(), tool_result_block()]),
+            user_line(""),
+            user_line([]),
+            assistant_line("an assistant reply"),
+            "this is not json",
+            '{"type": "user", "message": {"content": "truncated',
+            "null",
+            "[1, 2]",
+            '{"type": "user", "message": "not an object"}',
+            user_line("the only real request"),
+        ])
+        with self.transcript.open("ab") as handle:
+            handle.write(b"\xff\xfe invalid utf-8 \x80\n")
+
+        # When
+        result = self.count(stop_at=10)
+
+        # Then
+        self.assertEqual(result, 1)
+
+    def test_given_no_transcript_file_when_counted_then_zero_is_returned(self):
+        # Given the transcript path does not exist.
+
+        # When
+        result = self.count(stop_at=2)
+
+        # Then
+        self.assertEqual(result, 0)
+
+    def test_given_more_turns_than_stop_at_when_counted_then_exactly_stop_at_is_returned(self):
+        for stop_at in (2, 3):
+            with self.subTest(stop_at=stop_at):
+                # Given
+                write_lines(self.transcript, [user_line(f"request {index}") for index in range(5)])
+
+                # When
+                result = self.count(stop_at=stop_at)
+
+                # Then
+                self.assertEqual(result, stop_at)
+
+    def test_given_a_large_transcript_when_counted_with_the_default_stop_then_reading_stops_early(self):
+        # Given two user turns, one short spacer line, then a single line of about 24 MB.
+        # Counting past the stop would have to allocate that line; stopping never reads it.
+        chunk = "x" * (1024 * 1024)
+        with self.transcript.open("w", encoding="utf-8") as handle:
+            handle.write(user_line("first request") + "\n" + user_line("second request") + "\n")
+            handle.write(assistant_line("spacer") + "\n")
+            handle.write('{"type": "user", "message": {"content": "')
+            for _ in range(24):
+                handle.write(chunk)
+            handle.write('"}}\n')
+        common = load("common")
+
+        # When
+        tracemalloc.start()
+        try:
+            result = common.count_user_turns(self.transcript)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        # Then
+        self.assertEqual(result, 2)
+        self.assertLess(peak, 8 * 1024 * 1024)
+
+
+class PrivacyScanTests(unittest.TestCase):
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def scan(self, text, extra_terms=()):
+        return load("privacy").scan(text, list(extra_terms))
+
+    def test_given_text_with_each_sensitive_pattern_when_scanned_then_a_match_is_returned(self):
+        cases = {
+            "company name": f"Ask {COMPANY.capitalize()} support about it.",
+            "product name": f"The {PRODUCT.upper()} app changed.",
+            "dev keyword": f"Open the {DEV_DOMAIN} portal.",
+            "ticket key": f"Fixes {TICKET_KEY} for good.",
+            "ticket key with digits in project": "Fixes " + "X1" + "-" + "4567" + ".",
+            "dev host": "Fetch from build." + DEV_DOMAIN + ".com today.",
+            "crm do host": "Fetch from api." + COMPANY + "crmdo.com today.",
+            "crm dev host": "Fetch from app." + COMPANY + "crmdev.com today.",
+            "password colon": "pass" + "word: hunter22",
+            "password equals uppercase": "PASS" + "WORD=hunter22",
+            "api key": "api_" + "key = abcdefgh1234",
+            "api key without separator": "api" + "key: abcdefgh1234",
+            "token": "to" + "ken=abcdefgh1234",
+            "secret": "SEC" + "RET: abcdefgh1234",
+            "github token": "gh" + "p_" + "a1B2c3D4e5F6g7H8i9J0k1L2",
+            "github oauth token": "gh" + "o_" + "a1B2c3D4e5F6g7H8i9J0k1L2",
+            "aws key": "AK" + "IA" + "ABCDEFGHIJ234567",
+            "private key": "-----BEGIN " + "RSA PRIVATE" + " KEY-----",
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                # When
+                result = self.scan(text)
+
+                # Then
+                self.assertNotEqual(result, [], text)
+
+    def test_given_a_ticket_key_when_scanned_then_the_key_is_among_the_matches(self):
+        # Given
+        text = f"Work tracked in {TICKET_KEY}."
+
+        # When
+        result = self.scan(text)
+
+        # Then
+        self.assertIn(TICKET_KEY, result)
+
+    def test_given_benign_text_resembling_a_pattern_when_scanned_then_nothing_matches(self):
+        cases = {
+            "ordinary words": "Run the review and record a note before the preview.",
+            "lowercase key shape": "Use abc" + "-" + "1234 as the example id.",
+            "two digit key": "Step " + "AB" + "-" + "12 is done.",
+            "single letter project": "Section " + "A" + "-" + "1234 applies.",
+            "password without separator": "Reset your password later.",
+            "short token value": "to" + "ken: short",
+            "token without separator": "The token budget was fine.",
+            "unknown github prefix": "gh" + "x_" + "a1B2c3D4e5F6g7H8i9J0k1L2",
+            "short github token": "gh" + "p_" + "a1B2c3D4e5",
+            "public host": "See docs.example.com for details.",
+            "hash name": "Checksums use " + "SHA" + "-" + "256 here.",
+            "date standard": "Timestamps follow " + "ISO" + "-" + "8601 format.",
+            "empty": "",
+        }
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                # When
+                result = self.scan(text)
+
+                # Then
+                self.assertEqual(result, [], text)
+
+    def test_given_extra_terms_when_scanned_then_only_whole_word_occurrences_match(self):
+        terms = ["myproj", "web.app", "team-tools"]
+        cases = (
+            ("See myproj/readme for setup.", True),
+            ("Built with team-tools today.", True),
+            ("Deployed web.app yesterday.", True),
+            ("See myprojects for setup.", False),
+            ("See notmyproj for setup.", False),
+            ("Deployed webxapp yesterday.", False),
+            ("See MYPROJ for setup.", True),
+            ("Built with Team-Tools today.", True),
+            ("See myproj-extra for setup.", False),
+            ("See myproj_extra for setup.", False),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                # When
+                result = self.scan(text, terms)
+
+                # Then
+                self.assertEqual(result != [], expected, result)
+
+
+class ManualMergeReasonTests(unittest.TestCase):
+    BENIGN_DIFF = "\n".join([
+        "diff --git a/skills/sample/SKILL.md b/skills/sample/SKILL.md",
+        "--- a/skills/sample/SKILL.md",
+        "+++ b/skills/sample/SKILL.md",
+        "@@ -1,3 +1,3 @@",
+        " Keep the deny list in mind.",
+        "-Old guidance line.",
+        "+New guidance line that mentions deny rules.",
+    ])
+
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def reason(self, changed, diff_text=BENIGN_DIFF):
+        return load("privacy").manual_merge_reason(changed, diff_text)
+
+    def test_given_a_change_to_a_guard_hook_when_checked_then_manual_merge_is_required(self):
+        for path in ("hooks/shell_guard.py", "nested/plugin/hooks/read_gate.py", "hooks/gate_rules.py"):
+            with self.subTest(path=path):
+                # When
+                result = self.reason([("M", "README.md"), ("M", path)])
+
+                # Then
+                self.assertIsNotNone(result)
+
+    def test_given_a_change_to_the_loops_own_files_when_checked_then_manual_merge_is_required(self):
+        paths = (
+            "hooks/hooks.json",
+            "hooks/hook_end.py",
+            "hooks/hook_start.py",
+            "loop/worker.py",
+            "loop/prompt.md",
+            "skills/improvement-loop-setup/SKILL.md",
+        )
+        for path in paths:
+            with self.subTest(path=path):
+                # When
+                result = self.reason([("M", path)])
+
+                # Then
+                self.assertIsNotNone(result)
+
+    def test_given_a_deleted_test_file_when_checked_then_manual_merge_is_required(self):
+        for path in ("tests/test_sample.py", "tests/fixtures/data.json", "pkg/test_util.py", "pkg/util_test.py"):
+            with self.subTest(path=path):
+                # When
+                result = self.reason([("M", "README.md"), ("D", path)])
+
+                # Then
+                self.assertIsNotNone(result)
+
+    def test_given_a_diff_that_removes_a_deny_line_when_checked_then_manual_merge_is_required(self):
+        for removed in ('-  "deny": ["Bash(rm:*)"],', "-DENY all writes outside the worktree."):
+            with self.subTest(removed=removed):
+                # Given
+                diff_text = "\n".join([
+                    "diff --git a/settings/rules.json b/settings/rules.json",
+                    "--- a/settings/rules.json",
+                    "+++ b/settings/rules.json",
+                    "@@ -1,3 +1,2 @@",
+                    " {",
+                    removed,
+                    ' "allow": []',
+                ])
+
+                # When
+                result = self.reason([("M", "settings/rules.json")], diff_text)
+
+                # Then
+                self.assertIsNotNone(result)
+
+    def test_given_deny_only_in_a_file_header_when_checked_then_no_reason_is_returned(self):
+        # Given the old-file header names a deny file, but no removed line mentions it.
+        diff_text = "\n".join([
+            "diff --git a/config/deny_list.py b/config/deny_list.py",
+            "--- a/config/deny_list.py",
+            "+++ b/config/deny_list.py",
+            "@@ -1,2 +1,2 @@",
+            "-OLD_VALUE = 1",
+            "+NEW_VALUE = 2",
+        ])
+
+        # When
+        result = self.reason([("M", "config/deny_list.py")], diff_text)
+
+        # Then
+        self.assertIsNone(result)
+
+    def test_given_a_benign_change_when_checked_then_no_reason_is_returned(self):
+        # Given edits that sit next to each rule without meeting it.
+        changed = [
+            ("M", "skills/sample/SKILL.md"),
+            ("M", "scripts/other_hook.py"),
+            ("M", "docs/shell_guard.py.md"),
+            ("M", "docs/mcp.json"),
+            ("A", "loopback/helper.py"),
+            ("A", "docs/loop/x.md"),
+            ("M", "skills/improvement-notes/SKILL.md"),
+            ("M", "tests/test_existing.py"),
+            ("A", "tests/test_new.py"),
+            ("R100", "tests/test_renamed.py"),
+            ("D", "docs/old-guide.md"),
+        ]
+
+        # When
+        result = self.reason(changed)
+
+        # Then
+        self.assertIsNone(result)
+
+
+class ParseNameStatusTests(unittest.TestCase):
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def parse(self, text):
+        return load("privacy").parse_name_status(text)
+
+    def test_given_a_plain_status_line_when_parsed_then_one_status_path_pair_is_returned(self):
+        # When
+        result = self.parse("M\tpath")
+
+        # Then
+        self.assertEqual(result, [("M", "path")])
+
+    def test_given_a_rename_or_copy_line_when_parsed_then_both_source_and_destination_are_returned(self):
+        for status in ("R100", "C075"):
+            with self.subTest(status=status):
+                # When
+                result = self.parse(f"{status}\told/name.py\tnew/name.py")
+
+                # Then
+                self.assertCountEqual(result, [(status, "old/name.py"), (status, "new/name.py")])
+
+    def test_given_blank_lines_when_parsed_then_they_are_ignored(self):
+        # When
+        result = self.parse("\nM\tfirst.py\n\nD\tsecond.py\n\n")
+
+        # Then
+        self.assertEqual(result, [("M", "first.py"), ("D", "second.py")])
+
+    def test_given_a_parsed_rename_when_checked_for_manual_merge_then_only_protected_sources_need_it(self):
+        cases = (
+            ("guard hook renamed away", "R100\thooks/shell_guard.py\tdocs/old_guard.py", True),
+            ("loop file renamed away", "R090\tloop/worker.py\tscripts/worker.py", True),
+            ("test file renamed", "R100\ttests/test_old.py\ttests/test_new.py", False),
+        )
+        for name, name_status, needs_manual_merge in cases:
+            with self.subTest(case=name):
+                # Given
+                privacy = load("privacy")
+                changed = privacy.parse_name_status(name_status)
+
+                # When
+                result = privacy.manual_merge_reason(changed, ManualMergeReasonTests.BENIGN_DIFF)
+
+                # Then
+                self.assertEqual(result is not None, needs_manual_merge, result)
+
+
+class NextPatchTests(unittest.TestCase):
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def test_given_a_dotted_integer_version_when_bumped_then_the_last_part_is_incremented(self):
+        for version, expected in (("0.2.26", "0.2.27"), ("0.2.9", "0.2.10"), ("1.0", "1.1")):
+            with self.subTest(version=version):
+                # When
+                result = load("improve").next_patch(version)
+
+                # Then
+                self.assertEqual(result, expected)
+
+
+def unconditional_module_statements(tree):
+    """Yield top-level statements, including those inside top-level try blocks, which also run on import."""
+    pending = list(tree.body)
+    while pending:
+        node = pending.pop(0)
+        yield node
+        if isinstance(node, ast.Try):
+            pending.extend(node.body + node.orelse + node.finalbody)
+            pending.extend(statement for handler in node.handlers for statement in handler.body)
+
+
+def deferred_import_names(node):
+    """Return the names a statement imports that the hooks must defer: tomllib and the loop package."""
+    if isinstance(node, ast.Import):
+        names = [alias.name for alias in node.names]
+    elif isinstance(node, ast.ImportFrom) and node.level == 0:
+        names = [node.module or ""]
+    else:
+        return []
+    return [name for name in names if name.split(".")[0] in ("tomllib", "loop")]
+
+
+class HookSourceTests(unittest.TestCase):
+    HOOKS = ("hooks/hook_end.py", "hooks/hook_start.py")
+
+    def test_given_each_hook_when_parsed_with_python_3_8_grammar_then_it_parses(self):
+        for relative in self.HOOKS:
+            with self.subTest(hook=relative):
+                # Given
+                source = (PLUGIN_ROOT / relative).read_text(encoding="utf-8")
+
+                # When / Then
+                ast.parse(source, filename=relative, feature_version=(3, 8))
+
+    def test_given_each_hook_when_its_module_level_imports_are_read_then_none_load_tomllib_or_loop(self):
+        for relative in self.HOOKS:
+            with self.subTest(hook=relative):
+                # Given
+                tree = ast.parse((PLUGIN_ROOT / relative).read_text(encoding="utf-8"), filename=relative)
+
+                # When
+                found = [name for node in unconditional_module_statements(tree) for name in deferred_import_names(node)]
+
+                # Then
+                self.assertEqual(found, [])
+
+
+def file_diff(path, *hunk_lines):
+    """Build one file's section of a unified diff with a single hunk."""
+    return [f"diff --git a/{path} b/{path}", f"--- a/{path}", f"+++ b/{path}", "@@ -1,4 +1,4 @@", *hunk_lines]
+
+
+class ManifestAndHookRuleTests(unittest.TestCase):
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def reason(self, changed, diff_lines):
+        return load("privacy").manual_merge_reason(changed, "\n".join(diff_lines))
+
+    def test_given_a_hooks_path_or_mcp_file_when_checked_then_manual_merge_is_required(self):
+        for change in (("A", "hooks/new.json"), ("M", "hooks/anything.py"), ("M", ".mcp.json")):
+            with self.subTest(change=change):
+                # When
+                result = self.reason([("M", "README.md"), change], file_diff("README.md", "-old", "+new"))
+
+                # Then
+                self.assertIsNotNone(result)
+
+    def test_given_a_changed_extension_key_line_in_a_manifest_when_checked_then_manual_merge_is_required(self):
+        cases = (
+            ("plugin.json", '+  "mcpServers": {"sample": {"command": "run"}},'),
+            (".claude-plugin/plugin.json", '-  "hooks": "./hooks/hooks.json",'),
+            ("plugin.json", '+  "lspServers": {},'),
+        )
+        for path, changed_line in cases:
+            with self.subTest(path=path, line=changed_line):
+                # Given
+                diff_lines = file_diff(path, " {", '   "name": "sample-plugin",', changed_line, " }")
+
+                # When
+                result = self.reason([("M", path)], diff_lines)
+
+                # Then
+                self.assertIsNotNone(result)
+
+    def test_given_extension_keys_outside_changed_manifest_lines_when_checked_then_no_reason_is_returned(self):
+        # Given "hooks" changes only in a README hunk, and appears in a manifest only as unchanged context.
+        diff_lines = [
+            *file_diff("README.md", ' Intro.', '-See the old notes.', '+See the "hooks" and "mcpServers" keys.'),
+            *file_diff(
+                "plugin.json",
+                '   "hooks": "./hooks/hooks.json",',
+                '-  "version": "0.2.23",',
+                '+  "version": "0.2.24",',
+            ),
+        ]
+
+        # When
+        result = self.reason([("M", "README.md"), ("M", "plugin.json")], diff_lines)
+
+        # Then
+        self.assertIsNone(result)
+
+
+def git_config_key(key):
+    """Lowercase a git config key's section and variable name, keeping any case-sensitive subsection."""
+    section, _, rest = key.partition(".")
+    subsection, _, name = rest.rpartition(".")
+    return ".".join(part for part in (section.lower(), subsection, name.lower()) if part)
+
+
+class RegistrationAndDenyRuleTests(unittest.TestCase):
+    HARMLESS_DIFF = "\n".join(file_diff("README.md", "-old", "+new"))
+
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def reason(self, changed, **kwargs):
+        return load("privacy").manual_merge_reason(changed, self.HARMLESS_DIFF, **kwargs)
+
+    def test_given_an_lsp_config_file_when_checked_then_manual_merge_is_required(self):
+        for change in (("A", ".lsp.json"), ("M", "sub/.lsp.json")):
+            with self.subTest(change=change):
+                # When
+                result = self.reason([("M", "README.md"), change])
+
+                # Then
+                self.assertIsNotNone(result)
+
+    def test_given_a_path_registered_in_the_base_manifest_when_changed_then_only_protection_decides(self):
+        cases = (("protected", {"protected_paths": ["config/h.json"]}, True), ("not protected", {}, False))
+        for name, kwargs, needs_manual_merge in cases:
+            with self.subTest(case=name):
+                # When
+                result = self.reason([("M", "config/h.json")], **kwargs)
+
+                # Then
+                self.assertEqual(result is not None, needs_manual_merge, result)
+
+    def test_given_deny_regressions_when_checked_then_only_a_non_empty_value_requires_manual_merge(self):
+        cases = (("regression", ["settings.json"], True), ("empty", [], False))
+        for name, regressions, needs_manual_merge in cases:
+            with self.subTest(case=name):
+                # When
+                result = self.reason([("M", "settings.json")], deny_regressions=regressions)
+
+                # Then
+                self.assertEqual(result is not None, needs_manual_merge, result)
+
+
+class NoPushEnvironmentTests(unittest.TestCase):
+    REMOVED = (
+        "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+        "SSH_AUTH_SOCK", "GIT_ASKPASS", "SSH_ASKPASS",
+    )
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.plugin_root = self.root / "plugin"
+        self.base = {name: f"value-of-{name}" for name in self.REMOVED}
+        self.base.update({"KEEP_ME": "kept", "PATH": "/usr/bin:/bin", "GIT_TERMINAL_PROMPT": "1"})
+
+    def build(self):
+        result = load("common").no_push_environment(self.base, self.plugin_root)
+        config_dir = result.get("GH_CONFIG_DIR")
+        if config_dir and Path(config_dir).is_dir():
+            self.addCleanup(shutil.rmtree, config_dir, True)
+        return result
+
+    def test_given_a_base_environment_when_built_then_credentials_are_removed_and_no_push_settings_are_set(self):
+        # Given
+        original = dict(self.base)
+
+        # When
+        result = self.build()
+
+        # Then
+        for name in self.REMOVED:
+            self.assertNotIn(name, result)
+        expected = {
+            "GIT_TERMINAL_PROMPT": "0",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_SSH_COMMAND": str(self.plugin_root / "loop" / "ssh_no_push"),
+            "KEEP_ME": "kept",
+            "PATH": "/usr/bin:/bin",
+        }
+        self.assertEqual({name: result.get(name) for name in expected}, expected)
+        self.assertEqual(self.base, original)
+
+    def test_given_a_base_environment_when_built_then_git_config_pairs_block_credentials_and_pushes(self):
+        # Given the A20, A37 and A61 pairs; git compares section and variable names case-insensitively.
+        rewrite = "url.no-push-by-improvement-loop:///.pushinsteadof"
+        expected_pairs = [
+            ("credential.helper", ""),
+            ("http.extraheader", ""),
+            ("commit.gpgsign", "false"),
+            *((rewrite, prefix) for prefix in ("https://", "http://", "ssh://", "git@", "file://")),
+        ]
+
+        # When
+        result = self.build()
+
+        # Then
+        count = int(result["GIT_CONFIG_COUNT"])
+        pairs = [(git_config_key(result[f"GIT_CONFIG_KEY_{index}"]), result[f"GIT_CONFIG_VALUE_{index}"])
+                 for index in range(count)]
+        self.assertCountEqual(pairs, expected_pairs)
+        self.assertNotIn(f"GIT_CONFIG_KEY_{count}", result)
+
+    def test_given_two_builds_when_compared_then_each_has_its_own_empty_gh_config_dir(self):
+        # When
+        first = self.build()
+        second = self.build()
+
+        # Then
+        for result in (first, second):
+            config_dir = Path(result["GH_CONFIG_DIR"])
+            self.assertTrue(config_dir.is_dir(), config_dir)
+            self.assertEqual(list(config_dir.iterdir()), [])
+        self.assertNotEqual(first["GH_CONFIG_DIR"], second["GH_CONFIG_DIR"])
+
+
+class SshNoPushScriptTests(unittest.TestCase):
+    SCRIPT = PLUGIN_ROOT / "loop" / "ssh_no_push"
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.record = self.root / "ssh-argv.txt"
+        fake_bin = self.root / "bin"
+        fake_bin.mkdir()
+        fake_ssh = fake_bin / "ssh"
+        fake_ssh.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$SSH_RECORD"\n', encoding="utf-8")
+        fake_ssh.chmod(0o755)
+        self.env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
+                    "SSH_RECORD": str(self.record)}
+
+    def run_script(self, *arguments):
+        return subprocess.run([str(self.SCRIPT), *arguments], env=self.env, capture_output=True, text=True, timeout=10)
+
+    def test_given_the_script_when_inspected_then_it_is_executable(self):
+        # Then
+        self.assertTrue(self.SCRIPT.is_file())
+        self.assertTrue(os.access(self.SCRIPT, os.X_OK))
+
+    def test_given_a_receive_pack_request_when_run_then_the_push_is_refused_without_calling_ssh(self):
+        # When
+        result = self.run_script("-o", "SendEnv=GIT_PROTOCOL", "git@github.com", "git-receive-pack 'owner/name.git'")
+
+        # Then
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("push refused by improvement loop", result.stdout + result.stderr)
+        self.assertFalse(self.record.exists())
+
+    def test_given_an_upload_pack_request_when_run_then_ssh_gets_the_same_arguments(self):
+        # Given
+        arguments = ["-o", "SendEnv=GIT_PROTOCOL", "git@github.com", "git-upload-pack 'owner/name.git'"]
+
+        # When
+        result = self.run_script(*arguments)
+
+        # Then
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.record.read_text(encoding="utf-8").splitlines(), arguments)
+
+
+class ManifestWithVersionTests(unittest.TestCase):
+    """A25 names no function; improve.manifest_with_version(text, version) is the helper the candidate exports."""
+
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def test_given_a_manifest_text_when_the_version_is_replaced_then_only_the_first_version_value_changes(self):
+        # Given 4-space indentation, unusual spacing, a later nested version and no trailing newline.
+        text = (
+            '{\n'
+            '    "name" :"sample-plugin",\n'
+            '    "version": "0.2.23",\n'
+            '    "description": "Sample.",\n'
+            '    "dependencies": {\n'
+            '        "helper": {"version": "1.0.0"}\n'
+            '    },\n'
+            '    "keywords": ["a",   "b"]\n'
+            '}'
+        )
+
+        # When
+        result = load("improve").manifest_with_version(text, "0.2.24")
+
+        # Then
+        self.assertEqual(result, text.replace('"version": "0.2.23"', '"version": "0.2.24"', 1))
+
+
+class CheckManifestsTests(unittest.TestCase):
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+
+    def given_base_and_branch(self, base_versions, branch_versions):
+        """Commit base manifests as origin/main, then commit the branch manifests on top."""
+        write_manifests(self.repo, *base_versions)
+        commit_all(self.repo, "base")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        write_manifests(self.repo, *branch_versions)
+        commit_all(self.repo, "branch change")
+
+    def check(self, **kwargs):
+        return load("improve").check_manifests(self.repo, **kwargs)
+
+    def test_given_both_manifests_bumped_to_a_higher_equal_version_when_checked_then_they_pass(self):
+        cases = ((("0.2.23", "0.2.23"), ("0.2.24", "0.2.24")), (("0.2.9", "0.2.9"), ("0.2.10", "0.2.10")))
+        for base, branch in cases:
+            with self.subTest(base=base, branch=branch):
+                # Given
+                self.given_base_and_branch(base, branch)
+
+                # When
+                result = self.check()
+
+                # Then
+                self.assertIsNone(result)
+
+    def test_given_versions_that_are_not_strictly_greater_when_checked_then_an_error_is_returned(self):
+        cases = (
+            ("equal", ("0.2.23", "0.2.23"), ("0.2.23", "0.2.23")),
+            ("lower", ("0.2.23", "0.2.23"), ("0.2.22", "0.2.22")),
+            ("lower by semver, higher as text", ("0.2.10", "0.2.10"), ("0.2.9", "0.2.9")),
+        )
+        for name, base, branch in cases:
+            with self.subTest(case=name):
+                # Given
+                self.given_base_and_branch(base, branch)
+
+                # When
+                result = self.check()
+
+                # Then
+                self.assertIsInstance(result, str)
+                self.assertTrue(result.strip())
+
+    def test_given_manifests_with_different_versions_when_checked_then_an_error_is_returned(self):
+        # Given both are above the base, but they disagree.
+        self.given_base_and_branch(("0.2.23", "0.2.23"), ("0.2.24", "0.2.25"))
+
+        # When
+        result = self.check()
+
+        # Then
+        self.assertIsInstance(result, str)
+        self.assertTrue(result.strip())
+
+    def test_given_only_the_root_manifest_when_checked_then_only_its_version_decides(self):
+        cases = (("bumped", "0.2.24", True), ("not bumped", "0.2.23", False))
+        for name, version, passes in cases:
+            with self.subTest(case=name):
+                # Given
+                self.given_base_and_branch(("0.2.23", None), (version, None))
+
+                # When
+                result = self.check()
+
+                # Then
+                self.assertEqual(result is None, passes, result)
+
+    def test_given_an_explicit_base_ref_when_checked_then_that_ref_is_the_baseline(self):
+        # Given origin/main is ahead of the branch, but an older ref is supplied.
+        self.given_base_and_branch(("0.2.0", "0.2.0"), ("0.2.5", "0.2.5"))
+        git(self.repo, "update-ref", "refs/remotes/upstream/trunk", "HEAD~1")
+        write_manifests(self.repo, "0.3.0", "0.3.0")
+        commit_all(self.repo, "newer main")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(self.repo, "reset", "-q", "--hard", "HEAD~1")
+
+        # When
+        with_explicit_base = self.check(base_ref="upstream/trunk")
+        with_default_base = self.check()
+
+        # Then
+        self.assertIsNone(with_explicit_base)
+        self.assertIsNotNone(with_default_base)
+
+    def test_given_only_the_nested_manifest_in_base_and_head_when_checked_then_its_version_decides(self):
+        cases = (("bumped", "0.2.24", True), ("not bumped", "0.2.23", False))
+        for name, version, passes in cases:
+            with self.subTest(case=name):
+                # Given
+                self.given_base_and_branch((None, "0.2.23"), (None, version))
+
+                # When
+                result = self.check()
+
+                # Then
+                self.assertEqual(result is None, passes, result)
+
+    def test_given_a_version_that_is_not_dot_separated_integers_when_checked_then_an_error_is_returned(self):
+        for version in ("0.2.24-beta", "v0.2.24", "0.2.x"):
+            with self.subTest(version=version):
+                # Given
+                self.given_base_and_branch(("0.2.23", "0.2.23"), (version, version))
+
+                # When
+                result = self.check()
+
+                # Then
+                self.assertIsInstance(result, str)
+                self.assertTrue(result.strip())
+
+    def test_given_a_missing_manifest_side_when_checked_then_an_error_is_returned(self):
+        cases = (
+            ("no manifest at head", ("0.2.23", "0.2.23"), (None, None)),
+            ("no manifest in base", (None, None), ("0.2.24", "0.2.24")),
+        )
+        for name, base, branch in cases:
+            with self.subTest(case=name):
+                # Given
+                self.given_base_and_branch(base, branch)
+
+                # When
+                result = self.check()
+
+                # Then
+                self.assertIsInstance(result, str)
+                self.assertTrue(result.strip())
+
+    def test_given_an_uncommitted_manifest_edit_when_checked_then_the_committed_version_decides(self):
+        cases = (("committed equal, edited higher", "0.2.23", "0.2.24", False),
+                 ("committed higher, edited equal", "0.2.24", "0.2.23", True))
+        for name, committed, edited, passes in cases:
+            with self.subTest(case=name):
+                # Given
+                self.given_base_and_branch(("0.2.23", "0.2.23"), (committed, committed))
+                write_manifests(self.repo, edited, edited)
+
+                # When
+                result = self.check()
+
+                # Then
+                self.assertEqual(result is None, passes, result)
+
+
+class BumpMarketplaceTests(unittest.TestCase):
+    OLD_SHA = "0" * 40
+    NEW_SHA = "1234567890abcdef1234567890abcdef12345678"
+    UNRELATED_SHA = "f" * 40
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.marketplace = self.root / "marketplace"
+        self.manifest = self.marketplace / ".claude-plugin" / "marketplace.json"
+        self.manifest.parent.mkdir(parents=True)
+
+    def plugin_entry(self, name, url, sha):
+        return {
+            "name": name,
+            "description": f"The {name} plugin.",
+            "category": "Developer Tools",
+            "source": {"source": "url", "url": url, "sha": sha},
+        }
+
+    def write_marketplace(self, plugins):
+        document = {"name": "sample-marketplace", "owner": {"name": "Sample Owner"}, "plugins": plugins}
+        self.manifest.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return document
+
+    def bump(self, repo_url):
+        return load("improve").bump_marketplace(self.marketplace, repo_url, self.NEW_SHA)
+
+    def test_given_entries_matching_by_normalized_url_when_bumped_then_only_they_get_the_new_sha(self):
+        # Given two entries for the same repo in different URL forms, an unrelated entry with non-ASCII text,
+        # and entries without a URL source object, which must be skipped.
+        unrelated = self.plugin_entry("unrelated", "https://github.com/owner/other-plugin.git", self.UNRELATED_SHA)
+        unrelated["description"] = "Café résumé tools."
+        document = self.write_marketplace([
+            self.plugin_entry("alpha", "https://github.com/Owner/Sample-Plugin.git", self.OLD_SHA),
+            unrelated,
+            {"name": "local-source", "source": "./plugins/sample-plugin"},
+            {"name": "repo-source", "source": {"source": "github", "repo": "owner/sample-plugin", "sha": self.OLD_SHA}},
+            self.plugin_entry("alpha-mirror", "https://github.com/owner/sample-plugin/", self.OLD_SHA),
+        ])
+        document["plugins"][0]["source"]["sha"] = self.NEW_SHA
+        document["plugins"][4]["source"]["sha"] = self.NEW_SHA
+
+        # When
+        result = self.bump("git@github.com:owner/sample-plugin.git")
+
+        # Then
+        self.assertCountEqual(result, ["alpha", "alpha-mirror"])
+        expected_text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+        self.assertEqual(self.manifest.read_text(encoding="utf-8"), expected_text)
+
+    def test_given_no_matching_entry_when_bumped_then_nothing_changes_and_no_names_are_returned(self):
+        for repo_url in ("https://github.com/owner/missing-plugin.git", "https://gitlab.com/owner/sample-plugin.git"):
+            with self.subTest(repo_url=repo_url):
+                # Given a GitHub entry and a non-GitHub entry, neither for the requested repo.
+                self.write_marketplace([
+                    self.plugin_entry("alpha", "https://github.com/owner/sample-plugin.git", self.OLD_SHA),
+                    self.plugin_entry("elsewhere", "https://gitlab.com/other/thing.git", self.OLD_SHA),
+                ])
+                before = self.manifest.read_text(encoding="utf-8")
+
+                # When
+                result = self.bump(repo_url)
+
+                # Then
+                self.assertEqual(result, [])
+                self.assertEqual(json.loads(self.manifest.read_text(encoding="utf-8")), json.loads(before))
+
+
+def values_after(arguments, flag):
+    """Return the arguments that follow a flag, up to the next argument that starts with --."""
+    start = arguments.index(flag) + 1
+    values = []
+    for argument in arguments[start:]:
+        if argument.startswith("--"):
+            break
+        values.append(argument)
+    return values
+
+
+def parse_utc(text):
+    parsed = datetime.fromisoformat(text)
+    if parsed.tzinfo is None:
+        raise AssertionError(f"timestamp without a time zone: {text}")
+    return parsed
+
+
+class ClaudeArgumentsTests(unittest.TestCase):
+    """A49/A65/A67: worker.claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: str)
+    -> list[str]."""
+
+    DENIED_COMMANDS = ("git push", "gh pr", "gh api", "gh issue", "gh release", "gh repo")
+    BACKGROUND_TOOLS = ("ScheduleWakeup", "CronCreate", "CronDelete", "Monitor", "RemoteTrigger", "PushNotification")
+    MODEL = "sample-model-1"
+    MARKETPLACE = "sample-marketplace"
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.run_dir = self.root / "state" / "runs" / "session-1"
+        self.run_dir.mkdir(parents=True)
+
+    def arguments(self):
+        return load("worker").claude_arguments("the prompt text", self.run_dir, self.MODEL, self.MARKETPLACE)
+
+    def test_given_a_run_dir_when_arguments_are_built_then_they_use_dont_ask_mode_with_sandbox_settings(self):
+        # When
+        result = self.arguments()
+
+        # Then
+        self.assertEqual(result[:2], ["-p", "the prompt text"])
+        self.assertEqual(values_after(result, "--permission-mode"), ["dontAsk"])
+        settings = values_after(result, "--settings")
+        self.assertEqual(len(settings), 1, settings)
+        document = json.loads(settings[0])
+        allow = document.get("permissions", {}).pop("allow", None)
+        expected = {
+            "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False},
+            "permissions": {},
+            "enabledPlugins": {f"independent-implementation@{self.MARKETPLACE}": True},
+            "disableAllHooks": True,
+        }
+        self.assertEqual(document, expected)
+        self.assertCountEqual(
+            allow, ["Read", "Grep", "Glob", "Agent", "Skill", f"Edit(//{str(self.run_dir).lstrip('/')}/**)"]
+        )
+
+    def test_given_the_worker_when_its_agent_plugins_are_read_then_only_this_plugin_is_enabled(self):
+        # Then (A75: harness-gate moved into this plugin and left the marketplace)
+        self.assertEqual(tuple(load("worker").AGENT_PLUGINS), ("independent-implementation",))
+
+    def test_given_a_model_when_arguments_are_built_then_only_managed_settings_load_and_the_model_is_pinned(self):
+        # When
+        result = self.arguments()
+
+        # Then
+        self.assertEqual(values_after(result, "--setting-sources"), [""])
+        self.assertEqual(values_after(result, "--model"), [self.MODEL])
+
+    def test_given_a_run_dir_when_arguments_are_built_then_publishing_and_background_tools_are_disallowed(self):
+        # Given A7's patterns, then A16's rtk-prefixed copies, then A62's deferred and background tools.
+        expected = [
+            *(f"Bash({command}:*)" for command in self.DENIED_COMMANDS),
+            *(f"Bash(rtk {command}:*)" for command in self.DENIED_COMMANDS),
+            *self.BACKGROUND_TOOLS,
+        ]
+
+        # When
+        disallowed = values_after(self.arguments(), "--disallowedTools")
+
+        # Then
+        self.assertEqual(disallowed, expected)
+
+    def test_given_a_run_dir_when_arguments_are_built_then_superseded_flags_are_absent(self):
+        # When
+        result = self.arguments()
+
+        # Then
+        self.assertNotIn("--add-dir", result)
+        self.assertNotIn("--permission-prompts", result)
+        self.assertNotIn("auto", values_after(result, "--permission-mode"))
+
+
+class SelectNoteTests(unittest.TestCase):
+    """A49/A54: worker.select_note(note_path: Path, session_id: str, run_started: str) -> dict, the line the worker
+    appends to notes.jsonl, with a fresh `at` and the given `run_started`."""
+
+    SESSION = "session-7"
+    RUN_STARTED = "2026-12-17T10:00:00+00:00"
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.note_path = self.root / "note.jsonl"
+
+    def select(self):
+        before = datetime.now(timezone.utc)
+        result = load("worker").select_note(self.note_path, self.SESSION, self.RUN_STARTED)
+        after = datetime.now(timezone.utc)
+        return result, before, after
+
+    def without_worker_fields(self, note):
+        return {key: value for key, value in note.items() if key not in ("at", "run_started")}
+
+    def assert_fresh_utc(self, value, before, after):
+        stamp = parse_utc(value)
+        self.assertEqual(stamp.utcoffset(), timedelta(0))
+        self.assertLessEqual(before - timedelta(seconds=1), stamp)
+        self.assertLessEqual(stamp, after + timedelta(seconds=1))
+
+    def test_given_invalid_lines_before_valid_ones_when_selected_then_the_first_valid_line_gets_a_fresh_at(self):
+        # Given
+        first_valid = {"session": self.SESSION, "at": "1999-01-01T00:00:00Z", "run_started": "2099-01-01T00:00:00Z",
+                       "verdict": "changed", "cause": "missed rerun", "source": "skills/x/SKILL.md", "target": "repo",
+                       "branch": "b"}
+        write_lines(self.note_path, [
+            "not json",
+            "[1, 2]",
+            json.dumps({"session": "other-session", "verdict": "clean"}),
+            json.dumps({"session": self.SESSION, "verdict": "maybe"}),
+            json.dumps(first_valid),
+            json.dumps({"session": self.SESSION, "verdict": "clean", "cause": "second valid"}),
+        ])
+
+        # When
+        result, before, after = self.select()
+
+        # Then
+        self.assertEqual(self.without_worker_fields(result), self.without_worker_fields(first_valid))
+        self.assert_fresh_utc(result["at"], before, after)
+        self.assertEqual(result["run_started"], self.RUN_STARTED)
+
+    def test_given_each_allowed_verdict_when_selected_then_the_line_is_kept(self):
+        for verdict in ("clean", "note-only", "changed"):
+            with self.subTest(verdict=verdict):
+                # Given
+                write_lines(self.note_path, [json.dumps({"session": self.SESSION, "verdict": verdict})])
+
+                # When
+                result, _, _ = self.select()
+
+                # Then
+                self.assertEqual(result["verdict"], verdict)
+                self.assertEqual(result["session"], self.SESSION)
+                self.assertEqual(result["run_started"], self.RUN_STARTED)
+
+    def test_given_no_qualifying_line_when_selected_then_a_failed_note_is_returned(self):
+        cases = {
+            "session mismatch": [json.dumps({"session": "other-session", "verdict": "clean"})],
+            "bad verdict": [json.dumps({"session": self.SESSION, "verdict": "failed"}),
+                            json.dumps({"session": self.SESSION, "verdict": "maybe"})],
+            "non-json": ["not json", '{"session": "' + self.SESSION + '", "verdict": "clean"'],
+            "empty file": [],
+            "missing file": None,
+        }
+        for name, lines in cases.items():
+            with self.subTest(case=name):
+                # Given
+                self.note_path.unlink(missing_ok=True)
+                if lines is not None:
+                    write_lines(self.note_path, lines)
+
+                # When
+                result, before, after = self.select()
+
+                # Then
+                self.assertEqual(self.without_worker_fields(result),
+                                 {"session": self.SESSION, "verdict": "failed", "cause": "no valid note"})
+                self.assert_fresh_utc(result["at"], before, after)
+                self.assertEqual(result["run_started"], self.RUN_STARTED)
+
+
+class MissingSandboxToolsTests(unittest.TestCase):
+    """A49: common.missing_sandbox_tools(platform: str = sys.platform) -> list[str], found through PATH."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+
+    def given_tools_on_path(self, *names):
+        for name in names:
+            tool = self.bin / name
+            tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            tool.chmod(0o755)
+        os.environ["PATH"] = str(self.bin)
+
+    def test_given_linux_when_sandbox_tools_are_checked_then_each_missing_tool_is_named(self):
+        cases = ((("bwrap", "socat"), []), (("socat",), ["bwrap"]), (("bwrap",), ["socat"]), ((), ["bwrap", "socat"]))
+        for present, missing in cases:
+            with self.subTest(present=present):
+                # Given
+                for leftover in self.bin.iterdir():
+                    leftover.unlink()
+                self.given_tools_on_path(*present)
+
+                # When
+                result = load("common").missing_sandbox_tools("linux")
+
+                # Then
+                self.assertCountEqual(result, missing)
+
+    def test_given_macos_when_sandbox_tools_are_checked_then_nothing_is_required(self):
+        # Given neither tool is on PATH.
+        self.given_tools_on_path()
+
+        # When
+        result = load("common").missing_sandbox_tools("darwin")
+
+        # Then
+        self.assertEqual(result, [])
+
+
+class CloneUrlTests(unittest.TestCase):
+    """A52: common.clone_url(origin: str) -> str."""
+
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def test_given_a_github_origin_when_converted_then_the_https_url_is_returned(self):
+        for origin in (
+            "git@github.com:Owner/Name.git",
+            "ssh://git@github.com/owner/name.git",
+            "https://github.com/owner/name",
+            "https://github.com/owner/name.git/",
+        ):
+            with self.subTest(origin=origin):
+                # When
+                result = load("common").clone_url(origin)
+
+                # Then
+                self.assertEqual(result, "https://github.com/owner/name.git")
+
+    def test_given_a_non_github_origin_when_converted_then_the_origin_is_returned_unchanged(self):
+        origins = ("https://gitlab.com/Owner/Name.git", "git@git.example.com:owner/name.git", "/srv/repos/name.git")
+        for origin in origins:
+            with self.subTest(origin=origin):
+                # When
+                result = load("common").clone_url(origin)
+
+                # Then
+                self.assertEqual(result, origin)
+
+
+class InspectionArgumentsTests(unittest.TestCase):
+    """A50/A51: common.inspection_arguments(subcommand: str, *arguments: str) -> list[str], the arguments after
+    `git -C <repo>` for a diff or log that reads branch content."""
+
+    OVERRIDES = (
+        "core.hooksPath=/dev/null", "core.fsmonitor=false",
+        "log.showSignature=false", "diff.noprefix=false", "diff.mnemonicPrefix=false",
+    )
+    FLAGS = ("--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+
+    def test_given_a_diff_or_log_when_arguments_are_built_then_overrides_precede_and_flags_follow_the_subcommand(self):
+        for subcommand in ("diff", "log"):
+            with self.subTest(subcommand=subcommand):
+                # When
+                result = load("common").inspection_arguments(subcommand, "-p", "origin/main..topic")
+
+                # Then
+                position = result.index(subcommand)
+                before = result[:position]
+                configured = [before[index + 1] for index, value in enumerate(before[:-1]) if value == "-c"]
+                for override in self.OVERRIDES:
+                    self.assertIn(override, configured)
+                for flag in self.FLAGS:
+                    self.assertIn(flag, result[position + 1:])
+                self.assertEqual(result[-2:], ["-p", "origin/main..topic"])
+
+    def test_given_hostile_repo_diff_config_when_a_diff_runs_with_the_arguments_then_it_is_neutralized(self):
+        # Given a repo whose config strips prefixes and routes diffs through external and textconv programs.
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        marker = self.root / "program-ran"
+        program = self.root / "program.sh"
+        program.write_text(f'#!/bin/sh\ntouch "{marker}"\ncat "$1" 2>/dev/null\n', encoding="utf-8")
+        program.chmod(0o755)
+        (repo / ".gitattributes").write_text("*.txt diff=conv\n", encoding="utf-8")
+        (repo / "f.txt").write_text("one\n", encoding="utf-8")
+        commit_all(repo, "base")
+        (repo / "f.txt").write_text("two\n", encoding="utf-8")
+        commit_all(repo, "change")
+        for key, value in (("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"),
+                           ("diff.external", str(program)), ("diff.conv.textconv", str(program))):
+            git(repo, "config", key, value)
+        arguments = load("common").inspection_arguments("diff", "HEAD~1", "HEAD")
+
+        # When
+        result = subprocess.run(["git", "-C", str(repo), *arguments], capture_output=True, text=True, timeout=30)
+
+        # Then
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--- a/f.txt", result.stdout)
+        self.assertIn("+++ b/f.txt", result.stdout)
+        self.assertIn("-one", result.stdout)
+        self.assertFalse(marker.exists())
+
+
+class QuarantineReadyBranchesTests(unittest.TestCase):
+    """A50/A57: common.ready_branches(repo: Path, state: Path) -> list[str], from quarantine refs in the user repo."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        self.state = self.root / "xdg" / "improvement-loop"
+        self.state.mkdir(parents=True)
+        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"))
+        self.repo = self.root / "sample-repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        (self.repo / "f.txt").write_text("base\n", encoding="utf-8")
+        commit_all(self.repo, "base")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        (self.repo / "f.txt").write_text("change\n", encoding="utf-8")
+        commit_all(self.repo, "change")
+
+    def quarantine(self, repo_name, suffix, target):
+        git(self.repo, "update-ref", f"refs/improvement-loop/quarantine/{repo_name}/{suffix}", target)
+
+    def publish(self, suffix, **extra):
+        path = self.state / "published.json"
+        entries = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+        branch = f"auto-improve/{suffix}"
+        entries[f"sample-repo/{branch}"] = {"repo": str(self.repo), "branch": branch, "pushed_sha": "0" * 40, **extra}
+        path.write_text(json.dumps(entries), encoding="utf-8")
+
+    def test_given_quarantine_refs_and_published_entries_when_listed_then_only_unpublished_ahead_refs_are_ready(self):
+        # Given
+        self.quarantine("sample-repo", "ready-one", "HEAD")
+        self.quarantine("sample-repo", "not-ahead", "HEAD~1")
+        self.quarantine("sample-repo", "published", "HEAD")
+        self.quarantine("sample-repo", "pending", "HEAD")
+        self.quarantine("other-repo", "elsewhere", "HEAD")
+        git(self.repo, "update-ref", "refs/heads/auto-improve/local-only", "HEAD")
+        self.publish("published")
+        self.publish("pending", pending=True)
+
+        # When
+        result = load("common").ready_branches(self.repo, self.state)
+
+        # Then
+        self.assertEqual(result, ["auto-improve/ready-one"])
+
+
+class AlreadyNotedTests(unittest.TestCase):
+    """A54: worker.already_noted(notes_history: Path, session_id: str, queued_at: str) -> bool, using run_started."""
+
+    SESSION = "session-9"
+    QUEUED_AT = "2026-12-17T10:00:00.500000+00:00"
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.history = self.root / "notes.jsonl"
+
+    def check(self):
+        return load("worker").already_noted(self.history, self.SESSION, self.QUEUED_AT)
+
+    def note(self, session=SESSION, **fields):
+        return json.dumps({"session": session, "verdict": "clean", **fields})
+
+    def test_given_a_note_for_the_session_whose_run_started_after_queueing_when_checked_then_it_is_a_duplicate(self):
+        # Given the note was written before queueing, but its run started after.
+        write_lines(self.history, [
+            "not json",
+            self.note(run_started="2026-12-17T10:00:01Z", at="2026-12-17T09:00:00Z"),
+        ])
+
+        # When / Then
+        self.assertTrue(self.check())
+
+    def test_given_no_note_whose_run_started_after_queueing_when_checked_then_the_item_is_not_a_duplicate(self):
+        cases = {
+            "earlier run, later as text": [self.note(run_started="2026-12-17T10:00:00Z")],
+            "same instant": [self.note(run_started=self.QUEUED_AT)],
+            "later at, earlier run": [self.note(run_started="2026-12-17T09:00:00Z", at="2026-12-17T11:00:00Z")],
+            "missing run_started": [self.note(at="2026-12-17T11:00:00Z")],
+            "unparseable run_started": [self.note(run_started="yesterday", at="2026-12-17T11:00:00Z")],
+            "other session later": [self.note("other-session", run_started="2026-12-18T00:00:00Z")],
+            "garbage only": ["not json", "[]"],
+            "missing file": None,
+        }
+        for name, lines in cases.items():
+            with self.subTest(case=name):
+                # Given
+                self.history.unlink(missing_ok=True)
+                if lines is not None:
+                    write_lines(self.history, lines)
+
+                # When / Then
+                self.assertFalse(self.check())
+
+
+class AwaitingManualMergeMessageTests(unittest.TestCase):
+    """A58: improve.awaiting_manual_merge_message(url: str, reason: str | None) -> str."""
+
+    URL = "https://github.com/owner/name/pull/12"
+
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def test_given_a_reason_or_none_when_the_message_is_built_then_it_names_the_url_and_reason(self):
+        cases = (("hooks changed: hooks/x.py", "; reason: hooks changed: hooks/x.py"),
+                 (None, "; reason: merge failed earlier"))
+        for reason, suffix in cases:
+            with self.subTest(reason=reason):
+                # When
+                result = load("improve").awaiting_manual_merge_message(self.URL, reason)
+
+                # Then
+                self.assertEqual(result, f"awaiting manual merge: {self.URL}{suffix}")
+
+
+class RenamedDenyRegressionTests(unittest.TestCase):
+    """A58 rule 9: improve.deny_regressions(checkout, base, head, changed) -> list[str] reads an R entry's base JSON
+    from its source path."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        settings = self.repo / "config" / "old.json"
+        settings.parent.mkdir()
+        settings.write_text(json.dumps({"permissions": {"deny": ["Bash(rm:*)", "Bash(curl:*)"]}}, indent=2) + "\n",
+                            encoding="utf-8")
+        commit_all(self.repo, "base")
+
+    def rename_with_deny(self, deny):
+        git(self.repo, "mv", "config/old.json", "config/new.json")
+        (self.repo / "config" / "new.json").write_text(json.dumps({"permissions": {"deny": deny}}, indent=2) + "\n",
+                                                        encoding="utf-8")
+        commit_all(self.repo, "rename")
+
+    def regressions(self):
+        changed = load("privacy").parse_name_status("R090\tconfig/old.json\tconfig/new.json")
+        return load("improve").deny_regressions(self.repo, "HEAD~1", "HEAD", changed)
+
+    def test_given_a_renamed_settings_file_that_drops_a_deny_entry_when_compared_then_it_is_a_regression(self):
+        # Given
+        self.rename_with_deny(["Bash(rm:*)"])
+
+        # When
+        result = self.regressions()
+
+        # Then
+        self.assertNotEqual(result, [])
+
+    def test_given_a_renamed_settings_file_that_keeps_every_deny_entry_when_compared_then_no_regression(self):
+        # Given
+        self.rename_with_deny(["Bash(rm:*)", "Bash(curl:*)", "Bash(wget:*)"])
+
+        # When
+        result = self.regressions()
+
+        # Then
+        self.assertEqual(result, [])
+
+
+class TempStateReasonTests(unittest.TestCase):
+    """A59: common.temp_state_reason(state: Path, environ: Mapping[str, str], tempdir: str) -> str | None.
+
+    Paths that must be allowed sit outside every temporary area and need not exist, because this suite may itself
+    run under a /private/tmp/claude* TMPDIR.
+    """
+
+    HOME_STATE = Path("/srv/loop-test-home/.local/state/improvement-loop")
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.tempdir = self.root / "system-tmp"
+        self.tempdir.mkdir()
+        self.user_tmpdir = self.root / "user-tmpdir"
+        self.user_tmpdir.mkdir()
+
+    def reason(self, state, environ=None, tempdir=None):
+        return load("common").temp_state_reason(Path(state), environ or {}, str(tempdir or self.tempdir))
+
+    def test_given_a_state_dir_in_or_under_a_temp_area_when_checked_then_a_reason_is_returned(self):
+        cases = {
+            "equal to tempdir": (self.tempdir, {}),
+            "under tempdir": (self.tempdir / "improvement-loop", {}),
+            "under TMPDIR": (self.user_tmpdir / "state" / "improvement-loop", {"TMPDIR": str(self.user_tmpdir)}),
+            "equal to TMPDIR": (self.user_tmpdir, {"TMPDIR": str(self.user_tmpdir)}),
+            "sandbox tmp": (Path("/tmp/claude-504/x"), {}),
+            "sandbox tmp root": (Path("/tmp/claude"), {}),
+            "sandbox tmp prefix": (Path("/tmp/claudex/improvement-loop"), {}),
+            "sandbox private tmp": (Path("/private/tmp/claude-504/x/improvement-loop"), {}),
+            "permission not 1": (self.tempdir / "improvement-loop", {"IMPROVEMENT_LOOP_ALLOW_TEMP_STATE": "0"}),
+        }
+        for name, (state, environ) in cases.items():
+            with self.subTest(case=name):
+                # When
+                result = self.reason(state, environ)
+
+                # Then
+                self.assertIsInstance(result, str)
+                self.assertTrue(result.strip())
+
+    def test_given_a_state_dir_outside_temp_areas_when_checked_then_no_reason_is_returned(self):
+        cases = {
+            "home state, TMPDIR unset": (self.HOME_STATE, {}),
+            "home state, TMPDIR set elsewhere": (self.HOME_STATE, {"TMPDIR": str(self.user_tmpdir)}),
+            "claude not the second component": (Path("/tmp/notclaude/x"), {}),
+            "claude deeper than the second component": (Path("/srv/tmp/claude-504/x"), {}),
+        }
+        for name, (state, environ) in cases.items():
+            with self.subTest(case=name):
+                # When
+                result = self.reason(state, environ)
+
+                # Then
+                self.assertIsNone(result)
+
+    def test_given_test_permission_when_a_temp_state_dir_is_checked_then_no_reason_is_returned(self):
+        for state in (self.tempdir / "improvement-loop", Path("/private/tmp/claude-504/x")):
+            with self.subTest(state=state):
+                # When
+                result = self.reason(state, {"IMPROVEMENT_LOOP_ALLOW_TEMP_STATE": "1"})
+
+                # Then
+                self.assertIsNone(result)
+
+    def test_given_symlinks_between_state_and_temp_area_when_checked_then_resolved_paths_decide(self):
+        # Given a state reached through a link into tempdir, and a tempdir named through a link.
+        link_to_tmp = self.root / "link-to-tmp"
+        link_to_tmp.symlink_to(self.tempdir, target_is_directory=True)
+        cases = {
+            "state through a link": (link_to_tmp / "improvement-loop", self.tempdir),
+            "tempdir through a link": (self.tempdir / "improvement-loop", link_to_tmp),
+        }
+        for name, (state, tempdir) in cases.items():
+            with self.subTest(case=name):
+                # When
+                result = self.reason(state, {}, tempdir)
+
+                # Then
+                self.assertIsInstance(result, str)
+
+
+BWRAP_ARITY = {
+    "--ro-bind": 2, "--bind": 2, "--symlink": 2, "--dev": 1, "--proc": 1, "--tmpfs": 1,
+    "--unshare-net": 0, "--unshare-pid": 0, "--unshare-ipc": 0, "--new-session": 0, "--die-with-parent": 0,
+}
+
+
+def parse_bwrap(argv):
+    """Split a bwrap argv into its options, as tuples in order, and the wrapped command."""
+    if argv[0] != "bwrap":
+        raise AssertionError(f"not a bwrap command: {argv[:3]}")
+    options, index = [], 1
+    while index < len(argv) and argv[index] in BWRAP_ARITY:
+        arity = BWRAP_ARITY[argv[index]]
+        options.append(tuple(argv[index:index + 1 + arity]))
+        index += 1 + arity
+    return options, argv[index:]
+
+
+def values_of_flag(argv, flag):
+    return [argv[index + 1] for index, value in enumerate(argv[:-1]) if value == flag]
+
+
+SYSTEM_DIRECTORIES = ("/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt")
+
+
+@contextlib.contextmanager
+def system_directories(layout):
+    """Fake A74's system directories: layout maps a path to "dir" or "link:<target>"; unlisted ones are missing.
+
+    Existence is os.path.lexists and link targets come from os.readlink, as A74 states. The other common checks are
+    patched consistently, for these paths only, so an implementation using them sees the same host.
+    """
+    controlled = set(SYSTEM_DIRECTORIES)
+    originals = {
+        "lexists": os.path.lexists, "exists": os.path.exists, "islink": os.path.islink, "isdir": os.path.isdir,
+        "readlink": os.readlink, "path_exists": Path.exists, "path_is_symlink": Path.is_symlink,
+        "path_is_dir": Path.is_dir, "path_readlink": Path.readlink,
+    }
+
+    def state(path):
+        text = os.fspath(path)
+        return layout.get(text, "missing") if text in controlled else None
+
+    def present(path, original, *args, **kwargs):
+        kind = state(path)
+        return original(path, *args, **kwargs) if kind is None else kind != "missing"
+
+    def is_link(path, original, *args, **kwargs):
+        kind = state(path)
+        return original(path, *args, **kwargs) if kind is None else kind.startswith("link:")
+
+    def link_target(path, *args, **kwargs):
+        kind = state(path)
+        if kind is None:
+            return originals["readlink"](path, *args, **kwargs)
+        if not kind.startswith("link:"):
+            raise OSError(22, "Invalid argument", os.fspath(path))
+        return kind.removeprefix("link:")
+
+    patches = (
+        mock.patch("os.path.lexists", lambda path: present(path, originals["lexists"])),
+        mock.patch("os.path.exists", lambda path: present(path, originals["exists"])),
+        mock.patch("os.path.isdir", lambda path: present(path, originals["isdir"])),
+        mock.patch("os.path.islink", lambda path: is_link(path, originals["islink"])),
+        mock.patch("os.readlink", link_target),
+        mock.patch.object(Path, "exists", lambda path, *a, **k: present(path, originals["path_exists"], *a, **k)),
+        mock.patch.object(Path, "is_dir", lambda path, *a, **k: present(path, originals["path_is_dir"], *a, **k)),
+        mock.patch.object(Path, "is_symlink", lambda path: is_link(path, originals["path_is_symlink"])),
+        mock.patch.object(Path, "readlink", lambda path: Path(link_target(path))),
+    )
+    with contextlib.ExitStack() as stack:
+        for patch in patches:
+            stack.enter_context(patch)
+        yield
+
+
+def normalized_check(command):
+    """Name git by its basename, since A74 doesn't fix how git is found; keep the interpreter's resolved path."""
+    if command[1:] == ["--version"]:
+        return [Path(command[0]).name, *command[1:]]
+    return list(command)
+
+
+class SandboxedCommandTests(unittest.TestCase):
+    """A64: improve.sandboxed_command(platform: str, command: list[str], worktree: Path, tmp: Path, home: Path,
+    real_home: Path, profile: Path) -> list[str]."""
+
+    COMMAND = ["python3", "-B", "-m", "unittest", "discover", "-s", "tests"]
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        run = self.root / "state" / "ship-tmp" / "run-1"
+        self.worktree, self.tmp, self.home = run / "worktree", run / "tmp", run / "home"
+        self.real_home = self.root / "real-home"
+        self.real_home.mkdir()
+        self.profile = self.root / "plugin" / "loop" / "ship-tests.sb"
+
+    def build(self, platform):
+        return load("improve").sandboxed_command(
+            platform, list(self.COMMAND), self.worktree, self.tmp, self.home, self.real_home, self.profile
+        )
+
+    def test_given_macos_when_the_command_is_wrapped_then_sandbox_exec_gets_the_profile_and_paths(self):
+        # When
+        result = self.build("darwin")
+
+        # Then
+        self.assertEqual(result, [
+            "sandbox-exec", "-f", str(self.profile),
+            "-D", f"WORKTREE={self.worktree}",
+            "-D", f"PRIVATE_TMP={self.tmp}",
+            "-D", f"PRIVATE_HOME={self.home}",
+            "-D", f"REAL_HOME={self.real_home}",
+            *self.COMMAND,
+        ])
+
+    MERGED_USR = {
+        "/usr": "dir", "/etc": "dir", "/bin": "link:usr/bin", "/sbin": "link:usr/sbin", "/lib": "link:usr/lib",
+        "/lib64": "link:usr/lib64", "/opt": "dir",
+    }
+
+    def linux_expected(self, layout):
+        """Return the A74 bwrap argv, in A74's order, for a faked system-directory layout."""
+        system = []
+        for path in SYSTEM_DIRECTORIES:
+            kind = layout.get(path, "missing")
+            if kind.startswith("link:"):
+                system += ["--symlink", kind.removeprefix("link:"), path]
+            elif kind == "dir":
+                system += ["--ro-bind", path, path]
+        return [
+            "bwrap", *system,
+            "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+            *(part for path in (self.worktree, self.tmp, self.home) for part in ("--bind", str(path), str(path))),
+            "--unshare-net", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent",
+            *self.COMMAND,
+        ]
+
+    def test_given_linux_when_the_command_is_wrapped_then_bwrap_shows_only_system_directories_and_the_binds(self):
+        cases = {
+            "merged-usr with symlinks and missing lib32 and libx32": self.MERGED_USR,
+            "every directory real": {path: "dir" for path in SYSTEM_DIRECTORIES},
+            "only usr and etc": {"/usr": "dir", "/etc": "dir"},
+        }
+        for name, layout in cases.items():
+            with self.subTest(case=name):
+                # When
+                with system_directories(layout):
+                    result = self.build("linux")
+
+                # Then
+                self.assertEqual(result, self.linux_expected(layout))
+
+    def test_given_linux_when_the_command_is_wrapped_then_neither_root_nor_the_real_home_is_visible(self):
+        # Given the real home holds credentials that A68 used to mask one by one.
+        for name in (".ssh", ".aws", ".config/gh"):
+            (self.real_home / name).mkdir(parents=True)
+        for name in (".netrc", ".git-credentials"):
+            (self.real_home / name).write_text("", encoding="utf-8")
+
+        # When
+        with system_directories(self.MERGED_USR):
+            result = self.build("linux")
+
+        # Then
+        options, command = parse_bwrap(result)
+        self.assertEqual(command, self.COMMAND)
+        self.assertNotIn(("--ro-bind", "/", "/"), options)
+        self.assertFalse([part for part in result if str(self.real_home) in part], result)
+        self.assertFalse([option for option in options if "/dev/null" in option], options)
+
+    def test_given_symlinked_paths_when_the_command_is_wrapped_then_resolved_paths_are_used(self):
+        # Given every path parameter is reached through a symlink.
+        linked_run = self.root / "linked-run"
+        linked_run.symlink_to(self.worktree.parent.parent, target_is_directory=True)
+        self.worktree.parent.mkdir(parents=True)
+        linked_home = self.root / "linked-home"
+        linked_home.symlink_to(self.real_home, target_is_directory=True)
+        resolved = {name: str(path.resolve()) for name, path in
+                    (("worktree", self.worktree), ("tmp", self.tmp), ("home", self.home), ("real", self.real_home))}
+        linked = [linked_run / "run-1" / name for name in ("worktree", "tmp", "home")]
+        improve = load("improve")
+
+        # When
+        darwin = improve.sandboxed_command("darwin", list(self.COMMAND), *linked, linked_home, self.profile)
+        with system_directories({"/usr": "dir"}):
+            linux = improve.sandboxed_command("linux", list(self.COMMAND), *linked, linked_home, self.profile)
+
+        # Then
+        defines = dict(value.split("=", 1) for value in values_of_flag(darwin, "-D"))
+        self.assertEqual(defines, {"WORKTREE": resolved["worktree"], "PRIVATE_TMP": resolved["tmp"],
+                                   "PRIVATE_HOME": resolved["home"], "REAL_HOME": resolved["real"]})
+        options, _ = parse_bwrap(linux)
+        binds = [option for option in options if option[0] == "--bind"]
+        self.assertEqual(binds, [("--bind", resolved[name], resolved[name]) for name in ("worktree", "tmp", "home")])
+
+
+class ShipLayoutTests(unittest.TestCase):
+    """A64: improve.ship_layout(state: Path, run: str) -> tuple[Path, Path, Path], (worktree, tmp, home)."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+
+    def test_given_a_run_when_laid_out_then_worktree_tmp_and_home_are_siblings_under_ship_tmp(self):
+        # Given
+        state = self.root / "state"
+
+        # When
+        worktree, tmp, home = load("improve").ship_layout(state, "run-1")
+
+        # Then
+        base = state / "ship-tmp" / "run-1"
+        self.assertEqual((Path(worktree), Path(tmp), Path(home)), (base / "worktree", base / "tmp", base / "home"))
+        self.assertFalse(Path(worktree).is_relative_to(Path(tmp)))
+
+
+class SandboxWorksTests(unittest.TestCase):
+    """A64: common.sandbox_works(platform: str, profile: Path) -> str | None, a reason naming the tool on failure."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.record = self.root / "argv.txt"
+        self.profile = self.root / "ship-tests.sb"
+        self.profile.write_text("(version 1)\n(allow default)\n", encoding="utf-8")
+        os.environ["PATH"] = f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"
+        os.environ["SANDBOX_RECORD"] = str(self.record)
+
+    def stub(self, name, exit_code):
+        tool = self.bin / name
+        tool.write_text(f'#!/bin/sh\nprintf \'%s\\n\' "$@" > "$SANDBOX_RECORD"\nexit {exit_code}\n', encoding="utf-8")
+        tool.chmod(0o755)
+
+    def recorded(self):
+        return self.record.read_text(encoding="utf-8").splitlines()
+
+    SEPARATOR = "----end of invocation----"
+    PLATFORMS = (("linux", "bwrap"), ("darwin", "sandbox-exec"))
+
+    def stub_recording_invocations(self, name):
+        """A stub sandbox that appends each invocation's argv, then each argument (or KEY=value value) that is a
+        directory at call time. It exits 1 when SANDBOX_FAIL_ON is set and occurs in its arguments."""
+        tool = self.bin / name
+        tool.write_text(
+            '#!/bin/sh\n'
+            f'{{ printf \'%s\\n\' "$@"; printf \'%s\\n\' \'{self.SEPARATOR}\'; }} >> "$SANDBOX_RECORD"\n'
+            'for a in "$@"; do\n'
+            '  v="${a#*=}"\n'
+            '  [ -d "$a" ] && printf \'%s\\n\' "$a" >> "$SANDBOX_RECORD.dirs"\n'
+            '  [ "$v" != "$a" ] && [ -d "$v" ] && printf \'%s\\n\' "$v" >> "$SANDBOX_RECORD.dirs"\n'
+            'done\n'
+            'if [ -n "$SANDBOX_FAIL_ON" ]; then\n'
+            '  case " $* " in *"$SANDBOX_FAIL_ON"*) exit 1;; esac\n'
+            'fi\n'
+            'exit 0\n',
+            encoding="utf-8",
+        )
+        tool.chmod(0o755)
+
+    def invocations(self):
+        if not self.record.exists():
+            return []
+        text = self.record.read_text(encoding="utf-8")
+        return [chunk.strip("\n").split("\n") for chunk in text.split(self.SEPARATOR + "\n") if chunk.strip()]
+
+    def directories_seen(self):
+        path = Path(f"{self.record}.dirs")
+        return set(path.read_text(encoding="utf-8").splitlines()) if path.exists() else set()
+
+    def assert_fresh_removed_directories(self, paths):
+        self.assertEqual(len(set(paths)), 3, paths)
+        for path in paths:
+            self.assertIn(path, self.directories_seen())
+            self.assertFalse(Path(path).exists(), path)
+
+    def split_invocation(self, platform, argv):
+        """Return the three write roots and the wrapped command of one recorded sandbox invocation."""
+        if platform == "linux":
+            options, command = parse_bwrap(["bwrap", *argv])
+            self.assertNotIn(("--ro-bind", "/", "/"), options)
+            for flag in ("--unshare-net", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent"):
+                self.assertIn((flag,), options)
+            return [option[1] for option in options if option[0] == "--bind"], command
+        self.assertEqual(argv[:2], ["-f", str(self.profile)])
+        index = 2
+        while index < len(argv) and argv[index] == "-D":
+            index += 2
+        defines = dict(value.split("=", 1) for value in values_of_flag(argv[:index], "-D"))
+        self.assertEqual(defines.get("REAL_HOME"), str(self.root.resolve()))
+        return [defines.get(name) for name in ("WORKTREE", "PRIVATE_TMP", "PRIVATE_HOME")], argv[index:]
+
+    def test_given_a_working_sandbox_when_checked_then_the_interpreter_and_git_run_in_the_ship_sandbox(self):
+        interpreter = os.path.realpath(sys.executable)
+        for platform, tool in self.PLATFORMS:
+            with self.subTest(platform=platform):
+                # Given
+                self.record.unlink(missing_ok=True)
+                Path(f"{self.record}.dirs").unlink(missing_ok=True)
+                self.stub_recording_invocations(tool)
+
+                # When
+                result = load("common").sandbox_works(platform, self.profile)
+
+                # Then
+                self.assertIsNone(result)
+                commands, root_sets = [], []
+                for argv in self.invocations():
+                    roots, command = self.split_invocation(platform, argv)
+                    self.assert_fresh_removed_directories(roots)
+                    commands.append(command)
+                    root_sets.append(set(roots))
+                self.assertEqual([normalized_check(command) for command in commands],
+                                 [[interpreter, "-c", "pass"], ["git", "--version"]])
+                self.assertFalse(root_sets[0] & root_sets[1], "the two checks shared directories")
+
+    def test_given_one_sandboxed_check_fails_when_checked_then_the_reason_names_its_tool(self):
+        interpreter = os.path.realpath(sys.executable)
+        cases = (
+            ("--version", "git", [[interpreter, "-c", "pass"], ["git", "--version"]]),
+            ("-c pass", "python", [[interpreter, "-c", "pass"]]),
+        )
+        for platform, tool in self.PLATFORMS:
+            for fail_on, named, expected_checks in cases:
+                with self.subTest(platform=platform, failing=named):
+                    # Given
+                    self.record.unlink(missing_ok=True)
+                    self.stub_recording_invocations(tool)
+                    os.environ["SANDBOX_FAIL_ON"] = fail_on
+
+                    # When
+                    result = load("common").sandbox_works(platform, self.profile)
+
+                    # Then the interpreter runs first, and git is not checked after it fails.
+                    self.assertIsInstance(result, str)
+                    self.assertIn(named, result)
+                    commands = [self.split_invocation(platform, argv)[1] for argv in self.invocations()]
+                    self.assertEqual([normalized_check(command) for command in commands], expected_checks)
+
+    def test_given_a_failing_or_missing_sandbox_tool_when_checked_then_the_preflight_fails(self):
+        # Only the stub directory is on PATH, so a sandbox tool installed on the host can't stand in for a missing one.
+        os.environ["PATH"] = str(self.bin)
+        for platform, tool in self.PLATFORMS:
+            for present in (True, False):
+                with self.subTest(platform=platform, present=present):
+                    # Given
+                    for leftover in self.bin.iterdir():
+                        leftover.unlink()
+                    if present:
+                        self.stub(tool, 1)
+
+                    # When
+                    result = load("common").sandbox_works(platform, self.profile)
+
+                    # Then
+                    self.assertIsInstance(result, str)
+                    if not present:
+                        self.assertIn(tool, result)
+
+
+class AgentModelTests(unittest.TestCase):
+    """A65: worker.agent_model(config: dict) -> str and common.marketplace_name(marketplace: Path) -> str | None."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+
+    def test_given_a_config_with_or_without_model_when_resolved_then_the_configured_or_default_model_is_used(self):
+        for config, expected in (({}, "claude-opus-5-5"), ({"model": "sample-model-2"}, "sample-model-2")):
+            with self.subTest(config=config):
+                # When
+                result = load("worker").agent_model(config)
+
+                # Then
+                self.assertEqual(result, expected)
+
+    def test_given_a_marketplace_checkout_when_its_name_is_read_then_the_manifest_name_is_returned(self):
+        # Given
+        manifest = self.root / "marketplace" / ".claude-plugin" / "marketplace.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"name": "sample-marketplace", "plugins": []}), encoding="utf-8")
+
+        # When
+        result = load("common").marketplace_name(self.root / "marketplace")
+
+        # Then
+        self.assertEqual(result, "sample-marketplace")
+
+
+class SelectNoteFileTypeTests(unittest.TestCase):
+    """A67: select_note opens note.jsonl without following links or blocking, requires a regular file and reads at
+    most 64 KiB; anything else gives the failed note."""
+
+    SESSION = "session-8"
+    RUN_STARTED = "2026-12-18T10:00:00+00:00"
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.note_path = self.root / "note.jsonl"
+        self.valid_line = json.dumps({"session": self.SESSION, "verdict": "clean", "cause": "fine"})
+
+    def select_without_blocking(self):
+        worker = load("worker")
+        outcome = {}
+
+        def call():
+            outcome["note"] = worker.select_note(self.note_path, self.SESSION, self.RUN_STARTED)
+
+        thread = threading.Thread(target=call, daemon=True)
+        thread.start()
+        thread.join(10)
+        if thread.is_alive():
+            release_fifo_reader(self.note_path)
+            thread.join(5)
+            self.fail("select_note blocked")
+        return outcome["note"]
+
+    def assert_failed_note(self, note):
+        self.assertEqual(note["session"], self.SESSION)
+        self.assertEqual(note["verdict"], "failed")
+        self.assertEqual(note["cause"], "no valid note")
+
+    def test_given_a_note_path_that_is_not_a_small_regular_file_when_selected_then_the_failed_note_is_returned(self):
+        real_note = self.root / "real-note.jsonl"
+        real_note.write_text(self.valid_line + "\n", encoding="utf-8")
+        cases = {
+            "symlink to a valid note": lambda: self.note_path.symlink_to(real_note),
+            "fifo without a writer": lambda: os.mkfifo(self.note_path),
+            "directory": lambda: self.note_path.mkdir(),
+            "single line over 64 KiB": lambda: self.note_path.write_text(
+                json.dumps({"session": self.SESSION, "verdict": "clean", "cause": "x" * (70 * 1024)}) + "\n",
+                encoding="utf-8"),
+            "valid line after 64 KiB": lambda: self.note_path.write_text(
+                ("y" * 1023 + "\n") * 65 + self.valid_line + "\n", encoding="utf-8"),
+        }
+        for name, create in cases.items():
+            with self.subTest(case=name):
+                # Given
+                remove_path(self.note_path)
+                create()
+
+                # When
+                result = self.select_without_blocking()
+
+                # Then
+                self.assert_failed_note(result)
+
+    def test_given_a_small_regular_note_when_selected_then_its_line_is_kept(self):
+        # Given the control for the cases above: the same valid line in a plain file.
+        self.note_path.write_text(self.valid_line + "\n", encoding="utf-8")
+
+        # When
+        result = self.select_without_blocking()
+
+        # Then
+        self.assertEqual(result["verdict"], "clean")
+        self.assertEqual(result["cause"], "fine")
+
+
+def remove_path(path):
+    if path.is_dir() and not path.is_symlink():
+        path.rmdir()
+    else:
+        path.unlink(missing_ok=True)
+
+
+def release_fifo_reader(path):
+    """Open and close a FIFO's write end so a blocked reader sees end of file."""
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+        return
+    os.close(descriptor)
+
+
+class LockStillHeldTests(unittest.TestCase):
+    """A67: worker.lock_still_held(lock_path: Path) -> bool, a non-blocking flock attempt on a fresh descriptor."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.lock_path = self.root / "worker.lock"
+        self.lock_path.write_text("", encoding="utf-8")
+
+    def test_given_another_descriptor_holds_the_lock_when_checked_then_it_is_still_held(self):
+        # Given
+        with self.lock_path.open("r+") as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            # When
+            result = load("worker").lock_still_held(self.lock_path)
+
+        # Then
+        self.assertTrue(result)
+
+    def test_given_no_holder_when_checked_then_it_is_free_and_left_unlocked(self):
+        # When
+        result = load("worker").lock_still_held(self.lock_path)
+
+        # Then
+        self.assertFalse(result)
+        with self.lock_path.open("r+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+class CollidingRepoNamesTests(unittest.TestCase):
+    """A67: install.colliding_names(repos: list[Path]) -> list[str], directory names used by more than one repo."""
+
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def test_given_repos_with_and_without_shared_directory_names_when_checked_then_only_shared_names_are_returned(self):
+        cases = (
+            ([Path("/work/a/plugin"), Path("/work/b/plugin"), Path("/work/c/other")], ["plugin"]),
+            ([Path("/work/a/plugin"), Path("/work/b/other")], []),
+        )
+        for repos, expected in cases:
+            with self.subTest(repos=repos):
+                # When
+                result = load("install").colliding_names(repos)
+
+                # Then
+                self.assertEqual(list(result), expected)
+
+
+class ShipTestEnvironmentTests(unittest.TestCase):
+    """A64/A68/A69: improve.ship_test_environment(base: Mapping[str, str], tmp: Path, home: Path) -> dict[str, str],
+    the no-push environment for sandboxed branch tests."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+
+    def test_given_a_session_environment_when_built_then_desktop_buses_are_removed_and_the_sandbox_is_marked(self):
+        # Given
+        tmp, home = self.root / "tmp", self.root / "home"
+        base = {
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1/bus", "XDG_RUNTIME_DIR": "/run/user/1",
+            "GH_TOKEN": "value", "KEEP_ME": "kept", "PATH": "/usr/bin:/bin",
+        }
+
+        # When
+        result = load("improve").ship_test_environment(base, tmp, home)
+        if result.get("GH_CONFIG_DIR"):
+            self.addCleanup(shutil.rmtree, result["GH_CONFIG_DIR"], True)
+
+        # Then
+        for removed in ("DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "GH_TOKEN"):
+            self.assertNotIn(removed, result)
+        self.assertEqual(
+            {name: result.get(name) for name in ("IMPROVEMENT_LOOP_SHIP_SANDBOX", "TMPDIR", "HOME", "KEEP_ME")},
+            {"IMPROVEMENT_LOOP_SHIP_SANDBOX": "1", "TMPDIR": str(tmp), "HOME": str(home), "KEEP_ME": "kept"},
+        )
+        self.assertTrue(result.get("GIT_SSH_COMMAND", "").endswith("ssh_no_push"))
+
+
+class RunTestCommandTests(unittest.TestCase):
+    """A68: improve.run_test_command(wrapped, command, checkout, environment) starts the tests in a new session and
+    kills the whole process group on timeout, raising improve.ShipFailure."""
+
+    CHILD = (
+        "import os, subprocess, sys, time\n"
+        "record = sys.argv[1]\n"
+        "grandchild = subprocess.Popen(['sleep', '60'])\n"
+        "with open(record, 'w') as handle:\n"
+        "    handle.write(f'{os.getsid(0) == os.getpid()} {grandchild.pid}\\n')\n"
+        "time.sleep(60)\n"
+    )
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.record = self.root / "session.txt"
+
+    def wait_until_gone(self, pid):
+        """Poll briefly: a killed process needs a moment to be reaped by init, and no notification is available."""
+        deadline = datetime.now() + timedelta(seconds=5)
+        while datetime.now() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+            threading.Event().wait(0.1)
+        return False
+
+    def test_given_tests_that_outlive_the_timeout_when_run_then_the_session_leader_and_its_group_are_killed(self):
+        # Given
+        improve = load("improve")
+        wrapped = [sys.executable, "-c", self.CHILD, str(self.record)]
+
+        # When
+        with mock.patch.object(improve, "TEST_TIMEOUT_SECONDS", 2):
+            with self.assertRaises(improve.ShipFailure):
+                improve.run_test_command(wrapped, wrapped, self.root, dict(os.environ))
+
+        # Then
+        new_session, grandchild = self.record.read_text(encoding="utf-8").split()
+        self.addCleanup(kill_quietly, int(grandchild))
+        self.assertEqual(new_session, "True")
+        self.assertTrue(self.wait_until_gone(int(grandchild)), "the test command's child outlived the timeout")
+
+
+def kill_quietly(pid):
+    try:
+        os.kill(pid, 9)
+    except ProcessLookupError:
+        pass
+
+
+SB_TOKEN = re.compile(r';[^\n]*|\(|\)|#?"(?:\\.|[^"\\])*"|[^\s()]+')
+
+
+def parse_sandbox_profile(text):
+    """Parse a sandbox profile into nested lists of atoms, dropping comments and string quotes."""
+    stack = [[]]
+    for token in SB_TOKEN.findall(text):
+        if token.startswith(";"):
+            continue
+        if token == "(":
+            stack.append([])
+        elif token == ")":
+            form = stack.pop()
+            stack[-1].append(form)
+        else:
+            stack[-1].append(token.lstrip("#").strip('"'))
+    return stack[0]
+
+
+def atoms(form):
+    if isinstance(form, list):
+        return [atom for item in form for atom in atoms(item)]
+    return [form]
+
+
+class ShipTestProfileTests(unittest.TestCase):
+    """A68: content of loop/ship-tests.sb, whichever base, (deny default) or (allow default), the fixer chose."""
+
+    PROFILE = PLUGIN_ROOT / "loop" / "ship-tests.sb"
+    WRITE_ROOTS = {"WORKTREE", "PRIVATE_TMP", "PRIVATE_HOME"}
+
+    def setUp(self):
+        self.forms = [form for form in parse_sandbox_profile(self.PROFILE.read_text(encoding="utf-8"))
+                      if isinstance(form, list) and form]
+        self.deny_default = ["deny", "default"] in self.forms
+
+    def rules(self, action, operation_prefix):
+        return [form for form in self.forms
+                if form[0] == action and len(form) > 1 and isinstance(form[1], str)
+                and form[1].startswith(operation_prefix)]
+
+    def test_given_the_profile_when_read_then_launching_outside_programs_is_denied(self):
+        for operation in ("lsopen", "job-creation", "appleevent-send"):
+            with self.subTest(operation=operation):
+                # Then
+                self.assertEqual(self.rules("allow", operation), [])
+                self.assertTrue(self.deny_default or self.rules("deny", operation), operation)
+
+    def test_given_the_profile_when_read_then_mach_lookup_is_denied_except_for_named_services(self):
+        # Then
+        self.assertTrue(self.deny_default or self.rules("deny", "mach-lookup"))
+        for rule in self.rules("allow", "mach-lookup"):
+            self.assertGreater(len(rule), 2, "an unfiltered mach-lookup allow")
+            self.assertIn("global-name", atoms(rule[2:]), rule)
+
+    def test_given_the_profile_when_read_then_network_and_unix_sockets_are_limited_to_the_write_roots(self):
+        # Then
+        self.assertTrue(self.deny_default or self.rules("deny", "network"))
+        for rule in self.rules("allow", "network"):
+            parameters = {atom for atom in atoms(rule) if atom.isupper()}
+            self.assertTrue(parameters, f"a network allow without a write-root path filter: {rule}")
+            self.assertLessEqual(parameters, self.WRITE_ROOTS, rule)
+            self.assertNotIn("*", atoms(rule[2:]), rule)
+
+    def test_given_the_profile_when_read_then_credential_reads_are_denied(self):
+        denied = [atom for rule in self.rules("deny", "file-read") for atom in atoms(rule)]
+        for suffix in ("/.config/gh", "/.ssh", "/.aws", "/.git-credentials", "/Library/Keychains", "/.netrc",
+                       "/.config/git/credentials"):
+            with self.subTest(path=suffix):
+                # Then
+                self.assertIn(suffix, denied)
+
+
+def deepest_control_nesting(node, depth=0):
+    """Return the deepest chain of nested if/for/while statements in a function body; elif adds no level."""
+    deepest = depth
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        is_elif = isinstance(node, ast.If) and isinstance(child, ast.If) and node.orelse == [child]
+        counts = isinstance(child, (ast.If, ast.For, ast.AsyncFor, ast.While)) and not is_elif
+        deepest = max(deepest, deepest_control_nesting(child, depth + 1 if counts else depth))
+    return deepest
+
+
+class ControlNestingTests(unittest.TestCase):
+    """A72: temp_state_reason and already_noted follow the one-level nesting rule; their behavior is pinned by
+    TempStateReasonTests and AlreadyNotedTests."""
+
+    def test_given_the_refactored_functions_when_their_nesting_is_measured_then_it_is_at_most_one_level(self):
+        for relative, name in (("loop/common.py", "temp_state_reason"), ("loop/worker.py", "already_noted")):
+            with self.subTest(function=name):
+                # Given
+                tree = ast.parse((PLUGIN_ROOT / relative).read_text(encoding="utf-8"))
+                function = next(node for node in ast.walk(tree)
+                                if isinstance(node, ast.FunctionDef) and node.name == name)
+
+                # When
+                depth = deepest_control_nesting(function)
+
+                # Then
+                self.assertLessEqual(depth, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

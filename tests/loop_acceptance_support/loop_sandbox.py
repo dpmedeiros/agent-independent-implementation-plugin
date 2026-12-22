@@ -1,0 +1,161 @@
+"""An isolated HOME, state directory and PATH for running the improvement-loop commands."""
+
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[2]
+SUPPORT = Path(__file__).resolve().parent
+REAL_GIT = shutil.which("git")
+REAL_CAT = shutil.which("cat")
+ALL_TOOLS = ("git", "gh", "jq", "claude", "python3")
+
+
+def write_executable(path, text):
+    path.write_text(text, encoding="utf-8")
+    path.chmod(0o755)
+
+
+def toml_string_list(values):
+    return "[" + ", ".join(json.dumps(str(value)) for value in values) + "]"
+
+
+class Sandbox:
+    """Temporary directories plus the environment that points every command at them."""
+
+    def __init__(self, root):
+        self.root = Path(root).resolve()
+        self.home = self.root / "home"
+        self.state_home = self.root / "state-home"
+        self.state = self.state_home / "improvement-loop"
+        self.bin = self.root / "bin"
+        self.remotes = self.root / "remotes"
+        self.gh_log = self.root / "gh-calls.jsonl"
+        self.claude_record = self.root / "claude-runs.jsonl"
+        for directory in (self.home, self.state_home, self.bin, self.remotes, self.root / "xdg-config"):
+            directory.mkdir(parents=True)
+        self.write_git_identity()
+
+    def write_git_identity(self, identity=True):
+        """Write the global git config: an identity unless told otherwise, and https://github.com/ served locally.
+
+        The worker clones from https://github.com/<owner>/<name>.git (A52). The insteadOf rule sends those
+        fetches to the local bare repositories, while the clone still records the https URL as its origin.
+        """
+        user = "[user]\n\tname = Loop Tester\n\temail = tester@example.com\n" if identity else ""
+        (self.home / ".gitconfig").write_text(
+            user + "[init]\n\tdefaultBranch = main\n[commit]\n\tgpgsign = false\n[advice]\n\tdetachedHead = false\n"
+            f'[url "{self.remotes.as_uri()}/"]\n\tinsteadOf = https://github.com/\n',
+            encoding="utf-8",
+        )
+
+    def install_tools(self, names=ALL_TOOLS, directory=None):
+        target = directory or self.bin
+        target.mkdir(parents=True, exist_ok=True)
+        wrappers = {
+            "git": f'#!/bin/sh\nexec {shlex.quote(REAL_GIT)} "$@"\n',
+            "python3": f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n',
+            "gh": f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(SUPPORT / "stub_gh.py"))} "$@"\n',
+            "jq": "#!/bin/sh\nexit 0\n",
+            "claude": "#!/bin/sh\nexit 0\n",
+        }
+        for name in names:
+            write_executable(target / name, wrappers[name])
+        # The shim runs `cat`, which is not one of the checked tools, so every tool directory carries it.
+        write_executable(target / "cat", f'#!/bin/sh\nexec {shlex.quote(REAL_CAT)} "$@"\n')
+        # loop/ssh_no_push ends in `exec ssh "$@"`; this ssh serves the fake github.com remotes.
+        fake_ssh = shlex.quote(str(SUPPORT / "fake_ssh.py"))
+        write_executable(target / "ssh", f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {fake_ssh} "$@"\n')
+        # A64 sandboxes ship's test runs; A49 needs socat on Linux. Stubs record each call and run the command.
+        stub_sandbox = shlex.quote(str(SUPPORT / "stub_sandbox.py"))
+        for tool in ("sandbox-exec", "bwrap"):
+            command = f"{shlex.quote(sys.executable)} {stub_sandbox} {tool}"
+            write_executable(target / tool, f'#!/bin/sh\nexec {command} "$@"\n')
+        write_executable(target / "socat", "#!/bin/sh\nexit 0\n")
+        return target
+
+    def env(self, path=None, **extra):
+        fake_ssh = SUPPORT / "fake_ssh.py"
+        environment = {
+            "HOME": str(self.home),
+            "XDG_STATE_HOME": str(self.state_home),
+            "XDG_CONFIG_HOME": str(self.root / "xdg-config"),
+            "PATH": path if path is not None else str(self.bin),
+            "TMPDIR": os.environ.get("TMPDIR", tempfile.gettempdir()),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_SSH_COMMAND": f"{shlex.quote(sys.executable)} {shlex.quote(str(fake_ssh))}",
+            "GIT_SSH_VARIANT": "simple",
+            "FAKE_SSH_ROOT": str(self.remotes),
+            "FAKE_SSH_GIT": REAL_GIT,
+            "STUB_GH_LOG": str(self.gh_log),
+            "STUB_CLAUDE_RECORD": str(self.claude_record),
+            "STUB_SANDBOX_LOG": str(self.root / "sandbox-calls.jsonl"),
+            "IMPROVEMENT_LOOP_SPAWN": "0",
+            # A59's test-only permission: the sandbox state lives under $TMPDIR, which real installs refuse.
+            "IMPROVEMENT_LOOP_ALLOW_TEMP_STATE": "1",
+        }
+        environment.update(extra)
+        return environment
+
+    def write_config(self, repos, marketplace, model=None):
+        self.state.mkdir(parents=True, exist_ok=True)
+        model_line = f"model = {json.dumps(model)}\n" if model else ""
+        (self.state / "config.toml").write_text(
+            f"repos = {toml_string_list(repos)}\nmarketplace = {json.dumps(str(marketplace))}\n{model_line}",
+            encoding="utf-8",
+        )
+
+    def sandbox_calls(self):
+        return read_json_lines(self.root / "sandbox-calls.jsonl")
+
+    def stub_claude_command(self, *extra_arguments):
+        parts = [sys.executable, str(SUPPORT / "stub_claude.py"), *extra_arguments]
+        return " ".join(shlex.quote(part) for part in parts)
+
+    def seed_pr(self, branch, state, merge_commit=None, head_oid=None, cross_repository=False):
+        """Record a pull request the gh stub already knows about, as if an earlier ship (or a fork) opened it."""
+        prs_file = self.gh_log.with_suffix(".prs.json")
+        prs = json.loads(prs_file.read_text()) if prs_file.exists() else []
+        number = len(prs) + 1
+        prs.append({"number": number, "head": branch, "state": state, "mergeCommit": merge_commit,
+                    "url": f"https://github.com/example/pull/{number}", "headRefOid": head_oid,
+                    "isCrossRepository": cross_repository})
+        prs_file.write_text(json.dumps(prs))
+
+    def prs(self):
+        """The pull requests the gh stub knows about, oldest first."""
+        prs_file = self.gh_log.with_suffix(".prs.json")
+        return json.loads(prs_file.read_text()) if prs_file.exists() else []
+
+    def gh_calls(self):
+        return read_json_lines(self.gh_log)
+
+    def claude_runs(self):
+        return read_json_lines(self.claude_record)
+
+    def snapshot(self, directory):
+        """Return every file under a directory with its bytes, for comparing before and after."""
+        if not directory.exists():
+            return None
+        return {
+            str(path.relative_to(directory)): path.read_bytes()
+            for path in sorted(directory.rglob("*"))
+            if path.is_file()
+        }
+
+
+def read_json_lines(path):
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def run(command, env, cwd=None, stdin=None, timeout=60):
+    return subprocess.run(
+        command, env=env, cwd=cwd, input=stdin, capture_output=True, text=True, timeout=timeout, check=False
+    )
