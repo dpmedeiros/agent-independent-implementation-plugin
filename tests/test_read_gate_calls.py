@@ -18,6 +18,15 @@ CODING_CAPABLE_TYPES = (
     "independent-implementation:implementer", "agile-workflow:administrative-agent",
 )
 READ_ONLY_TYPES = ("Explore", "Plan", "claude-code-guide", "statusline-setup", "web-fetch")
+PLUGIN_REVIEWER_TYPE = "independent-implementation:code-reviewer"
+# Names that resemble the plugin's read-only reviewer. Each is a different agent that keeps the dispatch gate.
+REVIEWER_LOOKALIKE_TYPES = (
+    "code-reviewer",
+    "other:code-reviewer",
+    "evil-independent-implementation:code-reviewer",
+    "other:independent-implementation:code-reviewer",
+    "independent-implementation:code-reviewer-helper",
+)
 
 REVIEW_SKILLS = (
     "code-review",
@@ -80,6 +89,28 @@ class AgentDispatchGateTest(support.GateTestCase):
 
                 # Then
                 self.assertIsNone(decision)
+
+    def test_given_the_plugin_reviewer_when_dispatched_unread_then_there_is_no_opinion(self):
+        # Given
+        event = support.pre_agent(PLUGIN_REVIEWER_TYPE)
+
+        # When
+        decision = self.decide_read(event)
+
+        # Then
+        self.assertIsNone(decision)
+
+    def test_given_reviewer_lookalike_types_when_dispatched_unread_then_deny_names_the_procedure(self):
+        # Given each name that resembles the plugin's reviewer
+        for subagent_type in REVIEWER_LOOKALIKE_TYPES:
+            with self.subTest(subagent_type=subagent_type):
+                event = support.pre_agent(subagent_type)
+
+                # When
+                decision = self.decide_read(event)
+
+                # Then
+                self.assert_denied_naming(decision, self.docs_path(IMPLEMENTATION_PROCEDURE))
 
     def test_given_the_procedure_was_read_when_a_coding_agent_is_dispatched_then_it_is_allowed(self):
         # Given

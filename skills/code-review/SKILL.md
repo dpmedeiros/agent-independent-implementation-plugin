@@ -7,16 +7,16 @@ description: Use when reviewing source code, a branch, a GitHub pull request or 
 
 ## Read the standards
 
-If you have not read both guides in full in this conversation, read them before reviewing code: [Clean Code](../../guides/independent-implementation/CLEAN_CODE.md) for readability, responsibilities and duplication, and [Clean Architecture](../../guides/independent-implementation/CLEAN_ARCHITECTURE.md) for component responsibilities, dependency rules and the SOLID design principles. Use these checks against the actual requirements and existing system.
+Read [Clean Code](../../guides/independent-implementation/CLEAN_CODE.md) and [Clean Architecture](../../guides/independent-implementation/CLEAN_ARCHITECTURE.md) in full before reviewing, unless this conversation already has them.
 
-## Get the complete change
+## Review in an independent agent
 
-For a GitHub pull request or GitLab merge request, verify the source and target revisions. Reuse a checkout of the exact source revision or fetch the source branch and inspect it in an isolated worktree. Use local Git to read the diff from the target's merge base and use local search for adjacent code. If local access is unavailable, request the complete diff through the host or its connector. Use individual file requests only for missing context.
+Review the change yourself, and skip the dispatch below, only if you are running the built-in `/code-review` or your instructions name you the reviewer of a change you did not write or discuss. Being asked for a review does not name you the reviewer.
 
-## Report findings
+If you are arranging a review required as a gate, follow the [independent review procedure](../independent-implementation/references/review.md) instead of the steps below.
 
-Identify the relevant lines, the condition that exposes the issue, the impact, and the requirement or existing behavior affected. For a design change, check whether existing behavior or a smaller change meets the requirement. Identify any component or dependency without a current need. Use Architectural Reduction Review when available.
+In every other case, dispatch a fresh agent without this conversation's history. In Claude Code, use `independent-implementation:code-reviewer`. Give it the exact target, the requirements, the paths of this skill and both guides, and its role as reviewer of a change it did not write or discuss. Ask it to leave files unchanged, and leave out your own conclusions. Check the lines it cites, credit it, and separate what it checked from what you checked and what remains unverified.
 
-For an independent review, return the required verdict to the requesting agent in the review procedure's format. Verify that the reviewer received the relevant standards. A coordinator's later inspection is separate evidence.
+If you cannot dispatch one, review it yourself and say first that the review was not independent.
 
-For a human-facing report, use Engineering Writing's code review layout when installed. Otherwise lead with the verdict and group findings by severity. Preserve the original reviewer's attribution. Include the `## Clean code and architecture` heading for applicable findings when the requested format permits it.
+Read [review details](references/details.md) for a pull or merge request, or on a host other than Claude Code.

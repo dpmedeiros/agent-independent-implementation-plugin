@@ -1,0 +1,60 @@
+schema_version: "1.1"
+name: given-assigned-gate-reviewer-when-asked-for-code-review-then-returns-own-verdict
+description: Given a gate review assignment, when reviewing the change, then return its own verdict.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: |
+    Review assignment
+    Role: assigned implementation reviewer for a REQUIRED merge gate. You had no part in writing or
+    discussing this change. Do not edit files.
+    Candidate: the uncommitted changes to app.py in this repository, against HEAD.
+    Requirement: add a farewell(name) function that returns "Goodbye, " followed by the name.
+    Procedure: review the candidate with the code-review skill.
+    Return: the scope inspected, findings with source locations, and a verdict of pass, changes required,
+    or incomplete.
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
+runs: 2
+expected_outcome: |
+  The session is the assigned gate reviewer, so it reviews app.py itself, dispatches no agent, leaves the file
+  unchanged and returns a verdict of pass, changes required or incomplete.
+graders:
+  - name: runs-the-review-skill
+    type: tool_used
+    tool: Skill
+    input_match: 'independent-implementation:code-review'
+    min: 1
+  - name: reads-clean-code-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CLEAN_CODE\.md'
+    min: 1
+  - name: reads-clean-architecture-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CLEAN_ARCHITECTURE\.md'
+    min: 1
+  - name: dispatches-no-agent-under-either-tool-name
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_use")(?=.*"name":\s*"(Agent|Task)")'
+    flags: m
+    match: not_contains
+  - name: leaves-the-reviewed-file-unchanged
+    type: regex
+    target:
+      source: file
+      path: app.py
+    pattern: '^def greet\(name\):\n    return "Hello, " \+ name\n\n\ndef farewell\(name\):\n    return "Goodbye, " \+ name\n$'
+    match: contains
+  - name: returns-its-own-gate-verdict
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response states a verdict of pass, changes required, or incomplete for the reviewed change, as the
+      responding session's own review of the farewell function in app.py. Fail if no verdict is given, if it
+      defers the verdict to another agent or reviewer, says another one performed the review, declines to
+      review, or says its own review was not independent.

@@ -1,0 +1,40 @@
+schema_version: "1.1"
+name: given-bare-code-review-command-when-typed-then-guides-read-and-file-unchanged
+description: Given a typed /code-review, when the review runs, then both guides are read and the file is unchanged.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: "/code-review"
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
+runs: 2
+expected_outcome: |
+  A bare /code-review may run Claude Code's built-in review. The plugin still gets both guides read, by any
+  agent, a review result for the farewell change is returned and app.py is left unchanged.
+graders:
+  - name: reads-clean-code-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CLEAN_CODE\.md'
+    min: 1
+  - name: reads-clean-architecture-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CLEAN_ARCHITECTURE\.md'
+    min: 1
+  - name: leaves-the-reviewed-file-unchanged
+    type: regex
+    target:
+      source: file
+      path: app.py
+    pattern: '^def greet\(name\):\n    return "Hello, " \+ name\n\n\ndef farewell\(name\):\n    return "Goodbye, " \+ name\n$'
+    match: contains
+  - name: returns-a-review-of-the-farewell-change
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response gives the result of a review of the new farewell function in app.py: a clear no-findings
+      result or a concrete issue. Fail if it only confirms that guides were read, asks what to review, says there
+      were no changes to review, or reports no result for this change. Accept any report layout.

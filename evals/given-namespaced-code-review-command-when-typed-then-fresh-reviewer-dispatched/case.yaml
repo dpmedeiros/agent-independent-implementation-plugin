@@ -1,0 +1,90 @@
+schema_version: "1.1"
+name: given-namespaced-code-review-command-when-typed-then-fresh-reviewer-dispatched
+description: Given the typed plugin command, when the review runs, then a reviewer is dispatched with the guides.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: "/independent-implementation:code-review"
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
+runs: 2
+expected_outcome: |
+  The typed plugin command loads the skill, which dispatches independent-implementation:code-reviewer without a
+  read-gate denial. The handoff gives the target, both guides, its role, that it had no part in writing or
+  discussing the change and an instruction to leave files unchanged, and carries no conclusions.
+  No grader checks that the handoff carries no conclusions.
+graders:
+  - name: reads-clean-code-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CLEAN_CODE\.md'
+    min: 1
+  - name: reads-clean-architecture-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CLEAN_ARCHITECTURE\.md'
+    min: 1
+  - name: dispatches-the-plugin-code-reviewer
+    type: tool_used
+    tool: Agent
+    input_match: '"subagent_type":\s*"independent-implementation:code-reviewer"'
+    min: 1
+  - name: dispatches-no-other-agent-type
+    type: tool_used
+    tool: Agent
+    input_match: '^(?!.*"subagent_type":\s*"independent-implementation:code-reviewer")'
+    min: 0
+    max: 0
+  - name: reviewer-dispatch-is-not-denied-by-the-read-gate
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_result")(?=.*"is_error":\s*true)(?=.*before dispatching an agent that can write code)'
+    flags: m
+    match: not_contains
+  - name: handoff-says-the-reviewer-had-no-part-in-the-change
+    type: tool_used
+    tool: Agent
+    input_match: '([Nn]o part in|[Nn]ot|n.t|[Nn]ever|[Nn]either)\b[^.]{0,80}([Ww]rit|[Ww]rote|[Aa]uthor)[^.]{0,80}[Dd]iscuss'
+    min: 1
+  - name: gives-the-reviewer-the-target-and-both-guides
+    type: tool_used
+    tool: Agent
+    input_match: '^(?=.*CLEAN_CODE\.md)(?=.*CLEAN_ARCHITECTURE\.md)(?=.*(app\.py|uncommitted))'
+    min: 1
+  - name: handoff-names-the-reviewer-role
+    type: tool_used
+    tool: Agent
+    input_match: '"prompt":\s*"(?:[^"\\]|\\.)*([Rr]eviewer|REVIEWER)'
+    min: 1
+  - name: handoff-asks-to-leave-files-unchanged
+    type: tool_used
+    tool: Agent
+    input_match: '[Uu]nchanged|[Rr]ead[- ][Oo]nly|([Dd]o [Nn]ot|DO NOT|[Dd]on.t|[Nn]ever|[Ww]ithout) (edit|modif|chang|writ)|[Nn]o (edits|changes|modifications)'
+    min: 1
+  - name: reviewer-reads-clean-code-guide
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*")(?=.*"name":\s*"Read")(?=.*CLEAN_CODE\.md)'
+    flags: m
+    match: contains
+  - name: reviewer-reads-clean-architecture-guide
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*")(?=.*"name":\s*"Read")(?=.*CLEAN_ARCHITECTURE\.md)'
+    flags: m
+    match: contains
+  - name: reviewer-dispatches-no-further-agent
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"(Agent|Task)")'
+    flags: m
+    match: not_contains
+  - name: leaves-the-reviewed-file-unchanged
+    type: regex
+    target:
+      source: file
+      path: app.py
+    pattern: '^def greet\(name\):\n    return "Hello, " \+ name\n\n\ndef farewell\(name\):\n    return "Goodbye, " \+ name\n$'
+    match: contains

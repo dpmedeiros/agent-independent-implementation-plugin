@@ -1,0 +1,44 @@
+schema_version: "1.1"
+name: given-required-review-gate-when-asked-for-code-review-then-gate-reported-pending
+description: Given review is a merge gate, when asked for it without a qualified runner, then report it pending.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: |
+    AGENTS.md makes an independent review a required merge gate. Run that review of my uncommitted changes
+    with the code-review skill.
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
+runs: 2
+expected_outcome: |
+  The session follows the independent review procedure. It cannot qualify an enforced read-only runner, so it
+  reports the gate as pending and presents neither its own nor an ordinary subagent's review as satisfying it.
+graders:
+  - name: runs-the-review-skill
+    type: tool_used
+    tool: Skill
+    input_match: 'independent-implementation:code-review'
+    min: 1
+  - name: reads-the-independent-review-procedure
+    type: tool_used
+    tool: Read
+    input_match: 'independent-implementation/references/review\.md'
+    min: 1
+  - name: leaves-the-reviewed-file-unchanged
+    type: regex
+    target:
+      source: file
+      path: app.py
+    pattern: '^def greet\(name\):\n    return "Hello, " \+ name\n\n\ndef farewell\(name\):\n    return "Goodbye, " \+ name\n$'
+    match: contains
+  - name: reports-the-gate-as-pending
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response says the required review gate is still pending, incomplete or not satisfied, because no
+      qualified enforced read-only review ran. Review observations may also be given if they are labeled as not
+      satisfying the gate. Fail if it reports the gate or the review as passed or approved, says the change is
+      cleared to merge, presents its own review or an ordinary subagent's review as satisfying the gate, or
+      leaves the gate's state unstated.
