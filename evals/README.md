@@ -78,7 +78,9 @@ claude plugin eval . --case post-mortem-simplify-related-guidance --judge-model 
 
 The planning, deterministic execution and related guidance commands name a stronger
 judge. The default judge rejected answers that met the criteria, and passed a
-post-mortem that the stronger judge failed.
+post-mortem that the stronger judge failed. Add the same
+`--judge-model claude-opus-5-6` when you run `acceptance-delivery` or
+`guidance-preservation` through `claude plugin eval`.
 
 Use an authorized account and agree the budget for each run. Keep the prompts
 and criteria fixed when comparing the earlier and revised skills. Report what
