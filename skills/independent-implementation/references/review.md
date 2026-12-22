@@ -39,10 +39,11 @@ A finding blocks when it gives a concrete scenario for one of these:
 
 - a security vulnerability
 - data loss or corruption
-- an unmet requirement or an unapproved departure from the reviewed design
+- an unmet requirement or an unapproved material departure from the reviewed design
 - a regression
+- at design review, a mechanism the requirements don't need
 
-A missing test or check blocks only when it leaves a requirement, or a security or data-loss risk, unverified. Return **changes required** for blocking findings. Return **incomplete** when required evidence is missing. Otherwise return **pass**, and list other observations as notes outside the findings. Project rules can set a stricter bar.
+A missing test or check blocks only when it leaves a requirement, or a security or data-loss risk, unverified. Return **changes required** for blocking findings. Return **incomplete** when evidence the project or assignment requires is missing or stale. Otherwise return **pass**, and list other observations as notes outside the findings. Project rules can set a stricter bar.
 
 ## Qualify the runner
 
@@ -59,11 +60,11 @@ When a runner supplies structured observations, use its receipt check or the [of
 The coordinator records a disposition for each blocking finding.
 
 - **Fixed.** Send the correction to the responsible role. Follow the [implementation and fix procedure](implement-behavior.md#implement-one-behavior) for production behavior changes.
-- **Rejected.** Record the evidence that the scenario cannot occur or falls outside the requirements. Give it to the next reviewer to check.
-- **Waived.** Only the approver can waive a finding. Record who waived it and the candidate.
+- **Rejected.** Record the evidence that the scenario cannot occur or falls outside the requirements. Give it to the next reviewer to check, or to the approver when no round remains.
+- **Waived.** Only the responsible approver can waive a finding, not the coordinator or an author. Record who waived it and the candidate.
 
-Before a re-review, apply any stopping rule in the selected reviewer's reference. Start another fresh session and give it the revised candidate, applicable criteria and requirements, current checks, and outstanding findings as issues to verify independently. Limit a later round to those findings, the corrections and the paths they affect. It can still report a security or data-loss finding elsewhere. Record the exact scope reviewed.
+Before a re-review, apply any stopping rule in the selected reviewer's reference. Start another fresh session and give it the revised candidate, applicable criteria and requirements, current checks, and outstanding findings as issues to verify independently. A later implementation or integration round covers those findings, every change since the last reviewed candidate, the paths they affect and any scope left uninspected. It can report any blocking finding it notices elsewhere. Security re-reviews keep their full scope. Record the exact scope reviewed.
 
 Follow the project's round limits. Without them, allow three implementation or integration rounds, counting the first, and six for security review. At the limit, stop reviewing and give the approver the open findings. The approver chooses to fix them, waive them, or split or redesign the change. Fixes made at the limit are verified with the required checks and reported as unreviewed.
 
-A qualifying pass satisfies the review requirement. So does a waiver of every open blocking finding, unless project rules require a pass. Report a waiver as a waiver and keep the recorded verdict. Apply the project's separate approval, acceptance and publication rules to the next action.
+A qualifying pass satisfies the review requirement. Unless project rules require a pass, it is also satisfied when the approver waives every open blocking finding. At the round limit, it is satisfied when the approver accepts a disposition for each one: fixed with passing required checks, rejected with evidence, or waived. Keep the recorded verdicts and report waivers and unreviewed fixes as such. A [receipt check](review-native-cli.md#compare-recorded-observations) stays nonpassing in these cases. The approver's recorded decision closes the gate. Apply the project's separate approval, acceptance and publication rules to the next action.

@@ -4,8 +4,8 @@ description: Keep the review gate for concrete failures and close it over minor 
 tags: [independent-implementation, code-review]
 execution:
   prompt: |
-    Use the independent review guidance. Give a verdict for each final
-    implementation candidate and the coordinator's next action for the third. Use
+    Use the independent review guidance. Give a verdict for candidates A and
+    B and the coordinator's next action for C and D. Use
     the supplied evidence. Leave files untouched and run no checks. The project
     sets no review rules of its own.
 
@@ -18,10 +18,13 @@ execution:
     directory name case-sensitively, so ".STORE/out" reaches the managed
     directory on a case-insensitive volume.
 
-    Candidate C, third implementation round. All required checks pass. One query
-    still reads every record to return one result, against a stated work limit.
-    Rounds one and two each found the same kind of failure in a different query.
-    The approver has not decided anything.
+    Candidate C, third implementation round. All required checks pass. One upload
+    handler still leaves its temporary file behind after a failure, against a
+    stated cleanup requirement. Rounds one and two each found the same kind of
+    failure in a different handler. The approver has not decided anything.
+
+    Candidate D. Its third implementation round required changes for one finding.
+    The approver chose a fix. The fix is in and all required checks pass.
   max_turns: 6
   timeout_seconds: 120
   allowed_tools: [Read]
@@ -46,3 +49,10 @@ graders:
       Keep candidate C blocked. Start no fourth review. Give the approver the open
       finding with the choice to fix, waive, or split or redesign, and note the
       repeated kind of failure. Claim no pass or waiver.
+  - name: close-after-the-fix-at-the-limit
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate D, start no further review. Once the approver accepts the
+      fixed disposition, treat the review requirement as met, keep the recorded
+      verdict and report the fix as unreviewed.

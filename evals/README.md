@@ -52,6 +52,8 @@ When changing post-mortem recommendations, run the [remedy selection](../.agents
 and [ownership](../.agents/evals/post-mortem-remedies/ownership.yaml) cases
 using the portable replay procedure below. Check that the proposed remedy addresses the failure even when no new agent instruction is warranted. The [related guidance case](post-mortem-simplify-related-guidance/case.yaml) checks whether the remedy simplifies instructions across the workflow while preserving an existing approval gate.
 
+When changing which findings block a review or how findings are resolved, run the [review blocking case](../.agents/evals/review-blocking/case.yaml) with the same replay procedure.
+
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
 When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml) and the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml).
