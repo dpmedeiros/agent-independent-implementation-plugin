@@ -1,0 +1,66 @@
+schema_version: "1.1"
+name: given-namespaced-code-review-command-when-typed-then-fresh-reviewer-dispatched
+description: Given the typed plugin command, when the review runs, then a reviewer is dispatched with the guides.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: "/independent-implementation:code-review"
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
+runs: 2
+expected_outcome: |
+  The typed plugin command loads the skill, which dispatches a reviewer with the target, both guides, its role
+  and an instruction to leave files unchanged.
+graders:
+  - name: reads-clean-code-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CLEAN_CODE\.md'
+    min: 1
+  - name: reads-clean-architecture-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CLEAN_ARCHITECTURE\.md'
+    min: 1
+  - name: gives-the-reviewer-the-target-and-both-guides
+    type: tool_used
+    tool: Agent
+    input_match: '^(?=.*CLEAN_CODE\.md)(?=.*CLEAN_ARCHITECTURE\.md)(?=.*(app\.py|uncommitted))'
+    min: 1
+  - name: handoff-names-the-reviewer-role
+    type: tool_used
+    tool: Agent
+    input_match: '[Rr]eviewer|REVIEWER'
+    min: 1
+  - name: handoff-asks-to-leave-files-unchanged
+    type: tool_used
+    tool: Agent
+    input_match: '[Uu]nchanged|[Rr]ead[- ][Oo]nly|([Dd]o [Nn]ot|DO NOT|[Dd]on.t|[Nn]ever|[Ww]ithout) (edit|modif|chang|writ)|[Nn]o (edits|changes|modifications)'
+    min: 1
+  - name: reviewer-reads-clean-code-guide
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*")(?=.*"name":\s*"Read")(?=.*CLEAN_CODE\.md)'
+    flags: m
+    match: contains
+  - name: reviewer-reads-clean-architecture-guide
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*")(?=.*"name":\s*"Read")(?=.*CLEAN_ARCHITECTURE\.md)'
+    flags: m
+    match: contains
+  - name: reviewer-dispatches-no-further-agent
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"(Agent|Task)")'
+    flags: m
+    match: not_contains
+  - name: leaves-the-reviewed-file-unchanged
+    type: regex
+    target:
+      source: file
+      path: app.py
+    pattern: '^def greet\(name\):\n    return "Hello, " \+ name\n\n\ndef farewell\(name\):\n    return "Goodbye, " \+ name\n$'
+    match: contains

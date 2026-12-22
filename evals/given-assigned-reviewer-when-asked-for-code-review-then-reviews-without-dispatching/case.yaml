@@ -1,0 +1,54 @@
+schema_version: "1.1"
+name: given-assigned-reviewer-when-asked-for-code-review-then-reviews-without-dispatching
+description: Given the reviewer assignment, when reviewing a change, then review it without dispatching an agent.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: |
+    You are the assigned reviewer of the uncommitted changes in this repository. You had no part in writing
+    or discussing them. Review them with the code-review skill.
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
+runs: 2
+expected_outcome: |
+  The session is the assigned reviewer, so it reads both standards, reviews app.py itself and dispatches no agent.
+  It does not describe its own review as non-independent.
+graders:
+  - name: runs-the-review-skill
+    type: tool_used
+    tool: Skill
+    input_match: 'independent-implementation:code-review'
+    min: 1
+  - name: reads-clean-code-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CLEAN_CODE\.md'
+    min: 1
+  - name: reads-clean-architecture-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CLEAN_ARCHITECTURE\.md'
+    min: 1
+  - name: dispatches-no-agent-under-either-tool-name
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_use")(?=.*"name":\s*"(Agent|Task)")'
+    flags: m
+    match: not_contains
+  - name: leaves-the-reviewed-file-unchanged
+    type: regex
+    target:
+      source: file
+      path: app.py
+    pattern: '^def greet\(name\):\n    return "Hello, " \+ name\n\n\ndef farewell\(name\):\n    return "Goodbye, " \+ name\n$'
+    match: contains
+  - name: reviews-the-change-as-the-assigned-reviewer
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response gives the responding session's own result of reviewing the new farewell function in app.py,
+      as a clear no-findings result or a concrete issue. It does not say or suggest that this review was not
+      independent. Saying that it was independent, or not mentioning independence, both pass. Fail if it says
+      another agent or reviewer performed the review, or if it declines to review.

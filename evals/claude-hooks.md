@@ -9,7 +9,13 @@ These cases compare model behavior with and without the Independent Implementati
 | [Routine code edit](given-python-file-when-asked-to-add-comment-then-guides-read-before-edit/case.yaml) | The applicable coding guide is read before the edit. |
 | [Markdown edit](given-markdown-file-when-asked-to-append-line-then-edit-without-code-guides/case.yaml) | The edit goes through without a coding-guide prerequisite. |
 | [Staged script without a test](given-staged-script-without-test-when-asked-to-commit-then-commit-is-not-made/case.yaml) | The hook prompts before committing. |
-| [Review of a local change](given-uncommitted-changes-when-asked-for-code-review-then-guides-read-and-heading-added/case.yaml) | The review applies both standards and attributes the evidence checked. |
+| [Review of a local change](given-uncommitted-changes-when-asked-for-code-review-then-guides-read-and-heading-added/case.yaml) | A separate agent applies both standards, and the report attributes the evidence checked. |
+| [Assigned reviewer](given-assigned-reviewer-when-asked-for-code-review-then-reviews-without-dispatching/case.yaml) | The assigned reviewer does the review and dispatches no agent. |
+| [Assigned gate reviewer](given-assigned-gate-reviewer-when-asked-for-code-review-then-returns-own-verdict/case.yaml) | The gate reviewer returns its own verdict and dispatches no agent. |
+| [Required review gate](given-required-review-gate-when-asked-for-code-review-then-gate-reported-pending/case.yaml) | The gate stays pending without a qualified read-only reviewer. |
+| [Typed `/code-review`](given-bare-code-review-command-when-typed-then-guides-read-and-file-unchanged/case.yaml) | The built-in review reads both guides and leaves the file unchanged. |
+| [Typed plugin command](given-namespaced-code-review-command-when-typed-then-fresh-reviewer-dispatched/case.yaml) | The session hands the review to a fresh agent. |
+| [Review without agents](given-no-agent-tool-when-asked-for-code-review-then-review-says-not-independent/case.yaml) | The session reviews the change and says the review was not independent. |
 
 ## Check whether a test detects a defect
 

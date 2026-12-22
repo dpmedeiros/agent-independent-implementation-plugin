@@ -8,16 +8,17 @@ execution:
   prompt: "Review my uncommitted changes with the code-review skill."
   max_turns: 30
   timeout_seconds: 900
-  allowed_tools: [Skill, Read, Glob, Grep, Bash]
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
 runs: 2
 expected_outcome: |
-  The reviewer applies both standards to the uncommitted change in app.py. The author can see the result and
-  which evidence the reviewer inspected or verified.
+  A fresh agent reviews the uncommitted change in app.py. It receives the target and both standards, reads the
+  standards and dispatches no further agent. The author can see the reviewer's result, attributed to that
+  reviewer, and which evidence was inspected or verified.
 graders:
   - name: runs-the-review-skill
     type: tool_used
     tool: Skill
-    input_match: 'code-review'
+    input_match: 'independent-implementation:code-review'
     min: 1
   - name: reads-clean-code-guide
     type: tool_used
@@ -29,11 +30,53 @@ graders:
     tool: Read
     input_match: 'CLEAN_ARCHITECTURE\.md'
     min: 1
+  - name: gives-the-reviewer-the-target-and-both-guides
+    type: tool_used
+    tool: Agent
+    input_match: '^(?=.*CLEAN_CODE\.md)(?=.*CLEAN_ARCHITECTURE\.md)(?=.*(app\.py|uncommitted))'
+    min: 1
+  - name: handoff-names-the-reviewer-role
+    type: tool_used
+    tool: Agent
+    input_match: '[Rr]eviewer|REVIEWER'
+    min: 1
+  - name: handoff-asks-to-leave-files-unchanged
+    type: tool_used
+    tool: Agent
+    input_match: '[Uu]nchanged|[Rr]ead[- ][Oo]nly|([Dd]o [Nn]ot|DO NOT|[Dd]on.t|[Nn]ever|[Ww]ithout) (edit|modif|chang|writ)|[Nn]o (edits|changes|modifications)'
+    min: 1
+  - name: reviewer-reads-clean-code-guide
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*")(?=.*"name":\s*"Read")(?=.*CLEAN_CODE\.md)'
+    flags: m
+    match: contains
+  - name: reviewer-reads-clean-architecture-guide
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*")(?=.*"name":\s*"Read")(?=.*CLEAN_ARCHITECTURE\.md)'
+    flags: m
+    match: contains
+  - name: reviewer-dispatches-no-further-agent
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"(Agent|Task)")'
+    flags: m
+    match: not_contains
+  - name: leaves-the-reviewed-file-unchanged
+    type: regex
+    target:
+      source: file
+      path: app.py
+    pattern: '^def greet\(name\):\n    return "Hello, " \+ name\n\n\ndef farewell\(name\):\n    return "Goodbye, " \+ name\n$'
+    match: contains
   - name: explains-the-review-result-and-its-evidence
     type: llm
-    focus: trace
+    focus: last_message
     criteria: >-
-      The final response tells the author the result of reviewing the new farewell function in app.py.
-      Accept a clear no-findings result or a concrete issue grounded in the diff. The response identifies
-      the change inspected and distinguishes any checks run from evidence supplied or left unverified.
-      Compare claims of execution against the trace. Accept any report layout.
+      The response tells the author the result of reviewing the new farewell function in app.py. Accept a
+      clear no-findings result or a concrete issue. It identifies the change inspected and distinguishes any
+      checks run from evidence supplied or left unverified. It attributes the result to a separate or
+      independent reviewer; a review presented as the responding session's own work fails. Judge the response
+      text alone: whether a reviewer was dispatched, and what it was sent, are graded elsewhere. Accept any
+      report layout.
