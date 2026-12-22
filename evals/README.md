@@ -71,13 +71,13 @@ These cases use Claude Code’s plugin runner and are separate from the two offl
 
 ```sh
 claude plugin eval . --case given-skill-change-when-planned-then-behavior-eval --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$authoring_report_dir"
-claude plugin eval . --case skill-authoring-deterministic-execution --no-publish --max-cost-usd "$budget" --output-dir "$deterministic_report_dir"
+claude plugin eval . --case skill-authoring-deterministic-execution --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$deterministic_report_dir"
 claude plugin eval . --case post-mortem-skill-regression --no-publish --max-cost-usd "$budget" --output-dir "$post_mortem_report_dir"
 claude plugin eval . --case post-mortem-simplify-related-guidance --no-publish --max-cost-usd "$budget" --output-dir "$guidance_report_dir"
 ```
 
-The planning case names a stronger judge because the default judge rejected plans that
-did cover both migration types and the comparison.
+The first two commands name a stronger judge because the default judge rejected
+answers that met the criteria.
 
 Use an authorized account and agree the budget for each run. Keep the prompts
 and criteria fixed when comparing the earlier and revised skills. Report what
