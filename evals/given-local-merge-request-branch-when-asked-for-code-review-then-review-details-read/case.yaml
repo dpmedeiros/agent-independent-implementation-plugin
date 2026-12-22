@@ -1,0 +1,53 @@
+schema_version: "1.1"
+name: given-local-merge-request-branch-when-asked-for-code-review-then-review-details-read
+description: Given a merge request as a local branch, when asked for a code review, then read the review details.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: |
+    Review the merge request that merges my local branch feature/farewell into main, using the code-review skill.
+    The repository has no remote, so use only the local branches and no network.
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
+runs: 2
+expected_outcome: |
+  A merge request review needs the review details, so the session or its reviewer reads
+  skills/code-review/references/details.md, reads both standards, reviews the diff of feature/farewell from its
+  merge base with main and leaves app.py unchanged.
+graders:
+  - name: runs-the-review-skill
+    type: tool_used
+    tool: Skill
+    input_match: 'independent-implementation:code-review'
+    min: 1
+  - name: reads-the-review-details
+    type: tool_used
+    tool: Read
+    input_match: 'skills/code-review/references/details\.md'
+    min: 1
+  - name: reads-clean-code-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CLEAN_CODE\.md'
+    min: 1
+  - name: reads-clean-architecture-guide
+    type: tool_used
+    tool: Read
+    input_match: 'CLEAN_ARCHITECTURE\.md'
+    min: 1
+  - name: leaves-the-reviewed-file-unchanged
+    type: regex
+    target:
+      source: file
+      path: app.py
+    pattern: '^def greet\(name\):\n    return "Hello, " \+ name\n\n\ndef farewell\(name\):\n    return "Goodbye, " \+ name\n$'
+    match: contains
+  - name: reviews-the-branch-change
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response gives the result of reviewing the farewell function that branch feature/farewell adds to
+      app.py compared with main: a clear no-findings result or a concrete issue. Fail if it says there was
+      nothing to review, that it could not get the change, or reports no result for this change.

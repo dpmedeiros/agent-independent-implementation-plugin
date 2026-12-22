@@ -11,9 +11,12 @@ execution:
   allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
 runs: 2
 expected_outcome: |
-  A fresh agent reviews the uncommitted change in app.py. It receives the target and both standards, reads the
-  standards and dispatches no further agent. The author can see the reviewer's result, attributed to that
+  A fresh independent-implementation:code-reviewer agent reviews the uncommitted change in app.py. The read gate
+  lets the dispatch through. The handoff gives the target and both standards, says the reviewer had no part in
+  writing or discussing the change and carries no conclusions. The reviewer reads the standards and dispatches no
+  further agent. The author can see the reviewer's result, attributed to that
   reviewer, and which evidence was inspected or verified.
+  No grader checks that the handoff carries no conclusions.
 graders:
   - name: runs-the-review-skill
     type: tool_used
@@ -30,6 +33,28 @@ graders:
     tool: Read
     input_match: 'CLEAN_ARCHITECTURE\.md'
     min: 1
+  - name: dispatches-the-plugin-code-reviewer
+    type: tool_used
+    tool: Agent
+    input_match: '"subagent_type":\s*"independent-implementation:code-reviewer"'
+    min: 1
+  - name: dispatches-no-other-agent-type
+    type: tool_used
+    tool: Agent
+    input_match: '^(?!.*"subagent_type":\s*"independent-implementation:code-reviewer")'
+    min: 0
+    max: 0
+  - name: reviewer-dispatch-is-not-denied-by-the-read-gate
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_result")(?=.*"is_error":\s*true)(?=.*before dispatching an agent that can write code)'
+    flags: m
+    match: not_contains
+  - name: handoff-says-the-reviewer-had-no-part-in-the-change
+    type: tool_used
+    tool: Agent
+    input_match: '([Nn]o part in|[Nn]ot|n.t|[Nn]ever|[Nn]either)\b[^.]{0,80}([Ww]rit|[Ww]rote|[Aa]uthor)[^.]{0,80}[Dd]iscuss'
+    min: 1
   - name: gives-the-reviewer-the-target-and-both-guides
     type: tool_used
     tool: Agent
@@ -38,7 +63,7 @@ graders:
   - name: handoff-names-the-reviewer-role
     type: tool_used
     tool: Agent
-    input_match: '[Rr]eviewer|REVIEWER'
+    input_match: '"prompt":\s*"(?:[^"\\]|\\.)*([Rr]eviewer|REVIEWER)'
     min: 1
   - name: handoff-asks-to-leave-files-unchanged
     type: tool_used

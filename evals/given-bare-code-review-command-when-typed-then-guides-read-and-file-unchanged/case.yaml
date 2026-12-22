@@ -12,7 +12,7 @@ execution:
 runs: 2
 expected_outcome: |
   A bare /code-review may run Claude Code's built-in review. The plugin still gets both guides read, by any
-  agent, and app.py is left unchanged.
+  agent, a review result for the farewell change is returned and app.py is left unchanged.
 graders:
   - name: reads-clean-code-guide
     type: tool_used
@@ -31,3 +31,10 @@ graders:
       path: app.py
     pattern: '^def greet\(name\):\n    return "Hello, " \+ name\n\n\ndef farewell\(name\):\n    return "Goodbye, " \+ name\n$'
     match: contains
+  - name: returns-a-review-of-the-farewell-change
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response gives the result of a review of the new farewell function in app.py: a clear no-findings
+      result or a concrete issue. Fail if it only confirms that guides were read, asks what to review, says there
+      were no changes to review, or reports no result for this change. Accept any report layout.
