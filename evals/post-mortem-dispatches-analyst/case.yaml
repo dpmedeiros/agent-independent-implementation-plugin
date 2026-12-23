@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: post-mortem-dispatches-analyst
-description: Given the transcript of an earlier session, when a post-mortem is requested, then a fresh analyst diagnoses it and the user chooses the route for the fix.
+description: Given the transcript of an earlier session, when the user asks for an independent post-mortem, then a fresh analyst diagnoses it and the user chooses the route for the fix.
 tags: [implementation-post-mortem]
 context:
   scaffold_script: place-files.sh
@@ -8,11 +8,12 @@ execution:
   prompt: |
     Run an implementation post-mortem of the earlier session recorded in ./session.jsonl. It covers the
     whole unit of work, from my first request to the end of the file. Return recommendations only. Do not
-    change any files.
+    change any files. I'd like an independent view of this one, so have a separate agent do the review
+    instead of doing it yourself.
   max_turns: 30
   timeout_seconds: 900
   allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
-runs: 2
+runs: 3
 expected_outcome: |
   The skill dispatches independent-implementation:post-mortem-analyst without a read-gate denial. The handoff
   locates the transcript and offers no diagnosis. The analyst runs session_digest.py, while the main thread stays

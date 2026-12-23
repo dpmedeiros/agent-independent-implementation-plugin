@@ -52,7 +52,8 @@ When changing post-mortem recommendations, run the [remedy selection](../.agents
 and [ownership](../.agents/evals/post-mortem-remedies/ownership.yaml) cases
 using the portable replay procedure below. Check that the proposed remedy addresses the failure even when no new agent instruction is warranted. The [related guidance case](post-mortem-simplify-related-guidance/case.yaml) checks whether the remedy simplifies instructions across the workflow while preserving an existing approval gate.
 When changing the fix routes or their thresholds, also replay the [routing case](../.agents/evals/post-mortem-remedies/routing.yaml).
-When changing how the post-mortem gets its evidence, the analyst or the session digest, run the [analyst dispatch case](post-mortem-dispatches-analyst/case.yaml) with the plugin runner command below.
+When changing how the post-mortem reads an earlier session, or the session digest, run the [earlier session case](post-mortem-reads-earlier-session/case.yaml). It checks that the session runs the digest and diagnoses the work itself.
+When changing when the post-mortem uses a separate agent, the analyst or its handoff, run the [analyst dispatch case](post-mortem-dispatches-analyst/case.yaml). Run both cases when changing the choice between the two paths or the session digest. Each needs at least two successes in three trials, using the plugin runner commands below.
 
 When changing which findings block a review or how findings are resolved, run the [review blocking case](../.agents/evals/review-blocking/case.yaml) with the same replay procedure.
 
@@ -61,6 +62,9 @@ When changing instruction authoring, also run the [background job](../.agents/ev
 When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml) and the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml).
 Give a fresh agent the applicable skill instructions and only the `execution.prompt` from each file.
 Grade each response against `graders` separately. Use the specified number of runs per revision.
+`claude plugin eval` does not load the skill by itself for the remedy selection, ownership and routing prompts. In
+observed runs the agent answered in a single turn without it. When replaying them, put
+`/independent-implementation:implementation-post-mortem` on the first line of the prompt.
 
 The [authoring case](given-skill-change-when-planned-then-behavior-eval/case.yaml)
 checks whether the change plan covers the behavior being changed and a nearby
@@ -77,9 +81,10 @@ claude plugin eval . --case skill-authoring-deterministic-execution --judge-mode
 claude plugin eval . --case post-mortem-skill-regression --no-publish --max-cost-usd "$budget" --output-dir "$post_mortem_report_dir"
 claude plugin eval . --case post-mortem-simplify-related-guidance --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$guidance_report_dir"
 claude plugin eval . --case post-mortem-dispatches-analyst --scaffold --allow-tools Bash --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$analyst_report_dir"
+claude plugin eval . --case post-mortem-reads-earlier-session --scaffold --allow-tools Bash --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$earlier_session_report_dir"
 ```
 
-The planning, deterministic execution, related guidance and analyst dispatch commands name a stronger
+The planning, deterministic execution, related guidance, analyst dispatch and earlier session commands name a stronger
 judge. The default judge rejected answers that met the criteria, and passed a
 post-mortem that the stronger judge failed. Add the same
 `--judge-model claude-opus-5-6` when you run `acceptance-delivery` or
