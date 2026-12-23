@@ -6,6 +6,7 @@ import os
 import stat
 import tomllib
 import unittest
+from unittest import mock
 
 from test_loop_units import isolated_environment, load, make_temp_dir
 
@@ -181,6 +182,14 @@ class SanitizeTests(unittest.TestCase):
                 with self.subTest(character=f"U+{ord(character):04X}", multiline=multiline):
                     text = f"a{character}b"
                     self.assertEqual(load("state").sanitize(text, multiline), text)
+
+    def test_given_lone_surrogates_when_sanitized_then_both_modes_remove_them_and_keep_their_neighbours(self):
+        """R1-36: a lone surrogate can't be encoded, so printing it would fail."""
+        for multiline in (False, True):
+            for surrogate in "\ud800\udbff\udc00\udfff":
+                with self.subTest(character=f"U+{ord(surrogate):04X}", multiline=multiline):
+                    text = f"\ud7ff{surrogate}\ue000\U0001f600"
+                    self.assertEqual(load("state").sanitize(text, multiline), "\ud7ff\ue000\U0001f600")
 
     def test_given_newlines_and_tabs_when_sanitized_as_multiline_then_they_are_kept(self):
         # Given
@@ -430,6 +439,27 @@ class WorkerLockContentTests(unittest.TestCase):
 
                 # When / Then
                 self.assertIsNone(load("common").read_lock_holder(self.state))
+
+
+    def test_given_a_cleanup_that_ends_before_its_name_is_read_when_ship_takes_the_lock_then_it_gets_it(self):
+        """The cleanup empties the file and lets go between the failed attempt and the read of who holds the lock."""
+        # Given
+        common = load("common")
+        cleanup = self.acquire("cleanup", "user")
+        read_holder = common.read_lock_holder
+
+        def read_after_the_cleanup_ends(state):
+            common.release_worker_lock(cleanup)
+            return read_holder(state)
+
+        # When
+        with mock.patch.object(common, "read_lock_holder", read_after_the_cleanup_ends):
+            lock = common.acquire_worker_lock_after_cleanup(self.state, "ship", "user", seconds=1)
+
+        # Then
+        self.assertIsNotNone(lock, "ship was turned away from a free lock")
+        self.addCleanup(lock.close)
+        self.assertEqual(read_holder(self.state)["what"], "ship")
 
 
 class TouchesLoopFilesTests(unittest.TestCase):

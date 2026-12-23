@@ -202,9 +202,9 @@ def delete_quarantine_ref(sandbox, name, branch):
 
 
 def refs_under(sandbox, name, prefix):
-    """Every ref of the user repo under a prefix, with its sha."""
+    """Every ref of the user repo under a prefix, with its sha. Only a newline ends a name, which may hold U+2028."""
     listing = git(sandbox, user_repo_path(sandbox, name), "for-each-ref", "--format=%(refname) %(objectname)", prefix)
-    return dict(line.split(" ", 1) for line in listing.splitlines())
+    return dict(line.split(" ", 1) for line in listing.split("\n") if line)
 
 
 def quarantine_sha(sandbox, name, branch):

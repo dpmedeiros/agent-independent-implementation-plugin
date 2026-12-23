@@ -1,0 +1,815 @@
+"""Black-box regressions for the improvement loop when something goes wrong part way: a note that can't be applied, refs
+git refuses to change, a dismissal in the middle of a ship, one bad repo or ref, and state files nobody can use.
+
+They run the loop's commands and its worker as subprocesses, like tests/test_loop_items_acceptance.py. R1-n names a
+choice in section 14 of docs/design/improvement-loop-redesign.md.
+"""
+
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
+
+import git_fixtures as fixtures  # noqa: E402
+from loop_sandbox import PLUGIN_ROOT, REAL_GIT, read_json_lines, write_executable  # noqa: E402
+from test_loop_acceptance import (  # noqa: E402
+    BRANCH, HOOK_START, IMPROVE, PLUGIN, WORKER, calls_named, item_document, lock_is_free, loop_branch, process_alive,
+    status_document, status_items, wait_until, write_state, write_status,
+)
+from test_loop_items_acceptance import (  # noqa: E402
+    AGENT_CHANGE, FOUND_OUTSIDE, OTHER_PLUGIN, SPAWN_LOG_HOOK, ReviewTestCase, commit, finding,
+)
+
+UNREACHABLE_PATH_HOOK = Path(__file__).resolve().parent / "loop_acceptance_support" / "unreachable_path"
+CLEAN = {"verdict": "clean"}
+# The committer time git prints as 9999-12-31T23:59:59-12:00, which has no UTC equivalent Python can hold.
+UNCONVERTIBLE_DATE = {"GIT_COMMITTER_DATE": "@253402343999 -1200"}
+# Git allows U+2028 in a ref name; str.splitlines() ends a line there.
+LINE_SEPARATOR_BRANCH = f"{loop_branch(PLUGIN, 9)}a\u2028b"
+BREAK_FILE = "import sys; open(sys.argv[1], 'w').write('{\"broken')"
+DROP_ITEM_STATE = (
+    "import json, sys; path = sys.argv[1]; document = json.load(open(path)); del document['items']['1']['state']; "
+    "json.dump(document, open(path, 'w'))"
+)
+# Dismisses item 1 at the last moment ship holds the run lock, after its last sweep.
+SHIP_DISMISSED_BEFORE_THE_LOCK_IS_FREE = """
+import subprocess, sys
+plugin_root, improve_script = sys.argv[1:]
+sys.path.insert(0, plugin_root)
+sys.dont_write_bytecode = True
+from loop import common, improve
+release, dismissed = common.release_worker_lock, []
+
+def dismiss_then_release(lock):
+    if not dismissed:
+        dismissed.append(subprocess.run([sys.executable, improve_script, "dismiss", "1"], check=True))
+    release(lock)
+
+common.release_worker_lock = dismiss_then_release
+sys.exit(improve.main(["ship"]))
+"""
+
+
+class RecoveryTestCase(ReviewTestCase):
+    def queue_files(self):
+        """Every queued session file, by its path under queue/."""
+        queue = self.sandbox.state / "queue"
+        return {str(path.relative_to(queue)) for path in queue.rglob("*.json")}
+
+    def sessions_run(self):
+        return [entry["session"] for entry in self.sandbox.claude_runs()]
+
+    def noted_sessions(self):
+        return [note["session"] for note in read_json_lines(self.sandbox.state / "notes.jsonl")]
+
+    def ref(self, branch, name=PLUGIN):
+        return fixtures.quarantine_ref(name, branch)
+
+    def lock_ref(self, branch):
+        """Make git refuse every change of a branch's quarantine ref until the returned file is deleted."""
+        lock = self.repo / ".git" / f"{self.ref(branch)}.lock"
+        lock.touch()
+        return lock
+
+    def make_unreachable(self, path):
+        """Take every permission from a directory. Return the environment in which pathlib raises for it."""
+        path.chmod(0)
+        self.addCleanup(path.chmod, 0o700)
+        return {"PYTHONPATH": str(UNREACHABLE_PATH_HOOK), "STUB_UNREACHABLE_PATH": str(path)}
+
+    def pull_request_heads(self):
+        return [pull_request["head"] for pull_request in self.sandbox.prs()]
+
+    def pinned_sha(self):
+        return self.marketplace_document()["plugins"][0]["source"]["sha"]
+
+    def ship_with_hook(self, command, argv):
+        """Ship while argv runs just before the first `gh <command>` acts."""
+        result = self.improve("ship", STUB_GH_HOOK=json.dumps({"on": command, "argv": argv}))
+        output = self.sandbox.gh_log.with_suffix(".hook.json")
+        self.assertTrue(output.exists(), f"ship never ran gh {command}: {result.stdout}{result.stderr}")
+        outcome = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(outcome["returncode"], 0, outcome)
+        return result
+
+    def run_after_push(self, argv):
+        """Make the plugin's origin run argv once it has accepted a push, before the pushing command returns."""
+        # Git sets variables such as GIT_DIR for a hook, so argv gets only the sandbox's environment.
+        settings = [f"{name}={value}" for name, value in self.sandbox.env().items()]
+        hook = fixtures.bare_path(self.sandbox, PLUGIN) / "hooks" / "post-receive"
+        hook.parent.mkdir(exist_ok=True)
+        write_executable(hook, f"#!/bin/sh\nexec {shlex.join(['/usr/bin/env', '-i', *settings, *argv])}\n")
+
+    def improve_command(self, *arguments):
+        return [sys.executable, str(PLUGIN_ROOT / IMPROVE), *arguments]
+
+    def python_command(self, code):
+        return [sys.executable, "-c", code, str(self.sandbox.state / "state.json")]
+
+
+class FailedApplicationTests(RecoveryTestCase):
+    """R1-29: a note is recorded before it is applied, so a session never runs twice."""
+
+    def setUp(self):
+        super().setUp()
+        self.status()
+
+    def review_while_broken(self, note, commits, break_state, repair):
+        """Review session s1, with the state broken from the end of the agent's work until the worker ends."""
+        worker, release = self.start_gated_review("s1", note, commits)
+        break_state()
+        try:
+            release()
+            self.finish(worker)
+        finally:
+            repair()
+
+    def assertFailedOnceAndFixKept(self):
+        """The next worker doesn't run s1 again, and the fix it prepared is listed."""
+        self.assertEqual(self.noted_sessions(), ["s1"])
+        self.assertEqual(self.queue_files(), {"failed/s1.json"})
+        self.review("s2", CLEAN)
+        self.assertEqual(self.sessions_run(), ["s1", "s2"])
+        self.assertEqual(self.noted_sessions(), ["s1", "s2"])
+        head = self.committed(BRANCH)
+        self.assertEqual(self.quarantined(), {self.ref(BRANCH): head})
+        self.assertNoStagingRefs()
+        status = self.status()
+        (item,) = status["items"]
+        self.assertItem(item, label="approval", state="waiting", head=head)
+        self.assertEqual(self.item(item["id"])["summary"], FOUND_OUTSIDE)
+        self.assertEqual(status["warnings"]["failed_runs"], 1)
+
+    def fix(self, cause="The guide repeats a step."):
+        return self.changed(finding(cause, target=str(self.repo), branch=BRANCH))
+
+    def test_given_a_config_that_breaks_during_a_run_when_it_ends_then_the_session_fails_once_and_its_fix_is_kept(self):
+        # Given
+        path = self.state_file("config.toml")
+        config = path.read_text(encoding="utf-8")
+        unnamed = commit(loop_branch(PLUGIN, 1), {"docs/unnamed.md": "Unnamed.\n"})
+
+        # When
+        self.review_while_broken(self.fix(), [commit(BRANCH), unnamed],
+                                 lambda: path.write_text(config + "\nmodel = \n", encoding="utf-8"),
+                                 lambda: path.write_text(config, encoding="utf-8"))
+
+        # Then
+        self.assertFailedOnceAndFixKept()
+        self.assertIn("config.toml", self.state_file("logs/worker.log").read_text(encoding="utf-8"))
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write to a read-only directory")
+    def test_given_state_that_cannot_be_saved_when_a_run_ends_then_the_session_fails_once_and_its_fix_is_kept(self):
+        # When
+        self.review_while_broken(self.fix(), [commit(BRANCH)], lambda: self.sandbox.state.chmod(0o500),
+                                 lambda: self.sandbox.state.chmod(0o700))
+
+        # Then
+        self.assertFailedOnceAndFixKept()
+
+    def test_given_published_json_that_breaks_during_a_run_when_it_ends_then_the_session_fails_once(self):
+        """R1-34."""
+        # Given
+        published = fixtures.published_file(self.sandbox)
+
+        # When
+        self.review_while_broken(self.fix(), [commit(BRANCH)],
+                                 lambda: published.write_text("{broken", encoding="utf-8"), published.unlink)
+
+        # Then
+        self.assertFailedOnceAndFixKept()
+
+    def test_given_a_branch_whose_ref_exists_when_applying_fails_then_that_ref_is_not_replaced(self):
+        # Given
+        existing = self.prepared_branch()
+        self.status()
+        before = self.item(1)
+        path = self.state_file("config.toml")
+        config = path.read_text(encoding="utf-8")
+
+        # When
+        self.review_while_broken(self.fix(), [commit(BRANCH, {"docs/clash.md": "Clash.\n"})],
+                                 lambda: path.write_text("repos = [", encoding="utf-8"),
+                                 lambda: path.write_text(config, encoding="utf-8"))
+
+        # Then
+        self.assertEqual(self.noted_sessions(), ["s1"])
+        self.assertEqual(self.queue_files(), {"failed/s1.json"})
+        self.assertEqual(self.quarantined(), {self.ref(BRANCH): existing})
+        self.status()
+        self.assertEqual(self.items(), {"1": before})
+
+    def test_given_a_session_directory_that_cannot_be_read_when_reviewed_then_its_finding_is_kept_in_one_run(self):
+        # Given
+        directory = self.sandbox.root / "private" / "project"
+        directory.mkdir(parents=True)
+        unreachable = self.make_unreachable(directory.parent)
+
+        # When
+        self.review("s1", self.fix("The cause to keep."), [commit(BRANCH)], cwd=directory, **unreachable)
+        self.review("s2", CLEAN, **unreachable)
+
+        # Then
+        self.assertEqual(self.sessions_run(), ["s1", "s2"])
+        self.assertEqual(self.noted_sessions(), ["s1", "s2"])
+        self.assertEqual(self.queue_files(), set())
+        self.assertEqual(self.quarantined(), {self.ref(BRANCH): self.committed(BRANCH)})
+        self.assertItem(self.only_listed_item(), label="approval", state="waiting", sessions=["s1"])
+        self.assertIn("The cause to keep.", self.item(1)["summary"])
+
+    def test_given_published_json_that_does_not_parse_when_first_loaded_then_the_worker_runs_no_claude(self):
+        """R1-34: a first load would number items without knowing which fixes were published."""
+        # Given
+        for name in ("state.json", "status.json"):
+            self.state_file(name).unlink()
+        published = fixtures.published_file(self.sandbox)
+        published.write_text("{broken", encoding="utf-8")
+        self.queue_session("s1")
+        environment = self.review_environment("s1", self.fix("The cause to keep."), [commit(BRANCH)])
+
+        # When
+        self.assertSucceeded(self.run_command(WORKER, env=self.sandbox.env(**environment)))
+
+        # Then
+        self.assertEqual(self.sessions_run(), [])
+        self.assertEqual(self.queue_files(), {"s1.json"})
+        self.assertIn("published.json", self.state_file("logs/worker.log").read_text(encoding="utf-8"))
+        published.unlink()
+        self.assertSucceeded(self.run_command(WORKER, env=self.sandbox.env(**environment)))
+        self.assertEqual(self.sessions_run(), ["s1"])
+        self.assertIn("The cause to keep.", self.item(1)["summary"])
+
+
+class DismissedFixTests(RecoveryTestCase):
+    """R1-30: a dismissed fix is never published, whatever a later review says about the same problem."""
+
+    def setUp(self):
+        super().setUp()
+        self.head = self.prepared_branch()
+        self.status()
+
+    def review_during_dismissal(self, note, commits=(), lock=False):
+        """Dismiss item 1 while s1 is reviewed, so no sweep has deleted its ref when the note is applied."""
+        worker, release = self.start_gated_review("s1", note, commits)
+        self.dismiss(1, "wrong fix")
+        ref_lock = self.lock_ref(BRANCH) if lock else None
+        release()
+        self.assertSucceeded(self.finish(worker))
+        return ref_lock
+
+    def assertStaysDismissed(self, ref_lock):
+        """Item 1 and its ref are as the dismissal left them, ship leaves them alone, and a later sweep works."""
+        item = self.item(1)
+        self.assertItem(item, state="dismissed")
+        self.assertItem(item["change"], branch=BRANCH, head=self.head)
+        self.assertEqual(self.quarantined(), {self.ref(BRANCH): self.head})
+        self.improve("ship")
+        self.assertNotShipped(sha=self.head)
+        ref_lock.unlink()
+        self.assertSucceeded(self.improve())
+        self.assertEqual(self.quarantined(), {})
+        self.assertEqual(self.item(1)["state"], "dismissed")
+
+    def test_given_a_dismissed_ref_git_will_not_delete_when_the_problem_recurs_then_a_related_finding_is_made(self):
+        # When
+        ref_lock = self.review_during_dismissal(
+            self.noted(finding("It came back.", target=str(self.repo), same_as=1)), lock=True)
+
+        # Then
+        self.assertStaysDismissed(ref_lock)
+        self.assertItem(self.item(2), state="open", related=1, change=None)
+        self.assertIn("It came back.", self.item(2)["summary"])
+        self.assertEqual(set(self.listed()), {2})
+
+    def test_given_a_dismissed_ref_git_will_not_delete_when_a_new_fix_comes_then_the_finding_has_no_change(self):
+        """Git refuses the whole transaction, the new branch's ref included."""
+        # Given
+        new = loop_branch(PLUGIN, 1)
+
+        # When
+        ref_lock = self.review_during_dismissal(
+            self.changed(finding(target=str(self.repo), same_as=1, branch=new)), [commit(new)], lock=True)
+
+        # Then
+        self.assertStaysDismissed(ref_lock)
+        self.assertItem(self.item(2), state="open", related=1, change=None)
+
+    def test_given_two_findings_that_name_a_dismissed_fix_when_applied_then_only_the_new_fix_can_ship(self):
+        # Given
+        new, target = loop_branch(PLUGIN, 1), str(self.repo)
+
+        # When
+        self.review_during_dismissal(
+            self.changed(finding(target=target, same_as=1, branch=new), finding(target=target, same_as=1)),
+            [commit(new, {"docs/new.md": "New.\n"})])
+
+        # Then
+        self.assertEqual(self.quarantined(), {self.ref(new): self.committed(new)})
+        self.assertItem(self.item(1), state="waiting", reason="ready-to-ship")
+        self.assertItem(self.item(1)["change"], branch=new)
+        self.assertSucceeded(self.improve("ship"))
+        self.assertEqual(self.pull_request_heads(), [new])
+        self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+
+
+class RestoredRefTests(RecoveryTestCase):
+    """R1-31."""
+
+    def test_given_a_fix_removed_by_hand_when_its_ref_comes_back_then_it_is_a_new_item(self):
+        # Given
+        head = self.prepared_branch()
+        self.status()
+        fixtures.delete_quarantine_ref(self.sandbox, PLUGIN, BRANCH)
+        self.status()
+        gone = self.item(1)
+        fixtures.set_quarantine_ref(self.sandbox, PLUGIN, BRANCH, head)
+
+        # When
+        listed = self.listed()
+
+        # Then
+        self.assertItem(gone, state="done", reason="gone")
+        self.assertEqual(set(listed), {2})
+        self.assertItem(listed[2], label="approval", state="waiting", reason="ready-to-ship", head=head)
+        self.assertEqual(self.item(1), gone)
+
+    def test_given_a_shipped_fix_when_its_ref_comes_back_at_the_same_commit_then_no_item_is_made(self):
+        # Given
+        head = self.prepared_branch()
+        self.assertSucceeded(self.improve("ship"))
+        fixtures.set_quarantine_ref(self.sandbox, PLUGIN, BRANCH, head)
+
+        # When / Then
+        self.assertEqual(self.listed(), {})
+        self.assertState(1, "done", "shipped")
+
+
+class DismissalDuringShipTests(RecoveryTestCase):
+    """R1-32: ship asks about a dismissal before each step that publishes, and says what was already published."""
+
+    def setUp(self):
+        super().setUp()
+        self.prepared_branch()
+
+    def assertStoppedAfterThePush(self, result):
+        self.assertIsNotNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr create"), [])
+        self.assertEqual(self.item(1)["state"], "dismissed")
+        self.assertNotIn("nothing was published", result.stdout)
+        self.assertRegex(result.stdout, rf"(?m)^{PLUGIN} {BRANCH}: .*(pushed|origin)")
+
+    def test_given_a_dismissal_during_the_push_when_shipping_then_no_pull_request_is_opened(self):
+        # Given
+        self.status()
+        self.run_after_push(self.improve_command("dismiss", "1"))
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertStoppedAfterThePush(result)
+        self.improve("ship")
+        self.assertEqual(self.sandbox.prs(), [])
+
+    def test_given_a_fix_pushed_earlier_when_dismissed_before_its_pull_request_then_ship_says_it_was_pushed(self):
+        # Given
+        fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
+        self.status()
+
+        # When
+        result = self.ship_with_hook("pr list", self.improve_command("dismiss", "1"))
+
+        # Then
+        self.assertStoppedAfterThePush(result)
+
+    def test_given_state_that_breaks_before_the_push_when_shipping_then_nothing_is_published(self):
+        # Given
+        self.status()
+
+        # When
+        result = self.ship_with_hook("pr list", self.python_command(BREAK_FILE))
+
+        # Then
+        self.assertNotShipped()
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_given_state_that_breaks_during_the_push_when_shipping_then_no_pull_request_is_opened(self):
+        # Given
+        self.status()
+        self.run_after_push(self.python_command(BREAK_FILE))
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(self.sandbox.prs(), [])
+        self.assertNotIn("nothing was published", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_given_state_that_breaks_before_the_merge_when_shipping_then_the_pull_request_stays_open(self):
+        # Given
+        self.status()
+
+        # When
+        result = self.ship_with_hook("pr create", self.python_command(BREAK_FILE))
+
+        # Then
+        self.assertEqual([pull_request["state"] for pull_request in self.sandbox.prs()], ["OPEN"])
+        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr merge"), [])
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_given_an_item_that_breaks_during_the_merge_when_shipping_then_the_merge_is_still_pinned(self):
+        """R1-10: a merged fix without its pin would fail again on every later ship."""
+        # Given
+        self.status()
+
+        # When
+        result = self.ship_with_hook("pr merge", self.python_command(DROP_ITEM_STATE))
+
+        # Then
+        (pull_request,) = self.sandbox.prs()
+        self.assertEqual(pull_request["state"], "MERGED")
+        self.assertEqual(self.pinned_sha(), pull_request["mergeCommit"])
+        self.assertNotIn("Traceback", result.stderr)
+
+
+class RunLockTests(RecoveryTestCase):
+    """R1-33."""
+
+    def setUp(self):
+        super().setUp()
+        self.spawns = self.sandbox.root / "spawns.jsonl"
+
+    def spawn_environment(self):
+        """Let commands start the worker, and log what they start."""
+        return {"IMPROVEMENT_LOOP_SPAWN": "1", "IMPROVEMENT_LOOP_CLAUDE": self.sandbox.stub_claude_command(),
+                "PYTHONPATH": str(SPAWN_LOG_HOOK), "STUB_SPAWN_LOG": str(self.spawns)}
+
+    def started_workers(self):
+        return [command for command in read_json_lines(self.spawns) if any(word.endswith(WORKER) for word in command)]
+
+    def wait_for_detached_worker(self):
+        if not self.started_workers():
+            return
+        wait_until(lambda: self.sandbox.claude_runs() and lock_is_free(self.sandbox.state / "worker.lock"), 20)
+        for entry in self.sandbox.claude_runs():
+            wait_until(lambda pid=entry["ppid"]: not process_alive(pid), 10)
+
+    def test_given_a_queued_session_when_a_dismissal_sweeps_then_it_starts_the_worker(self):
+        # Given
+        self.prepared_branch()
+        self.status()
+        self.queue_session("s1")
+        self.addCleanup(self.wait_for_detached_worker)
+
+        # When
+        self.dismiss(1, **self.spawn_environment())
+
+        # Then
+        self.assertEqual(self.quarantined(), {})
+        self.assertEqual(len(self.started_workers()), 1)
+        self.assertTrue(wait_until(self.sandbox.claude_runs, 20), "the started worker ran no session")
+        self.assertEqual(self.sessions_run(), ["s1"])
+
+    def test_given_no_dismissed_ref_when_dismissed_then_neither_the_run_lock_nor_a_worker_is_taken(self):
+        # Given
+        write_state(self.sandbox, item_document(1))
+        self.queue_session("s1")
+        self.addCleanup(self.wait_for_detached_worker)
+
+        # When
+        self.dismiss(1, **self.spawn_environment())
+
+        # Then
+        self.assertEqual(self.item(1)["state"], "dismissed")
+        self.assertFalse((self.sandbox.state / "worker.lock").exists(), "dismiss took the run lock")
+        self.assertTrue(read_json_lines(self.spawns), "the spawn log recorded nothing")
+        self.assertEqual(self.started_workers(), [])
+
+    def test_given_a_dismissal_after_the_last_sweep_when_ship_ends_then_it_deletes_the_ref(self):
+        # Given
+        self.prepared_branch(files=AGENT_CHANGE)
+        self.status()
+
+        # When
+        command = [sys.executable, "-c", SHIP_DISMISSED_BEFORE_THE_LOCK_IS_FREE, str(PLUGIN_ROOT),
+                   str(PLUGIN_ROOT / IMPROVE)]
+        result = subprocess.run(command, env=self.sandbox.env(), cwd=self.sandbox.root, capture_output=True, text=True,
+                                timeout=60, check=False)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.item(1)["state"], "dismissed")
+        self.assertEqual(self.quarantined(), {})
+        self.assertTrue(lock_is_free(self.sandbox.state / "worker.lock"))
+
+    def test_given_a_dismissed_ref_git_will_not_delete_when_shipped_then_ship_still_ends(self):
+        """The recheck runs once, as R1-18 says for the worker."""
+        # Given
+        head = self.prepared_branch()
+        self.status()
+        self.lock_ref(BRANCH)
+        self.dismiss(1)
+
+        # When
+        self.improve("ship")
+
+        # Then
+        self.assertNotShipped(sha=head)
+
+
+class UnreachableRepoTests(RecoveryTestCase):
+    """R1-35: a checkout that can't be reached is listed as unreadable, and nothing else is affected."""
+
+    def setUp(self):
+        super().setUp()
+        other = self.add_other_plugin()
+        self.prepared_branch()
+        self.prepare_other_branch()
+        self.numbers = {item["repo"]: item["id"] for item in self.status()["items"]}
+        self.kept = self.item(self.numbers[OTHER_PLUGIN])
+        self.unreachable = self.make_unreachable(other)
+
+    def assertOtherKept(self):
+        self.assertEqual(self.item(self.numbers[OTHER_PLUGIN]), self.kept)
+
+    def test_given_an_unreachable_checkout_when_commands_run_then_the_other_repo_can_be_listed_and_shipped(self):
+        # When
+        status = self.status(**self.unreachable)
+        listing = self.improve(**self.unreachable)
+        shown = self.improve("show", str(self.numbers[PLUGIN]), **self.unreachable)
+        shipped = self.improve("ship", **self.unreachable)
+
+        # Then
+        self.assertIn("repo-unreadable", status["warnings"]["messages"])
+        self.assertEqual({item["repo"] for item in status["items"]}, {PLUGIN, OTHER_PLUGIN})
+        for result in (listing, shown, shipped):
+            self.assertSucceeded(result)
+        self.assertIn(f"can't read {OTHER_PLUGIN}; their items are shown as last seen", listing.stdout)
+        self.assertState(self.numbers[PLUGIN], "done", "shipped")
+        self.assertOtherKept()
+
+    def test_given_an_unreachable_checkout_when_the_worker_runs_then_the_other_repo_is_reviewed(self):
+        # When
+        self.review("s1", self.noted(finding("The cause to keep.", target=str(self.repo))), **self.unreachable)
+
+        # Then
+        self.assertEqual(self.queue_files(), set())
+        self.assertItem(self.item(3), repo=PLUGIN, state="open")
+        self.assertIn("The cause to keep.", self.item(3)["summary"])
+        self.assertOtherKept()
+
+
+class UnusualRefTests(RecoveryTestCase):
+    """R1-35: one ref the loop can't fully read never stops the others."""
+
+    def assertLaterReviewWorks(self, other):
+        """A second worker run handles its session for another repo, and nothing is left in staging."""
+        self.review("s2", self.noted(finding("A later cause.", target=str(other))))
+        self.assertEqual(self.sessions_run(), ["s1", "s2"])
+        self.assertEqual(self.queue_files(), set())
+        self.assertNoStagingRefs()
+        self.assertTrue([item for item in self.items().values()
+                         if item["repo"] == OTHER_PLUGIN and "A later cause." in item["summary"]])
+
+    def test_given_a_commit_date_without_a_utc_form_when_reviewed_then_the_fix_is_listed_without_a_date(self):
+        # Given
+        other = self.add_other_plugin()
+
+        # When
+        self.review("s1", self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)],
+                    **UNCONVERTIBLE_DATE)
+
+        # Then
+        head = self.committed(BRANCH)
+        self.assertEqual(self.quarantined(), {self.ref(BRANCH): head})
+        self.assertNoStagingRefs()
+        self.assertItem(self.only_listed_item(), id=1, state="waiting", head=head, sessions=["s1"])
+        self.assertLaterReviewWorks(other)
+
+    def test_given_a_ref_whose_date_has_no_utc_form_when_commands_run_then_every_item_still_works(self):
+        # Given
+        self.prepared_branch(extra_env=UNCONVERTIBLE_DATE)
+        self.prepared_branch(loop_branch(PLUGIN, 1), {"docs/second.md": "Second.\n"})
+
+        # When
+        listed = self.listed()
+
+        # Then
+        dates = {self.item(number)["change"]["branch"]: item["date"] for number, item in listed.items()}
+        self.assertIsNone(dates[BRANCH])
+        self.assertIsNotNone(dates[loop_branch(PLUGIN, 1)])
+        self.assertSucceeded(self.improve())
+        self.assertSucceeded(self.improve("show", "1"))
+        self.dismiss(1)
+        self.assertEqual(set(self.listed()), {2})
+
+    def test_given_a_branch_name_with_a_line_separator_when_reviewed_then_the_named_fix_is_kept(self):
+        # Given
+        other = self.add_other_plugin()
+
+        # When
+        self.review("s1", self.changed(finding(target=str(self.repo), branch=BRANCH)),
+                    [commit(BRANCH), commit(LINE_SEPARATOR_BRANCH, {"docs/odd.md": "Odd.\n"})])
+
+        # Then
+        self.assertEqual(self.quarantined(), {self.ref(BRANCH): self.committed(BRANCH)})
+        self.assertNoStagingRefs()
+        self.assertItem(self.only_listed_item(), id=1, state="waiting", sessions=["s1"])
+        self.assertLaterReviewWorks(other)
+
+    def quarantine_line_separator_branch(self):
+        """Leave a normal fix and one whose ref name holds U+2028, as 0.2.81 could. Return both commits."""
+        head = self.prepared_branch()
+        fixtures.set_quarantine_ref(self.sandbox, PLUGIN, LINE_SEPARATOR_BRANCH, head)
+        return head
+
+    def test_given_a_quarantined_name_with_a_line_separator_when_dismissed_then_only_its_ref_is_deleted(self):
+        # Given
+        head = self.quarantine_line_separator_branch()
+
+        # When
+        self.assertEqual(set(self.listed()), {1, 2})
+        self.assertSucceeded(self.improve())
+        numbers = {item["change"]["branch"]: item["id"] for item in self.items().values()}
+        self.assertEqual(set(numbers), {BRANCH, LINE_SEPARATOR_BRANCH})
+        self.dismiss(numbers[LINE_SEPARATOR_BRANCH])
+
+        # Then
+        self.assertEqual(self.quarantined(), {self.ref(BRANCH): head})
+        self.assertEqual(set(self.listed()), {numbers[BRANCH]})
+
+    def test_given_a_quarantined_name_with_a_line_separator_when_used_then_review_and_ship_still_work(self):
+        # Given
+        self.quarantine_line_separator_branch()
+
+        # When
+        self.review("s1", self.noted(finding("A later cause.", target=str(self.repo))))
+        self.improve("ship")
+
+        # Then
+        self.assertEqual(self.queue_files(), set())
+        self.assertIn(BRANCH, self.pull_request_heads())
+        shipped = next(item for item in self.items().values() if (item["change"] or {}).get("branch") == BRANCH)
+        self.assertItem(shipped, state="done", reason="shipped")
+        self.assertTrue([item for item in self.items().values() if "A later cause." in item["summary"]])
+
+
+class PrintedTextTests(RecoveryTestCase):
+    def test_given_a_very_long_change_when_shown_then_its_last_line_is_printed(self):
+        """R1-36: a cut diff would hide what the user is asked to approve."""
+        # Given
+        self.prepared_branch(files={"aaa.txt": "filler line\n" * 20000, "zzz.md": "The last line of the change.\n"})
+
+        # When
+        result = self.improve("show", "1")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertIn("+The last line of the change.", result.stdout)
+
+    def test_given_lone_surrogates_in_a_note_when_shown_then_the_rest_of_the_text_is_printed(self):
+        """R1-36."""
+        # Given
+        note = self.changed(finding("Cause \ud800start.", target=str(self.repo), branch=BRANCH,
+                                    source="docs/\udfffa.md"))
+        self.review("s1", {**note, "tests": "42 \udc80passed"}, [commit(BRANCH)])
+
+        # When
+        listing, shown = self.improve(), self.improve("show", "1")
+
+        # Then
+        self.assertSucceeded(listing)
+        self.assertSucceeded(shown)
+        for text in ("Cause start.", "docs/a.md", "42 passed"):
+            self.assertIn(text, shown.stdout)
+
+    def test_given_control_characters_in_a_fetch_error_when_ship_cannot_start_then_they_are_not_printed(self):
+        # Given
+        self.status()
+        write_executable(self.sandbox.bin / "git", f"""#!/bin/sh
+if [ "$2" = {shlex.quote(str(self.marketplace))} ]; then
+    case " $* " in
+        *" fetch "*) printf '\\033]0;title\\007\\033[2J\\342\\200\\256fetch refused\\n' >&2; exit 128 ;;
+    esac
+fi
+exec {shlex.quote(REAL_GIT)} "$@"
+""")
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("cannot ship:", result.stderr)
+        self.assertIn("fetch refused", result.stderr)
+        for character in ("\x1b", "\x07", "\u202e"):
+            self.assertNotIn(character, result.stdout + result.stderr)
+
+    def test_given_tests_that_fail_when_shipped_then_the_report_keeps_their_lines(self):
+        # Given
+        failing = fixtures.FAILING_TEST.replace("'broken'", "'first\\n\\x1b[31msecond'")
+        self.prepared_branch(files={"tests/test_bad.py": failing})
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertTrue(lines[0].startswith(f"{PLUGIN} {BRANCH}: failed: tests failed"), lines[0])
+        self.assertIn("AssertionError: first", lines)
+        self.assertIn("[31msecond", lines)
+        self.assertNotIn("\x1b", result.stdout)
+
+
+class HandEditedStateTests(RecoveryTestCase):
+    """R1-37."""
+
+    def write_items(self, items, next_id):
+        document = {**self.stored_state(), "items": items, "next_id": next_id}
+        self.state_file("state.json").write_text(json.dumps(document), encoding="utf-8")
+
+    def test_given_an_item_of_the_wrong_shape_when_a_command_runs_then_it_names_the_file_and_keeps_it(self):
+        # Given
+        self.prepared_branch()
+        self.status()
+        item = self.item(1)
+        shapes = {
+            "no state": {name: value for name, value in item.items() if name != "state"},
+            "a list as state": {**item, "state": ["open"]},
+            "a list as reason": {**item, "reason": ["ready-to-ship"]},
+            "text for an item": "a fix",
+        }
+        for name, shape in shapes.items():
+            self.write_items({"1": shape}, 2)
+            before = self.state_file("state.json").read_bytes()
+            for arguments in ((), ("show", "1"), ("dismiss", "1"), ("ship",)):
+                with self.subTest(shape=name, arguments=arguments):
+                    # When
+                    result = self.improve(*arguments)
+
+                    # Then
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn("state.json", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(self.state_file("state.json").read_bytes(), before)
+        self.assertNotShipped()
+
+    def test_given_an_item_of_the_wrong_shape_when_the_worker_runs_then_it_runs_no_claude(self):
+        # Given
+        write_state(self.sandbox, item_document(1, reason=["odd"]))
+        self.queue_session("s1")
+
+        # When
+        result = self.run_command(WORKER, env=self.sandbox.env(**self.review_environment("s1", CLEAN)))
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.sessions_run(), [])
+        self.assertEqual(self.queue_files(), {"s1.json"})
+        self.assertIn("state.json", self.state_file("logs/worker.log").read_text(encoding="utf-8"))
+
+    def test_given_a_next_id_already_used_when_an_item_is_added_then_no_item_is_replaced(self):
+        # Given
+        for next_id in (1, 5):
+            with self.subTest(next_id=next_id):
+                write_state(self.sandbox, item_document(1), item_document(5))
+                kept = self.items()
+                self.write_items(kept, next_id)
+
+                # When
+                self.review(f"s{next_id}", self.noted(finding("A new cause.", target=str(self.repo))))
+
+                # Then
+                items = self.items()
+                self.assertEqual(set(items), {"1", "5", "6"})
+                self.assertEqual({number: items[number] for number in kept}, kept)
+                self.assertIn("A new cause.", items["6"]["summary"])
+                self.assertEqual(self.stored_state()["next_id"], 7)
+
+
+class SessionStartTests(RecoveryTestCase):
+    def test_given_an_item_with_an_unusable_label_when_a_session_starts_then_the_others_are_counted(self):
+        # Given
+        odd, *others = status_items(finding=1, approval=1, question=1)
+        odd["label"] = ["finding"]
+        write_status(self.sandbox, status_document([odd, *others], failed_runs=1))
+
+        # When
+        result = self.run_command(HOOK_START, stdin="{}", env=self.hook_env())
+
+        # Then
+        self.assertSucceeded(result)
+        message = json.loads(result.stdout or "{}").get("systemMessage", "")
+        self.assertIn("Improvement loop: 1 fix needs your OK, 1 question - run `improve` to see them", message)
+        self.assertIn("1 loop run(s) failed", message)
+
+
+if __name__ == "__main__":
+    unittest.main()

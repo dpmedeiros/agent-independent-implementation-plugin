@@ -1478,6 +1478,19 @@ class QuarantineReadyBranchesTests(unittest.TestCase):
         # Then
         self.assertEqual(result, ["auto-improve/ready-one"])
 
+    def test_given_a_ref_name_with_a_line_separator_when_listed_then_the_name_stays_whole(self):
+        """R1-35: git ends each name with a newline, and allows these characters inside one."""
+        # Given
+        names = {f"odd{separator}ready" for separator in ("\u2028", "\u2029", "\x85")}
+        for name in names:
+            self.quarantine("sample-repo", name, "HEAD")
+
+        # When
+        result = load("common").ready_branches(self.repo, self.state)
+
+        # Then
+        self.assertEqual(set(result), {f"auto-improve/{name}" for name in names})
+
 
 class AlreadyNotedTests(unittest.TestCase):
     """A54: worker.already_noted(notes_history: Path, session_id: str, queued_at: str) -> bool, using run_started."""
@@ -1546,6 +1559,19 @@ class AwaitingManualMergeMessageTests(unittest.TestCase):
 
                 # Then
                 self.assertEqual(result, f"awaiting manual merge: {self.URL}{suffix}")
+
+
+class ReportTests(unittest.TestCase):
+    def test_given_a_message_of_several_lines_when_reported_then_only_the_message_keeps_them(self):
+        # Given
+        output = io.StringIO()
+
+        # When
+        with contextlib.redirect_stdout(output):
+            load("improve").report(Path("/work/odd\nrepo"), "auto-improve/odd\x1b[2Jname", "failed:\n\tone\x07\ntwo")
+
+        # Then
+        self.assertEqual(output.getvalue(), "odd repo auto-improve/odd[2Jname: failed:\n\tone\ntwo\n")
 
 
 class RenamedDenyRegressionTests(unittest.TestCase):
