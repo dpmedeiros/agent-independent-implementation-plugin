@@ -59,7 +59,7 @@ Use a dedicated profile if you want approval prompts for commits that add a scri
 - [Code Review](skills/code-review/SKILL.md) checks a candidate against its requirements. [Review Sources](skills/review-sources/SKILL.md) governs which sources to inspect.
 - [Skill Authoring](skills/skill-authoring/SKILL.md) covers changes to skills, prompts, and hooks.
 - [Inspect Java Dependencies](skills/inspect-java-dependencies/SKILL.md) locates the source for the exact dependency version. The Bash hook directs direct `javap` calls to the source archive procedure.
-- [Implementation Post-mortem](skills/implementation-post-mortem/SKILL.md) records what went wrong and who owns the fix.
+- [Implementation Post-mortem](skills/implementation-post-mortem/SKILL.md) diagnoses what went wrong, identifies who owns the fix and recommends where to make it. The session diagnoses itself by default, and you can ask for a separate agent instead. If a long session has been idle long enough for its prompt cache to expire (about an hour), start a fresh session on the same machine and give the skill the old session’s ID. Reopening the old session reloads its whole context first.
 
 ## Evaluate the plugin
 

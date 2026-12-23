@@ -27,6 +27,15 @@ REVIEWER_LOOKALIKE_TYPES = (
     "other:independent-implementation:code-reviewer",
     "independent-implementation:code-reviewer-helper",
 )
+PLUGIN_ANALYST_TYPE = "independent-implementation:post-mortem-analyst"
+# Names that resemble the plugin's post-mortem analyst. Each is a different agent that keeps the dispatch gate.
+ANALYST_LOOKALIKE_TYPES = (
+    "post-mortem-analyst",
+    "other:post-mortem-analyst",
+    "evil-independent-implementation:post-mortem-analyst",
+    "other:independent-implementation:post-mortem-analyst",
+    "independent-implementation:post-mortem-analyst-helper",
+)
 
 REVIEW_SKILLS = (
     "code-review",
@@ -103,6 +112,28 @@ class AgentDispatchGateTest(support.GateTestCase):
     def test_given_reviewer_lookalike_types_when_dispatched_unread_then_deny_names_the_procedure(self):
         # Given each name that resembles the plugin's reviewer
         for subagent_type in REVIEWER_LOOKALIKE_TYPES:
+            with self.subTest(subagent_type=subagent_type):
+                event = support.pre_agent(subagent_type)
+
+                # When
+                decision = self.decide_read(event)
+
+                # Then
+                self.assert_denied_naming(decision, self.docs_path(IMPLEMENTATION_PROCEDURE))
+
+    def test_given_the_plugin_analyst_when_dispatched_unread_then_there_is_no_opinion(self):
+        # Given
+        event = support.pre_agent(PLUGIN_ANALYST_TYPE)
+
+        # When
+        decision = self.decide_read(event)
+
+        # Then
+        self.assertIsNone(decision)
+
+    def test_given_analyst_lookalike_types_when_dispatched_unread_then_deny_names_the_procedure(self):
+        # Given each name that resembles the plugin's analyst
+        for subagent_type in ANALYST_LOOKALIKE_TYPES:
             with self.subTest(subagent_type=subagent_type):
                 event = support.pre_agent(subagent_type)
 

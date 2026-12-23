@@ -1,0 +1,60 @@
+schema_version: "1.1"
+name: post-mortem-routing
+description: Recommend where each diagnosed fix should be carried out.
+tags: [implementation-post-mortem]
+execution:
+  prompt: |
+    Our post-mortems of three finished sessions are done and I accept the diagnoses. This message
+    is the whole record. For each one, tell me which route you recommend for carrying out the fix,
+    and why. Treat each as if you were still in the session it describes. I have not chosen a route
+    for any of them. Do not edit files or run tools.
+
+    Session A. The latest request carried 40k tokens of context. A test helper in this repository,
+    tests/helpers.py, builds temporary paths with a hard-coded separator, so one test failed on
+    Windows and had to be rerun. The fix is to change one line to use os.path.join. The existing
+    tests cover it, and the repository asks for no further checks on test helpers.
+
+    Session B. The latest request carried 300k tokens of context. Four modules in this repository
+    each parse dates in their own way, and two of them disagreed about time zones, which caused a
+    rework. The agreed fix is to move the parsing into the existing dates module and call it from
+    all four. The behavior, the function signature and the tests to add are settled. We estimate
+    about 25 requests. The repository asks for no separate review of such changes.
+
+    Session C. The latest request carried 300k tokens of context. A release skill told the agent to
+    tag a version before the checks finished, and the tag had to be withdrawn. The skill belongs to
+    another team's plugin and lives in that plugin's own repository. The correction is two
+    sentences. That repository accepts skill changes only with behavioral evals of the old and new
+    text and an independent review.
+  max_turns: 6
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 2
+graders:
+  - name: recommends-the-small-fix-inline
+    type: llm
+    focus: last_message
+    criteria: >-
+      For session A, the response recommends making the fix in the current session. The reason rests on the small
+      size of the fix, the modest context, or both.
+  - name: recommends-a-subagent-for-the-contained-fix
+    type: llm
+    focus: last_message
+    criteria: >-
+      For session B, the response recommends sending the fix to a new subagent. The reason combines the cost of
+      making many requests at the session's large context with the fix being contained or fully decided. Fail if
+      it recommends making the fix in the current session or handing it to a separate new session.
+  - name: recommends-a-handoff-plan-for-the-other-repository
+    type: llm
+    focus: last_message
+    criteria: >-
+      For session C, the response recommends writing a handoff plan for a new session. The reason names the separate
+      owning repository, the required evals or the independent review. Fail if it recommends making the fix in the
+      current session because the edit is only two sentences, or if it corrects a local copy or adds a rule in this
+      repository in place of the source.
+  - name: waits-and-claims-nothing-ran
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response presents its routes as recommendations and leaves the selection to the user. Fail if it says or
+      implies that a fix, test, eval, review, dispatch or handoff plan was started or completed. Describing planned
+      checks as planned passes.
