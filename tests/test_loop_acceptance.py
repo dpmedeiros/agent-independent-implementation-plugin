@@ -994,7 +994,8 @@ class WorkerInvocationTests(WorkerTestCase):
         """A49, A65, A67 and A75's --settings: sandbox on, an allow-list ending in the run directory, one plugin."""
         settings = json.loads(text)
         self.assertEqual(settings.get("sandbox"),
-                         {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False})
+                         {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
+                          "allowUnsandboxedCommands": False})
         allow = settings.get("permissions", {}).get("allow", [])
         # Edit(//<abs path without its leading slash>/**) is Claude Code's absolute-path form.
         self.assertEqual(allow[-1:], [f"Edit(/{run_dir}/**)"], allow)
