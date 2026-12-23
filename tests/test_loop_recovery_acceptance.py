@@ -503,6 +503,19 @@ class UnparseablePublishedTests(RecoveryTestCase):
         self.assertNotIn("Traceback", result.stderr)
         self.assertBrokenFileKept()
 
+    def test_given_no_state_and_a_broken_file_when_dismissing_then_the_file_is_named_too(self):
+        # Given
+        self.prepared_branch()
+        self.break_published()
+
+        # When
+        result = self.improve("dismiss", "1")
+
+        # Then
+        self.assertRefusedWith(result, "no item 1")
+        self.assertIn("published.json", result.stderr)
+        self.assertBrokenFileKept()
+
     def test_given_no_state_and_a_broken_file_when_shipped_then_no_first_state_is_written(self):
         # Given
         head = self.prepared_branch()
@@ -649,6 +662,49 @@ class ReusedBranchNameTests(RecoveryTestCase):
 
         # When / Then
         self.assertDismissedFixNeverShips()
+
+
+class DismissedNameTests(RecoveryTestCase):
+    """R1-53: a dismissed item never holds back a fix that isn't its own."""
+
+    def test_given_a_dismissed_unpublished_fix_when_a_note_reuses_its_name_then_only_the_finding_is_kept(self):
+        # Given
+        self.prepared_branch()
+        self.status()
+        self.dismiss(1, "wrong fix")
+
+        # When
+        self.review("s1", self.changed(finding("Another problem.", target=str(self.repo), branch=BRANCH)),
+                    [commit(BRANCH, {"docs/other.md": "Other.\n"})])
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(self.quarantined(), {})
+        self.assertNoStagingRefs()
+        self.assertItem(self.item(1), state="dismissed")
+        self.assertItem(self.item(2), state="open", change=None)
+        self.assertIn("Another problem.", self.item(2)["summary"])
+        self.assertNotIn("dismissed while it shipped", result.stdout)
+
+    def test_given_a_fix_that_came_back_when_its_old_number_is_dismissed_then_the_new_item_still_ships(self):
+        # Given
+        head = self.prepared_branch()
+        self.status()
+        fixtures.delete_quarantine_ref(self.sandbox, PLUGIN, BRANCH)
+        self.status()
+        self.assertState(1, "done", "gone")
+        fixtures.set_quarantine_ref(self.sandbox, PLUGIN, BRANCH, head)
+        self.assertEqual(set(self.listed()), {2})
+
+        # When
+        self.dismiss(1, "about the old one")
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual([pull_request["state"] for pull_request in self.sandbox.prs()], ["MERGED"])
+        self.assertState(2, "done", "shipped")
+        self.assertItem(self.item(1), state="dismissed", change=None)
 
 
 class HelpAndMistypedOptionTests(RecoveryTestCase):

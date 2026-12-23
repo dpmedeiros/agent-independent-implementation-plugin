@@ -1569,6 +1569,47 @@ class InspectionArgumentsTests(unittest.TestCase):
         self.assertFalse(marker.exists())
 
 
+class GitObjectTests(unittest.TestCase):
+    """R1-58: common.git reads the objects a commit names, as they are here."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        (self.repo / "f.txt").write_text("real\n", encoding="utf-8")
+        commit_all(self.repo, "real")
+
+    def test_given_a_replace_ref_when_git_reads_the_commit_then_the_real_one_is_read(self):
+        # Given
+        git(self.repo, "switch", "-q", "--orphan", "other")
+        commit_all(self.repo, "forged")
+        git(self.repo, "replace", "main", "other")
+
+        # When
+        result = load("common").git(self.repo, "log", "-1", "--format=%s", "main")
+
+        # Then
+        self.assertEqual(result.stdout, "real\n")
+
+    @unittest.skipIf(tuple(int(part) for part in re.findall(r"\d+", subprocess.run(
+        ["git", "--version"], capture_output=True, text=True).stdout)[:2]) < (2, 45),
+        "git before 2.45 can't be told not to fetch")
+    def test_given_an_object_only_the_remote_has_when_git_reads_it_then_nothing_is_fetched(self):
+        # Given a clone without file contents.
+        git(self.repo, "config", "uploadpack.allowFilter", "true")
+        partial = self.root / "partial"
+        git(self.root, "clone", "-q", "--no-checkout", "--filter=blob:none", self.repo.as_uri(), str(partial))
+
+        # When
+        result = load("common").git(partial, "cat-file", "-p", "HEAD:f.txt")
+
+        # Then
+        self.assertNotEqual(result.returncode, 0, "the missing file was fetched")
+        self.assertEqual(result.stdout, "")
+
+
 class QuarantineReadyBranchesTests(unittest.TestCase):
     """A50/A57: common.ready_branches(repo: Path, state: Path) -> list[str], from quarantine refs in the user repo."""
 

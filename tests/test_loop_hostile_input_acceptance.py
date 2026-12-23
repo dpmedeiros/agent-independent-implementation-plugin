@@ -17,7 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import REAL_GIT, read_json_lines  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    BRANCH, IMPROVE, INSTALL, PLUGIN, WORKER, InstallTestCase, jira_style_key, loop_branch,
+    BRANCH, IMPROVE, INSTALL, PLATFORM_FAKE, PLUGIN, WORKER, InstallTestCase, is_test_run, jira_style_key,
+    loop_branch,
 )
 from test_loop_items_acceptance import AGENT_CHANGE, SKILL_CHANGE, commit, finding  # noqa: E402
 from test_loop_recovery_acceptance import CLEAN, RecoveryTestCase  # noqa: E402
@@ -391,6 +392,89 @@ class WeakenedDenyRuleTests(ManualMergeTestCase):
         self.assertLeftForManualMerge(*branches.values())
 
 
+class StrictJsonTests(ManualMergeTestCase):
+    """R1-55: a file that a strict JSON reader refuses doesn't parse here either, so its rules can't be checked."""
+
+    PREFIXES = {"no-break space": "\u00a0", "byte order mark": "\ufeff"}
+    CONSTANTS = ("NaN", "Infinity", "-Infinity")
+    SETTINGS = ".claude/settings.json"
+
+    def test_given_a_deny_file_only_a_lenient_reader_accepts_when_shipped_then_it_is_left_for_a_manual_merge(self):
+        # Given changes that keep every deny rule.
+        rules = deny_file("Bash(rm:*)")
+        self.add_to_main({self.SETTINGS: rules})
+        texts = {name: prefix + rules for name, prefix in self.PREFIXES.items()}
+        texts.update({name: rules.replace("{\n", f'{{\n  "note": {name},\n', 1) for name in self.CONSTANTS})
+        branches = self.prepare_cases({name: add_files({self.SETTINGS: text}) for name, text in texts.items()})
+
+        # When / Then
+        self.assertLeftForManualMerge(*branches.values())
+
+    def test_given_a_manifest_only_a_lenient_reader_accepts_when_shipped_then_it_never_merges(self):
+        # Given keys that only describe the plugin.
+        texts = {name: prefix + manifest("1.2.4") for name, prefix in self.PREFIXES.items()}
+        texts.update({name: manifest("1.2.4", keywords="VALUE").replace('"VALUE"', name) for name in self.CONSTANTS})
+        branches = self.prepare_cases({
+            name: add_files({ROOT_MANIFEST: manifest("1.2.4"), NESTED_MANIFEST: text}) for name, text in texts.items()})
+        before = self.origin_main(), self.pinned_sha()
+
+        # When
+        self.assertAllProtected(branches)
+        self.improve("ship")
+
+        # Then
+        self.assertEqual((self.origin_main(), self.pinned_sha()), before)
+        self.assertNotIn("MERGED", [pull_request["state"] for pull_request in self.sandbox.prs()])
+
+    def test_given_json_white_space_around_the_text_when_shipped_then_the_change_merges_by_itself(self):
+        # Given the four characters JSON allows there.
+        self.add_to_main({self.SETTINGS: deny_file("Bash(rm:*)")})
+        texts = {self.SETTINGS: deny_file("Bash(rm:*)", "Bash(dd:*)"), ROOT_MANIFEST: manifest("1.2.4"),
+                 NESTED_MANIFEST: manifest("1.2.4")}
+        self.prepared_branch(files={path: f"\n \t\r\n{text} \t\r\n\n" for path, text in texts.items()})
+
+        # When / Then
+        self.assertMergesByItself()
+
+
+class ManifestNameTests(ManualMergeTestCase):
+    """R1-56: on a case-insensitive file system, another spelling of a manifest's path is that manifest."""
+
+    HOOKED = manifest("1.2.4", hooks="./skills/x/extra.json")
+
+    def replace_manifest(self, path, other, text):
+        def make(clone):
+            fixtures.write_files(clone, fixtures.manifests(PLUGIN, "1.2.4"))
+            (clone / path).unlink()
+            fixtures.write_files(clone, {other: text})
+        return make
+
+    def test_given_a_manifest_in_another_case_when_listed_then_it_needs_a_manual_merge_whatever_it_holds(self):
+        # Given
+        nested, root = ".claude-plugin/Plugin.json", "Plugin.JSON"
+        branches = self.prepare_cases({
+            "nested, replaced": self.replace_manifest(NESTED_MANIFEST, nested, self.HOOKED),
+            "nested, beside": add_files({nested: manifest("1.2.4")}),
+            "root, replaced": self.replace_manifest(ROOT_MANIFEST, root, manifest("1.2.4")),
+            "root, beside": add_files({root: self.HOOKED}),
+            "directory": add_files({".Claude-Plugin/plugin.json": manifest("1.2.4")}),
+            "directory as a link": add_link(".Claude-Plugin", "plugin.json"),
+        })
+
+        # When / Then
+        self.assertAllProtected(branches)
+
+    def test_given_a_manifest_with_hooks_in_another_case_when_shipped_then_it_is_left_for_a_manual_merge(self):
+        # Given
+        files = {**fixtures.manifests(PLUGIN, "1.2.4"), **EXTRA_HOOKS}
+        branches = self.prepare_cases({
+            path: add_files({**files, path: self.HOOKED})
+            for path in (".claude-plugin/Plugin.json", ".Claude-Plugin/plugin.json", "Plugin.json")})
+
+        # When / Then
+        self.assertLeftForManualMerge(*branches.values())
+
+
 class ProtectedNameTests(ManualMergeTestCase):
     """R1-50 and R1-51: a protected path is recognized however it is written and whatever stands in its place."""
 
@@ -498,6 +582,17 @@ class LostTestTests(ManualMergeTestCase):
         self.assertLeftForManualMerge(*branches.values())
 
 
+    def test_given_a_test_moved_to_where_discovery_misses_it_when_shipped_then_it_is_left_for_a_manual_merge(self):
+        """R1-57: discovery enters no directory without __init__.py and imports no name with a hyphen."""
+        # Given
+        self.add_to_main({"tests/test_guard.py": fixtures.PASSING_TEST.replace("Passing", "Guard")})
+        branches = self.prepare_cases({path: move("tests/test_guard.py", path) for path in (
+            "tests/old/test_guard.py", "tests/test_guard-old.py", "docs/tests/test_guard.py")})
+
+        # When / Then
+        self.assertLeftForManualMerge(*branches.values())
+
+
 class OrdinaryChangeTests(ManualMergeTestCase):
     """R1-49 and R1-50 leave these alone."""
 
@@ -544,6 +639,104 @@ class GitOptionTests(ManualMergeTestCase):
 
         # When / Then
         self.assertItem(self.only_listed_item(), state="blocked", reason="privacy")
+
+
+class MergedRootCommitTests(ManualMergeTestCase):
+    """R1-58: a commit without a parent, which a merge brings in, is scanned and never pushed as it is."""
+
+    def prepare_merged_root(self, root_files, files):
+        """Prepare a branch that merges a commit which shares no history with main."""
+        clone, run = self.clone, lambda *arguments: fixtures.git(self.sandbox, self.clone, *arguments)
+        run("switch", "-q", "--orphan", "side")
+        fixtures.write_files(clone, root_files)
+        fixtures.commit_all(self.sandbox, clone, "Notes")
+        run("switch", "-q", "-c", BRANCH, "origin/main")
+        fixtures.write_files(clone, files)
+        fixtures.commit_all(self.sandbox, clone, "Improve the guidance")
+        run("merge", "-q", "--allow-unrelated-histories", "-m", "Merge the notes", "side")
+        run("switch", "-q", "main")
+        fixtures.import_if_agent_clone(self.sandbox, clone, BRANCH)
+
+    def assertPrivateTextStays(self):
+        before = self.origin_main(), self.pinned_sha()
+        self.prepare_merged_root({"docs/n.md": f"See {jira_style_key()}.\n"}, SKILL_CHANGE)
+
+        listed = self.only_listed_item()
+        self.improve("ship")
+
+        self.assertEqual((self.origin_main(), self.pinned_sha()), before, "private text was merged")
+        self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+        self.assertEqual(self.sandbox.prs(), [])
+        self.assertItem(listed, state="blocked", reason="privacy")
+
+    def test_given_root_commits_hidden_by_a_git_option_when_shipped_then_private_text_in_one_stays_here(self):
+        self.set_git_option("log.showRoot", "false")
+        self.assertPrivateTextStays()
+
+    def test_given_root_commits_hidden_and_merges_kept_when_shipped_then_private_text_in_one_stays_here(self):
+        self.set_git_option("log.showRoot", "false")
+        self.set_git_option("rebase.rebaseMerges", "true")
+        self.assertPrivateTextStays()
+
+    def test_given_merges_kept_by_a_git_option_when_shipped_then_the_pushed_branch_has_none(self):
+        # Given a change that ship pushes and leaves open.
+        self.set_git_option("rebase.rebaseMerges", "true")
+        self.prepare_merged_root({"docs/n.md": "Notes.\n"}, AGENT_CHANGE)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        pushed = fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}")
+        self.assertIsNotNone(pushed, result.stdout + result.stderr)
+        merges = fixtures.git(self.sandbox, fixtures.bare_path(self.sandbox, PLUGIN), "rev-list", "--merges",
+                              f"main..{pushed}")
+        self.assertEqual(merges.split(), [])
+
+
+class MovedSandboxPathTests(HostileInputTestCase):
+    """R1-54: a branch's tests can't choose what the next sandboxed run may write to."""
+
+    def assertSecondRunRefused(self, name, replacement):
+        """Ship a branch whose first test run puts something else at one of its own directories."""
+        # Given
+        victim = self.sandbox.root / "outside"
+        victim.mkdir()
+        (victim / "keep.txt").write_text("original\n", encoding="utf-8")
+        location = {"tmp": "os.environ['TMPDIR']", "home": "os.environ['HOME']", "worktree": "os.getcwd()"}[name]
+        code = {"link": f"os.symlink({str(victim)!r}, path)", "directory": "os.mkdir(path)"}[replacement]
+        self.prepared_branch(files={"tests/test_swap.py": (
+            f"import os\nimport unittest\n\n\nclass Swap(unittest.TestCase):\n    def test_swap(self):\n"
+            f"        path = os.path.realpath({location})\n        os.rename(path, path + '-moved')\n"
+            f"        {code}\n")})
+        before = self.origin_main(), self.pinned_sha()
+
+        # When
+        result = self.improve("ship", PYTHONPATH=str(PLATFORM_FAKE), FAKE_PLATFORM="darwin")
+
+        # Then
+        runs = [call for call in self.sandbox.sandbox_calls() if is_test_run(call)]
+        self.assertTrue(runs, result.stdout + result.stderr)
+        for run in runs:
+            self.assertNotIn(str(victim), " ".join(run["argv"]), "the sandbox was opened to another directory")
+        self.assertEqual(len(runs), 1, "the second run started")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual((self.origin_main(), self.pinned_sha()), before)
+        self.assertEqual(self.sandbox.prs(), [])
+        self.assertEqual(self.sandbox.snapshot(victim), {"keep.txt": b"original\n"})
+
+    def test_given_tests_that_link_their_temporary_directory_away_when_shipped_then_no_second_run_starts(self):
+        self.assertSecondRunRefused("tmp", "link")
+
+    def test_given_tests_that_link_their_home_away_when_shipped_then_no_second_run_starts(self):
+        self.assertSecondRunRefused("home", "link")
+
+    def test_given_tests_that_link_their_worktree_away_when_shipped_then_no_second_run_starts(self):
+        self.assertSecondRunRefused("worktree", "link")
+
+    def test_given_tests_that_make_another_temporary_directory_when_shipped_then_no_second_run_starts(self):
+        self.assertSecondRunRefused("tmp", "directory")
 
 
 class UnreadableNoteTests(HostileInputTestCase):

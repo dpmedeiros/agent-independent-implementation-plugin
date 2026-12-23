@@ -255,6 +255,14 @@ class TrailingNewlineTests(unittest.TestCase):
                 with self.assertRaises(cli.UsageError):
                     cli.parse([command, "7\n"])
 
+    def test_given_help_before_a_command_when_parsed_then_it_is_that_commands_help(self):
+        """The help says `--help` works anywhere."""
+        cli = load("cli")
+        for flag in ("-h", "--help"):
+            for command, expected in (("ship", "ship-help"), ("show", "help"), ("dismiss", "help")):
+                with self.subTest(flag=flag, command=command):
+                    self.assertEqual(cli.parse([flag, command]).command, expected)
+
     def test_given_an_item_id_too_long_for_a_number_when_parsed_then_it_is_a_usage_error(self):
         """Python refuses to convert more than 4,300 digits."""
         cli = load("cli")
@@ -361,6 +369,13 @@ class SanitizeTests(unittest.TestCase):
             for character in self.REMOVED:
                 with self.subTest(character=f"U+{ord(character):04X}", multiline=multiline):
                     self.assertEqual(load("state").sanitize(f"a{character}b", multiline), "ab")
+
+    def test_given_direction_marks_when_printed_then_none_reaches_the_terminal(self):
+        for mark, form in (("\u200e", "<U+200E>"), ("\u200f", "<U+200F>"), ("\u061c", "<U+061C>")):
+            with self.subTest(mark=form):
+                state = load("state")
+                self.assertEqual([state.sanitize(f"a{mark}b", multiline) for multiline in (False, True)], ["ab", "ab"])
+                self.assertEqual(state.visible(f"a{mark}b"), f"a{form}b")
 
     def test_given_characters_next_to_the_removed_ranges_when_sanitized_then_both_modes_keep_them(self):
         for multiline in (False, True):

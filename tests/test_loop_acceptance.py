@@ -5473,8 +5473,8 @@ Exit codes:
 State: {state}
 Guide: {guide}
 """
-# SHA-256 of 0.2.81's `improve ship --help`, which Release 1 leaves as it was.
-SHIP_HELP_DIGEST = "7dd739bb02213b43ab0bc6484e3a7362b3527e5361712372297a23caa3955562"
+# SHA-256 of `improve ship --help`: 0.2.81's text, except that it also names a test moved to where it would not run.
+SHIP_HELP_DIGEST = "fb1bd0afe44eaa22ad778b5ea89ac31677a5bee0fa13a1b3e48999466f35592e"
 
 
 class ImproveHelpTests(ImproveTestCase):
@@ -5548,11 +5548,12 @@ class ImproveHelpTests(ImproveTestCase):
                     expected = MAIN_HELP.format(state=state, guide=PLUGIN_ROOT / "docs" / "improvement-loop.md")
                     self.assertEqual(self.help_text(*arguments, **variables), expected)
 
-    def test_given_each_ship_help_form_when_run_then_it_prints_the_text_of_0_2_81(self):
+    def test_given_each_ship_help_form_when_run_then_it_prints_the_exact_text(self):
         for arguments in self.SHIP_HELP_FORMS:
             with self.subTest(arguments=arguments):
                 # When / Then
                 text = self.help_text(*arguments)
+                self.assertIn("deletes a test file, or moves it to where it would not run", " ".join(text.split()))
                 self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), SHIP_HELP_DIGEST, text)
 
     def test_given_the_help_when_read_then_it_names_no_later_command_or_option(self):
