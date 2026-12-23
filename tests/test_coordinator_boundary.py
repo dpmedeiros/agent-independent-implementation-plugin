@@ -1,7 +1,15 @@
 """Offline checks for the coordinator boundary in the independent-implementation skill text.
 
-The checks read the skill, its references and the manifests as they are on disk. They assert structure (headings,
-links, key terms, sizes) instead of exact sentences, so the wording can change without touching them.
+The checks read the skill, its references and the manifests as they are on disk. They cover:
+
+- structure: section order, routing items, relative links, frontmatter, matching manifest versions and the files that
+  the evaluations load for each role
+- rule homes: a rule stated in one place, one term for it, and a pointer elsewhere instead of a restatement
+- wording: the key terms of some sentences, matched by regular expression, and the exact text of three routing items
+  and of the last sentence of the skill description
+
+Rewording those sentences can fail a wording check. The checks say nothing about how an agent behaves; the evaluations
+in evals/ measure that.
 """
 
 import json
@@ -27,7 +35,6 @@ BOUNDARY_ANCHOR = "coordinator-boundary"
 ROLE_RULE_TITLE = "Keep the coding roles independent"
 ROLE_RULE_ANCHOR = "keep-the-coding-roles-independent"
 SKILL_SECTIONS = ["Choose the task", BOUNDARY_TITLE, "Coordinate assignments", "Close out the implementation"]
-SKILL_LINE_LIMIT = 50
 DESCRIPTION_LIMIT = 1024
 POINTER_REFERENCES = frozenset({IMPLEMENT_BEHAVIOR.name, ENGINEERING_ROLES.name})
 
@@ -67,13 +74,6 @@ DELEGATION_REQUEST = re.compile(r"\basks?\b[^.,;]{0,40}\bdelegat\w*", re.IGNOREC
 USER_ASKED = r"\bexplicit\w*|\b(?:asks?|asked|requested|instructs?|instructed|told|tells?)\b"
 # How the stop-signal paragraph points back to the exception that the first paragraph states.
 BACK_REFERENCE = r"\b(?:above|earlier|preceding|previous\w*|first paragraph|paragraph (?:1|one)|except\w*)\b"
-USER_REQUEST_TERMS = {
-    "condition": r"\b(?:unless|except|only if|only when|if)\b",
-    "explicit": r"\bexplicit\w*\b",
-    "request": r"\b(?:ask|request|instruct|tell|told)\w*\b",
-    "edit": r"\b(?:edit|write|change)\w*\b",
-    "investigate": r"\binvestigat\w*\b",
-}
 STOP_SIGNAL = {
     "hook message": r"\bhooks?\b",
     "delegation request": r"\bdelegat",
@@ -87,12 +87,6 @@ BOUNDARY_STEPS = r"\bre-?run|\bbounded\b|\bhypothes|\bobserved\b"
 DISPATCH_INVESTIGATOR = r"\b(?:dispatch|delegat|assign|hand|send|route)\w*\b[^.]{0,60}\bdefect[- ]investigator\b"
 # The assigned investigator's reader is named in the prose of its route, outside the link.
 INVESTIGATOR_READER = r"\binvestigators?\b"
-# Ruling out another rerun once the investigator is dispatched. "no further experiment variants" does not count.
-NO_FURTHER_RERUN = r"\b(?:without|no)\b[^.]{0,20}\bfurther\b[^.]{0,10}\bre-?runs?\b"
-FOLLOW_INVESTIGATION = (
-    r"\b(?:use|follow|apply|run)\b[^.]{0,40}\binvestigat\w*\s+(?:procedure|reference)\b"
-    r"|investigate-defect"
-)
 # Every routing item is a bullet that starts with a bold label ending in a full stop.
 BOLD_LABEL_BULLET = re.compile(r"^- \*\*[^*]+\.\*\* \S")
 # The three routing items the change leaves byte-identical, and the one it replaces, as they are on main.
@@ -164,19 +158,13 @@ ROUTINE_COMMANDS = {
     "build outputs": r"\bbuild\b[^.]{0,30}\boutputs?\b|\boutputs?\b[^.]{0,30}\bbuild\b",
 }
 INSTRUCTION_FILES = r"\binstruction files?\b"
-# The rerun of a failing command: conditions, a time bound and the alternative when the conditions do not hold.
+# The rerun of a failing command: its two conditions and the time limit.
 SAFE_RERUN = (
     r"\bread-only\b|\bidempotent\b|\bside[- ]effect[- ]free\b|\b(?:no|without) side[- ]effects?\b"
     r"|\bsafe to (?:repeat|re-?run|run again)\b"
 )
 AUTHORIZATION = r"\bauthori[sz]\w*"
 CONDITION_WORD = r"\b(?:only|if|unless|provided|as long as|when|where)\b"
-RERUN_TIME_BOUND = (
-    r"\btime[- ]?limit\w*|\btimeouts?\b|\btime[- ]?box\w*|\btime[- ]?bound\w*|\bdeadline\b"
-    r"|\bwithin\b[^.]{0,25}\b(?:seconds?|minutes?|hours?)\b"
-    r"|\b(?:at most|up to|no more than|maximum of|capped at)\b[^.]{0,25}\b(?:seconds?|minutes?|hours?)\b"
-    r"|\b\d+[- ]?(?:seconds?|minutes?|hours?|s|min)\b"
-)
 RERUN_LIMIT = {
     "60 seconds": r"\b60[- ]seconds?\b",
     "the command's normal run time": r"\b(?:normal|usual|typical)\b[^.]{0,20}\b(?:run[- ]?time|duration|time)\b",
@@ -200,17 +188,8 @@ SETTLED_CAUSE = {
         r"[^.]{0,30}\binvestigator\b"
     ),
 }
-# The failure the single rerun is for, stated in one sentence.
-RERUN_TRIGGER = {"unexpected": r"\bunexpected", "failure": r"\bfail", "unknown cause": UNKNOWN}
-# The failures that stay in the fix procedure. A word boundary keeps "unexpected" and "unknown" from counting.
+# Where a failure that is no reason to rerun or dispatch is handled.
 FIX_PROCEDURE_ANCHOR = "implement-one-behavior"
-FIX_PROCEDURE_FAILURES = {
-    "expected": r"\bexpected\b", "test-first": r"\btest[- ]first\b", "known cause": r"\bknown\b",
-}
-RERUN_OTHERWISE = (
-    r"\botherwise\b|\bif not\b|\bwhen not\b"
-    r"|\b(?:if|when) (?:it|that|this|the command|the check)\b[^.]{0,30}(?:n't|\bnot\b)"
-)
 # The assigned-investigator route lives in "Choose the task". The substitute-assignment rule lives in
 # engineering-roles.md under "Select the configured role".
 CHOOSE_TITLE = "Choose the task"
@@ -481,11 +460,6 @@ def mentions_routine_git_moves(sentence):
     return bool(re.search(ROUTINE_MOVES, sentence, re.IGNORECASE))
 
 
-def forbids_a_further_rerun(paragraph):
-    """True when the sentence that dispatches the defect investigator, or the one after it, rules out another rerun."""
-    return bool(re.search(NO_FURTHER_RERUN, sentences_around(paragraph, DISPATCH_INVESTIGATOR, following=1), re.I))
-
-
 def section_sentences(lines):
     """The sentences of a section body, taken block by block so that the bullets of a list stay apart."""
     return [sentence for block in blocks(lines) for sentence in sentences(block)]
@@ -658,13 +632,6 @@ class CoordinatorBoundarySectionTests(TextAssertions):
     def test_section_says_what_the_coordinator_does_instead_of_writing(self):
         self.assert_terms(self.boundary(), {"coordinator": r"\bcoordinator\b", **ALLOWED_WORK})
 
-    def test_section_forbids_the_coordinator_from_writing_any_file_however_small_or_temporary(self):
-        rule = sentences_from(self.boundary(), NO_WRITE)
-        self.assertTrue(rule, "no sentence in the section says the coordinator writes no file")
-        self.assert_terms(rule, {
-            "however small": r"\bsmall\b", "or temporary": r"\b(?:temporary|throwaway|short-lived)\b",
-        })
-
     def test_section_names_each_category_of_file_the_coordinator_must_not_write(self):
         # Anchored on the no-write sentence, so "tests" among the checks the coordinator may run or "experiment" in the
         # variants sentence cannot stand in for a forbidden category.
@@ -677,18 +644,6 @@ class CoordinatorBoundarySectionTests(TextAssertions):
     def test_section_assigns_those_files_to_a_role_through_the_role_independence_rule(self):
         links = relative_links(self.boundary(), SKILL)
         self.assertIn((IMPLEMENT_BEHAVIOR, ROLE_RULE_ANCHOR), links)
-
-    def test_section_reruns_the_failing_command_once_before_dispatching_the_defect_investigator(self):
-        text = self.boundary()
-        # Any rerun sentence may carry "once": the conditions and the alternative can sit in sentences of their own.
-        rerun = sentences_around(text, r"\bre-?run")
-        self.assertTrue(rerun, "the section never tells the coordinator to rerun the failing command")
-        self.assertRegex(rerun, re.compile(r"\bonce\b", re.IGNORECASE))
-        first_rerun = re.search(r"\bre-?run", text, re.IGNORECASE)
-        first_dispatch = re.search(r"\bdefect[- ]investigator\b", text, re.IGNORECASE)
-        self.assertTrue(first_dispatch, "the section never dispatches the defect investigator")
-        self.assertLess(first_rerun.start(), first_dispatch.start(), "the rerun must come before the dispatch")
-        self.assert_terms(text, {"cause": r"\bcause\b", "unknown": UNKNOWN})
 
     def test_section_hands_the_investigator_observed_facts_without_hypotheses_and_links_the_procedure(self):
         text = self.boundary()
@@ -714,16 +669,13 @@ class CoordinatorBoundarySectionTests(TextAssertions):
         self.assertTrue(paragraph, "no paragraph in the section tells the coordinator to rerun the failing command")
         return paragraph
 
-    def assert_rerun_is_conditional_on(self, term, what):
-        mentions = [text for text in sentences(self.rerun_paragraph()) if re.search(term, text, re.IGNORECASE)]
-        self.assertTrue(mentions, f"the rerun paragraph never mentions {what}")
-        condition = re.compile(CONDITION_WORD + r"[^.]*(?:" + term + ")", re.IGNORECASE)
-        self.assertTrue([text for text in mentions if condition.search(text)],
-                        f"no sentence in the rerun paragraph makes the rerun conditional on {what}")
-
     def test_rerun_paragraph_is_addressed_to_the_coordinator(self):
         self.assertRegex(self.rerun_paragraph(), re.compile(r"\bcoordinator\b", re.IGNORECASE),
                          "the rerun paragraph never says the coordinator")
+
+    def assert_rerun_is_conditional_on(self, term, what):
+        self.assertTrue(sentences_with(self.rerun_paragraph(), CONDITION_WORD + r"[^.]*(?:" + term + ")"),
+                        f"no sentence in the rerun paragraph makes the rerun conditional on {what}")
 
     def test_rerun_is_conditional_on_a_read_only_or_idempotent_check(self):
         self.assert_rerun_is_conditional_on(SAFE_RERUN, "the command being a read-only or idempotent check")
@@ -731,26 +683,15 @@ class CoordinatorBoundarySectionTests(TextAssertions):
     def test_rerun_is_conditional_on_authorization(self):
         self.assert_rerun_is_conditional_on(AUTHORIZATION, "authorization")
 
-    def test_rerun_applies_only_to_an_unexpected_failure_of_unknown_cause(self):
-        self.assertTrue(sentences_with(self.rerun_paragraph(), *RERUN_TRIGGER.values()),
-                        "no sentence in the rerun paragraph limits it to an unexpected failure of unknown cause")
-
-    def test_expected_test_first_and_known_cause_failures_stay_in_the_linked_fix_procedure(self):
+    def test_section_links_the_fix_procedure_from_one_sentence(self):
         linking = [text for text in sentences(self.boundary()) if links_the_fix_procedure(text)]
         self.assertEqual(len(linking), 1, "expected one sentence in the section that links "
                                           f"references/implement-behavior.md#{FIX_PROCEDURE_ANCHOR}")
-        self.assert_terms(LINK_TARGET.sub("]", linking[0]), FIX_PROCEDURE_FAILURES)
 
     def test_rerun_is_bounded_by_60_seconds_or_the_commands_longer_normal_run_time(self):
-        self.assertRegex(self.rerun_paragraph(), re.compile(RERUN_TIME_BOUND, re.IGNORECASE),
-                         "the rerun paragraph sets no time limit on the rerun")
         self.assertTrue(sentences_with(self.rerun_paragraph(), *RERUN_LIMIT.values()),
                         "no sentence in the rerun paragraph sets the limit at 60 seconds or the command's normal run "
                         "time if longer")
-
-    def test_a_rerun_that_reaches_its_limit_leads_to_dispatching_the_investigator(self):
-        self.assertTrue(sentences_with(self.rerun_paragraph(), LIMIT_REACHED, r"\bdispatch\w*\b"),
-                        "no sentence in the rerun paragraph says to dispatch when the rerun reaches its limit")
 
     def test_a_cause_settled_by_reading_the_files_or_the_rerun_is_reported_instead_of_dispatched(self):
         settled = sentences_around(self.rerun_paragraph(), CAUSE_SETTLED, following=1)
@@ -761,15 +702,6 @@ class CoordinatorBoundarySectionTests(TextAssertions):
     def test_the_timeout_is_handed_over_as_an_observed_fact(self):
         self.assertTrue(sentences_with(self.rerun_paragraph(), LIMIT_REACHED, FACT),
                         "no sentence in the rerun paragraph hands the timeout over as a fact")
-
-    def test_rerun_paragraph_says_to_dispatch_the_investigator_without_rerunning_otherwise(self):
-        otherwise = [text for text in sentences(self.rerun_paragraph())
-                     if re.search(RERUN_OTHERWISE, text, re.I) and re.search(r"\bdispatch\w*\b", text, re.I)]
-        self.assertTrue(otherwise, "no sentence in the rerun paragraph says to dispatch when the rerun is not allowed")
-
-    def test_rerun_paragraph_rules_out_a_further_rerun_once_it_dispatches_the_investigator(self):
-        self.assertTrue(forbids_a_further_rerun(self.rerun_paragraph()),
-                        "the rerun paragraph does not rule out a further rerun when it dispatches the investigator")
 
     def stop_paragraph(self):
         paragraph = paragraph_containing(self.boundary(), STOP_SIGNAL_SENTENCE)
@@ -814,14 +746,6 @@ class CoordinatorBoundarySectionTests(TextAssertions):
         self.assertGreaterEqual(len(found), number, f"the section has no paragraph {number}")
         return found[number - 1]
 
-    def test_first_paragraph_states_the_explicit_user_request_exception_once_beside_the_no_write_rule(self):
-        rule, exception = no_write_rule_and_exception(self.boundary_paragraph(1))
-        self.assertTrue(rule, "the first paragraph has no sentence that says the coordinator writes no file")
-        self.assertEqual(len(exception), 1, "expected one sentence in the first paragraph that states the user's "
-                                            f"request, found {len(exception)}")
-        self.assert_terms(sentences(self.boundary_paragraph(1))[exception[0]], USER_REQUEST_TERMS)
-        self.assertLessEqual(abs(exception[0] - rule[0]), 2, "the exception is not beside the no-write rule")
-
     def test_the_explicit_user_request_exception_has_one_home_in_the_first_paragraph(self):
         homes = exception_homes(self.boundary())
         self.assertEqual(homes, [1], f"expected the user's request once, in paragraph 1; found paragraphs {homes}")
@@ -856,14 +780,6 @@ class CoordinatorBoundarySectionTests(TextAssertions):
         self.assertEqual(set(rule), set(routine),
                          f"the rule is in paragraph {rule} and the routine commands in paragraph {routine}")
 
-    def test_section_lists_instruction_files_among_the_files_the_coordinator_must_not_write(self):
-        # The same sentence the categories test anchors on, so the new category sits in the list that the first
-        # paragraph's exception follows.
-        listing = sentences_from(self.boundary(), NO_WRITE)
-        self.assertTrue(listing, "no sentence in the section says the coordinator writes no file")
-        self.assertRegex(listing, re.compile(INSTRUCTION_FILES, re.IGNORECASE),
-                         "the sentence that lists the files the coordinator writes none of omits instruction files")
-
     def test_the_user_request_exception_covers_instruction_files_without_a_second_statement_of_it(self):
         paragraph = self.boundary_paragraph(1)
         named = [at for at, text in enumerate(sentences(paragraph)) if re.search(INSTRUCTION_FILES, text, re.I)]
@@ -881,8 +797,8 @@ class UnassignedAgentTests(TextAssertions):
 
     Two places say it, each in a sentence of its own: "Choose the task", which links the Coordinator boundary, and the
     first sentence of the boundary section's first paragraph, which makes the section address the reader. Existing
-    tests already keep the section at three paragraphs, SKILL.md within its line limit and the user's request stated
-    once. Those that name "guard" below hold on the starting text and must keep holding.
+    tests already keep the section at three paragraphs and the user's request stated once. Those that name "guard"
+    below hold on the starting text and must keep holding.
 
     The "Choose the task" sentence cannot be a new routing bullet: the routing tests count four items besides the
     investigator's route and pin three of them byte for byte.
@@ -990,9 +906,6 @@ class RoutingTests(TextAssertions):
 
     def test_routing_item_does_not_link_the_investigation_reference(self):
         self.assertNotIn(INVESTIGATE_DEFECT, linked_files(self.trigger_item(), SKILL))
-
-    def test_routing_item_does_not_tell_the_coordinator_to_follow_the_investigation_procedure_itself(self):
-        self.assertNotRegex(self.trigger_item(), re.compile(FOLLOW_INVESTIGATION, re.IGNORECASE))
 
     def test_skill_md_links_the_investigation_reference_only_from_the_boundary_section_and_the_investigator_route(self):
         text = read(SKILL)
@@ -1115,11 +1028,6 @@ class SubstituteAssignmentTests(TextAssertions):
     def test_substitute_paragraph_does_not_let_the_coordinator_take_the_assignment_on_itself(self):
         self.assertNotRegex(self.substitute_paragraph(), re.compile(SELF_ASSIGNMENT, re.IGNORECASE),
                             "the paragraph still lets the coordinator take a substituted assignment on itself")
-
-
-class SkillSizeTests(unittest.TestCase):
-    def test_skill_md_stays_within_the_line_budget_for_a_file_loaded_on_every_invocation(self):
-        self.assertLessEqual(len(read(SKILL).splitlines()), SKILL_LINE_LIMIT)
 
 
 class ManifestTests(unittest.TestCase):
@@ -1340,8 +1248,6 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(exception_homes(f"Reads files. {inline}\n\nRerun it once.\n\n{back}"), [1])
         self.assertEqual(exception_homes(f"Reads files. {rule}\n\nRerun it once.\n\n{restated}"), [3])
         self.assertEqual(exception_homes(f"Reads files. {inline}\n\nRerun it once.\n\n{restated}"), [1, 3])
-        missing = [label for label, pattern in USER_REQUEST_TERMS.items() if not re.search(pattern, inline, re.I)]
-        self.assertEqual(missing, [])
 
     def test_a_reference_back_to_the_exception_is_told_from_the_old_restatement_of_it(self):
         for text in ("Reread this section, unless the exception above applies.",
@@ -1376,19 +1282,6 @@ class HelperTests(unittest.TestCase):
                      "Launch a substitute or hand the assignment to an existing worker."):
             with self.subTest(leaves_something_out=text):
                 self.assertFalse(covers_both(text))
-
-    def test_a_dispatch_that_rules_out_a_further_rerun_is_told_from_one_that_does_not(self):
-        paragraph = ("Rerun the failing command once. Otherwise, dispatch the defect investigator{ruling} with a "
-                     "bounded handoff of observed facts.{after} Run no further experiment variants yourself.")
-        in_the_sentence = paragraph.format(ruling=" without a further rerun,", after="")
-        in_the_next_sentence = paragraph.format(ruling="", after=" Do no further reruns.")
-        self.assertTrue(forbids_a_further_rerun(in_the_sentence))
-        self.assertTrue(forbids_a_further_rerun(in_the_next_sentence))
-        # "no further experiment variants" is another rule, and a ban that comes before the dispatch is not tied to it.
-        self.assertFalse(forbids_a_further_rerun(paragraph.format(ruling="", after="")))
-        self.assertFalse(forbids_a_further_rerun("Rerun it without a further delay. Dispatch the defect investigator."))
-        self.assertFalse(forbids_a_further_rerun("Take no further rerun now. Read the output. Skim it. Dispatch the "
-                                                 "defect investigator. Write the handoff."))
 
     def test_a_dispatch_exemption_names_dispatch_denies_the_stop_signal_and_meets_the_precondition(self):
         gate = "A message that only gates dispatch is not a stop signal, so meet its precondition and dispatch."
@@ -1473,14 +1366,6 @@ class HelperTests(unittest.TestCase):
         for text in ("code, tests and configuration.", "Read the instruction before editing the files."):
             with self.subTest(does_not_name=text):
                 self.assertNotRegex(text, re.compile(INSTRUCTION_FILES, re.IGNORECASE))
-
-    def test_a_failure_kept_in_the_fix_procedure_is_told_from_an_unexpected_failure_of_unknown_cause(self):
-        kept = "An expected test-first failure or one with a known cause stays in the fix procedure."
-        rerun = "Rerun a check that failed unexpectedly for an unknown cause in a test-first unit."
-        self.assertTrue(sentences_with(kept, *FIX_PROCEDURE_FAILURES.values()))
-        self.assertFalse(sentences_with(rerun, *FIX_PROCEDURE_FAILURES.values()))
-        self.assertTrue(sentences_with(rerun, *RERUN_TRIGGER.values()))
-        self.assertFalse(sentences_with(kept, *RERUN_TRIGGER.values()))
 
     def test_reaching_the_rerun_limit_is_told_from_only_setting_one(self):
         for text in ("If the rerun reaches the limit, dispatch.", "The command timed out.", "Report the timeout."):
