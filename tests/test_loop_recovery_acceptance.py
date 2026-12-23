@@ -316,6 +316,227 @@ class DismissedFixTests(RecoveryTestCase):
         self.assertEqual(self.pull_request_heads(), [new])
         self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
 
+    def assertOnlyRelated(self, summary):
+        """Item 1 stays dismissed with its change, and the finding is a separate item that relates to it."""
+        self.assertItem(self.item(1), state="dismissed")
+        self.assertItem(self.item(1)["change"], branch=BRANCH, head=self.head)
+        self.assertItem(self.item(2), state="open", related=1, change=None)
+        self.assertIn(summary, self.item(2)["summary"])
+
+    def assertNeverPublished(self, main, pin):
+        """No pull request was ever opened, and neither origin main nor the marketplace moved."""
+        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr create"), [])
+        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr merge"), [])
+        self.assertEqual(fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"), main)
+        self.assertEqual(self.pinned_sha(), pin)
+
+    def test_given_a_fix_dismissed_during_its_push_when_the_problem_recurs_then_the_fix_never_ships(self):
+        """R1-38: published.json still holds the branch, so its old work isn't gone."""
+        # Given
+        main, pin = fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"), self.pinned_sha()
+        self.run_after_push(self.improve_command("dismiss", "1", "wrong fix"))
+        self.improve("ship")
+        (fixtures.bare_path(self.sandbox, PLUGIN) / "hooks" / "post-receive").unlink()
+        self.assertIsNotNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+        self.assertEqual(self.quarantined(), {})
+
+        # When
+        self.review("s1", self.noted(finding("It came back.", target=str(self.repo), same_as=1)))
+        first, second = self.improve("ship"), self.improve("ship")
+
+        # Then
+        self.assertNeverPublished(main, pin)
+        self.assertOnlyRelated("It came back.")
+        for result in (first, second):
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_given_a_published_fix_that_was_dismissed_when_a_new_fix_comes_then_only_the_new_one_can_ship(self):
+        """R1-38."""
+        # Given
+        new = loop_branch(PLUGIN, 1)
+        fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
+        self.dismiss(1, "wrong fix")
+        self.assertEqual(self.quarantined(), {})
+
+        # When
+        self.review("s1", self.changed(finding(target=str(self.repo), same_as=1, branch=new)),
+                    [commit(new, {"docs/new.md": "New.\n"})])
+        self.improve("ship")
+
+        # Then
+        self.assertNotIn(BRANCH, self.pull_request_heads())
+        self.assertItem(self.item(1), state="dismissed")
+        self.assertItem(self.item(1)["change"], branch=BRANCH, head=self.head)
+        self.assertItem(self.item(2), related=1)
+
+    def test_given_a_checkout_that_is_away_when_the_problem_recurs_then_the_dismissed_fix_never_ships(self):
+        """R1-38: a ref that can't be read isn't a ref that is gone."""
+        # Given
+        main, pin = fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"), self.pinned_sha()
+        worker, release = self.start_gated_review(
+            "s1", self.noted(finding("It came back.", target=str(self.repo), same_as=1)))
+        self.dismiss(1, "wrong fix")
+        away = self.repo.with_name("away")
+
+        # When
+        self.repo.rename(away)
+        try:
+            release()
+            self.assertSucceeded(self.finish(worker))
+        finally:
+            away.rename(self.repo)
+
+        # Then
+        self.assertOnlyRelated("It came back.")
+        self.assertEqual(set(self.listed()), {2})
+        self.improve("ship")
+        self.assertNeverPublished(main, pin)
+        self.assertNotShipped()
+        self.assertEqual(self.quarantined(), {})
+        self.assertEqual(self.item(1)["state"], "dismissed")
+
+
+class UnparseablePublishedTests(RecoveryTestCase):
+    """R1-39: while published.json doesn't parse, the worker runs nothing and ship neither ships nor replaces it."""
+
+    BROKEN = '{"other-plugin/auto-improve/x": {"branch": "auto-improve/x"},}'
+
+    def setUp(self):
+        super().setUp()
+        self.published = fixtures.published_file(self.sandbox)
+
+    def break_published(self):
+        self.published.write_text(self.BROKEN, encoding="utf-8")
+
+    def assertBrokenFileKept(self):
+        self.assertEqual(self.published.read_text(encoding="utf-8"), self.BROKEN)
+
+    def queue_two_sessions(self):
+        """Queue s1 and s2. Return the environment in which each one's agent reports a finding."""
+        self.queue_session("s1")
+        self.queue_session("s2", queued_at="2026-01-03T03:04:05+00:00")
+        notes = {session: [{"session": session, **self.noted(finding(f"Cause {session}.", target=str(self.repo)))}]
+                 for session in ("s1", "s2")}
+        return self.review_environment("s1", None, STUB_CLAUDE_NOTE=json.dumps(notes))
+
+    def run_worker(self, environment):
+        self.assertSucceeded(self.run_command(WORKER, env=self.sandbox.env(**environment)))
+
+    def test_given_items_and_a_broken_file_when_the_worker_runs_then_the_queue_waits_until_it_is_repaired(self):
+        # Given
+        self.prepared_branch()
+        self.status()
+        items = self.items()
+        environment = self.queue_two_sessions()
+        self.break_published()
+
+        # When
+        self.run_worker(environment)
+
+        # Then
+        self.assertEqual(self.sessions_run(), [])
+        self.assertEqual(self.queue_files(), {"s1.json", "s2.json"})
+        self.assertEqual(self.items(), items)
+        self.assertBrokenFileKept()
+        self.assertIn("published.json", self.state_file("logs/worker.log").read_text(encoding="utf-8"))
+        self.published.unlink()
+        self.run_worker(environment)
+        self.assertEqual(self.sessions_run(), ["s1", "s2"])
+        self.assertEqual(self.queue_files(), set())
+
+    def test_given_a_file_that_breaks_during_a_session_when_it_ends_then_the_next_session_waits(self):
+        # Given
+        self.status()
+        environment = self.queue_two_sessions()
+        gate = {name: str(self.sandbox.root / f"gate.{name}") for name in ("ready", "release")}
+        worker = self.start(WORKER, **environment, STUB_CLAUDE_GATE=json.dumps({**gate, "on": "s1"}))
+        self.addCleanup(self.stop_agent_of, worker)
+        self.assertTrue(wait_until(Path(gate["ready"]).exists, 20), "the agent did not start")
+
+        # When
+        self.break_published()
+        Path(gate["release"]).touch()
+        self.assertSucceeded(self.finish(worker))
+
+        # Then
+        self.assertEqual(self.sessions_run(), ["s1"])
+        self.assertEqual(self.queue_files(), {"failed/s1.json", "s2.json"})
+        self.assertBrokenFileKept()
+
+    def assertCannotShip(self, result):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("cannot ship", result.stderr)
+        self.assertIn("published.json", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def assertNothingPublished(self, head):
+        self.assertBrokenFileKept()
+        self.assertEqual(self.sandbox.prs(), [])
+        self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+        self.assertEqual(self.quarantined(), {self.ref(BRANCH): head})
+
+    def test_given_items_and_a_broken_file_when_shipped_then_ship_stops_and_keeps_the_file(self):
+        # Given
+        head = self.prepared_branch()
+        self.status()
+        self.break_published()
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertCannotShip(result)
+        self.assertNothingPublished(head)
+
+    def test_given_no_state_and_a_broken_file_when_shipped_then_no_first_state_is_written(self):
+        # Given
+        head = self.prepared_branch()
+        self.break_published()
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertFalse((self.sandbox.state / "state.json").exists(), "ship wrote a first state.json")
+        self.assertCannotShip(result)
+        self.assertNothingPublished(head)
+
+    def test_given_a_file_that_breaks_during_a_ship_when_it_would_be_recorded_then_it_is_not_replaced(self):
+        # Given
+        head = self.prepared_branch()
+        self.status()
+        code = f"import sys; open(sys.argv[2], 'w').write({self.BROKEN!r})"
+
+        # When
+        result = self.ship_with_hook("pr list", [*self.python_command(code), str(self.published)])
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertNothingPublished(head)
+
+
+class DismissedPublishedFixTests(RecoveryTestCase):
+    """R1-40: a dismissed fix's code isn't run, not even in the test sandbox."""
+
+    def test_given_a_pushed_fix_that_was_dismissed_when_shipped_then_its_tests_do_not_run(self):
+        # Given
+        self.prepared_branch()
+        fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
+        self.status()
+        self.dismiss(1, "wrong fix")
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        calls = [call["command"] for call in self.sandbox.sandbox_calls()]
+        self.assertTrue(calls, "the stub recorded no sandboxed command, not even ship's own checks")
+        self.assertEqual([command for command in calls if "unittest" in command], [])
+        self.assertIn(f"{PLUGIN} {BRANCH}: ", result.stdout)
+        self.assertEqual(self.sandbox.prs(), [])
+        self.assertEqual(self.item(1)["state"], "dismissed")
+
 
 class RestoredRefTests(RecoveryTestCase):
     """R1-31."""
@@ -751,6 +972,25 @@ class HandEditedStateTests(RecoveryTestCase):
             before = self.state_file("state.json").read_bytes()
             for arguments in ((), ("show", "1"), ("dismiss", "1"), ("ship",)):
                 with self.subTest(shape=name, arguments=arguments):
+                    # When
+                    result = self.improve(*arguments)
+
+                    # Then
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn("state.json", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertEqual(self.state_file("state.json").read_bytes(), before)
+        self.assertNotShipped()
+
+    def test_given_a_repo_that_is_not_text_when_a_command_runs_then_it_names_the_file_and_keeps_it(self):
+        # Given
+        self.prepared_branch()
+        self.status()
+        for repo in ([PLUGIN], {"key": PLUGIN}, 7):
+            self.write_items({"1": {**self.item(1), "repo": repo}}, 2)
+            before = self.state_file("state.json").read_bytes()
+            for arguments in ((), ("show", "1"), ("dismiss", "1"), ("ship",)):
+                with self.subTest(repo=repo, arguments=arguments):
                     # When
                     result = self.improve(*arguments)
 

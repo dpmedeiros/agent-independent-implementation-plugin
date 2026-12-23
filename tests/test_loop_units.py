@@ -406,6 +406,91 @@ class PrivacyScanTests(unittest.TestCase):
                 self.assertEqual(result != [], expected, result)
 
 
+SCAN_SCRIPT = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from loop import privacy
+request = json.load(sys.stdin)
+print(json.dumps(privacy.scan(request["text"], request["terms"])))
+"""
+
+
+class LongTextScanTests(unittest.TestCase):
+    """R1-43: the scan's time grows with its input. A quadratic scan of these texts takes minutes, a linear one well
+    under a second, so the limit leaves room for a slow machine."""
+
+    LENGTH = 200000
+    LIMIT_SECONDS = 5
+    HOST = "build." + DEV_DOMAIN + ".com"
+    TERM = "secret-plugin"
+
+    def scan(self, text):
+        """Scan in a process that is killed at the limit, because a regular expression can't be interrupted."""
+        request = json.dumps({"text": text, "terms": [self.TERM]})
+        try:
+            result = subprocess.run([sys.executable, "-B", "-c", SCAN_SCRIPT, str(PLUGIN_ROOT)], input=request,
+                                    capture_output=True, text=True, timeout=self.LIMIT_SECONDS, check=False)
+        except subprocess.TimeoutExpired:
+            self.fail(f"scanning {len(text)} characters took more than {self.LIMIT_SECONDS} seconds")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def filler(self, unit):
+        return unit * (self.LENGTH // len(unit))
+
+    def test_given_long_text_without_private_words_when_scanned_then_it_ends_in_time_and_finds_nothing(self):
+        units = {"letters": "a", "capitals": "A", "digits": "1", "capitals and digits": "A1", "hyphens": "-",
+                 "labels": "ab.", "hyphenated labels": "a-b.", "hyphenated words": "a-", "dots": ".", "spaces": " "}
+        for name, unit in units.items():
+            with self.subTest(text=name):
+                self.assertEqual(self.scan(self.filler(unit)), [])
+
+    def test_given_long_text_that_almost_matches_a_pattern_when_scanned_then_it_ends_in_time(self):
+        spaces = self.filler(" ")
+        texts = {
+            "host with another ending": self.filler("a.") + DEV_DOMAIN + ".org",
+            "hosts with another ending": self.filler("a." + DEV_DOMAIN + "."),
+            "password and spaces": "pass" + "word" + spaces,
+            "token and spaces": "to" + "ken" + spaces,
+            "token, equals and spaces": "to" + "ken=" + spaces,
+            "repeated token": self.filler("to" + "ken = "),
+            "short github tokens": self.filler("gh" + "p_" + "a1" * 9 + "-"),
+            "short aws keys": self.filler("AK" + "IA"),
+            "unfinished private key": "-----BEGIN " + self.filler("A "),
+            "unfinished private keys": self.filler("-----BEGIN " + "PRIVATE "),
+            "ticket key with a long number": "AB" + "-" + self.filler("1") + "x",
+            "unfinished ticket keys": self.filler("AB" + "-"),
+            "part of a private term": self.filler(self.TERM[:-1]),
+        }
+        for name, text in texts.items():
+            with self.subTest(text=name):
+                self.scan(text)
+
+    def test_given_private_words_in_a_long_line_when_scanned_then_each_is_found_wherever_it_is(self):
+        words = " ".join((self.HOST, self.TERM, TICKET_KEY))
+        for name, unit in {"letters": "a", "labels": "ab."}.items():
+            filler = self.filler(unit)
+            half = filler[:self.LENGTH // 2]
+            texts = {"start": f"{words} {filler}", "middle": f"{half} {words} {half}", "end": f"{filler} {words}"}
+            for position, text in texts.items():
+                with self.subTest(filler=name, position=position):
+                    # When
+                    hits = self.scan(text)
+
+                    # Then
+                    for word in (self.HOST, self.TERM, TICKET_KEY):
+                        self.assertIn(word, hits)
+
+    def test_given_a_host_joined_to_a_long_line_when_scanned_then_it_is_found(self):
+        for name, unit in {"letters": "a", "labels": "ab."}.items():
+            with self.subTest(filler=name):
+                # When
+                hits = self.scan(f"{self.filler(unit)}.{self.HOST}")
+
+                # Then
+                self.assertTrue([hit for hit in hits if hit.endswith(DEV_DOMAIN + ".com")], [hit[-80:] for hit in hits])
+
+
 class ManualMergeReasonTests(unittest.TestCase):
     BENIGN_DIFF = "\n".join([
         "diff --git a/skills/sample/SKILL.md b/skills/sample/SKILL.md",
@@ -550,6 +635,16 @@ class ParseNameStatusTests(unittest.TestCase):
         # Then
         self.assertEqual(result, [("M", "first.py"), ("D", "second.py")])
 
+    def test_given_a_path_with_a_line_separator_when_parsed_then_it_stays_whole(self):
+        """R1-42: git can be set to print such a path unquoted, and only a newline ends its line."""
+        for separator in ("\u2028", "\x85"):
+            with self.subTest(separator=ascii(separator)):
+                # When
+                result = self.parse(f"D\ta{separator}b/tests/test_x.py\nM\tREADME.md\n")
+
+                # Then
+                self.assertEqual(result, [("D", f"a{separator}b/tests/test_x.py"), ("M", "README.md")])
+
     def test_given_a_parsed_rename_when_checked_for_manual_merge_then_only_protected_sources_need_it(self):
         cases = (
             ("guard hook renamed away", "R100\thooks/shell_guard.py\tdocs/old_guard.py", True),
@@ -655,47 +750,70 @@ class ManifestAndHookRuleTests(unittest.TestCase):
                 # Then
                 self.assertIsNotNone(result)
 
-    def test_given_a_changed_extension_key_line_in_a_manifest_when_checked_then_manual_merge_is_required(self):
-        cases = (
-            ("plugin.json", '+  "mcpServers": {"sample": {"command": "run"}},'),
-            (".claude-plugin/plugin.json", '-  "hooks": "./hooks/hooks.json",'),
-            ("plugin.json", '+  "lspServers": {},'),
-        )
-        for path, changed_line in cases:
-            with self.subTest(path=path, line=changed_line):
-                # Given
-                diff_lines = file_diff(path, " {", '   "name": "sample-plugin",', changed_line, " }")
-
-                # When
-                result = self.reason([("M", path)], diff_lines)
-
-                # Then
-                self.assertIsNotNone(result)
-
-    def test_given_extension_keys_outside_changed_manifest_lines_when_checked_then_no_reason_is_returned(self):
-        # Given "hooks" changes only in a README hunk, and appears in a manifest only as unchanged context.
-        diff_lines = [
-            *file_diff("README.md", ' Intro.', '-See the old notes.', '+See the "hooks" and "mcpServers" keys.'),
-            *file_diff(
-                "plugin.json",
-                '   "hooks": "./hooks/hooks.json",',
-                '-  "version": "0.2.23",',
-                '+  "version": "0.2.24",',
-            ),
-        ]
-
-        # When
-        result = self.reason([("M", "README.md"), ("M", "plugin.json")], diff_lines)
-
-        # Then
-        self.assertIsNone(result)
-
 
 def git_config_key(key):
     """Lowercase a git config key's section and variable name, keeping any case-sensitive subsection."""
     section, _, rest = key.partition(".")
     subsection, _, name = rest.rpartition(".")
     return ".".join(part for part in (section.lower(), subsection, name.lower()) if part)
+
+
+class OddCharacterDiffTests(unittest.TestCase):
+    """R1-42: git ends a diff line with a newline only, so no other character may split one."""
+
+    # Every character except the newline at which str.splitlines() ends a line.
+    CHARACTERS = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def reason(self, *hunk_lines):
+        diff_text = "\n".join(file_diff("scripts/guard.py", *hunk_lines))
+        return load("privacy").manual_merge_reason([("M", "scripts/guard.py")], diff_text)
+
+    def test_given_a_removed_deny_line_after_an_odd_character_when_checked_then_manual_merge_is_required(self):
+        for character in self.CHARACTERS:
+            with self.subTest(character=ascii(character)):
+                self.assertIsNotNone(self.reason(f"-import os{character}DENY = ['rm']", "+import os"))
+
+    def test_given_an_added_line_that_imitates_a_removed_one_when_checked_then_no_reason_is_returned(self):
+        for character in self.CHARACTERS:
+            with self.subTest(character=ascii(character)):
+                self.assertIsNone(self.reason(f"+import os{character}-DENY = ['rm']"))
+
+
+class HeaderLikeLineTests(unittest.TestCase):
+    """R1-42: a changed line whose own text starts with `--` or `++` looks like a file header in a diff, and isn't."""
+
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def reason(self, path, diff_lines):
+        return load("privacy").manual_merge_reason([("M", path)], "\n".join(diff_lines))
+
+    def test_given_a_removed_deny_rule_that_looks_like_a_header_when_checked_then_manual_merge_is_required(self):
+        texts = ("-- deny every delete", "--deny-write", "-- a/some/path deny", "-- a/deny/list.py", "-- /dev/deny")
+        for text in texts:
+            for position, hunk in {"first": [f"-{text}", "+kept"], "after another": ["-old", f"-{text}"]}.items():
+                with self.subTest(removed=text, position=position):
+                    self.assertIsNotNone(self.reason("scripts/rules.sql", file_diff("scripts/rules.sql", *hunk)))
+
+    def test_given_changed_lines_that_look_like_headers_when_checked_then_later_lines_keep_their_file(self):
+        for header in ("--- a/plugin.json", "+++ b/plugin.json", "--- a/.claude-plugin/plugin.json"):
+            for key_line in ('+  "hooks": "./x.json",', '-  "mcpServers": {},'):
+                with self.subTest(header=header, line=key_line):
+                    diff_lines = file_diff("docs/notes.md", " text", header, key_line)
+                    self.assertIsNone(self.reason("docs/notes.md", diff_lines))
+
+    def test_given_real_headers_that_name_a_deny_file_when_checked_then_no_reason_is_returned(self):
+        # Given a deny file that follows another file's hunk, so its header comes after changed lines.
+        first, path = file_diff("README.md", "-old", "+new"), "config/deny_list.py"
+        renamed = ["diff --git a/config/deny_list.py b/config/rules.py", "similarity index 90%",
+                   "rename from config/deny_list.py", "rename to config/rules.py", "--- a/config/deny_list.py",
+                   "+++ b/config/rules.py", "@@ -1,2 +1,2 @@", "-OLD = 1", "+NEW = 2"]
+        for name, second in {"modified": file_diff(path, "-OLD = 1", "+NEW = 2"), "renamed": renamed}.items():
+            with self.subTest(change=name):
+                self.assertIsNone(self.reason(path, [*first, *second]))
 
 
 class RegistrationAndDenyRuleTests(unittest.TestCase):

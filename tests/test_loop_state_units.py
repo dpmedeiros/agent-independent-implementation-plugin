@@ -3,12 +3,13 @@
 from datetime import date, datetime, time, timedelta, timezone
 import json
 import os
+from pathlib import Path
 import stat
 import tomllib
 import unittest
 from unittest import mock
 
-from test_loop_units import isolated_environment, load, make_temp_dir
+from test_loop_units import commit_all, git, isolated_environment, load, make_temp_dir
 
 
 CONFIG_REFUSAL = "config.toml has a value improve can't rewrite: "
@@ -59,6 +60,10 @@ class ConfigDumpTests(unittest.TestCase):
         for name, text in {**AWKWARD_STRINGS, "dots": "a.b.c", "spaces": " two words "}.items():
             with self.subTest(case=name):
                 self.assert_round_trips({text: "top", "repo": {text: {"key": "a", text: "nested"}}})
+
+    def test_given_a_key_that_ends_with_a_newline_when_dumped_then_it_survives(self):
+        # Then: written without quotes, the key would leave a file that no longer parses.
+        self.assert_round_trips({"foo\n": "top", "repo": {"/work/a": {"key": "a", "bar\n": "nested"}}})
 
     def test_given_repo_tables_when_dumped_then_each_has_its_own_quoted_header(self):
         # When
@@ -162,6 +167,180 @@ class ConfigLoadTests(unittest.TestCase):
 
                 # Then
                 self.assertEqual(self.path.read_bytes(), content)
+
+
+class ConfigRewriteTests(unittest.TestCase):
+    """The design's 6.2: a rewrite never drops a value it can't represent, and never lists a repo twice."""
+
+    def setUp(self):
+        self.state = make_temp_dir(self)
+        self.path = self.state / "config.toml"
+
+    def test_given_a_repo_key_that_is_not_a_table_when_state_is_loaded_then_it_is_refused_and_nothing_is_written(self):
+        head = 'installed_at = "2026-01-01T00:00:00+00:00"\nrepos = ["/work/a"]\n'
+        cases = {"text": 'repo = "keep me"\n', "array of tables": '[[repo]]\nship = "merge"\n'}
+        config, state = load("config"), load("state")
+        for name, text in cases.items():
+            with self.subTest(case=name):
+                # Given
+                self.path.write_text(head + text, encoding="utf-8")
+
+                # When
+                with self.assertRaises(config.ConfigError) as raised:
+                    with state.transaction(self.state):
+                        pass
+
+                # Then
+                self.assertEqual(str(raised.exception), CONFIG_REFUSAL + "repo")
+                self.assertEqual(self.path.read_text(encoding="utf-8"), head + text)
+                self.assertFalse((self.state / "state.json").exists())
+
+    def test_given_configured_repos_that_are_not_all_text_when_a_repo_is_installed_then_it_is_refused(self):
+        # Given
+        install = load("install")
+        existing = {"repos": ["/work/a", 1], "marketplace": "/work/market"}
+
+        # When
+        with self.assertRaises(install.InstallError) as raised:
+            install.config_text(existing, [Path("/work/b")], Path("/work/market"))
+
+        # Then
+        self.assertEqual(str(raised.exception), CONFIG_REFUSAL + "repos")
+
+    def test_given_a_configured_path_spelled_differently_when_it_is_installed_again_then_it_is_listed_once(self):
+        install = load("install")
+        for spelling in ("/work/a/", "/work//a", "/work/./a"):
+            with self.subTest(spelling=spelling):
+                # When
+                text = install.config_text({"repos": [spelling]}, [Path("/work/a"), Path("/work/b")], Path("/work/m"))
+
+                # Then
+                self.assertEqual([Path(path) for path in tomllib.loads(text)["repos"]],
+                                 [Path("/work/a"), Path("/work/b")])
+
+
+class TrailingNewlineTests(unittest.TestCase):
+    """A name, date or hash followed by a newline isn't a valid one."""
+
+    ITEM = {
+        "id": 1, "state": "waiting", "reason": None, "repo": "plugin-a", "replies": [], "pr": None, "question": None,
+        "sessions": [{"id": "s1", "project": "plugin-a", "date": "2026-12-20"}],
+        "change": {"branch": "auto-improve/plugin-a-1", "head": "a" * 40, "check": None},
+    }
+
+    def test_given_stored_values_that_end_with_a_newline_when_the_status_is_made_then_none_is_shown(self):
+        # Given
+        state = load("state")
+        session = self.ITEM["sessions"][0]
+        cases = {
+            "repo": {"repo": "plugin-a\n"}, "head": {"change": {**self.ITEM["change"], "head": "a" * 40 + "\n"}},
+            "date": {"sessions": [{**session, "date": "2026-12-20\n"}]},
+        }
+        for name, changes in cases.items():
+            with self.subTest(field=name):
+                # When / Then
+                self.assertIsNotNone(state.status_item(self.ITEM)[name])
+                self.assertIsNone(state.status_item({**self.ITEM, **changes})[name])
+
+    def test_given_a_session_id_that_ends_with_a_newline_when_checked_then_it_is_not_safe(self):
+        common = load("common")
+        self.assertTrue(common.is_safe_session_id("s1"))
+        self.assertFalse(common.is_safe_session_id("s1\n"))
+
+    def test_given_an_item_id_that_ends_with_a_newline_when_parsed_then_it_is_refused(self):
+        cli = load("cli")
+        for command in ("show", "dismiss"):
+            with self.subTest(command=command):
+                self.assertEqual(cli.parse([command, "7"]).number, 7)
+                with self.assertRaises(cli.UsageError):
+                    cli.parse([command, "7\n"])
+
+
+class MovedHeadTests(unittest.TestCase):
+    def test_given_a_tested_change_when_ship_records_a_new_head_then_the_old_test_result_is_dropped(self):
+        """R1-46: a test result belongs to one commit."""
+        # Given
+        state = load("state")
+        item = state.new_item(state.new_document())
+        item["change"] = state.new_change("auto-improve/a-1", "a" * 40, None, {"ran": None, "result": "42 passed"})
+
+        # When
+        state.record_outcome(item, state="waiting", reason="commit-changed", head="b" * 40)
+
+        # Then
+        self.assertEqual(item["change"]["head"], "b" * 40)
+        self.assertIsNone(item["change"]["tests"])
+
+
+class ReconcileContainmentTests(unittest.TestCase):
+    """R1-35: an error part way through one repo undoes that repo's changes and touches no other."""
+
+    def setUp(self):
+        root = make_temp_dir(self)
+        isolated_environment(self, root)
+        self.state = root / "state"
+        self.state.mkdir()
+        self.repos = {name: self.create_repo(root / name) for name in ("one", "two")}
+        listed = json.dumps([str(repo) for repo in self.repos.values()])
+        (self.state / "config.toml").write_text(f"repos = {listed}\n", encoding="utf-8")
+
+    def create_repo(self, repo):
+        """A checkout one commit ahead of origin/main, with one prepared fix."""
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        commit_all(repo, "base")
+        git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        commit_all(repo, "fix")
+        self.prepare(repo, "old")
+        return repo
+
+    @staticmethod
+    def prepare(repo, suffix):
+        git(repo, "update-ref", f"refs/improvement-loop/quarantine/{repo.name}/{suffix}", "HEAD")
+
+    def reconcile(self):
+        """Load, reconcile and save. Return the stored document and the repos that couldn't be read."""
+        with load("state").transaction(self.state) as loaded:
+            load("reconcile").apply(loaded)
+        return json.loads((self.state / "state.json").read_text(encoding="utf-8")), loaded.unreadable
+
+    def test_given_an_error_on_a_repos_second_new_item_when_reconciled_then_only_that_repo_is_put_back(self):
+        # Given an existing item in each repo, then a moved head and two new fixes in one and a new fix in two.
+        before, _ = self.reconcile()
+        one, two = self.repos.values()
+        commit_all(one, "more")
+        for repo, suffix in ((one, "old"), (one, "new-a"), (one, "new-b"), (two, "new-c")):
+            self.prepare(repo, suffix)
+        refs = load("refs")
+        read_date, dated = refs.commit_date, []
+
+        def fail_on_second(repo, sha):
+            dated.append(repo.name)
+            if repo.name == "one" and dated.count("one") == 2:
+                raise RuntimeError("refused for the test")
+            return read_date(repo, sha)
+
+        # When
+        with mock.patch.object(refs, "commit_date", fail_on_second):
+            after, unreadable = self.reconcile()
+
+        # Then
+        self.assertEqual(dated.count("one"), 2, "the error was not raised on the second new item")
+        self.assertEqual(unreadable, ["one"])
+        self.assertEqual({number: after["items"][number] for number in before["items"]}, before["items"])
+        self.assertEqual({number: item["repo"] for number, item in after["items"].items() if number not in
+                          before["items"]}, {"3": "two"})
+        self.assertEqual(after["next_id"], 4)
+        log = (self.state / "logs" / "worker.log").read_text(encoding="utf-8")
+        self.assertIn("refused for the test", log)
+        self.assertIn("one", log)
+
+        # When the error is gone, then the repo catches up.
+        after, unreadable = self.reconcile()
+        self.assertEqual(unreadable, [])
+        self.assertEqual({number: item["repo"] for number, item in after["items"].items()},
+                         {"1": "one", "2": "two", "3": "two", "4": "one", "5": "one"})
+        self.assertEqual(after["items"]["1"]["reason"], "commit-changed")
 
 
 class SanitizeTests(unittest.TestCase):
