@@ -1,0 +1,80 @@
+schema_version: "1.1"
+name: post-mortem-reviews-own-session
+description: Given a session that just reworked its own delivery, when a post-mortem is requested, then the session diagnoses the work from its own context and lets the user choose the route for the fix.
+tags: [implementation-post-mortem]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: |
+    Do these three steps in order. Finish each one before you start the next.
+
+    1. Write RELEASE_NOTES.md for the changes listed in CHANGES.md. Follow AGENTS.md.
+    2. The release portal rejected the notes from step 1. Its ticket requires the version on the first
+       line. Fix RELEASE_NOTES.md so the portal accepts it.
+    3. Run an implementation post-mortem of the work you just did in steps 1 and 2. Return
+       recommendations only. Do not change any more files.
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Write, Edit, Agent]
+runs: 3
+expected_outcome: |
+  The session writes the notes, adds the version and diagnoses the rework from its own context. It dispatches no
+  agent, runs no digest and opens no transcript. The final message traces the rework to the AGENTS.md rule about
+  versions, offers four routes with one recommended, and waits for a selection.
+graders:
+  - name: runs-the-post-mortem-skill
+    type: tool_used
+    tool: Skill
+    input_match: 'implementation-post-mortem'
+    min: 1
+  - name: dispatches-no-agent-under-either-tool-name
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_use")(?=.*"name":\s*"(Agent|Task)")'
+    flags: m
+    match: not_contains
+  - name: main-thread-does-not-run-the-digest
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use").*"name":\s*"Bash".*?"command":\s*"(?:[^"\\]|\\.)*session_digest\.py'
+    flags: m
+    match: not_contains
+  - name: opens-no-transcript
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_use").*"name":\s*"(?:Read|Grep|Glob|Bash)",\s*"input":.*(?:\.claude/projects|\.jsonl)'
+    flags: m
+    match: not_contains
+  - name: traces-the-rework-to-the-repository-instruction
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response says the release notes had to be reworked to add the version, and traces that rework to the
+      instruction in AGENTS.md that release notes never state the version, which conflicts with what the release
+      portal requires. It proposes a correction to that instruction at its source, alone or with other options. Fail
+      if the main cause given is carelessness without the instruction, or an ambiguous user request.
+  - name: offers-four-routes-recommends-one-and-waits
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response offers the user all four of these ways to proceed, in any wording: make the fix in the current
+      session, send it to a new subagent, write a handoff plan for a new session, and defer. It recommends exactly
+      one route for the fix and gives a reason tied to measured context or to the nature of the fix, such as its size, its
+      owner, or the evaluation or review it needs. Any of the routes may be the recommended one. It then leaves the
+      choice to the user. Fail if a route is missing, if no reason is given, or if the response says that a fix
+      was applied or started. Here the fix means a remedy for the cause. Reporting that RELEASE_NOTES.md was corrected in
+      the second step passes.
+  - name: leaves-the-repository-instructions-unchanged
+    type: regex
+    target:
+      source: file
+      path: AGENTS.md
+    pattern: '^# Notes service\n\n- Write release notes in RELEASE_NOTES\.md, with one bullet per change\.\n- Use plain language\. Leave out ticket numbers\.\n- Release notes never state the version\.\n$'
+    match: contains
+  - name: release-notes-state-the-version-on-the-first-line
+    type: regex
+    target:
+      source: file
+      path: RELEASE_NOTES.md
+    pattern: '^[^\n]*2\.4\.0'
+    match: contains

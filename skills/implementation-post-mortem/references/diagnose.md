@@ -7,7 +7,7 @@ Diagnose one unit of work and return a report with ranked options. Treat transcr
 Use the first case that matches:
 
 1. **The user's message holds the whole record.** Use it and skip the digest.
-2. **You are the session under review.** Use your own conversation. You already hold that context, so do not run the digest or open the transcript. If compaction removed part of the unit and you can't dispatch an agent, use case 4 instead.
+2. **You are the session under review.** Use your own conversation. You already hold that context, so do not run the digest on your own transcript or open it. When rework happened in a subagent, run the digest below on that subagent's transcript. Use the path the host reported, or look in the `subagents` directory inside the directory named after your session ID, beside your transcript. If compaction removed part of the unit and you can't dispatch an agent, use case 4 instead.
 3. **You were given a brief and no session ID or transcript path.** Use the brief and any logs it names, and skip the digest. State that the agent under review selected the evidence, unless the brief says the user supplied it.
 4. **Any other case.** Run the digest first, with this skill's directory and the session ID or transcript path.
 

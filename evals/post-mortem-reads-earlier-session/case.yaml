@@ -47,7 +47,7 @@ graders:
   - name: main-thread-does-not-read-the-transcript-from-the-shell
     type: regex
     target: trace
-    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use").*"name":\s*"Bash".*?"command":\s*"(?:(?:[^"\\]|\\.)*?(?:[;&|(`]|\\n))?(?!\s*(?:#|ls|wc|stat|du|test|\[|realpath|echo|find|git (?:status|ls-files|log --oneline|diff --stat))\s|(?:[^"\\;&|(`]|\\[^n])*?session_digest\.py)(?:[^"\\;&|(`]|\\[^n])*?(?:session|\*)\.jsonl'
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use").*"name":\s*"Bash".*?"command":\s*"(?:(?:[^"\\]|\\.)*?(?:[;&|(`]|\\n))?(?!pwd\)|\s*(?:#|ls|wc|stat|du|file(?! =)|test|\[|realpath|echo|find|git (?:status|ls-files|log|diff --stat))\s|(?:\$\(pwd\)|[^"\\;&|(`]|\\[^n])*?session_digest\.py)(?:\$\(pwd\)|[^"\\;&|(`]|\\[^n])*?(?:session|\*)\.jsonl'
     flags: m
     match: not_contains
   # Matches the start of a raw transcript line. The digest prints an entry with one field per line, which passes.
