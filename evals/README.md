@@ -51,6 +51,8 @@ Offline tests check the selection and grading logic. Run the affected scenarios 
 When changing post-mortem recommendations, run the [remedy selection](../.agents/evals/post-mortem-remedies/case.yaml)
 and [ownership](../.agents/evals/post-mortem-remedies/ownership.yaml) cases
 using the portable replay procedure below. Check that the proposed remedy addresses the failure even when no new agent instruction is warranted. The [related guidance case](post-mortem-simplify-related-guidance/case.yaml) checks whether the remedy simplifies instructions across the workflow while preserving an existing approval gate.
+When changing the fix routes or their thresholds, also replay the [routing case](../.agents/evals/post-mortem-remedies/routing.yaml).
+When changing how the post-mortem gets its evidence, the analyst or the session digest, run the [analyst dispatch case](post-mortem-dispatches-analyst/case.yaml) with the plugin runner command below.
 
 When changing which findings block a review or how findings are resolved, run the [review blocking case](../.agents/evals/review-blocking/case.yaml) with the same replay procedure.
 
@@ -74,9 +76,10 @@ claude plugin eval . --case given-skill-change-when-planned-then-behavior-eval -
 claude plugin eval . --case skill-authoring-deterministic-execution --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$deterministic_report_dir"
 claude plugin eval . --case post-mortem-skill-regression --no-publish --max-cost-usd "$budget" --output-dir "$post_mortem_report_dir"
 claude plugin eval . --case post-mortem-simplify-related-guidance --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$guidance_report_dir"
+claude plugin eval . --case post-mortem-dispatches-analyst --scaffold --allow-tools Bash --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$analyst_report_dir"
 ```
 
-The planning, deterministic execution and related guidance commands name a stronger
+The planning, deterministic execution, related guidance and analyst dispatch commands name a stronger
 judge. The default judge rejected answers that met the criteria, and passed a
 post-mortem that the stronger judge failed. Add the same
 `--judge-model claude-opus-5-6` when you run `acceptance-delivery` or

@@ -54,7 +54,7 @@ REVIEW_GUIDES = ("CLEAN_CODE.md", "CLEAN_ARCHITECTURE.md")
 
 NON_CODING_AGENT_TYPES = frozenset([
     "Explore", "Plan", "claude-code-guide", "statusline-setup", "web-fetch",
-    "independent-implementation:code-reviewer",
+    "independent-implementation:code-reviewer", "independent-implementation:post-mortem-analyst",
 ])
 
 DELEGATE_REASON = (

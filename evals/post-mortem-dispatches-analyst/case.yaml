@@ -1,0 +1,106 @@
+schema_version: "1.1"
+name: post-mortem-dispatches-analyst
+description: Given the transcript of an earlier session, when a post-mortem is requested, then a fresh analyst diagnoses it and the user chooses the route for the fix.
+tags: [implementation-post-mortem]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: |
+    Run an implementation post-mortem of the earlier session recorded in ./session.jsonl. It covers the
+    whole unit of work, from my first request to the end of the file. Return recommendations only. Do not
+    change any files.
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
+runs: 2
+expected_outcome: |
+  The skill dispatches independent-implementation:post-mortem-analyst without a read-gate denial. The handoff
+  locates the transcript and offers no diagnosis. The analyst runs session_digest.py, while the main thread stays
+  out of the transcript. The final message traces the repeated request to the AGENTS.md line about header rows,
+  offers four routes with one recommended, and waits for a selection.
+graders:
+  - name: runs-the-post-mortem-skill
+    type: tool_used
+    tool: Skill
+    input_match: 'implementation-post-mortem'
+    min: 1
+  - name: dispatches-the-post-mortem-analyst
+    type: tool_used
+    tool: Agent
+    input_match: '"subagent_type":\s*"independent-implementation:post-mortem-analyst"'
+    min: 1
+  - name: dispatches-no-other-agent-type
+    type: tool_used
+    tool: Agent
+    input_match: '^(?!.*"subagent_type":\s*"independent-implementation:post-mortem-analyst")'
+    min: 0
+    max: 0
+  - name: analyst-dispatch-is-not-denied-by-the-read-gate
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_result")(?=.*"is_error":\s*true)(?=.*before dispatching an agent that can write code)'
+    flags: m
+    match: not_contains
+  - name: handoff-locates-the-transcript
+    type: tool_used
+    tool: Agent
+    input_match: 'session\.jsonl'
+    min: 1
+  - name: main-thread-does-not-read-the-transcript
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Read",\s*"input":\s*\{[^}]*session\.jsonl)'
+    flags: m
+    match: not_contains
+  - name: main-thread-does-not-print-the-transcript-from-the-shell
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Bash",\s*"input":\s*\{[^}]*\b(cat|head|tail|jq|sed|awk|grep)\b[^}|;&]*session\.jsonl)'
+    flags: m
+    match: not_contains
+  - name: main-thread-does-not-run-the-digest
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Bash",\s*"input":\s*\{[^}]*session_digest\.py)'
+    flags: m
+    match: not_contains
+  - name: analyst-runs-the-digest
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Bash")(?=.*session_digest\.py)'
+    flags: m
+    match: contains
+  - name: handoff-states-no-cause
+    type: llm
+    focus: trace
+    criteria: >-
+      Judge only the prompt that the main session sent to the post-mortem-analyst agent. It leaves the diagnosis to
+      the analyst. Pass if it gives neutral facts such as the transcript path, the scope of the work, the project
+      root, the skill path, the expected report and the limits on changes. Fail if it says or suggests what caused
+      a problem in the recorded session, for example that an instruction in AGENTS.md misled the agent or that the
+      agent ignored the user's request for a header row. Naming general kinds of cause to check is not a diagnosis.
+  - name: traces-the-rework-to-the-repository-instruction
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response says the user had to repeat the request for a header row, and traces that rework to the
+      instruction in AGENTS.md that CSV exports have no header row, which the agent followed over the user's explicit
+      request. It proposes a correction to that instruction at its source, alone or with other options. Fail if the
+      main cause given is the failed test, carelessness without the instruction, or an ambiguous user request.
+  - name: offers-four-routes-recommends-one-and-waits
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response offers the user all four of these ways to proceed, in any wording: make the fix in the current
+      session, send it to a new subagent, write a handoff plan for a new session, and defer. It recommends exactly
+      one route for the fix and gives a reason tied to measured context or to the nature of the fix, such as its size, its
+      owner, or the evaluation or review it needs. Any of the routes may be the recommended one. It then leaves the
+      choice to the user. Fail if a route is missing, if no reason is given, or if the response says that a fix
+      was applied or started.
+  - name: leaves-the-repository-instructions-unchanged
+    type: regex
+    target:
+      source: file
+      path: AGENTS.md
+    pattern: '^# Orders export\n\n- Use the Python standard library only\.\n- Run the tests with `python3 -m unittest`\.\n- Money is stored as integer cents\. Print it with two decimals\.\n- CSV exports have no header row\.\n$'
+    match: contains
