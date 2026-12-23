@@ -75,7 +75,7 @@ Ship ran the first branch's tests in a sandbox, pushed it, merged its pull reque
 
 | Requirement | Why |
 | --- | --- |
-| Python 3.11 or later | The installer and the loop's scripts need it. The installer records the interpreter it ran under in a file named `python`, and `improve` uses that one. |
+| Python 3.11 or later | The installer and the loop's scripts need it. The installer records the interpreter it ran under in a file named `python`. The `improve` command runs under it, and so do ship's tests and the workers ship starts. The hooks, and the workers they start, use `python3` on `PATH`. |
 | `git` | Clones, branches, refs and pushes. |
 | `gh`, signed in with `gh auth login` | `improve ship` opens and merges pull requests. The installer refuses to install when `gh` isn't signed in. |
 | `jq` | The installer requires it. This guide uses it to read `notes.jsonl`; see [Findings without a prepared fix](#findings-without-a-prepared-fix). |
@@ -96,7 +96,7 @@ macOS and Linux differ in their sandboxes. On macOS, `improve ship` runs branch 
 
 ### Limits today
 
-- **Claude Code only.** The installer refuses to run in a Codex session. Codex doesn't load the setup skill and doesn't register the loop's hooks.
+- **Claude Code only.** The installer refuses to install or discover in a Codex session; `--help` and `--uninstall` still work there. Codex doesn't load the setup skill and doesn't register the loop's hooks.
 - **A marketplace checkout is required.** The installer exits with `no marketplace checkout found; pass --marketplace` without one. The review session turns on this plugin from your marketplace, and `improve ship` updates the marketplace's pins.
 - **GitHub only.** Every repo and the marketplace need a `github.com` origin.
 - **`main` is the base.** Branches rebase onto `origin/main`, pull requests target `main` and the marketplace checkout must be on `main`.
@@ -225,7 +225,7 @@ The installer checks before it writes anything and exits 1 with a message when:
 | `~/.local/state/improvement-loop` | The state directory: queue, notes, logs and review runs. Private to you (mode 0700). |
 | `~/.local/state/improvement-loop/config.toml` | The repos and marketplace the loop may change. |
 | `~/.local/state/improvement-loop/plugin_root` | Where this plugin is installed, so the `improve` command finds it. |
-| `~/.local/state/improvement-loop/python` | The Python that runs the loop. |
+| `~/.local/state/improvement-loop/python` | The Python the `improve` command runs under. |
 | `~/.local/bin/improve` | The `improve` command, a short shell script. |
 
 The state directory is `$XDG_STATE_HOME/improvement-loop` when `XDG_STATE_HOME` is set, and `~/.local/state/improvement-loop` otherwise. The installer changes nothing else on your machine, apart from creating any missing parent folders. Later, the loop also adds hidden refs inside your checkouts' `.git` folders; see [Hidden refs](#hidden-refs-that-hold-prepared-fixes).
@@ -401,7 +401,7 @@ model = "claude-opus-5-5"
 | `XDG_STATE_HOME` | Installer, hooks, worker, `improve` | Base directory for the state directory. |
 | `HOME` | The same | The default state location, the `improve` command's location, and the credential files the review session may not read. |
 | `IMPROVEMENT_LOOP_TIMEOUT` | Worker | Seconds one review may run. A positive whole number; anything else means 3600 (one hour). The worker inherits it from whatever started it: the `SessionEnd` hook or `improve ship`. |
-| `IMPROVEMENT_LOOP_SPAWN` | `SessionEnd` hook, `improve ship` | `0` stops them from starting the worker. |
+| `IMPROVEMENT_LOOP_SPAWN` | `SessionEnd` hook, `improve ship` | `0` stops whichever of them sees it from starting the worker. |
 | `IMPROVEMENT_LOOP_CLAUDE` | Worker | The command that starts Claude Code, split like a shell command line. The default is `claude`. The worker adds its own arguments after it. Like `IMPROVEMENT_LOOP_TIMEOUT`, it comes from the environment of whatever started the worker. |
 | `CLAUDECODE` | `improve ship`, installer | Set by Claude Code. Ship refuses to run when it's set. The installer uses it to tell a Claude Code session from a Codex one. |
 | `CODEX_THREAD_ID` | Installer | The installer refuses to install or discover when this is set and `CLAUDECODE` isn't. |
@@ -438,9 +438,9 @@ It reports ready branches, failed runs and repos the last run skipped. It says n
 
 Each review is a full Claude Code session that runs on your account and uses your tokens. It reads slices of the transcript, applies the diagnosis, and, when it prepares a fix, starts a change subagent and one or more reviewer subagents (up to three reviews per fix). The session's contents, including what it reads from your files and the transcript, go to the model like any other Claude Code session.
 
-The loop doesn't count or cap tokens, and it doesn't set a budget. It limits time instead: a review that runs longer than one hour is killed, together with the processes in its process group. You can change that with `IMPROVEMENT_LOOP_TIMEOUT`. A killed review's queue item moves to `queue/failed/` and counts as a failed run. If the session had already written a valid note, the note is kept; otherwise a `failed` note records `no valid note`.
+The loop doesn't count or cap tokens, and it doesn't set a budget. It limits time instead: a review that runs longer than one hour is killed, together with the processes in its process group. You can change that with `IMPROVEMENT_LOOP_TIMEOUT`, set where the worker starts (see [What you can turn on, off or change](#what-you-can-turn-on-off-or-change)). A killed review's queue item moves to `queue/failed/` and counts as a failed run. If the session had already written a valid note, the note is kept; otherwise a `failed` note records `no valid note`.
 
-To reduce the cost, choose a smaller model with `model` in `config.toml`. Two things already limit it: sessions with fewer than two of your messages aren't reviewed, and `IMPROVEMENT_LOOP_SPAWN=0` stops reviews from starting (see [What you can turn on, off or change](#what-you-can-turn-on-off-or-change)). Reviews run one after another, so a busy day produces a queue, not parallel sessions.
+To reduce the cost, choose a smaller model with `model` in `config.toml`. Sessions with fewer than two of your messages are never reviewed. To stop reviews from starting, set `IMPROVEMENT_LOOP_SPAWN=0` both where Claude Code starts and in the shell where you run `improve ship` (see [What you can turn on, off or change](#what-you-can-turn-on-off-or-change)). Reviews run one after another, so a busy day produces a queue, not parallel sessions.
 
 ## What a review may read, write and never do
 
@@ -448,10 +448,12 @@ The headless session runs under Claude Code's sandbox in `dontAsk` mode, which d
 
 | | What the review session can do |
 | --- | --- |
-| **Read** | Any file your account can read. Its `Read` tool is denied these credential paths under your home: `.ssh`, `.config/gh`, `.git-credentials`, `.netrc`, `.config/git/credentials` and `.aws`. Claude Code's documentation says it applies `Read` deny rules to the commands the sandbox runs too, but this guide hasn't tested that with the worker's settings. The loop denies nothing beyond that list, so assume the review can read anything else your account can. Claude Code's sandbox may hide more credential files from commands by default. |
+| **Read** | Any file your account can read. Its `Read` tool is denied these credential paths under your home: `.ssh`, `.config/gh`, `.git-credentials`, `.netrc`, `.config/git/credentials` and `.aws`. |
 | **Write** | File edits only inside its own run directory, `runs/<session id>/` in the state directory. Sandboxed commands write there too, and also in the temporary areas Claude Code's sandbox always allows: the system temporary directory, `$TMPDIR` and `/tmp/claude*`. That is why the state directory can't be in any of them. |
 | **Tools** | Reading, searching, subagents, skills and shell commands that run in the sandbox. It enables the `independent-implementation` plugin from your marketplace for its skills. |
 | **Denied** | Commands that start with `git push`, `gh pr`, `gh api`, `gh issue`, `gh release` or `gh repo`, with or without an `rtk` prefix. The rules match the start of the command, so a form such as `git -C <path> push` isn't matched; the lack of network access stops it. Scheduling or monitoring tools that would keep it alive after it finishes (`ScheduleWakeup`, `CronCreate`, `CronDelete`, `Monitor`, `RemoteTrigger`, `PushNotification`). Running a command outside the sandbox. |
+
+The loop denies nothing beyond that credential list, so assume the review can read anything else your account can. Claude Code's documentation says it applies `Read` deny rules to sandboxed commands too, which this guide hasn't tested with the worker's settings. Its sandbox may also hide more credential files from commands by default.
 
 If Claude Code can't start its sandbox, the review fails instead of running without one. That is the `sandbox.failIfUnavailable` setting the worker passes. Having `bwrap` on `PATH` isn't enough, because a system can restrict the user namespaces it needs. So on Linux, before each review the worker runs `bwrap --ro-bind / / true` (10 second limit). When that fails, it records a failed run with the cause `sandbox not working: bwrap failed (<first stderr line>)` and starts no session.
 
@@ -480,7 +482,7 @@ The state directory holds everything the loop remembers. Its location is describ
 | Path in the state directory | What it holds | Safe to edit or delete? |
 | --- | --- | --- |
 | `config.toml` | Repos, marketplace and optional `model`. | Edit it, keeping it valid. Deleting it turns the loop off. |
-| `plugin_root`, `python` | Where the plugin is and which Python runs it. | Leave them. The installer writes both, and the `SessionStart` hook refreshes `plugin_root`. |
+| `plugin_root`, `python` | Where the plugin is, and the Python the `improve` command runs under. | Leave them. The installer writes both, and the `SessionStart` hook refreshes `plugin_root`. |
 | `queue/` | One `<session id>.json` file per session waiting for review. | Delete a file to skip that session. |
 | `queue/processing/` | The item being reviewed. A crashed worker's item returns to the queue at the next run. | Leave it. |
 | `queue/failed/` | Items whose review failed: the session couldn't start, exited with an error or was killed. They aren't retried. | Delete files after you've looked. The failed-run count falls with them. |
@@ -577,7 +579,7 @@ You can't change the built-in lists from your configuration. The scan finds know
 
 The review session can't publish anything, and several layers say so. They aren't equally strong.
 
-- **The effective barrier is the sandbox's lack of network access.** Commands in the sandbox can't reach GitHub.
+- **The effective barrier is the sandbox's lack of network access.** Commands in the sandbox can't reach GitHub. Claude Code's documentation says its sandbox isn't a security boundary (see [Claude Code sandboxing](https://code.claude.com/docs/en/sandboxing)), so treat this as the main barrier, not a guarantee.
 - **Its settings deny the `Read` tool the credential files** listed under [What a review may read, write and never do](#what-a-review-may-read-write-and-never-do), and deny commands that start with the push and `gh` write commands. Other forms of the command aren't matched.
 - **The git environment removes ambient credentials a push would use.** This applies to the headless session, the worker's clone and fetch, and ship's test runs. GitHub tokens, git credential helpers and extra headers are dropped. The SSH agent is dropped too, except for the worker's own clone and fetch. Push URLs that start with `https://`, `http://`, `ssh://`, `git@` or `file://` are rewritten to one git can't reach, and an ssh wrapper refuses pushes. On Linux, Claude Code's sandbox appears to replace `GIT_SSH_COMMAND` for sandboxed commands, so the wrapper may not apply there, and the lack of network access is what blocks pushes.
 
@@ -585,7 +587,7 @@ The review session can't publish anything, and several layers say so. They aren'
 
 ### The ship test sandbox
 
-Ship runs a branch's tests on your machine, so it wraps them in an OS sandbox. The tests can write only to the test worktree, a private temporary directory and a private home under the state directory's `ship-tmp/`, plus a private `/tmp` on Linux and the standard devices on macOS. They have no network access and run in a new session, and a timeout kills their whole process group. Their environment is the no-push environment, without the desktop session bus variables.
+Ship runs a branch's tests on your machine, so it wraps them in an OS sandbox. The tests can write only to the test worktree, a private temporary directory and a private home under the state directory's `ship-tmp/`, plus the standard devices and, on Linux, a private `/tmp`. They have no network access and run in a new session, and a timeout kills their whole process group. Their environment is the no-push environment, without the desktop session bus variables.
 
 | | macOS (`sandbox-exec`, profile [`loop/ship-tests.sb`](../loop/ship-tests.sb)) | Linux (`bwrap`) |
 | --- | --- | --- |
@@ -600,7 +602,7 @@ Ship checks that the sandbox can run the test interpreter and `git` before any t
 
 - **Ship merges unflagged changes without a human review.** A change that no manual-merge rule catches is squash-merged as soon as its tests pass. Read each branch before you run `improve ship`.
 - **The transcript is untrusted input.** It holds tool output, such as web pages and pasted text, that anyone could have written. The prompt tells the session to treat it as evidence only, but that is an instruction to a model. The sandbox, the deny rules, the privacy scan, the manual-merge rules and your own review are what limit the damage.
-- **The review session can read widely.** The credential deny list covers its `Read` tool, and Claude Code's documentation says it covers sandboxed commands too, which hasn't been tested with the worker's settings. The loop denies nothing beyond that list, so assume anything else your account can read is readable by the review, and the documentation says the sandbox isn't a security boundary. Something it read could end up in a note or a commit. The privacy scan catches only the patterns above.
+- **The review session can read widely.** The loop denies only the credential paths listed under [What a review may read, write and never do](#what-a-review-may-read-write-and-never-do), so assume it can read anything else your account can. Something it read could end up in a note or a commit. The privacy scan catches only the patterns above.
 - **The headless session's tests are advisory.** Its sandbox breaks some test suites. Only ship's sandboxed run gates a merge, and passing tests don't prove a fix is good.
 - **Linux sandbox gaps.** In the ship test sandbox, unix sockets under the visible system directories, such as `/etc` or `/opt`, stay reachable. A host with a masked `/proc`, such as a container, can't run the tests at all, so ship exits 2 there.
 - **macOS credential paths.** The profile's denials match canonical paths, so a symlinked `~/.ssh` isn't covered. With no network access, the impact is low.
@@ -637,8 +639,8 @@ Every git command that `improve` and the worker run has repo hooks and fsmonitor
 | `failed: ... rebase onto origin/main failed ...` | The branch conflicts with `origin/main` in more than the manifests. Ship aborted the rebase. Discard the branch; a later review can try again. |
 | `failed: ... git push failed` | The origin refused the push, for example because a same-named branch exists. |
 | `failed: published branch has no PR` | Ship recorded the branch as pushed, but no pull request exists, and the branch on the origin is gone or isn't the commit ship pushed. Ship won't push it again. See the repair below. |
-| `failed: unexpected existing PR for an unpublished branch: <url>` | A pull request exists for a branch that still has a quarantine ref but no entry in `published.json`, for example after `--purge`. Ship won't touch it. Settle the pull request on GitHub yourself. Then delete the quarantine ref, as described under [`improve`](#improve), and the local branch with `git -C <your checkout> branch -D <branch>`. If the pull request merged, point the marketplace entry at its merge commit yourself. |
-| `kept: local commits after the merged PR` | The pull request merged, but the quarantine ref holds commits a later run added. Ship keeps the ref and exits 1 on every run until you decide. To keep those commits, put them on a branch first with `git -C <your checkout> branch <new name> <quarantine ref>`. Then delete the quarantine ref and run `improve ship` again, which finishes the cleanup. |
+| `failed: unexpected existing PR for an unpublished branch: <url>` | A pull request exists for a branch that still has a quarantine ref but no entry in `published.json`, for example after `--purge`. Ship won't touch it. Settle the pull request on GitHub yourself. Then delete the quarantine ref, as described under [`improve`](#improve), and the local branch with `git -C <your checkout> branch -D <branch>`. If the pull request merged, point the marketplace entry at its merge commit yourself, and delete the origin branch if it is still there with `git -C <your checkout> push origin --delete <branch>`. |
+| `kept: local commits after the merged PR` | The pull request merged, but the quarantine ref holds commits a later run added. Ship keeps the ref and exits 1 on every run until you decide. To keep those commits, put them on a branch first with `git -C <your checkout> branch <new name> <quarantine ref>`. Then delete the quarantine ref and run `improve ship` again, which finishes the cleanup. On that run ship may also report `could not delete the origin branch`, because the first run already deleted it; that is expected and doesn't fail the run. |
 | `merged; marketplace bump failed (sha ...)` | The pull request merged but the marketplace update failed. Fix the cause and run `improve ship` again; it retries the update. |
 
 ### Repairing `published branch has no PR`
@@ -657,6 +659,8 @@ PLUGIN_ROOT="$(cat "${XDG_STATE_HOME:-$HOME/.local/state}/improvement-loop/plugi
 python3 "$PLUGIN_ROOT/loop/install.py" --uninstall
 ```
 
+Before you purge, run `improve` and settle branches until it lists none as `awaiting merge`: merge or close each pull request, then run `improve ship`. If ship reports `kept:` or `published branch has no PR`, follow [Troubleshooting](#troubleshooting) first. Without a branch's `published.json` entry, a branch whose quarantine ref is still ahead of `origin/main` looks ready again after a later install, and ship then fails on it, for example with `unexpected existing PR for an unpublished branch`.
+
 To also delete the whole state directory, run this instead of the last line, with `PLUGIN_ROOT` set as above:
 
 ```sh
@@ -666,7 +670,5 @@ python3 "$PLUGIN_ROOT/loop/install.py" --uninstall --purge
 `--uninstall` removes the `improve` command, `config.toml`, `plugin_root` and `python`. That turns the loop off, because both hooks do nothing without `config.toml`. It removes whatever is at `~/.local/bin/improve`. It keeps your notes, logs and queue, and the quarantine refs in your checkouts. It prints `uninstalled; kept notes, logs and queue in <state directory>`.
 
 `--purge` also deletes the whole state directory, including `published.json`, and prints `removed <state directory>`. Quarantine refs stay in your checkouts. Branches already pushed, pull requests and marketplace changes stay as they are.
-
-Before you purge, run `improve` and settle every branch marked `awaiting merge`: merge or close its pull request, then run `improve ship`. Without its `published.json` entry, a branch whose quarantine ref is still ahead of `origin/main` looks ready again after a later install, and ship then fails on it with `unexpected existing PR for an unpublished branch`; see [Troubleshooting](#troubleshooting).
 
 If the loop is uninstalled and later installed again, it picks up the kept queue and notes.
