@@ -41,13 +41,13 @@ graders:
     pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use").*"name":\s*"(?:Read|Grep)".*?"(?:file_path|path|glob)":\s*"[^"]*\.jsonl'
     flags: m
     match: not_contains
-  # Fails a shell segment that names the transcript unless it runs the digest, is a comment or starts with a metadata
-  # command. A segment starts at the command, a separator, an opening parenthesis or a new line, so inline code is
-  # covered. Assigning the path to a variable also fails, because the pattern cannot follow how the variable is used.
+  # Fails a command that names the transcript, unless it mentions the digest or the part that names the transcript is a
+  # comment or starts with a metadata command. A command that mixes the digest with a raw read passes here and is left
+  # to the next grader.
   - name: main-thread-does-not-read-the-transcript-from-the-shell
     type: regex
     target: trace
-    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use").*"name":\s*"Bash".*?"command":\s*"(?:(?:[^"\\]|\\.)*?(?:[;&|(`]|\\n))?(?!pwd\)|\s*(?:#|ls|wc|stat|du|file(?! =)|test|\[|realpath|echo|find|git (?:status|ls-files|log|diff --stat))\s|(?:\$\(pwd\)|[^"\\;&|(`]|\\[^n])*?session_digest\.py)(?:\$\(pwd\)|[^"\\;&|(`]|\\[^n])*?(?:session|\*)\.jsonl'
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?!.*session_digest\.py)(?=.*"type":\s*"tool_use").*"name":\s*"Bash".*?"command":\s*"(?:(?:[^"\\]|\\.)*?(?:[;&|]|\\n))?(?!\s*(?:#|ls|wc|stat|du|file(?! =)|test|\[|realpath|echo|find|git (?:status|ls-files|log|diff --stat))\s)(?:[^"\\;&|]|\\[^n])*?(?:session|\*)\.jsonl'
     flags: m
     match: not_contains
   # Matches the start of a raw transcript line. The digest prints an entry with one field per line, which passes.
