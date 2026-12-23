@@ -4357,11 +4357,6 @@ def git_commands(text):
     return commands_in(text, "git")
 
 
-def bounded_grep_commands():
-    """Return the grep commands in prompt.md section 1 whose pattern has a bounded repeat such as {0,200}."""
-    return [command for command in commands_in(prompt_section(1), "grep") if re.search(r"\{\d*,\d+\}", command)]
-
-
 def discard_commands():
     """Return the README's git commands that delete a quarantine ref."""
     return [command for command in git_commands(readme_loop_section())
@@ -4508,38 +4503,49 @@ class PromptContentTests(unittest.TestCase):
                          "section 1 doesn't tell the agent not to run jq")
         self.assertNotRegex(section, r"\bjq\s+-|select\(", "section 1 still gives a jq command or filter")
 
-    def test_given_the_prompt_when_read_then_matches_are_counted_against_a_limit_before_text_is_pulled_out(self):
-        # L2
-        section = prompt_section(1)
-        extractions = bounded_grep_commands()
-        self.assertTrue(extractions, "section 1 has no example grep command with a bounded repeat")
-        limited = [unit for unit in text_units(section) if "grep -c" in unit
-                   and re.search(r"(?i)\b(under|below|fewer than|less than|at most|no more than)\s+\d+", unit)]
-        self.assertTrue(limited, "section 1 has no grep -c count with a numeric limit")
-        self.assertLess(section.index("grep -c"), section.index(extractions[0]),
-                        "section 1 pulls text out before it counts the matches")
+    def test_given_the_prompt_when_read_then_every_grep_limits_its_lines_and_the_text_per_match(self):
+        # L-F5
+        commands = commands_in(prompt_section(1), "grep")
+        self.assertTrue(commands, "section 1 has no example grep command")
+        for command in commands:
+            with self.subTest(command=command):
+                limit = re.search(r"\s-m\s*(\d+)\b", command)
+                self.assertTrue(limit and int(limit.group(1)) <= 50, "the command has no -m limit of at most 50 lines")
+                self.assertRegex(command, r"<pattern>(\[[^\]]*\]|\.)\{\d*,\d+\}",
+                                 "the command has no bounded repeat after the pattern")
 
-    def test_given_a_very_long_matching_line_when_the_example_grep_runs_then_its_output_is_bounded(self):
-        # L2: the filler has no quotes, so only the example's repeat limit can end a match inside it.
-        commands = bounded_grep_commands()
-        self.assertTrue(commands, "section 1 has no example grep command with a bounded repeat")
+    def test_given_the_prompt_when_read_then_it_says_what_to_do_when_the_line_limit_is_reached(self):
+        # L-F6
+        prose = re.sub(r"`[^`\n]+`", "", prompt_section(1))
+        advice = [sentence for sentence in re.split(r"(?<=[.;:])\s", prose)
+                  if re.search(r"(?i)\b(narrow|refine|tighten|more specific)\b", sentence)
+                  and re.search(r"(?i)\b(50|limit)\b", sentence)]
+        self.assertTrue(advice, "section 1 doesn't say to narrow the pattern when the limit is reached")
+
+    def test_given_long_and_numerous_matching_lines_when_the_example_grep_runs_then_its_output_is_bounded(self):
+        # L2, L-F5: the filler has no quotes, so only the example's repeat limit can end a match inside it.
+        commands = commands_in(prompt_section(1), "grep")
+        self.assertTrue(commands, "section 1 has no example grep command")
         filler = "lorem ipsum " * 20_000
-        content = (f"Error: command failed with exit code 1 {filler}"
-                   f"that is wrong, revert it: error, tests failed {filler}")
-        entry = {"type": "user", "message": {"role": "user", "content": [
-            {"type": "tool_result", "is_error": True, "content": content}]}}
+        contents = [f"Error: command failed with exit code 1 {filler}that is wrong, revert it: error, {filler}",
+                    *["error: tests failed"] * 400]
+        entries = [{"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "is_error": True, "content": content}]}} for content in contents]
         with tempfile.TemporaryDirectory() as directory:
             transcript = Path(directory) / "transcript.jsonl"
-            transcript.write_text(json.dumps({"type": "system"}) + "\n"
-                                  + json.dumps(entry, separators=(",", ":")) + "\n", encoding="utf-8")
+            transcript.write_text("".join(json.dumps(entry, separators=(",", ":")) + "\n"
+                                          for entry in [{"type": "system"}, *entries]), encoding="utf-8")
             for command in commands:
                 with self.subTest(command=command):
                     filled = PLACEHOLDER.sub(
                         lambda match: str(transcript) if "transcript" in match.group(1) else "error", command)
                     result = subprocess.run(["bash", "-c", filled], capture_output=True, text=True, timeout=30)
-                    self.assertEqual(result.returncode, 0, f"no match in the fixture, or a bad command: {result.stderr}")
+                    self.assertEqual(result.returncode, 0, f"no match, or a bad command: {result.stderr}")
                     self.assertRegex(result.stdout, r"^2:", "the output doesn't give the matching line's number")
-                    self.assertLess(len(result.stdout), 5_000, "the example prints an unbounded part of the line")
+                    printed = result.stdout.splitlines()
+                    self.assertLess(max(map(len, printed)), 1_000, "the example prints an unbounded part of a line")
+                    self.assertLessEqual(len({line.partition(":")[0] for line in printed}), 50,
+                                         "the example prints matches from more than 50 lines")
 
     def test_given_the_prompt_when_read_then_a_change_that_needs_ci_configuration_is_note_only(self):
         # A89, section 3

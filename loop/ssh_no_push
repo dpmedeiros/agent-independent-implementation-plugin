@@ -1,5 +1,7 @@
 #!/bin/sh
 # GIT_SSH_COMMAND for the improvement loop's headless agent and for the repo tests `improve ship` runs.
+# On Linux, Claude Code's sandbox appears to replace GIT_SSH_COMMAND for sandboxed commands, so this wrapper may
+# not run in the headless agent there; the sandbox's lack of network access is what blocks its pushes.
 # Fetches pass through to ssh; pushes (git-receive-pack) are refused, whatever git command started them.
 for argument in "$@"; do
     case "$argument" in
