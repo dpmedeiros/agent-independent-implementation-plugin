@@ -377,6 +377,13 @@ class SanitizeTests(unittest.TestCase):
                 self.assertEqual([state.sanitize(f"a{mark}b", multiline) for multiline in (False, True)], ["ab", "ab"])
                 self.assertEqual(state.visible(f"a{mark}b"), f"a{form}b")
 
+    def test_given_characters_that_show_nothing_when_printed_then_a_diff_shows_them_and_other_text_drops_them(self):
+        for code in (0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, 0xE0000, 0xE0041, 0xE007F):
+            with self.subTest(character=f"U+{code:04X}"):
+                state, text = load("state"), f"a{chr(code)}b"
+                self.assertEqual([state.sanitize(text, multiline) for multiline in (False, True)], ["ab", "ab"])
+                self.assertEqual(state.visible(text), f"a<U+{code:04X}>b")
+
     def test_given_characters_next_to_the_removed_ranges_when_sanitized_then_both_modes_keep_them(self):
         for multiline in (False, True):
             for character in self.KEPT:

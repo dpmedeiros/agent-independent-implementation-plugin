@@ -8,6 +8,7 @@ docs/design/improvement-loop-redesign.md.
 
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import unittest
@@ -581,6 +582,18 @@ class LostTestTests(ManualMergeTestCase):
         # When / Then
         self.assertLeftForManualMerge(*branches.values())
 
+    def test_given_a_file_the_tests_need_when_renamed_then_it_is_left_for_a_manual_merge(self):
+        """R1-63: without its __init__.py a directory's tests don't run, and a helper's new name may break them."""
+        # Given
+        self.add_to_main({"tests/sub/__init__.py": "# The package.\n", "tests/helper.py": "VALUE = 1\n",
+                          "tests/sub/test_guard.py": fixtures.PASSING_TEST.replace("Passing", "Guard")})
+        branches = self.prepare_cases({
+            "package file renamed": move("tests/sub/__init__.py", "tests/sub/init.py"),
+            "package file moved": move("tests/sub/__init__.py", "tests/other/__init__.py"),
+            "helper renamed": move("tests/helper.py", "tests/util.py")})
+
+        # When / Then
+        self.assertLeftForManualMerge(*branches.values())
 
     def test_given_a_test_moved_to_where_discovery_misses_it_when_shipped_then_it_is_left_for_a_manual_merge(self):
         """R1-57: discovery enters no directory without __init__.py and imports no name with a hyphen."""
@@ -639,6 +652,178 @@ class GitOptionTests(ManualMergeTestCase):
 
         # When / Then
         self.assertItem(self.only_listed_item(), state="blocked", reason="privacy")
+
+
+class LetterCaseTwinTests(ManualMergeTestCase):
+    """R1-64: on a case-insensitive file system, a path that differs from another only in case replaces it."""
+
+    def setUp(self):
+        super().setUp()
+        (self.sandbox.root / "case-probe").touch()
+        if (self.sandbox.root / "CASE-PROBE").exists():
+            self.skipTest("the file system can't hold both spellings")
+
+    def test_given_a_twin_of_a_file_with_deny_rules_when_shipped_then_it_is_left_for_a_manual_merge(self):
+        # Given
+        self.add_to_main({".claude/settings.json": deny_file("Bash(rm:*)")})
+        branches = self.prepare_cases({path: add_files({path: "{}\n"})
+                                       for path in (".claude/Settings.json", ".Claude/settings.json")})
+
+        # When / Then
+        self.assertLeftForManualMerge(*branches.values())
+
+    def test_given_any_other_twin_when_listed_then_it_needs_a_manual_merge(self):
+        # Given a main that holds README.md.
+        self.add_to_main({"docs/guide.md": "Guide.\n"})
+        branches = self.prepare_cases({
+            "file": add_files({"readme.md": "Other.\n"}),
+            "directory": add_files({"Docs/other.md": "Other.\n"}),
+            "file named as a directory": add_files({"DOCS": "Other.\n"}),
+            "both added": add_files({"notes/a.md": "One.\n", "notes/A.md": "Two.\n"}),
+            "renamed": move("README.md", "ReadMe.md"),
+        })
+
+        # When / Then
+        self.assertAllProtected(branches)
+
+    def test_given_twins_already_on_main_when_another_file_changes_then_the_change_merges_by_itself(self):
+        # Given
+        self.add_to_main({"docs/notes.md": "One.\n", "docs/NOTES.md": "Two.\n"})
+        self.prepared_branch(files={**SKILL_CHANGE, **fixtures.manifests(PLUGIN, "1.2.4")})
+
+        # When / Then
+        self.assertMergesByItself()
+
+
+class RawCommitTests(ManualMergeTestCase):
+    """R1-62: the privacy scan reads what is pushed, not only what git prints."""
+
+    WORD = "zorblax"
+
+    def setUp(self):
+        super().setUp()
+        (self.sandbox.home / "vaultdev" / self.WORD).mkdir(parents=True)
+
+    def prepare_raw_commit(self, branch, header, message):
+        """Prepare a branch whose commit object has an extra header and these message bytes."""
+        def run(*arguments, data=None):
+            return subprocess.run([REAL_GIT, *arguments], cwd=self.clone, env=self.sandbox.env(), input=data,
+                                  capture_output=True, timeout=60, check=True).stdout
+        run("switch", "-q", "-c", branch, "origin/main")
+        fixtures.write_files(self.clone, {f"docs/{branch[-2:]}.md": "Text.\n"})
+        fixtures.commit_all(self.sandbox, self.clone, "To be replaced")
+        fields = run("cat-file", "commit", "HEAD").split(b"\n\n", 1)[0]
+        sha = run("hash-object", "-t", "commit", "-w", "--stdin", "--literally",
+                  data=fields + b"\n" + header + b"\n" + message).decode().strip()
+        run("reset", "-q", "--hard", sha)
+        run("switch", "-q", "main")
+        fixtures.import_if_agent_clone(self.sandbox, self.clone, branch)
+
+    def origin_objects(self):
+        return subprocess.run([REAL_GIT, "cat-file", "--batch-all-objects", "--batch"], capture_output=True,
+                              cwd=fixtures.bare_path(self.sandbox, PLUGIN), env=self.sandbox.env(), timeout=60,
+                              check=True).stdout
+
+    def test_given_a_private_word_git_does_not_print_when_shipped_then_it_is_never_pushed(self):
+        # Given
+        word = self.WORD.encode()
+        commits = {
+            "declared encoding": (b"encoding IBM037\n", b"About " + word + b" here\n"),
+            "unknown header": (b"x-note about " + word + b"\n", b"Improve\n"),
+            "text after a NUL": (b"", b"Improve\n\0about " + word + b"\n"),
+        }
+        branches = {name: loop_branch(PLUGIN, second) for second, name in enumerate(commits, start=1)}
+        for name, (header, message) in commits.items():
+            self.prepare_raw_commit(branches[name], header, message)
+        branches["path after another letter"] = loop_branch(PLUGIN, 0)
+        self.prepared_branch(branches["path after another letter"], {f"docs/\u00e9{self.WORD}.md": "Text.\n"})
+
+        # When
+        listed = self.listed_by_branch()
+        self.improve("ship")
+
+        # Then
+        for name, branch in branches.items():
+            with self.subTest(place=name):
+                self.assertItem(listed[branch], state="blocked", reason="privacy")
+                self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{branch}"))
+        self.assertNotIn(word, self.origin_objects())
+
+    def test_given_ordinary_text_beyond_ascii_and_a_signature_when_listed_then_each_is_ready(self):
+        # Given
+        signature = b"gpgsig -----BEGIN PGP SIGNATURE-----\n \n iQEz\n -----END PGP SIGNATURE-----\n"
+        signed, message, path = (loop_branch(PLUGIN, second) for second in range(3))
+        self.prepare_raw_commit(signed, signature, b"Improve\n")
+        self.prepare_raw_commit(message, b"", "Pr\u00e9ciser l\u2019\u00e9tape \u2014 \u624b\u9806\n".encode())
+        self.prepared_branch(path, {"docs/r\u00e9sum\u00e9 \u624b\u9806.md": "Caf\u00e9.\n"})
+
+        # When
+        listed = self.listed_by_branch()
+
+        # Then
+        for name, branch in {"signature": signed, "message": message, "path": path}.items():
+            with self.subTest(text=name):
+                self.assertItem(listed[branch], state="waiting", reason="ready-to-ship", protected=False)
+
+
+class UserCheckoutTests(ManualMergeTestCase):
+    """Ship works in the user's own checkout as it is, and moves only its own branch there."""
+
+    def use_partial_checkout(self):
+        """Replace the user's checkout with one that fetches file contents when they are needed."""
+        bare = fixtures.bare_path(self.sandbox, PLUGIN)
+        for option in ("allowFilter", "allowAnySHA1InWant"):
+            fixtures.git(self.sandbox, bare, "config", f"uploadpack.{option}", "true")
+        url = fixtures.git(self.sandbox, self.repo, "remote", "get-url", "origin")
+        shutil.rmtree(self.repo)
+        fixtures.git(self.sandbox, self.sandbox.root, "clone", "-q", "--filter=blob:none", url, str(self.repo))
+
+    def assertShips(self):
+        result = self.improve("ship")
+        self.assertSucceeded(result)
+        self.assertEqual([pull_request["state"] for pull_request in self.sandbox.prs()], ["MERGED"], result.stdout)
+
+    def test_given_a_partial_checkout_and_a_fix_on_a_newer_main_when_shipped_then_it_merges(self):
+        """R1-58."""
+        # Given a main the user fetched and didn't check out.
+        self.use_partial_checkout()
+        self.add_to_main({"README.md": "# Widget\n\nNew first line.\nSecond line.\n",
+                          **fixtures.manifests(PLUGIN, "1.2.4")})
+        self.prepared_branch(files={"README.md": "# Widget\n\nNew first line.\nBetter line.\n",
+                                    **fixtures.manifests(PLUGIN, "1.2.5")})
+
+        # When / Then
+        self.assertShips()
+
+    def test_given_a_partial_checkout_and_a_release_after_the_fix_when_shipped_then_it_merges(self):
+        """R1-58."""
+        # Given
+        self.use_partial_checkout()
+        self.prepared_branch(files={**SKILL_CHANGE, **fixtures.manifests(PLUGIN, "1.2.4")})
+        fixtures.push_upstream_commit(self.sandbox, PLUGIN, {"docs/z.md": "z\n", **fixtures.manifests(PLUGIN, "1.2.4")})
+
+        # When / Then
+        self.assertShips()
+
+    def test_given_a_fix_built_on_the_users_branch_when_shipped_then_that_branch_stays(self):
+        """R1-65."""
+        # Given a main that moved on, so the rebase rewrites the user's commit too.
+        self.set_git_option("rebase.updateRefs", "true")
+        fixtures.git(self.sandbox, self.repo, "switch", "-q", "-c", "my-work")
+        fixtures.write_files(self.repo, {"docs/work.md": "Mine.\n"})
+        mine = fixtures.commit_all(self.sandbox, self.repo, "My work")
+        fixtures.git(self.sandbox, self.repo, "switch", "-q", "main")
+        fixtures.git(self.sandbox, self.clone, "fetch", "-q", str(self.repo), "my-work")
+        fixtures.git(self.sandbox, self.clone, "switch", "-q", "-c", BRANCH, "FETCH_HEAD")
+        fixtures.write_files(self.clone, SKILL_CHANGE)
+        fixtures.commit_all(self.sandbox, self.clone, "Improve the guidance")
+        fixtures.git(self.sandbox, self.clone, "switch", "-q", "main")
+        fixtures.import_if_agent_clone(self.sandbox, self.clone, BRANCH)
+        fixtures.push_upstream_commit(self.sandbox, PLUGIN, {"docs/up.md": "Up.\n"})
+
+        # When / Then
+        self.assertShips()
+        self.assertEqual(fixtures.branch_sha(self.sandbox, self.repo, "my-work"), mine)
 
 
 class MergedRootCommitTests(ManualMergeTestCase):

@@ -668,6 +668,17 @@ class ParseNameStatusTests(unittest.TestCase):
                 self.assertEqual(result is not None, needs_manual_merge, result)
 
 
+class MovedHelperReasonTests(unittest.TestCase):
+    def test_given_a_moved_test_helper_when_checked_then_the_reason_does_not_say_it_ran(self):
+        isolated_environment(self, make_temp_dir(self))
+        changed = [("R100", "tests/helper.py"), ("R100", "checks/helper.py")]
+
+        reason = load("privacy").manual_merge_reason(changed, ManualMergeReasonTests.BENIGN_DIFF)
+
+        self.assertIn("tests/helper.py", reason)
+        self.assertNotIn("would not run", reason)
+
+
 class NextPatchTests(unittest.TestCase):
     def setUp(self):
         isolated_environment(self, make_temp_dir(self))
@@ -1593,21 +1604,62 @@ class GitObjectTests(unittest.TestCase):
         # Then
         self.assertEqual(result.stdout, "real\n")
 
+    def user_repo(self):
+        """The user's checkout, which shares no commit with the clone it imports from."""
+        user = self.root / "user"
+        user.mkdir()
+        git(user, "init", "-q", "-b", "main")
+        (user / "mine.txt").write_text("mine\n", encoding="utf-8")
+        commit_all(user, "mine")
+        return user
+
+    def stage(self, clone):
+        """Import auto-improve/widget-1 from a clone. Return git's message and the refs the import left."""
+        user = self.user_repo()
+        refs = load("refs")
+        return refs.stage(user, clone, "run1", "widget", "widget-1"), refs.staged(user, "run1", "widget")
+
     @unittest.skipIf(tuple(int(part) for part in re.findall(r"\d+", subprocess.run(
         ["git", "--version"], capture_output=True, text=True).stdout)[:2]) < (2, 45),
         "git before 2.45 can't be told not to fetch")
-    def test_given_an_object_only_the_remote_has_when_git_reads_it_then_nothing_is_fetched(self):
-        # Given a clone without file contents.
+    def test_given_a_clone_that_lacks_an_object_when_its_branch_is_imported_then_the_clone_fetches_nothing(self):
+        # Given a clone without file contents, whose configuration names the program a fetch would run, and a user
+        # environment that allows such fetches. Git's own default for serving a clone forbids them.
+        os.environ["GIT_NO_LAZY_FETCH"] = "0"
         git(self.repo, "config", "uploadpack.allowFilter", "true")
-        partial = self.root / "partial"
+        partial, marker, program = self.root / "partial", self.root / "program-ran", self.root / "program.sh"
         git(self.root, "clone", "-q", "--no-checkout", "--filter=blob:none", self.repo.as_uri(), str(partial))
+        git(partial, "branch", "auto-improve/widget-1")
+        program.write_text(f'#!/bin/sh\ntouch "{marker}"\nexec git-upload-pack "$@"\n', encoding="utf-8")
+        program.chmod(0o755)
+        git(partial, "config", "remote.origin.uploadpack", str(program))
 
         # When
-        result = load("common").git(partial, "cat-file", "-p", "HEAD:f.txt")
+        problem, staged = self.stage(partial)
 
         # Then
-        self.assertNotEqual(result.returncode, 0, "the missing file was fetched")
-        self.assertEqual(result.stdout, "")
+        self.assertIsNotNone(problem)
+        self.assertEqual(staged, {})
+        self.assertFalse(marker.exists(), "the clone fetched the missing file")
+
+    def test_given_a_malformed_tree_when_its_branch_is_imported_then_the_import_fails(self):
+        """A tree that names one path twice is read differently by different commands."""
+        # Given
+        def run(*arguments, data=None):
+            return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *arguments],
+                                  cwd=self.repo, input=data, capture_output=True, check=True, timeout=30).stdout
+        blob = bytes.fromhex(run("rev-parse", "HEAD:f.txt").decode().strip())
+        tree = run("hash-object", "-t", "tree", "-w", "--stdin", "--literally",
+                   data=(b"100644 f.txt\0" + blob) * 2).decode().strip()
+        head = run("commit-tree", tree, "-p", "HEAD", "-m", "twice").decode().strip()
+        git(self.repo, "update-ref", "refs/heads/auto-improve/widget-1", head)
+
+        # When
+        problem, staged = self.stage(self.repo)
+
+        # Then
+        self.assertIsNotNone(problem, "a malformed tree was imported")
+        self.assertEqual(staged, {})
 
 
 class QuarantineReadyBranchesTests(unittest.TestCase):
@@ -2054,30 +2106,112 @@ class SandboxedCommandTests(unittest.TestCase):
         self.assertFalse([part for part in result if str(self.real_home) in part], result)
         self.assertFalse([option for option in options if "/dev/null" in option], options)
 
-    def test_given_symlinked_paths_when_the_command_is_wrapped_then_resolved_paths_are_used(self):
-        # Given every path parameter is reached through a symlink.
-        linked_run = self.root / "linked-run"
-        linked_run.symlink_to(self.worktree.parent.parent, target_is_directory=True)
+    def test_given_a_link_at_a_sandbox_directory_when_the_command_is_wrapped_then_it_is_not_followed(self):
+        """R1-61: the caller resolved the paths before any test ran, so a link there now is the tests' doing."""
+        # Given
+        outside = self.root / "outside"
+        outside.mkdir()
         self.worktree.parent.mkdir(parents=True)
-        linked_home = self.root / "linked-home"
-        linked_home.symlink_to(self.real_home, target_is_directory=True)
-        resolved = {name: str(path.resolve()) for name, path in
-                    (("worktree", self.worktree), ("tmp", self.tmp), ("home", self.home), ("real", self.real_home))}
-        linked = [linked_run / "run-1" / name for name in ("worktree", "tmp", "home")]
+        given = [self.worktree, self.tmp, self.home]
+        for path in given:
+            path.symlink_to(outside, target_is_directory=True)
         improve = load("improve")
 
         # When
-        darwin = improve.sandboxed_command("darwin", list(self.COMMAND), *linked, linked_home, self.profile)
+        darwin = improve.sandboxed_command("darwin", list(self.COMMAND), *given, self.real_home, self.profile)
         with system_directories({"/usr": "dir"}):
-            linux = improve.sandboxed_command("linux", list(self.COMMAND), *linked, linked_home, self.profile)
+            linux = improve.sandboxed_command("linux", list(self.COMMAND), *given, self.real_home, self.profile)
 
         # Then
         defines = dict(value.split("=", 1) for value in values_of_flag(darwin, "-D"))
-        self.assertEqual(defines, {"WORKTREE": resolved["worktree"], "PRIVATE_TMP": resolved["tmp"],
-                                   "PRIVATE_HOME": resolved["home"], "REAL_HOME": resolved["real"]})
+        self.assertEqual([defines[name] for name in ("WORKTREE", "PRIVATE_TMP", "PRIVATE_HOME")],
+                         [str(path) for path in given])
         options, _ = parse_bwrap(linux)
-        binds = [option for option in options if option[0] == "--bind"]
-        self.assertEqual(binds, [("--bind", resolved[name], resolved[name]) for name in ("worktree", "tmp", "home")])
+        self.assertEqual([option for option in options if option[0] == "--bind"],
+                         [("--bind", str(path), str(path)) for path in given])
+
+
+class ReplacedSandboxDirectoryTests(unittest.TestCase):
+    """R1-61: a process the tests left behind can replace a sandbox directory at any moment. These tests replace one at
+    a fixed point instead of racing."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"),
+                             IMPROVEMENT_LOOP_ALLOW_TEMP_STATE="1")
+        self.outside = self.root / "outside"
+        self.outside.mkdir()
+        (self.outside / "keep.txt").write_text("original\n", encoding="utf-8")
+
+    def replace_with_link(self, path):
+        path.rename(path.with_name(f"{path.name}-moved"))
+        path.symlink_to(self.outside, target_is_directory=True)
+
+    def sandboxed_runs(self, platform, name):
+        """Run the tests of a ship run reached through a link, with one directory replaced right after the check that
+        precedes the second run. Return the resolved directories and each run's command."""
+        base = self.root / f"{platform}-{name}"
+        for part in ("worktree/tests", "tmp", "home"):
+            (base / part).mkdir(parents=True)
+        git(base / "worktree", "init", "-q", "-b", "main")
+        linked = self.root / f"{platform}-{name}-link"
+        linked.symlink_to(base, target_is_directory=True)
+        improve = load("improve")
+        check, checks, runs = improve.require_unmoved, [], []
+
+        def check_then_replace(*arguments):
+            check(*arguments)
+            checks.append(arguments)
+            if len(checks) == 2:
+                self.replace_with_link(base / name)
+
+        with mock.patch.object(sys, "platform", platform), \
+                mock.patch.object(improve, "require_unmoved", check_then_replace), \
+                mock.patch.object(improve, "run_test_command", lambda wrapped, *_rest: runs.append(wrapped)):
+            improve.run_tests(improve.ShipRun(*(linked / part for part in ("worktree", "tmp", "home"))))
+        self.assertTrue((base / name).is_symlink(), "the directory was never replaced")
+        return [str(base / part) for part in ("worktree", "tmp", "home")], runs
+
+    def test_given_a_directory_replaced_after_its_check_when_the_second_run_starts_then_it_gets_the_first_paths(self):
+        for platform in ("darwin", "linux"):
+            for name in ("worktree", "tmp", "home"):
+                with self.subTest(platform=platform, replaced=name):
+                    # When
+                    directories, runs = self.sandboxed_runs(platform, name)
+
+                    # Then
+                    self.assertEqual(len(runs), 2)
+                    for run in runs:
+                        text = "\n".join(run)
+                        self.assertEqual([directory for directory in directories if directory not in text], [])
+                        self.assertNotIn(str(self.outside), text)
+
+    def test_given_a_worktree_replaced_during_the_cleanup_when_ship_ends_then_the_links_target_is_untouched(self):
+        # Given a link target that git would take for the worktree.
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        commit_all(repo, "base")
+        improve, common = load("improve"), load("common")
+        real_git, removals = common.git, []
+
+        def replace_then_git(checkout, *arguments, **options):
+            if arguments[:2] == ("worktree", "remove"):
+                removals.append(arguments)
+                self.replace_with_link(Path(arguments[-1]))
+            return real_git(checkout, *arguments, **options)
+
+        # When
+        with mock.patch.object(common, "git", replace_then_git):
+            with improve.ship_worktree(repo, "main", detach=True) as run:
+                shutil.copy(run.worktree / ".git", self.outside / ".git")
+
+        # Then
+        self.assertEqual(sorted(path.name for path in self.outside.iterdir()), [".git", "keep.txt"])
+        self.assertEqual(removals, [], "git was run on the test directories")
+        self.assertFalse(run.worktree.parent.exists())
+        listed = common.git(repo, "worktree", "list", "--porcelain").stdout
+        self.assertEqual(listed.count("worktree "), 1, listed)
 
 
 class ShipLayoutTests(unittest.TestCase):
@@ -2486,6 +2620,22 @@ class RunTestCommandTests(unittest.TestCase):
         self.addCleanup(kill_quietly, int(grandchild))
         self.assertEqual(new_session, "True")
         self.assertTrue(self.wait_until_gone(int(grandchild)), "the test command's child outlived the timeout")
+
+    def test_given_tests_that_leave_a_process_behind_when_they_end_then_it_is_killed(self):
+        # Given a child that holds none of the command's output open.
+        improve = load("improve")
+        code = ("import subprocess, sys; quiet = subprocess.DEVNULL; "
+                "child = subprocess.Popen(['sleep', '60'], stdin=quiet, stdout=quiet, stderr=quiet); "
+                "open(sys.argv[1], 'w').write(str(child.pid))")
+        wrapped = [sys.executable, "-c", code, str(self.record)]
+
+        # When
+        improve.run_test_command(wrapped, wrapped, self.root, dict(os.environ))
+
+        # Then
+        child = int(self.record.read_text(encoding="utf-8"))
+        self.addCleanup(kill_quietly, child)
+        self.assertTrue(self.wait_until_gone(child), "the test command's child outlived the run")
 
 
 def kill_quietly(pid):

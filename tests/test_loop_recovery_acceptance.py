@@ -20,7 +20,7 @@ import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import PLUGIN_ROOT, REAL_GIT, read_json_lines, write_executable  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
     BRANCH, HOOK_START, IMPROVE, PLUGIN, WORKER, calls_named, item_document, lock_is_free, loop_branch, process_alive,
-    status_document, status_items, wait_until, write_state, write_status,
+    status_document, status_items, stop_process, wait_until, write_state, write_status,
 )
 from test_loop_items_acceptance import (  # noqa: E402
     AGENT_CHANGE, FOUND_OUTSIDE, OTHER_PLUGIN, SPAWN_LOG_HOOK, ReviewTestCase, commit, finding,
@@ -686,6 +686,28 @@ class DismissedNameTests(RecoveryTestCase):
         self.assertIn("Another problem.", self.item(2)["summary"])
         self.assertNotIn("dismissed while it shipped", result.stdout)
 
+    def test_given_a_note_that_joins_a_dismissed_fix_and_reuses_its_name_when_applied_then_a_later_fix_ships(self):
+        """R1-59: the branch is dropped, and the item the finding joins holds no name back."""
+        # Given
+        self.prepared_branch()
+        self.status()
+        self.dismiss(1, "wrong fix")
+        new, target = loop_branch(PLUGIN, 1), str(self.repo)
+
+        # When
+        self.review("s1", self.changed(finding("It came back.", target=target, same_as=1, branch=BRANCH)),
+                    [commit(BRANCH, {"docs/other.md": "Other.\n"})])
+
+        # Then
+        self.assertEqual(self.quarantined(), {})
+        self.assertEqual(set(self.items()), {"1"})
+        self.assertItem(self.item(1), state="open", change=None, count=2)
+        self.review("s2", self.changed(finding("Again.", target=target, same_as=1, branch=new)),
+                    [commit(new, {"docs/new.md": "New.\n"})])
+        self.assertSucceeded(self.improve("ship"))
+        self.assertEqual([(entry["head"], entry["state"]) for entry in self.sandbox.prs()], [(new, "MERGED")])
+        self.assertState(1, "done", "shipped")
+
     def test_given_a_fix_that_came_back_when_its_old_number_is_dismissed_then_the_new_item_still_ships(self):
         # Given
         head = self.prepared_branch()
@@ -705,6 +727,71 @@ class DismissedNameTests(RecoveryTestCase):
         self.assertEqual([pull_request["state"] for pull_request in self.sandbox.prs()], ["MERGED"])
         self.assertState(2, "done", "shipped")
         self.assertItem(self.item(1), state="dismissed", change=None)
+
+
+class BlockedImportTests(RecoveryTestCase):
+    """R1-60: a file in the agent's clone that never ends can't stop the worker."""
+
+    HUNG_SECONDS = 10
+
+    def git_processes(self):
+        """The ids of running git processes that name a path of this test's sandbox."""
+        listing = subprocess.run(["ps", "-axww", "-o", "pid=,args="], capture_output=True, text=True, timeout=30,
+                                 check=True).stdout
+        lines = [line.split(None, 1) for line in listing.splitlines() if str(self.sandbox.root) in line]
+        return [int(pid) for pid, command in lines if re.search(r"(^|/)git\b", command.split(" ")[0])]
+
+    def stop_git(self):
+        for pid in self.git_processes():
+            stop_process(pid)
+
+    def assertImportGivesUp(self, relative):
+        """Review s1, whose clone holds a FIFO in place of a file git reads, with s2 queued behind it."""
+        # Given
+        self.status()
+        self.queue_session("s1")
+        self.queue_session("s2", queued_at="2026-01-03T03:04:05+00:00")
+        note = {"session": "s1", **self.changed(finding("The cause to keep.", target=str(self.repo), branch=BRANCH))}
+        notes = {"s1": [note], "s2": [{"session": "s2", **CLEAN}]}
+        gate = {name: str(self.sandbox.root / f"gate.{name}") for name in ("ready", "release")}
+        self.addCleanup(self.stop_git)
+        worker = self.start(WORKER, **self.review_environment(
+            "s1", None, [commit(BRANCH, session="s1")], STUB_CLAUDE_NOTE=json.dumps(notes),
+            STUB_CLAUDE_GATE=json.dumps({**gate, "on": "s1"}), IMPROVEMENT_LOOP_IMPORT_TIMEOUT="1"))
+        self.addCleanup(self.stop_agent_of, worker)
+        self.assertTrue(wait_until(Path(gate["ready"]).exists, 20), "the agent did not start")
+        (clone,) = self.sandbox.claude_runs()[0]["clones"]
+        path = Path(clone) / ".git" / relative
+        path.unlink(missing_ok=True)
+        os.mkfifo(path)
+
+        # When
+        Path(gate["release"]).touch()
+        try:
+            worker.communicate(timeout=self.HUNG_SECONDS)
+        except subprocess.TimeoutExpired:
+            self.fail(f"the worker still waits for the import after {self.HUNG_SECONDS} seconds")
+
+        # Then
+        self.assertEqual(worker.returncode, 0)
+        self.assertTrue(wait_until(lambda: not self.git_processes(), 5), "a git process was left running")
+        self.assertEqual(self.sessions_run(), ["s1", "s2"])
+        self.assertEqual(self.noted_sessions(), ["s1", "s2"])
+        self.assertEqual(self.queue_files() - {"failed/s1.json"}, set())
+        self.assertEqual(self.quarantined(), {})
+        self.assertNoStagingRefs()
+
+    def test_given_a_head_file_that_never_ends_when_reviewed_then_the_import_fails_and_the_queue_moves_on(self):
+        self.assertImportGivesUp("HEAD")
+
+    def test_given_a_config_file_that_never_ends_when_reviewed_then_the_import_fails_and_the_queue_moves_on(self):
+        self.assertImportGivesUp("config")
+
+    def test_given_packed_refs_that_never_end_when_reviewed_then_the_import_fails_and_the_queue_moves_on(self):
+        self.assertImportGivesUp("packed-refs")
+
+    def test_given_a_branch_file_that_never_ends_when_reviewed_then_the_import_fails_and_the_queue_moves_on(self):
+        self.assertImportGivesUp(f"refs/heads/{BRANCH}")
 
 
 class HelpAndMistypedOptionTests(RecoveryTestCase):
