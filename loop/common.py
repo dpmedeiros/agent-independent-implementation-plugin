@@ -268,12 +268,15 @@ def sandbox_tool(platform: str) -> str:
 
 
 def sandboxed_command(platform: str, command: list[str], worktree: Path, tmp: Path, home: Path, real_home: Path,
-                      profile: Path) -> list[str]:
+                      profile: Path, git_common_dir: Path | None = None) -> list[str]:
     """Wrap a command in the ship test sandbox: sandbox-exec with the ship-tests profile on macOS, bwrap elsewhere.
 
     Every path is resolved first, so the profile's canonical-path filters match. The command can write only to
     the worktree, tmp and home, has no network, can't start or reach programs outside the sandbox, and can't read
     the real home's credentials. The tool is named, never given as a path, so PATH decides which one runs.
+
+    On Linux, git_common_dir, when given, is the user repository's common git directory. It is bound read-only so
+    git works in the linked worktree, whose `.git` file points into it. macOS already reads it, so it is ignored there.
     """
     worktree, tmp, home, real_home = (Path(path).resolve() for path in (worktree, tmp, home, real_home))
     if sandbox_tool(platform) == "sandbox-exec":
@@ -283,9 +286,18 @@ def sandboxed_command(platform: str, command: list[str], worktree: Path, tmp: Pa
     return [
         "bwrap", *bwrap_system_directories(),
         "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+        *read_only_bind(git_common_dir),
         *(part for path in (worktree, tmp, home) for part in ("--bind", str(path), str(path))),
         "--unshare-net", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent", *command,
     ]
+
+
+def read_only_bind(path: Path | None) -> list[str]:
+    """Return the bwrap options that bind the resolved path read-only at itself, or none when path is None."""
+    if path is None:
+        return []
+    resolved = str(Path(path).resolve())
+    return ["--ro-bind", resolved, resolved]
 
 
 def bwrap_system_directories() -> list[str]:

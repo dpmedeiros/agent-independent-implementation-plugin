@@ -55,15 +55,16 @@ def shim_path() -> Path:
 
 
 def missing_requirements() -> list[str]:
-    """Return each missing tool, including bwrap and socat on Linux for Claude Code's sandbox, a bwrap that can't
-    run a sandboxed command, plus gh when it is present but not authenticated."""
+    """Return each missing tool, including bwrap and socat on Linux for Claude Code's sandbox, a ship test sandbox
+    (bwrap on Linux, sandbox-exec on macOS) that can't run a command, plus gh when it is present but not
+    authenticated."""
     missing = [tool for tool in REQUIRED_TOOLS if shutil.which(tool) is None]
     absent = common.missing_sandbox_tools()
     missing += [f"{tool} (Claude Code's sandbox needs it on Linux)" for tool in absent]
-    if sys.platform.startswith("linux") and "bwrap" not in absent:
-        problem = common.sandbox_works("linux", SHIP_TEST_PROFILE)
+    if "bwrap" not in absent:
+        problem = common.sandbox_works(sys.platform, SHIP_TEST_PROFILE)
         if problem:
-            missing.append(f"a working bwrap ({problem})")
+            missing.append(f"a working {common.sandbox_tool(sys.platform)} ({problem})")
     if "gh" not in missing and not gh_authenticated():
         missing.append("gh (not authenticated; run gh auth login)")
     return missing

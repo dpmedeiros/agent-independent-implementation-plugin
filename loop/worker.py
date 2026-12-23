@@ -44,6 +44,10 @@ DISALLOWED_TOOLS = (
     "ScheduleWakeup", "CronCreate", "CronDelete", "Monitor", "RemoteTrigger", "PushNotification",
 )
 DEFAULT_TIMEOUT_SECONDS = 3600
+BWRAP_CHECK_SECONDS = 10
+# Credential files under the user's home that the agent's Read tool is denied, as a second barrier behind the
+# sandbox's lack of network access.
+CREDENTIAL_PATHS = (".ssh/**", ".config/gh/**", ".git-credentials", ".netrc", ".config/git/credentials", ".aws/**")
 DEFAULT_MODEL = "claude-opus-5-5"
 AGENT_PLUGINS = ("independent-implementation",)
 MAX_NOTE_BYTES = 64 * 1024
@@ -283,11 +287,14 @@ def claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: s
     `--setting-sources ""` keeps user, project and local settings out, so the settings below enable the plugin
     the prompt needs. The sandbox lets Bash write only in the cwd, the run directory, and the allow-list lets the
     agent read anywhere and edit only there. `Edit(//<path>/**)` is Claude Code's form for an absolute path.
+    The deny list names the user's credential files under the resolved $HOME, read now.
     """
+    home = str(Path(os.environ.get("HOME") or Path.home()).resolve()).lstrip("/")
     settings = {
         "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False},
         "permissions": {
             "allow": ["Read", "Grep", "Glob", "Agent", "Skill", f"Edit(//{str(run_dir).lstrip('/')}/**)"],
+            "deny": [f"Read(//{home}/{path})" for path in CREDENTIAL_PATHS],
         },
         "enabledPlugins": {f"{plugin}@{marketplace_name}": True for plugin in AGENT_PLUGINS},
         # Hook code runs outside the sandbox, as the user. A hook that runs git in the agent's writable directory
@@ -388,6 +395,33 @@ def process(path: Path, config: dict, state: Path, lock) -> None:
     os.replace(claimed, failed / claimed.name)
 
 
+def refuse_item(state: Path, name: str, note: dict) -> None:
+    """Record a failed note for an item the worker will not run, and count it as skipped."""
+    append_note(state, note)
+    write_skipped(state, [], (name,))
+
+
+def bwrap_problem() -> str | None:
+    """On Linux, run `bwrap --ro-bind / / true` and return the cause when bwrap can't set up a sandbox, else None.
+
+    Having bwrap on PATH is not enough: user namespaces may be restricted. The cause names the first line bwrap wrote
+    to stderr. macOS needs no check.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        result = subprocess.run(["bwrap", "--ro-bind", "/", "/", "true"], capture_output=True, text=True,
+                                errors="replace", stdin=subprocess.DEVNULL, timeout=BWRAP_CHECK_SECONDS, check=False)
+    except subprocess.TimeoutExpired:
+        return f"sandbox not working: bwrap failed (timed out after {BWRAP_CHECK_SECONDS} s)"
+    except OSError as error:
+        return f"sandbox not working: bwrap failed ({error})"
+    if result.returncode == 0:
+        return None
+    lines = result.stderr.strip().splitlines()
+    return f"sandbox not working: bwrap failed ({lines[0].strip() if lines else f'exit {result.returncode}'})"
+
+
 def run_item(item: dict, fallback_name: str, config: dict, state: Path, lock) -> bool:
     """Run one session in a fresh run directory and record its note. Return whether the agent exited 0."""
     session_id = item.get("session_id")
@@ -396,8 +430,12 @@ def run_item(item: dict, fallback_name: str, config: dict, state: Path, lock) ->
     missing = common.missing_sandbox_tools()
     if missing:
         log_line(state, f"not running {name}: the sandbox needs {', '.join(missing)}")
-        append_note(state, failed_note(session_id, f"sandbox tools missing: {', '.join(missing)}", checked))
-        write_skipped(state, [], (name,))
+        refuse_item(state, name, failed_note(session_id, f"sandbox tools missing: {', '.join(missing)}", checked))
+        return False
+    broken = bwrap_problem()
+    if broken:
+        log_line(state, f"not running {name}: {broken}")
+        refuse_item(state, name, failed_note(session_id, broken, checked))
         return False
 
     run_dir = (state / "runs" / name).resolve()

@@ -14,8 +14,10 @@
 (allow process-info* (target same-sandbox))
 (allow signal (target same-sandbox))
 (allow sysctl-read)
+; system-socket lets Python and git create sockets, including the unix sockets confined to the write roots below.
 (allow system-socket)
 (allow ipc-posix-sem)
+; ipc-posix-shm lets Python's multiprocessing and other shared-memory users run; it reaches only memory the tests make.
 (allow ipc-posix-shm)
 (allow pseudo-tty)
 
@@ -62,7 +64,8 @@
 (deny job-creation)
 (deny appleevent-send)
 
-; Credentials stay unreadable.
+; Credentials stay unreadable. These denies match canonical paths, so a symlinked ~/.ssh is not covered; with no
+; network the impact is low.
 (deny file-read*
   (subpath (string-append (param "REAL_HOME") "/.config/gh"))
   (subpath (string-append (param "REAL_HOME") "/.ssh"))

@@ -26,6 +26,8 @@ GUARD_HOOKS = ("hooks/shell_guard.py", "hooks/read_gate.py", "hooks/gate_rules.p
 LOOP_FILES = ("hooks/hooks.json", "hooks/hook_end.py", "hooks/hook_start.py")
 LOOP_DIRECTORIES = ("loop/", "skills/improvement-loop-setup/")
 HOOKS_DIRECTORY = "hooks/"
+AGENT_DIRECTORIES = ("agents/", "codex/agents/")
+CI_DIRECTORY = ".github/"
 MCP_FILE = ".mcp.json"
 LSP_FILE = ".lsp.json"
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
@@ -103,8 +105,22 @@ def path_reason(status: str, path: str) -> str | None:
         return f"changes the improvement loop's own file {path}"
     if path.startswith(HOOKS_DIRECTORY) or name in (MCP_FILE, LSP_FILE):
         return f"changes a hook, MCP or LSP registration {path}"
+    if path.startswith(AGENT_DIRECTORIES):
+        return f"changes an agent definition {path}"
     if status == "D" and is_test_file(path):
         return f"deletes test file {path}"
+    return None
+
+
+def ci_block_reason(changed: list[tuple[str, str]]) -> str | None:
+    """Return the `blocked: ...` listing status when any changed path lies under the root `.github/`, else None.
+
+    `changed` holds (status, path) pairs from `parse_name_status`, which lists a rename's source too. CI files block
+    shipping rather than needing a manual merge: a workflow runs on push with the branch's token, before any merge.
+    """
+    for _status, path in changed:
+        if path.removeprefix("./").startswith(CI_DIRECTORY):
+            return f"blocked: changes CI configuration under {CI_DIRECTORY} ({path})"
     return None
 
 

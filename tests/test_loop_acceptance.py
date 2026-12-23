@@ -3077,12 +3077,21 @@ class ImproveShipSandboxTests(ImproveTestCase):
                 options.append(("--ro-bind", directory, directory))
         return options
 
+    @staticmethod
+    def common_git_dir_bind(repo):
+        """A80's one extra option: the common git directory of the user's checkout, a plain clone, bound read-only."""
+        common_dir = str((repo / ".git").resolve(strict=True))
+        return ("--ro-bind", common_dir, common_dir)
+
     def expected_bwrap_options(self, worktree, tmp, private_home):
-        """A74's argv, in order: system directories, /dev, /proc, a fresh /tmp, the write set, then the flags."""
+        """A74's argv with A80's bind, in order.
+
+        System directories, /dev, /proc, a fresh /tmp, the read-only common git directory, the write set, the flags.
+        """
         binds = [("--bind", str(path.resolve()), str(path.resolve())) for path in (worktree, tmp, private_home)]
         return [*self.expected_system_options(), ("--dev", "/dev"), ("--proc", "/proc"), ("--tmpfs", "/tmp"),
-                *binds, ("--unshare-net",), ("--unshare-pid",), ("--unshare-ipc",), ("--new-session",),
-                ("--die-with-parent",)]
+                self.common_git_dir_bind(self.repo), *binds, ("--unshare-net",), ("--unshare-pid",), ("--unshare-ipc",),
+                ("--new-session",), ("--die-with-parent",)]
 
     def assertBwrapRun(self, call):
         tmp, private_home = Path(call["env"]["TMPDIR"]), Path(call["env"]["HOME"])
@@ -3227,7 +3236,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
             with self.subTest(platform=platform_name):
                 # Given
                 sandbox = self.new_sandbox()
-                self.build_world(sandbox)
+                repo, _ = self.build_world(sandbox)
                 fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
 
                 # When
@@ -3247,11 +3256,21 @@ class ImproveShipSandboxTests(ImproveTestCase):
                               and Path(call["command"][0]).name == "git"]
                 self.assertTrue(python_checks, f"no preflight ran the test interpreter with -c pass: {commands}")
                 self.assertTrue(git_checks, f"no preflight ran git --version: {commands}")
+                expected_options = runs[0]["argv"][:-len(runs[0]["command"])]
+                if platform_name == "linux":
+                    expected_options = self.without_common_git_dir_bind(expected_options, repo)
                 for check in (python_checks[0], git_checks[0]):
-                    self.assertPreflightUsesTheBuilder(check, runs[0])
+                    self.assertPreflightUsesTheBuilder(check, runs[0], expected_options)
 
-    def assertPreflightUsesTheBuilder(self, check, run_call):
-        """Same option shape as the test run, over fresh directories of the preflight's own that exist."""
+    def without_common_git_dir_bind(self, arguments, repo):
+        """The test run's bwrap options minus A80's bind, which the preflight lacks because it has no repository."""
+        options, bind = self.bwrap_options(arguments), self.common_git_dir_bind(repo)
+        self.assertEqual(options.count(bind), 1, arguments)
+        options.remove(bind)
+        return [argument for option in options for argument in option]
+
+    def assertPreflightUsesTheBuilder(self, check, run_call, expected_options):
+        """The expected options' exact shape, over fresh directories of the preflight's own that exist."""
         # The spec doesn't say where the preflight's directories live, only that they are its own.
         check_tmp = check["env"]["TMPDIR"]
         self.assertIsNotNone(check_tmp)
@@ -3262,8 +3281,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
         self.assertGreaterEqual(len(own), 3, check["argv"])
         existed = {path: check["paths_exist"].get(path) for path in own}
         self.assertTrue(all(existed.values()), existed)
-        self.assertEqual(option_shape(check["argv"][:-len(check["command"])]),
-                         option_shape(run_call["argv"][:-len(run_call["command"])]))
+        self.assertEqual(option_shape(check["argv"][:-len(check["command"])]), option_shape(expected_options))
 
     def test_given_git_or_python_failing_in_the_sandbox_when_shipping_then_the_preflight_exits_2_naming_it(self):
         # A74: a tool installed under a hidden path fails the preflight loudly. The stub fails any sandboxed command

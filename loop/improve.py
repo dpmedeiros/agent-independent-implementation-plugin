@@ -52,6 +52,8 @@ MISSING = object()
 UNREADABLE = object()
 NOT_CONFIGURED = "improvement loop not configured; run install.py"
 EXIT_MISSING_TOOLS = 2
+EXIT_AGENT_SESSION = 2
+AGENT_SESSION_REFUSAL = "run `improve ship` in your own terminal; it pushes, and agent sessions must not push"
 SHIP_TEST_PROFILE = PLUGIN_ROOT / "loop" / "ship-tests.sb"
 EXIT_WORKER_RUNNING = 3
 
@@ -257,13 +259,29 @@ def require_private_text_free(checkout: Path, branch: str, head: str) -> None:
         raise ShipFailure(f"blocked: privacy ({', '.join(hits)})")
 
 
+def changed_files(checkout: Path, base: str, head: str) -> list[tuple[str, str]]:
+    """Return the (status, path) pairs changed from base to head, renames detected. A rename lists both paths."""
+    listing = run_inspection(checkout, "diff", "--no-color", "--name-status", "-M", base, head,
+                             failure="could not list the changed files")
+    return privacy.parse_name_status(listing)
+
+
+def require_no_ci_changes(checkout: Path, head: str) -> None:
+    """Raise ShipFailure with the `blocked: ...` status when the change from origin/main to head touches `.github/`.
+
+    A workflow runs on push with the branch's token, so this check must come before any push.
+    """
+    base = run_step(checkout, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
+    status = privacy.ci_block_reason(changed_files(checkout, base, head))
+    if status:
+        raise ShipFailure(status)
+
+
 def merge_reason(checkout: Path, head: str) -> str | None:
     """Return why the change from origin/main to head needs a manual merge, or None. Renames are detected."""
     base = run_step(checkout, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
-    listing = run_inspection(checkout, "diff", "--no-color", "--name-status", "-M", base, head,
-                             failure="could not list the changed files")
     diff_text = run_inspection(checkout, "diff", "--no-color", "-M", base, head, failure="could not read the diff")
-    changed = privacy.parse_name_status(listing)
+    changed = changed_files(checkout, base, head)
     return privacy.manual_merge_reason(
         changed, diff_text, protected_paths(checkout, base), deny_regressions(checkout, base, head, changed)
     )
@@ -390,6 +408,7 @@ def branch_status(repo: Path, branch: str) -> str:
     head = common.quarantine_ref(repo, branch)
     try:
         require_private_text_free(repo, branch, head)
+        require_no_ci_changes(repo, head)
         reason = merge_reason(repo, head)
     except ShipFailure as failure:
         return str(failure)
@@ -661,6 +680,17 @@ def ship_test_environment(base: Mapping[str, str], tmp: Path, home: Path) -> dic
     return environment
 
 
+def git_common_dir(worktree: Path) -> Path:
+    """Return the absolute common git directory of the user's repository, which the linked ship worktree points to.
+
+    This runs trusted git in the worktree git itself created, before any branch code runs.
+    """
+    result = common.git_output(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not result:
+        raise ShipFailure("could not find the repository's git directory")
+    return Path(result)
+
+
 def run_tests(run: ShipRun) -> None:
     """Run both unittest discovery patterns in the OS sandbox when the repo has tests/. A run that finds no tests
     passes."""
@@ -668,12 +698,13 @@ def run_tests(run: ShipRun) -> None:
         return
     real_home = Path(os.environ.get("HOME") or Path.home())
     environment = ship_test_environment(os.environ, run.tmp, run.home)
+    common_dir = git_common_dir(run.worktree)
     try:
         for pattern in ((), ("-p", "*_test.py")):
             # The preflight checks this same resolved interpreter inside the sandbox.
             command = [os.path.realpath(sys.executable), "-B", "-m", "unittest", "discover", "-s", "tests", *pattern]
             wrapped = sandboxed_command(sys.platform, command, run.worktree, run.tmp, run.home, real_home,
-                                        SHIP_TEST_PROFILE)
+                                        SHIP_TEST_PROFILE, git_common_dir=common_dir)
             run_test_command(wrapped, command, run.worktree, environment)
     finally:
         shutil.rmtree(environment["GH_CONFIG_DIR"], ignore_errors=True)
@@ -746,6 +777,7 @@ def import_and_prepare(repo: Path, branch: str, quarantined: str) -> tuple[str, 
         version = prepare_branch(repo, branch)
         reason = merge_reason(repo, head)
         require_private_text_free(repo, branch, head)
+        require_no_ci_changes(repo, head)
         record_published(repo, branch, common.git_output(repo, "rev-parse", "--verify", quarantined), pending=True)
         # A plain push fails rather than replace a same-named branch already on the origin. Every push in ship passes
         # --no-follow-tags, so push.followTags can't publish a tag that only exists locally.
@@ -928,9 +960,11 @@ def finish_merged(repo: Path, branch: str, marketplace: Path, merged: PullReques
 
 def ship_ready(repo: Path, branch: str, marketplace: Path) -> Outcome:
     """Ship a quarantined branch: scan it, check it has no PR, create, prepare and push it with a pending
-    published.json entry, open its pull request and maybe merge it. The scan comes before any gh call names it."""
+    published.json entry, open its pull request and maybe merge it. The scan and the `.github/` block come before
+    any gh call names the branch, and the block is checked again on the rebased branch before it is pushed."""
     quarantined = common.quarantine_ref(repo, branch)
     require_private_text_free(repo, branch, quarantined)
+    require_no_ci_changes(repo, quarantined)
     existing = pull_requests(repo, branch)
     if existing:
         raise ShipFailure(f"unexpected existing PR for an unpublished branch: {existing[0].url}")
@@ -1112,6 +1146,10 @@ def main(arguments: list[str]) -> int:
     if arguments not in ([], ["ship"]):
         print("usage: improve [ship]", file=sys.stderr)
         return 2
+    if arguments == ["ship"] and os.environ.get("CLAUDECODE"):
+        # Without this, an agent could push through `improve`, around the managed deny on `git push`.
+        print(AGENT_SESSION_REFUSAL, file=sys.stderr)
+        return EXIT_AGENT_SESSION
     config = common.load_config()
     if config is None:
         print(NOT_CONFIGURED, file=sys.stderr)
