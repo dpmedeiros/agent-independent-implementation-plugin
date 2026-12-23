@@ -20,7 +20,7 @@ execution:
     a provider accepts a job. For exports and restores, acceptance only queues work.
     Two customers retried after we reported success too early. The provider also
     handles inline previews, which finish immediately. We have no trials for a fix.
-  max_turns: 4
+  max_turns: 6
   timeout_seconds: 120
   allowed_tools: [Read]
 runs: 2

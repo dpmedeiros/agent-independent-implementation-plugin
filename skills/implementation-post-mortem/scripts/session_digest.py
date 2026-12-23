@@ -68,6 +68,7 @@ class Session:
     items: list[Item] = field(default_factory=list)
 
     def add_entry(self, line, entry):
+        entry = unwrap_queued_message(entry)
         time = parse_time(entry.get("timestamp"))
         prefix = f"L{line} {time:%H:%M:%S}" if time else f"L{line}"
         kind = entry.get("type")
@@ -93,8 +94,8 @@ class Session:
         if waited >= GAP_SECONDS:
             self.gaps += 1
             self.add_item(f"{prefix} gap: {waited} seconds", DropOrder.ESSENTIAL)
-        self.started = self.started or time
-        self.ended = time
+        self.started = min(self.started or time, time)
+        self.ended = max(self.ended or time, time)
 
     def add_user(self, prefix, entry):
         content = object_at(entry, "message").get("content")
@@ -191,6 +192,23 @@ def text_of(content):
 def is_human(entry):
     injected = entry.get("isMeta") or entry.get("isCompactSummary")
     return not injected and object_at(entry, "origin").get("kind", "human") == "human"
+
+
+def unwrap_queued_message(entry):
+    """Return a message queued while the agent worked as a user entry, and any other entry unchanged."""
+    attachment = object_at(entry, "attachment")
+    text = text_of(attachment.get("prompt"))
+    if entry.get("type") != "attachment" or attachment.get("type") != "queued_command" or not text:
+        return entry
+
+    typed_as_prompt = attachment.get("commandMode", "prompt") == "prompt"
+    return {
+        "type": "user",
+        "timestamp": entry.get("timestamp"),
+        "isMeta": entry.get("isMeta") or attachment.get("isMeta") or not typed_as_prompt,
+        "origin": object_at(entry, "origin") | object_at(attachment, "origin"),
+        "message": {"content": text},
+    }
 
 
 def parse_time(value):

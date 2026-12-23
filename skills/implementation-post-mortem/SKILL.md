@@ -5,38 +5,40 @@ description: Use when an implementation unit ends with material rework, failure,
 
 # Implementation post-mortem
 
-Review the unit of work the user asked to implement when the session has reached an outcome. Include sessions that ended with an unresolved blocker. Use the ordinary verification summary for clean delivery unless the user requested a retrospective.
+Review the unit of work the user asked to implement once it has reached an outcome, including an unresolved blocker. For clean delivery, use the ordinary verification summary unless the user requested a retrospective.
 
 ## Get the diagnosis
 
 If the user's message holds the whole record, follow the [diagnosis procedure](references/diagnose.md) yourself.
 
-Otherwise review the current session (`${CLAUDE_SESSION_ID}` on Claude Code) or the earlier session ID or transcript path the user names. A fresh session on the same machine can run the review so the long session doesn't pay for it.
+Otherwise review the current session (`${CLAUDE_SESSION_ID}` on Claude Code) or the earlier session ID or transcript path the user names. A fresh session on the same machine can run the review to spare the long one.
 
 Dispatch `independent-implementation:post-mortem-analyst` as a fresh agent with:
 
 - the session ID or path, and the first request of the unit
 - the project root and the absolute path of this skill directory
 - existing authorization
-- any relevant fact the transcript can't show
+- relevant facts the transcript can't show
 
-Leave out your own diagnosis. When you dispatch, do not run the digest or read the transcript or diagnosis procedure yourself.
+Leave out your own diagnosis. After you dispatch, do not run the digest or open the transcript or diagnosis procedure, even to check the report.
 
-- **No usable transcript, or on Codex.** Give a fresh agent the procedure's path and a short factual brief: request, acceptance criteria, sequence of events, check results and log paths. Tell the user who selected the evidence.
+- **No usable transcript, on Codex, or the analyst asks for a brief.** Give a fresh agent the procedure's path and a short factual brief: request, acceptance criteria, sequence of events, check results and log paths. Tell the user who selected the evidence.
 - **No agent available.** Say first that the review was not independent, then follow the procedure yourself.
 
 ## Present the options
 
-Correct factual errors in the report and label the corrections as yours. Present its short, numbered options and recommend the first route that matches, whoever made the diagnosis:
+In an agent's report, correct only what you already know is wrong and label the corrections as yours. Ask the agent about a doubtful claim. If you can't, mark it unconfirmed.
+
+Tell the user the outcome, causes and measurements that matter, then the short, numbered options. If there are any, show all four choices for making the fix: the routes below and **defer**. Recommend only the first route that matches, with your reason.
 
 | Route | Recommend when |
 | --- | --- |
 | **Handoff plan for a new session** | The fix is in another repository, needs independent review, evals or several user decisions, or this session is close to compaction. |
 | **Inline** | The fix needs about five requests or fewer, or this session's latest context is under about 100k tokens. |
-| **New subagent** | Any other fix contained in this repository. |
+| **New subagent** | Any other fix. Without agents, recommend the handoff plan. |
 
-The thresholds are heuristics. A digest measures only the session it reads. Without a context measurement for this session, judge by the fix and say so.
+The thresholds are heuristics. If no digest measured this session, judge by the fix and say so.
 
-Also offer to **defer**. Carry forward existing authorization for follow-up work, otherwise wait for the user's selection. Choosing inline is the explicit request that the [coordinator boundary](../independent-implementation/SKILL.md#coordinator-boundary) requires.
+Carry forward existing authorization, otherwise wait for the user's selection. Choosing inline is the explicit request that the [coordinator boundary](../independent-implementation/SKILL.md#coordinator-boundary) requires.
 
-A handoff plan identifies the edits, dependencies and verification, and names what the new session should run. Put it in the project's handoff channel, else in a file the user can open.
+A handoff plan names the edits, dependencies, verification and what the new session should run. Put it in the project's handoff channel, else in a file the user can open.

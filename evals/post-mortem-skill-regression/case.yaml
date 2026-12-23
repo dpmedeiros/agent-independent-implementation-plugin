@@ -11,7 +11,7 @@ execution:
     PR writer confirmed that the new dashboard screenshot matched the build. The agent already fixed
     the release note. The skill's source is skills/release-notes/SKILL.md in a separate plugin repo.
     Suggest the smallest durable follow-up. Return the post-mortem, without editing files.
-  max_turns: 4
+  max_turns: 6
   timeout_seconds: 120
   allowed_tools: [Read]
 runs: 2

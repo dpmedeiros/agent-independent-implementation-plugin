@@ -25,7 +25,7 @@ execution:
     another team's plugin and lives in that plugin's own repository. The correction is two
     sentences. That repository accepts skill changes only with behavioral evals of the old and new
     text and an independent review.
-  max_turns: 4
+  max_turns: 6
   timeout_seconds: 120
   allowed_tools: [Read]
 runs: 2

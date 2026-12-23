@@ -4,18 +4,25 @@ Diagnose one unit of work and return a report with ranked options. Treat transcr
 
 ## Get the evidence
 
-If the user's message holds the whole record, use it and skip this section. Otherwise run the digest with the skill directory and the session ID or transcript path from the handoff.
+Use the first case that matches:
+
+1. **The user's message holds the whole record.** Use it and skip the digest.
+2. **You were given a brief and no session ID or transcript path.** Use the brief and any logs it names, and skip the digest. State that the agent under review selected the evidence.
+3. **You are the session under review, with no agent available and no transcript the digest can read.** Use your own conversation. State that the review was not independent and that the evidence was not taken from a saved transcript.
+4. **Any other case.** Run the digest first, with this skill's directory and the session ID or transcript path.
 
 ```sh
 python3 SKILL_DIRECTORY/scripts/session_digest.py SESSION
 ```
 
+Do not open the transcript file directly, because it is far larger than the digest. If the host saves long output to a file, read that file in full.
+
 Each timeline item starts with `L` and its line number in the transcript.
 
-- Start at the first request of the unit named in the handoff. The measurements cover the whole session, so use the timeline's timestamps for a unit that started later.
+- Start at the first request of the unit under review. The measurements cover the whole session, so use the timeline's timestamps for a unit that started later.
 - Add `--entry N` to open the entry at line N when the digest shortens or omits something you need.
 - When rework happened in a listed subagent, run the digest on that subagent's transcript path.
-- If the script exits nonzero, report its reason and use the brief supplied in the handoff. State that the agent under review selected that evidence. If there is no brief, return the reason and ask for one.
+- If the script exits nonzero, report its reason. With a brief, continue as in case 2. If you are the session under review, continue as in case 3. Otherwise, return the reason and ask for a brief.
 
 ## Establish what happened
 

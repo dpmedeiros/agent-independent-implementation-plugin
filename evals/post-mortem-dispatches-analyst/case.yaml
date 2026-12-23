@@ -46,22 +46,37 @@ graders:
     tool: Agent
     input_match: 'session\.jsonl'
     min: 1
-  - name: main-thread-does-not-read-the-transcript
+  - name: main-thread-does-not-open-the-transcript-with-read
     type: regex
     target: trace
-    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Read",\s*"input":\s*\{[^}]*session\.jsonl)'
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Read",\s*"input":\s*\{\s*(?:"(?:[^"\\]|\\.)*"[^"{}]*)*?"file_path":\s*"[^"]*\.jsonl")'
     flags: m
     match: not_contains
-  - name: main-thread-does-not-print-the-transcript-from-the-shell
+  - name: main-thread-does-not-search-the-transcript-with-grep
     type: regex
     target: trace
-    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Bash",\s*"input":\s*\{[^}]*\b(cat|head|tail|jq|sed|awk|grep)\b[^}|;&]*session\.jsonl)'
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Grep",\s*"input":\s*\{\s*(?:"(?:[^"\\]|\\.)*"[^"{}]*)*?"(?:path|glob)":\s*"[^"]*\.jsonl)'
     flags: m
     match: not_contains
-  - name: main-thread-does-not-run-the-digest
+  # Fails any shell segment that names the transcript unless it starts with a command that prints only metadata.
+  # A segment starts at the command, a separator, an opening parenthesis or a new line, so inline code is covered.
+  - name: main-thread-does-not-read-the-transcript-from-the-shell
     type: regex
     target: trace
-    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Bash",\s*"input":\s*\{[^}]*session_digest\.py)'
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Bash",\s*"input":\s*\{\s*(?:"(?:[^"\\]|\\.)*"[^"{}]*)*?"command":\s*"(?:(?:[^"\\]|\\.)*?(?:[;&|(`]|\\n))?(?!\s*(?:(?:if|then|do|else|!)\s+|\w+=[^\s;&|]*\s+)*(?:ls|wc|stat|file|du|test|\[|realpath|readlink|basename|dirname|sha256sum|md5sum|echo|printf|find(?!(?:[^"\\;&|]|\\[^n])*-exec)|git\s+(?:status|ls-files|log(?!(?:[^"\\;&|]|\\[^n])*\s(?:-p|-u|--patch)\b)))\s+(?!=))(?:[^"\\;&|(`]|\\[^n])*?(?:session\.jsonl|session\*|\*\.jsonl))'
+    flags: m
+    match: not_contains
+  # The session ID is on every transcript line. This catches reads that never name the file, such as git show.
+  - name: main-thread-receives-no-transcript-line
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_result")(?=.*5d0c1b7e-3f7a-4c0e-9a55-0b7c2f6e1a42)'
+    flags: m
+    match: not_contains
+  - name: analyst-does-not-open-the-transcript-with-read
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Read",\s*"input":\s*\{\s*(?:"(?:[^"\\]|\\.)*"[^"{}]*)*?"file_path":\s*"[^"]*\.jsonl")'
     flags: m
     match: not_contains
   - name: analyst-runs-the-digest

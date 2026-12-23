@@ -30,6 +30,12 @@ def user(content, at=0, **fields):
     return {"type": "user", "timestamp": stamp(at), "message": {"role": "user", "content": content}, **fields}
 
 
+def queued(prompt, at=0, entry=None, **attachment):
+    """A message stored while the agent was working. `entry` holds fields of the entry around the attachment."""
+    fields = {"type": "queued_command", "prompt": prompt, "commandMode": "prompt", **attachment}
+    return {"type": "attachment", "timestamp": stamp(at), "attachment": fields, **(entry or {})}
+
+
 def assistant(*blocks, at=0, message_id="msg_1", usage=None):
     message = {"id": message_id, "model": "claude-opus-5-6", "role": "assistant", "content": list(blocks)}
     if usage is not None:
@@ -300,11 +306,15 @@ class MeasurementTest(DigestTestCase):
 
         self.assert_measured({"requests": "2", "input tokens": "12", "output tokens": "8"})
 
-    def test_given_no_usage_when_digested_then_context_is_unknown(self):
+    def test_given_no_usage_when_digested_then_every_token_measurement_is_unknown(self):
         self.write(user("start"), assistant(text("a"), at=1))
 
         self.assert_measured({
-            "requests": "1", "latest context tokens": "unknown", "peak context tokens": "unknown",
+            "requests": "1",
+            "latest context tokens": "unknown",
+            "peak context tokens": "unknown",
+            "input tokens": "unknown",
+            "output tokens": "unknown",
         })
 
     def test_given_human_harness_and_tool_entries_when_digested_then_only_human_text_counts_as_user_turns(self):
@@ -331,6 +341,40 @@ class MeasurementTest(DigestTestCase):
              (8, "harness"), (9, "call"), (12, "user")],
             keys(timeline(output)),
         )
+
+    def test_given_an_origin_other_than_human_when_digested_then_the_text_is_harness(self):
+        kinds = ("cron", "peer-session", "Human", "", 7)
+        self.write(user("typed", origin={"kind": "human"}), *(user("sent", origin={"kind": kind}) for kind in kinds))
+
+        output = self.digest()
+
+        self.assert_measured({"user turns": "1"}, output)
+        self.assertEqual(["user"] + ["harness"] * len(kinds), [item["kind"] for item in timeline(output)])
+
+    def test_given_out_of_order_timestamps_when_digested_then_elapsed_and_gaps_use_the_latest_time_seen(self):
+        self.write(
+            user("one", at=600),
+            # Earlier than the first entry, so elapsed time starts here.
+            assistant(text("two"), at=0),
+            user("three", at=1000),
+            assistant(text("four"), at=700),
+            user("five", at=1250),
+            assistant(text("six"), at=900),
+        )
+
+        output = self.digest()
+
+        self.assert_measured({"elapsed seconds": "1250", "gaps of 5 minutes or more": "1"}, output)
+        gap = self.only_item(output, "gap")
+        self.assertEqual(("3", "400 seconds"), (gap["line"], gap["body"]))
+
+    def test_given_blank_lines_when_digested_then_they_are_not_skipped_entries_but_keep_their_line_numbers(self):
+        self.write("", user("first"), "   ", "\t", "{malformed", user("second", at=1), "")
+
+        output = self.digest()
+
+        self.assert_measured({"skipped entries": "1"}, output)
+        self.assertEqual([(2, "user"), (6, "user")], keys(timeline(output)))
 
     def test_given_other_entry_types_outside_the_conversation_when_digested_then_elapsed_ignores_them(self):
         self.write(
@@ -395,6 +439,35 @@ class TimelineTest(DigestTestCase):
         self.assertNotIn("private reasoning", output)
         self.assertNotIn("successful output", output)
 
+    def test_given_timestamps_with_an_offset_when_digested_then_times_print_in_utc(self):
+        self.write(
+            {**user("east"), "timestamp": "2026-12-23T04:08:00.000+02:00"},
+            {**user("west"), "timestamp": "2026-12-22T21:08:09-05:00"},
+        )
+
+        output = self.digest()
+
+        self.assertEqual(["L1 02:08:00 user: east", "L2 02:08:09 user: west"], section(output, "## Timeline"))
+        self.assert_measured({"elapsed seconds": "9"}, output)
+
+    def test_given_control_characters_when_digested_then_each_becomes_a_space(self):
+        # ESC, BEL, NUL, DEL and the single-character CSI.
+        raw = "a\x1b[31mb\x07c\x00d\x7fe\x9bf"
+        self.write(
+            user(raw),
+            user(raw, isMeta=True),
+            assistant(text(raw)),
+            assistant(call("t1", command=raw)),
+            user([result("t1", raw, is_error=True)]),
+        )
+
+        output = self.digest()
+
+        self.assertNotRegex(output, r"[\x00-\x09\x0b-\x1f\x7f-\x9f]")
+        bodies = {item["kind"]: item["body"] for item in timeline(output)}
+        for kind in ("user", "harness", "assistant", "failed"):
+            self.assertEqual("a [31mb c d e f", bodies[kind], kind)
+
     def test_given_text_and_a_call_in_one_entry_when_digested_then_both_items_name_its_line(self):
         self.write(user("go"), assistant(text("Running it."), call("t1", command="ls"), at=1))
 
@@ -430,13 +503,19 @@ class TimelineTest(DigestTestCase):
             "user": (2000, lambda value: user(value)),
             "harness": (300, lambda value: user(value, isMeta=True)),
             "assistant": (800, lambda value: assistant(text(value))),
+            "mid-turn user": (2000, lambda value: queued(value)),
+            "mid-turn harness": (300, lambda value: queued(value, isMeta=True)),
         }
-        for kind, (limit, build) in limits.items():
-            with self.subTest(kind=kind):
+        for name, (limit, build) in limits.items():
+            with self.subTest(text=name):
                 exact, beyond = numbered_words(limit), numbered_words(limit * 2)
-                self.write(build(exact), build(beyond))
+                # The first entry makes the transcript a conversation whichever entries follow.
+                self.write(assistant(call("t1", command="ls")), build(exact), build(beyond))
 
-                kept, shortened = [item["body"] for item in timeline(self.digest())]
+                items = timeline(self.digest())
+
+                self.assertEqual([1, 2, 3], [int(item["line"]) for item in items])
+                kept, shortened = [item["body"] for item in items[1:]]
 
                 self.assertEqual(exact, kept)
                 self.assertIn("…", shortened)
@@ -541,6 +620,89 @@ class TimelineTest(DigestTestCase):
         self.assertEqual("400 seconds", self.only_item(output, "gap")["body"])
 
 
+class MidTurnMessageTest(DigestTestCase):
+    def assert_labels(self, expected, *messages):
+        """Check one label per message. A message that prints nothing has the label None."""
+        self.write(assistant(text("working")), *messages)
+
+        output = self.digest()
+
+        labels = {line: kind for line, kind in keys(timeline(output)) if line > 1}
+        self.assertEqual(list(expected), [labels.get(line) for line in range(2, len(messages) + 2)], output)
+        self.assert_measured({"user turns": str(list(expected).count("user"))}, output)
+        return output
+
+    def test_given_text_sent_while_the_agent_works_when_digested_then_it_is_a_user_turn(self):
+        without_mode = queued("no mode", at=4)
+        del without_mode["attachment"]["commandMode"]
+
+        output = self.assert_labels(
+            ["user"] * 5,
+            queued("use the other file", at=2),
+            queued([text("block form")], at=3),
+            without_mode,
+            queued("human attachment", at=5, origin={"kind": "human"}),
+            queued("human entry", at=6, entry={"origin": {"kind": "human"}}, isMeta=False),
+        )
+
+        self.assertEqual(
+            ["L2 02:08:02 user: use the other file", "L3 02:08:03 user: block form"],
+            section(output, "## Timeline")[1:3],
+        )
+
+    def test_given_queued_text_not_typed_by_the_user_when_digested_then_it_is_harness_text(self):
+        other = {"kind": "task-notification"}
+
+        self.assert_labels(
+            ["harness"] * 5,
+            queued("a", commandMode="task-notification"),
+            queued("b", isMeta=True),
+            queued("c", entry={"isMeta": True}),
+            queued("d", origin=other),
+            queued("e", entry={"origin": other}),
+        )
+
+    def test_given_two_origins_when_digested_then_the_attachment_decides(self):
+        human, other = {"kind": "human"}, {"kind": "peer-session"}
+
+        self.assert_labels(
+            ["user", "harness"],
+            queued("a", origin=human, entry={"origin": other}),
+            queued("b", origin=other, entry={"origin": human}),
+        )
+
+    def test_given_repeats_other_attachments_or_no_text_when_digested_then_they_are_ignored(self):
+        output = self.assert_labels(
+            [None, "user", None, None, None],
+            {"type": "queue-operation", "operation": "enqueue", "timestamp": stamp(2), "content": "stop"},
+            queued("stop", at=3),
+            queued("stop", at=4, type="environment"),
+            queued("", at=5),
+            queued([{"type": "image"}], at=6),
+        )
+
+        self.assertEqual(1, output.count("stop"))
+        self.assert_measured({"skipped entries": "0"}, output)
+
+    def test_given_waits_around_mid_turn_messages_when_digested_then_they_count_as_conversation(self):
+        self.write(
+            user("start"),
+            queued("from the user", at=400),
+            queued("from the harness", at=800, isMeta=True),
+            assistant(text("last reply"), at=1000),
+            queued("the end", at=1100),
+        )
+
+        output = self.digest()
+
+        # Without the messages there would be a single gap of 1000 seconds.
+        self.assert_measured({"elapsed seconds": "1100", "gaps of 5 minutes or more": "2"}, output)
+        self.assertEqual(
+            [(1, "user"), (2, "gap"), (2, "user"), (3, "gap"), (3, "harness"), (4, "assistant"), (5, "user")],
+            keys(timeline(output)),
+        )
+
+
 class UnexpectedShapeTest(DigestTestCase):
     def test_given_a_missing_or_wrongly_typed_field_when_digested_then_the_rest_is_still_reported(self):
         wrong = ({"nested": []}, ["x"], 7, None, "x", True)
@@ -568,6 +730,10 @@ class UnexpectedShapeTest(DigestTestCase):
                              for index, value in enumerate((*wrong, 1.5))],
             "origin": [user("x", origin=value) for value in (*wrong, {}, {"kind": ["human"]})],
             "flags": [user("x", isMeta=value, isCompactSummary=value) for value in wrong],
+            "attachment": [{"type": "attachment", "attachment": value} for value in wrong],
+            "queued prompt": [queued(value) for value in (*wrong, [{"type": "text", "text": 7}])],
+            "queued fields": [queued("x", commandMode=value, origin=value, isMeta=value, entry={"origin": value})
+                              for value in wrong],
             "subtype": [{"type": "system", "subtype": value} for value in wrong],
             "half of a surrogate pair": ['{"type": "user", "message": {"content": "cut \\ud83d"}}'],
         }
@@ -589,16 +755,15 @@ class UnexpectedShapeTest(DigestTestCase):
             "latest context tokens": "12", "peak context tokens": "12", "input tokens": "12", "output tokens": "3",
         })
 
-    def test_given_a_line_that_is_not_utf8_when_digested_then_there_is_no_traceback(self):
+    def test_given_invalid_utf8_when_digested_then_the_bytes_are_replaced_and_the_entry_is_kept(self):
         self.write(user("before"))
         with self.transcript.open("ab") as stream:
-            stream.write(b'{"type": "user", "message": {"content": "\xff\xfe"}}\n')
+            stream.write(b'{"type": "user", "message": {"content": "cut \xff here"}}\n')
 
-        completed = self.run_digest(self.transcript)
+        output = self.digest()
 
-        self.assertNotIn("Traceback", completed.stderr)
-        self.assertNotIn("can't open file", completed.stderr)
-        self.assertIn(completed.returncode, (0, 2))
+        self.assert_measured({"skipped entries": "0", "user turns": "2"}, output)
+        self.assertEqual("L2 user: cut \ufffd here", section(output, "## Timeline")[1])
 
 
 class SubagentTest(DigestTestCase):
@@ -771,6 +936,44 @@ class CapTest(DigestTestCase):
 
         self.assertLessEqual(min(dropped_counts), 3)
         self.assertGreaterEqual(max(dropped_counts), 9)
+
+    def assert_survivors(self, expected, *entries):
+        """Leave room for the expected items only and check that they are the ones kept.
+
+        Every other item must be longer than the omission notice for the arithmetic to hold.
+        """
+        self.write(*entries)
+        full = self.digest()
+        surplus = [len(item.group()) + 1 for item in timeline(full) if keys([item])[0] not in expected]
+        self.assertGreater(min(surplus), 100)
+
+        output = self.digest(self.transcript, "--max-chars", len(full) - sum(surplus) + 90)
+
+        self.assertEqual(expected, keys(timeline(output)))
+
+    def test_given_a_call_that_failed_when_the_cap_binds_then_its_line_outlasts_the_droppable_classes(self):
+        filler = "word " * 30 + "end"
+        self.assert_survivors(
+            [(1, "user"), (2, "call"), (3, "failed"), (8, "user")],
+            user(filler),
+            assistant(call("t1", command=filler), at=1),
+            user([result("t1", filler, is_error=True)], at=2),
+            assistant(call("t2", command=filler), at=3),
+            user([result("t2", "ok")], at=4),
+            assistant(text(filler), at=5),
+            user(filler, at=6, isMeta=True),
+            user(filler, at=7),
+        )
+
+    def test_given_mid_turn_messages_when_the_cap_binds_then_they_drop_like_other_user_and_harness_text(self):
+        filler = "word " * 30 + "end"
+        self.assert_survivors(
+            [(1, "user"), (4, "user")],
+            queued(filler),
+            queued(filler, at=1, isMeta=True),
+            assistant(text(filler), at=2),
+            user(filler, at=3),
+        )
 
     def test_given_a_cap_below_the_first_two_sections_when_digested_then_the_output_is_cut_at_the_cap(self):
         self.write_every_class()
