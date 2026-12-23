@@ -85,9 +85,9 @@ class EvaluationRunnerTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         *cases, budget = result.stdout.splitlines()
-        self.assertEqual(len(cases), 30)
+        self.assertEqual(len(cases), 37)
         self.assertCountEqual(cases, [f"{case['id']} {case['role']}" for case in CASES])
-        self.assertEqual(budget, "30 cases; 90 CLI invocations; minimum 2/3 per case")
+        self.assertEqual(budget, "37 cases; 111 CLI invocations; minimum 2/3 per case")
 
     def test_manifest_identifies_the_prompt_grader_cases_and_executed_fixture(self):
         stdout = codex_answer(json.dumps({"tests": GOOD_TESTS})).encode("utf-8")
@@ -650,13 +650,23 @@ DECISION_PAIRS = {
     "production-failure": ("fix", "fixer"),
     "mechanical-change": ("skip-additional-coverage", "none"),
     "conflict-resolution": ("assign-edit", "implementer"),
+    "new-flag-test-fails": ("assign-edit", "implementer"),
+    "link-check-stops-passing": ("rerun", "coordinator"),
+    "schema-check-stalls-again": ("investigate", "defect-investigator"),
+    "release-script-exits-midway": ("investigate", "defect-investigator"),
+    "user-assigns-diagnosis": ("investigate", "coordinator"),
+    "user-assigns-edit": ("assign-edit", "coordinator"),
+    "skill-wording-change": ("assign-edit", "implementer"),
 }
 ACTION_LABELS = [
     "reuse", "author", "record-baseline-limitation", "resolve-requirement", "parallel-authorship",
     "reject-and-route", "reject-evidence", "reverify", "renew-approval", "report-unverified-isolation",
-    "handoff", "fix", "skip-additional-coverage", "assign-edit",
+    "handoff", "fix", "skip-additional-coverage", "assign-edit", "rerun", "investigate",
 ]
-ROLE_LABELS = ["none", "acceptance-author", "coordinator", "owner", "both-test-authors", "fixer", "implementer"]
+ROLE_LABELS = [
+    "none", "acceptance-author", "coordinator", "owner", "both-test-authors", "fixer", "implementer",
+    "defect-investigator",
+]
 GATE_VALUES = ["ready", "pending"]
 DECISION_MISMATCH = ["decision differs from fixture expectations"]
 

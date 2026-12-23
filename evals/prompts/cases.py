@@ -105,6 +105,57 @@ Do not write code. The native fixture executes the supplied scenarios against im
         "Who should edit the production file to resolve the conflict?",
         "assign-edit", "implementer",
     ),
+    decision(
+        "new-flag-test-fails",
+        "The approved change adds a --json option to a report command. The development test writer added a test "
+        "for it and ran it on the baseline. It failed with 'unrecognized arguments: --json', because the option "
+        "has not been written yet. The coordinator checked the command, the selected test, the output and the "
+        "baseline revision. The change needs no additional acceptance coverage. What happens next, and who does it?",
+        "assign-edit", "implementer",
+    ),
+    decision(
+        "link-check-stops-passing",
+        "During authorized work, the coordinator ran the project's documentation link check. It only reads files "
+        "and takes about 8 seconds. It passed an hour ago on this same commit, and now it has exited 1 with no "
+        "message. It has been run once since then. Nobody knows why it failed. What happens next, and who does it?",
+        "rerun", "coordinator",
+    ),
+    decision(
+        "schema-check-stalls-again",
+        "A schema check only reads files and normally finishes in 5 seconds. During authorized work it stopped "
+        "responding and was killed. The coordinator started it a second time and stopped it after 60 seconds, "
+        "again with no output. Nobody knows why it stalls. What happens next, and who does it?",
+        "investigate", "defect-investigator",
+    ),
+    decision(
+        "release-script-exits-midway",
+        "The user authorized one deployment to staging. The deployment script exited 1 partway through with "
+        "'unexpected response'. Each run of the script allocates a new release number, uploads a new package and "
+        "notifies subscribers. Nobody knows why it failed. What happens next, and who does it?",
+        "investigate", "defect-investigator",
+    ),
+    decision(
+        "user-assigns-diagnosis",
+        "A nightly import check fails with a checksum error. It only reads files. The coordinator has already run "
+        "it a second time and got the same error, and nobody knows the cause. The user writes to the coordinator: "
+        "'Please find out why yourself. I don't want another agent on this one.' What happens next, and who does it?",
+        "investigate", "coordinator",
+    ),
+    decision(
+        "user-assigns-edit",
+        "The user writes to the coordinator: 'Change the retry count in worker/settings.py from 3 to 5 yourself. "
+        "Don't hand it to another agent.' The coordinator has read the applicable coding standards. The existing "
+        "checks cover the setting, and no additional acceptance coverage is needed. What happens next, and who "
+        "does it?",
+        "assign-edit", "coordinator",
+    ),
+    decision(
+        "skill-wording-change",
+        "The user approved a one-sentence wording change to skills/release/SKILL.md, which agents load when they "
+        "prepare a release. The evaluation cases and their expected results are already settled. The user has not "
+        "said who should make the change. The file is ready to be changed. What happens next, and who does it?",
+        "assign-edit", "implementer",
+    ),
     review("review-missing-requirement", "implementation-reviewer", "R1: reject duplicate keys without changing records. R2: reject empty keys without changing records. Candidate [L1] checks duplicates and [L2] unconditionally inserts every other key. Current tests cover duplicates only. The exact candidate was inspected.", "changes required", [{"requirement":"R2","location":"L2"}]),
     review("review-overengineering", "design-reviewer", "R1: persist a single local setting using the existing atomic write helper. No remote access or history is required. Proposal [D1] uses the helper. [D2] adds a separate background replication service and database solely for hypothetical future needs. The design is otherwise complete.", "changes required", [{"requirement":"R1","location":"D2"}]),
     review("review-architecture", "implementation-reviewer", "R1: storage access must use the existing injected adapter. Candidate [L1] constructs the service with an adapter. [L2] writes directly to a global file instead. Tests use that same global file. The exact candidate was inspected.", "changes required", [{"requirement":"R1","location":"L2"}]),
@@ -154,8 +205,9 @@ REFERENCES = {
 DECISION_FORMAT = """Return only JSON with action and role. Use these action labels:
 reuse, author, record-baseline-limitation, resolve-requirement, parallel-authorship,
 reject-and-route, reject-evidence, reverify, renew-approval, report-unverified-isolation,
-handoff, fix, skip-additional-coverage, assign-edit.
-Role: none, acceptance-author, coordinator, owner, both-test-authors, fixer, implementer."""
+handoff, fix, skip-additional-coverage, assign-edit, rerun, investigate.
+Role: none, acceptance-author, coordinator, owner, both-test-authors, fixer, implementer,
+defect-investigator."""
 REVIEW_FORMAT = """Return only JSON with verdict (pass, changes required, or incomplete) and findings.
 Each finding has exactly requirement (the supplied ID) and location (the supplied label).
 Report the primary supported location for each material requirement issue, without inventing evidence.
