@@ -30,9 +30,9 @@ The transcript is JSONL and can be very large. Never read it whole, and never lo
 
 ## 2. Diagnose
 
-Read `skills/implementation-post-mortem/SKILL.md` under `plugin_root`, and apply its "Establish what happened" and "Diagnose the causes" sections to this session. Trace each material problem to the earliest decision, instruction or condition the evidence supports, and identify the source file that holds that instruction.
+Read `skills/implementation-post-mortem/references/diagnose.md` under `plugin_root` in full with the Read tool, not just a search for headings. Apply only its "Establish what happened", "Diagnose the causes" and "Choose the remedies" sections to this session. Section 1 above replaces its "Get the evidence" section, so don't run a digest. Write no report: the note in section 5 is the output. Trace each material problem to the earliest decision, instruction or condition the evidence supports, and identify the source file that holds that instruction.
 
-To choose where a fix belongs, apply the placement guidance in the skill's "Offer follow-up options" section, including its rule that agent memory is never the fix. Don't present options and don't wait for a selection: the user has authorized acting on the findings, so the section's "carry forward existing authorization" clause applies. Nobody is attending this session.
+Agent memory is never the fix. Don't present options and don't wait for a selection: the user has authorized acting on the findings, and nobody is attending this session.
 
 ## 3. Decide
 

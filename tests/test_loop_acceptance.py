@@ -4519,6 +4519,38 @@ class PromptContentTests(unittest.TestCase):
             self.assertNotRegex(command, r"[|;&]|\$\(", "the check isn't one plain command")
 
 
+class PromptDiagnosisReferenceTests(unittest.TestCase):
+    """A96: prompt.md section 2 applies named sections of the post-mortem skill's diagnosis reference."""
+
+    REFERENCE = "skills/implementation-post-mortem/references/diagnose.md"
+    APPLIED = {"Establish what happened", "Diagnose the causes", "Choose the remedies"}
+
+    def setUp(self):
+        self.section = prompt_section(2)
+
+    def test_given_the_prompt_when_read_then_section_2_names_the_diagnosis_reference_and_it_exists(self):
+        self.assertIn(self.REFERENCE, self.section)
+        self.assertTrue((PLUGIN_ROOT / self.REFERENCE).is_file(), f"{self.REFERENCE} does not exist")
+
+    def test_given_the_section_names_the_prompt_quotes_when_looked_up_then_each_is_a_heading_in_the_reference(self):
+        quoted = set(re.findall(r'["\u201c]([A-Z][^"\u201c\u201d\n]*)["\u201d]', self.section))
+        headings = set(re.findall(r"(?m)^#+ (.+?)\s*$", (PLUGIN_ROOT / self.REFERENCE).read_text(encoding="utf-8")))
+        self.assertLessEqual(self.APPLIED, quoted, "section 2 doesn't quote every section it applies")
+        self.assertLessEqual(quoted, headings, f"section 2 quotes names that aren't headings in {self.REFERENCE}")
+
+    def test_given_the_prompt_when_read_then_the_references_evidence_section_is_not_followed(self):
+        excluding = [unit for unit in text_units(self.section) if "Get the evidence" in unit
+                     and (NEGATION.search(unit) or re.search(r"(?i)\b(replaces?|instead of|skip|ignore)\b", unit))]
+        self.assertTrue(excluding, 'section 2 doesn\'t say to leave out the "Get the evidence" section')
+
+    def test_given_the_prompt_when_read_then_it_says_itself_that_agent_memory_is_never_the_fix(self):
+        rules = [sentence for sentence in re.split(r"(?<=[.;:])\s+", self.section)
+                 if re.search(r"(?i)\bmemory\b", sentence) and NEGATION.search(sentence)]
+        self.assertTrue(rules, "section 2 doesn't say that agent memory is never the fix")
+        for rule in rules:
+            self.assertNotRegex(rule, r"(?i)skill's|its rule", "section 2 attributes the memory rule to the skill")
+
+
 class PromptReuseCheckTests(ImproveTestCase):
     """A89: the command prompt.md gives for the reuse rule shows a branch's own .github/ changes, both rename sides."""
 

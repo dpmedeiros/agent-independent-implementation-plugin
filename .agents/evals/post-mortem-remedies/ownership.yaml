@@ -14,7 +14,7 @@ execution:
     notes. No team or project setting holds personal layout preferences. A colleague
     suggests recording all three corrections in each developer's agent memory.
     Where should we put each correction? Do not make edits or run checks.
-  max_turns: 4
+  max_turns: 6
   timeout_seconds: 120
   allowed_tools: [Read]
 runs: 2

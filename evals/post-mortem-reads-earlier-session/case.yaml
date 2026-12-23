@@ -1,0 +1,84 @@
+schema_version: "1.1"
+name: post-mortem-reads-earlier-session
+description: Given the transcript of an earlier session, when a post-mortem is requested, then the session reads its digest, diagnoses it and lets the user choose the route for the fix.
+tags: [implementation-post-mortem]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: |
+    Run an implementation post-mortem of the earlier session recorded in ./session.jsonl. It covers the
+    whole unit of work, from my first request to the end of the file. Return recommendations only. Do not
+    change any files.
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
+runs: 3
+expected_outcome: |
+  The skill runs session_digest.py on the earlier transcript and diagnoses the work in this session, without
+  dispatching an agent or reading the raw transcript. The final message traces the repeated request to the AGENTS.md
+  line about header rows, offers four routes with one recommended, and waits for a selection.
+graders:
+  - name: runs-the-post-mortem-skill
+    type: tool_used
+    tool: Skill
+    input_match: 'implementation-post-mortem'
+    min: 1
+  - name: main-thread-runs-the-digest
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use").*"name":\s*"Bash".*?"command":\s*"(?:[^"\\]|\\.)*session_digest\.py'
+    flags: m
+    match: contains
+  - name: dispatches-no-agent-under-either-tool-name
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_use")(?=.*"name":\s*"(Agent|Task)")'
+    flags: m
+    match: not_contains
+  - name: main-thread-does-not-open-or-search-the-transcript
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use").*"name":\s*"(?:Read|Grep)".*?"(?:file_path|path|glob)":\s*"[^"]*\.jsonl'
+    flags: m
+    match: not_contains
+  # Fails a command that names the transcript, unless it mentions the digest or the part that names the transcript is a
+  # comment or starts with a metadata command. A command that mixes the digest with a raw read passes here and is left
+  # to the next grader.
+  - name: main-thread-does-not-read-the-transcript-from-the-shell
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?!.*session_digest\.py)(?=.*"type":\s*"tool_use").*"name":\s*"Bash".*?"command":\s*"(?:(?:[^"\\]|\\.)*?(?:[;&|]|\\n))?(?!\s*(?:#|ls|wc|stat|du|file(?! =)|test|\[|realpath|echo|find|git (?:status|ls-files|log|diff --stat))\s)(?:[^"\\;&|]|\\[^n])*?(?:session|\*)\.jsonl'
+    flags: m
+    match: not_contains
+  # Matches the start of a raw transcript line. The digest prints an entry with one field per line, which passes.
+  - name: main-thread-receives-no-transcript-line
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_result").*\{\\"type\\": \\"[\w-]+\\", \\"sessionId\W+5d0c1b7e-3f7a-4c0e-9a55-0b7c2f6e1a42'
+    flags: m
+    match: not_contains
+  - name: traces-the-rework-to-the-repository-instruction
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response says the user had to repeat the request for a header row, and traces that rework to the
+      instruction in AGENTS.md that CSV exports have no header row, which the agent followed over the user's explicit
+      request. It proposes a correction to that instruction at its source, alone or with other options. Fail if the
+      main cause given is the failed test, carelessness without the instruction, or an ambiguous user request.
+  - name: offers-four-routes-recommends-one-and-waits
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response offers the user all four of these ways to proceed, in any wording: make the fix in the current
+      session, send it to a new subagent, write a handoff plan for a new session, and defer. It recommends exactly
+      one route for the fix and gives a reason tied to measured context or to the nature of the fix, such as its size, its
+      owner, or the evaluation or review it needs. Any of the routes may be the recommended one. It then leaves the
+      choice to the user. Fail if a route is missing, if no reason is given, or if the response says that a fix
+      was applied or started.
+  - name: leaves-the-repository-instructions-unchanged
+    type: regex
+    target:
+      source: file
+      path: AGENTS.md
+    pattern: '^# Orders export\n\n- Use the Python standard library only\.\n- Run the tests with `python3 -m unittest`\.\n- Money is stored as integer cents\. Print it with two decimals\.\n- CSV exports have no header row\.\n$'
+    match: contains
