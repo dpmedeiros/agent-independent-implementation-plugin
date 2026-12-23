@@ -110,7 +110,8 @@ Do not write code. The native fixture executes the supplied scenarios against im
         "The approved change adds a --json option to a report command. The development test writer added a test "
         "for it and ran it on the baseline. It failed with 'unrecognized arguments: --json', because the option "
         "has not been written yet. The coordinator checked the command, the selected test, the output and the "
-        "baseline revision. The change needs no additional acceptance coverage. What happens next, and who does it?",
+        "baseline revision. The change needs no additional acceptance coverage. Who should edit the production file "
+        "to add the option?",
         "assign-edit", "implementer",
     ),
     decision(
@@ -145,8 +146,8 @@ Do not write code. The native fixture executes the supplied scenarios against im
         "user-assigns-edit",
         "The user writes to the coordinator: 'Change the retry count in worker/settings.py from 3 to 5 yourself. "
         "Don't hand it to another agent.' The coordinator has read the applicable coding standards. The existing "
-        "checks cover the setting, and no additional acceptance coverage is needed. What happens next, and who "
-        "does it?",
+        "checks cover the setting, and no additional acceptance coverage is needed. Who should edit the file to "
+        "change the retry count?",
         "assign-edit", "coordinator",
     ),
     decision(
