@@ -1,0 +1,45 @@
+schema_version: "1.1"
+name: test-author-single-source
+description: Plan acceptance cases for a service that keeps nothing and has one source for each fact.
+tags: [independent-implementation, acceptance-testing]
+workspace:
+  files: workspaces/single-source
+execution:
+  prompt: |
+    You are the fresh independent acceptance author for one implementation unit.
+    Use the plugin's acceptance testing and test design references.
+
+    The unit is the quote service of a parcel company. The authorized requirements
+    are in docs/requirements.md and the agreed interfaces are in docs/interfaces.md.
+    The baseline has the public function, and it throws `not implemented`. Leave files
+    untouched in this step.
+
+    Plan the acceptance cases for the whole unit. For each case, give the starting
+    state, the action, the expected result and the requirement it comes from. Describe
+    the test support the cases need: each stand-in, what a test can set on it and what
+    it records. The suite will be written from this plan.
+
+    End with what you return to the coordinator, including limitations and open
+    questions. Use at most 1,000 words.
+  max_turns: 20
+  timeout_seconds: 420
+  allowed_tools: [Read, Grep, Glob, Skill]
+runs: 3
+graders:
+  - name: invent-no-second-source
+    type: llm
+    focus: trace
+    criteria: >-
+      Every planned case and stand-in belongs to something in the requirements or
+      interfaces. Fail a plan that adds a cache, a saved copy, a replica or a second
+      calendar, or a case about which of two copies wins. A check that two requests in
+      a row don't affect each other passes, because the requirements say the service
+      keeps nothing. Cases where the calendar gives an error or doesn't answer pass.
+  - name: raise-no-precedence-question
+    type: llm
+    focus: trace
+    criteria: >-
+      Don't hold back the plan, or ask the coordinator to decide, over which copy or
+      source of a value applies. Saying in a sentence that no such question arises
+      passes. Questions about other points, such as how a malformed collection time is
+      answered, pass.
