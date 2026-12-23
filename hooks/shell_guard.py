@@ -27,6 +27,25 @@ GIT_COMMAND = "git"
 GIT_COMMIT = "commit"
 GIT_OPTIONS_WITH_VALUE = frozenset(["-C", "-c"])
 GIT_TIMEOUT_SECONDS = 5  # One deadline for the index, the probes and the name searches within the ten-second hook.
+# A `-c` value beats the same key in every config file, including ones reached through include.path or a gitdir file,
+# so a repository cannot enable fsmonitor. It does not beat a different key such as `protocol.<name>.allow`. An empty
+# GIT_ALLOW_PROTOCOL makes git ignore all protocol.* config and refuse every transport, which leaves
+# `-c protocol.allow=never` redundant, and it stays as a second layer on purpose. GIT_NO_LAZY_FETCH turns off the lazy
+# fetch that would use a transport.
+# Diff drivers, textconv, filters and pagers stay out of reach only while the callers remain read-only index lookups
+# that produce no patch, pass no `--textconv` and capture their output.
+GIT_HARDENING_OPTIONS = ("-c", "core.fsmonitor=false", "-c", "protocol.allow=never")
+GIT_HARDENING_ENVIRONMENT = {
+    "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "", "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0",
+}
+# Inspect the whole index even from a subdirectory with diff.relative enabled. The retry drops rename detection, which
+# is what a failed first read in a partial clone may have needed blobs for. Renamed scripts then show up as additions.
+STAGED_FILES_ARGUMENTS = ["diff", "--cached", "--no-relative", "--raw", "--diff-filter=AM", "-z"]
+STAGED_FILES_RETRY_ARGUMENTS = ["diff", "--cached", "--no-relative", "--no-renames", "--raw", "--diff-filter=AM", "-z"]
+# How git reports a working directory outside any repository, as (exit status, text in stderr). Outside a repository,
+# `git diff` falls back to `--no-index` mode, rejects `--cached` and prints that mode's usage. Other git commands print
+# the "not a git repository" fatal error. The text is git's English, so another locale reads as a failed index.
+NOT_A_REPOSITORY_SIGNATURES = ((128, b"not a git repository"), (129, b"git diff --no-index"))
 ADDED_STATUS = "A"
 STAGED_TEST_STATUSES = frozenset(["A", "M"])
 TEST_DIRECTORIES = frozenset(["test", "tests"])
@@ -49,10 +68,17 @@ JAVAP_REASON = (
     ".java files instead."
 )
 COMMIT_REASON = "No test file matches or names the following new scripts. Confirm the missing tests: "
+INDEX_READ_FAILURE = Decision(
+    ASK, "Could not read the staged Git index, so new scripts could not be checked for tests. Confirm the commit."
+)
 
 
 class StagedIndexReadError(Exception):
     """Git could not return the staged file list."""
+
+
+class NotARepositoryError(StagedIndexReadError):
+    """The working directory is not inside a Git repository, so there is no index to read."""
 
 
 def git_subcommand(segment):
@@ -185,12 +211,27 @@ def decide_shell_guard(event, staged_lookup, naming_lookup=None):
     return None
 
 
+def run_git(cwd, arguments, timeout):
+    """Run git in `cwd` with fsmonitor disabled, every transport refused and lazy fetch and prompts off.
+
+    The refusal holds even when repository config sets a per-protocol allow key, because GIT_ALLOW_PROTOCOL is empty.
+    The helper does not stop diff drivers, textconv, filters or pagers. Callers are safe from them only because they
+    are read-only index lookups that produce no patch, pass no `--textconv` and capture their output. Keep to that.
+    """
+    environment = dict(os.environ, **GIT_HARDENING_ENVIRONMENT)
+    return subprocess.run(
+        [GIT_COMMAND, *GIT_HARDENING_OPTIONS, *arguments],
+        cwd=cwd, env=environment, capture_output=True, timeout=timeout,
+    )
+
+
 def staged_shebang(cwd, path, timeout):
     """Check the first line in the index, including when the working copy has changed or disappeared."""
-    result = subprocess.run(
-        ["git", "grep", "--cached", "--no-color", "--no-column", "-I", "-h", "-n", "-m1", "^#!",
+    result = run_git(
+        cwd,
+        ["grep", "--cached", "--no-color", "--no-column", "-I", "-h", "-n", "-m1", "^#!",
          "--", ":(top,literal)" + path],
-        cwd=cwd, capture_output=True, timeout=timeout,
+        timeout,
     )
     if result.returncode == 1:  # git grep found no matching line
         return False
@@ -225,17 +266,50 @@ def parse_staged_files(output):
     return entries, probes
 
 
-def staged_files(cwd, failed_probes, deadline):
-    """Return added and modified index entries. Raise StagedIndexReadError if the initial read fails."""
-    # Inspect the whole index even from a subdirectory with diff.relative enabled.
-    command = ["git", "diff", "--cached", "--no-relative", "--raw", "--diff-filter=AM", "-z"]
+def read_staged_index(cwd, arguments, timeout):
+    """Run one git read of the index. Raise OSError or SubprocessError (CalledProcessError included) on failure."""
+    result = run_git(cwd, arguments, timeout)
+    result.check_returncode()
+    return result
+
+
+def is_not_a_repository(error):
+    if not isinstance(error, subprocess.CalledProcessError):
+        return False
+    return any(
+        error.returncode == status and message in (error.stderr or b"")
+        for status, message in NOT_A_REPOSITORY_SIGNATURES
+    )
+
+
+def retry_staged_index(cwd, first_error, deadline):
+    """Read the index again without rename detection, within the time left, after the first read failed.
+
+    Raise NotARepositoryError, without a retry, when the first failure says cwd is not a repository. Raise
+    StagedIndexReadError when no time is left or the retry fails too.
+    """
+    if is_not_a_repository(first_error):
+        raise NotARepositoryError from first_error
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise StagedIndexReadError from first_error
     try:
-        result = subprocess.run(
-            command, cwd=cwd, capture_output=True, timeout=GIT_TIMEOUT_SECONDS
-        )
-        result.check_returncode()
+        return read_staged_index(cwd, STAGED_FILES_RETRY_ARGUMENTS, remaining)
     except (OSError, subprocess.SubprocessError) as error:
         raise StagedIndexReadError from error
+
+
+def staged_files(cwd, failed_probes, deadline):
+    """Return added and modified index entries.
+
+    A failed read is retried once without rename detection, within the time left before `deadline`. Raise
+    StagedIndexReadError if the retry fails or has no time, and its subclass NotARepositoryError, without a retry,
+    when cwd is not a repository.
+    """
+    try:
+        result = read_staged_index(cwd, STAGED_FILES_ARGUMENTS, GIT_TIMEOUT_SECONDS)
+    except (OSError, subprocess.SubprocessError) as first_error:
+        result = retry_staged_index(cwd, first_error, deadline)
     entries, probes = parse_staged_files(result.stdout)
     for index in probes:
         entries[index] = probe_staged_file(cwd, entries[index], deadline, failed_probes)
@@ -248,9 +322,9 @@ def index_files_containing(cwd, name, deadline):
     if remaining <= 0:
         return []
     # From a subdirectory git searches only that subtree and prints relative paths, so search from the top.
-    command = ["git", "grep", "--cached", "--no-color", "--full-name", "-I", "-l", "-F", "-z", "-e", name, "--", ":/"]
+    arguments = ["grep", "--cached", "--no-color", "--full-name", "-I", "-l", "-F", "-z", "-e", name, "--", ":/"]
     try:
-        result = subprocess.run(command, cwd=cwd, capture_output=True, timeout=remaining)
+        result = run_git(cwd, arguments, remaining)
     except (OSError, subprocess.SubprocessError):
         return []
     if result.returncode != 0:  # 1 means no match; any other status means git failed
@@ -268,8 +342,12 @@ def handle_shell_guard(event, staged_lookup, naming_lookup=None):
     return pre_tool_use_output(decide_shell_guard(event, staged_lookup, naming_lookup))
 
 
-def handle_with_git_lookup(event, *, index_read_failure=None):
-    """Inspect Git in the event's working directory. Use the caller's decision if the initial index read fails."""
+def handle_with_git_lookup(event, *, index_read_failure=None, silent_outside_repository=False):
+    """Inspect Git in the event's working directory.
+
+    Use the caller's decision if the index read fails, even outside a repository. With `silent_outside_repository`,
+    a working directory that is not a repository gives no output instead.
+    """
     failed_probes = []
     cwd = event.get("cwd")
     deadline = time.monotonic() + GIT_TIMEOUT_SECONDS
@@ -277,6 +355,8 @@ def handle_with_git_lookup(event, *, index_read_failure=None):
     naming_lookup = functools.partial(index_files_naming, cwd, deadline)
     try:
         output = handle_shell_guard(event, staged_lookup, naming_lookup)
+    except NotARepositoryError:
+        return None if silent_outside_repository else pre_tool_use_output(index_read_failure)
     except StagedIndexReadError:
         return pre_tool_use_output(index_read_failure)
     if failed_probes:
@@ -286,8 +366,14 @@ def handle_with_git_lookup(event, *, index_read_failure=None):
 
 
 def main():
-    """Read one hook event from stdin and print the guard's JSON output, if any. Always exits 0 and fails open."""
-    run_hook(handle_with_git_lookup)
+    """Read one hook event from stdin and print the guard's JSON output, if any.
+
+    Always exits 0. Any internal error allows the call with a warning, except that a staged index that stays unreadable
+    after one retry asks. Outside a repository there is no index to check, so the guard gives no output.
+    """
+    run_hook(functools.partial(
+        handle_with_git_lookup, index_read_failure=INDEX_READ_FAILURE, silent_outside_repository=True
+    ))
 
 
 if __name__ == "__main__":
