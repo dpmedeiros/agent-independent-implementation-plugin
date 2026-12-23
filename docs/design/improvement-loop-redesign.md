@@ -1851,6 +1851,23 @@ The third review led to these:
 - **R1-52. `show` makes the control characters of a diff visible** (`^M`) instead of removing them, except newline and
   tab. Ship's reports indent the lines after the first, so test output can't pass for another branch's outcome.
 
+The fourth review led to these:
+
+- **R1-53. A name a dismissed item holds isn't imported again**, by the rule R1-48 gives for published names. Dismissing
+  a `gone` item clears its change, so an old number can't hold back a new item that has the same branch.
+- **R1-54. The test sandbox's paths are resolved once, before any branch code runs**, and each later run in the same
+  sandbox refuses to start if one of them has become a link or another directory.
+- **R1-55. JSON is parsed strictly for the manual-merge check**: the file's exact bytes, with no surrounding characters
+  removed beyond JSON's own white space, and without `NaN` or `Infinity`. Anything else doesn't parse.
+- **R1-56. A changed path that matches a manifest's path, or `.claude-plugin`, except for letter case** needs a manual
+  merge, whatever it holds.
+- **R1-57. A renamed test merges by itself only within its directory and to a name that default test discovery imports.**
+  Any other move of a test needs a manual merge.
+- **R1-58. The privacy scan reads root commits, and ship's rebase drops merges**, whatever the user's git settings say.
+  The loop's git calls ignore replace refs and never fetch missing objects on demand.
+- **Not covered.** A branch that adds a file under `.github/` in one commit and removes it in a later one ships, since
+  the branch as pushed changes nothing there and ship squashes it. The checks' git calls have no time or size limit.
+
 ### Release 2: session selection, read-only
 
 - **Files.** New `loop/sessions.py` (transcript discovery, `scan.json`, activity, repos, commits, attribution,
