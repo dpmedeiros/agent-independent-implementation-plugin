@@ -57,7 +57,7 @@ When changing how a session diagnoses its own work, run the [own session case](p
 When changing how the post-mortem reads an earlier session, the session digest or its use, run the [earlier session case](post-mortem-reads-earlier-session/case.yaml). It checks that the session runs the digest and diagnoses the work itself.
 When changing when the post-mortem uses a separate agent, the analyst or its handoff, run the [analyst dispatch case](post-mortem-dispatches-analyst/case.yaml). Run all three cases when changing how the skill chooses between these paths. Each needs at least two successes in three trials, using the plugin runner commands below.
 
-When changing which findings block a review or how findings are resolved, run the [review blocking case](../.agents/evals/review-blocking/case.yaml) with the same replay procedure.
+When changing which findings block a review or how findings are resolved, run the [review blocking case](../.agents/evals/review-blocking/case.yaml) and the [case for reviews after the round limit](../.agents/evals/review-blocking/after-the-limit.yaml) with the same replay procedure.
 
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.

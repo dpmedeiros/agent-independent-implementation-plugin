@@ -11,4 +11,4 @@ Check that the proposal covers authorized requirements and acceptance criteria. 
 
 ## Limit repeat design critique
 
-Limit antagonistic design reviews, where an agent actively looks for flaws in a proposal, to two runs per design. Use the first run for the critique and the second, if needed, to check revisions. Agent reviewers can keep raising new findings on later passes. If material findings remain after the second run, leave the review gate pending and bring them to the approver, who [chooses the disposition](review.md#resolve-findings-and-re-review). Security reviews are exempt from this limit and follow their own completion criteria.
+Limit antagonistic design reviews, where an agent actively looks for flaws in a proposal, to two runs per design. Use the first run for the critique and the second, if needed, to check revisions. Agent reviewers can keep raising new findings on later passes. After the second run, fix the open blocking findings in the proposal and apply the [rule at the round limit](review.md#resolve-findings-and-re-review). Security reviews are exempt from this limit and follow their own completion criteria.
