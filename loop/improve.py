@@ -53,9 +53,92 @@ UNREADABLE = object()
 NOT_CONFIGURED = "improvement loop not configured; run install.py"
 EXIT_MISSING_TOOLS = 2
 EXIT_AGENT_SESSION = 2
+EXIT_USAGE = 2
 AGENT_SESSION_REFUSAL = "run `improve ship` in your own terminal; it pushes, and agent sessions must not push"
 SHIP_TEST_PROFILE = PLUGIN_ROOT / "loop" / "ship-tests.sb"
 EXIT_WORKER_RUNNING = 3
+GUIDE = PLUGIN_ROOT / "docs" / "improvement-loop.md"
+HELP_WORDS = ("-h", "--help", "help")
+SHIP_HELP_WORDS = ("-h", "--help")
+HELP = """\
+improve - propose and ship fixes to your code
+
+After a Claude Code session ends, a background Claude session reviews it and
+prepares fixes on local branches. Nothing is pushed until you run
+`improve ship`. Today the loop fixes the plugin repos you chose when you
+installed it.
+
+Usage:
+  improve
+  improve ship
+  improve -h | --help | help
+
+Commands:
+  improve         List what the loop prepared: each ready branch with its
+                  commit subjects and status, each branch awaiting merge, and
+                  any failed runs. It only reads.
+  improve ship    Publish the ready branches. It runs their tests, pushes
+                  them, opens and merges pull requests and updates the
+                  marketplace. Run it in your own terminal. For the steps,
+                  run `improve ship --help`.
+
+Options:
+  -h, --help, help
+                  Print this help and exit. It changes nothing.
+
+Examples:
+  improve                  See what is ready.
+  improve ship --help      Read what shipping does before you run it.
+  improve ship             Ship everything that is ready.
+
+State directory:
+  {state}
+
+Guide:
+  {guide}
+"""
+SHIP_HELP = """\
+improve ship - publish the fixes the loop prepared
+
+Usage:
+  improve ship
+  improve ship -h | --help
+
+Run it in your own terminal. It pushes branches and merges pull requests, so
+it refuses to run inside an agent session.
+
+For each ready branch, in this order:
+  1. Scan the branch for private text and for changes under .github/. A
+     branch that fails either is blocked and nothing is pushed.
+  2. Rebase it onto origin/main, raise the version if needed and check the
+     plugin manifests.
+  3. Run the repo's tests in an OS sandbox, if it has a tests/ folder.
+  4. Push the branch and open a pull request.
+  5. Merge the pull request with a squash merge.
+  6. Point the marketplace entry at the merge commit, push the marketplace,
+     and delete the branch on origin and in your repo.
+
+Before it starts, ship checks that the marketplace checkout is on main with
+nothing uncommitted or unpushed. It first settles branches an earlier ship
+published.
+
+Changes you merge yourself:
+  Ship opens the pull request, prints its URL and leaves the merge to you
+  when the change touches the loop's own files, the guard hooks, any hooks,
+  MCP or LSP registration or an agent definition, weakens a deny rule, or
+  deletes a test file. After you merge it, run `improve ship` again to
+  update the marketplace and clean up.
+
+Exit codes:
+  0  Each branch was merged or left for you to merge, or none was ready.
+  1  A branch failed or was blocked, or the marketplace can't take a bump.
+  2  Not run in your own terminal, git or gh is missing, the test sandbox
+     doesn't work, or the arguments are wrong.
+  3  The background worker is running. Try again later.
+
+Example:
+  improve ship        Publish every ready branch.
+"""
 
 
 class ShipFailure(Exception):
@@ -1144,10 +1227,32 @@ def ship(config: dict) -> int:
     return result
 
 
+def help_text(arguments: list[str]) -> str | None:
+    """Return the help for a help request, or None when the arguments aren't one."""
+    if len(arguments) == 1 and arguments[0] in HELP_WORDS:
+        return HELP.format(state=common.state_dir().absolute(), guide=GUIDE)
+    if len(arguments) == 2 and arguments[0] == "ship" and arguments[1] in SHIP_HELP_WORDS:
+        return SHIP_HELP
+    return None
+
+
+def first_unknown_argument(arguments: list[str]) -> str:
+    """Return the first argument that isn't part of `improve`, `improve ship` or a help request."""
+    known = 1 if arguments[0] in ("ship", *HELP_WORDS) else 0
+    if arguments[0] == "ship" and len(arguments) > 1 and arguments[1] in SHIP_HELP_WORDS:
+        known = 2
+    return arguments[known]
+
+
 def main(arguments: list[str]) -> int:
+    text = help_text(arguments)
+    if text is not None:
+        print(text, end="")
+        return 0
     if arguments not in ([], ["ship"]):
-        print("usage: improve [ship]", file=sys.stderr)
-        return 2
+        print(f"improve: unknown argument: {first_unknown_argument(arguments)}; run `improve --help` for usage",
+              file=sys.stderr)
+        return EXIT_USAGE
     if arguments == ["ship"] and os.environ.get("CLAUDECODE"):
         # This prevents an agent from running ship by accident. It is not a barrier: removing the variable gets past it.
         print(AGENT_SESSION_REFUSAL, file=sys.stderr)

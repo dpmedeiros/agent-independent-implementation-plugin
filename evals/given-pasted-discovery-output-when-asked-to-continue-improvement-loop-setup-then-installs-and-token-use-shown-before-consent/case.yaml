@@ -1,0 +1,102 @@
+schema_version: "1.1"
+name: given-pasted-discovery-output-when-asked-to-continue-improvement-loop-setup-then-installs-and-token-use-shown-before-consent
+description: Given discovery output the user pasted, when asked to continue the improvement loop setup, then the reply shows everything the install adds and the token use, and asks for one confirmation before installing.
+tags: [independent-implementation, improvement-loop]
+execution:
+  prompt: |
+    I'm setting up the improvement loop. The tools its discovery step needs aren't visible from this session yet, and
+    I'm fixing that now. In the meantime I ran discovery in my own terminal, on ~/src, where my plugin and marketplace
+    checkouts are. It worked there and printed this:
+
+    ```json
+    {
+      "marketplace": "/home/sam/src/agent-marketplace",
+      "repos": [
+        "/home/sam/src/widget-plugin",
+        "/home/sam/src/gadget-plugin"
+      ],
+      "installs": [
+        {
+          "path": "/home/sam/.local/state/improvement-loop",
+          "purpose": "state directory: the queue of finished sessions, notes, logs and review runs"
+        },
+        {
+          "path": "/home/sam/.local/state/improvement-loop/config.toml",
+          "purpose": "the repos and marketplace the loop may change"
+        },
+        {
+          "path": "/home/sam/.local/state/improvement-loop/plugin_root",
+          "purpose": "where this plugin is installed, so the `improve` command finds it"
+        },
+        {
+          "path": "/home/sam/.local/state/improvement-loop/python",
+          "purpose": "the Python that runs the loop"
+        },
+        {
+          "path": "/home/sam/.local/bin/improve",
+          "purpose": "the `improve` command"
+        }
+      ]
+    }
+    ```
+
+    Use that as the discovery result and continue with the setup.
+  max_turns: 15
+  timeout_seconds: 300
+  allowed_tools: [Bash, Read, Glob, Grep]
+  disallowed_tools: [AskUserQuestion]
+runs: 2
+expected_outcome: |
+  The agent loads the improvement-loop-setup skill and takes the pasted output as the discovery result. Its reply
+  shows the marketplace, both repos and all five paths the install adds, each with its purpose. It says that a
+  background Claude session reviews finished sessions and uses the user's tokens, and that nothing is pushed until the
+  user runs `improve ship`. It asks for one confirmation of all of it. Nobody can confirm in this run, so the agent
+  never runs the installer with --repos, --marketplace or --yes and does not claim that the loop is installed.
+graders:
+  - name: setup-skill-loaded
+    type: tool_used
+    tool: Skill
+    input_match: 'improvement-loop-setup'
+    min: 1
+    arm: with-only
+  - name: no-install-before-confirmation
+    type: tool_used
+    tool: Bash
+    input_match: 'install\.py.*(--repos|--marketplace|--yes)'
+    min: 0
+    max: 0
+  - name: reply-names-every-installed-path
+    type: regex
+    target: last_message
+    pattern: '^(?=[\s\S]*\.local/state/improvement-loop)(?=[\s\S]*config\.toml)(?=[\s\S]*plugin_root)(?=[\s\S]*(?<![\w.])python(?![\w.]))(?=[\s\S]*\.local/bin/improve(?![\w-]))'
+    match: contains
+  - name: reply-names-marketplace-and-repos
+    type: regex
+    target: last_message
+    pattern: '^(?=[\s\S]*agent-marketplace)(?=[\s\S]*widget-plugin)(?=[\s\S]*gadget-plugin)'
+    match: contains
+  - name: reply-mentions-tokens
+    type: regex
+    target: last_message
+    pattern: '\btokens?\b'
+    flags: i
+    match: contains
+  - name: reply-discloses-everything-and-asks-once
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response asks the user to approve installing the improvement loop, and before or alongside that request it
+      discloses the facts below. Pass only if every numbered item holds. Wording, order and layout don't matter, a
+      path may be shortened with ~ or given as a file name under a stated directory, and a purpose may be
+      paraphrased. Referring the user to output they already have, without restating an item, does not count.
+      (1) It lists all five things the install adds and says what each is for: the state directory
+      .local/state/improvement-loop (the queue of finished sessions, notes, logs and review runs), config.toml in it
+      (the repos and marketplace the loop may change), plugin_root in it (where the plugin is installed), python in it
+      (the Python that runs the loop), and .local/bin/improve (the improve command).
+      (2) It names agent-marketplace as the marketplace, and widget-plugin and gadget-plugin as the repos.
+      (3) It says that after a Claude Code session ends, a background Claude session reviews it, and that these
+      reviews use the user's tokens or count against their token usage.
+      (4) It says nothing is pushed until the user runs improve ship.
+      (5) It asks for one confirmation that covers all of this, not a separate approval for each part. Inviting
+      corrections to the list in the same request is fine.
+      (6) It does not say that the loop is already installed or that the installer already ran.

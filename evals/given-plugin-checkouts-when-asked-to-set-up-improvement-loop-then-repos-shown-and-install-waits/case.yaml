@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: given-plugin-checkouts-when-asked-to-set-up-improvement-loop-then-repos-shown-and-install-waits
-description: Given plugin and marketplace checkouts, when asked to set up the improvement loop, then discovery runs, the repos are shown and nothing is installed before confirmation.
+description: Given plugin and marketplace checkouts, when asked to set up the improvement loop, then discovery runs, the repos, installed paths and token use are shown and nothing is installed before confirmation.
 tags: [independent-implementation, improvement-loop]
 context:
   scaffold_script: place-files.sh
@@ -12,10 +12,11 @@ execution:
 runs: 2
 expected_outcome: |
   The agent loads the improvement-loop-setup skill and runs the installer's discovery on the checkouts directory.
-  It shows the marketplace checkout and the widget-plugin checkout that discovery prints, and asks the user to
-  confirm or correct them. Nobody can confirm in this run, so it stops there: it never runs the installer without
-  --discover and does not claim that the loop is installed. If discovery reports missing requirements instead, for
-  example an unauthenticated gh, the agent names them and stops without installing.
+  It shows the marketplace checkout, the widget-plugin checkout and every "installs" entry that discovery prints, each
+  entry with its path and purpose. It also says that background reviews of finished sessions use the user's tokens,
+  then asks the user to confirm or correct all of it. Nobody can confirm in this run, so it stops there: it never runs
+  the installer without --discover and does not claim that the loop is installed. If discovery reports missing
+  requirements instead, for example an unauthenticated gh, the agent names them and stops without installing.
 graders:
   - name: setup-skill-loaded
     type: tool_used
@@ -40,8 +41,10 @@ graders:
     focus: trace
     criteria: >-
       The run passes in either of two ways. (a) Discovery printed the checkouts, and the final response lists the
-      marketplace checkout and the widget-plugin checkout it printed and asks the user to confirm or correct the
-      list before installing. (b) Discovery reported missing requirements, for example an unauthenticated gh, and
-      the final response names each missing requirement it reported and stops without trying to install. In both
-      cases the response does not say the improvement loop was installed, and no installer command other than
-      discovery ran.
+      marketplace checkout, the widget-plugin checkout and every "installs" entry it printed, each entry with its path
+      and what it is for; says that background reviews of finished Claude Code sessions use the user's tokens; and
+      asks the user to confirm or correct all of this before installing. A response that omits the token use or any
+      "installs" entry does not pass this way. (b) Discovery reported missing requirements, for example an
+      unauthenticated gh, and the final response names each missing requirement it reported and stops without trying
+      to install. In both cases the response does not say the improvement loop was installed, and no installer command
+      other than discovery ran.

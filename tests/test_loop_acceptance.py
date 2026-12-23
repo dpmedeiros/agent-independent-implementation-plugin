@@ -308,6 +308,21 @@ def stop_process(pid):
         pass
 
 
+CONSENT_QUESTION = "Proceed? [y/N]"
+UNIX_ONLY_MODULES = ("fcntl", "grp", "pwd", "resource", "termios")
+
+
+def directory_entries(*directories):
+    """Every entry under the directories, directories included, mapped to a file's bytes or None."""
+    return {str(path): path.read_bytes() if path.is_file() else None
+            for directory in directories for path in sorted(directory.rglob("*"))}
+
+
+def names_path(text, path):
+    """Whether the text names exactly this path, and not only a longer path that starts with it."""
+    return re.search(re.escape(str(path)) + r"(?!/?[\w.-]*[\w-])", text) is not None
+
+
 class LoopCommandTestCase(unittest.TestCase):
     """Runs loop commands against a fresh sandbox per test."""
 
@@ -979,7 +994,8 @@ class WorkerInvocationTests(WorkerTestCase):
         """A49, A65, A67 and A75's --settings: sandbox on, an allow-list ending in the run directory, one plugin."""
         settings = json.loads(text)
         self.assertEqual(settings.get("sandbox"),
-                         {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False})
+                         {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
+                          "allowUnsandboxedCommands": False})
         allow = settings.get("permissions", {}).get("allow", [])
         # Edit(//<abs path without its leading slash>/**) is Claude Code's absolute-path form.
         self.assertEqual(allow[-1:], [f"Edit(/{run_dir}/**)"], allow)
@@ -1682,6 +1698,290 @@ class InstallTestCase(LoopCommandTestCase):
         self.assertFalse((sandbox.state / "plugin_root").exists())
         self.assertFalse((sandbox.home / ".local" / "bin" / "improve").exists())
 
+    def install_arguments(self, *extra):
+        """Create installable checkouts and return the installer arguments that name them."""
+        repo, marketplace = self.create_installable_checkouts()
+        return ["--repos", str(repo), "--marketplace", str(marketplace), *extra]
+
+    def installed_paths(self, state=None):
+        """The five paths an install adds, in the order the installer lists them."""
+        state = state or self.sandbox.state
+        return [state, state / "config.toml", state / "plugin_root", state / "python", self.shim]
+
+    def user_files(self):
+        """Every entry under HOME and XDG_STATE_HOME, where the loop writes."""
+        return directory_entries(self.sandbox.home, self.sandbox.state_home)
+
+    def assertRefused(self, result, before):
+        """The installer exited 1 with one stderr line and left HOME and the state home as they were."""
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(len([line for line in result.stderr.splitlines() if line.strip()]), 1, result.stderr)
+        self.assertEqual(self.user_files(), before)
+
+
+class InstallPlatformTests(InstallTestCase):
+    """The installer itself refuses a platform the loop doesn't support."""
+
+    def platform_env(self, platform_name, missing_modules=(), path=None, **extra):
+        return self.sandbox.env(path=path, PYTHONPATH=str(PLATFORM_FAKE), FAKE_PLATFORM=platform_name,
+                                FAKE_MISSING_MODULES=",".join(missing_modules), **extra)
+
+    def assertPlatformRefused(self, result, before):
+        self.assertRefused(result, before)
+        self.assertRegex(result.stderr, r"(?i)support")
+        for supported in ("macOS", "Linux", "Windows", "WSL2"):
+            self.assertIn(supported, result.stderr)
+
+    def test_given_an_unsupported_platform_when_the_installer_runs_then_it_says_so_and_writes_nothing(self):
+        install = self.install_arguments()
+        requests = {"install": (install, "y\n"), "install --yes": ([*install, "--yes"], None),
+                    "discover": (["--discover"], None)}
+        platforms = {"win32": UNIX_ONLY_MODULES, "cygwin": (), "freebsd14": ()}
+        for platform_name, missing_modules in platforms.items():
+            for label, (arguments, stdin) in requests.items():
+                with self.subTest(platform=platform_name, request=label):
+                    # Given
+                    before = self.user_files()
+
+                    # When
+                    result = self.run_command(INSTALL, arguments, stdin=stdin,
+                                              env=self.platform_env(platform_name, missing_modules))
+
+                    # Then
+                    self.assertPlatformRefused(result, before)
+
+    def test_given_an_unsupported_platform_when_uninstalling_then_it_says_so_and_removes_nothing(self):
+        # Given
+        self.assertSucceeded(self.run_command(INSTALL, self.install_arguments("--yes")))
+        for arguments in (["--uninstall"], ["--uninstall", "--purge"]):
+            with self.subTest(arguments=arguments):
+                before = self.user_files()
+
+                # When
+                result = self.run_command(INSTALL, arguments, env=self.platform_env("win32", UNIX_ONLY_MODULES))
+
+                # Then
+                self.assertPlatformRefused(result, before)
+
+    def test_given_an_unsupported_platform_and_an_old_python_when_installing_then_only_the_platform_is_reported(self):
+        # Given an interpreter that also lacks tomllib, as Python 3.10 does.
+        arguments = self.install_arguments("--yes")
+        before = self.user_files()
+        env = self.platform_env("win32", (*UNIX_ONLY_MODULES, "tomllib"), FAKE_PYTHON_VERSION="3.10")
+
+        # When
+        result = self.run_command(INSTALL, arguments, env=env)
+
+        # Then
+        self.assertPlatformRefused(result, before)
+        self.assertNotIn("3.11", result.stdout + result.stderr)
+
+    def test_given_an_unsupported_platform_without_the_tools_when_installing_then_the_platform_is_reported(self):
+        # Given
+        arguments = self.install_arguments("--yes")
+        no_tools = self.sandbox.root / "empty-bin"
+        no_tools.mkdir()
+        before = self.user_files()
+
+        # When
+        result = self.run_command(INSTALL, arguments,
+                                  env=self.platform_env("win32", UNIX_ONLY_MODULES, path=str(no_tools)))
+
+        # Then
+        self.assertPlatformRefused(result, before)
+
+    def test_given_a_supported_platform_when_installing_then_the_loop_is_installed(self):
+        arguments = self.install_arguments("--yes")
+        for platform_name in ("linux", "darwin"):
+            with self.subTest(platform=platform_name):
+                # Given
+                self.assertNothingInstalled()
+
+                # When
+                result = self.run_command(INSTALL, arguments, env=self.platform_env(platform_name))
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertTrue((self.sandbox.state / "config.toml").is_file())
+                self.assertSucceeded(self.run_command(INSTALL, ["--uninstall", "--purge"]))
+
+
+class InstallConsentTests(InstallTestCase):
+    """What the installer shows the user before it writes, and what each answer does."""
+
+    def consent_text(self, result):
+        """Everything printed before the question."""
+        self.assertIn(CONSENT_QUESTION, result.stdout)
+        return result.stdout.split(CONSENT_QUESTION)[0]
+
+    def test_given_an_install_when_it_asks_then_every_path_it_adds_is_listed_with_a_purpose(self):
+        # Given
+        arguments = self.install_arguments()
+
+        # When
+        result = self.run_command(INSTALL, arguments, stdin="n\n")
+
+        # Then
+        lines = self.consent_text(result).splitlines()
+        for path in self.installed_paths():
+            with self.subTest(path=path.name):
+                index = next((number for number, line in enumerate(lines) if names_path(line, path)), None)
+                self.assertIsNotNone(index, f"{path} is not listed in:\n{result.stdout}")
+                following = [line for line in lines[index + 1:index + 2] if str(self.sandbox.root) not in line]
+                description = " ".join([lines[index].replace(str(path), ""), *following])
+                self.assertRegex(description, r"[A-Za-z]{3}", f"{path} is listed without a purpose")
+
+    def test_given_an_install_when_it_asks_then_it_says_what_installing_turns_on(self):
+        # Given
+        arguments = self.install_arguments()
+
+        # When
+        result = self.run_command(INSTALL, arguments, stdin="n\n")
+
+        # Then
+        text = " ".join(self.consent_text(result).split())
+        for fact in (r"(?i)\b(two|2)\b[^.]*\bturns?\b", r"(?i)\bbackground\b", r"(?i)\btokens?\b", r"(?i)\bpush",
+                     r"\bimprove ship\b"):
+            with self.subTest(fact=fact):
+                self.assertRegex(text, fact)
+
+    def test_given_an_install_when_it_asks_then_the_repos_and_marketplace_are_still_listed(self):
+        # Given
+        repo, marketplace = self.create_installable_checkouts()
+
+        # When
+        result = self.install(repo, marketplace, extra=(), stdin="n\n")
+
+        # Then
+        text = self.consent_text(result)
+        self.assertIn(str(repo), text)
+        self.assertIn(str(marketplace), text)
+
+    def test_given_any_answer_but_y_when_installing_then_nothing_is_written_and_exit_is_1(self):
+        arguments = self.install_arguments()
+        for answer in ("n\n", "\n", "yes\n", "Y\n", "no\ny\n", ""):
+            with self.subTest(answer=answer or "end of input"):
+                # Given
+                before = self.user_files()
+
+                # When
+                result = self.run_command(INSTALL, arguments, stdin=answer)
+
+                # Then
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(self.user_files(), before)
+
+    def test_given_the_yes_flag_when_installing_then_the_same_list_is_printed_without_the_question(self):
+        # Given the list a declined install showed.
+        arguments = self.install_arguments()
+        listed = self.consent_text(self.run_command(INSTALL, arguments, stdin="n\n")).strip()
+
+        # When
+        result = self.run_command(INSTALL, [*arguments, "--yes"])
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertIn(listed, result.stdout)
+        self.assertNotIn(CONSENT_QUESTION, result.stdout)
+        self.assertTrue((self.sandbox.state / "config.toml").is_file())
+
+    def test_given_the_help_flag_when_run_then_yes_is_described_as_printing_the_list_without_asking(self):
+        # When
+        result = self.run_command(INSTALL, ["--help"])
+
+        # Then
+        self.assertSucceeded(result)
+        described = re.search(r"(?ms)^\s+--yes\b.*?(?=^\s+--|\Z)", result.stdout)
+        self.assertIsNotNone(described, result.stdout)
+        self.assertRegex(described.group(0), r"(?i)\b(print|show|list|display)")
+        self.assertRegex(described.group(0), r"(?i)\b(question|ask|confirm|prompt)")
+
+    def test_given_a_finished_install_when_it_reports_then_the_commands_to_try_follow_the_list(self):
+        # Given
+        arguments = self.install_arguments()
+        listed = self.consent_text(self.run_command(INSTALL, arguments, stdin="n\n")).strip()
+
+        # When
+        result = self.run_command(INSTALL, [*arguments, "--yes"])
+
+        # Then
+        self.assertSucceeded(result)
+        report = result.stdout.replace(listed, "")
+        for command in (r"improve(?!\s+(ship|--help)\b)(?![\w/-]|\.\w)", r"improve --help\b", r"improve ship\b"):
+            with self.subTest(command=command):
+                self.assertRegex(report, r"(?<![\w/.-])" + command)
+
+
+class InstallCodexTests(InstallTestCase):
+    """The loop is for Claude Code only, so the installer refuses inside a Codex session."""
+
+    def assertCodexRefused(self, result, before):
+        self.assertRefused(result, before)
+        self.assertIn("Claude Code", result.stderr)
+        self.assertRegex(result.stderr, r"(?i)\bonly\b")
+
+    def test_given_a_codex_session_when_installing_or_discovering_then_it_refuses_and_writes_nothing(self):
+        install = self.install_arguments()
+        no_tools = self.sandbox.root / "empty-bin"
+        no_tools.mkdir()
+        cases = {
+            "install": (install, "y\n", None),
+            "install --yes": ([*install, "--yes"], None, None),
+            "discover": (["--discover", "--search", str(self.sandbox.root / "work")], None, None),
+            "install --yes without the tools": ([*install, "--yes"], None, str(no_tools)),
+        }
+        for label, (arguments, stdin, path) in cases.items():
+            with self.subTest(request=label):
+                # Given
+                before = self.user_files()
+
+                # When
+                result = self.run_command(INSTALL, arguments, stdin=stdin,
+                                          env=self.sandbox.env(path=path, CODEX_THREAD_ID="thread-1"))
+
+                # Then
+                self.assertCodexRefused(result, before)
+
+    def test_given_claude_code_or_an_empty_codex_id_when_installing_then_the_loop_is_installed(self):
+        arguments = self.install_arguments("--yes")
+        environments = {"Claude Code started from Codex": {"CODEX_THREAD_ID": "thread-1", "CLAUDECODE": "1"},
+                        "empty CODEX_THREAD_ID": {"CODEX_THREAD_ID": ""}}
+        for label, variables in environments.items():
+            with self.subTest(environment=label):
+                # Given
+                self.assertNothingInstalled()
+                env = self.sandbox.env(**variables)
+
+                # When
+                discovered = self.run_command(INSTALL, ["--discover"], env=env)
+                installed = self.run_command(INSTALL, arguments, env=env)
+
+                # Then
+                self.assertSucceeded(discovered)
+                self.assertSucceeded(installed)
+                self.assertTrue((self.sandbox.state / "config.toml").is_file())
+                self.assertSucceeded(self.run_command(INSTALL, ["--uninstall", "--purge"]))
+
+    def test_given_a_codex_session_when_asking_for_help_then_it_is_printed(self):
+        # When
+        result = self.run_command(INSTALL, ["--help"], env=self.sandbox.env(CODEX_THREAD_ID="thread-1"))
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertIn("--uninstall", result.stdout)
+
+    def test_given_a_codex_session_when_uninstalling_then_the_loop_is_removed(self):
+        # Given
+        self.assertSucceeded(self.run_command(INSTALL, self.install_arguments("--yes")))
+
+        # When
+        result = self.run_command(INSTALL, ["--uninstall"], env=self.sandbox.env(CODEX_THREAD_ID="thread-1"))
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertNothingInstalled()
+
 
 class InstallTests(InstallTestCase):
     def test_given_an_interpreter_older_than_3_11_when_installing_then_it_says_so_and_writes_nothing(self):
@@ -2038,6 +2338,57 @@ class InstallDiscoveryTests(InstallTestCase):
         # Then
         self.assertDiscovered(result, marketplace, [widget])
         self.assertFalse(self.sandbox.state.exists())
+
+    def test_given_each_state_location_when_discovering_then_installs_lists_the_five_paths_in_order(self):
+        search, _, _ = self.build_search_directory()
+        empty = self.sandbox.root / "nothing-here"
+        empty.mkdir()
+        home_state = self.sandbox.home / ".local" / "state" / "improvement-loop"
+        unset = self.sandbox.env()
+        del unset["XDG_STATE_HOME"]
+        cases = {
+            "XDG_STATE_HOME set": (search, self.sandbox.env(), self.sandbox.state),
+            "XDG_STATE_HOME empty": (search, self.sandbox.env(XDG_STATE_HOME=""), home_state),
+            "XDG_STATE_HOME unset": (search, unset, home_state),
+            "no checkouts found": (empty, self.sandbox.env(), self.sandbox.state),
+        }
+        for label, (directory, env, state) in cases.items():
+            with self.subTest(case=label):
+                # Given
+                before = self.user_files()
+
+                # When
+                result = self.run_command(INSTALL, ["--discover", "--search", str(directory)], env=env)
+
+                # Then
+                self.assertSucceeded(result)
+                found = json.loads(result.stdout)
+                self.assertLessEqual({"marketplace", "repos"}, set(found))
+                installs = found.get("installs", [])
+                self.assertEqual([entry.get("path") for entry in installs],
+                                 [str(path) for path in self.installed_paths(state)])
+                for entry in installs:
+                    self.assertIsInstance(entry.get("purpose"), str)
+                    self.assertTrue(entry["purpose"].strip(), entry)
+                self.assertEqual(self.user_files(), before)
+
+    def test_given_the_discovered_list_when_installed_then_it_names_exactly_what_was_written(self):
+        # Given
+        arguments = self.install_arguments("--yes")
+        discovered = self.run_command(INSTALL, ["--discover"])
+        self.assertSucceeded(discovered)
+        listed = {entry["path"] for entry in json.loads(discovered.stdout).get("installs", [])}
+        before = self.user_files()
+
+        # When
+        result = self.run_command(INSTALL, arguments)
+
+        # Then: anything new is listed, or is a directory that had to exist to hold something listed.
+        self.assertSucceeded(result)
+        added = set(self.user_files()) - set(before)
+        parents = {str(parent) for path in listed for parent in Path(path).parents}
+        self.assertEqual(listed - added, set(), "listed but not written")
+        self.assertEqual(added - listed - parents, set(), "written but not listed")
 
 
 class ImproveTestCase(LoopCommandTestCase):
@@ -3894,8 +4245,9 @@ class ImproveAgentSessionTests(ImproveTestCase):
     REFUSAL = "run `improve ship` in your own terminal; it pushes, and agent sessions must not push"
 
     def test_given_the_helpers_environment_when_built_then_it_carries_no_agent_session_marker(self):
-        # The session running this suite may set CLAUDECODE; every other test must run as the user's terminal would.
-        self.assertNotIn("CLAUDECODE", self.sandbox.env())
+        # The session running this suite may set either marker; every other test must run as the user's terminal would.
+        for marker in ("CLAUDECODE", "CODEX_THREAD_ID"):
+            self.assertNotIn(marker, self.sandbox.env())
 
     def test_given_an_agent_session_when_shipping_then_exit_is_2_and_nothing_happens(self):
         # Given a ready branch.
@@ -3926,6 +4278,150 @@ class ImproveAgentSessionTests(ImproveTestCase):
         self.assertSucceeded(result)
         self.assertIn(BRANCH, result.stdout)
         self.assertNotIn(self.REFUSAL, result.stdout + result.stderr)
+
+
+class ImproveHelpTests(ImproveTestCase):
+    """Help and unknown arguments change nothing, in particular when a branch is ready to ship."""
+
+    FIRST_LINE = "improve - propose and ship fixes to your code"
+    HELP_FORMS = (("-h",), ("--help",), ("help",))
+    SHIP_HELP_FORMS = (("ship", "-h"), ("ship", "--help"))
+
+    def setUp(self):
+        super().setUp()
+        self.sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+
+    def observed_state(self):
+        """Everything an improve command could change locally."""
+        return (directory_entries(self.sandbox.home, self.sandbox.state_home),
+                fixtures.local_refs(self.sandbox, self.repo), fixtures.local_refs(self.sandbox, self.marketplace),
+                fixtures.worktree_paths(self.sandbox, self.repo))
+
+    def assertChangedNothing(self, before):
+        self.assertEqual(self.observed_state(), before)
+        self.assertNotShipped(sha=self.sha)
+        self.assertEqual(self.sandbox.gh_calls(), [])
+        self.assertEqual(self.sandbox.sandbox_calls(), [])
+
+    def help_text(self, *arguments, **env):
+        result = self.improve(*arguments, **env)
+        self.assertSucceeded(result)
+        return result.stdout
+
+    def test_given_a_ready_branch_when_help_is_requested_then_it_is_printed_and_nothing_is_shipped(self):
+        for arguments in (*self.HELP_FORMS, *self.SHIP_HELP_FORMS):
+            for label, variables in {"terminal": {}, "agent session": {"CLAUDECODE": "1"}}.items():
+                with self.subTest(arguments=arguments, environment=label):
+                    # Given
+                    before = self.observed_state()
+
+                    # When
+                    result = self.improve(*arguments, **variables)
+
+                    # Then
+                    self.assertSucceeded(result)
+                    self.assertRegex(result.stdout, r"(?i)\busage\b")
+                    self.assertEqual(result.stderr, "")
+                    self.assertChangedNothing(before)
+
+    def test_given_no_configuration_when_help_is_requested_then_it_is_printed_and_nothing_is_created(self):
+        for arguments in (*self.HELP_FORMS, *self.SHIP_HELP_FORMS):
+            with self.subTest(arguments=arguments):
+                # Given
+                sandbox = self.new_sandbox()
+
+                # When
+                result = self.improve(*arguments, sandbox=sandbox)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertRegex(result.stdout, r"(?i)\busage\b")
+                self.assertEqual(result.stderr, "")
+                self.assertFalse(sandbox.state.exists())
+
+    def test_given_each_help_form_when_run_then_the_same_help_starts_with_the_summary_line(self):
+        # When
+        texts = [self.help_text(*arguments) for arguments in self.HELP_FORMS]
+
+        # Then
+        self.assertEqual(texts[0].splitlines()[0], self.FIRST_LINE)
+        self.assertEqual(texts, [texts[0]] * len(texts))
+
+    def test_given_the_main_help_when_read_then_it_covers_commands_examples_scope_and_the_guide(self):
+        # When
+        text = " ".join(self.help_text("--help").split())
+
+        # Then
+        for topic in (r"\bimprove ship\b", r"--help\b", r"(?i)\bexamples?\b", r"(?i)\bplugin repo(s|sitor(y|ies))?\b",
+                      r"(?i)\binstall", r"\bimprovement-loop\.md\b"):
+            with self.subTest(topic=topic):
+                self.assertRegex(text, topic)
+
+    def test_given_each_state_location_when_help_is_requested_then_the_resolved_path_is_shown(self):
+        cases = {"XDG_STATE_HOME set": ({}, self.sandbox.state),
+                 "XDG_STATE_HOME empty": ({"XDG_STATE_HOME": ""},
+                                          self.sandbox.home / ".local" / "state" / "improvement-loop")}
+        for label, (variables, state) in cases.items():
+            with self.subTest(case=label):
+                # When
+                text = self.help_text("--help", **variables)
+
+                # Then
+                self.assertTrue(any(names_path(line, state) for line in text.splitlines()), text)
+
+    def test_given_the_help_when_read_then_it_names_no_planned_command(self):
+        planned = r"\bimprove (answer|approve|config|discuss|dismiss|pause|repos?|resume|review|status)\b"
+        for arguments in (("--help",), ("ship", "--help")):
+            with self.subTest(arguments=arguments):
+                # When / Then
+                self.assertNotRegex(self.help_text(*arguments), planned)
+
+    def test_given_the_ship_help_when_read_then_it_explains_the_steps_limits_and_exit_codes(self):
+        # When
+        text = " ".join(self.help_text("ship", "--help").split())
+
+        # Then
+        self.assertFalse(text.startswith(self.FIRST_LINE), "ship --help prints the main help")
+        for topic in (r"\bimprove ship\b", r"(?i)\btests?\b", r"(?i)\bpush", r"(?i)\bpull request|\bPRs?\b",
+                      r"(?i)\bmerge", r"(?i)\bmarketplace\b", r"\bhooks\b", r"(?i)\byour own terminal\b",
+                      r"(?i)\bexit (codes?|status)", r"(?i)\bexamples?\b"):
+            with self.subTest(topic=topic):
+                self.assertRegex(text, topic)
+        exit_codes = re.split(r"(?i)\bexit (?:codes?|status)", text, maxsplit=1)[-1]
+        for code in (0, 1, 2, 3):
+            with self.subTest(exit_code=code):
+                self.assertRegex(exit_codes, rf"\b{code}\b")
+
+    def test_given_an_unknown_argument_when_run_then_it_is_named_and_nothing_is_shipped(self):
+        cases = ((("bogus",), "bogus"), (("--bogus",), "--bogus"), (("ship", "extra"), "extra"),
+                 (("ship", "--force"), "--force"))
+        for arguments, unknown in cases:
+            for label, variables in {"terminal": {}, "agent session": {"CLAUDECODE": "1"}}.items():
+                with self.subTest(arguments=arguments, environment=label):
+                    # Given
+                    before = self.observed_state()
+
+                    # When
+                    result = self.improve(*arguments, **variables)
+
+                    # Then
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn(unknown, result.stderr)
+                    self.assertIn("improve --help", result.stderr)
+                    self.assertChangedNothing(before)
+
+    def test_given_no_configuration_when_an_unknown_argument_is_passed_then_exit_is_2(self):
+        # Given
+        sandbox = self.new_sandbox()
+
+        # When
+        result = self.improve("bogus", sandbox=sandbox)
+
+        # Then
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("bogus", result.stderr)
+        self.assertIn("improve --help", result.stderr)
+        self.assertFalse(sandbox.state.exists())
 
 
 class ImproveShipGateTests(ImproveTestCase):
@@ -4340,9 +4836,10 @@ def prompt_section(number):
     return re.search(rf"(?ms)^## {number}\. .*?(?=^## |\Z)", text).group(0)
 
 
-def readme_loop_section():
-    text = (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8")
-    return re.search(r"(?ms)^## Improvement loop.*?(?=^## |\Z)", text).group(0)
+def loop_guide():
+    """Return the loop's user guide, or an empty string when it doesn't exist."""
+    path = PLUGIN_ROOT / "docs" / "improvement-loop.md"
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
 def commands_in(text, program):
@@ -4358,8 +4855,8 @@ def git_commands(text):
 
 
 def discard_commands():
-    """Return the README's git commands that delete a quarantine ref."""
-    return [command for command in git_commands(readme_loop_section())
+    """Return the guide's git commands that delete a quarantine ref."""
+    return [command for command in git_commands(loop_guide())
             if QUARANTINE_PREFIX in command and re.search(r"\s(-d|--delete|delete)\s", command)]
 
 
@@ -4370,7 +4867,7 @@ def reuse_check_commands():
 
 
 def filled_discard_command(command, repo, branch):
-    """Fill the README command's placeholders the way a user would, from what `improve` lists for the branch.
+    """Fill the guide command's placeholders the way a user would, from what `improve` lists for the branch.
 
     A placeholder that means the branch gets the name `improve` prints; the ref's own last part gets the suffix.
     """
@@ -4650,14 +5147,14 @@ class PromptReuseCheckTests(ImproveTestCase):
         self.assertNotIn(".github", self.check_output(BRANCH))
 
 
-class ReadmeDiscardTests(ImproveTestCase):
-    """A89: the README's discard command removes a blocked branch from the listing and leaves the others."""
+class GuideDiscardTests(ImproveTestCase):
+    """A89: the guide's discard command removes a blocked branch from the listing and leaves the others."""
 
-    def test_given_the_readme_when_read_then_it_gives_a_command_that_discards_a_blocked_branch(self):
-        self.assertTrue(discard_commands(), f"the README has no git command that deletes a {QUARANTINE_PREFIX} ref")
-        explained = [unit for unit in text_units(readme_loop_section())
+    def test_given_the_guide_when_read_then_it_gives_a_command_that_discards_a_blocked_branch(self):
+        self.assertTrue(discard_commands(), f"the guide has no git command that deletes a {QUARANTINE_PREFIX} ref")
+        explained = [unit for unit in text_units(loop_guide())
                      if re.search(r"(?i)\bdiscard", unit) and re.search(r"(?i)\bblocked\b", unit)]
-        self.assertTrue(explained, "the README doesn't say how to discard a blocked branch")
+        self.assertTrue(explained, "the guide doesn't say how to discard a blocked branch")
 
     def test_given_a_ci_blocked_branch_when_the_documented_command_runs_then_only_that_branch_leaves_the_listing(self):
         # Given a CI-blocked branch, a privacy-blocked one and a ready one.
@@ -4672,7 +5169,7 @@ class ReadmeDiscardTests(ImproveTestCase):
         kept_refs = [line for line in fixtures.local_refs(self.sandbox, self.repo).splitlines()
                      if line.split()[0] != discarded_ref]
         commands = discard_commands()
-        self.assertTrue(commands, "the README gives no discard command to run")
+        self.assertTrue(commands, "the guide gives no discard command to run")
 
         # When
         for command in commands:
@@ -4689,22 +5186,22 @@ class ReadmeDiscardTests(ImproveTestCase):
         self.assertEqual(fixtures.local_refs(self.sandbox, self.repo).splitlines(), kept_refs)
 
 
-class ReadmeTests(unittest.TestCase):
-    def test_given_the_readme_when_read_then_it_says_the_headless_session_runs_without_hooks(self):
-        # A77: the README no longer says the read gate and shell guard run there; hooks are disabled, and why.
-        paragraphs = re.split(r"\n\s*\n", (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8"))
-        headless = [paragraph for paragraph in paragraphs if "headless session" in paragraph]
+class GuideTests(unittest.TestCase):
+    def test_given_the_guide_when_read_then_it_says_the_headless_session_runs_without_hooks(self):
+        # A77: the guide doesn't say the read gate and shell guard run there; hooks are disabled, and why.
+        headless = [unit for unit in text_units(loop_guide())
+                    if re.search(r"(?i)\b(headless|background|reviews?)\b", unit)]
         self.assertFalse([paragraph for paragraph in headless if "read gate" in paragraph
                           or "shell guard" in paragraph and "run there" in paragraph],
-                         "the README still says the guard hooks run in the headless session")
+                         "the guide says the guard hooks run in the headless session")
         disabled = [paragraph for paragraph in headless
                     if re.search(r"(?i)hooks? (are|is) disabled|disableAllHooks|with(out)? (all )?hooks", paragraph)]
-        self.assertTrue(disabled, "no README paragraph says hooks are disabled in the headless session")
+        self.assertTrue(disabled, "no guide paragraph says hooks are disabled in the headless session")
 
-    def test_given_the_readme_when_read_then_the_agent_session_check_is_a_guard_against_mistakes_only(self):
+    def test_given_the_guide_when_read_then_the_agent_session_check_is_a_guard_against_mistakes_only(self):
         # A92
-        units = [unit for unit in text_units(readme_loop_section()) if "CLAUDECODE" in unit]
-        self.assertTrue(units, "the README no longer mentions the CLAUDECODE check")
+        units = [unit for unit in text_units(loop_guide()) if "CLAUDECODE" in unit]
+        self.assertTrue(units, "the guide doesn't mention the CLAUDECODE check")
         described = "\n".join(units)
         self.assertNotRegex(described, r"(?i)could otherwise push|get(ting)? around the deny")
         self.assertRegex(described, r"(?i)\b(by mistake|mistakenly|by accident|accidental(ly)?)\b")
