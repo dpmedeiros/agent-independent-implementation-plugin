@@ -1,8 +1,9 @@
 """The refs the loop keeps in the user's repos: quarantine refs for prepared fixes, staging refs for a run's import.
 
 A prepared fix lives at refs/improvement-loop/quarantine/<repo directory name>/<suffix>, which nothing checks out. A
-review run first fetches the agent's branches into refs/improvement-loop/incoming/<run id>/<repo key>/<suffix>, which
-nothing else reads, and moves the accepted ones to quarantine refs in one `git update-ref --stdin` transaction.
+review run first fetches the branches its note names into
+refs/improvement-loop/incoming/<run id>/<repo key>/<suffix>, which nothing else reads, and moves the accepted ones to
+quarantine refs in one `git update-ref --stdin` transaction.
 A failed git read is None here, never "nothing found": a caller that reads None must leave what it knows alone.
 """
 
@@ -28,13 +29,24 @@ def listing(repo_path: Path, prefix: str) -> dict[str, str] | None:
     """Return {ref name without the prefix: sha} for the refs under a prefix ending in "/", or None when git failed.
 
     Git ends each name with a newline and allows other line separators, such as U+2028, inside one, so the output is
-    split on newlines only (R1-35).
+    split on newlines only (R1-35). A byte of a name that isn't UTF-8 comes back as a lone surrogate, so deleting the ref
+    by this name reaches the ref (R1-45); `is_plain_text` tells such a name apart.
     """
-    result = common.git(repo_path, "for-each-ref", "--format=%(objectname) %(refname)", prefix)
+    result = common.git_raw(repo_path, "for-each-ref", "--format=%(objectname) %(refname)", prefix)
     if result.returncode != 0:
         return None
-    entries = (line.split(" ", 1) for line in result.stdout.split("\n") if line)
+    text = result.stdout.decode("utf-8", errors="surrogateescape")
+    entries = (line.split(" ", 1) for line in text.split("\n") if line)
     return {name.removeprefix(prefix): sha for sha, name in entries}
+
+
+def is_plain_text(name: str) -> bool:
+    """Tell whether a ref name read by `listing` holds only characters that can be stored and printed."""
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def commits_ahead(repo_path: Path, sha: str) -> bool | None:
@@ -47,12 +59,13 @@ def commits_ahead(repo_path: Path, sha: str) -> bool | None:
 
 def read_repo(repo: Repo) -> dict[str, QuarantinedRef] | None:
     """Return {branch: its quarantine ref} for a configured repo, or None when its checkout, its base ref, its ref
-    listing or any commit count can't be read."""
+    listing or any commit count can't be read. A ref whose name isn't text is left out: the loop never makes one."""
     if not common.is_directory(repo.path) or ref_sha(repo.path, common.BASE_REF) is None:
         return None
     present = listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/")
     if present is None:
         return None
+    present = {suffix: sha for suffix, sha in present.items() if is_plain_text(suffix)}
     counted = {suffix: commits_ahead(repo.path, sha) for suffix, sha in present.items()}
     if None in counted.values():
         return None
@@ -81,12 +94,14 @@ def commit_date(repo_path: Path, sha: str) -> str | None:
 
 def update_refs(repo_path: Path, commands: list[str]) -> bool:
     """Apply `create`, `update` and `delete` commands in one `git update-ref --stdin` transaction. Return whether it
-    succeeded; a transaction that fails leaves every ref as it was."""
+    succeeded; a transaction that fails leaves every ref as it was. A name read by `listing` is written back byte for
+    byte."""
     if not commands:
         return True
     result = subprocess.run(
         ["git", "-C", str(repo_path), *common.HARDENING, "update-ref", "--stdin"],
-        input="".join(f"{line}\n" for line in commands), capture_output=True, text=True, errors="replace", check=False,
+        input="".join(f"{line}\n" for line in commands).encode("utf-8", errors="surrogateescape"),
+        capture_output=True, check=False,
     )
     return result.returncode == 0
 
@@ -94,10 +109,11 @@ def update_refs(repo_path: Path, commands: list[str]) -> bool:
 # Staging
 
 
-def stage(repo_path: Path, clone: Path, run_id: str, key: str) -> str | None:
-    """Fetch a run clone's auto-improve/* branches into the run's staging namespace. Return git's message when it
-    failed, else None. The clone is only a source: upload-pack runs there, and it runs no hooks."""
-    refspec = f"+refs/heads/{common.LOOP_BRANCH_PREFIX}*:{STAGING}/{run_id}/{key}/*"
+def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> str | None:
+    """Fetch one auto-improve/<suffix> branch of a run clone into the run's staging namespace. Return git's message
+    when it failed, else None. The caller passes only names it checked. The clone is only a source: upload-pack runs
+    there, and it runs no hooks."""
+    refspec = f"+refs/heads/{common.LOOP_BRANCH_PREFIX}{suffix}:{STAGING}/{run_id}/{key}/{suffix}"
     result = common.git(repo_path, "fetch", "--quiet", "--no-tags", str(clone), refspec)
     return None if result.returncode == 0 else result.stderr.strip() or "git fetch failed"
 

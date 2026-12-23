@@ -13,7 +13,11 @@ from loop import common, privacy
 
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
 # Manifest keys whose string values name files Claude Code runs or loads, and the prefix those values may use.
-EXTENSION_KEYS = ("hooks", "mcpServers", "lspServers")
+EXTENSION_KEYS = ("hooks", "mcpServers", "lspServers", "agents")
+# Manifest keys that only describe the plugin. A change to any other key may add something Claude Code loads or runs.
+DESCRIPTIVE_KEYS = ("name", "version", "description", "author", "homepage", "repository", "license", "keywords")
+REGULAR_FILE_MODES = ("100644", "100755")
+DIRECTORY_MODE = "040000"
 PLUGIN_ROOT_VARIABLE = "${CLAUDE_PLUGIN_ROOT}/"
 MISSING = object()
 UNREADABLE = object()
@@ -98,10 +102,86 @@ def merge_reason(checkout: Path, head: str) -> str | None:
 
 def merge_reason_over(checkout: Path, base: str, head: str, changed: list[tuple[str, str]]) -> str | None:
     """Return why the change from base to head needs a manual merge, given its changed files, or None."""
-    diff_text = run_inspection(checkout, "diff", "--no-color", "-M", base, head, failure="could not read the diff")
-    return privacy.manual_merge_reason(
-        changed, diff_text, protected_paths(checkout, base), deny_regressions(checkout, base, head, changed)
-    )
+    try:
+        # --text shows a file git would call binary, such as one with a NUL, so no removed line hides in it.
+        diff_text = run_inspection(checkout, "diff", "--no-color", "--text", "-M", base, head,
+                                   failure="could not read the diff")
+        return privacy.manual_merge_reason(
+            changed, diff_text, protected_paths(checkout, base), deny_regressions(checkout, base, head, changed)
+        ) or manifest_reason(checkout, base, head)
+    except RecursionError:
+        return "a JSON file in the change is nested too deeply to check"
+
+
+# Manifests
+
+
+def tree_entry_mode(checkout: Path, ref: str, path: str) -> str | None:
+    """Return the mode git stores for a path in a commit's tree, or None when the commit has no such path.
+
+    The mode comes from the tree, not from a checked-out file, because a branch decides what its files are: a
+    `120000` entry is a symbolic link whatever text it holds. Git doesn't follow links in the path it is given.
+    """
+    listing = run_step(checkout, "ls-tree", "-z", "--full-tree", ref, "--", path, failure=f"could not list {path}")
+    entry = listing.split("\0")[0]
+    return entry.split(" ", 1)[0] if entry else None
+
+
+def irregular_manifests(checkout: Path, ref: str) -> list[str]:
+    """Return the manifests that a commit holds as anything but a regular file, or below anything but a directory."""
+    found = []
+    for manifest in MANIFESTS:
+        parts = manifest.split("/")
+        for depth in range(1, len(parts) + 1):
+            mode = tree_entry_mode(checkout, ref, "/".join(parts[:depth]))
+            if mode is None:
+                break
+            if mode not in (REGULAR_FILE_MODES if depth == len(parts) else (DIRECTORY_MODE,)):
+                found.append(manifest)
+                break
+    return found
+
+
+def require_regular_manifests(checkout: Path, ref: str) -> None:
+    """Raise ShipFailure when a manifest of the commit isn't a regular file, before anything is written (R1-41)."""
+    found = irregular_manifests(checkout, ref)
+    if found:
+        raise ShipFailure(f"{', '.join(found)} is not a regular file in the branch; ship writes no linked manifest; "
+                          "merge it yourself")
+
+
+def manifest_reason(checkout: Path, base: str, head: str) -> str | None:
+    """Return why the manifests' own changes need a manual merge, or None.
+
+    A manifest the head holds as a link, or that doesn't parse (a duplicate key and a nesting too deep to read
+    included), needs one, and so does any change in the parsed value of a key that isn't only a description: the
+    comparison is of what the manifest means, not of how its lines read (R1-41, R1-42).
+    """
+    irregular = irregular_manifests(checkout, head)
+    if irregular:
+        return f"{irregular[0]} is not a regular file"
+    for manifest in MANIFESTS:
+        reason = manifest_change_reason(manifest, json_at(checkout, base, manifest), json_at(checkout, head, manifest))
+        if reason:
+            return reason
+    return None
+
+
+def manifest_change_reason(manifest: str, base: object, head: object) -> str | None:
+    if base is MISSING and head is MISSING:
+        return None
+    documents = [{} if document is MISSING else document for document in (base, head)]
+    if UNREADABLE in (base, head) or not all(isinstance(document, dict) for document in documents):
+        return f"{manifest} does not parse as a JSON object, so its changes can't be checked"
+    base_keys, head_keys = documents
+    for key in sorted({*base_keys, *head_keys} - set(DESCRIPTIVE_KEYS)):
+        if canonical_json(base_keys.get(key, MISSING)) != canonical_json(head_keys.get(key, MISSING)):
+            return f"changes {key} in {manifest}, which can add something Claude Code loads or runs"
+    return None
+
+
+def canonical_json(value: object) -> str:
+    return "missing" if value is MISSING else json.dumps(value, sort_keys=True)
 
 
 def protected_paths(checkout: Path, base: str) -> list[str]:
@@ -169,14 +249,23 @@ def base_and_head_paths(changed: list[tuple[str, str]]) -> list[tuple[str, str]]
 
 
 def json_at(checkout: Path, ref: str, path: str) -> object:
-    """Return a file's parsed JSON at ref, MISSING when the file is absent, or UNREADABLE when it isn't JSON."""
+    """Return a file's parsed JSON at ref, MISSING when the file is absent, or UNREADABLE when it isn't JSON, nests
+    too deeply to read or names a key twice."""
     text = common.git_output(checkout, "cat-file", "-p", f"{ref}:{path}")
     if text is None:
         return MISSING
     try:
-        return json.loads(text)
-    except ValueError:
+        return json.loads(text, object_pairs_hook=reject_duplicate_keys)
+    except common.JSON_ERRORS:
         return UNREADABLE
+
+
+def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
+    """Build a JSON object, refusing one that names a key twice, which readers of the file disagree about."""
+    keys = [key for key, _value in pairs]
+    if len(set(keys)) != len(keys):
+        raise ValueError("duplicate key")
+    return dict(pairs)
 
 
 def weakens_deny(base: object, head: object) -> bool:
@@ -234,8 +323,7 @@ def branch_status(repo: Path, branch: str) -> str:
 
 def evaluate(repo: Path, branch: str, head: str) -> Check | None:
     """Run the privacy scan, the `.github/` block and the manual-merge rules on a commit, in that order, and return
-    what they found, or None when a git read failed or a manifest nests too deeply to read: a check that can't run says
-    nothing, and the next listing retries.
+    what they found, or None when a git read failed: a check that can't run says nothing, and the next listing retries.
 
     `github_only` looks at every changed path, so a loop file behind another protected file still counts.
     """
@@ -249,6 +337,6 @@ def evaluate(repo: Path, branch: str, head: str) -> Check | None:
         if path:
             return Check(head, "ci-config", path, None)
         reason = merge_reason_over(repo, base, head, changed)
-    except (ShipFailure, RecursionError):  # a manifest nested deeper than Python reads says nothing either
+    except (ShipFailure, RecursionError):
         return None
     return Check(head, PROTECTED if reason else READY, reason, privacy.touches_loop_files(changed))

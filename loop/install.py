@@ -125,9 +125,10 @@ def origin_repo(path: Path) -> str | None:
 def marketplace_repos(marketplace: Path) -> set[str]:
     try:
         document = json.loads((marketplace / MARKETPLACE_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, *common.JSON_ERRORS):
         return set()
-    urls = [entry_url(entry) for entry in document.get("plugins", [])]
+    plugins = document.get("plugins") if isinstance(document, dict) else None
+    urls = [entry_url(entry) for entry in plugins] if isinstance(plugins, list) else []
     return {repo for url in urls if url and (repo := common.normalize_repo_url(url))}
 
 
@@ -247,7 +248,7 @@ def shim_text(state: Path) -> str:
 
 def write_if_changed(path: Path, content: str, mode: int | None = None) -> bool:
     """Write the file atomically, only when its content or mode differs. Return whether anything changed."""
-    changed = not path.is_file() or path.read_text(encoding="utf-8") != content
+    changed = not path.is_file() or path.read_bytes() != content.encode("utf-8")
     if changed:
         path.parent.mkdir(parents=True, exist_ok=True)
         common.write_atomically(path, content)
@@ -286,9 +287,18 @@ def state_file_contents() -> dict[str, str]:
     return {"plugin_root": f"{PLUGIN_ROOT}\n", "python": f"{sys.executable}\n"}
 
 
+def check_shim_path() -> None:
+    """Raise InstallError when the shim's path holds something the install can't replace, before anything is written."""
+    path = shim_path()
+    if path.is_dir() and not path.is_symlink():
+        raise InstallError(f"{path} is a directory; move it away so the installer can write the `improve` command")
+
+
 def write_install(repos: list[Path], marketplace: Path) -> None:
     """Write the state files and the shim. config.toml is read, merged and written in one hold of the state lock,
-    after its text is made, so a config the writer can't keep stops the install before anything is written."""
+    after its text is made, so a config the writer can't keep, or a shim path that can't take the shim, stops the
+    install before anything is written."""
+    check_shim_path()
     state = common.make_private_directory(common.state_dir())
     with loop_state.state_lock(state):
         existing = existing_config()

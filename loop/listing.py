@@ -8,6 +8,7 @@ from pathlib import Path
 
 from loop import common, state as loop_state
 
+INDENT = "    "
 STARTERS = {"timer": "the timer", "session-end": "a session that ended", "user": "you"}
 
 
@@ -80,11 +81,16 @@ def head_lines(item: dict) -> list[str]:
     return lines
 
 
+def indented(text: str) -> str:
+    """Indent every line of a text by four spaces, so no line of it can pass for one of show's own (R1-46)."""
+    return "\n".join(f"{INDENT}{line}" for line in loop_state.sanitize(text, True).split("\n"))
+
+
 def review_lines(item: dict) -> list[str]:
-    lines = ["Written by the review agent (untrusted):", loop_state.sanitize(item.get("summary") or "", True)]
+    lines = ["Written by the review agent (untrusted):", indented(item.get("summary") or "")]
     question = item.get("question")
     if isinstance(question, dict) and question.get("text"):
-        lines.append(loop_state.sanitize(f"question: {question['text']}", True))
+        lines.append(indented(f"question: {question['text']}"))
     return lines
 
 
@@ -92,7 +98,7 @@ def change_lines(item: dict) -> list[str]:
     change = item.get("change")
     if not isinstance(change, dict):
         return []
-    check = change.get("check") if isinstance(change.get("check"), dict) else {}
+    check = loop_state.current_check(item)
     lines = [f"change: {clean(change.get('branch'))}", f"head: {clean(change.get('head'))}"]
     if check:
         lines.append(clean(f"check: {check.get('status')}" + (f" ({check['detail']})" if check.get("detail") else "")))
@@ -115,7 +121,7 @@ def reply_lines(item: dict) -> list[str]:
     for reply in replies:
         if isinstance(reply, dict):
             when = loop_state.local_time(reply.get("at"))
-            text = loop_state.sanitize(reply.get("text") or "", True)
+            text = loop_state.sanitize(reply.get("text") or "", True).replace("\n", f"\n{INDENT}")
             lines.append(f"reply ({clean(reply.get('via'))}, {when}): {text}")
     return lines
 
@@ -123,14 +129,14 @@ def reply_lines(item: dict) -> list[str]:
 def diff_of(item: dict, repo_path: Path | None) -> list[str]:
     """Return the change's diff from the base, whole, or one line saying it can't be read. Read through
     common.inspection_arguments, so no repo configuration runs a program. A cut diff would hide what the user is asked
-    to approve (R1-36)."""
+    to approve (R1-36), and so would a file git calls binary (R1-46)."""
     change = item.get("change")
     if not isinstance(change, dict) or not loop_state.SAFE_SHA.match(str(change.get("head"))):
         return []
     if repo_path is None:
         return ["the change can't be read: its repo is not configured"]
     result = common.git(repo_path, *common.inspection_arguments(
-        "diff", "--no-color", f"{common.BASE_REF}...{change['head']}"))
+        "diff", "--no-color", "--text", f"{common.BASE_REF}...{change['head']}"))
     if result.returncode != 0:
         return [loop_state.sanitize(f"the change can't be read: {result.stderr.strip() or 'git diff failed'}")]
     return ["diff:", loop_state.sanitize(result.stdout, True).rstrip()]

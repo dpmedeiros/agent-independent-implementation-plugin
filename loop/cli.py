@@ -23,7 +23,7 @@ AGENT_REFUSALS = {
 }
 UNSUPPORTED_PLATFORM = ("improvement loop isn't supported on this platform; it supports macOS, Linux and Windows "
                         "through WSL2")
-ITEM_ID = re.compile(r"^#?(\d+)$")
+ITEM_ID = re.compile(r"#?(\d+)")
 HELP = """\
 improve - propose and ship fixes to your code
 
@@ -146,7 +146,7 @@ def item_number(command: str, arguments: list[str]) -> int:
     """Return the item id that opens a `show` or `dismiss`'s arguments, as an integer."""
     if not arguments:
         raise UsageError(f"improve: {command} needs an item id; run `improve --help` for usage")
-    match = ITEM_ID.match(arguments[0])
+    match = ITEM_ID.fullmatch(arguments[0])
     if match is None:
         raise UsageError(f"improve: not an item id: {arguments[0]}")
     return int(match.group(1))

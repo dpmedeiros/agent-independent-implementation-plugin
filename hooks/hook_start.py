@@ -66,7 +66,7 @@ def manifest_version(root: Path):
     """Return a plugin's version from its .claude-plugin/plugin.json as a tuple of integers, or None."""
     try:
         text = json.loads((root / MANIFEST).read_text(encoding="utf-8")).get("version")
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, RecursionError):
         return None
     numbers = re.findall(r"\d+", text) if isinstance(text, str) else []
     return tuple(int(number) for number in numbers) or None
@@ -106,7 +106,7 @@ def read_status(state: Path):
     """Return status.json's document, or None when it is missing, unparseable, not an object or another schema."""
     try:
         document = json.loads((state / "status.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     if not isinstance(document, dict) or isinstance(document.get("schema"), bool):
         return None

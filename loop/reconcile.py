@@ -111,7 +111,7 @@ def reconcile_unfinished(item: dict, ref: QuarantinedRef | None, is_published: b
             item["approval"] = None
         return
     if ref.sha != item["change"].get("head"):
-        item["change"]["head"] = ref.sha
+        loop_state.move_head(item["change"], ref.sha)
         item["change"]["head_date"] = None
         loop_state.set_state(item, "waiting", "commit-changed")
         item["approval"] = None
@@ -147,6 +147,25 @@ def add_item_for_ref(loaded: loop_state.Loaded, repo: Repo, branch: str, ref: Qu
     reason = "pull-request-open" if is_published else "ready-to-ship"
     item = loop_state.new_item(loaded.document, state="waiting", reason=reason, repo=repo.key, summary=summary)
     item["change"] = loop_state.new_change(branch, ref.sha, refs.commit_date(repo.path, ref.sha))
+
+
+def old_work_is_gone(repo: Repo, item: dict, entries: dict | None) -> bool:
+    """Tell whether a dismissed item's old work is really gone, so a finding that repeats it may reopen it (R1-38).
+
+    It is gone only when the loop has read every place the work could be: the repo's quarantine refs could be listed and
+    hold none for the item's branch, and published.json parsed and has no entry for it. A repo that can't be read, a
+    ref that is still there and a published.json that is missing, unreadable or names the branch all mean it isn't.
+    An item with no change never prepared anything.
+    """
+    change = item.get("change")
+    if not isinstance(change, dict):
+        return True
+    present = refs.listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/")
+    if present is None or entries is None:
+        return False
+    branch = change["branch"]
+    suffix = branch.removeprefix(common.LOOP_BRANCH_PREFIX)
+    return suffix not in present and branch not in published_branches(repo, entries)
 
 
 def dismissed_refs(document: dict, repo: Repo, reads: dict[str, QuarantinedRef]) -> list[tuple[Repo, str]]:

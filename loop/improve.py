@@ -46,7 +46,7 @@ from typing import Collection, Mapping, NamedTuple  # noqa: E402
 from loop import commands, common, config as loop_config, reconcile, shiplog, state as loop_state  # noqa: E402
 from loop.checks import (  # noqa: E402,F401
     ShipFailure, branch_status, changed_files, deny_regressions, merge_reason, privacy_hits, protected_paths,
-    require_no_ci_changes, require_private_text_free, run_inspection, run_step,
+    require_no_ci_changes, require_private_text_free, require_regular_manifests, run_inspection, run_step,
 )
 from loop.cli import HELP, SHIP_HELP  # noqa: E402,F401
 from loop.commands import start_worker_if_queued  # noqa: E402,F401
@@ -120,7 +120,7 @@ def manifest_version(repo: Path, ref: str, path: str) -> str | None:
         return None
     try:
         version = json.loads(text).get("version")
-    except (ValueError, AttributeError):
+    except (AttributeError, *common.JSON_ERRORS):
         return "unreadable"
     return str(version) if version is not None else "missing"
 
@@ -243,7 +243,7 @@ def unpushed_commits_problem(path: Path) -> str | None:
 def marketplace_document_problem(path: Path) -> str | None:
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as error:
+    except (OSError, *common.JSON_ERRORS) as error:
         return f"{path} is not readable JSON: {error}"
     return None if isinstance(document, dict) else f"{path} does not hold a JSON object"
 
@@ -291,7 +291,7 @@ def pull_requests(repo: Path, branch: str) -> list[PullRequest]:
                     failure="gh pr list failed")
     try:
         documents = json.loads(output or "[]")
-    except ValueError as error:
+    except common.JSON_ERRORS as error:
         raise ShipFailure(f"gh pr list printed unreadable JSON: {error}") from error
     if not isinstance(documents, list):
         raise ShipFailure("gh pr list did not print a JSON list")
@@ -399,7 +399,7 @@ def rebase_onto_origin_main(checkout: Path) -> None:
 def resolve_manifest_conflicts(checkout: Path, stopped: subprocess.CompletedProcess) -> None:
     """Resolve a rebase stop whose only conflicts are manifests, or raise ShipFailure for any other stop."""
     listing = common.git(checkout, *common.inspection_arguments("diff", "--name-only", "--diff-filter=U"))
-    conflicted = listing.stdout.splitlines() if listing.returncode == 0 else []
+    conflicted = [path for path in listing.stdout.split("\n") if path] if listing.returncode == 0 else []
     if not conflicted or not set(conflicted) <= set(MANIFESTS):
         listing = f" (conflicts: {', '.join(conflicted)})" if conflicted else ""
         message = (stopped.stderr or stopped.stdout).strip()
@@ -408,8 +408,18 @@ def resolve_manifest_conflicts(checkout: Path, stopped: subprocess.CompletedProc
     version = next_patch_over_origin_main(checkout)
     for path in conflicted:
         upstream = committed_text(checkout, common.BASE_REF, path)
-        (checkout / path).write_text(manifest_with_version(upstream, version), encoding="utf-8")
+        write_manifest(checkout, path, manifest_with_version(upstream, version))
     run_step(checkout, "add", "--", *conflicted, failure="could not stage the resolved manifests")
+
+
+def write_manifest(checkout: Path, path: str, text: str) -> None:
+    """Replace a manifest in the worktree without following a link at any part of its path. The branch decides what
+    its files are, and ship runs outside the test sandbox, so a link would let the branch write any file of the user's
+    (R1-41). Raise ShipFailure for one."""
+    try:
+        common.write_existing_file_without_links(checkout, path, text)
+    except OSError as error:
+        raise ShipFailure(f"could not write {path} without following a link: {error}") from error
 
 
 def committed_text(checkout: Path, ref: str, path: str) -> str:
@@ -450,7 +460,7 @@ def raise_version_if_needed(checkout: Path) -> None:
     version = next_patch(base)
     for path in head_versions:
         current = committed_text(checkout, "HEAD", path)
-        (checkout / path).write_text(manifest_with_version(current, version), encoding="utf-8")
+        write_manifest(checkout, path, manifest_with_version(current, version))
     run_step(checkout, "add", "--", *head_versions, failure="could not stage the version bump")
     run_step(checkout, "commit", "--quiet", "-m", f"Bump version to {version}", failure="could not commit the bump")
 
@@ -542,6 +552,7 @@ def prepare_branch(repo: Path, branch: str) -> str:
     run_step(repo, "fetch", "--quiet", "origin", failure="git fetch origin failed")
     with ship_worktree(repo, branch) as run:
         rebase_onto_origin_main(run.worktree)
+        require_regular_manifests(run.worktree, "HEAD")
         raise_version_if_needed(run.worktree)
         error = check_manifests(run.worktree)
         if error:
@@ -581,18 +592,35 @@ def import_and_prepare(repo: Path, branch: str, quarantined: str) -> tuple[str, 
         refspec = f"refs/heads/{branch}:refs/heads/{branch}"
         run_step(repo, "push", "--quiet", "--no-follow-tags", "-u", "origin", refspec, failure="git push failed")
     except Exception:
-        forget_published(repo, branch)
-        common.git(repo, "branch", "-D", branch)
+        abandon_branch(repo, branch)
         raise
     record_published(repo, branch, published_entry(repo, branch).get("imported_sha"))
     return version, reason
+
+
+def abandon_branch(repo: Path, branch: str) -> None:
+    """Remove the branch and its published.json entry after a step failed before the push succeeded. The branch goes
+    even when the entry can't be removed because the file doesn't parse."""
+    try:
+        forget_published(repo, branch)
+    finally:
+        common.git(repo, "branch", "-D", branch)
+
+
+def published_for_update(state: Path) -> dict[str, dict]:
+    """Return published.json's entries for a change to them, raising ShipFailure when the file doesn't parse: the
+    entries it holds would be lost by writing it from nothing (R1-39)."""
+    entries = common.published_state(state)
+    if entries is None:
+        raise ShipFailure(f"{state / 'published.json'} does not parse; fix or move it away")
+    return entries
 
 
 def record_published(repo: Path, branch: str, imported: str | None, pending: bool = False) -> None:
     """Record the branch in published.json with the sha pushed, or about to be pushed, and the quarantine tip it
     came from."""
     state = common.state_dir()
-    entries = common.read_published(state)
+    entries = published_for_update(state)
     entry = {"repo": str(repo), "branch": branch, "pushed_sha": branch_tip(repo, branch)}
     if imported:
         entry["imported_sha"] = imported
@@ -604,7 +632,7 @@ def record_published(repo: Path, branch: str, imported: str | None, pending: boo
 
 def forget_published(repo: Path, branch: str) -> None:
     state = common.state_dir()
-    entries = common.read_published(state)
+    entries = published_for_update(state)
     if entries.pop(common.published_key(repo, branch), None) is not None:
         common.write_published(state, entries)
 
@@ -742,7 +770,7 @@ def finish_merged(repo: Path, branch: str, marketplace: Path, merged: PullReques
     shiplog.merged(repo, branch, merged.merge_commit, merged.url)
     try:
         summary = ship_to_marketplace(marketplace, repo, merged.merge_commit, version)
-    except (ShipFailure, OSError, ValueError) as failure:
+    except (ShipFailure, OSError, *common.JSON_ERRORS) as failure:
         raise ShipFailure(f"merged; marketplace bump failed (sha {merged.merge_commit}): {failure}") from failure
 
     notes = [f"merged {merged.url}", summary]
@@ -765,6 +793,7 @@ def ship_ready(repo: Path, branch: str, marketplace: Path) -> Outcome:
     quarantined = common.quarantine_ref(repo, branch)
     require_private_text_free(repo, branch, quarantined)
     require_no_ci_changes(repo, quarantined)
+    require_regular_manifests(repo, quarantined)
     existing = pull_requests(repo, branch)
     if existing:
         raise ShipFailure(f"unexpected existing PR for an unpublished branch: {existing[0].url}")
@@ -847,6 +876,7 @@ def ship_published_without_pr(repo: Path, branch: str, marketplace: Path) -> Out
     if not pushed or on_origin != pushed:
         raise ShipFailure("published branch has no PR")
 
+    shiplog.stop_if_dismissed(repo, branch, shiplog.PUSHED)
     record_published(repo, branch, entry.get("imported_sha"))
     require_private_text_free(repo, branch, pushed)
     rerun_published_tests(repo, pushed)
@@ -904,6 +934,10 @@ def ship_all(config: dict) -> int:
         return 1
     marketplace = Path(config["marketplace"])
     state = common.state_dir()
+    if common.published_state(state) is None:
+        print(f"cannot ship: {loop_state.sanitize(str(state / 'published.json'))} does not parse; fix or move it away",
+              file=sys.stderr)
+        return 1
     repos = common.configured_repos(config)
     attempts = [(ship_published, repo, branch) for repo in repos for branch in common.published_branches(repo, state)]
     attempts += [(ship_ready, repo, branch) for repo in repos for branch in common.ready_branches(repo, state)]

@@ -6,6 +6,7 @@ stderr and never stops the ship: the branch has already left the machine, and 0.
 A failure to ask is the opposite: a state that can't be read stops the ship before the next step that publishes.
 """
 
+from contextlib import contextmanager
 from pathlib import Path
 import sys
 
@@ -22,6 +23,15 @@ class Dismissed(Exception):
     """The user dismissed the item while it shipped, so the steps that publish stop here."""
 
 
+@contextmanager
+def items():
+    """Hold the loaded items for one question or change. A state that doesn't exist yet has no item to read or record
+    on, and ship never writes the first one: only a load that reconciled does (R1-39)."""
+    with loop_state.transaction(common.state_dir()) as loaded:
+        loaded.defer_save = loaded.fresh
+        yield loaded
+
+
 def holder(loaded: loop_state.Loaded, repo: Path, branch: str) -> dict | None:
     key = loop_config.repo_key(loaded.settings, str(repo))
     return loop_state.owner_of(loaded.document, key, branch)
@@ -31,7 +41,7 @@ def is_dismissed(repo: Path, branch: str, published: str) -> bool:
     """Tell whether the item that holds the branch is dismissed. A state that can't be read stops the ship with a
     ShipFailure that says what had been published."""
     try:
-        with loop_state.transaction(common.state_dir()) as loaded:
+        with items() as loaded:
             item = holder(loaded, repo, branch)
             return item is not None and item["state"] == "dismissed"
     except Exception as error:  # noqa: BLE001 - whatever stopped the read, the next step must not publish.
@@ -46,7 +56,7 @@ def stop_if_dismissed(repo: Path, branch: str, published: str = NOTHING_PUBLISHE
 def record(repo: Path, branch: str, **outcome) -> None:
     """Record an outcome on the item that holds the branch, if one does: see loop.state.record_outcome."""
     try:
-        with loop_state.transaction(common.state_dir()) as loaded:
+        with items() as loaded:
             item = holder(loaded, repo, branch)
             if item is not None:
                 loop_state.record_outcome(item, **outcome)

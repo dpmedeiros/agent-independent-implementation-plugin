@@ -13,7 +13,7 @@ import re
 import tomllib
 from typing import NamedTuple
 
-BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
+BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 REPO_TABLE = "repo"
 DEFAULT_SHIP = "prepare"
 REFUSAL = "config.toml has a value improve can't rewrite: "
@@ -33,7 +33,7 @@ def quote(text: str) -> str:
 
 
 def key_text(name: str) -> str:
-    return name if BARE_KEY.match(name) else quote(name)
+    return name if BARE_KEY.fullmatch(name) else quote(name)
 
 
 def value_text(name: str, value: object) -> str:
@@ -122,7 +122,10 @@ def now_text() -> str:
 
 def with_defaults(document: dict) -> dict:
     """Return a copy of the document with `installed_at` and, for each repo without one, a [repo] table whose key is
-    the directory name and whose ship setting is `prepare`. Everything else is kept."""
+    the directory name and whose ship setting is `prepare`. Everything else is kept. A `repo` that isn't a table of
+    tables, such as `repo = "x"` or `[[repo]]`, raises ConfigError, as the writer would refuse it."""
+    if REPO_TABLE in document and not isinstance(document[REPO_TABLE], dict):
+        raise ConfigError(REFUSAL + REPO_TABLE)
     merged = {**document}
     merged.setdefault("installed_at", now_text())
     tables = dict(repo_tables(document))
@@ -134,8 +137,16 @@ def with_defaults(document: dict) -> dict:
 
 
 def with_install(document: dict, repos: list[str], marketplace: str) -> dict:
-    """Return the document with the given repos added to `repos` (those already there stay where they are) and the
-    marketplace set, and the defaults of with_defaults for everything."""
-    known = repo_paths(document)
-    added = [repo for repo in dict.fromkeys(repos) if repo not in known]
+    """Return the document with the given repos added to `repos` (those already there stay where they are, and a path
+    spelled differently counts as the one already there) and the marketplace set, and the defaults of with_defaults for
+    everything. A `repos` value that isn't a list of strings raises ConfigError, never loses an entry."""
+    known = document.get("repos", [])
+    if not isinstance(known, list) or not all(isinstance(repo, str) for repo in known):
+        raise ConfigError(REFUSAL + "repos")
+    listed = {Path(repo) for repo in known}
+    added = []
+    for repo in repos:
+        if Path(repo) not in listed:
+            listed.add(Path(repo))
+            added.append(repo)
     return with_defaults({**document, "repos": [*known, *added], "marketplace": marketplace})

@@ -77,7 +77,7 @@ class Workspace(NamedTuple):
 def read_item(path: Path) -> dict | None:
     try:
         item = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, *common.JSON_ERRORS):
         return None
     return item if isinstance(item, dict) else None
 
@@ -117,7 +117,7 @@ def parse_lines(text: str) -> list[object]:
     for line in text.splitlines():
         try:
             parsed.append(json.loads(line))
-        except ValueError:
+        except common.JSON_ERRORS:
             continue
     return parsed
 
@@ -145,13 +145,14 @@ def now_utc() -> str:
 def select_note(note_path: Path, session_id: str, run_started: str) -> dict:
     """Return the agent's first valid note line with `at` and `run_started` set, or a failed note when none qualifies.
 
-    A valid line is a JSON object whose session is the item's and whose verdict is clean, note-only or changed.
-    The given `run_started` replaces any value the agent wrote.
+    A valid line is a JSON object whose session is the item's and whose verdict is clean, note-only or changed. Only
+    the fields a note may have are kept (R1-44), and a line that can't be read is not valid. The given `run_started`
+    replaces any value the agent wrote.
     """
     now = now_utc()
     for note in parse_lines(read_note_file(note_path)):
         if isinstance(note, dict) and note.get("session") == session_id and note.get("verdict") in NOTE_VERDICTS:
-            return {**note, "at": now, "run_started": run_started}
+            return {**review.stored_fields(note), "at": now, "run_started": run_started}
     return {"session": session_id, "verdict": "failed", "cause": "no valid note", "at": now, "run_started": run_started}
 
 
@@ -426,7 +427,7 @@ def apply_review(item: dict, note: dict, state: Path, workspace: Workspace, run_
     pairs = list(zip(workspace.user_repos, workspace.clones))
     staged: dict[str, dict[str, str]] = {}
     try:
-        staged = review.stage_branches(state, pairs, run_id)
+        staged = review.stage_branches(state, pairs, run_id, note)
         session = review.session_info({**item, "session_id": note["session"]}, workspace.user_repos)
         review.apply_note(state, note, session, staged)
         return True
@@ -510,13 +511,13 @@ def prepare_state(state: Path) -> None:
 
 def load_state(state: Path) -> bool:
     """Load and reconcile state, as every session's start does. Return False, after logging why, when the state
-    can't be used: a newer plugin version wrote it, or state.json or config.toml doesn't parse. Nothing is written
-    in that case, and the queue is left as it is."""
+    can't be used: a newer plugin version wrote it, state.json, published.json or config.toml doesn't parse. Nothing
+    is written in that case, and the queue is left as it is."""
     try:
         with loop_state.transaction(state) as loaded:
-            if not reconcile.apply(loaded) and loaded.fresh:
-                log_line(state, "not running: published.json does not parse, and a first load would number items "
-                                "without knowing which fixes were published; fix or move it away")
+            if not reconcile.apply(loaded):
+                log_line(state, "not running: published.json does not parse, so the loop can't tell which fixes were "
+                                "published; fix or move it away (R1-39)")
                 return False
     except STATE_ERRORS as error:
         log_line(state, str(error))

@@ -9,7 +9,10 @@ _COMPANY = "vee" + "va"
 _PRODUCT = "vc" + "rm"
 _HOST_LABELS = (_COMPANY + "dev", _COMPANY + "crmdo", _COMPANY + "crmdev")
 
-INTERNAL_HOSTS = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:" + "|".join(_HOST_LABELS) + r")\.com", re.IGNORECASE)
+# An internal host is a run of dot-separated labels that ends in one of these. It is found from the end, over each
+# run once, because a pattern that starts at every label and reads on to the end of the run takes quadratic time.
+HOST_LABEL_RUN = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", re.IGNORECASE)
+INTERNAL_HOST_ENDING = re.compile(r"\.(?:" + "|".join(_HOST_LABELS) + r")\.com", re.IGNORECASE)
 COMPANY_TERMS = re.compile("|".join((_COMPANY + "dev", _COMPANY, _PRODUCT)), re.IGNORECASE)
 JIRA_KEY = re.compile(r"\b([A-Z][A-Z0-9]+)-\d{3,}\b")
 JIRA_LOOKALIKE_PROJECTS = {"SHA", "ISO", "RFC", "UTF", "PEP", "CVE"}
@@ -30,17 +33,26 @@ AGENT_DIRECTORIES = ("agents/", "codex/agents/")
 CI_DIRECTORY = ".github/"
 MCP_FILE = ".mcp.json"
 LSP_FILE = ".lsp.json"
-MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
-# Manifest keys that register code Claude Code runs: hooks, MCP servers and LSP servers.
-EXTENSION_KEYS = ('"hooks"', '"mcpServers"', '"lspServers"')
 
 
 def scan(text: str, extra_terms: list[str]) -> list[str]:
     """Return each distinct private string found in text, in pattern order."""
-    patterns = [INTERNAL_HOSTS, COMPANY_TERMS, *CREDENTIALS, *(whole_word(term) for term in extra_terms if term)]
-    matches = [match.group(0) for pattern in patterns for match in pattern.finditer(text)]
+    patterns = [COMPANY_TERMS, *CREDENTIALS, *(whole_word(term) for term in extra_terms if term)]
+    matches = internal_hosts(text)
+    matches += [match.group(0) for pattern in patterns for match in pattern.finditer(text)]
     matches += jira_keys(text)
     return list(dict.fromkeys(matches))
+
+
+def internal_hosts(text: str) -> list[str]:
+    """Return each internal host in text: the labels of its run up to the last internal ending the run holds, with at
+    least one label before the ending."""
+    hosts = []
+    for run in HOST_LABEL_RUN.finditer(text):
+        endings = [ending for ending in INTERNAL_HOST_ENDING.finditer(run.group(0)) if ending.start() > 0]
+        if endings:
+            hosts.append(run.group(0)[:endings[-1].end()])
+    return hosts
 
 
 def whole_word(term: str) -> re.Pattern:
@@ -60,7 +72,7 @@ def parse_name_status(text: str) -> list[tuple[str, str]]:
     protected file moved away still counts as changed. Blank lines are ignored.
     """
     changed = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         status, *paths = line.split("\t")
         changed.extend((status, unquote_path(path)) for path in paths if path)
     return changed
@@ -84,7 +96,8 @@ def manual_merge_reason(
 
     `changed` holds (status, path) pairs from `parse_name_status`. `protected_paths` are the paths the base
     manifests register under hooks, mcpServers or lspServers; one ending in "/" protects everything under it.
-    `deny_regressions` are the changed JSON files where a deny value lost an entry, which the caller computes.
+    `deny_regressions` are the changed JSON files where a deny value lost an entry, which the caller computes. The
+    caller also reads the manifests' own changes, which need parsing and so aren't judged here.
     """
     protected = [path.removeprefix("./") for path in protected_paths if path.removeprefix("./")]
     for status, path in changed:
@@ -94,7 +107,7 @@ def manual_merge_reason(
     regressions = list(deny_regressions)
     if regressions:
         return f"weakens a deny rule in {regressions[0]}"
-    return removed_deny_reason(diff_text) or manifest_extension_reason(diff_text)
+    return removed_deny_reason(diff_text)
 
 
 def path_reason(status: str, path: str) -> str | None:
@@ -162,41 +175,26 @@ def is_test_file(path: str) -> bool:
 
 
 def removed_deny_reason(diff_text: str) -> str | None:
-    for line in diff_text.splitlines():
-        if line.startswith("-") and not line.startswith("---") and "deny" in line.lower():
+    for line in changed_lines(diff_text):
+        if line.startswith("-") and "deny" in line.lower():
             return f"removes a deny line: {line[1:].strip()[:80]}"
     return None
 
 
-def manifest_extension_reason(diff_text: str) -> str | None:
-    """Return a reason when a changed line in a root manifest touches a hooks, MCP or LSP registration key."""
-    for path, line in changed_lines(diff_text):
-        if path in MANIFESTS and any(key in line for key in EXTENSION_KEYS):
-            return f"changes an extension registration in {path}: {line[1:].strip()[:80]}"
-    return None
+def changed_lines(diff_text: str) -> list[str]:
+    """Return every added or removed line of a plain `git diff`, as it appears in the diff, including its sign.
 
-
-def changed_lines(diff_text: str) -> list[tuple[str, str]]:
-    """Return (path, line) for every added or removed line in a plain `git diff`, with the file it belongs to.
-
-    Header lines between `diff --git` and the first `@@` name the file; only lines inside hunks count as changes.
+    A diff is read by its structure. `diff --git` starts a file's header, which runs to the first `@@` line, and every
+    line of a hunk starts with a space, `+`, `-` or a backslash, so a changed line whose own text begins with `--` is
+    a removal and never a header. Lines end at a newline only: another line separator is text.
     """
     changes = []
-    path, in_hunk = None, False
-    for line in diff_text.splitlines():
+    in_hunk = False
+    for line in diff_text.split("\n"):
         if line.startswith("diff --git "):
-            path, in_hunk = None, False
+            in_hunk = False
         elif not in_hunk:
-            path = header_path(line) or path
             in_hunk = line.startswith("@@")
         elif line.startswith(("+", "-")):
-            changes.append((path, line))
+            changes.append(line)
     return changes
-
-
-def header_path(line: str) -> str | None:
-    """Return the path a `--- a/<path>` or `+++ b/<path>` header names, or None for any other line."""
-    for prefix in ("+++ b/", "--- a/"):
-        if line.startswith(prefix):
-            return unquote_path(line[len(prefix):])
-    return None

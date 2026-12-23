@@ -9,6 +9,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -23,9 +24,9 @@ LOOP_BRANCH_PREFIX = "auto-improve/"
 # refs/improvement-loop/quarantine/<repo directory name>/<suffix>, which nothing checks out.
 QUARANTINE = "refs/improvement-loop/quarantine"
 BASE_REF = "refs/remotes/origin/main"
-SCP_URL = re.compile(r"^[^@/\s]+@([^:/\s]+):(.+)$")
+SCP_URL = re.compile(r"[^@/\s]+@([^:/\s]+):(.+)")
 URL_SCHEMES = {"http", "https", "ssh", "git"}
-SAFE_SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 PRIVATE_DIRECTORY_MODE = 0o700
 # Variables through which a process could authenticate a push or a GitHub API call.
 CREDENTIAL_VARIABLES = (
@@ -58,7 +59,10 @@ LINUX_SANDBOX_TOOLS = ("bwrap", "socat")
 SANDBOX_CHECK_SECONDS = 30
 # The only host directories the Linux ship test sandbox shows, read-only.
 LINUX_SYSTEM_DIRECTORIES = ("/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt")
-GIT_CONFIG_VARIABLE = re.compile(r"^GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$")
+GIT_CONFIG_VARIABLE = re.compile(r"GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)")
+# What json.loads raises for text that doesn't parse: a very deep nesting raises RecursionError, not ValueError, and a
+# reader of agent-written or hand-edited text must treat both as "doesn't parse".
+JSON_ERRORS = (ValueError, RecursionError)
 # What worker.lock may say it is held for, and by what; a `ship` waits this long for a `cleanup` to let go.
 LOCK_KINDS = ("review", "ship", "cleanup")
 LOCK_STARTERS = ("timer", "session-end", "user")
@@ -116,7 +120,7 @@ def load_config() -> dict | None:
 def normalize_repo_url(url: str) -> str | None:
     """Return "github.com/<owner>/<name>" in lowercase for a GitHub remote URL, else None."""
     text = url.strip().lower()
-    scp = SCP_URL.match(text)
+    scp = SCP_URL.fullmatch(text)
     if scp and "://" not in text:
         host, path = scp.group(1), scp.group(2)
     else:
@@ -139,7 +143,7 @@ def is_user_turn(line: bytes) -> bool:
         return False
     try:
         entry = json.loads(line)
-    except ValueError:
+    except JSON_ERRORS:
         return False
     if not isinstance(entry, dict) or entry.get("type") != "user":
         return False
@@ -172,11 +176,11 @@ def count_user_turns(transcript: Path, stop_at: int = 2) -> int:
 
 def is_safe_session_id(value: object) -> bool:
     """Tell whether a session id can be used as a file name."""
-    return isinstance(value, str) and len(value) <= 200 and bool(SAFE_SESSION_ID.match(value))
+    return isinstance(value, str) and len(value) <= 200 and bool(SAFE_SESSION_ID.fullmatch(value))
 
 
-def git(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = True) -> subprocess.CompletedProcess:
-    """Run git in a repository with HARDENING, capturing text output. Never raises for a non-zero exit.
+def git_raw(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = True) -> subprocess.CompletedProcess:
+    """Run git in a repository with HARDENING, capturing bytes. Never raises for a non-zero exit.
 
     `env`, when given, holds variables added to the current environment for this one command, or, with
     inherit=False, the command's whole environment.
@@ -184,8 +188,16 @@ def git(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = Tr
     environment = ({**os.environ, **env} if inherit else env) if env is not None else None
     return subprocess.run(
         ["git", "-C", str(repo), *HARDENING, *arguments],
-        capture_output=True, text=True, errors="replace", check=False, stdin=subprocess.DEVNULL, env=environment,
+        capture_output=True, check=False, stdin=subprocess.DEVNULL, env=environment,
     )
+
+
+def git(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = True) -> subprocess.CompletedProcess:
+    """Run git like git_raw and return its output as text. A byte that isn't UTF-8 becomes U+FFFD, and no line ending is
+    translated: only a newline ends a line of git's output, so a carriage return in a diff stays where it is."""
+    raw = git_raw(repo, *arguments, env=env, inherit=inherit)
+    return subprocess.CompletedProcess(raw.args, raw.returncode, raw.stdout.decode("utf-8", errors="replace"),
+                                       raw.stderr.decode("utf-8", errors="replace"))
 
 
 def inspection_arguments(subcommand: str, *arguments: str) -> list[str]:
@@ -223,7 +235,7 @@ def read_published(state: Path) -> dict[str, dict]:
     "<repo directory name>/<branch>". A missing or unreadable file counts as no published branches."""
     try:
         entries = json.loads((state / "published.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, *JSON_ERRORS):
         return {}
     if not isinstance(entries, dict):
         return {}
@@ -244,7 +256,7 @@ def published_state(state: Path) -> dict[str, dict] | None:
         return None
     try:
         entries = json.loads(text)
-    except ValueError:
+    except JSON_ERRORS:
         return None
     if not isinstance(entries, dict):
         return None
@@ -402,7 +414,7 @@ def marketplace_name(marketplace: Path) -> str | None:
     """Return the `name` in the marketplace checkout's .claude-plugin/marketplace.json, or None."""
     try:
         document = json.loads((Path(marketplace) / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, *JSON_ERRORS):
         return None
     name = document.get("name") if isinstance(document, dict) else None
     return name if isinstance(name, str) and name else None
@@ -412,7 +424,7 @@ def skipped_count(state: Path) -> int:
     """Return how many repos the last worker run skipped, from skipped.json."""
     try:
         repos = json.loads((state / "skipped.json").read_text(encoding="utf-8")).get("repos")
-    except (OSError, ValueError, AttributeError):
+    except (OSError, AttributeError, *JSON_ERRORS):
         return 0
     return len(repos) if isinstance(repos, list) else 0
 
@@ -461,6 +473,31 @@ def write_atomically(path: Path, content: str) -> None:
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
         raise
+
+
+def write_existing_file_without_links(root: Path, relative: str, content: str) -> None:
+    """Replace the text of a regular file that already exists at root/relative, following no link at any component.
+
+    Every directory of the path is opened with O_NOFOLLOW from the root down, and so is the file, so a link anywhere
+    in a path that a branch controls raises OSError and nothing outside the root is touched. The file's type is read
+    from its open descriptor before anything is truncated, so a FIFO or a device is never opened for writing.
+    """
+    *directories, name = relative.split("/")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    opened = [os.open(root, os.O_RDONLY | os.O_DIRECTORY)]
+    try:
+        for directory in directories:
+            opened.append(os.open(directory, flags, dir_fd=opened[-1]))
+        descriptor = os.open(name, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=opened[-1])
+        opened.append(descriptor)
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise OSError(f"{relative} is not a regular file")
+        os.ftruncate(descriptor, 0)
+        with os.fdopen(os.dup(descriptor), "w", encoding="utf-8") as handle:
+            handle.write(content)
+    finally:
+        for descriptor in opened:
+            os.close(descriptor)
 
 
 def open_lock_file(path: Path):
@@ -567,7 +604,7 @@ def parse_lock_holder(text: str) -> dict | None:
     """Return the holder a lock file's JSON line names, or None for anything else."""
     try:
         holder = json.loads(text)
-    except ValueError:
+    except JSON_ERRORS:
         return None
     if not isinstance(holder, dict) or not is_integer(holder.get("pid")):
         return None
@@ -669,7 +706,7 @@ def failed_runs_message(state: Path, count: int) -> str:
 def no_push_environment(base: Mapping[str, str], plugin_root: Path) -> dict[str, str]:
     """Return a copy of base in which git can't push with ambient credentials and gh is unauthenticated.
 
-    Used for the headless agent, the worker's clone and fetch, and the repo tests `improve ship` runs. Credential
+    Used for the headless agent, the worker's clone, and the repo tests `improve ship` runs. Credential
     variables and any GIT_CONFIG_* pairs in base are removed, NO_PUSH_CONFIG is set through GIT_CONFIG_COUNT, and
     ssh goes through loop/ssh_no_push, which refuses pushes and passes fetches on. This removes ambient
     credentials for pushing; it is not a sandbox. GH_CONFIG_DIR is a new empty directory that the caller removes
@@ -677,7 +714,7 @@ def no_push_environment(base: Mapping[str, str], plugin_root: Path) -> dict[str,
     """
     environment = {
         name: value for name, value in base.items()
-        if name not in CREDENTIAL_VARIABLES and not GIT_CONFIG_VARIABLE.match(name)
+        if name not in CREDENTIAL_VARIABLES and not GIT_CONFIG_VARIABLE.fullmatch(name)
     }
     environment.update(
         GH_CONFIG_DIR=tempfile.mkdtemp(prefix="improvement-loop-gh-"),

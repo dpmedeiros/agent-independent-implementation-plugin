@@ -30,16 +30,17 @@ FIX_STATES = ("revising", "approved", "shipping", "merged", "done")
 BLOCKING_STATUSES = ("privacy", "ci-config")
 FINISHED_DAYS = 7
 MAX_REPLY_CHARACTERS = 2000
-SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
-SAFE_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-SAFE_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+SAFE_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
+SAFE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+SAFE_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # C0 controls except tab and newline, DEL, C1 controls, the bidirectional controls, and lone surrogates, which a
 # terminal's encoding can't write.
 UNSAFE_CHARACTERS = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]")
 WHITESPACE_RUNS = re.compile("[\\n\\t]+")
 HELD = set()
 ITEM_TYPES = {
-    "state": str, "reason": (str, type(None)), "count": int, "sessions": list, "replies": list,
+    "state": str, "reason": (str, type(None)), "repo": (str, type(None)), "count": int, "sessions": list,
+    "replies": list,
     "change": (dict, type(None)), "pr": (dict, type(None)), "delivery": (dict, type(None)),
     "question": (dict, type(None)),
 }
@@ -266,7 +267,7 @@ def reopen(item: dict) -> None:
 
 
 def pr_number(url: object) -> int | None:
-    match = re.search(r"/pull/(\d+)/?$", url) if isinstance(url, str) else None
+    match = re.search(r"/pull/(\d+)/?\Z", url) if isinstance(url, str) else None
     return int(match.group(1)) if match else None
 
 
@@ -283,11 +284,19 @@ def record_outcome(item: dict, state: str | None = None, reason: str | None = No
     if delivery is not None:
         item["delivery"] = {**(item.get("delivery") or {}), **delivery}
     if head is not None and isinstance(item.get("change"), dict):
-        item["change"]["head"] = head
+        move_head(item["change"], head)
     if state is not None and item["state"] != "dismissed":
         set_state(item, state, reason)
         item["approval"] = None
     finish(item, before)
+
+
+def move_head(change: dict, head: str) -> None:
+    """Point a change at another commit. Its test result described the old one, so it goes (R1-46); the stored check
+    stays, and is ignored until it is made again at this head."""
+    if change.get("head") != head:
+        change["head"] = head
+        change["tests"] = None
 
 
 def pull_request_record(earlier: object, pr_state: str | None, url: str | None) -> dict:
@@ -323,7 +332,7 @@ def read_document(state: Path) -> dict | None:
         raise StateFileError(f"{path} is not UTF-8 text ({error}); move it away to rebuild the list") from error
     try:
         document = json.loads(text)
-    except ValueError as error:
+    except common.JSON_ERRORS as error:
         raise StateFileError(f"{path} does not parse as JSON ({error}); move it away to rebuild the list") from error
     return checked_document(path, document)
 
@@ -451,7 +460,7 @@ def write_status(loaded: Loaded) -> dict:
 def read_status(path: Path) -> dict | None:
     try:
         document = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, *common.JSON_ERRORS):
         return None
     usable = isinstance(document, dict) and document.get("schema") == 1 and is_integer(document.get("generation"))
     return document if usable else None
@@ -482,7 +491,7 @@ def running_status(state: Path) -> dict | None:
 
 
 def safe_name(value: object) -> str | None:
-    return value if isinstance(value, str) and SAFE_NAME.match(value) else None
+    return value if isinstance(value, str) and SAFE_NAME.fullmatch(value) else None
 
 
 def first_session(item: dict) -> dict:
@@ -500,7 +509,7 @@ def project_and_date(item: dict, safe: bool = True) -> tuple[str | None, str | N
         project = safe_name(project) or safe_name(item.get("repo"))
     change = item.get("change") if isinstance(item.get("change"), dict) else {}
     date = session.get("date") if session else change.get("head_date")
-    return project, date if isinstance(date, str) and SAFE_DATE.match(date) else None
+    return project, date if isinstance(date, str) and SAFE_DATE.fullmatch(date) else None
 
 
 def status_item(item: dict) -> dict:
@@ -511,7 +520,7 @@ def status_item(item: dict) -> dict:
     return {
         "id": item["id"], "label": label(item), "state": item["state"],
         "reason": item["reason"] if item.get("reason") in REASON_TEXTS else None, "repo": safe_name(item.get("repo")),
-        "head": change.get("head") if SAFE_SHA.match(str(change.get("head"))) else None,
+        "head": change.get("head") if SAFE_SHA.fullmatch(str(change.get("head"))) else None,
         "protected": protected_flag(check), "github_only": github_only_flag(check), "via_agent": via_agent(item),
         "sessions": [entry["id"] for entry in sessions if isinstance(entry, dict) and common.is_safe_session_id(
             entry.get("id"))], "project": project, "date": date, "pr": status_pull_request(item.get("pr")),
@@ -568,7 +577,7 @@ def common_notes(state: Path) -> list[dict]:
 def parse_line(line: str) -> object:
     try:
         return json.loads(line)
-    except ValueError:
+    except common.JSON_ERRORS:
         return None
 
 

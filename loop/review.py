@@ -22,8 +22,12 @@ CAUSE_CHARACTERS = 500
 QUESTION_CHARACTERS = 500
 SOURCE_CHARACTERS = 300
 TESTS_CHARACTERS = 500
-BRANCH_SHAPE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+BRANCH_SHAPE = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 NOTE_VERDICTS_WITH_ITEMS = ("note-only", "changed")
+# What an agent's note may hold besides `session`, `verdict` and `findings`, and what one of its findings may hold.
+NOTE_TEXT_FIELDS = ("cause", "source", "target", "branch", "tests")
+FINDING_TEXT_FIELDS = ("target", "source", "cause", "branch", "question")
+STORED_TEXT_CHARACTERS = 4096
 NO_CAUSE = "(the review gave no cause)"
 
 
@@ -67,6 +71,29 @@ class Inspected(NamedTuple):
 
 
 # Reading the note
+
+
+def stored_text(value: object) -> str | None:
+    return value[:STORED_TEXT_CHARACTERS] if isinstance(value, str) else None
+
+
+def stored_finding(entry: dict) -> dict:
+    """Keep a finding's own fields, each of a type and length the item rules can use (R1-44)."""
+    kept = {name: stored_text(entry.get(name)) for name in FINDING_TEXT_FIELDS}
+    same_as = entry.get("same_as")
+    kept["same_as"] = same_as if loop_state.is_integer(same_as) else None
+    return {name: value for name, value in kept.items() if value is not None}
+
+
+def stored_fields(note: dict) -> dict:
+    """Return the fields of an agent's note that the worker stores, and nothing else, so what an agent put in a note
+    that no rule reads never reaches notes.jsonl (R1-44). Fields the worker adds are not the agent's to set."""
+    kept = {"session": note.get("session"), "verdict": note.get("verdict")}
+    kept.update({name: stored_text(note.get(name)) for name in NOTE_TEXT_FIELDS})
+    listed = note.get("findings")
+    if isinstance(listed, list):
+        kept["findings"] = [stored_finding(entry) for entry in listed[:MAX_FINDINGS] if isinstance(entry, dict)]
+    return {name: value for name, value in kept.items() if value is not None}
 
 
 def text_field(value: object, limit: int) -> str | None:
@@ -140,13 +167,32 @@ def project_of(cwd: object, repos: list[Repo]) -> str:
 # Staging
 
 
-def stage_branches(state: Path, pairs: list[tuple[Repo, Path]], run_id: str) -> dict[str, dict[str, str]]:
-    """Fetch each clone's auto-improve/* branches into the run's staging refs. Return {repo key: {suffix: sha}}."""
+def plain_branch(branch: str | None, repo: Repo) -> bool:
+    """Tell whether a finding's branch could be imported for a repo: plain ASCII, and named for the repo (R1-45)."""
+    return bool(branch) and BRANCH_SHAPE.fullmatch(branch) is not None and branch.startswith(
+        f"{common.LOOP_BRANCH_PREFIX}{repo.key}-")
+
+
+def named_branches(note: dict, repos: list[Repo]) -> dict[str, list[str]]:
+    """Return {repo key: the branches the note's findings name for that repo}, each importable and listed once."""
+    wanted: dict[str, list[str]] = {}
+    for finding in findings_of(note):
+        repo = repo_for(finding.target, repos)
+        if repo is not None and plain_branch(finding.branch, repo) and finding.branch not in wanted.get(repo.key, []):
+            wanted.setdefault(repo.key, []).append(finding.branch)
+    return wanted
+
+
+def stage_branches(state: Path, pairs: list[tuple[Repo, Path]], run_id: str, note: dict) -> dict[str, dict[str, str]]:
+    """Fetch the branches the note names from each clone into the run's staging refs, and nothing else. Return
+    {repo key: {suffix: sha}}. The agent controls every other branch, and its name, so none is fetched (R1-45)."""
+    wanted = named_branches(note, [repo for repo, _clone in pairs])
     staged = {}
     for repo, clone in pairs:
-        problem = refs.stage(repo.path, clone, run_id, repo.key)
-        if problem:
-            common.log_line(state, f"could not import branches into {repo.path}: {problem}")
+        for branch in wanted.get(repo.key, []):
+            problem = refs.stage(repo.path, clone, run_id, repo.key, branch.removeprefix(common.LOOP_BRANCH_PREFIX))
+            if problem:
+                common.log_line(state, f"could not import {branch} into {repo.path}: {problem}")
         staged[repo.key] = refs.staged(repo.path, run_id, repo.key)
     return staged
 
@@ -184,12 +230,10 @@ def candidate_branches(findings: list[Finding], repos: list[Repo], staged: dict[
     for finding in findings:
         repo = repo_for(finding.target, repos)
         branch = finding.branch
-        if repo is None or branch not in unique or not BRANCH_SHAPE.match(branch):
+        if repo is None or branch not in unique or not plain_branch(branch, repo):
             continue
-        suffix = branch.removeprefix(common.LOOP_BRANCH_PREFIX)
-        sha = staged.get(repo.key, {}).get(suffix)
-        named = branch.startswith(f"{common.LOOP_BRANCH_PREFIX}{repo.key}-")
-        if sha is not None and named and refs.commits_ahead(repo.path, sha):
+        sha = staged.get(repo.key, {}).get(branch.removeprefix(common.LOOP_BRANCH_PREFIX))
+        if sha is not None and refs.commits_ahead(repo.path, sha):
             found[(repo.key, branch)] = sha
     return found
 
@@ -281,10 +325,11 @@ def run_transactions(state: Path, commands: dict[str, tuple[Repo, list[str]]]) -
 
 def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session: SessionInfo,
                    inspected: dict[tuple[str, str], Inspected], tests: dict | None, imported: set[str]) -> None:
+    entries = common.published_state(loaded.state)
     for entry in resolved:
         ref_done = entry.repo is not None and entry.repo.key in imported
         branch = entry.branch if ref_done else None
-        target, related = joined_target(entry, ref_done)
+        target, related = joined_target(entry, entries)
         found = inspected.get((entry.repo.key, branch)) if branch else None
         change = new_change_for(branch, found, tests)
         if target is not None:
@@ -295,14 +340,16 @@ def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session:
             add_item(loaded.document, entry, session, change, found.check if found else None, target or related)
 
 
-def joined_target(entry: Resolved, ref_done: bool) -> tuple[dict | None, dict | None]:
+def joined_target(entry: Resolved, entries: dict | None) -> tuple[dict | None, dict | None]:
     """Return the item a finding joins and the item it only relates to.
 
-    A dismissed item reopens only when its old ref is gone: when git refused the ref changes, it stays as it is, and the
-    finding becomes a new item that relates to it (R1-30).
+    A dismissed item reopens only when the loop has read that its old work is gone, after the ref changes of this run
+    were tried: otherwise it stays as it is, its work stays sweepable and unshippable, and the finding becomes a new
+    item that relates to it (R1-30, R1-38).
     """
     target = entry.target
-    if target is not None and target["state"] == "dismissed" and entry.stale and not ref_done:
+    if target is not None and target["state"] == "dismissed" and not reconcile.old_work_is_gone(
+            entry.repo, target, entries):
         return None, target
     return target, entry.related
 
