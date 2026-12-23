@@ -1864,9 +1864,28 @@ The fourth review led to these:
 - **R1-57. A renamed test merges by itself only within its directory and to a name that default test discovery imports.**
   Any other move of a test needs a manual merge.
 - **R1-58. The privacy scan reads root commits, and ship's rebase drops merges**, whatever the user's git settings say.
-  The loop's git calls ignore replace refs and never fetch missing objects on demand.
+  The loop's git calls ignore replace refs. A git command that reads an agent's clone never fetches missing objects on
+  demand; in the user's own checkout, a partial clone still may.
 - **Not covered.** A branch that adds a file under `.github/` in one commit and removes it in a later one ships, since
   the branch as pushed changes nothing there and ship squashes it. The checks' git calls have no time or size limit.
+
+The fifth review led to these:
+
+- **R1-59. R1-53 has no exception for the item a finding joins.** The branch is dropped, the item reopens by R1-30's
+  rule, and the finding is kept on it.
+- **R1-60. Reading an agent's clone has a time limit.** The staging fetch runs in its own session. When the limit
+  passes, the whole process group is killed and the import counts as failed for that repo.
+- **R1-61. Ship runs nothing but its own file removal on the test directories after the tests.** The sandbox command
+  takes R1-54's resolved paths as given and resolves nothing again. Ship removes the run directory without following
+  links and prunes the worktree entry, and doesn't call `git worktree remove`.
+- **R1-62. The privacy scan reads what is published, not only how git prints it**: each commit's raw bytes, and each
+  changed path unquoted, beside the diff and the log. A commit with a header the loop doesn't expect, a declared
+  encoding or a NUL in its message is blocked as unreadable.
+- **R1-63. Every renamed test file must land on a name that default discovery imports**, `__init__.py` included, whatever
+  its old name was. An `__init__.py` under `tests/` may only keep its name and directory.
+- **R1-64. A changed path that equals another path of the base or the head, or one of its directories, except for letter
+  case** needs a manual merge. This covers every such twin, not only the manifests of R1-56.
+- **R1-65. Ship's rebase moves no other branch**, whatever `rebase.updateRefs` says.
 
 ### Release 2: session selection, read-only
 
