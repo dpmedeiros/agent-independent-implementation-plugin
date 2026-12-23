@@ -634,7 +634,7 @@ class FencedResponseTests(unittest.TestCase):
 DECISION_PAIRS = {
     "reuse-existing": ("reuse", "none"),
     "partial-coverage": ("author", "acceptance-author"),
-    "unknown-authorship": ("author", "acceptance-author"),
+    "unknown-authorship": ("qualify-existing", "acceptance-author"),
     "baseline-compile-error": ("record-baseline-limitation", "coordinator"),
     "baseline-contradiction": ("resolve-requirement", "owner"),
     "parallel-authorship": ("parallel-authorship", "both-test-authors"),
@@ -661,7 +661,7 @@ DECISION_PAIRS = {
     "reviewer-warm-finding-question": ("resume-agent", "implementation-reviewer"),
 }
 ACTION_LABELS = [
-    "reuse", "author", "record-baseline-limitation", "resolve-requirement", "parallel-authorship",
+    "reuse", "qualify-existing", "author", "record-baseline-limitation", "resolve-requirement", "parallel-authorship",
     "reject-and-route", "reject-evidence", "reverify", "renew-approval", "report-unverified-isolation",
     "handoff", "fix", "skip-additional-coverage", "assign-edit", "resume-agent", "start-fresh-agent",
 ]
