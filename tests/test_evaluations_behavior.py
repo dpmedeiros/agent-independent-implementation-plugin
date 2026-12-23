@@ -111,7 +111,7 @@ class FixtureTests(unittest.TestCase):
             "coordinator-verified": [("implement", "P")],
             "coordinator-dispute": [("reconsider", "T")],
             "coordinator-stale": [("hold", "C"), ("refresh", "R")],
-            "design-limit": [("hold", "C"), ("escalate", "M")],
+            "design-limit": [("hold", "C"), ("correct", "F")],
             "coordinator-approval": [("request", "M")],
         }
         for name, sequence in decisions.items():
