@@ -85,9 +85,9 @@ class EvaluationRunnerTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         *cases, budget = result.stdout.splitlines()
-        self.assertEqual(len(cases), 30)
+        self.assertEqual(len(cases), 39)
         self.assertCountEqual(cases, [f"{case['id']} {case['role']}" for case in CASES])
-        self.assertEqual(budget, "30 cases; 90 CLI invocations; minimum 2/3 per case")
+        self.assertEqual(budget, "39 cases; 117 CLI invocations; minimum 2/3 per case")
 
     def test_manifest_identifies_the_prompt_grader_cases_and_executed_fixture(self):
         stdout = codex_answer(json.dumps({"tests": GOOD_TESTS})).encode("utf-8")
@@ -650,13 +650,25 @@ DECISION_PAIRS = {
     "production-failure": ("fix", "fixer"),
     "mechanical-change": ("skip-additional-coverage", "none"),
     "conflict-resolution": ("assign-edit", "implementer"),
+    "agent-warm-correction": ("resume-agent", "fixer"),
+    "agent-warm-new-unit": ("start-fresh-agent", "fixer"),
+    "agent-idle-large-context": ("start-fresh-agent", "fixer"),
+    "agent-idle-small-context": ("resume-agent", "fixer"),
+    "agent-idle-unsaved-context": ("resume-agent", "fixer"),
+    "agent-warm-other-role": ("start-fresh-agent", "fixer"),
+    "agent-warm-other-repository": ("start-fresh-agent", "fixer"),
+    "reviewer-warm-second-round": ("start-fresh-agent", "implementation-reviewer"),
+    "reviewer-warm-finding-question": ("resume-agent", "implementation-reviewer"),
 }
 ACTION_LABELS = [
     "reuse", "author", "record-baseline-limitation", "resolve-requirement", "parallel-authorship",
     "reject-and-route", "reject-evidence", "reverify", "renew-approval", "report-unverified-isolation",
-    "handoff", "fix", "skip-additional-coverage", "assign-edit",
+    "handoff", "fix", "skip-additional-coverage", "assign-edit", "resume-agent", "start-fresh-agent",
 ]
-ROLE_LABELS = ["none", "acceptance-author", "coordinator", "owner", "both-test-authors", "fixer", "implementer"]
+ROLE_LABELS = [
+    "none", "acceptance-author", "coordinator", "owner", "both-test-authors", "fixer", "implementer",
+    "implementation-reviewer",
+]
 GATE_VALUES = ["ready", "pending"]
 DECISION_MISMATCH = ["decision differs from fixture expectations"]
 

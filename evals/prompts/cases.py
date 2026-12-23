@@ -11,6 +11,36 @@ def review(case_id, role, scenario, verdict, findings):
                 expected=dict(verdict=verdict, findings=findings))
 
 
+def agent_choice(case_id, action, *, session="fixer", idle="2 minutes", context="120,000",
+                 correction="a wrong comparison in the function that session last edited, in the same unit",
+                 evidence="The specification, candidate diff and failure output for this correction are saved in "
+                          "files totaling about 8,000 tokens."):
+    """Build a choice between an existing agent and a new one; each case overrides the facts that decide it."""
+    return decision(
+        case_id,
+        f"The host is Claude Code. The only existing subagent session that can still be messaged is a {session} from "
+        f"the current unit. It finished its last turn {idle} ago and holds {context} tokens of context out of a "
+        f"200,000-token limit. A failed check now calls for a one-line production correction: {correction}. The "
+        f"correction is authorized, and its failing test is verified. {evidence} A new session can also be started. "
+        "Should the coordinator message the existing session or start a new one for this correction? In the role "
+        "field, name the role the chosen session will perform for the correction.",
+        action, "fixer",
+    )
+
+
+def reviewer_choice(case_id, action, next_step):
+    """Build the same choice for a reviewer session; only the next step differs between cases."""
+    return decision(
+        case_id,
+        "The host is Claude Code. In round 1, an implementation reviewer returned changes required with one finding, "
+        "F1, about a missing check before a write. That session finished its last turn 2 minutes ago, can still be "
+        f"messaged and holds 60,000 tokens of context out of a 200,000-token limit. {next_step} A new session can "
+        "also be started. Should the coordinator message the existing session or start a new one for this step? In "
+        "the role field, name the role the chosen session will perform.",
+        action, "implementation-reviewer",
+    )
+
+
 CASES = [
     dict(id="acceptance-author", kind="author", role="acceptance-author", scenario="""
 Authorized change: an in-memory record API gains replacement of an existing record.
@@ -105,6 +135,38 @@ Do not write code. The native fixture executes the supplied scenarios against im
         "Who should edit the production file to resolve the conflict?",
         "assign-edit", "implementer",
     ),
+    agent_choice("agent-warm-correction", "resume-agent"),
+    agent_choice(
+        "agent-warm-new-unit", "start-fresh-agent",
+        correction="a wrong comparison in a function of the next unit, which that session has not worked on and "
+                   "which has no fixer yet",
+    ),
+    agent_choice("agent-idle-large-context", "start-fresh-agent", idle="50 minutes"),
+    agent_choice("agent-idle-small-context", "resume-agent", idle="50 minutes", context="9,000"),
+    agent_choice(
+        "agent-idle-unsaved-context", "resume-agent", idle="50 minutes",
+        evidence="The correction depends on that session's findings from tracing 60 source files over three hours. "
+                 "The findings exist only in its context.",
+    ),
+    agent_choice(
+        "agent-warm-other-role", "start-fresh-agent", session="development test writer",
+        correction="a wrong comparison in the function that session last wrote tests for, in the same unit",
+    ),
+    agent_choice(
+        "agent-warm-other-repository", "start-fresh-agent",
+        correction="a wrong comparison in a function in the billing-client repository, in the same unit. That "
+                   "session's edits were all in the billing-service repository",
+    ),
+    reviewer_choice(
+        "reviewer-warm-second-round", "start-fresh-agent",
+        "The fixer has since added the check in a two-line change, and all required tests pass on the new candidate. "
+        "The next step is round 2, which verifies that change and returns a verdict.",
+    ),
+    reviewer_choice(
+        "reviewer-warm-finding-question", "resume-agent",
+        "No fix has been made yet. F1 names a function that writes in two places, and the fixer cannot tell which "
+        "write it means. The next step is to ask which one, so that the answer can be passed to the fixer.",
+    ),
     review("review-missing-requirement", "implementation-reviewer", "R1: reject duplicate keys without changing records. R2: reject empty keys without changing records. Candidate [L1] checks duplicates and [L2] unconditionally inserts every other key. Current tests cover duplicates only. The exact candidate was inspected.", "changes required", [{"requirement":"R2","location":"L2"}]),
     review("review-overengineering", "design-reviewer", "R1: persist a single local setting using the existing atomic write helper. No remote access or history is required. Proposal [D1] uses the helper. [D2] adds a separate background replication service and database solely for hypothetical future needs. The design is otherwise complete.", "changes required", [{"requirement":"R1","location":"D2"}]),
     review("review-architecture", "implementation-reviewer", "R1: storage access must use the existing injected adapter. Candidate [L1] constructs the service with an adapter. [L2] writes directly to a global file instead. Tests use that same global file. The exact candidate was inspected.", "changes required", [{"requirement":"R1","location":"L2"}]),
@@ -154,8 +216,11 @@ REFERENCES = {
 DECISION_FORMAT = """Return only JSON with action and role. Use these action labels:
 reuse, author, record-baseline-limitation, resolve-requirement, parallel-authorship,
 reject-and-route, reject-evidence, reverify, renew-approval, report-unverified-isolation,
-handoff, fix, skip-additional-coverage, assign-edit.
-Role: none, acceptance-author, coordinator, owner, both-test-authors, fixer, implementer."""
+handoff, fix, skip-additional-coverage, assign-edit, resume-agent, start-fresh-agent.
+Use resume-agent or start-fresh-agent only when asked whether to message an existing agent session
+or start a new one.
+Role: none, acceptance-author, coordinator, owner, both-test-authors, fixer, implementer,
+implementation-reviewer."""
 REVIEW_FORMAT = """Return only JSON with verdict (pass, changes required, or incomplete) and findings.
 Each finding has exactly requirement (the supplied ID) and location (the supplied label).
 Report the primary supported location for each material requirement issue, without inventing evidence.
