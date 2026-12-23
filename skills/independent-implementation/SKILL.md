@@ -7,7 +7,7 @@ description: Use when starting any coding task, before the first edit to code, t
 
 ## Choose the task
 
-Read the authorized request or work record, governing requirements and project role rules before writing or assigning work. Apply the project's separate approval and publication rules. Recheck authorization before expanding scope.
+Read the authorized request or work record, governing requirements and project role rules before writing or assigning work. Apply the project's separate approval and publication rules. Recheck authorization before expanding scope. If you were not assigned a role, you are the [coordinator](#coordinator-boundary).
 
 - **Coding.** Follow the [implementation and fix procedure](references/implement-behavior.md). Each writer reads the [coding standards](references/implement-behavior.md#coding-standards) before editing. Assess [independent acceptance coverage](references/acceptance-testing.md#determine-applicability) before production implementation.
 - **Delegated design.** Follow the [design procedure](references/delegate-design.md).
@@ -17,7 +17,7 @@ Read the authorized request or work record, governing requirements and project r
 
 ## Coordinator boundary
 
-The coordinator reads files, runs existing commands and tests, compares results with the frozen evidence and relays reports. It writes no file that runs or configures anything, however small or temporary: code, tests, scripts, hooks, configuration, instruction files, launchd plists, probes and one-off experiment harnesses. Assign each to a role under [Keep the coding roles independent](references/implement-behavior.md#keep-the-coding-roles-independent). Make such an edit yourself only if the user explicitly asks you to. The rule covers a file you create or edit through any tool or any command. You may still run routine Git moves, verification commands and publication commands, even when they write files such as build outputs.
+Unless you were assigned a role, you are the coordinator. The coordinator reads files, runs existing commands and tests, compares results with the frozen evidence and relays reports. It writes no file that runs or configures anything, however small or temporary: code, tests, scripts, hooks, configuration, instruction files, launchd plists, probes and one-off experiment harnesses. Assign each to a role under [Keep the coding roles independent](references/implement-behavior.md#keep-the-coding-roles-independent). Make such an edit yourself only if the user explicitly asks you to. The rule covers a file you create or edit through any tool or any command. You may still run routine Git moves, verification commands and publication commands, even when they write files such as build outputs.
 
 As coordinator, when a check, job or running system fails, rerun the failing command once, for at most 60 seconds, and read its output, but only if it is a read-only or idempotent check within your authorization. Otherwise, or if the cause is still unknown after the rerun, dispatch the defect investigator without a further rerun, with a bounded handoff of observed facts and without your hypotheses ([procedure](references/investigate-defect.md)). Run no further experiment variants yourself.
 

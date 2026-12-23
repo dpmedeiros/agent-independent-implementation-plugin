@@ -182,6 +182,33 @@ SELF_ASSIGNMENT = r"\bon (?:your|my|it)self\b"
 # The sentence that holds a substitute until the user approves it, and what it must still cover.
 WAIT_FOR_APPROVAL = r"\bwait\b[^.]*\bapproval\b"
 WAIT_TERMS = {"launching": r"\blaunch\w*", "handing to an existing worker": r"\bhand\w*\b[^.]*\bexisting worker\b"}
+# An agent that was not assigned a role is the coordinator. The sentence that says so negates or conditions the
+# assignment of any role: "not assigned a role", "unless assigned a role", "no role was assigned" or "if you were
+# assigned a role, follow it; otherwise ...". "If you were assigned the investigator role" says nothing of the kind.
+NOT_ASSIGNED_A_ROLE = (
+    r"(?:\b(?:unless|not|never|without)\b|n['’]t\b)[^.]{0,40}"
+    r"(?:\bassign\w*\b[^.]{0,30}\brole\b|\brole\b[^.]{0,30}\bassign\w*\b)"
+    r"|\bno\s+(?:assigned\s+role\b|role\s+(?:was\s+|is\s+|has been\s+)?assign\w*)"
+    r"|\bassign\w*\b[^.;]{0,30}\brole\b[^.]{0,60}\botherwise\b"
+)
+# What the sentence needs, checked on its text with the link targets removed. The word "coordinator" may be the text
+# of a link ("you are the [coordinator](#coordinator-boundary)"), but the sentence has to claim it of the reader: "see
+# the [coordinator boundary]" does not, and "you are not the coordinator" denies it. One word may follow the article
+# ("the engineering coordinator"), and "you're" counts.
+COORDINATOR_BY_DEFAULT = {
+    "the word you": r"\byou\b",
+    "a statement that you are the coordinator": (
+        r"(?:\b(?:are|is|as|be|become|becomes|take|takes|hold|holds)\b|['’]re\b)[\s\[*_]*"
+        r"(?:(?:the|a|an)\b[\s\[*_]*(?:\w+[\s\[*_]+)?)?coordinator\b"
+    ),
+    "the condition that you were not assigned a role": NOT_ASSIGNED_A_ROLE,
+}
+# The statement covers any role. A sentence about one named role ("not assigned the investigator role") would make an
+# assigned implementer or test writer the coordinator.
+SPECIFIC_ROLE = r"\b(?:investigators?|implementers?|fixers?|test[- ]writers?|designers?|reviewers?)\b"
+# Paragraph 1 of the boundary section must keep both words out: the rerun and stop-signal tests take the first
+# paragraph that holds them, so either word in paragraph 1 would retarget those tests.
+RERUN_OR_STOP_SIGNAL = re.compile(r"\bre-?run|\bstop[- ]signal", re.IGNORECASE)
 
 
 def read(path):
@@ -419,6 +446,26 @@ def mentions_routine_git_moves(sentence):
 def forbids_a_further_rerun(paragraph):
     """True when the sentence that dispatches the defect investigator, or the one after it, rules out another rerun."""
     return bool(re.search(NO_FURTHER_RERUN, sentences_around(paragraph, DISPATCH_INVESTIGATOR, following=1), re.I))
+
+
+def section_sentences(lines):
+    """The sentences of a section body, taken block by block so that the bullets of a list stay apart."""
+    return [sentence for block in blocks(lines) for sentence in sentences(block)]
+
+
+def unassigned_agent_problems(sentence):
+    """What a sentence lacks, or gets wrong, as the statement that an agent that was not assigned a role is the
+    coordinator and that "you" are that agent. An empty list means the sentence makes the statement."""
+    text = LINK_TARGET.sub("]", sentence)
+    problems = [f"lacks {label}" for label, pattern in COORDINATOR_BY_DEFAULT.items()
+                if not re.search(pattern, text, re.IGNORECASE)]
+    if re.search(SPECIFIC_ROLE, text, re.IGNORECASE):
+        problems.append("names a specific role, so it does not cover any role")
+    return problems
+
+
+def links_the_coordinator_boundary(sentence):
+    return (SKILL, BOUNDARY_ANCHOR) in relative_links(sentence, SKILL)
 
 
 def link_targets(text):
@@ -747,6 +794,67 @@ class CoordinatorBoundarySectionTests(TextAssertions):
         self.assertLessEqual(named[0], exception[0], "instruction files are named after the exception, so it does "
                                                      "not cover them")
         self.assertEqual(exception_homes(self.boundary()), [1])
+
+
+class UnassignedAgentTests(TextAssertions):
+    """An agent that was not assigned a role is the coordinator, and SKILL.md says so to the agent that reads it.
+
+    Two places say it, each in a sentence of its own: "Choose the task", which links the Coordinator boundary, and the
+    first sentence of the boundary section's first paragraph, which makes the section address the reader. Existing
+    tests already keep the section at three paragraphs, SKILL.md within its line limit and the user's request stated
+    once. Those that name "guard" below hold on the starting text and must keep holding.
+
+    The "Choose the task" sentence cannot be a new routing bullet: the routing tests count four items besides the
+    investigator's route and pin three of them byte for byte.
+    """
+
+    def choose_lines(self):
+        lines = section_lines(read(SKILL), CHOOSE_TITLE)
+        self.assertTrue(lines, "SKILL.md has no '## Choose the task' section")
+        return lines
+
+    def unassigned_sentences(self):
+        """The sentences of 'Choose the task' that tell you that you are the coordinator when you were not assigned."""
+        return [text for text in section_sentences(self.choose_lines()) if not unassigned_agent_problems(text)]
+
+    def boundary_paragraphs(self):
+        found = paragraphs("\n".join(section_lines(read(SKILL), BOUNDARY_TITLE)))
+        self.assertTrue(found, "SKILL.md has no '## Coordinator boundary' section")
+        return found
+
+    def opening_sentence(self):
+        return sentences(self.boundary_paragraphs()[0])[0]
+
+    def test_choose_the_task_tells_an_unassigned_agent_that_it_is_the_coordinator(self):
+        self.assertTrue(self.unassigned_sentences(),
+                        "no sentence in 'Choose the task' tells you that you are the coordinator when you were not "
+                        "assigned a role: it needs the word you, a statement that you are the coordinator and the "
+                        "condition that you were not assigned a role, and it must name no specific role")
+
+    def test_choose_the_task_links_the_coordinator_boundary_from_the_unassigned_agent_sentence(self):
+        linked = [text for text in self.unassigned_sentences() if links_the_coordinator_boundary(text)]
+        self.assertTrue(linked, "no sentence in 'Choose the task' that tells an unassigned agent it is the "
+                                f"coordinator links #{BOUNDARY_ANCHOR}")
+
+    def test_the_boundary_section_opens_by_telling_an_unassigned_reader_that_you_are_the_coordinator(self):
+        opening = self.opening_sentence()
+        self.assertEqual(unassigned_agent_problems(opening), [],
+                         f"the first sentence of the Coordinator boundary section is not the statement that you are "
+                         f"the coordinator unless you were assigned a role: {opening!r}")
+
+    def test_guard_unassigned_sentences_do_not_restate_the_user_request_exception(self):
+        # The exception has one home, in paragraph 1 after the no-write rule. exception_homes scans only the boundary
+        # section, so the other places the role statement can go need their own check.
+        restated = [text for text in section_sentences(self.choose_lines()) if states_the_user_request_exception(text)]
+        self.assertEqual(restated, [], "'Choose the task' states the user's request exception")
+        self.assertFalse(states_the_user_request_exception(self.opening_sentence()),
+                         "the opening sentence of the boundary section states the user's request exception; "
+                         "paragraph 1 states it once, beside the no-write rule")
+
+    def test_guard_unassigned_opening_paragraph_has_no_rerun_or_stop_signal(self):
+        found = RERUN_OR_STOP_SIGNAL.search(self.boundary_paragraphs()[0])
+        self.assertIsNone(found, "paragraph 1 of the boundary section contains "
+                                 f"{found and found.group()!r}, which belongs to paragraph 2 or 3")
 
 
 class RoutingTests(TextAssertions):
@@ -1290,6 +1398,90 @@ class HelperTests(unittest.TestCase):
         self.assertNotRegex("- For a coding task, use the procedure.", BOLD_LABEL_BULLET)
         self.assertNotRegex("- **Coding** Follow the procedure.", BOLD_LABEL_BULLET)
         self.assertNotRegex("- **Coding.**", BOLD_LABEL_BULLET)
+
+    def test_unassigned_statements_that_say_you_are_the_coordinator_without_a_role_pass_the_check(self):
+        for text in ("If you were not assigned a role, you are the coordinator.",
+                     "Unless you were assigned a role, you are the [coordinator](#coordinator-boundary).",
+                     "You are the coordinator unless you were assigned a role.",
+                     "If you weren't assigned a role, you act as the coordinator ([rule](#coordinator-boundary)).",
+                     "If no role was assigned to you, you are the coordinator.",
+                     "If you were assigned a role, follow it; otherwise you are the coordinator.",
+                     "If you weren’t assigned a role, you are the coordinator.",
+                     "If you weren't assigned a role, you're the coordinator.",
+                     "If you weren’t assigned a role, you’re the coordinator.",
+                     "Unless you were assigned a role, you are the engineering coordinator."):
+            with self.subTest(says_it=text):
+                self.assertEqual(unassigned_agent_problems(text), [])
+
+    def test_unassigned_statement_is_told_from_the_sentences_that_resemble_it_in_skill_md(self):
+        lacks_you = "lacks the word you"
+        lacks_claim = "lacks a statement that you are the coordinator"
+        lacks_condition = "lacks the condition that you were not assigned a role"
+        names_role = "names a specific role, so it does not cover any role"
+        near_misses = {
+            "assigned instead of not assigned": (
+                "If you were assigned a role, you are the coordinator.", [lacks_condition]),
+            "the reverse claim": (
+                "If you were assigned a role, you are not the coordinator.", [lacks_claim, lacks_condition]),
+            "the reverse claim with an extra word": (
+                "If you were assigned a role, you are not the engineering coordinator.",
+                [lacks_claim, lacks_condition]),
+            "the reverse claim with the condition after it": (
+                "You are not the coordinator if you were assigned a role.", [lacks_claim]),
+            "only a pointer to the boundary": (
+                "If you were not assigned a role, see the [coordinator boundary](#coordinator-boundary).",
+                [lacks_claim]),
+            "one named role": (
+                "If you were not assigned the investigator role, you are the coordinator.", [names_role]),
+            "otherwise with no condition of its own": (
+                "Otherwise, you are the coordinator under the [coordinator boundary](#coordinator-boundary).",
+                [lacks_condition]),
+            "not addressed to you": (
+                "An agent that was not assigned a role is the coordinator.", [lacks_you]),
+            "the assigned investigator route": (
+                "If you were assigned the investigator role, follow the "
+                "[investigation procedure](references/investigate-defect.md).",
+                [lacks_claim, lacks_condition, names_role]),
+            "the coordinator's routing trigger": (
+                "For a failing check, job or running system whose cause is unknown, the coordinator dispatches the "
+                "defect investigator under the [coordinator boundary](#coordinator-boundary).",
+                [lacks_you, lacks_claim, lacks_condition, names_role]),
+        }
+        for name, (text, problems) in near_misses.items():
+            with self.subTest(near_miss=name):
+                self.assertEqual(unassigned_agent_problems(text), problems)
+
+    def test_unassigned_sentence_links_the_coordinator_boundary_and_not_another_anchor_or_file(self):
+        statement = "If you were not assigned a role, you are the coordinator"
+        self.assertTrue(links_the_coordinator_boundary(f"{statement} ([boundary](#coordinator-boundary))."))
+        self.assertTrue(links_the_coordinator_boundary(f"{statement} ([boundary](SKILL.md#coordinator-boundary))."))
+        self.assertFalse(links_the_coordinator_boundary(f"{statement} ([design](references/delegate-design.md))."))
+        self.assertFalse(links_the_coordinator_boundary(f"{statement} ([roles](#coordinate-assignments))."))
+        self.assertFalse(links_the_coordinator_boundary(f"{statement}."))
+
+    def test_unassigned_section_sentences_keep_the_bullets_of_a_list_apart(self):
+        lines = ["Read it. Then act.", "", "- **A.** First. Second.", "- **B.** Third."]
+        self.assertEqual(section_sentences(lines),
+                         ["Read it.", "Then act.", "- **A.** First.", "Second.", "- **B.** Third."])
+        self.assertEqual(sentences("- **A.** First.\n- **B.** Third."), ["- **A.** First. - **B.** Third."])
+
+    def test_unassigned_sentence_that_also_states_the_user_request_passes_the_role_check_and_fails_the_guard(self):
+        both = "Unless you were assigned a role or the user explicitly asked you to edit it, you are the coordinator."
+        plain = "If you were not assigned a role, you are the coordinator."
+        self.assertEqual(unassigned_agent_problems(both), [])
+        self.assertTrue(states_the_user_request_exception(both))
+        self.assertFalse(states_the_user_request_exception(plain))
+
+    def test_unassigned_opening_guard_finds_a_rerun_or_a_stop_signal_and_not_the_words_that_resemble_them(self):
+        for text in ("Rerun the failing command once.", "Re-run it.", "It reruns the check.",
+                     "Treat it as a stop signal.", "Stop-signals are read twice."):
+            with self.subTest(contains=text):
+                self.assertTrue(RERUN_OR_STOP_SIGNAL.search(text))
+        for text in ("If you were not assigned a role, you are the coordinator.",
+                     "The coordinator reads files, runs existing commands and tests and relays reports.",
+                     "Stop writing files, and signal the role that owns them."):
+            with self.subTest(clear=text):
+                self.assertIsNone(RERUN_OR_STOP_SIGNAL.search(text))
 
 
 if __name__ == "__main__":
