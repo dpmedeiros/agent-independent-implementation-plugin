@@ -12,7 +12,7 @@ If you edited code, tests, scripts, hooks or configuration before loading this s
 
 ## Keep the coding roles independent
 
-Except for the coordinator steps in [Prepare a handoff](engineering-roles.md#prepare-a-handoff), assign the writing of every file covered by [Recover from an early edit](#recover-from-an-early-edit) to a coding role. That includes new scratch probes, experiments and verification harnesses, mechanical and behavior-preserving edits, and merge-conflict resolutions. Give a harness that exercises the behavior to the test writer. Give a probe or experiment containing production code to the implementer or fixer, or to a separate worker that has held and will hold no other role in the unit.
+The [coordinator boundary](../SKILL.md#coordinator-boundary) lists what the coordinator may not write. Assign the writing of each such file, and of every file covered by [Recover from an early edit](#recover-from-an-early-edit), to a coding role. That includes new scratch probes, experiments and verification harnesses, mechanical and behavior-preserving edits, and merge-conflict resolutions. Give a harness that exercises the behavior to the test writer. Give a probe or experiment containing production code to the implementer or fixer, or to a separate worker that has held and will hold no other role in the unit. Give an instruction file to the implementer or fixer.
 
 The development test writer owns development tests and expected results throughout the work. The independent acceptance author owns the protected acceptance suite. Send disputed tests or expectations to their respective author with governing specification evidence.
 

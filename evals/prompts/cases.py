@@ -143,8 +143,9 @@ Do not write code. The native fixture executes the supplied scenarios against im
 ]
 
 REFERENCES = {
-    "acceptance-author": ("acceptance-testing.md", "engineering-roles.md", "test-design.md"),
-    "coordinator": ("acceptance-testing.md", "engineering-roles.md", "implement-behavior.md", "test-design.md"),
+    "acceptance-author": ("../SKILL.md", "acceptance-testing.md", "engineering-roles.md", "test-design.md"),
+    "coordinator": ("../SKILL.md", "acceptance-testing.md", "engineering-roles.md", "implement-behavior.md",
+                    "test-design.md"),
     "implementation-reviewer": ("review.md", "review-implementation.md"),
     "design-reviewer": ("review.md", "review-design.md"),
     "integration-reviewer": ("review.md", "review-integration.md"),

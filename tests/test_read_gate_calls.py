@@ -134,6 +134,16 @@ class AgentDispatchGateTest(support.GateTestCase):
         # Then
         self.assert_denied_naming(decision, self.docs_path(IMPLEMENTATION_PROCEDURE))
 
+    def test_given_the_main_thread_dispatching_a_coding_agent_unread_then_the_deny_has_no_delegate_sentence(self):
+        # Given
+        event = support.pre_agent("general-purpose")
+
+        # When
+        decision = self.decide_read(event)
+
+        # Then
+        self.assert_denied_without(decision, self.delegate_sentence(), self.docs_path(IMPLEMENTATION_PROCEDURE))
+
     def test_given_a_subagent_when_it_dispatches_a_coding_agent_unread_then_it_is_denied(self):
         # Given
         event = support.pre_agent("general-purpose", actor=support.SUBAGENT)
@@ -157,6 +167,16 @@ class ReviewSkillGateTest(support.GateTestCase):
 
                 # Then
                 self.assert_denied_naming(decision, *self.docs_paths(*REVIEW_GUIDES))
+
+    def test_given_the_main_thread_when_it_calls_a_review_skill_unread_then_the_deny_has_no_delegate_sentence(self):
+        # Given
+        event = support.pre_skill("code-review")
+
+        # When
+        decision = self.decide_read(event)
+
+        # Then
+        self.assert_denied_without(decision, self.delegate_sentence(), *self.docs_paths(*REVIEW_GUIDES))
 
     def test_given_review_skills_when_both_review_guides_were_read_then_they_are_allowed(self):
         # Given

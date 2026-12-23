@@ -25,6 +25,12 @@ SESSION_ID = "session-1"
 OTHER_SESSION_ID = "session-2"
 PROMPT_ID = "prompt-1"
 WORKING_DIRECTORY = "/work/project"
+# A code file that never has a language guide, even when every language guide exists, so reading only CODE_STYLE.md
+# makes its main-thread edit ask. The delegate sentence is read from that `ask`.
+REFERENCE_CODE_FILE = "/work/project/src/service.rb"
+CODE_STYLE_GUIDE = "CODE_STYLE.md"
+# How every deny has always opened its request for the reads. A main-thread code edit's deny must not open a line so.
+UNCONDITIONAL_READ_REQUEST = "read these files in full"
 
 # Rule 5 gates a skill when the part of its name after the last colon contains "review" as plain text, in any letter
 # case, whichever plugin the skill comes from. Every such skill is gated, independent-implementation:code-review included.
@@ -211,6 +217,20 @@ def staged_lookup_of(*entries):
     return lookup
 
 
+def unconditional_read_lines(text):
+    """The lines of the text that open with the plain request to read the files, in any letter case.
+
+    A line that puts a condition first, such as "Only if the user explicitly asked you to edit this file yourself:
+    read ...", does not open with the request.
+    """
+    return [line for line in text.splitlines() if line.lstrip().lower().startswith(UNCONDITIONAL_READ_REQUEST)]
+
+
+def read_request_lines(text):
+    """The lines of the text that contain the request to read the files, in any letter case and wherever it sits."""
+    return [line for line in text.splitlines() if UNCONDITIONAL_READ_REQUEST in line.lower()]
+
+
 def files_under(directory):
     """Every file below the directory, or an empty list when the directory does not exist."""
     found = []
@@ -291,6 +311,49 @@ class GateTestCase(unittest.TestCase):
     def assert_reason_omits(self, decision, *paths):
         for path in paths:
             self.assertNotIn(path, decision.reason)
+
+    def ask_reason_after(self, event, *guides):
+        """The reason of the `ask` the same main-thread event gets once the guides were read.
+
+        The tests take the delegate sentence from here, so the sentence has one source.
+        """
+        decision = self.decide_read(event, after=self.docs_reads(*guides))
+        self.assert_decision(decision, "ask")
+        return decision.reason
+
+    def delegate_sentence(self):
+        """The delegate sentence, read from the `ask` for a main-thread edit of a plain code file."""
+        return self.ask_reason_after(pre_edit(REFERENCE_CODE_FILE), CODE_STYLE_GUIDE)
+
+    def assert_denied_leading_with(self, decision, sentence, edited_path, *guide_paths):
+        """A deny that begins with the sentence, then names every unread guide and the edited file.
+
+        The wording after the sentence is free, but no line may open with the plain request to read the guides. That
+        request is conditional on the user's request here, so it must not be the next unconditional instruction.
+        """
+        self.assert_denied_naming(decision, *guide_paths)
+        self.assertEqual(sentence, decision.reason[:len(sentence)])
+        after_sentence = decision.reason[len(sentence):]
+        self.assertIn(edited_path, after_sentence)
+        unconditional = unconditional_read_lines(after_sentence)
+        self.assertEqual([], unconditional, "the deny asks for the reads unconditionally after the sentence")
+
+    def assert_read_request_needs_an_explicit_ask(self, decision):
+        """A deny with one request to read the guides, and the word "explicitly" before that request.
+
+        This is the skill's condition: the main thread may make a code edit itself only when the user explicitly asked
+        for that edit, so the deny's request to read the guides must carry the same condition.
+        """
+        self.assert_decision(decision, "deny")
+        requests = read_request_lines(decision.reason)
+        self.assertEqual(1, len(requests), "the deny does not have exactly one request to read the guides")
+        condition = requests[0].lower().split(UNCONDITIONAL_READ_REQUEST)[0]
+        self.assertRegex(condition, r"\bexplicitly\b", "the request to read the guides does not need an explicit ask")
+
+    def assert_denied_without(self, decision, sentence, *guide_paths):
+        """A deny that names the guides and does not contain the sentence."""
+        self.assert_denied_naming(decision, *guide_paths)
+        self.assertNotIn(sentence, decision.reason)
 
     def assert_pre_tool_use_output(self, output, kind):
         self.assertIsNotNone(output)

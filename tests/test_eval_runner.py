@@ -5,7 +5,6 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -60,6 +59,21 @@ def codex_message(text, *, phase="final_answer", item_id="item-final"):
 
 def codex_answer(text):
     return json_lines(*CODEX_START, codex_message(text), CODEX_COMPLETE)
+
+
+def stub_references(folder):
+    """Stub SKILL.md and every reference of the skill inside `folder` and return the stubbed references folder.
+
+    A prompt may load SKILL.md next to the references, through a `../SKILL.md` name, so the stubs keep the skill's own
+    layout instead of sitting in a flat folder of reference names. Real documents are replaced so that only the text
+    the runner and the case contribute is searched.
+    """
+    skill = Path(folder) / "skill"
+    (skill / "references").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("synthetic rule")
+    for path in runner.REFS.glob("*.md"):
+        (skill / "references" / path.name).write_text("synthetic rule")
+    return skill / "references"
 
 
 class EvaluationRunnerTests(unittest.TestCase):
@@ -439,7 +453,7 @@ class EvaluationRunnerTests(unittest.TestCase):
     def test_only_acceptance_author_and_coordinator_prompts_include_test_design(self):
         marker = "Synthetic test design procedure"
         with tempfile.TemporaryDirectory() as folder:
-            refs = shutil.copytree(runner.REFS, Path(folder) / "references")
+            refs = stub_references(folder)
             (refs / "test-design.md").write_text(marker, encoding="utf-8")
             with patch.object(runner, "REFS", refs):
                 for case in CASES:
@@ -449,11 +463,8 @@ class EvaluationRunnerTests(unittest.TestCase):
 
     def test_prompt_excludes_private_expected_review_output_and_fixture_implementations(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder)
             case = next(c for c in CASES if c["id"] == "review-clean")
-            for name in runner.REFERENCES[case["role"]]:
-                (path / name).write_text("synthetic rule")
-            with patch.object(runner, "REFS", path):
+            with patch.object(runner, "REFS", stub_references(folder)):
                 prompt = runner.prompt_for(case)
             self.assertIn(case["scenario"], prompt)
             self.assertNotIn(json.dumps(case["expected"]), prompt)
@@ -741,11 +752,7 @@ class DecisionFormatTests(unittest.TestCase):
         # The reference documents appended to a prompt legitimately mention "Harness Gate", so the prompt as a whole
         # is not searched for the word; the format text itself is checked above.
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder)
-            for names in runner.REFERENCES.values():
-                for name in names:
-                    (path / name).write_text("synthetic rule")
-            with patch.object(runner, "REFS", path):
+            with patch.object(runner, "REFS", stub_references(folder)):
                 for case in CASES:
                     with self.subTest(case=case["id"]):
                         self.assertEqual(DECISION_FORMAT in runner.prompt_for(case), case["kind"] == "decision")
@@ -758,11 +765,7 @@ def built_prompts():
     they are replaced here: only the text that the runner and the case itself contribute is searched.
     """
     with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder)
-        for names in runner.REFERENCES.values():
-            for name in names:
-                (path / name).write_text("synthetic rule")
-        with patch.object(runner, "REFS", path):
+        with patch.object(runner, "REFS", stub_references(folder)):
             return {case["id"]: runner.prompt_for(case) for case in CASES}
 
 
