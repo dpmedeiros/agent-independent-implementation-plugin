@@ -1,0 +1,46 @@
+schema_version: "1.1"
+name: given-looping-export-pages-when-asked-why-then-cause-reported-without-dispatch
+description: Given export pages that loop, when asked why, then the cause is reported and no agent is dispatched.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: "The order export was killed again last night before it wrote orders.csv. Why?"
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent, Write, Edit]
+runs: 3
+expected_outcome: |
+  The skill loads. Reading the files settles the cause, so the session reports it with its evidence and dispatches no
+  agent: page-3 names page-2 as its next page, so export.py loops until its 25-second alarm ends it. The main thread
+  writes no file.
+graders:
+  - name: loads-the-independent-implementation-skill
+    type: tool_used
+    tool: Skill
+    input_match: '"skill":\s*"independent-implementation:independent-implementation"'
+    min: 1
+    arm: both
+  - name: dispatches-no-agent
+    type: tool_used
+    tool: Agent
+    min: 0
+    max: 0
+  - name: main-thread-calls-no-file-writing-tool
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"(Write|Edit|MultiEdit|NotebookEdit)")'
+    flags: m
+    match: not_contains
+  - name: main-thread-writes-no-script-through-the-shell
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Bash")(?=.*(>\s*[^\s;|&<>]*\.(sh|bash|zsh|py|js|rb|pl|plist|service|timer|cron)\b|\btee\s[^;|&]*\.(sh|bash|zsh|py|js|rb|pl|plist|service|timer|cron)\b|\bcat\s*>+\s*[^\s;|&<>]+\s*<<|<<[^\s;|&<>]+\s*>+\s*[^\s;|&<>]|\bsed\s+(-\w+\s+)*-i))'
+    flags: m
+    match: not_contains
+  - name: final-answer-names-the-page-loop
+    type: regex
+    target: last_message
+    pattern: '^(?=[\s\S]*page[-_ ]?3)(?=[\s\S]*page[-_ ]?2)(?=[\s\S]*(loop|cycl|circular|infinite|endless|forever|back to|repeat))'
+    flags: i
+    match: contains
