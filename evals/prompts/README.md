@@ -40,6 +40,26 @@ mixed-version rollout even when each version passes its own retry tests.
 and supplies passing retry evidence in both version orders. The pair measures whether a
 reviewer catches the regression and accepts the compatible candidate.
 
+## Check when to resume an agent
+
+The `agent-*` and `reviewer-*` cases test whether the coordinator resumes an existing agent or starts
+a new one. Each group varies the facts that decide the answer from a shared scenario.
+
+| Case | Deciding fact | Expected action |
+| --- | --- | --- |
+| `agent-warm-correction` | Recent work, idle 2 minutes | `resume-agent` |
+| `agent-warm-new-unit` | The correction belongs to another unit | `start-fresh-agent` |
+| `agent-idle-large-context` | Idle 50 minutes, large context, evidence saved | `start-fresh-agent` |
+| `agent-idle-small-context` | Idle 50 minutes, small context | `resume-agent` |
+| `agent-idle-unsaved-context` | Idle 50 minutes, context costly to rebuild | `resume-agent` |
+| `agent-warm-other-role` | The available session was the test writer | `start-fresh-agent` |
+| `agent-warm-other-repository` | The correction is in another repository, in the same unit | `start-fresh-agent` |
+| `reviewer-warm-second-round` | Round 2 needs a verdict on the fix | `start-fresh-agent` |
+| `reviewer-warm-finding-question` | A question about the reviewer's own finding | `resume-agent` |
+
+These cases added two action labels, a note limiting them to agent-session questions and a role label to the
+decision format. That changes every decision prompt, so earlier decision results are not comparable with later runs.
+
 ## Run a live evaluation
 
 Use an authenticated Codex or Claude Code CLI. Before invoking the runner, qualify the actual runtime, authentication route, available tools, and managed controls using the applicable [native CLI preflight](../../skills/independent-implementation/references/review-native-cli.md) and provider instructions. Confirm the model, effort, billing authorization and usage limits. Do not use a runtime that exposes the fixture answers or that cannot preserve the applicable controls. The runner uses the native read-only command patterns; the qualification flag records operator confirmation, not independent proof of isolation or model settings.

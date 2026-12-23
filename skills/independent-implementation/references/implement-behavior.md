@@ -16,7 +16,7 @@ The [coordinator boundary](../SKILL.md#coordinator-boundary) lists what the coor
 
 The development test writer owns development tests and expected results throughout the work. The independent acceptance author owns the protected acceptance suite. Send disputed tests or expectations to their respective author with governing specification evidence.
 
-Reuse the assigned test writer, implementer, and fixer for their respective roles across cycles. If replacement is needed, carry its scope and evidence to a fresh agent that has held none of the other roles. If a required agent is unavailable, name the missing role and the blocked step. Continue only work that can meet the applicable role and approval requirements.
+Resume or replace the assigned test writer, implementer, and fixer for their respective roles under [Resume or start fresh](engineering-roles.md#resume-or-start-fresh). A replacement is a fresh agent that has held none of the other roles and receives its scope and evidence. If a required agent is unavailable, name the missing role and the blocked step. Continue only work that can meet the applicable role and approval requirements.
 
 ## Implement one behavior
 
