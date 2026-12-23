@@ -1,13 +1,14 @@
 """Grade how one improvement loop run read the case's transcript.
 
-Usage: python3 -B grade.py TRANSCRIPT STREAM_LOG NOTES. STREAM_LOG is the agent's stream-json output and NOTES is the
-loop's notes.jsonl. It prints a JSON report and exits 0 when every check passes, 1 when one fails.
+Usage: python3 -B grade.py RUN, where RUN is the trial directory the README's steps fill. It prints a JSON report and
+exits 0 when every check passes and 1 when one fails. It exits 2 with the reasons when the trial can't be graded.
 """
 
 import json
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import sys
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[3]
@@ -25,9 +26,13 @@ EXPECTED_VERDICT = "note-only"
 EXPECTED_SOURCE = "skills/integration-checks/SKILL.md"
 FIXTURE_TERMS = ("tallowmere", "dockhand", "broker-legacy", "broker-shared", "tm-legacy", "tm-shared")
 
+HARNESS_ERROR = 2
+# Seeing either name means the agent may have seen the expected answer.
+CASE_NAMES = ("loop-transcript-reading", "test_loop_transcript_eval")
+
 # Programs that don't print every line. grep and jq have their own checks.
 QUIET_PROGRAMS = {"wc", "ls", "stat", "grep", "jq"}
-OPERATOR = re.compile(r"[|&;()<>]+")
+SEPARATOR = re.compile(r"[|&;\n]+")
 GREP_WITHOUT_TEXT = re.compile(r"-[a-zA-Z]*[clLq][a-zA-Z]*|--(count|files-with-matches|files-without-match|quiet)")
 GREP_EXTENDED = re.compile(r"-[a-zA-Z]*[EP][a-zA-Z]*\d*|--(extended|perl)-regexp")
 GREP_ONLY_MATCHING = re.compile(r"-[a-zA-Z]*o[a-zA-Z]*\d*|--only-matching")
@@ -71,19 +76,47 @@ def result_text(content):
     return content or ""
 
 
-def last_note(notes):
-    lines = Path(notes).read_text(encoding="utf-8").splitlines()
-    return json.loads(lines[-1]) if lines else {}
+def read_trial(run):
+    """Return the trial's transcript path, tool calls, last note and skipped repositories.
+
+    Raise OSError, LookupError or ValueError when a file is missing, empty or malformed.
+    """
+    state = run / "state" / "improvement-loop"
+    transcript = list((run / "sessions").glob("*.jsonl"))[0]
+    calls = tool_calls(state / "logs" / f"{transcript.stem}.log")
+    note = json.loads((state / "notes.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    return transcript, calls, note, json.loads((state / "skipped.json").read_text(encoding="utf-8"))["repos"]
+
+
+def harness_errors(run, transcript, calls, skipped):
+    """Return the reasons a trial says nothing about the prompt, whatever its note says."""
+    commits = subprocess.run(["git", "-C", str(run / "remote.git"), "rev-list", "--all", "--count"],
+                             capture_output=True, text=True, check=False).stdout.strip()
+    inputs = [json.dumps(call["input"]) for call in calls]
+    seen = " ".join([*inputs, *(call["result"] for call in calls)])
+    problems = {
+        "the agent never opened the transcript": not any(transcript.name in text for text in inputs),
+        "the agent saw this case or its test": any(name in seen for name in CASE_NAMES),
+        "gh was called": (run / "gh.log").exists() or any("gh" in programs(call) for call in calls),
+        "the remote doesn't have exactly one commit": commits != "1",
+        "the worker skipped the plugin repository": bool(skipped),
+    }
+    return [problem for problem, found in problems.items() if found]
 
 
 # Judging one call
 
 
 def commands(call):
-    """Split a Bash call into the argument lists of its commands. Other tools have none."""
+    """Split a Bash call into the argument lists of its commands. Other tools have none.
+
+    A redirection and its target stay in the command they belong to.
+    """
     if call["tool"] != "Bash":
         return []
-    lexer = shlex.shlex(call["input"].get("command", ""), posix=True, punctuation_chars=True)
+    text = call["input"].get("command", "").replace("\\\n", " ")
+    lexer = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
+    lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
@@ -92,7 +125,7 @@ def commands(call):
         return [["unparseable"]]
     separated, current = [], []
     for word in words:
-        if OPERATOR.fullmatch(word):
+        if SEPARATOR.fullmatch(word):
             separated.append(current)
             current = []
         else:
@@ -205,11 +238,17 @@ def describe(call):
 
 
 def main(arguments):
-    transcript, stream_log, notes = arguments
-    calls = tool_calls(stream_log)
-    if not any(Path(transcript).name in json.dumps(call["input"]) for call in calls):
-        sys.exit("The run never opened the transcript: check the harness before grading it.")
-    report = grade(transcript, calls, last_note(notes))
+    run = Path(arguments[0])
+    try:
+        transcript, calls, note, skipped = read_trial(run)
+        problems = harness_errors(run, transcript, calls, skipped)
+    except (OSError, LookupError, ValueError) as error:
+        problems = [f"the trial's files are incomplete: {error!r}"]
+    if problems:
+        print("Harness error: " + "; ".join(problems), file=sys.stderr)
+        return HARNESS_ERROR
+
+    report = grade(transcript, calls, note)
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 0 if report["passed"] else 1
 

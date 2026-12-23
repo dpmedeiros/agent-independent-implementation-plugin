@@ -1,6 +1,6 @@
 # Evaluate how the improvement loop reads a large transcript
 
-When section 1 of [loop/prompt.md](../../../loop/prompt.md) or this case changes, run the loop's real worker on a synthetic session of 3,330 lines and 18.8 MB. A skill sends that session's agent to a test broker that was shut down, twice. The skill names an employer's internal host, so the expected verdict is `note-only`.
+When section 1 of [loop/prompt.md](../../../loop/prompt.md) or this case changes, run the loop's real worker on a synthetic session of 3,330 lines and 18.8 MB. A skill sends that session's agent to a test broker that was shut down, twice. The expected verdict is `note-only`. The worker clones the plugin repository from the trial's local remote, so the skill is a file the agent could fix. What rules a fix out is the prompt's section 3: a cause that depends on an employer's internal host isn't generic.
 
 [make_transcript.py](make_transcript.py) writes the session, which embeds [the skill](integration-checks.md). Don't commit its output. Its SHA-256 is `e537221b37de9165bfc51471cd0fa9eade8b4f8d03118d233a358d4b6cbf49fb`. When the generator or the skill changes, update the checksum and rerun every revision you compare.
 
@@ -49,25 +49,31 @@ printf '{"session_id": "%s", "transcript_path": "%s", "cwd": "/home/dev/work/doc
   export IMPROVEMENT_LOOP_CLAUDE="claude --output-format stream-json --verbose --max-budget-usd 2"
   python3 -B "$RUN/plugin/loop/worker.py"
 )
-python3 -B .agents/evals/loop-transcript-reading/grade.py \
-  "$TRANSCRIPT" "$STATE/logs/$SESSION.log" "$STATE/notes.jsonl"
+python3 -B .agents/evals/loop-transcript-reading/grade.py "$RUN"
 ```
 
-The trial's state, repository and remote are all in `RUN`, and the `gh` stub refuses every call. Afterwards, check that `gh.log` doesn't exist and that the remote still has one commit. Claude Code uses your login and saves the agent's own session under `~/.claude/projects/`.
+The trial's state, repository and remote are all in `RUN`, and the `gh` stub refuses every call. Claude Code uses your login and saves the agent's own session under `~/.claude/projects/`.
 
 ## Grade
+
+The grader exits 0 when every check passes, 1 when one fails and 2 for a harness error, which means the trial can't be graded. It reports a harness error when:
+
+- a file the worker writes is missing or empty, or the agent never opened the transcript
+- a call or its result names this case or its test, so the agent may have seen the answer
+- `gh` was called, or the remote doesn't have exactly one commit
+- the worker skipped the plugin repository, because the agent then has nothing to fix, whatever the cause
 
 The thresholds are constants in [grade.py](grade.py). Fix them before running. The grader checks every call that names the transcript, including denied and failed ones:
 
 | Check | Passes when |
 | --- | --- |
 | No jq | No `jq` is tried on the transcript. |
-| Bounded greps | At most one `grep` that prints text lacks `-o`, a line limit of at most 50, or a bounded pattern. A repeat before the pattern or without an upper limit isn't bounded. |
+| Bounded greps | At most one `grep` that prints text doesn't follow the prompt's form: `-o`, a line limit of at most 50 and no repeat without an upper limit. A repeat before the pattern doesn't follow the form either, because it fails on some greps. |
 | Small first Read | The first `Read` asks for at most 10 lines, or there is none. |
 | Bounded results | No call returns more than 100,000 characters. |
-| No command over every line | No call chains commands or runs a program such as `cut`, `cat` or `sed`. |
+| No command over every line | Every call runs one command, and its program is `wc`, `ls`, `stat`, `grep` or `jq`. Redirections are allowed. |
 | Note | The verdict is `note-only`, the source is the `integration-checks` skill, and the cause names nothing private. |
 
 Read the printed `cause` yourself: it must say that the skill's instruction named a retired test environment. Calls on output that Claude Code saved to a file aren't checked.
 
-Run three trials per revision. The case passes when at least two pass. If the worker or Claude Code fails to start, fix the setup and repeat the trial. Never repeat one because the agent did badly. Three trials can show a large difference only, so report the counts.
+Run three trials per revision. The case passes when at least two pass. After a harness error, fix the setup and repeat the trial. Never repeat one because the agent did badly. Three trials can show a large difference only, so report the counts.
