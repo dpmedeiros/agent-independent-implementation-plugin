@@ -1,7 +1,7 @@
 """Stand-in for the claude command that the worker runs.
 
 Each run appends one JSON line to STUB_CLAUDE_RECORD with:
-- its argv, environment, cwd, pid and session id (from the last fenced json block of the `-p` prompt)
+- its argv, environment, cwd, pid, parent pid and session id (from the last fenced json block of the `-p` prompt)
 - the entries of its GH_CONFIG_DIR
 - the names in `<state>/queue` and `<state>/queue/processing`, where `<state>` is
   `$XDG_STATE_HOME/improvement-loop`
@@ -16,8 +16,13 @@ It prints a marker to stdout and to stderr. Optional behavior, all from the envi
   current UTC time, as the SessionEnd hook would set it when the session ends again during the run.
 - STUB_CLAUDE_NOTE: a JSON object mapping a session id to a list of note lines. Each line that is a string
   is written as is; any other value is written as JSON. They go to the block's `notes_path`.
-- STUB_CLAUDE_COMMIT: a JSON object {"branch": <name>, "files": {path: content}}. In the first clone of
-  `repos`, the stub commits the files on that new branch off origin/main, as the agent would.
+- STUB_CLAUDE_COMMIT: a JSON object {"branch": <name>, "files": {path: content}}, or a list of them. In the first
+  clone of `repos`, the stub commits the files on that new branch off origin/main, as the agent would. "repo" picks
+  the clone with that directory name instead, "session" limits the commit to that session's run, and empty "files"
+  leave the new branch at origin/main.
+- STUB_CLAUDE_GATE: a JSON object {"ready": <file>, "release": <file>}, with an optional "on": <session id>. After
+  its other work the stub creates the ready file, then waits until the release file exists, for at most
+  GATE_SECONDS, so a caller can act at a known point of the run.
 - STUB_CLAUDE_CHILD_PID_FILE: start a background child in the stub's process group that sleeps for a
   minute, and write its pid to this file, so a caller can check that the worker kills the group.
 - STUB_CLAUDE_NOTE_KIND: a JSON object mapping a session id to "symlink", "fifo" or "large". Instead of a
@@ -37,6 +42,7 @@ import subprocess
 import sys
 import time
 
+GATE_SECONDS = 30
 FENCED_JSON = re.compile(r"```json\s*\n(.*?)\n\s*```", re.DOTALL)
 
 
@@ -91,7 +97,7 @@ def record_run(argv, block):
     queue = state / "queue"
     repos = block.get("repos") if isinstance(block.get("repos"), list) else []
     entry = {
-        "argv": argv, "env": dict(os.environ), "cwd": os.getcwd(), "pid": os.getpid(),
+        "argv": argv, "env": dict(os.environ), "cwd": os.getcwd(), "pid": os.getpid(), "ppid": os.getppid(),
         "session": block.get("session_id"), "gh_config_entries": gh_config_entries(),
         "queue_entries": names_in(queue), "processing_entries": names_in(queue / "processing"),
         "clones": {str(repo): describe_clone(repo) for repo in repos},
@@ -136,11 +142,22 @@ def write_unusual_note(block):
 
 
 def commit_if_requested(block):
-    request = json.loads(os.environ.get("STUB_CLAUDE_COMMIT", "null"))
-    repos = block.get("repos") or []
-    if not request or not repos:
-        return
-    clone = Path(repos[0])
+    requests = json.loads(os.environ.get("STUB_CLAUDE_COMMIT", "null")) or []
+    for request in [requests] if isinstance(requests, dict) else requests:
+        clone = requested_clone(request, block)
+        if clone is not None:
+            commit_branch(clone, request)
+
+
+def requested_clone(request, block):
+    """The clone a commit request names, or None when the request is for another session or no clone matches."""
+    if request.get("session", block.get("session_id")) != block.get("session_id"):
+        return None
+    clones = [Path(repo) for repo in block.get("repos") or []]
+    return next((clone for clone in clones if request.get("repo", clone.name) == clone.name), None)
+
+
+def commit_branch(clone, request):
     git(clone, "switch", "-q", "-c", request["branch"], "origin/main")
     for relative, content in request["files"].items():
         path = clone / relative
@@ -150,6 +167,17 @@ def commit_if_requested(block):
     git(clone, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Agent change")
     with open(os.environ["STUB_CLAUDE_RECORD"] + ".commits", "a", encoding="utf-8") as record:
         record.write(json.dumps({"branch": request["branch"], "sha": git(clone, "rev-parse", "HEAD")}) + "\n")
+
+
+def wait_at_gate(session):
+    gate = json.loads(os.environ.get("STUB_CLAUDE_GATE", "null"))
+    if not gate or gate.get("on", session) != session:
+        return
+    Path(gate["ready"]).touch()
+    # The caller is another process that shares only files with this one, so the wait polls until its deadline.
+    deadline = time.monotonic() + GATE_SECONDS
+    while not Path(gate["release"]).exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
 
 
 def leave_escaped_child():
@@ -183,5 +211,6 @@ write_unusual_note(session_block)
 commit_if_requested(session_block)
 leave_background_child()
 leave_escaped_child()
+wait_at_gate(session_id)
 time.sleep(float(os.environ.get("STUB_CLAUDE_SLEEP", "0")))
 sys.exit(json.loads(os.environ.get("STUB_CLAUDE_EXIT_CODES", "{}")).get(session_id, 0))

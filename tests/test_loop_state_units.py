@@ -1,0 +1,488 @@
+"""The improvement loop's config writer, item rules, sanitizer, run-lock content and loop-file check, as modules."""
+
+from datetime import date, datetime, time, timedelta, timezone
+import json
+import os
+import stat
+import tomllib
+import unittest
+
+from test_loop_units import isolated_environment, load, make_temp_dir
+
+
+CONFIG_REFUSAL = "config.toml has a value improve can't rewrite: "
+AWKWARD_STRINGS = {
+    "empty": "",
+    "double quotes": 'say "hello"',
+    "single quotes": "it's '''quoted'''",
+    "backslashes": "C:\\new\\table\\",
+    "comment and brackets": "a # b [c] = d",
+    "newline, carriage return and tab": "one\ntwo\r\nthree\tfour",
+    "every C0 control": "".join(chr(code) for code in range(0x20)),
+    "DEL": "before\x7fafter",
+    "C1 controls": "\x80\x85\x9f",
+    "non-ASCII": "caf\u00e9 \u65e5\u672c\u8a9e",
+    "line separators": "a\u2028b\u2029c",
+    "outside the basic plane": "\U0001f600",
+}
+
+
+class ConfigDumpTests(unittest.TestCase):
+    def assert_round_trips(self, document):
+        text = load("config").dump(document)
+        # Compared as JSON, because Python's True == 1 would hide a boolean written as an integer.
+        self.assertEqual(json.dumps(tomllib.loads(text), sort_keys=True), json.dumps(document, sort_keys=True), text)
+
+    def test_given_each_supported_type_when_dumped_then_the_text_parses_back_to_the_same_document(self):
+        documents = {
+            "no keys": {},
+            "string": {"model": "sample-model"},
+            "integers": {"zero": 0, "one": 1, "negative": -5, "large": 2**40},
+            "booleans": {"paused": True, "enabled": False},
+            "arrays of strings": {"repos": ["/work/a", "/work/b"], "empty": []},
+            "repo table": {"repo": {"/work/a": {"key": "a", "limit": 3, "local": True, "hold": ["Mon-Fri"]}}},
+        }
+        for name, document in documents.items():
+            with self.subTest(case=name):
+                self.assert_round_trips(document)
+
+    def test_given_awkward_text_when_dumped_as_a_value_then_it_survives(self):
+        for name, text in AWKWARD_STRINGS.items():
+            with self.subTest(case=name):
+                self.assert_round_trips({
+                    "model": text, "repos": [text, "plain"],
+                    "repo": {"/work/a": {"key": text, "hold": ["plain", text]}},
+                })
+
+    def test_given_awkward_text_when_dumped_as_a_key_or_repo_path_then_it_survives(self):
+        for name, text in {**AWKWARD_STRINGS, "dots": "a.b.c", "spaces": " two words "}.items():
+            with self.subTest(case=name):
+                self.assert_round_trips({text: "top", "repo": {text: {"key": "a", text: "nested"}}})
+
+    def test_given_repo_tables_when_dumped_then_each_has_its_own_quoted_header(self):
+        # When
+        text = load("config").dump({"repo": {"/work/plugin-a": {"key": "a"}, "/work/b.c": {"key": "b"}}})
+
+        # Then
+        headers = [line.strip() for line in text.splitlines() if line.startswith("[")]
+        self.assertCountEqual(headers, ['[repo."/work/plugin-a"]', '[repo."/work/b.c"]'])
+
+    def test_given_top_level_keys_after_the_repo_tables_when_dumped_then_they_stay_at_the_top_level(self):
+        # Then: written in dictionary order, these would land inside the last [repo] table.
+        self.assert_round_trips({"repo": {"/work/a": {"key": "a"}}, "model": "sample", "repos": ["/work/a"]})
+
+    def test_given_unknown_keys_of_supported_types_when_a_file_is_rewritten_then_they_survive(self):
+        # Given
+        source = ('my_flag = true\nmy_count = 7\n"my key" = "x"\nmy_list = ["p", "q"]\nrepos = ["/work/a"]\n\n'
+                  '[repo."/work/a"]\nkey = "a"\nmy_note = "keep"\n')
+
+        # Then
+        self.assert_round_trips(tomllib.loads(source))
+
+    def test_given_an_unsupported_top_level_value_when_dumped_then_the_error_names_its_key(self):
+        cases = {
+            "float": 1.5,
+            "date": date(2026, 12, 23),
+            "time": time(9, 30),
+            "date and time": datetime(2026, 12, 23, 9, 30, tzinfo=timezone.utc),
+            "mixed array": ["text", 3],
+            "array of integers": [1, 2],
+            "nested array": [["text"]],
+            "array of tables": [{"name": "x"}],
+            "table outside repo": {"name": "x"},
+        }
+        config = load("config")
+        for name, value in cases.items():
+            with self.subTest(case=name):
+                # When
+                with self.assertRaises(config.ConfigError) as raised:
+                    config.dump({"model": "sample", "odd_key": value})
+
+                # Then
+                self.assertEqual(str(raised.exception), CONFIG_REFUSAL + "odd_key")
+
+    def test_given_an_unsupported_value_in_a_repo_table_when_dumped_then_the_error_names_its_key(self):
+        config = load("config")
+        cases = {"float": 1.5, "date": date(2026, 12, 23), "nested table": {"name": "x"}, "mixed array": ["text", 3]}
+        for name, value in cases.items():
+            with self.subTest(case=name):
+                # When
+                with self.assertRaises(config.ConfigError) as raised:
+                    config.dump({"repo": {"/work/a": {"key": "a", "odd_key": value}}})
+
+                # Then
+                self.assertTrue(str(raised.exception).startswith(CONFIG_REFUSAL), raised.exception)
+                self.assertIn("odd_key", str(raised.exception))
+
+
+class ConfigLoadTests(unittest.TestCase):
+    def setUp(self):
+        self.state = make_temp_dir(self)
+        self.path = self.state / "config.toml"
+
+    def test_given_no_file_when_loaded_then_none_is_returned_and_nothing_is_created(self):
+        # When
+        result = load("config").load(self.state)
+
+        # Then
+        self.assertIsNone(result)
+        self.assertEqual(list(self.state.iterdir()), [])
+
+    def test_given_a_dumped_document_when_loaded_then_it_is_returned(self):
+        # Given
+        config = load("config")
+        document = {"model": "caf\u00e9", "repos": ["/work/a"], "repo": {"/work/a": {"key": "a", "hold": []}}}
+        self.path.write_text(config.dump(document), encoding="utf-8")
+
+        # When
+        result = config.load(self.state)
+
+        # Then
+        self.assertEqual(result, document)
+
+    def test_given_an_empty_file_when_loaded_then_it_is_an_empty_document_not_an_absent_one(self):
+        # Given
+        self.path.touch()
+
+        # When / Then
+        self.assertEqual(load("config").load(self.state), {})
+
+    def test_given_a_file_that_does_not_parse_when_loaded_then_a_config_error_is_raised_and_the_file_is_kept(self):
+        config = load("config")
+        cases = {"syntax": b"repos = [", "duplicate key": b"a = 1\na = 2\n", "not UTF-8": b'model = "\xff"\n'}
+        for name, content in cases.items():
+            with self.subTest(case=name):
+                # Given
+                self.path.write_bytes(content)
+
+                # When
+                with self.assertRaises(config.ConfigError):
+                    config.load(self.state)
+
+                # Then
+                self.assertEqual(self.path.read_bytes(), content)
+
+
+class SanitizeTests(unittest.TestCase):
+    # The first and last character of each removed range. Newline and tab, inside C0, have their own tests.
+    REMOVED = "\x00\x08\x0b\x0c\x0d\x1b\x1f\x7f\x80\x85\x9f\u202a\u202e\u2066\u2069"
+    # The characters just outside those ranges.
+    KEPT = "\x20\x7e\xa0\u2029\u202f\u2065\u206a"
+
+    def test_given_control_and_bidirectional_characters_when_sanitized_then_both_modes_remove_them(self):
+        for multiline in (False, True):
+            for character in self.REMOVED:
+                with self.subTest(character=f"U+{ord(character):04X}", multiline=multiline):
+                    self.assertEqual(load("state").sanitize(f"a{character}b", multiline), "ab")
+
+    def test_given_characters_next_to_the_removed_ranges_when_sanitized_then_both_modes_keep_them(self):
+        for multiline in (False, True):
+            for character in self.KEPT:
+                with self.subTest(character=f"U+{ord(character):04X}", multiline=multiline):
+                    text = f"a{character}b"
+                    self.assertEqual(load("state").sanitize(text, multiline), text)
+
+    def test_given_newlines_and_tabs_when_sanitized_as_multiline_then_they_are_kept(self):
+        # Given
+        text = "one\n\n\ttwo\tthree\nfour"
+
+        # When / Then
+        self.assertEqual(load("state").sanitize(text, multiline=True), text)
+
+    def test_given_newlines_and_tabs_when_sanitized_by_default_then_each_run_becomes_one_space(self):
+        cases = {
+            "one\ntwo": "one two",
+            "one\ttwo": "one two",
+            "one\n\n\t\ntwo\t\tthree": "one two three",
+            "one\r\ntwo": "one two",
+            "one  two": "one  two",
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(load("state").sanitize(text), expected)
+
+    def test_given_an_escape_sequence_when_sanitized_then_only_its_printable_part_is_left(self):
+        self.assertEqual(load("state").sanitize("\x1b[31mred\x1b[0m"), "[31mred[0m")
+
+
+class ReasonTextTests(unittest.TestCase):
+    EXPECTED = {
+        "ready-to-ship": "ready to ship",
+        "pull-request-open": "pull request open",
+        "protected-path": "changes a protected path",
+        "instruction-text": "changes a plugin's or skill's instructions",
+        "gate-changes-requested": "the separate review asked for changes",
+        "revised": "revised; needs your OK",
+        "commit-changed": "changed since your OK",
+        "rebase-conflict": "conflicts with the default branch",
+        "checks-failed": "checks failed",
+        "no-tests-ran": "no tests ran",
+        "github-blocked": "GitHub won't merge it yet",
+        "push-failed": "push failed",
+        "marketplace-moved": "the marketplace moved this plugin",
+        "waiting-for-checks": "waiting for checks",
+        "held": "held by the repo's hold window",
+        "privacy": "contains private text",
+        "ci-config": "changes `.github/`",
+        "no-github-repo": "no GitHub repo: apply it yourself",
+        "marketplace-not-updated": "merged; marketplace not updated",
+        "marketplace-protected": "merged; the marketplace branch is protected",
+        "upgrade-failed": "merged; plugin update failed",
+        "shipped": "merged",
+        "owner-must-pin": "merged; the marketplace owner must update it",
+        "gone": "removed outside the loop",
+    }
+
+    def test_given_the_reason_texts_when_read_then_they_are_exactly_the_designs_codes_and_texts(self):
+        # Given the design's table is Markdown, so the backticks around .github/ may be its formatting.
+        texts = {code: text.replace("`", "") for code, text in load("state").REASON_TEXTS.items()}
+
+        # Then
+        self.assertEqual(texts, {code: text.replace("`", "") for code, text in self.EXPECTED.items()})
+
+
+def make_item(state, *, change=False, question=None, kind="finding"):
+    """An item as the design's 6.4 shows it, with the parts the label and the listing may depend on."""
+    head = "a" * 40
+    return {
+        "id": 7, "token": "3f9c02ab", "kind": kind, "state": state, "reason": None, "detail": None, "repo": "plugin-a",
+        "source": "skills/x/SKILL.md", "count": 1, "related": None, "summary": "A problem.",
+        "sessions": [{"id": "session-1", "project": "plugin-a", "date": "2026-12-20"}],
+        "question": question,
+        "change": {"branch": "auto-improve/plugin-a-1", "head": head, "check": None, "shown": None, "tests": None,
+                   "gate": None} if change else None,
+        "approval": None, "pr": None, "delivery": None, "replies": [],
+        "created": "2026-12-20T10:00:00+00:00", "updated": "2026-12-20T10:00:00+00:00",
+    }
+
+
+def review_question(answered):
+    return {"text": "Which flag?", "choices": None, "origin": "review", "answered": answered}
+
+
+def loop_question(answered=False):
+    return {"text": "Add plugin-b to the loop?", "choices": ["yes", "no"], "origin": "loop", "answered": answered}
+
+
+class LabelTests(unittest.TestCase):
+    def assert_labels(self, cases):
+        for name, item, expected in cases:
+            with self.subTest(case=name):
+                self.assertEqual(load("state").label(item), expected)
+
+    def test_given_an_item_without_a_question_when_labeled_then_its_state_and_change_decide(self):
+        self.assert_labels((
+            ("open", make_item("open"), "finding"),
+            ("open, change not cleared yet", make_item("open", change=True), "finding"),
+            ("revising without a change", make_item("revising"), "finding"),
+            ("blocked change", make_item("blocked", change=True), "finding"),
+            ("revising with a change", make_item("revising", change=True), "fix"),
+            ("approved", make_item("approved", change=True), "fix"),
+            ("shipping", make_item("shipping", change=True), "fix"),
+            ("merged", make_item("merged", change=True), "fix"),
+            ("waiting", make_item("waiting", change=True), "approval"),
+        ))
+
+    def test_given_an_unanswered_question_when_labeled_then_the_item_is_a_question(self):
+        asked = review_question(answered=False)
+        self.assert_labels((
+            ("loop question", make_item("open", kind="question", question=loop_question()), "question"),
+            ("finding", make_item("open", question=asked), "question"),
+            ("waiting change", make_item("waiting", change=True, question=asked), "question"),
+            ("blocked change", make_item("blocked", change=True, question=asked), "question"),
+        ))
+
+    def test_given_an_answered_review_question_when_labeled_then_the_state_decides_again(self):
+        answered = review_question(answered=True)
+        self.assert_labels((
+            ("open", make_item("open", question=answered), "finding"),
+            ("revising without a change", make_item("revising", question=answered), "finding"),
+            ("revising with a change", make_item("revising", change=True, question=answered), "fix"),
+            ("waiting", make_item("waiting", change=True, question=answered), "approval"),
+        ))
+
+
+class IsListedTests(unittest.TestCase):
+    def test_given_an_item_in_each_state_when_checked_then_only_unfinished_states_are_listed(self):
+        states = {"open": True, "revising": True, "waiting": True, "blocked": True, "approved": True, "shipping": True,
+                  "merged": True, "resolved": False, "done": False, "dismissed": False}
+        for state, expected in states.items():
+            for change in (False, True):
+                with self.subTest(state=state, change=change):
+                    self.assertIs(load("state").is_listed(make_item(state, change=change)), expected)
+
+    def test_given_a_question_when_checked_then_its_state_decides(self):
+        cases = (
+            ("open loop question", make_item("open", kind="question", question=loop_question()), True),
+            ("answered loop question", make_item("done", kind="question", question=loop_question(True)), False),
+            ("dismissed finding, unanswered", make_item("dismissed", question=review_question(False)), False),
+        )
+        for name, item, expected in cases:
+            with self.subTest(case=name):
+                self.assertIs(load("state").is_listed(item), expected)
+
+
+class WorkerLockContentTests(unittest.TestCase):
+    def setUp(self):
+        self.state = make_temp_dir(self)
+        isolated_environment(self, self.state)
+        self.path = self.state / "worker.lock"
+
+    def acquire(self, what="review", started_by="session-end"):
+        lock = load("common").acquire_worker_lock(self.state, what, started_by)
+        if lock is not None:
+            self.addCleanup(lock.close)
+        return lock
+
+    def test_given_a_free_lock_when_taken_then_the_file_names_its_holder(self):
+        for what, started_by in (("review", "session-end"), ("ship", "user"), ("cleanup", "user")):
+            with self.subTest(what=what):
+                # Given
+                before = datetime.now(timezone.utc)
+
+                # When
+                lock = self.acquire(what, started_by)
+
+                # Then
+                self.assertIsNotNone(lock)
+                content = json.loads(self.path.read_text(encoding="utf-8"))
+                self.assertEqual({name: content[name] for name in ("pid", "what", "started_by")},
+                                 {"pid": os.getpid(), "what": what, "started_by": started_by})
+                started = datetime.fromisoformat(content["started_at"])
+                self.assertIsNotNone(started.tzinfo)
+                # One second of slack, because the stored time may be cut to whole seconds.
+                self.assertLessEqual(before - timedelta(seconds=1), started)
+                self.assertLessEqual(started, datetime.now(timezone.utc))
+                self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
+                lock.close()
+
+    def test_given_a_held_lock_when_a_second_caller_tries_then_it_gets_none_and_the_content_is_unchanged(self):
+        # Given
+        self.assertIsNotNone(self.acquire("review", "session-end"))
+        content = self.path.read_bytes()
+
+        # When
+        second = self.acquire("ship", "user")
+
+        # Then
+        self.assertIsNone(second)
+        self.assertEqual(self.path.read_bytes(), content)
+
+    def test_given_a_taken_lock_when_its_holder_is_read_then_the_written_fields_are_returned(self):
+        # Given
+        self.assertIsNotNone(self.acquire("ship", "user"))
+
+        # When
+        holder = load("common").read_lock_holder(self.state)
+
+        # Then
+        written = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual({name: holder[name] for name in ("pid", "what", "started_at", "started_by")},
+                         {name: written[name] for name in ("pid", "what", "started_at", "started_by")})
+
+    def test_given_a_file_that_also_names_the_agent_when_read_then_every_field_is_returned(self):
+        # Given
+        content = {"pid": 4242, "agent_pid": 4250, "what": "review", "started_at": "2026-12-23T13:05:00-08:00",
+                   "started_by": "timer"}
+        self.path.write_text(json.dumps(content) + "\n", encoding="utf-8")
+
+        # When
+        holder = load("common").read_lock_holder(self.state)
+
+        # Then
+        self.assertEqual({name: holder[name] for name in content}, content)
+
+    def test_given_an_empty_or_missing_file_when_the_holder_is_read_then_it_is_none(self):
+        for content in ("", None):
+            with self.subTest(content=content):
+                # Given
+                self.path.unlink(missing_ok=True)
+                if content is not None:
+                    self.path.write_text(content, encoding="utf-8")
+
+                # When / Then
+                self.assertIsNone(load("common").read_lock_holder(self.state))
+                self.assertEqual(self.path.exists(), content is not None)
+
+    def test_given_a_bare_pid_when_the_holder_is_read_then_it_is_a_review_from_a_session_at_the_files_time(self):
+        for content in ("4242\n", "4242"):
+            with self.subTest(content=content):
+                # Given
+                written_at = 1_780_000_000
+                self.path.write_text(content, encoding="utf-8")
+                os.utime(self.path, (written_at, written_at))
+
+                # When
+                holder = load("common").read_lock_holder(self.state)
+
+                # Then
+                self.assertEqual({name: holder[name] for name in ("pid", "what", "started_by")},
+                                 {"pid": 4242, "what": "review", "started_by": "session-end"})
+                started = datetime.fromisoformat(holder["started_at"])
+                self.assertIsNotNone(started.tzinfo)
+                self.assertEqual(started.timestamp(), written_at)
+
+    def test_given_malformed_content_when_the_holder_is_read_then_it_is_none(self):
+        for content in (b"not json\n", b'{"pid": 4242, "what"', b"[]", b'"review"', b"null", b"true", b"\xff\xfe"):
+            with self.subTest(content=content):
+                # Given
+                self.path.write_bytes(content)
+
+                # When / Then
+                self.assertIsNone(load("common").read_lock_holder(self.state))
+
+
+class TouchesLoopFilesTests(unittest.TestCase):
+    ORDINARY = [("M", "README.md"), ("A", "docs/new.md")]
+
+    def test_given_a_loop_or_guard_file_when_checked_then_it_counts_at_any_position(self):
+        paths = ("loop/worker.py", "loop/prompt.md", "hooks/hooks.json", "hooks/hook_end.py", "hooks/hook_start.py",
+                 "skills/improvement-loop-setup/SKILL.md", "claude/skills/improvement-loop-setup/SKILL.md",
+                 "hooks/shell_guard.py", "hooks/read_gate.py", "hooks/gate_rules.py")
+        for path in paths:
+            for position in range(len(self.ORDINARY) + 1):
+                with self.subTest(path=path, position=position):
+                    # Given
+                    changed = [*self.ORDINARY[:position], ("M", path), *self.ORDINARY[position:]]
+
+                    # When / Then
+                    self.assertIs(load("privacy").touches_loop_files(changed), True)
+
+    def test_given_another_protected_path_first_when_checked_then_a_later_loop_file_still_counts(self):
+        # Given the manual-merge rules report only the first match, here an agent definition.
+        changed = [("M", "agents/designer.md"), ("M", ".mcp.json"), ("M", "loop/worker.py")]
+
+        # When / Then
+        self.assertIs(load("privacy").touches_loop_files(changed), True)
+
+    def test_given_a_loop_file_on_either_side_of_a_rename_or_deleted_when_checked_then_it_counts(self):
+        cases = {
+            "rename source": "R100\tloop/worker.py\tscripts/worker.py",
+            "rename destination": "R100\tscripts/worker.py\tloop/worker.py",
+            "deleted": "D\tloop/worker.py",
+        }
+        for name, name_status in cases.items():
+            with self.subTest(case=name):
+                # Given
+                privacy = load("privacy")
+                changed = privacy.parse_name_status("M\tREADME.md\n" + name_status)
+
+                # When / Then
+                self.assertIs(privacy.touches_loop_files(changed), True)
+
+    def test_given_no_loop_file_when_checked_then_the_result_is_false(self):
+        cases = {
+            "no change": [],
+            "ordinary files": self.ORDINARY,
+            "other protected paths": [("M", "agents/designer.md"), ("M", "hooks/record.py"), ("M", ".mcp.json"),
+                                      ("D", "tests/test_x.py"), ("M", ".github/workflows/ci.yml")],
+            "similar names": [("M", "loopback/worker.py"), ("M", "docs/loop/x.md"), ("M", "docs/shell_guard.py.md"),
+                              ("M", "skills/improvement-loop-setup-notes/SKILL.md")],
+        }
+        for name, changed in cases.items():
+            with self.subTest(case=name):
+                self.assertIs(load("privacy").touches_loop_files(changed), False)
+
+
+if __name__ == "__main__":
+    unittest.main()

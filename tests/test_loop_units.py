@@ -1549,7 +1549,7 @@ class AwaitingManualMergeMessageTests(unittest.TestCase):
 
 
 class RenamedDenyRegressionTests(unittest.TestCase):
-    """A58 rule 9: improve.deny_regressions(checkout, base, head, changed) -> list[str] reads an R entry's base JSON
+    """A58 rule 9: checks.deny_regressions(checkout, base, head, changed) -> list[str] reads an R entry's base JSON
     from its source path."""
 
     def setUp(self):
@@ -1572,7 +1572,7 @@ class RenamedDenyRegressionTests(unittest.TestCase):
 
     def regressions(self):
         changed = load("privacy").parse_name_status("R090\tconfig/old.json\tconfig/new.json")
-        return load("improve").deny_regressions(self.repo, "HEAD~1", "HEAD", changed)
+        return load("checks").deny_regressions(self.repo, "HEAD~1", "HEAD", changed)
 
     def test_given_a_renamed_settings_file_that_drops_a_deny_entry_when_compared_then_it_is_a_regression(self):
         # Given
@@ -2663,7 +2663,10 @@ class WorkerBwrapCheckTests(unittest.TestCase):
         self.root = make_temp_dir(self)
         self.state = self.root / "xdg" / "improvement-loop"
         self.state.mkdir(parents=True)
-        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"))
+        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"),
+                             IMPROVEMENT_LOOP_ALLOW_TEMP_STATE="1")
+        (self.state / "config.toml").write_text(f'repos = []\nmarketplace = "{self.root / "marketplace"}"\n',
+                                                encoding="utf-8")
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.record = self.root / "bwrap-argv.txt"
@@ -2684,17 +2687,19 @@ class WorkerBwrapCheckTests(unittest.TestCase):
         )
         tool.chmod(0o755)
 
-    def run_item(self, worker, run_claude):
+    def run_worker(self, run_claude):
+        """Queue one session and run the worker over it, with the agent's process replaced by run_claude."""
+        worker = load("worker")
         item = {"session_id": self.SESSION, "transcript_path": str(self.root / "t.jsonl"), "cwd": str(self.root),
                 "reason": "exit", "queued_at": "2026-12-22T10:00:00+00:00"}
-        config = {"repos": [], "marketplace": str(self.root / "marketplace")}
-        worker.prepare_state(self.state)
-        with mock.patch.object(sys, "platform", "linux"), \
-                mock.patch.object(worker, "run_claude", run_claude), \
-                mock.patch.object(worker, "prepare_clones", mock.Mock(return_value=mock.Mock(clones=[]))), \
-                mock.patch.object(worker, "build_prompt", mock.Mock(return_value="prompt")), \
-                mock.patch.object(worker, "import_branches", mock.Mock()):
-            return worker.run_item(item, self.SESSION, config, self.state, None)
+        queue = self.state / "queue"
+        queue.mkdir()
+        (queue / f"{self.SESSION}.json").write_text(json.dumps(item), encoding="utf-8")
+        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(worker, "run_claude", run_claude):
+            return worker.main()
+
+    def failed_items(self):
+        return [path.name for path in (self.state / "queue").glob("failed/*.json")]
 
     def notes(self):
         path = self.state / "notes.jsonl"
@@ -2703,14 +2708,13 @@ class WorkerBwrapCheckTests(unittest.TestCase):
     def test_given_a_bwrap_that_fails_when_an_item_runs_then_it_is_refused_and_claude_never_starts(self):
         # Given
         self.stub_bwrap(1)
-        worker = load("worker")
         run_claude = mock.Mock(return_value=0)
 
         # When
-        result = self.run_item(worker, run_claude)
+        self.run_worker(run_claude)
 
         # Then
-        self.assertFalse(result)
+        self.assertEqual(self.failed_items(), [f"{self.SESSION}.json"])
         run_claude.assert_not_called()
         self.assertEqual(self.record.read_text(encoding="utf-8").splitlines(), ["--ro-bind", "/", "/", "true"])
         causes = [note.get("cause") for note in self.notes() if note.get("session") == self.SESSION]
@@ -2719,15 +2723,15 @@ class WorkerBwrapCheckTests(unittest.TestCase):
     def test_given_a_bwrap_that_works_when_an_item_runs_then_the_worker_proceeds_to_claude(self):
         # Given
         self.stub_bwrap(0)
-        worker = load("worker")
         run_claude = mock.Mock(return_value=0)
 
         # When
-        self.run_item(worker, run_claude)
+        self.run_worker(run_claude)
 
         # Then
         self.assertEqual(self.record.read_text(encoding="utf-8").splitlines(), ["--ro-bind", "/", "/", "true"])
         run_claude.assert_called_once()
+        self.assertEqual(self.failed_items(), [])
 
 
 class InstallSandboxCheckTests(unittest.TestCase):
@@ -2770,7 +2774,8 @@ class ShipInAgentSessionTests(unittest.TestCase):
         self.root = make_temp_dir(self)
         self.state = self.root / "xdg" / "improvement-loop"
         self.state.mkdir(parents=True)
-        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"), CLAUDECODE="1")
+        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"), CLAUDECODE="1",
+                             IMPROVEMENT_LOOP_ALLOW_TEMP_STATE="1")
         (self.state / "config.toml").write_text(f'repos = []\nmarketplace = "{self.root / "marketplace"}"\n',
                                                 encoding="utf-8")
 
@@ -2798,7 +2803,7 @@ class ShipInAgentSessionTests(unittest.TestCase):
 
         # Then
         self.assertEqual(code, 0)
-        self.assertIn("no improvements ready", stdout)
+        self.assertEqual(stdout, "No items.\n")
 
 
 if __name__ == "__main__":

@@ -6,10 +6,12 @@ Origins use `git@github.com:acme/<name>.git` URLs. The sandbox's GIT_SSH_COMMAND
 
 import json
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 import tempfile
 
-from loop_sandbox import REAL_GIT
+from loop_sandbox import REAL_GIT, write_executable
 
 OWNER = "acme"
 MARKETPLACE_NAME = "agent-marketplace"
@@ -62,6 +64,36 @@ def commit_all(sandbox, checkout, message, extra_env=None):
     git(sandbox, checkout, "add", "-A")
     git(sandbox, checkout, "commit", "-q", "-m", message, extra_env=extra_env)
     return git(sandbox, checkout, "rev-parse", "HEAD")
+
+
+def fail_git_while(sandbox, flag, words):
+    """Make the git on the sandbox's PATH fail every command holding these words while the flag file exists.
+
+    The helpers here run the real git, so they keep working.
+    """
+    write_executable(sandbox.bin / "git", f"""#!/bin/sh
+if [ -e {shlex.quote(str(flag))} ]; then
+    case " $* " in
+        *" {words} "*) echo "fatal: refused for the test" >&2; exit 128 ;;
+    esac
+fi
+exec {shlex.quote(REAL_GIT)} "$@"
+""")
+
+
+def slow_ref_changes(sandbox):
+    """Make the git on the sandbox's PATH wait STUB_GIT_DELAY seconds, when that is set, after each command that can
+    change refs, so a load that runs at the same time meets every intermediate state."""
+    write_executable(sandbox.bin / "git", f"""#!/bin/sh
+{shlex.quote(REAL_GIT)} "$@"
+code=$?
+if [ -n "$STUB_GIT_DELAY" ]; then
+    case " $* " in
+        *" fetch "*|*" update-ref "*) {shlex.quote(shutil.which("sleep"))} "$STUB_GIT_DELAY" ;;
+    esac
+fi
+exit $code
+""")
 
 
 def create_origin(sandbox, name):
@@ -119,6 +151,7 @@ def add_branch_commit(sandbox, checkout, branch, files, message="Follow-up chang
 
 
 QUARANTINE = "refs/improvement-loop/quarantine"
+INCOMING = "refs/improvement-loop/incoming"
 
 
 def clone_path(sandbox, name):
@@ -157,6 +190,21 @@ def import_if_agent_clone(sandbox, checkout, branch):
     if branch.startswith("auto-improve/"):
         git(sandbox, user_repo_path(sandbox, name), "fetch", "-q", "--no-tags", str(checkout),
             f"+refs/heads/{branch}:{quarantine_ref(name, branch)}")
+
+
+def set_quarantine_ref(sandbox, name, branch, sha):
+    """Point a branch's quarantine ref at a commit the user repo already has, as a user or a 0.2.81 worker could."""
+    git(sandbox, user_repo_path(sandbox, name), "update-ref", quarantine_ref(name, branch), sha)
+
+
+def delete_quarantine_ref(sandbox, name, branch):
+    git(sandbox, user_repo_path(sandbox, name), "update-ref", "-d", quarantine_ref(name, branch))
+
+
+def refs_under(sandbox, name, prefix):
+    """Every ref of the user repo under a prefix, with its sha."""
+    listing = git(sandbox, user_repo_path(sandbox, name), "for-each-ref", "--format=%(refname) %(objectname)", prefix)
+    return dict(line.split(" ", 1) for line in listing.splitlines())
 
 
 def quarantine_sha(sandbox, name, branch):

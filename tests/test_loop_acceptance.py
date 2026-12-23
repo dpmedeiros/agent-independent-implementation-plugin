@@ -6,8 +6,10 @@ XDG_STATE_HOME and PATH. Remotes are local bare repositories behind github.com U
 """
 
 import ast
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,7 +30,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import PLUGIN_ROOT, REAL_GIT, Sandbox, run  # noqa: E402
+from loop_sandbox import PLUGIN_ROOT, REAL_GIT, SUPPORT, Sandbox, run, write_executable  # noqa: E402
 
 SESSION_CWD = PLUGIN_ROOT
 HOOK_END = "hooks/hook_end.py"
@@ -188,8 +190,83 @@ def lock_is_free(lock_path):
         return True
 
 
-def ready_message(count):
-    return f"{count} improvement(s) ready — run `improve` to review and `improve ship` to ship"
+def listed_rows(output):
+    """The item lines of an `improve` listing as {id: [label, state text, repo, project and date]}, in print order."""
+    lines = [re.split(r"\s{2,}", line.strip()) for line in output.splitlines() if re.match(r"\s*#\d+\b", line)]
+    return {int(columns[0].removeprefix("#")): columns[1:] for columns in lines}
+
+
+def status_document(items=(), **warnings):
+    """A status.json as the design documents it, for commands that only read it."""
+    return {
+        "schema": 1, "generation": 4, "paused": False, "running": None, "items": list(items), "upgrades": [],
+        "finished": [], "warnings": {"unreadable_sessions": 0, "failed_runs": 0, "skipped_repos": 0, "messages": [],
+                                     **warnings},
+    }
+
+
+def status_items(**labels):
+    """Listed items for status.json, as many of each label as asked for."""
+    states = {"approval": "waiting", "finding": "open", "question": "open", "fix": "merged"}
+    names = [label for label, count in labels.items() for _ in range(count)]
+    return [{"id": number, "label": label, "state": states[label], "reason": None, "repo": PLUGIN, "head": None,
+             "protected": None, "github_only": None, "via_agent": False, "sessions": [], "project": PLUGIN,
+             "date": "2026-12-20", "pr": None} for number, label in enumerate(names, 1)]
+
+
+def write_status(sandbox, document):
+    text = document if isinstance(document, str) else json.dumps(document)
+    (sandbox.state / "status.json").write_text(text, encoding="utf-8")
+
+
+def item_document(number, state="open", **fields):
+    """An item as state.json stores it: by default a finding without a change, from one session."""
+    return {
+        "id": number, "token": f"{number:08x}", "kind": "finding", "state": state, "reason": None, "detail": None,
+        "repo": PLUGIN, "source": "skills/x/SKILL.md", "count": 1, "related": None,
+        "summary": f"Finding number {number}",
+        "sessions": [{"id": f"session-{number}", "project": "api", "date": "2026-12-20"}], "question": None,
+        "change": None, "approval": None, "pr": None, "delivery": None, "replies": [],
+        "created": "2026-12-20T10:00:00+00:00", "updated": "2026-12-20T10:00:00+00:00", **fields,
+    }
+
+
+def review_question(answered=False):
+    return {"text": "Which name should stay?", "choices": None, "origin": "review", "answered": answered}
+
+
+def merged_change(head):
+    """A checked change that is already merged, so no ref has to exist for it."""
+    return {"branch": loop_branch(PLUGIN, 50), "head": head,
+            "check": {"sha": head, "status": "ready", "detail": None, "github_only": False},
+            "shown": None, "tests": {"ran": None, "result": "passed"}, "gate": None}
+
+
+def write_state(sandbox, *items, schema=1):
+    document = {
+        "schema": schema, "next_id": max((item["id"] for item in items), default=0) + 1,
+        "items": {str(item["id"]): item for item in items}, "repos": {},
+        "catalog": {"name": fixtures.MARKETPLACE_NAME, "seen": {}, "declined": []}, "skipped_repos": [],
+    }
+    (sandbox.state / "state.json").write_text(json.dumps(document), encoding="utf-8")
+
+
+@contextmanager
+def held_worker_lock(sandbox, content, modified=None):
+    """Hold worker.lock as a run would, with the given content and, when given, modification time."""
+    path = sandbox.state / "worker.lock"
+    with open(path, "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock.write(content)
+        lock.flush()
+        if modified is not None:
+            os.utime(path, (modified, modified))
+        yield path
+
+
+def lock_content(what, started_by, started_at="2026-12-23T13:05:00-08:00"):
+    return json.dumps({"pid": 4242, "agent_pid": None, "what": what, "started_at": started_at,
+                       "started_by": started_by}) + "\n"
 
 
 REMOVED_CREDENTIALS = (
@@ -367,6 +444,26 @@ class LoopCommandTestCase(unittest.TestCase):
         self.assertTrue(env.get("GIT_SSH_COMMAND", "").endswith("loop/ssh_no_push"), env.get("GIT_SSH_COMMAND"))
         self.assertNotEqual(env.get("GH_CONFIG_DIR"), str(own_gh_config))
         self.assertEqual(gh_config_entries, [])
+
+    def stored_items(self, sandbox=None):
+        """state.json's items by id."""
+        path = (sandbox or self.sandbox).state / "state.json"
+        self.assertTrue(path.is_file(), "no state.json was written")
+        return {int(number): item for number, item in json.loads(path.read_text(encoding="utf-8"))["items"].items()}
+
+    def stored_item_of(self, branch, sandbox=None):
+        """The stored item whose change is on the branch."""
+        found = [item for item in self.stored_items(sandbox).values()
+                 if (item.get("change") or {}).get("branch") == branch]
+        self.assertEqual(len(found), 1, f"{len(found)} items hold {branch}")
+        return found[0]
+
+    def assertRefusedWith(self, result, message, code=2):
+        """The command exited with the code, said the message on stderr and printed nothing else."""
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(result.stdout, "")
 
     def assertSucceeded(self, result):
         self.assertEqual(result.returncode, 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
@@ -700,95 +797,114 @@ class HookStartTests(LoopCommandTestCase):
         payload = json.dumps({"session_id": "session-start", "source": "startup", "cwd": str(SESSION_CWD)})
         return self.run_command(HOOK_START, sandbox=sandbox, stdin=payload, env=self.hook_env(sandbox, **env))
 
-    def build_repos_with_mixed_branches(self):
-        sandbox = self.sandbox
-        widget = fixtures.create_plugin_repo(sandbox, "widget-plugin")
-        clone = fixtures.create_clone(sandbox, "widget-plugin")
-        fixtures.create_branch(sandbox, clone, loop_branch("widget-plugin"), {"README.md": "changed\n"})
-        fixtures.git(sandbox, clone, "branch", loop_branch("widget-plugin", 1), "origin/main")
-        fixtures.import_quarantine(sandbox, "widget-plugin")
-        fixtures.create_branch(sandbox, clone, "feature/ahead", {"README.md": "feature\n"})
-        published, pruned = loop_branch("widget-plugin", 2), loop_branch("widget-plugin", 3)
-        fixtures.create_branch(sandbox, clone, published, {"README.md": "published\n"})
-        fixtures.publish_branch(sandbox, widget, published)
-        fixtures.create_branch(sandbox, clone, pruned, {"README.md": "pruned\n"})
-        fixtures.publish_branch(sandbox, widget, pruned)
-        prune_tracking_refs(sandbox, widget, clone, pruned)
-        fixtures.create_branch(sandbox, widget, loop_branch("widget-plugin", 4), {"README.md": "user repo only\n"})
-        other = fixtures.create_plugin_repo(sandbox, "other-plugin")
-        other_clone = fixtures.create_clone(sandbox, "other-plugin")
-        fixtures.create_branch(sandbox, other_clone, loop_branch("other-plugin"), {"README.md": "changed\n"})
-        no_remote = sandbox.root / "work" / "no-remote"
-        no_remote.mkdir(parents=True)
-        fixtures.git(sandbox, no_remote, "init", "-q", "-b", "main")
-        fixtures.write_files(no_remote, {"README.md": "local\n"})
-        fixtures.commit_all(sandbox, no_remote, "Initial commit")
-        fixtures.create_branch_without_origin(sandbox, no_remote, loop_branch("no-remote"))
-        return [widget, other, no_remote, sandbox.root / "work" / "missing-repo"]
-
-    def test_given_ready_and_unready_branches_when_a_session_starts_then_only_ready_ones_are_counted(self):
-        # Given two ready clone branches, plus ones that don't count: a branch level with origin/main, a published
-        # branch, a published branch with pruned tracking refs, a non-loop branch, a branch only in the user repo,
-        # a repo without origin/main and a missing repo path.
-        self.enable_loop(repos=self.build_repos_with_mixed_branches())
-
-        # When
-        result = self.start_session()
-
-        # Then
+    def assertMessage(self, result, message):
+        """The hook printed exactly this systemMessage, or nothing at all for None."""
         self.assertSucceeded(result)
-        self.assertEqual(json.loads(result.stdout or "null"), {"systemMessage": ready_message(2)})
+        self.assertEqual(json.loads(result.stdout or "null"), message and {"systemMessage": message})
 
-    def test_given_no_ready_branch_when_a_session_starts_then_nothing_is_printed(self):
-        # Given
+    def test_given_listed_items_when_a_session_starts_then_each_label_that_needs_the_user_is_counted(self):
+        run_improve = " - run `improve` to see them"
+        cases = {
+            "one approval": ({"approval": 1}, "1 fix needs your OK"),
+            "approvals": ({"approval": 2}, "2 fixes need your OK"),
+            "one finding": ({"finding": 1}, "1 finding"),
+            "findings": ({"finding": 3}, "3 findings"),
+            "one question": ({"question": 1}, "1 question"),
+            "questions": ({"question": 2}, "2 questions"),
+            "all labels": ({"question": 1, "fix": 4, "finding": 2, "approval": 1},
+                           "1 fix needs your OK, 2 findings, 1 question"),
+        }
+        self.enable_loop()
+        for label, (counts, expected) in cases.items():
+            with self.subTest(items=label):
+                # Given
+                write_status(self.sandbox, status_document(status_items(**counts)))
+
+                # When
+                result = self.start_session()
+
+                # Then
+                self.assertMessage(result, f"Improvement loop: {expected}{run_improve}")
+
+    def test_given_nothing_that_needs_the_user_when_a_session_starts_then_nothing_is_printed(self):
+        self.enable_loop()
+        for label, items in {"no items": [], "only a fix in progress": status_items(fix=1)}.items():
+            with self.subTest(items=label):
+                # Given
+                write_status(self.sandbox, status_document(items))
+
+                # When
+                result = self.start_session()
+
+                # Then
+                self.assertMessage(result, None)
+                self.assertEqual(result.stdout, "")
+
+    def test_given_warnings_in_the_status_when_a_session_starts_then_their_texts_follow_the_counts(self):
+        state = self.sandbox.state
+        counts = "Improvement loop: 1 finding - run `improve` to see them"
+        failed, skipped = f"2 loop run(s) failed — see {state}/logs", f"3 repo(s) skipped — see {state}/logs/worker.log"
+        unreadable = "can't read every configured repo - run `improve`"
+        cases = {
+            "failed runs": ([], {"failed_runs": 2}, [failed]),
+            "skipped repos": ([], {"skipped_repos": 3}, [skipped]),
+            "unreadable repo": ([], {"messages": ["repo-unreadable"]}, [unreadable]),
+            "another message code": ([], {"messages": ["timer-needed"]}, []),
+            "everything": (status_items(finding=1),
+                           {"failed_runs": 2, "skipped_repos": 3, "messages": ["repo-unreadable"]},
+                           [counts, failed, skipped, unreadable]),
+        }
+        self.enable_loop()
+        for label, (items, warnings, parts) in cases.items():
+            with self.subTest(warnings=label):
+                # Given status.json alone names the warnings; queue/failed/ and skipped.json don't exist.
+                write_status(self.sandbox, status_document(items, **warnings))
+
+                # When
+                result = self.start_session()
+
+                # Then
+                self.assertMessage(result, "; ".join(parts) or None)
+
+    def test_given_no_usable_status_when_a_session_starts_then_the_fixed_line_is_printed(self):
+        self.enable_loop()
+        later = {**status_document(status_items(finding=1)), "schema": 2}
+        for label, document in {"missing": None, "unparseable": "{not json", "not an object": "[]",
+                                "another schema": later}.items():
+            with self.subTest(status=label):
+                # Given
+                (self.sandbox.state / "status.json").unlink(missing_ok=True)
+                if document is not None:
+                    write_status(self.sandbox, document)
+
+                # When
+                result = self.start_session()
+
+                # Then
+                self.assertMessage(result, "run improve to see the loop's items")
+
+    def test_given_a_configured_repo_with_fixes_when_a_session_starts_then_no_git_runs_and_no_state_changes(self):
+        # Given a quarantined fix the status doesn't list yet, a failed run and a skipped repo.
         widget = fixtures.create_plugin_repo(self.sandbox)
-        fixtures.git(self.sandbox, widget, "branch", loop_branch("widget-plugin", 1), "origin/main")
+        fixtures.create_branch(self.sandbox, fixtures.create_clone(self.sandbox, PLUGIN), BRANCH, {"README.md": "x\n"})
         self.enable_loop(repos=[widget])
-
-        # When
-        result = self.start_session()
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(result.stdout, "")
-
-    def add_failed_runs(self, count):
+        write_status(self.sandbox, status_document())
         failed = self.sandbox.state / "queue" / "failed"
-        failed.mkdir(parents=True, exist_ok=True)
-        for index in range(count):
-            (failed / f"failed-{index}.json").write_text("{}", encoding="utf-8")
-
-    def test_given_failed_runs_and_no_ready_branch_when_a_session_starts_then_only_failures_are_reported(self):
-        # Given
-        widget = fixtures.create_plugin_repo(self.sandbox)
-        fixtures.git(self.sandbox, widget, "branch", BRANCH, "origin/main")
-        self.enable_loop(repos=[widget])
-        self.add_failed_runs(2)
+        failed.mkdir(parents=True)
+        (failed / "failed-1.json").write_text("{}", encoding="utf-8")
+        (self.sandbox.state / "skipped.json").write_text('{"repos": ["/one"]}', encoding="utf-8")
+        before = directory_entries(self.sandbox.state_home)
+        logging, log = install_git_call_logger(self.sandbox)
 
         # When
-        result = self.start_session()
+        result = self.start_session(**logging)
 
         # Then
-        self.assertSucceeded(result)
-        message = f"2 loop run(s) failed — see {self.sandbox.state}/logs"
-        self.assertNotEqual(result.stdout, "", "the hook printed no systemMessage")
-        self.assertEqual(json.loads(result.stdout), {"systemMessage": message})
-
-    def test_given_failed_runs_and_a_ready_branch_when_a_session_starts_then_both_are_reported(self):
-        # Given
-        widget = fixtures.create_plugin_repo(self.sandbox)
-        clone = fixtures.create_clone(self.sandbox, PLUGIN)
-        fixtures.create_branch(self.sandbox, clone, BRANCH, {"README.md": "changed\n"})
-        self.enable_loop(repos=[widget])
-        self.add_failed_runs(1)
-
-        # When
-        result = self.start_session()
-
-        # Then
-        self.assertSucceeded(result)
-        message = f"{ready_message(1)}; 1 loop run(s) failed — see {self.sandbox.state}/logs"
-        self.assertEqual(json.loads(result.stdout or "null"), {"systemMessage": message})
+        self.assertMessage(result, None)
+        self.assertEqual(git_calls_naming(log, None), [])
+        after = directory_entries(self.sandbox.state_home)
+        after.pop(str(self.sandbox.state / "plugin_root"), None)
+        self.assertEqual(after, before)
 
     def test_given_a_worker_session_when_it_starts_then_the_hook_does_nothing(self):
         # Given
@@ -831,82 +947,126 @@ class HookStartTests(LoopCommandTestCase):
         self.assertTrue(loop_imports, "hook_start never imports loop")
         self.assertLess(min(version_checks), min(loop_imports))
 
-    def test_given_claude_plugin_root_is_set_when_a_session_starts_then_plugin_root_records_it(self):
-        # Given
+
+class HookStartPluginRootTests(LoopCommandTestCase):
+    """Which plugin folder SessionStart records in plugin_root, and when it leaves the recorded one alone."""
+
+    def setUp(self):
+        super().setUp()
         self.enable_loop()
-        explicit_root = self.sandbox.root / "installed-plugin"
+        self.plugins = self.sandbox.home / ".claude" / "plugins"
+        self.recorded = self.sandbox.state / "plugin_root"
 
-        # When
-        result = self.start_session(CLAUDE_PLUGIN_ROOT=str(explicit_root))
+    def plugin_copy(self, directory, version):
+        """Install a copy of this plugin's hooks and loop at the given version, and return its root."""
+        for part in ("hooks", "loop"):
+            shutil.copytree(PLUGIN_ROOT / part, directory / part, ignore=shutil.ignore_patterns("__pycache__"))
+        fixtures.write_files(directory, fixtures.manifests("independent-implementation", version))
+        return directory
 
-        # Then
-        self.assertSucceeded(result)
-        content = (self.sandbox.state / "plugin_root").read_text(encoding="utf-8")
-        self.assertEqual(content.rstrip("\n"), str(explicit_root))
-        self.assertNotIn("\n", content.rstrip("\n"))
+    def record(self, root):
+        self.recorded.write_text(f"{root}\n", encoding="utf-8")
 
-    def test_given_claude_plugin_root_is_unset_when_a_session_starts_then_plugin_root_is_the_hooks_parent(self):
-        # Given
-        self.enable_loop()
-        env = self.hook_env()
-        del env["CLAUDE_PLUGIN_ROOT"]
+    def start_from(self, root, name_root=True, **env):
+        """Start a session whose SessionStart hook is the one in the given plugin root."""
+        variables = self.sandbox.env(**({"CLAUDE_PLUGIN_ROOT": str(root)} if name_root else {}), **env)
         payload = json.dumps({"session_id": "session-start", "source": "startup", "cwd": str(SESSION_CWD)})
-
-        # When
-        result = self.run_command(HOOK_START, stdin=payload, env=env)
-
-        # Then
+        result = run([sys.executable, "-B", str(root / HOOK_START)], env=variables, cwd=self.sandbox.root,
+                     stdin=payload)
         self.assertSucceeded(result)
-        content = (self.sandbox.state / "plugin_root").read_text(encoding="utf-8")
-        self.assertEqual(Path(content.strip()).resolve(), PLUGIN_ROOT)
+
+    def assertRecorded(self, root):
+        self.assertTrue(self.recorded.is_file(), "plugin_root was not written")
+        content = self.recorded.read_text(encoding="utf-8")
+        self.assertEqual(content, f"{root}\n")
+
+    def test_given_no_plugin_root_when_a_session_starts_then_an_installed_plugins_root_is_recorded(self):
+        installed = self.plugin_copy(self.plugins / "cache" / "market" / "plugin" / "0.3.0", "0.3.0")
+        for label, name_root in {"CLAUDE_PLUGIN_ROOT set": True, "CLAUDE_PLUGIN_ROOT unset": False}.items():
+            with self.subTest(case=label):
+                # Given
+                self.recorded.unlink(missing_ok=True)
+
+                # When
+                self.start_from(installed, name_root)
+
+                # Then
+                self.assertRecorded(installed)
 
     def test_given_xdg_state_home_is_empty_when_a_session_starts_then_the_home_state_directory_is_used(self):
         # Given
+        self.sandbox.state.joinpath("config.toml").unlink()
         home_state = self.sandbox.home / ".local" / "state" / "improvement-loop"
         home_state.mkdir(parents=True)
         (home_state / "config.toml").write_text("repos = []\nmarketplace = \"/nowhere\"\n", encoding="utf-8")
+        installed = self.plugin_copy(self.plugins / "plugin", "0.3.0")
 
         # When
-        result = self.start_session(XDG_STATE_HOME="")
+        self.start_from(installed, XDG_STATE_HOME="")
 
         # Then
-        self.assertSucceeded(result)
-        self.assertEqual(Path((home_state / "plugin_root").read_text(encoding="utf-8").strip()), PLUGIN_ROOT)
-        self.assertFalse(self.sandbox.state.exists())
+        self.assertEqual((home_state / "plugin_root").read_text(encoding="utf-8"), f"{installed}\n")
+        self.assertFalse(self.recorded.exists())
 
+    def test_given_a_root_outside_the_claude_plugins_directory_when_a_session_starts_then_it_is_not_recorded(self):
+        gone = self.sandbox.root / "removed-plugin"
+        roots = {"a checkout": self.sandbox.root / "checkout", "beside plugins": self.plugins.with_name("plugins-dev")}
+        for label, directory in roots.items():
+            root = self.plugin_copy(directory, "9.9.9")
+            for earlier in (None, gone):
+                with self.subTest(root=label, recorded=earlier):
+                    # Given
+                    self.recorded.unlink(missing_ok=True)
+                    if earlier:
+                        self.record(earlier)
 
-    def write_skipped(self, repos):
-        (self.sandbox.state / "skipped.json").write_text(json.dumps({"repos": repos}), encoding="utf-8")
+                    # When
+                    self.start_from(root)
 
-    def test_given_only_skipped_repos_when_a_session_starts_then_the_skip_count_is_reported(self):
-        # Given no ready branch and no failed run, but two repos the last worker run skipped.
-        self.enable_loop()
-        self.write_skipped([str(self.sandbox.root / "one"), str(self.sandbox.root / "two")])
+                    # Then
+                    if earlier:
+                        self.assertRecorded(earlier)
+                    else:
+                        self.assertFalse(self.recorded.exists(), "plugin_root points outside the plugins directory")
 
-        # When
-        result = self.start_session()
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertNotEqual(result.stdout, "", "the hook printed no systemMessage")
-        message = json.loads(result.stdout)["systemMessage"]
-        self.assertTrue(message.endswith(f"2 repo(s) skipped — see {self.sandbox.state}/logs/worker.log"), message)
-
-    def test_given_a_ready_branch_and_a_skipped_repo_when_a_session_starts_then_both_are_reported(self):
+    def test_given_claude_config_dir_when_a_session_starts_then_only_roots_under_its_plugins_are_recorded(self):
         # Given
-        widget = fixtures.create_plugin_repo(self.sandbox)
-        clone = fixtures.create_clone(self.sandbox, PLUGIN)
-        fixtures.create_branch(self.sandbox, clone, BRANCH, {"README.md": "changed\n"})
-        self.enable_loop(repos=[widget])
-        self.write_skipped([str(self.sandbox.root / "skipped-repo")])
+        config_dir = self.sandbox.root / "claude-config"
+        default_root = self.plugin_copy(self.plugins / "plugin", "0.3.0")
+        configured_root = self.plugin_copy(config_dir / "plugins" / "plugin", "0.3.0")
+
+        # When / Then
+        self.start_from(default_root, CLAUDE_CONFIG_DIR=str(config_dir))
+        self.assertFalse(self.recorded.exists(), "a root outside CLAUDE_CONFIG_DIR's plugins was recorded")
+        self.start_from(configured_root, CLAUDE_CONFIG_DIR=str(config_dir))
+        self.assertRecorded(configured_root)
+
+    def test_given_a_recorded_root_that_is_gone_when_a_session_starts_then_it_is_rewritten(self):
+        # Given
+        self.record(self.plugins / "removed")
+        installed = self.plugin_copy(self.plugins / "plugin", "0.2.81")
 
         # When
-        result = self.start_session()
+        self.start_from(installed)
 
         # Then
-        self.assertSucceeded(result)
-        message = f"{ready_message(1)}; 1 repo(s) skipped — see {self.sandbox.state}/logs/worker.log"
-        self.assertEqual(json.loads(result.stdout or "null"), {"systemMessage": message})
+        self.assertRecorded(installed)
+
+    def test_given_a_recorded_version_when_a_session_starts_then_only_a_lower_one_is_replaced(self):
+        cases = (("0.2.81", "0.3.0", True), ("0.2.9", "0.2.81", True), ("0.2.81", "0.2.9", False),
+                 ("0.3.0", "0.2.81", False), ("0.3.0", "0.3.0", False))
+        for number, (recorded_version, own_version, replaced) in enumerate(cases):
+            with self.subTest(recorded=recorded_version, own=own_version):
+                # Given
+                earlier = self.plugin_copy(self.plugins / f"{number}-recorded", recorded_version)
+                own = self.plugin_copy(self.plugins / f"{number}-own", own_version)
+                self.record(earlier)
+
+                # When
+                self.start_from(own)
+
+                # Then
+                self.assertRecorded(own if replaced else earlier)
 
 
 GIT_CALL_LOGGER = (
@@ -1351,7 +1511,7 @@ class WorkerLinuxPreflightTests(WorkerTestCase):
 
 
 class WorkerCloneTests(WorkerTestCase):
-    """A50 and A52: a fresh clone per run, seeded from and imported back into the user repo's quarantine refs."""
+    """A50 and A52: a fresh clone per run, whose noted branch is imported into the user repo's quarantine refs."""
 
     def test_given_a_queued_session_when_the_worker_runs_then_the_clone_comes_from_https_github_and_is_removed(self):
         # Given a user repo whose origin is an ssh URL.
@@ -1374,7 +1534,7 @@ class WorkerCloneTests(WorkerTestCase):
         self.assertFalse(self.run_dir("session-clone").exists())
         self.assertFalse((self.sandbox.state / "clones").exists())
 
-    def test_given_quarantined_branches_when_the_worker_runs_then_the_clone_has_them_and_new_ones_come_back(self):
+    def test_given_a_quarantined_branch_when_the_worker_runs_then_the_clone_lacks_it_and_the_noted_one_comes_back(self):
         # Given a branch an earlier run left in the user repo's quarantine refs.
         earlier = loop_branch(PLUGIN, 1)
         scratch = fixtures.create_clone(self.sandbox, PLUGIN)
@@ -1382,14 +1542,17 @@ class WorkerCloneTests(WorkerTestCase):
         new_branch = loop_branch(PLUGIN, 2)
         self.queue_item("session-quarantine")
         commit = {"branch": new_branch, "files": {"NEW.md": "from the agent\n"}}
+        note = {"session": "session-quarantine", "verdict": "changed", "cause": "A step was unclear",
+                "source": "README.md", "target": str(self.repo), "branch": new_branch, "tests": "passed"}
 
         # When
-        result = self.run_worker(STUB_CLAUDE_COMMIT=json.dumps(commit))
+        result = self.run_worker(STUB_CLAUDE_COMMIT=json.dumps(commit),
+                                 STUB_CLAUDE_NOTE=json.dumps({"session-quarantine": [note]}))
 
-        # Then the agent's clone held the earlier branch as auto-improve/<suffix>.
+        # Then the agent's clone held no earlier run's branch.
         self.assertSucceeded(result)
         clone_refs = next(iter(self.sandbox.claude_runs()[0]["clones"].values()))["refs"]
-        self.assertEqual(clone_refs.get(f"refs/heads/{earlier}"), earlier_sha)
+        self.assertEqual([ref for ref, sha in clone_refs.items() if "auto-improve/" in ref or sha == earlier_sha], [])
 
         # And the agent's new branch is now a quarantine ref in the user repo, and the run directory is gone.
         commits = [json.loads(line) for line in Path(str(self.sandbox.claude_record) + ".commits").read_text()
@@ -1439,6 +1602,14 @@ class WorkerCloneTests(WorkerTestCase):
 
 
 class WorkerQueueTests(WorkerTestCase):
+    def lock_holder(self):
+        """worker.lock's JSON line, or {} while it holds anything else."""
+        try:
+            holder = json.loads((self.sandbox.state / "worker.lock").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return holder if isinstance(holder, dict) else {}
+
     def test_given_queued_sessions_when_the_worker_runs_then_they_run_oldest_first_with_filename_ties(self):
         # Given filename order a, b, c disagrees with queued_at order, and b and c tie.
         self.queue_item("a-session", "2026-01-01T00:00:03+00:00")
@@ -1563,9 +1734,13 @@ class WorkerQueueTests(WorkerTestCase):
         self.assertTrue(wait_until(lambda: self.sandbox.claude_runs(), 20), "the worker never ran claude")
         child = self.sandbox.claude_runs()[0]["pid"]
         self.addCleanup(stop_process, child)
-        # A53: the lock file names the agent while it runs.
-        self.assertTrue(wait_until(lambda: (self.sandbox.state / "worker.lock").read_text() == f"{child}\n", 5),
+        # A53: the lock file names the agent while it runs, beside the worker and what it does.
+        self.assertTrue(wait_until(lambda: self.lock_holder().get("agent_pid") == child, 5),
                         f"worker.lock holds {(self.sandbox.state / 'worker.lock').read_text()!r}, not {child}")
+        holder = self.lock_holder()
+        self.assertEqual((holder.get("pid"), holder.get("what"), holder.get("started_by")),
+                         (worker.pid, "review", "session-end"))
+        self.assertIsNotNone(datetime.fromisoformat(holder["started_at"]).tzinfo)
 
         # When
         worker.kill()
@@ -1576,7 +1751,7 @@ class WorkerQueueTests(WorkerTestCase):
 
 
 class OptInTests(LoopCommandTestCase):
-    """Without config.toml every loop command is a no-op."""
+    """Without config.toml every loop command changes nothing."""
 
     def test_given_no_config_when_a_session_ends_then_nothing_is_written_or_printed(self):
         # Given
@@ -1622,18 +1797,20 @@ class OptInTests(LoopCommandTestCase):
         self.assertEqual(self.sandbox.claude_runs(), [])
         self.assertEqual(self.sandbox.snapshot(self.sandbox.state), before)
 
-    def test_given_no_config_and_a_ready_branch_when_improve_runs_then_nothing_is_pushed_or_changed(self):
+    def test_given_no_config_and_a_ready_branch_when_improve_runs_then_exit_is_2_and_nothing_changes(self):
         # Given
         widget = fixtures.create_plugin_repo(self.sandbox)
         fixtures.create_branch(self.sandbox, widget, BRANCH, manifests_and_readme("1.2.4"))
         refs_before = fixtures.local_refs(self.sandbox, widget)
 
-        for arguments in ((), ("ship",)):
+        for arguments in ((), ("--json",), ("show", "1"), ("dismiss", "1"), ("ship",)):
             with self.subTest(arguments=arguments):
                 # When
-                self.run_command(IMPROVE, arguments, cwd=widget)
+                result = self.run_command(IMPROVE, arguments, cwd=widget)
 
                 # Then
+                self.assertRefusedWith(result, "improvement loop not configured; run install.py (see the guide)")
+                self.assertFalse(self.sandbox.state.exists())
                 self.assertEqual(self.sandbox.gh_calls(), [])
                 self.assertEqual(fixtures.local_refs(self.sandbox, widget), refs_before)
                 self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
@@ -2256,6 +2433,244 @@ class InstallTests(InstallTestCase):
         self.assertFalse(self.sandbox.state.exists())
 
 
+CONSENT_TEXT = """\
+The installer will add:
+  {state}
+      state directory: the queue of finished sessions, notes, logs and review runs
+  {state}/config.toml
+      the repos and marketplace the loop may change
+  {state}/plugin_root
+      where this plugin is installed, so the `improve` command finds it
+  {state}/python
+      the Python that runs the loop
+  {shim}
+      the `improve` command
+
+Installing turns this on:
+  After a Claude Code session with at least two user turns ends, a background
+  Claude session reviews it. That uses your tokens.
+  Nothing is pushed until you run `improve ship` in your own terminal.
+
+Repos the loop may change:
+{repos}
+Marketplace: {marketplace}
+
+"""
+
+
+class InstallMergeTests(InstallTestCase):
+    """Running the installer over an existing config.toml adds to it and keeps what is there."""
+
+    INSTALLED_AT = "2026-01-02T03:04:05+00:00"
+
+    def setUp(self):
+        super().setUp()
+        self.repo, self.marketplace = self.create_installable_checkouts()
+        self.config_file = self.sandbox.state / "config.toml"
+
+    def write_config_text(self, *lines):
+        self.sandbox.state.mkdir(parents=True, exist_ok=True)
+        self.config_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def write_custom_config(self):
+        """A config the user edited: a model, and a repo with its own ship setting and hold window."""
+        self.write_config_text(
+            'model = "claude-test-model"', f'installed_at = "{self.INSTALLED_AT}"', "future = 3",
+            f"repos = [{json.dumps(str(self.repo))}]", f"marketplace = {json.dumps(str(self.marketplace))}", "",
+            f"[repo.{json.dumps(str(self.repo))}]", f'key = "{PLUGIN}"', 'ship = "merge"',
+            'hold = ["Mon-Fri 09:00-18:00 America/Los_Angeles"]')
+        return self.config()
+
+    def config(self):
+        return tomllib.loads(self.config_file.read_text(encoding="utf-8"))
+
+    def user_files_without_lock(self):
+        files = self.user_files()
+        files.pop(str(self.sandbox.state / "state.lock"), None)
+        return files
+
+    def assertConsentLists(self, result, *repos):
+        expected = CONSENT_TEXT.format(state=self.sandbox.state, shim=self.shim, marketplace=self.marketplace,
+                                       repos="\n".join(f"  {repo}" for repo in repos))
+        self.assertTrue(result.stdout.startswith(expected), result.stdout)
+
+    def test_given_a_first_install_when_installed_then_the_repo_gets_its_key_and_the_prepare_setting(self):
+        # When
+        result = self.install(self.repo, self.marketplace)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertConsentLists(result, self.repo)
+        table = self.config().get("repo", {}).get(str(self.repo), {})
+        self.assertEqual((table.get("key"), table.get("ship")), (PLUGIN, "prepare"))
+
+    def test_given_an_edited_config_when_installed_again_then_the_new_repo_is_added_and_the_rest_is_kept(self):
+        # Given
+        before = self.write_custom_config()
+        other = fixtures.create_plugin_repo(self.sandbox, "other-plugin")
+
+        # When
+        result = self.install(other, self.marketplace)
+
+        # Then
+        self.assertSucceeded(result)
+        after = self.config()
+        added = after.get("repo", {}).pop(str(other), {})
+        self.assertEqual((added.get("key"), added.get("ship")), ("other-plugin", "prepare"))
+        self.assertEqual(after, {**before, "repos": [str(self.repo), str(other)]})
+        self.assertConsentLists(result, self.repo, other)
+
+    def test_given_a_configured_repo_when_it_is_named_again_then_the_config_is_unchanged(self):
+        # Given
+        before = self.write_custom_config()
+
+        # When
+        result = self.install(self.repo, self.marketplace)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.config(), before)
+        self.assertConsentLists(result, self.repo)
+
+    def test_given_another_marketplace_when_installed_again_then_only_the_marketplace_changes(self):
+        # Given
+        before = self.write_custom_config()
+        moved = self.sandbox.root / "elsewhere" / fixtures.MARKETPLACE_NAME
+        moved.parent.mkdir()
+        fixtures.git(self.sandbox, self.sandbox.root, "clone", "-q", fixtures.ssh_url(fixtures.MARKETPLACE_NAME),
+                     str(moved))
+
+        # When
+        result = self.install(self.repo, moved)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.config(), {**before, "marketplace": str(moved)})
+
+    def test_given_a_repo_named_like_a_configured_one_when_installing_then_it_refuses_and_writes_nothing(self):
+        # Given another checkout under the same directory name.
+        self.write_custom_config()
+        twin = self.sandbox.root / "elsewhere" / PLUGIN
+        twin.parent.mkdir()
+        fixtures.git(self.sandbox, self.sandbox.root, "clone", "-q", fixtures.ssh_url(PLUGIN), str(twin))
+        before = self.user_files_without_lock()
+
+        # When
+        result = self.install(twin, self.marketplace)
+
+        # Then
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(PLUGIN, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.user_files_without_lock(), before)
+
+    def test_given_a_config_it_cannot_keep_when_installing_then_it_refuses_and_leaves_every_file(self):
+        repos = f"repos = [{json.dumps(str(self.repo))}]"
+        cases = {"unparseable": ("repos = [", "config.toml"),
+                 "a float": (f"limit = 1.5\n{repos}", "config.toml has a value improve can't rewrite: limit"),
+                 "a table": (f'{repos}\n[other]\nname = "x"', "config.toml has a value improve can't rewrite: other")}
+        for label, (text, message) in cases.items():
+            with self.subTest(config=label):
+                # Given
+                self.write_config_text("# my notes", text)
+                before = self.user_files_without_lock()
+
+                # When
+                result = self.install(self.repo, self.marketplace)
+
+                # Then
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(message, result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(self.user_files_without_lock(), before)
+
+    def test_given_paths_with_quotes_backslashes_and_accents_when_installed_then_they_round_trip(self):
+        # Given
+        parent = 'we"ird \\ dír 日本'
+        repo = fixtures.create_checkout(self.sandbox, "odd-plugin", fixtures.manifests("odd-plugin", "1.0.0"), parent)
+        self.assertSucceeded(self.install(repo, self.marketplace))
+
+        # When a second install and a listing rewrite the file.
+        again = self.install(self.repo, self.marketplace)
+        listed = self.run_command(IMPROVE)
+
+        # Then
+        self.assertSucceeded(again)
+        self.assertSucceeded(listed)
+        config = self.config()
+        self.assertEqual(config["repos"], [str(repo), str(self.repo)])
+        self.assertEqual(set(config.get("repo", {})), {str(repo), str(self.repo)})
+
+
+class ConfigWriterConcurrencyTests(InstallTestCase):
+    """Every config.toml writer loads the file under the state lock, so no concurrent change is lost."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo, self.marketplace = self.create_installable_checkouts()
+        self.sandbox.write_config([self.repo], self.marketplace)
+        self.config_file = self.sandbox.state / "config.toml"
+
+    def start(self, relative, *arguments):
+        """Start a command with unbuffered output in a file, killed at the end of the test if it still runs."""
+        output = tempfile.NamedTemporaryFile(dir=self.sandbox.root, suffix=".out", delete=False)
+        self.addCleanup(output.close)
+        process = subprocess.Popen([sys.executable, str(PLUGIN_ROOT / relative), *arguments], cwd=self.sandbox.root,
+                                   env=self.sandbox.env(PYTHONUNBUFFERED="1"), stdin=subprocess.DEVNULL, stdout=output,
+                                   stderr=subprocess.STDOUT)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process, Path(output.name)
+
+    def install_command(self, repo):
+        return INSTALL, "--repos", str(repo), "--marketplace", str(self.marketplace), "--yes"
+
+    def assertFinished(self, *started):
+        for process, output in started:
+            self.assertEqual(process.wait(timeout=30), 0, output.read_text(encoding="utf-8"))
+
+    def test_given_a_change_made_while_a_writer_waits_for_the_lock_when_it_writes_then_the_change_is_kept(self):
+        other = fixtures.create_plugin_repo(self.sandbox, "other-plugin")
+        # The installer adds the other repo's table, and the migration adds the configured repo's.
+        writers = {"installer": (self.install_command(other), other), "improve": ((IMPROVE,), self.repo)}
+        for label, (command, written) in writers.items():
+            with self.subTest(writer=label):
+                # Given another writer holds the state lock while this one starts.
+                self.sandbox.write_config([self.repo], self.marketplace)
+                with open(self.sandbox.state / "state.lock", "a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    started = self.start(*command)
+                    # The installer lists the repos before it needs the lock. A writer that prints nothing first
+                    # gives no signal, so the wait is bounded and the change below is made either way.
+                    wait_until(lambda: "Marketplace:" in started[1].read_text(encoding="utf-8"), 1.0)
+
+                    # When the other writer changes the file and lets go.
+                    self.sandbox.write_config([self.repo], self.marketplace, model="claude-test-model")
+
+                # Then
+                self.assertFinished(started)
+                config = tomllib.loads(self.config_file.read_text(encoding="utf-8"))
+                self.assertEqual(config.get("model"), "claude-test-model")
+                self.assertIn(str(written), config.get("repo", {}), "the writer didn't write")
+
+    def test_given_installers_and_listings_at_once_when_they_finish_then_every_repo_is_configured(self):
+        # Given
+        added = [fixtures.create_plugin_repo(self.sandbox, f"plugin-{number}") for number in range(4)]
+
+        # When
+        started = [self.start(*self.install_command(repo)) for repo in added]
+        started += [self.start(IMPROVE) for _ in range(3)]
+
+        # Then
+        self.assertFinished(*started)
+        self.assertSucceeded(self.run_command(IMPROVE))
+        config = tomllib.loads(self.config_file.read_text(encoding="utf-8"))
+        expected = sorted(map(str, [self.repo, *added]))
+        self.assertEqual(sorted(config["repos"]), expected)
+        self.assertEqual({path: table.get("ship") for path, table in config.get("repo", {}).items()},
+                         {path: "prepare" for path in expected})
+
+
 class InstallUninstallTests(InstallTestCase):
     def install_and_add_history(self):
         repo, marketplace = self.create_installable_checkouts()
@@ -2265,6 +2680,7 @@ class InstallUninstallTests(InstallTestCase):
         (self.sandbox.state / "logs" / "s.log").write_text("log\n", encoding="utf-8")
         (self.sandbox.state / "queue").mkdir(exist_ok=True)
         (self.sandbox.state / "queue" / "q.json").write_text("{}", encoding="utf-8")
+        write_state(self.sandbox, item_document(1))
 
     def test_given_an_install_when_uninstalled_without_tools_then_history_is_kept(self):
         # Given
@@ -2281,6 +2697,7 @@ class InstallUninstallTests(InstallTestCase):
         self.assertTrue((self.sandbox.state / "notes.jsonl").is_file())
         self.assertTrue((self.sandbox.state / "logs" / "s.log").is_file())
         self.assertTrue((self.sandbox.state / "queue" / "q.json").is_file())
+        self.assertEqual(self.stored_items(), {1: item_document(1)})
 
     def test_given_an_install_when_uninstalled_with_purge_then_the_state_directory_is_removed(self):
         # Given
@@ -2383,12 +2800,14 @@ class InstallDiscoveryTests(InstallTestCase):
         # When
         result = self.run_command(INSTALL, arguments)
 
-        # Then: anything new is listed, or is a directory that had to exist to hold something listed.
+        # Then: anything new is listed, or is a directory that had to exist to hold something listed. The state lock is
+        # the exception: the installer writes config.toml under it, and the consent text stays as it was.
         self.assertSucceeded(result)
         added = set(self.user_files()) - set(before)
         parents = {str(parent) for path in listed for parent in Path(path).parents}
         self.assertEqual(listed - added, set(), "listed but not written")
-        self.assertEqual(added - listed - parents, set(), "written but not listed")
+        lock = {str(self.sandbox.state / "state.lock")}
+        self.assertEqual(added - listed - parents - lock, set(), "written but not listed")
 
 
 class ImproveTestCase(LoopCommandTestCase):
@@ -2454,7 +2873,7 @@ class ImproveTestCase(LoopCommandTestCase):
 
 
 class ImproveListingTests(ImproveTestCase):
-    def test_given_ready_blocked_and_manual_branches_when_listed_then_each_shows_its_status_and_nothing_changes(self):
+    def test_given_ready_blocked_and_protected_fixes_when_listed_then_each_shows_its_state_and_no_ref_changes(self):
         # Given
         sandbox, repo, clone = self.sandbox, self.repo, self.clone
         privacy, guard, stale, published, pruned, user_only = (loop_branch(PLUGIN, n) for n in (1, 2, 3, 4, 5, 6))
@@ -2480,16 +2899,18 @@ class ImproveListingTests(ImproveTestCase):
 
         # Then
         self.assertSucceeded(result)
-        output = result.stdout
-        self.assertIn(PLUGIN, output)
-        for expected in (BRANCH, "Clarify the first step", privacy, guard, "ready"):
-            self.assertIn(expected, output)
-        self.assertIn(f"blocked: privacy ({jira_style_key()}", output)
-        self.assertIn("manual merge: ", output)
-        self.assertNotIn(stale, output)
-        self.assertNotIn(user_only, output)
-        for name in (re.escape(published), re.escape(pruned)):
-            self.assertRegex(output, rf"{name}[^\n]*awaiting merge|awaiting merge[^\n]*{name}")
+        expected = {
+            BRANCH: ("approval", "waiting: ready to ship"), privacy: ("finding", "blocked: contains private text"),
+            guard: ("approval", "waiting: changes a protected path"),
+            published: ("approval", "waiting: pull request open"), pruned: ("approval", "waiting: pull request open"),
+        }
+        items = self.stored_items().values()
+        self.assertEqual({item["change"]["branch"] for item in items}, set(expected))
+        rows = listed_rows(result.stdout)
+        self.assertEqual({item["change"]["branch"]: tuple(rows[item["id"]][:2]) for item in items}, expected)
+        self.assertEqual([row for row in rows.values()
+                          if row[2] != PLUGIN or not re.fullmatch(PLUGIN + r" \d{4}-\d{2}-\d{2}", row[3])], [])
+        self.assertNotIn(jira_style_key(), result.stdout)
         self.assertEqual((fixtures.local_refs(sandbox, repo), fixtures.local_refs(sandbox, self.marketplace),
                           fixtures.local_refs(sandbox, clone)), refs)
         self.assertEqual(fixtures.worktree_paths(sandbox, repo), worktrees)
@@ -2519,7 +2940,7 @@ class ImproveListingTests(ImproveTestCase):
         fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
         with open(self.sandbox.state / "worker.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            lock.write("4242\n")
+            lock.write("4242\n")  # What 0.2.81's worker writes: a bare pid.
             lock.flush()
 
             # When
@@ -2532,7 +2953,706 @@ class ImproveListingTests(ImproveTestCase):
         self.assertEqual(self.sandbox.gh_calls(), [])
         self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
         self.assertSucceeded(listed)
-        self.assertIn(BRANCH, listed.stdout)
+        self.assertEqual([row[:2] for row in listed_rows(listed.stdout).values()],
+                         [["approval", "waiting: ready to ship"]])
+
+
+class ItemCommandTestCase(ImproveTestCase):
+    """Items written straight into state.json, or migrated from quarantined branches."""
+
+    def write_items(self, *items):
+        write_state(self.sandbox, *items)
+
+    def edit_item(self, number, **fields):
+        """Replace fields of one stored item, as a later run of the loop would have."""
+        self.assertIn(number, self.stored_items())
+        path = self.sandbox.state / "state.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["items"][str(number)].update(fields)
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+    def list_fix(self, files=None, branch=BRANCH, message="Improve the guidance"):
+        """Quarantine a fix, list it once, and return its stored item."""
+        fixtures.create_branch(self.sandbox, self.clone, branch, files or manifests_and_readme("1.2.4"), message)
+        self.assertSucceeded(self.improve())
+        return self.stored_item_of(branch)
+
+    def status(self):
+        path = self.sandbox.state / "status.json"
+        self.assertTrue(path.is_file(), "no status.json was written")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+
+class ImproveItemListingTests(ItemCommandTestCase):
+    """The table and the JSON a bare `improve` prints for stored items."""
+
+    def test_given_no_items_when_listed_then_it_says_so(self):
+        # When
+        result = self.improve()
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(result.stdout, "No items.\n")
+        self.assertEqual(self.status()["items"], [])
+
+    def test_given_items_in_each_state_when_listed_then_only_listed_ones_print_in_id_order(self):
+        # Given ids whose text order differs from their number order, stored out of order.
+        merged = {"reason": "marketplace-not-updated", "change": merged_change("5" * 40)}
+        self.write_items(
+            item_document(10), item_document(2, question=review_question()),
+            item_document(3, question=review_question(answered=True)), item_document(1, "merged", **merged),
+            item_document(4, "done", reason="shipped", change=merged_change("6" * 40)), item_document(5, "dismissed"),
+            item_document(6, "resolved"), item_document(11, repo=None),
+        )
+
+        # When
+        result = self.improve()
+
+        # Then
+        self.assertSucceeded(result)
+        rows = listed_rows(result.stdout)
+        source = [PLUGIN, "api 2026-12-20"]
+        self.assertEqual(rows, {
+            1: ["fix", "merged: merged; marketplace not updated", *source], 2: ["question", "open", *source],
+            3: ["finding", "open", *source], 10: ["finding", "open", *source],
+            11: ["finding", "open", "-", "api 2026-12-20"],
+        })
+        self.assertEqual(list(rows), sorted(rows))
+        self.assertNotIn("Finding number", result.stdout)
+
+    def test_given_items_when_listed_as_json_then_the_status_document_is_printed(self):
+        # Given a question, a fix with a pull request, a hidden item and one failed run.
+        head = "5" * 40
+        pull_request = {"number": 41, "url": "https://github.com/acme/widget-plugin/pull/41", "state": "MERGED",
+                        "by_loop": True, "opened_at": "2026-12-20T10:00:00+00:00"}
+        self.write_items(item_document(1, question=review_question()), item_document(3, "dismissed"),
+                         item_document(2, "merged", reason="marketplace-not-updated", change=merged_change(head),
+                                       pr=pull_request))
+        failed = self.sandbox.state / "queue" / "failed"
+        failed.mkdir(parents=True)
+        (failed / "failed-1.json").write_text("{}", encoding="utf-8")
+
+        # When
+        result = self.improve("--json")
+
+        # Then
+        self.assertSucceeded(result)
+        document = json.loads(result.stdout)
+        self.assertEqual(document, self.status())
+        self.assertEqual(set(document), set(status_document()))
+        self.assertEqual((document["schema"], document["paused"], document["running"], document["upgrades"]),
+                         (1, False, None, []))
+        self.assertEqual(document["warnings"], {"unreadable_sessions": 0, "failed_runs": 1, "skipped_repos": 0,
+                                                "messages": []})
+        shared = {"repo": PLUGIN, "via_agent": False, "project": "api", "date": "2026-12-20"}
+        listed = {item["id"]: item for item in document["items"]}
+        self.assertEqual(set(listed), {1, 2})
+        self.assertEqual(set(listed[1]), set(status_items(finding=1)[0]))
+        self.assertLessEqual({**shared, "label": "question", "state": "open", "reason": None, "head": None, "pr": None,
+                              "sessions": ["session-1"]}.items(), listed[1].items())
+        self.assertLessEqual({**shared, "label": "fix", "state": "merged", "reason": "marketplace-not-updated",
+                              "head": head, "pr": {"number": 41, "by_loop": True}}.items(), listed[2].items())
+
+    def test_given_an_unchanged_list_when_listed_again_then_no_state_file_changes(self):
+        # Given
+        self.list_fix()
+        before = directory_entries(self.sandbox.state_home)
+        for arguments in ((), ("--json",)):
+            with self.subTest(arguments=arguments):
+                # When
+                result = self.improve(*arguments)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertEqual(directory_entries(self.sandbox.state_home), before)
+
+    def test_given_skipped_and_unreadable_repos_when_listed_then_each_warning_follows_the_items(self):
+        # Given a listed fix whose checkout then moves away, a repo without origin/main and two skipped repos.
+        item = self.list_fix()
+        before = listed_rows(self.improve().stdout)
+        no_origin = self.sandbox.root / "work" / "no-origin"
+        no_origin.mkdir()
+        fixtures.git(self.sandbox, no_origin, "init", "-q", "-b", "main")
+        self.sandbox.write_config([self.repo, no_origin], self.marketplace)
+        self.repo.rename(self.repo.with_name("moved-away"))
+        (self.sandbox.state / "skipped.json").write_text('{"repos": ["/one", "/two"]}', encoding="utf-8")
+
+        # When
+        result = self.improve()
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(listed_rows(result.stdout), before)
+        self.assertEqual(self.stored_items(), {item["id"]: item})
+        lines = result.stdout.splitlines()
+        unreadable = f"can't read {PLUGIN}, no-origin; their items are shown as last seen"
+        skipped = f"2 repo(s) skipped — see {self.sandbox.state}/logs/worker.log"
+        self.assertIn(unreadable, lines)
+        self.assertIn(skipped, lines)
+        self.assertGreater(lines.index(skipped), 0)
+        self.assertLess(lines.index(skipped), lines.index(unreadable))
+        self.assertEqual(self.status()["warnings"]["messages"], ["repo-unreadable"])
+
+
+class ImproveRunningTests(ItemCommandTestCase):
+    """The line that says which run holds the lock."""
+
+    def running_lines(self, result):
+        self.assertSucceeded(result)
+        return [line for line in result.stdout.splitlines() if line.endswith("is running.")]
+
+    def test_given_each_kind_of_holder_when_listed_then_the_run_and_what_started_it_are_named(self):
+        self.write_items(item_document(1))
+        cases = (("review", "timer", "A review", "the timer"), ("review", "session-end", "A review",
+                 "a session that ended"), ("ship", "user", "A ship", "you"), ("cleanup", "user", "A cleanup", "you"))
+        for what, started_by, subject, starter in cases:
+            with self.subTest(what=what, started_by=started_by):
+                # Given
+                with held_worker_lock(self.sandbox, lock_content(what, started_by)):
+                    # When
+                    result = self.improve(TZ="UTC")
+                    document = self.improve("--json")
+
+                # Then
+                lines = self.running_lines(result)
+                self.assertEqual(len(lines), 1, result.stdout)
+                self.assertRegex(lines[0], rf"^{subject} started at .*\b21:05\b.* by {starter} is running\.$")
+                self.assertEqual(set(listed_rows(result.stdout)), {1})
+                self.assertSucceeded(document)
+                self.assertEqual(json.loads(document.stdout)["running"],
+                                 {"what": what, "started_at": "2026-12-23T13:05:00-08:00", "started_by": started_by,
+                                  "repo": None})
+
+    def test_given_another_time_zone_when_listed_then_the_start_is_in_local_time(self):
+        # Given
+        with held_worker_lock(self.sandbox, lock_content("review", "timer")):
+            # When
+            result = self.improve(TZ="TST+3")
+
+        # Then
+        self.assertRegex("\n".join(self.running_lines(result)), r"started at .*\b18:05\b")
+
+    def test_given_the_bare_pid_of_0_2_81_when_listed_then_it_is_a_review_from_an_ended_session(self):
+        # Given
+        modified = datetime(2026, 12, 23, 21, 5, tzinfo=timezone.utc).timestamp()
+        with held_worker_lock(self.sandbox, "4242\n", modified):
+            # When
+            result = self.improve(TZ="UTC")
+
+        # Then
+        lines = self.running_lines(result)
+        self.assertEqual(len(lines), 1, result.stdout)
+        self.assertRegex(lines[0], r"^A review started at .*\b21:05\b.* by a session that ended is running\.$")
+
+    def test_given_a_dead_holders_line_when_listed_then_nothing_is_running_and_the_file_is_emptied(self):
+        # Given a lock file nobody holds.
+        lock = self.sandbox.state / "worker.lock"
+        lock.write_text(lock_content("review", "timer"), encoding="utf-8")
+
+        # When
+        result = self.improve()
+
+        # Then
+        self.assertEqual(self.running_lines(result), [])
+        self.assertIsNone(self.status()["running"])
+        self.assertEqual(lock.read_text(encoding="utf-8"), "")
+
+
+class ImproveShowTests(ItemCommandTestCase):
+    HOOK = "hooks/shell_guard.py"
+
+    def list_protected_fix(self):
+        """A listed fix that changes a hook, with everything a review, a ship and the user can add to its item."""
+        item = self.list_fix({**manifests_and_readme("1.2.4"), self.HOOK: "ALLOWED = ['rm']\n"})
+        change = {**item["change"], "tests": {"ran": None, "result": "failed: test_gate"}}
+        self.edit_item(
+            item["id"], source="skills/x/SKILL.md", count=3, summary="The first step is unclear.\n\tSee step 2.",
+            sessions=[{"id": "session-a", "project": "api", "date": "2026-12-20"},
+                      {"id": "session-b", "project": "web", "date": "2026-12-21"}],
+            change=change, pr={"number": 41, "url": "https://github.com/acme/widget-plugin/pull/41", "state": "OPEN",
+                               "by_loop": True, "opened_at": "2026-12-21T10:00:00+00:00"},
+            replies=[{"at": "2026-12-22T21:05:00+00:00", "via": "dismiss", "text": "keep the old flag name"}],
+        )
+        return self.stored_items()[item["id"]]
+
+    def test_given_a_fix_with_a_pull_request_when_shown_then_every_part_is_printed(self):
+        # Given origin main moved on after the fix was made.
+        item = self.list_protected_fix()
+        fixtures.push_upstream_commit(self.sandbox, PLUGIN, {"UPSTREAM.md": "upstream\n"})
+        fixtures.git(self.sandbox, self.repo, "fetch", "-q", "origin")
+
+        # When
+        result = self.improve("show", "1", TZ="UTC")
+
+        # Then
+        self.assertSucceeded(result)
+        output = result.stdout
+        self.assertTrue(output.startswith("#1 approval - waiting: changes a protected path"), output)
+        before_diff, _, diff = output.partition("diff --git")
+        self.assertRegex(before_diff, r"(?<![\w.:-])3(?![\w.:-])", "the count is missing")
+        for expected in (self.HOOK, PLUGIN, "skills/x/SKILL.md", "api", "2026-12-20", "web", "2026-12-21",
+                         BRANCH, item["change"]["head"], "failed: test_gate", item["pr"]["url"], "OPEN"):
+            with self.subTest(part=expected):
+                self.assertIn(expected, before_diff)
+        self.assertIn("+ALLOWED = ['rm']", diff)
+        self.assertIn("+First line, improved.", diff)
+        self.assertNotIn("UPSTREAM.md", output)
+        for expected in ("keep the old flag name", "dismiss", "21:05"):
+            with self.subTest(reply=expected):
+                self.assertIn(expected, output)
+
+    def test_given_a_summary_when_shown_then_it_follows_the_line_that_calls_it_untrusted(self):
+        # Given
+        self.list_protected_fix()
+
+        # When
+        result = self.improve("show", "1")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertRegex(result.stdout, r"(?m)^Written by the review agent \(untrusted\):\n"
+                                        r"[ \t]*The first step is unclear\.\n *\tSee step 2\.$")
+        self.assertEqual(result.stdout.count("The first step is unclear."), 1)
+
+    def test_given_a_finding_without_a_change_when_shown_then_no_diff_or_pull_request_is_printed(self):
+        # Given
+        self.write_items(item_document(7))
+        for spelling in ("7", "#7"):
+            with self.subTest(id=spelling):
+                # When
+                result = self.improve("show", spelling)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertRegex(result.stdout.splitlines()[0], r"^#7 finding - open(?!:)")
+                self.assertIn("Finding number 7", result.stdout)
+                self.assertNotRegex(result.stdout, r"diff --git|https://|None|null")
+
+    def test_given_a_review_question_when_shown_then_its_text_is_printed(self):
+        # Given
+        self.write_items(item_document(7, question=review_question()))
+
+        # When
+        result = self.improve("show", "7")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertRegex(result.stdout.splitlines()[0], r"^#7 question - open(?!:)")
+        self.assertIn(review_question()["text"], result.stdout)
+
+    def test_given_an_unlisted_item_when_shown_then_it_is_printed(self):
+        # Given
+        reply = {"at": "2026-12-22T21:05:00+00:00", "via": "dismiss", "text": "not a real problem"}
+        self.write_items(item_document(7, "dismissed", replies=[reply]))
+
+        # When
+        result = self.improve("show", "7")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertRegex(result.stdout.splitlines()[0], r"^#7 \w+ - dismissed")
+        self.assertIn("not a real problem", result.stdout)
+
+    def test_given_an_item_when_shown_as_json_then_the_stored_item_is_printed(self):
+        # Given
+        item = self.list_protected_fix()
+
+        # When
+        result = self.improve("show", "#1", "--json")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(json.loads(result.stdout), item)
+
+    def test_given_a_change_git_cannot_read_when_shown_then_it_says_so_and_exits_0(self):
+        # Given a shipped fix whose commit is gone from the checkout.
+        self.write_items(item_document(7, "done", reason="shipped", change=merged_change("5" * 40)))
+
+        # When
+        result = self.improve("show", "7")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertIn("Finding number 7", result.stdout)
+        self.assertRegex(result.stdout, r"(?i)\b(can't|cannot|couldn't|could not)\b[^\n]*\b(read|show|find|diff)\b"
+                                        r"|\b(unreadable|unavailable)\b")
+        self.assertNotIn("diff --git", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_given_a_due_check_when_shown_then_only_the_check_is_stored_and_showing_again_writes_nothing(self):
+        # Given a checked fix whose check result is then missing, as after a check that failed to run.
+        checked = self.list_fix({**manifests_and_readme("1.2.4"), self.HOOK: "ALLOWED = ['rm']\n"})
+        self.assertEqual(checked["reason"], "protected-path")
+        self.edit_item(checked["id"], reason="ready-to-ship", detail=None, change={**checked["change"], "check": None})
+        refs = fixtures.local_refs(self.sandbox, self.repo)
+
+        # When
+        first = self.improve("show", "1")
+        after_first = directory_entries(self.sandbox.state_home)
+        second = self.improve("show", "1")
+
+        # Then
+        self.assertSucceeded(first)
+        self.assertTrue(first.stdout.startswith("#1 approval - waiting: changes a protected path"), first.stdout)
+        stored = self.stored_items()[1]
+        self.assertEqual({**stored, "updated": None}, {**checked, "updated": None})
+        self.assertSucceeded(second)
+        self.assertEqual(directory_entries(self.sandbox.state_home), after_first)
+        self.assertEqual(fixtures.local_refs(self.sandbox, self.repo), refs)
+        self.assertEqual(self.sandbox.gh_calls(), [])
+        self.assertEqual(self.sandbox.sandbox_calls(), [])
+
+
+class ImproveDismissTests(ItemCommandTestCase):
+    def test_given_a_fix_when_dismissed_with_or_without_a_reason_then_it_leaves_the_list_and_loses_its_ref(self):
+        for number, arguments in enumerate((("not a real problem",), ())):
+            with self.subTest(reason=arguments):
+                # Given
+                branch = loop_branch(PLUGIN, number)
+                item = self.list_fix({"README.md": f"Change {number}\n"}, branch)
+                spelling = f"#{item['id']}" if number else str(item["id"])
+                started = datetime.now(timezone.utc)
+
+                # When
+                result = self.improve("dismiss", spelling, *arguments)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertIn(f"dismissed #{item['id']}", result.stdout)
+                stored = self.stored_items()[item["id"]]
+                self.assertEqual(stored["state"], "dismissed")
+                self.assertEqual([(reply["via"], reply["text"]) for reply in stored["replies"]],
+                                 [("dismiss", reason) for reason in arguments])
+                for reply in stored["replies"]:
+                    self.assertGreaterEqual(datetime.fromisoformat(reply["at"]), started - timedelta(seconds=1))
+                self.assertIsNone(fixtures.quarantine_sha(self.sandbox, PLUGIN, branch))
+                self.assertEqual(self.improve().stdout, "No items.\n")
+
+    def test_given_two_items_when_one_is_dismissed_then_the_other_is_unchanged(self):
+        # Given
+        self.write_items(item_document(1), item_document(2))
+
+        # When
+        result = self.improve("dismiss", "2", "a duplicate")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.stored_items()[1], item_document(1))
+        self.assertEqual([item["id"] for item in self.status()["items"]], [1])
+
+    def test_given_an_open_pull_request_when_dismissed_then_it_stays_open_and_its_url_is_printed(self):
+        # Given a pushed fix whose pull request waits for the user.
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
+        self.sandbox.seed_pr(BRANCH, "OPEN", head_oid=head)
+        self.assertSucceeded(self.improve())
+        url = self.sandbox.prs()[0]["url"]
+        self.edit_item(1, pr={"number": 1, "url": url, "state": "OPEN", "by_loop": True,
+                              "opened_at": "2026-12-20T10:00:00+00:00"})
+
+        # When
+        result = self.improve("dismiss", "1")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertIn("dismissed #1", result.stdout)
+        self.assertIn(url, result.stdout)
+        self.assertEqual([pr["state"] for pr in self.sandbox.prs()], ["OPEN"])
+        self.assertEqual(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"), head)
+        self.assertEqual([call["argv"][:2] for call in self.sandbox.gh_calls()
+                          if call["argv"][:2] not in (["pr", "view"], ["pr", "list"])], [])
+
+    def test_given_a_closed_or_missing_pull_request_when_dismissed_then_no_url_is_printed(self):
+        # Given
+        closed = {"number": 1, "url": "https://github.com/example/pull/1", "state": "CLOSED", "by_loop": True,
+                  "opened_at": "2026-12-20T10:00:00+00:00"}
+        self.write_items(item_document(1, pr=closed), item_document(2))
+        for number in (1, 2):
+            with self.subTest(item=number):
+                # When
+                result = self.improve("dismiss", str(number))
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertNotIn("https://", result.stdout)
+
+    def test_given_a_done_item_when_dismissed_then_the_reason_is_saved(self):
+        # Given a shipped fix the user reverted.
+        self.write_items(item_document(7, "done", reason="shipped", change=merged_change("5" * 40)))
+
+        # When
+        result = self.improve("dismiss", "7", "reverted: it broke the hook")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertIn("dismissed #7", result.stdout)
+        stored = self.stored_items()[7]
+        self.assertEqual((stored["state"], [reply["text"] for reply in stored["replies"]]),
+                         ("dismissed", ["reverted: it broke the hook"]))
+        self.assertEqual(self.status()["items"], [])
+
+    def test_given_concurrent_dismissals_when_they_finish_then_every_one_is_kept(self):
+        # Given every command waits for the same state lock, so they all contend for it.
+        numbers = range(1, 7)
+        self.write_items(*(item_document(number) for number in numbers))
+        with open(self.sandbox.state / "state.lock", "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            commands = [subprocess.Popen([sys.executable, str(PLUGIN_ROOT / IMPROVE), "dismiss", str(number)],
+                                         env=self.sandbox.env(), cwd=self.sandbox.root, stdout=subprocess.DEVNULL,
+                                         stderr=subprocess.DEVNULL) for number in numbers]
+            for command in commands:
+                self.addCleanup(command.wait)
+                self.addCleanup(command.kill)
+
+        # When
+        codes = [command.wait(timeout=30) for command in commands]
+
+        # Then
+        self.assertEqual(codes, [0] * len(numbers))
+        self.assertEqual({number: item["state"] for number, item in self.stored_items().items()},
+                         {number: "dismissed" for number in numbers})
+
+
+class ImproveRefusalTests(ItemCommandTestCase):
+    """Usage errors, commands that aren't allowed here and state the loop can't use, in the order they are checked."""
+
+    CONFIG = "config.toml"
+    READING = ((), ("--json",), ("show", "1"))
+    COMMANDS = (*READING, ("dismiss", "1"), ("ship",))
+
+    def assertRefusedUnchanged(self, arguments, message, code=2, **env):
+        # Taking a lock creates its empty file, which isn't a change to the loop's state.
+        locks = {str(self.sandbox.state / name): b"" for name in ("state.lock", "worker.lock")}
+        before = directory_entries(self.sandbox.state_home)
+        result = self.improve(*arguments, **env)
+        self.assertRefusedWith(result, message, code)
+        self.assertEqual({**locks, **directory_entries(self.sandbox.state_home)}, {**locks, **before})
+        return result
+
+    def test_given_an_unusable_id_when_shown_or_dismissed_then_exit_is_2_and_it_is_named(self):
+        self.write_items(item_document(1))
+        self.assertSucceeded(self.improve())
+        for command in ("show", "dismiss"):
+            cases = {(command,): f"improve: {command} needs an item id; run `improve --help` for usage",
+                     (command, "7"): "improve: no item 7", (command, "#7"): "improve: no item 7",
+                     (command, "abc"): "improve: not an item id: abc", (command, "7x"): "improve: not an item id: 7x",
+                     (command, "#"): "improve: not an item id: #", (command, "1.5"): "improve: not an item id: 1.5"}
+            for arguments, message in cases.items():
+                with self.subTest(arguments=arguments):
+                    # When / Then
+                    self.assertRefusedUnchanged(arguments, message)
+
+    def test_given_several_reasons_to_refuse_when_run_then_the_first_in_order_is_reported(self):
+        # Given no configuration, an agent session, an unsupported platform and a temporary state directory.
+        sandbox = self.new_sandbox()
+        env = sandbox.env(CLAUDECODE="1", PYTHONPATH=str(PLATFORM_FAKE), FAKE_PLATFORM="freebsd14")
+        del env["IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"]
+        steps = (
+            ("usage", ("dismiss",), "improve: dismiss needs an item id", None),
+            ("agent session", ("dismiss", "1"), "your own terminal", "CLAUDECODE"),
+            ("platform", ("dismiss", "1"), "support", "FAKE_PLATFORM"),
+            ("temporary state", ("dismiss", "1"), str(sandbox.state), None),
+        )
+        for label, arguments, message, removed in steps:
+            with self.subTest(first=label):
+                # When
+                result = self.run_command(IMPROVE, arguments, sandbox=sandbox, env=env)
+
+                # Then
+                self.assertRefusedWith(result, message)
+                self.assertNotIn("not configured", result.stderr)
+                self.assertFalse(sandbox.state.exists())
+            env.pop(removed, None)
+
+        # And with a permitted state directory, the missing configuration is what is left.
+        result = self.run_command(IMPROVE, ["dismiss", "1"], sandbox=sandbox, env=sandbox.env())
+        self.assertRefusedWith(result, "improvement loop not configured; run install.py (see the guide)")
+
+    def test_given_an_unsupported_platform_when_run_then_exit_is_2(self):
+        for platform_name, missing_modules in (("freebsd14", ()), ("win32", UNIX_ONLY_MODULES)):
+            for arguments in self.READING:
+                with self.subTest(platform=platform_name, arguments=arguments):
+                    # When / Then
+                    self.assertRefusedUnchanged(arguments, "support", PYTHONPATH=str(PLATFORM_FAKE),
+                                                FAKE_PLATFORM=platform_name,
+                                                FAKE_MISSING_MODULES=",".join(missing_modules))
+
+    def test_given_a_temporary_state_directory_when_run_then_exit_is_2_and_it_is_named(self):
+        for arguments in self.COMMANDS:
+            with self.subTest(arguments=arguments):
+                # When / Then
+                self.assertRefusedUnchanged(arguments, str(self.sandbox.state), IMPROVEMENT_LOOP_ALLOW_TEMP_STATE="")
+
+    def test_given_an_empty_claudecode_when_dismissing_then_it_is_not_an_agent_session(self):
+        # Given
+        self.write_items(item_document(1))
+
+        # When / Then
+        self.assertSucceeded(self.improve("dismiss", "1", CLAUDECODE=""))
+
+    def test_given_state_from_a_newer_version_when_run_then_exit_is_2_and_the_file_is_unchanged(self):
+        # Given
+        write_state(self.sandbox, item_document(1), schema=2)
+        message = "the loop was updated by a newer plugin version; run improve from a session started after the update"
+        for arguments in self.COMMANDS:
+            with self.subTest(arguments=arguments):
+                # When / Then
+                self.assertRefusedUnchanged(arguments, message)
+
+    def test_given_a_state_file_that_does_not_parse_when_run_then_it_is_named_and_left_alone(self):
+        for name in ("state.json", self.CONFIG):
+            path = self.sandbox.state / name
+            original = path.read_bytes() if path.exists() else None
+            for arguments in self.COMMANDS:
+                with self.subTest(file=name, arguments=arguments):
+                    # Given
+                    path.write_text("{not valid = ", encoding="utf-8")
+
+                    # When / Then
+                    self.assertRefusedUnchanged(arguments, name)
+            path.unlink() if original is None else path.write_bytes(original)
+
+    def test_given_a_config_value_the_writer_cannot_keep_when_it_must_write_then_exit_is_2(self):
+        # Given a config from 0.2.81, which the first load migrates.
+        original = (self.sandbox.state / self.CONFIG).read_text(encoding="utf-8")
+        values = {"limit": "limit = 1.5\n", "day": "day = 2026-01-02\n", "pairs": 'pairs = [["a"]]\n',
+                  "other": '[other]\nname = "x"\n'}
+        for key, text in values.items():
+            with self.subTest(key=key):
+                (self.sandbox.state / self.CONFIG).write_text(original + text, encoding="utf-8")
+
+                # When / Then
+                self.assertRefusedUnchanged((), f"config.toml has a value improve can't rewrite: {key}")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write to a read-only directory")
+    def test_given_a_state_directory_that_cannot_be_written_when_run_then_one_line_and_exit_1(self):
+        # Given
+        self.sandbox.state.chmod(0o500)
+        self.addCleanup(self.sandbox.state.chmod, 0o700)
+
+        # When / Then
+        result = self.assertRefusedUnchanged((), "", code=1)
+        self.assertEqual(len(result.stderr.strip().splitlines()), 1, result.stderr)
+
+
+# C0 except newline and tab, DEL, C1, and the bidirectional controls.
+UNSAFE_CHARACTER = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u202a-\\u202e\\u2066-\\u2069]")
+HOSTILE = "\x1b[31mred\x1b]0;title\x07\x9b1m\x85\x7f\r\b\u202a\u202e\u2066\u2069end"
+
+
+class ImproveOutputSafetyTests(ItemCommandTestCase):
+    """No control or bidirectional character from a review, git, gh or the marketplace reaches the terminal."""
+
+    def improve_raw(self, *arguments, **env):
+        """Run improve and return its exit code and undecoded output, because text mode would hide a carriage return."""
+        result = subprocess.run([sys.executable, str(PLUGIN_ROOT / IMPROVE), *arguments], cwd=self.sandbox.root,
+                                env=self.sandbox.env(**env), capture_output=True, timeout=60, check=False)
+        return result.returncode, result.stdout.decode("utf-8"), result.stderr.decode("utf-8")
+
+    def assertSafeOutput(self, arguments, *expected, code=0):
+        """The command printed the text around the hostile characters, and none of those characters."""
+        returncode, stdout, stderr = self.improve_raw(*arguments)
+        self.assertEqual(returncode, code, stdout + stderr)
+        for text in expected:
+            self.assertIn(text, stdout + stderr)
+        self.assertEqual(sorted({f"U+{ord(match):04X}" for match in UNSAFE_CHARACTER.findall(stdout + stderr)}), [])
+        return stdout
+
+    def fake_tool(self, name, condition):
+        """Make git or gh fail with a hostile message when the condition on `arguments` holds."""
+        real = (f"os.execv({REAL_GIT!r}, ['git', *arguments])" if name == "git" else
+                f"os.execv(sys.executable, [sys.executable, {str(SUPPORT / 'stub_gh.py')!r}, *arguments])")
+        script = self.sandbox.root / f"hostile_{name}.py"
+        script.write_text(
+            f"import os\nimport sys\n\narguments = sys.argv[1:]\nif {condition}:\n"
+            f"    sys.stderr.buffer.write(({ascii('refused ' + HOSTILE)} + '\\n').encode())\n    sys.exit(1)\n{real}\n",
+            encoding="utf-8")
+        write_executable(self.sandbox.bin / name,
+                         f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+
+    def test_given_hostile_text_in_a_reviews_note_when_listed_shown_and_dismissed_then_none_is_printed(self):
+        # Given a review whose note holds control characters in every field it can write.
+        queue = self.sandbox.state / "queue"
+        queue.mkdir()
+        (queue / "hostile.json").write_text(json.dumps({
+            "session_id": "hostile", "transcript_path": str(self.sandbox.root / "hostile.jsonl"),
+            "cwd": str(self.repo), "reason": "exit", "queued_at": "2026-01-01T00:00:00+00:00"}), encoding="utf-8")
+        note = {"session": "hostile", "verdict": "changed", "cause": f"first cause{HOSTILE}\n\tsecond cause",
+                "source": f"skills{HOSTILE}/SKILL.md", "target": str(self.repo), "branch": BRANCH,
+                "tests": f"failed: {HOSTILE}"}
+        commit = {"branch": BRANCH, "files": {"README.md": "Clearer\n"}}
+        worker = self.run_command(WORKER, env=self.sandbox.env(
+            IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(), STUB_CLAUDE_COMMIT=json.dumps(commit),
+            STUB_CLAUDE_NOTE=json.dumps({"hostile": [note]})))
+        self.assertSucceeded(worker)
+
+        # When / Then
+        self.assertEqual(set(listed_rows(self.assertSafeOutput(()))), {1})
+        shown = self.assertSafeOutput(("show", "1"), "first cause", "skills", "failed: ")
+        self.assertRegex(shown, r"first cause[^\n]*\n *\tsecond cause")
+        for arguments in (("--json",), ("show", "1", "--json"), ("dismiss", "1", f"because {HOSTILE}"),
+                          ("show", "1")):
+            with self.subTest(arguments=arguments[:2]):
+                self.assertSafeOutput(arguments)
+
+    def test_given_hostile_stored_fields_when_listed_shown_and_dismissed_then_none_is_printed(self):
+        # Given fields GitHub, a transcript or the user wrote.
+        self.write_items(item_document(
+            1, summary=f"cause {HOSTILE}", detail=f"detail {HOSTILE}", question={**review_question(),
+                                                                                "text": f"question {HOSTILE}"},
+            sessions=[{"id": f"session {HOSTILE}", "project": f"api{HOSTILE}\nsecond\tline", "date": "2026-12-20"}],
+            pr={"number": 41, "url": f"https://github.com/{HOSTILE}", "state": "OPEN", "by_loop": True,
+                "opened_at": "2026-12-20T10:00:00+00:00"},
+            replies=[{"at": "2026-12-20T10:00:00+00:00", "via": "dismiss", "text": f"reply {HOSTILE}"}]))
+
+        # When / Then: the listing keeps each item on one line.
+        listed = self.assertSafeOutput((), "api")
+        self.assertEqual(len(listed.splitlines()), 1, listed)
+        self.assertSafeOutput(("show", "1"), "cause ", "detail ", "reply ")
+        self.assertSafeOutput(("dismiss", "1"), "dismissed #1", "https://github.com/")
+
+    def test_given_hostile_commits_when_listed_and_shown_then_none_is_printed_and_the_diff_keeps_its_lines(self):
+        # Given a migrated fix with hostile text in its subject, a file and a file name git prints unquoted.
+        fixtures.git(self.sandbox, self.repo, "config", "core.quotePath", "false")
+        files = {"README.md": f"tab\there {HOSTILE.replace(chr(13), '')}\nnext line\n", "na\u202eme.md": "x\n"}
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, files, f"Subject {HOSTILE}")
+
+        # When / Then
+        self.assertEqual(set(listed_rows(self.assertSafeOutput(()))), {1})
+        shown = self.assertSafeOutput(("show", "1"), "Subject ")
+        self.assertRegex(shown, r"(?m)^ *\+tab\there [^\n]*\n *\+next line$")
+
+    def test_given_a_hostile_message_from_git_or_gh_when_shipping_then_none_is_printed(self):
+        cases = {"gh": "arguments[:2] == ['pr', 'create']", "git": "'push' in arguments"}
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        for name, condition in cases.items():
+            with self.subTest(tool=name):
+                # Given
+                sandbox_tools = self.sandbox.install_tools()
+                self.assertTrue((sandbox_tools / name).is_file())
+                self.fake_tool(name, condition)
+
+                # When / Then
+                self.assertSafeOutput(("ship",), "refused ", code=1)
+
+    def test_given_a_hostile_test_failure_when_shipping_then_none_is_printed(self):
+        # Given
+        failing = f"import sys\nsys.stderr.write({ascii('broken ' + HOSTILE)})\nraise SystemExit(3)\n"
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH,
+                               {**manifests_and_readme("1.2.4"), "tests/test_ok.py": failing})
+
+        # When / Then
+        self.assertSafeOutput(("ship",), "tests failed", "broken ", code=1)
+
+    def test_given_a_hostile_marketplace_entry_name_when_shipping_then_none_is_printed(self):
+        # Given
+        self.sandbox = self.new_sandbox()
+        url = f"https://github.com/{fixtures.OWNER}/{PLUGIN}.git"
+        self.build_world(self.sandbox, entries=[fixtures.marketplace_entry(f"widget{HOSTILE}", url, sha=BASE)])
+        fixtures.create_branch(self.sandbox, clone_of(self.sandbox), BRANCH, manifests_and_readme("1.2.4"))
+
+        # When / Then
+        self.assertSafeOutput(("ship",), "merged ", "widget")
 
 
 class ImproveShipHappyPathTests(ImproveTestCase):
@@ -4190,18 +5310,22 @@ class ImproveCiConfigurationTests(ImproveTestCase):
         sha = fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, {**manifests_and_readme("1.2.4"), **files})
         return sandbox, repo, sha
 
-    def test_given_a_branch_that_changes_ci_configuration_when_listed_then_it_shows_blocked(self):
+    def test_given_a_branch_that_changes_ci_configuration_when_listed_then_it_is_blocked_and_show_names_the_path(self):
         for label, files, path in self.ci_cases():
             with self.subTest(change=label):
                 # Given
                 sandbox, _, _ = self.ci_world(files)
 
                 # When
-                result = self.improve(sandbox=sandbox)
+                listed = self.improve(sandbox=sandbox)
+                shown = self.improve("show", "1", sandbox=sandbox)
 
                 # Then
-                self.assertSucceeded(result)
-                self.assertIn(f"blocked: changes CI configuration under .github/ ({path})", result.stdout)
+                self.assertSucceeded(listed)
+                self.assertEqual([row[:2] for row in listed_rows(listed.stdout).values()],
+                                 [["finding", "blocked: changes .github/"]])
+                self.assertSucceeded(shown)
+                self.assertIn(path, shown.stdout.split("diff --git")[0])
 
     def test_given_a_branch_that_changes_ci_configuration_when_shipped_then_nothing_is_pushed(self):
         for label, files, path in self.ci_cases():
@@ -4240,7 +5364,7 @@ class ImproveCiConfigurationTests(ImproveTestCase):
 
 
 class ImproveAgentSessionTests(ImproveTestCase):
-    """A85: `improve ship` refuses to run inside an agent session; listing still works."""
+    """A85: `improve ship` and `improve dismiss` refuse to run inside an agent session; reading still works."""
 
     REFUSAL = "run `improve ship` in your own terminal; it pushes, and agent sessions must not push"
 
@@ -4267,24 +5391,98 @@ class ImproveAgentSessionTests(ImproveTestCase):
         self.assertEqual(fixtures.local_refs(self.sandbox, self.repo), refs)
         self.assertEqual(fixtures.read_published(self.sandbox), published)
 
-    def test_given_an_agent_session_when_listing_then_the_branches_are_listed(self):
-        # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+    def test_given_an_agent_session_when_dismissing_then_exit_is_2_and_nothing_changes(self):
+        # Given a listed fix.
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        self.assertSucceeded(self.improve())
+        before = directory_entries(self.sandbox.state_home)
 
         # When
-        result = self.improve(CLAUDECODE="1")
+        result = self.improve("dismiss", "1", "not a real problem", CLAUDECODE="1")
 
         # Then
-        self.assertSucceeded(result)
-        self.assertIn(BRANCH, result.stdout)
-        self.assertNotIn(self.REFUSAL, result.stdout + result.stderr)
+        self.assertRefusedWith(result, "improve dismiss")
+        self.assertIn("your own terminal", result.stderr)
+        self.assertEqual(directory_entries(self.sandbox.state_home), before)
+        self.assertEqual(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH), sha)
+
+    def test_given_an_agent_session_when_reading_items_then_each_command_prints_what_a_terminal_gets(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        self.assertSucceeded(self.improve())
+        for arguments in ((), ("--json",), ("show", "1"), ("show", "1", "--json")):
+            with self.subTest(arguments=arguments):
+                # When
+                terminal = self.improve(*arguments)
+                agent = self.improve(*arguments, CLAUDECODE="1")
+
+                # Then
+                self.assertSucceeded(agent)
+                self.assertNotEqual(agent.stdout.strip(), "")
+                self.assertEqual((agent.stdout, agent.stderr), (terminal.stdout, terminal.stderr))
+
+
+MAIN_HELP = """\
+improve - propose and ship fixes to your code
+
+Usage:
+  improve [--json]
+  improve <command> [arguments] [options]
+
+improve reviews your Claude Code sessions, finds problems in the repos you chose, and
+prepares tested, reviewed fixes.
+
+Everything that needs you is one numbered list of items:
+  finding    a problem a review found, with no change ready to ship
+  fix        a prepared change that needs nothing from you right now
+  approval   a fix that waits for your OK
+  question   something only you can answer
+
+Commands:
+  improve                       List the items, what is running, and any warnings.
+  improve show <id>             Show one item in full: what was found, the change and its
+                                test results, its pull request, and earlier replies.
+  improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
+                                and merge its pull request, and update the marketplace. For
+                                the steps, run `improve ship --help`.
+  improve dismiss <id> [<reason>]
+                                Take an item off the list and delete its prepared change. The
+                                reason is kept with the item.
+  improve help                  Show this help.
+
+Options:
+  --json             With no command: print the list as JSON (the guide lists its fields).
+                     With show: print the stored item.
+  -h, --help         Show help. Works anywhere and changes nothing.
+
+Inside a Claude Code session, improve only lists and shows items. Run everything else in
+your own terminal.
+
+Examples:
+  improve                         see what needs you
+  improve show 7                  read item 7 and its change
+  improve ship                    ship every prepared fix
+  improve dismiss 7 "not a real problem"
+
+Exit codes:
+  0  done, or nothing to do
+  1  a ship step failed; the message says which
+  2  usage error, unknown item, not allowed here, or a missing tool
+  3  a review or another ship is running; try again later
+
+State: {state}
+Guide: {guide}
+"""
+# SHA-256 of 0.2.81's `improve ship --help`, which Release 1 leaves as it was.
+SHIP_HELP_DIGEST = "7dd739bb02213b43ab0bc6484e3a7362b3527e5361712372297a23caa3955562"
 
 
 class ImproveHelpTests(ImproveTestCase):
     """Help and unknown arguments change nothing, in particular when a branch is ready to ship."""
 
     FIRST_LINE = "improve - propose and ship fixes to your code"
-    HELP_FORMS = (("-h",), ("--help",), ("help",))
+    HELP_FORMS = (("-h",), ("--help",), ("help",), ("show", "--help"), ("show", "-h"), ("dismiss", "--help"),
+                  ("dismiss", "-h"))
     SHIP_HELP_FORMS = (("ship", "-h"), ("ship", "--help"))
 
     def setUp(self):
@@ -4339,42 +5537,31 @@ class ImproveHelpTests(ImproveTestCase):
                 self.assertEqual(result.stderr, "")
                 self.assertFalse(sandbox.state.exists())
 
-    def test_given_each_help_form_when_run_then_the_same_help_starts_with_the_summary_line(self):
-        # When
-        texts = [self.help_text(*arguments) for arguments in self.HELP_FORMS]
+    def test_given_each_help_form_and_state_location_when_run_then_the_exact_help_is_printed(self):
+        home_state = self.sandbox.home / ".local" / "state" / "improvement-loop"
+        locations = {"XDG_STATE_HOME set": ({}, self.sandbox.state),
+                     "XDG_STATE_HOME empty": ({"XDG_STATE_HOME": ""}, home_state)}
+        for arguments in self.HELP_FORMS:
+            for label, (variables, state) in locations.items():
+                with self.subTest(arguments=arguments, location=label):
+                    # When / Then
+                    expected = MAIN_HELP.format(state=state, guide=PLUGIN_ROOT / "docs" / "improvement-loop.md")
+                    self.assertEqual(self.help_text(*arguments, **variables), expected)
 
-        # Then
-        self.assertEqual(texts[0].splitlines()[0], self.FIRST_LINE)
-        self.assertEqual(texts, [texts[0]] * len(texts))
+    def test_given_each_ship_help_form_when_run_then_it_prints_the_text_of_0_2_81(self):
+        for arguments in self.SHIP_HELP_FORMS:
+            with self.subTest(arguments=arguments):
+                # When / Then
+                text = self.help_text(*arguments)
+                self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), SHIP_HELP_DIGEST, text)
 
-    def test_given_the_main_help_when_read_then_it_covers_commands_examples_scope_and_the_guide(self):
-        # When
-        text = " ".join(self.help_text("--help").split())
-
-        # Then
-        for topic in (r"\bimprove ship\b", r"--help\b", r"(?i)\bexamples?\b", r"(?i)\bplugin repo(s|sitor(y|ies))?\b",
-                      r"(?i)\binstall", r"\bimprovement-loop\.md\b"):
-            with self.subTest(topic=topic):
-                self.assertRegex(text, topic)
-
-    def test_given_each_state_location_when_help_is_requested_then_the_resolved_path_is_shown(self):
-        cases = {"XDG_STATE_HOME set": ({}, self.sandbox.state),
-                 "XDG_STATE_HOME empty": ({"XDG_STATE_HOME": ""},
-                                          self.sandbox.home / ".local" / "state" / "improvement-loop")}
-        for label, (variables, state) in cases.items():
-            with self.subTest(case=label):
-                # When
-                text = self.help_text("--help", **variables)
-
-                # Then
-                self.assertTrue(any(names_path(line, state) for line in text.splitlines()), text)
-
-    def test_given_the_help_when_read_then_it_names_no_planned_command(self):
-        planned = r"\bimprove (answer|approve|config|discuss|dismiss|pause|repos?|resume|review|status)\b"
+    def test_given_the_help_when_read_then_it_names_no_later_command_or_option(self):
+        later = (r"\bimprove (answer|approve|config|discuss|pause|repos?|resume|review|status|timer)\b"
+                 r"|\b(answer <|discuss|pause|resume|timer)\b|--(auto|commit|detach|dry-run|hold|no-hold|ship)\b")
         for arguments in (("--help",), ("ship", "--help")):
             with self.subTest(arguments=arguments):
                 # When / Then
-                self.assertNotRegex(self.help_text(*arguments), planned)
+                self.assertNotRegex(self.help_text(*arguments), later)
 
     def test_given_the_ship_help_when_read_then_it_explains_the_steps_limits_and_exit_codes(self):
         # When
@@ -4394,7 +5581,9 @@ class ImproveHelpTests(ImproveTestCase):
 
     def test_given_an_unknown_argument_when_run_then_it_is_named_and_nothing_is_shipped(self):
         cases = ((("bogus",), "bogus"), (("--bogus",), "--bogus"), (("ship", "extra"), "extra"),
-                 (("ship", "--force"), "--force"))
+                 (("ship", "--force"), "--force"), (("review",), "review"), (("--json", "extra"), "extra"),
+                 (("show", "1", "extra"), "extra"), (("show", "1", "--bogus"), "--bogus"),
+                 (("dismiss", "1", "a reason", "extra"), "extra"))
         for arguments, unknown in cases:
             for label, variables in {"terminal": {}, "agent session": {"CLAUDECODE": "1"}}.items():
                 with self.subTest(arguments=arguments, environment=label):
@@ -4405,9 +5594,8 @@ class ImproveHelpTests(ImproveTestCase):
                     result = self.improve(*arguments, **variables)
 
                     # Then
-                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                    self.assertIn(unknown, result.stderr)
-                    self.assertIn("improve --help", result.stderr)
+                    self.assertRefusedWith(
+                        result, f"improve: unknown argument: {unknown}; run `improve --help` for usage")
                     self.assertChangedNothing(before)
 
     def test_given_no_configuration_when_an_unknown_argument_is_passed_then_exit_is_2(self):
@@ -4796,11 +5984,16 @@ class ImproveTrustBoundaryTests(ImproveTestCase):
         logging, log = install_git_call_logger(sandbox)
         start = json.dumps({"session_id": "session-start", "source": "startup", "cwd": str(SESSION_CWD)})
 
-        # When / Then: listing, the session-start hook and ship each leave no marker behind.
+        # When / Then: listing, showing, the session-start hook and ship each leave no marker behind.
         listed = self.improve(**logging)
         self.assertSucceeded(listed)
-        self.assertIn(BRANCH, listed.stdout)
+        self.assertEqual([row[:2] for row in listed_rows(listed.stdout).values()],
+                         [["approval", "waiting: ready to ship"]])
         self.assertEqual(sorted(path.name for path in markers.iterdir()), [], "after the listing")
+        shown = self.improve("show", "1", **logging)
+        self.assertSucceeded(shown)
+        self.assertIn("+First line, improved.", shown.stdout)
+        self.assertEqual(sorted(path.name for path in markers.iterdir()), [], "after show")
         started = self.run_command(HOOK_START, stdin=start, env=self.hook_env(**logging))
         self.assertSucceeded(started)
         self.assertEqual(sorted(path.name for path in markers.iterdir()), [], "after hook_start")
@@ -4858,12 +6051,6 @@ def discard_commands():
     """Return the guide's git commands that delete a quarantine ref."""
     return [command for command in git_commands(loop_guide())
             if QUARANTINE_PREFIX in command and re.search(r"\s(-d|--delete|delete)\s", command)]
-
-
-def reuse_check_commands():
-    """Return the git commands prompt.md section 4 gives next to its .github/ reuse rule."""
-    units = [unit for unit in text_units(prompt_section(4)) if ".github/" in unit]
-    return [command for unit in units for command in git_commands(unit)]
 
 
 def filled_discard_command(command, repo, branch):
@@ -5052,16 +6239,30 @@ class PromptContentTests(unittest.TestCase):
                     and "`; not changed: CI configuration is changed by hand`" in unit]
         self.assertTrue(recorded, "the .github/ rule doesn't record note-only with the required cause ending")
 
-    def test_given_the_prompt_when_read_then_a_ready_branch_that_changes_ci_configuration_is_not_reused(self):
-        # A89, section 4
-        rules = [unit for unit in text_units(prompt_section(4))
-                 if ".github/" in unit and re.search(r"(?i)\breus", unit) and NEGATION.search(unit)]
-        self.assertTrue(rules, "section 4 has no rule against reusing a ready branch that touches .github/")
-        self.assertRegex(prompt_section(4), r"(?i)\bnext[- ](newest|latest|most recent)\b")
-        commands = reuse_check_commands()
-        self.assertTrue(commands, "the reuse rule gives no git command")
-        for command in commands:
-            self.assertNotRegex(command, r"[|;&]|\$\(", "the check isn't one plain command")
+    def test_given_the_prompt_when_read_then_every_fix_gets_a_new_branch_from_origin_main(self):
+        section = prompt_section(4)
+        rules = [unit for unit in text_units(section) if re.search(r"(?i)\balways\b[^.]*\bnew\b", unit)]
+        self.assertTrue(rules, "section 4 doesn't say to always create a new branch")
+        self.assertIn("auto-improve/<repo-dir-name>-", section)
+        added = [command for command in git_commands(section) if "worktree add" in command]
+        self.assertTrue(added, "section 4 gives no command that creates the branch's worktree")
+        for command in added:
+            self.assertRegex(command, r"worktree add --no-track -b \S.* origin/main$")
+
+    def test_given_the_prompt_when_read_then_no_branch_is_reused_or_extended(self):
+        sentences = re.split(r"(?<=[.;:])\s+", prompt_section(4))
+        named = [sentence for sentence in sentences
+                 if re.search(r"(?i)\b(reus(e|ing)|extend)\b", sentence) and "branch" in sentence]
+        self.assertTrue([sentence for sentence in named if NEGATION.search(sentence)],
+                        "section 4 doesn't forbid reusing or extending another branch")
+        self.assertEqual([sentence for sentence in named if not NEGATION.search(sentence)], [])
+        self.assertNotRegex(self.text, r"(?i)\bready branch")
+        self.assertNotIn("published.json", self.text)
+
+    def test_given_the_prompt_when_read_then_the_input_doesnt_say_clones_hold_earlier_branches(self):
+        repos = [unit for unit in text_units(self.text.split("## 1.")[0]) if unit.lstrip().startswith("- `repos`")]
+        self.assertEqual(len(repos), 1, "the input description has no single `repos` entry")
+        self.assertNotRegex(repos[0], r"(?i)\bearlier runs?\b")
 
 
 class PromptDiagnosisReferenceTests(unittest.TestCase):
@@ -5096,94 +6297,62 @@ class PromptDiagnosisReferenceTests(unittest.TestCase):
             self.assertNotRegex(rule, r"(?i)skill's|its rule", "section 2 attributes the memory rule to the skill")
 
 
-class PromptReuseCheckTests(ImproveTestCase):
-    """A89: the command prompt.md gives for the reuse rule shows a branch's own .github/ changes, both rename sides."""
-
-    WORKFLOW = ".github/workflows/ci.yml"
-    WORKFLOW_TEXT = "name: ci\non: push\njobs: {}\n"
-
-    def setUp(self):
-        super().setUp()
-        self.sandbox = self.new_sandbox()
-        base_files = {self.WORKFLOW: self.WORKFLOW_TEXT, "docs/sample.yml": "name: sample\non: push\n"}
-        self.repo, self.marketplace = self.build_world(self.sandbox, extra_files=base_files)
-        self.clone = clone_of(self.sandbox)
-
-    def check_output(self, branch):
-        """Run the prompt's command for the branch in the clone, and return what it lists."""
-        commands = reuse_check_commands()
-        self.assertTrue(commands, "section 4 gives no git command with its .github/ reuse rule")
-        output = ""
-        for command in commands:
-            filled = PLACEHOLDER.sub(lambda part: branch if "branch" in part.group(1) else str(self.clone), command)
-            result = run(shlex.split(filled), env=self.sandbox.env(), cwd=self.clone)
-            self.assertEqual(result.returncode, 0, f"{filled}\n{result.stderr}")
-            output += result.stdout
-        return output
-
-    def test_given_a_branch_that_touches_ci_configuration_when_checked_then_the_path_is_listed(self):
-        sample = "docs/sample.yml"
-        cases = (
-            ("modify", {self.WORKFLOW: "name: changed\n"}, self.WORKFLOW),
-            ("rename out", {self.WORKFLOW: None, "docs/ci.yml": self.WORKFLOW_TEXT}, self.WORKFLOW),
-            ("rename in", {sample: None, ".github/sample.yml": "name: sample\non: push\n"}, ".github/sample.yml"),
-        )
-        for index, (label, files, path) in enumerate(cases):
-            with self.subTest(change=label):
-                # Given
-                branch = loop_branch(PLUGIN, index)
-                fixtures.create_branch(self.sandbox, self.clone, branch, files)
-
-                # When / Then
-                self.assertIn(path, self.check_output(branch))
-
-    def test_given_ci_configuration_changed_only_upstream_when_a_branch_is_checked_then_it_is_not_listed(self):
-        # Given a ready branch that touches no CI file, and an origin main that changed one after it.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, {"README.md": "Clearer\n"})
-        fixtures.push_upstream_commit(self.sandbox, PLUGIN, {self.WORKFLOW: "name: upstream\n"})
-        fixtures.git(self.sandbox, self.clone, "fetch", "-q", "origin")
-
-        # When / Then
-        self.assertNotIn(".github", self.check_output(BRANCH))
-
-
 class GuideDiscardTests(ImproveTestCase):
-    """A89: the guide's discard command removes a blocked branch from the listing and leaves the others."""
+    """A89: the guide's ways to discard a blocked fix take it off the listing and leave the others."""
 
-    def test_given_the_guide_when_read_then_it_gives_a_command_that_discards_a_blocked_branch(self):
-        self.assertTrue(discard_commands(), f"the guide has no git command that deletes a {QUARANTINE_PREFIX} ref")
-        explained = [unit for unit in text_units(loop_guide())
-                     if re.search(r"(?i)\bdiscard", unit) and re.search(r"(?i)\bblocked\b", unit)]
-        self.assertTrue(explained, "the guide doesn't say how to discard a blocked branch")
+    def assertOnlyDiscarded(self, discarded, kept, refs_before):
+        """Only the discarded branch left the listing and the quarantine refs."""
+        result = self.improve()
+        self.assertSucceeded(result)
+        self.assertEqual(set(listed_rows(result.stdout)), {self.stored_item_of(branch)["id"] for branch in kept})
+        gone = f"{QUARANTINE_PREFIX}{PLUGIN}/{discarded.removeprefix('auto-improve/')}"
+        self.assertEqual(fixtures.local_refs(self.sandbox, self.repo).splitlines(),
+                         [line for line in refs_before if line.split()[0] != gone])
 
-    def test_given_a_ci_blocked_branch_when_the_documented_command_runs_then_only_that_branch_leaves_the_listing(self):
-        # Given a CI-blocked branch, a privacy-blocked one and a ready one.
+    def blocked_and_ready_fixes(self):
+        """List a CI-blocked fix, a privacy-blocked one and a ready one, and return their branches."""
         ci, private, ready = (loop_branch(PLUGIN, second) for second in (1, 2, 3))
         fixtures.create_branch(self.sandbox, self.clone, ci, {".github/workflows/x.yml": "name: x\n"})
         fixtures.create_branch(self.sandbox, self.clone, private, {"NOTES.md": jira_style_key() + "\n"})
         fixtures.create_branch(self.sandbox, self.clone, ready, {"README.md": "Clearer\n"})
-        before = self.improve()
-        self.assertSucceeded(before)
-        self.assertRegex(before.stdout, rf"{re.escape(ci)}\s+blocked: changes CI configuration")
-        discarded_ref = f"{QUARANTINE_PREFIX}{PLUGIN}/{ci.removeprefix('auto-improve/')}"
-        kept_refs = [line for line in fixtures.local_refs(self.sandbox, self.repo).splitlines()
-                     if line.split()[0] != discarded_ref]
-        commands = discard_commands()
-        self.assertTrue(commands, "the guide gives no discard command to run")
+        listed = self.improve()
+        self.assertSucceeded(listed)
+        self.assertEqual(sorted(row[1] for row in listed_rows(listed.stdout).values()),
+                         ["blocked: changes .github/", "blocked: contains private text", "waiting: ready to ship"])
+        return ci, private, ready
+
+    def test_given_the_guide_when_read_then_it_says_to_discard_a_blocked_fix_with_dismiss(self):
+        explained = [unit for unit in text_units(loop_guide())
+                     if re.search(r"(?i)\bdiscard", unit) and re.search(r"(?i)\bblocked\b", unit)
+                     and "improve dismiss" in unit]
+        self.assertTrue(explained, "the guide doesn't say how to discard a blocked fix with `improve dismiss`")
+
+    def test_given_a_blocked_fix_when_it_is_dismissed_then_only_that_one_leaves_the_listing(self):
+        # Given
+        ci, *kept = self.blocked_and_ready_fixes()
+        refs = fixtures.local_refs(self.sandbox, self.repo).splitlines()
+
+        # When
+        result = self.improve("dismiss", str(self.stored_item_of(ci)["id"]))
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertOnlyDiscarded(ci, kept, refs)
+
+    def test_given_a_blocked_fix_when_its_ref_is_deleted_by_hand_then_only_that_one_leaves_the_listing(self):
+        # Given the guide's own commands, or the one 0.2.81's guide gave.
+        ci, *kept = self.blocked_and_ready_fixes()
+        refs = fixtures.local_refs(self.sandbox, self.repo).splitlines()
+        commands = discard_commands() or [f"git -C <your checkout> update-ref -d {QUARANTINE_PREFIX}<repo>/<suffix>"]
 
         # When
         for command in commands:
             filled = filled_discard_command(command, self.repo, ci)
             result = run(shlex.split(filled), env=self.sandbox.env(), cwd=self.repo)
             self.assertEqual(result.returncode, 0, f"{filled}\n{result.stderr}")
-        after = self.improve()
 
         # Then
-        self.assertSucceeded(after)
-        self.assertNotIn(ci, after.stdout)
-        self.assertIn(private, after.stdout)
-        self.assertIn(ready, after.stdout)
-        self.assertEqual(fixtures.local_refs(self.sandbox, self.repo).splitlines(), kept_refs)
+        self.assertOnlyDiscarded(ci, kept, refs)
 
 
 class GuideTests(unittest.TestCase):
@@ -5205,6 +6374,56 @@ class GuideTests(unittest.TestCase):
         described = "\n".join(units)
         self.assertNotRegex(described, r"(?i)could otherwise push|get(ting)? around the deny")
         self.assertRegex(described, r"(?i)\b(by mistake|mistakenly|by accident|accidental(ly)?)\b")
+
+
+class GuideItemTests(unittest.TestCase):
+    """What the guide must say about numbered items and where they are kept."""
+
+    def setUp(self):
+        self.guide = loop_guide()
+        self.units = text_units(self.guide)
+
+    def assertExplained(self, *patterns):
+        """One paragraph, list item or table holds text for every pattern."""
+        found = [unit for unit in self.units if all(re.search(pattern, unit) for pattern in patterns)]
+        self.assertTrue(found, f"nothing in the guide covers all of {patterns}")
+
+    def test_given_the_guide_when_read_then_it_documents_the_item_commands(self):
+        for command in (r"`improve show\b", r"`improve dismiss\b", r"`improve --json`"):
+            with self.subTest(command=command):
+                self.assertRegex(self.guide, command)
+        self.assertRegex(self.guide, r"(?m)^\s*#\d+\s{2,}(finding|fix|approval|question)\s{2,}\w+",
+                         "the guide shows no listing with a numbered item")
+
+    def test_given_the_guide_when_read_then_each_state_is_named_with_its_label(self):
+        lines = self.guide.splitlines()
+        for state, label in (("open", "finding"), ("open", "question"), ("blocked", "finding"),
+                             ("waiting", "approval"), ("merged", "fix")):
+            with self.subTest(state=state):
+                self.assertTrue([line for line in lines if re.search(rf"`{state}\b", line)
+                                 and re.search(rf"(?i)\b{label}s?\b", line)], f"no line gives {state} its label")
+        for state in ("done", "dismissed"):
+            with self.subTest(state=state):
+                self.assertRegex(self.guide, rf"`{state}\b")
+
+    def test_given_the_guide_when_read_then_each_state_file_says_whether_it_can_be_deleted(self):
+        for name in ("state.json", "status.json", "state.lock"):
+            with self.subTest(file=name):
+                rows = [[cell.strip() for cell in line.strip().strip("|").split("|")]
+                        for line in self.guide.splitlines() if re.match(rf"\|\s*`{re.escape(name)}`", line)]
+                self.assertTrue([row for row in rows if len(row) >= 3 and row[1]
+                                 and re.search(r"(?i)\b(delet\w*|safe|leave|remov\w*)\b", row[-1])],
+                                f"no table row says what {name} holds and whether it can be deleted")
+
+    def test_given_the_guide_when_read_then_it_advises_restarting_sessions_after_an_upgrade(self):
+        self.assertExplained(r"(?i)\brestart", r"(?i)\bsessions?\b", r"(?i)\b(upgrad|updat)")
+
+    def test_given_the_guide_when_read_then_it_says_a_repo_without_origin_main_lists_as_unreadable(self):
+        self.assertExplained(r"(?i)\b(without|no|lacks?|missing)\b[^.]*origin/main|origin/main[^.]*\bmissing\b",
+                             r"(?i)\bunreadable\b|\bcan(no|')t (be )?read\b")
+
+    def test_given_the_guide_when_read_then_it_says_comments_in_the_config_are_not_kept(self):
+        self.assertExplained(r"config\.toml", r"(?i)\bcomments?\b", r"(?i)\b(not|n't|lost|lose|drop|remov)")
 
 
 class ReleaseTests(unittest.TestCase):
