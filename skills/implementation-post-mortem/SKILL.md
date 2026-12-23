@@ -9,7 +9,7 @@ Review the requested unit of work once it reaches an outcome, including an unres
 
 ## Get the diagnosis
 
-By default, follow the [diagnosis procedure](references/diagnose.md) yourself, including for an earlier session ID or transcript path the user names.
+By default, follow the [diagnosis procedure](references/diagnose.md) yourself, including for an earlier session ID or transcript path the user names. For the current session, use your own conversation, not its saved transcript.
 
 Dispatch a fresh `independent-implementation:post-mortem-analyst` only when the user asks for an independent or separate review, the evidence is spread across many subagents, or this session lost part of the unit to compaction. Give it:
 

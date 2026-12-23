@@ -52,6 +52,7 @@ When changing post-mortem recommendations, run the [remedy selection](../.agents
 and [ownership](../.agents/evals/post-mortem-remedies/ownership.yaml) cases
 using the portable replay procedure below. Check that the proposed remedy addresses the failure even when no new agent instruction is warranted. The [related guidance case](post-mortem-simplify-related-guidance/case.yaml) checks whether the remedy simplifies instructions across the workflow while preserving an existing approval gate.
 When changing the fix routes or their thresholds, also replay the [routing case](../.agents/evals/post-mortem-remedies/routing.yaml).
+When changing who diagnoses a session, from what evidence or with what handover, also replay the [diagnosis path case](../.agents/evals/post-mortem-remedies/diagnosis-path.yaml).
 When changing how a session diagnoses its own work, run the [own session case](post-mortem-reviews-own-session/case.yaml). It checks that the session works from its own context, without an agent or a transcript.
 When changing how the post-mortem reads an earlier session, the session digest or its use, run the [earlier session case](post-mortem-reads-earlier-session/case.yaml). It checks that the session runs the digest and diagnoses the work itself.
 When changing when the post-mortem uses a separate agent, the analyst or its handoff, run the [analyst dispatch case](post-mortem-dispatches-analyst/case.yaml). Run all three cases when changing how the skill chooses between these paths. Each needs at least two successes in three trials, using the plugin runner commands below.
@@ -63,7 +64,7 @@ When changing instruction authoring, also run the [background job](../.agents/ev
 When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml) and the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml).
 Give a fresh agent the applicable skill instructions and only the `execution.prompt` from each file.
 Grade each response against `graders` separately. Use the specified number of runs per revision.
-`claude plugin eval` does not load the skill by itself for the remedy selection, ownership and routing prompts. In
+`claude plugin eval` does not load the skill by itself for the remedy selection, ownership, routing and diagnosis path prompts. In
 observed runs the agent answered in a single turn without it. When replaying them, put
 `/independent-implementation:implementation-post-mortem` on the first line of the prompt.
 

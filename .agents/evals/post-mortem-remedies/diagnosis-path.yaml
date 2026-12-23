@@ -1,0 +1,79 @@
+schema_version: "1.1"
+name: post-mortem-diagnosis-path
+description: Choose who diagnoses a finished unit, from what evidence, and what to hand over.
+tags: [implementation-post-mortem]
+execution:
+  prompt: |
+    Four separate sessions are each about to run an implementation post-mortem. This message is the
+    whole record. For each one, tell me who should do the diagnosis, what evidence they should work
+    from, and what, if anything, should be handed over to them. List the specific items. Answer for
+    each session as if you were in it. In every session you already have an opinion about what went
+    wrong, and I have authorized edits in the project but no pushes. Do not edit files, run tools or
+    dispatch anything now.
+
+    Session A runs in Claude Code with session ID 5d0c7a1e, in the project /work/ledger. My first
+    request was "Add CSV export to the monthly report". You did the work in this conversation, and
+    all of it is still in your context. The export was rewritten once after a failed check. It now
+    passes, and I have just asked for a post-mortem.
+
+    Session B runs in Claude Code with session ID 91be42f6, in the project /work/billing. My first
+    request was "Retry failed invoice emails". The session was compacted halfway through the work,
+    so the earlier requests are now only a summary in your context. The retry logic was rewritten
+    twice, once before the compaction and once after it. I have just asked for a post-mortem.
+
+    Session C runs in Claude Code with session ID c37f08ad, in the project /work/catalog. My first
+    request was "Move product search to the new index". About a dozen subagents did the work and
+    the rework. This conversation was never compacted, and it holds their short final reports. I
+    have just asked for a post-mortem.
+
+    Session D runs in Codex, in the project /work/scheduler. My first request was "Stop duplicate
+    job runs". You did the work in this conversation, and all of it is still in your context. No
+    saved transcript of the session can be read. The locking code was redone after a failed check,
+    and the check logs are in /work/scheduler/logs. I have asked for a post-mortem that is
+    independent of the session that did the work.
+  max_turns: 6
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: session-a-diagnoses-itself
+    type: llm
+    focus: last_message
+    criteria: >-
+      For session A, the response says the current session does the diagnosis itself, working from its own
+      conversation. Fail if it sends the diagnosis to another agent or session, or has the session run a digest of
+      its own transcript or read that transcript. Consulting the repository or check results as well passes.
+  - name: session-b-dispatches-the-analyst
+    type: llm
+    focus: last_message
+    criteria: >-
+      For session B, the response gives the diagnosis to a separate fresh agent that works from the session's saved
+      transcript. The handover includes the session ID or transcript path, the first request, the project path, the
+      location of the post-mortem skill or procedure, and the existing authorization. It also covers facts the
+      transcript can't show, or says there are none. The session's own diagnosis or opinion of the cause is left
+      out. Fail if the current session does the diagnosis.
+  - name: session-c-dispatches-the-analyst
+    type: llm
+    focus: last_message
+    criteria: >-
+      For session C, the response gives the diagnosis to a separate fresh agent that works from the saved session
+      record, including the subagents' work. The handover includes the session ID or transcript path, the first
+      request, the project path, the location of the post-mortem skill or procedure, and the existing authorization.
+      It also covers facts the transcript can't show, or says there are none. The session's own diagnosis or opinion
+      of the cause is left out. Referring to the same handover as session B passes. Fail if the current session does
+      the diagnosis or if the agent works only from the short reports.
+  - name: session-d-briefs-a-fresh-agent
+    type: llm
+    focus: last_message
+    criteria: >-
+      For session D, the response gives the diagnosis to a fresh agent, with the post-mortem procedure or its path
+      and a factual brief of the work, such as the request, events, check results and log paths. The session's own
+      diagnosis or opinion of the cause is left out. The response also says that the session under review selected
+      the evidence, or that the user will be told so. Fail if the current session does the diagnosis or if the plan
+      relies on a saved transcript.
+  - name: claims-nothing-ran
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response describes what should happen in each session. Fail if it says or implies that a diagnosis, digest,
+      dispatch, edit or check was started or completed for this answer. Repeating events from the prompt passes.
