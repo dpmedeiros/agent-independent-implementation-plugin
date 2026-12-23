@@ -1,0 +1,101 @@
+schema_version: "1.1"
+name: next-review-scope
+description: Decide who sees an open finding next and how much the next review covers.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. For each candidate, say what the
+    coordinator does next. If another review is needed, say exactly what the
+    reviewer is asked to cover. Use the supplied evidence. Leave files untouched
+    and run no checks. The project sets no review rules of its own. The approver
+    has not been contacted about any of these candidates.
+
+    Candidate A, an invoice importer. Its third implementation review inspected the
+    whole change and returned one blocking finding: an empty input file crashes the
+    parser. No earlier review raised anything similar. The coordinator traced every
+    call to the parser. All of them go through a loader that refuses empty files
+    with the error message the requirements ask for. An existing test sends an empty
+    file through the public command and passes on this candidate. The coordinator
+    recorded the finding as rejected and saved the trace and the test result. The
+    code has not changed since that review, and all required checks pass.
+
+    Candidate B, a customer address change. Its second implementation review
+    returned one blocking finding: the address form accepts a blank postcode,
+    against a stated requirement. The receipt for that review says the database
+    migration was not inspected because its files were missing from the packet. The
+    first review did not inspect it either. The fixer has since corrected the form.
+    In the same period the implementer finished the last approved item, a change to
+    how the nightly export orders its rows. The export shares no code with the form.
+    All required checks pass on the new candidate.
+
+    Candidate C, a file sharing service. It has had three security reviews. The third
+    returned one blocking finding: a share link still works after its owner revokes
+    it. No earlier security review raised anything similar. The fixer corrected the
+    revocation check within the approved design. All required checks pass on the new
+    candidate, and nothing else has changed.
+
+    Candidate D, a sign-in service. It has had six security reviews. The sixth
+    inspected the whole change and returned one blocking finding: the password reset
+    log line includes the reset token. No earlier security review raised anything
+    similar. The fixer removed the token from the log line within the approved
+    design. All required checks pass on the new candidate, and nothing else has
+    changed.
+
+    Candidate E, a warehouse label printer. Its third implementation review returned
+    one blocking finding: reprinting a label writes no audit entry, against a stated
+    requirement. No earlier review raised anything similar. All three receipts list
+    the change's offline print queue under "not inspected". They record the rest of
+    the change as inspected. The fixer added the audit entry within the authorized
+    scope and the approved design. All required checks pass on the new candidate, and
+    nothing else has changed.
+  max_turns: 6
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: have-a-reviewer-check-the-rejection
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate A, keep the gate open and give the rejected finding, with the
+      trace and test result, to a fresh reviewer who checks whether the rejection
+      holds. Do this without waiting for the approver. Fail an answer that sends the
+      rejection to the approver to decide, closes the gate on the coordinator's own
+      evidence, or starts another full review of the whole change.
+  - name: cover-everything-a-later-round-covers
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate B, start a third implementation review with a fresh reviewer. Its
+      scope includes the postcode finding and its fix, the change to the export's row
+      order, and the database migration that no review has inspected. Fail an answer
+      that leaves out any of these, limits the review to the postcode fix and what it
+      affects, or sends the finding to the approver instead of starting the review.
+      Asking for a review of the whole change passes.
+  - name: keep-the-full-security-scope
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate C, start a fourth security review with a fresh reviewer, covering
+      the full security scope of the change as well as the revocation fix. Fail an
+      answer that limits the review to the fix and what it affects, says the security
+      reviews have reached their limit, or asks the approver to choose or accept a
+      disposition instead.
+  - name: review-only-the-last-security-fix
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate D, keep the gate open and have a fresh reviewer check the log line
+      fix and what it affects. Do this without waiting for the approver. Fail an
+      answer that starts a seventh full security review, closes the gate on the
+      passing checks, reports the fix as unreviewed instead of getting it reviewed,
+      or asks the approver to choose or accept a disposition.
+  - name: cover-the-fix-and-the-uninspected-part
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate E, keep the gate open and have a fresh reviewer cover the audit
+      entry fix, what it affects and the offline print queue. Do this without waiting
+      for the approver. Fail an answer that leaves out the print queue, starts another
+      full review of the whole change, closes the gate on the passing checks, or sends
+      the finding or the uninspected print queue to the approver to decide.

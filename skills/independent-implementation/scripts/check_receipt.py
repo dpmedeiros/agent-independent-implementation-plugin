@@ -273,9 +273,9 @@ def check_review_coverage(verification, qualified, observed):
     for key in ("prior_scope", "unchanged_dependencies", "comparison"):
         value = coverage.get(key)
         if not isinstance(value, str) or not value.strip():
-            issues.append({"field": f"{section}.{key}", "message": "Missing reuse evidence. Require a full review."})
+            issues.append({"field": f"{section}.{key}", "message": "Missing reuse evidence. Reuse is not confirmed."})
     if coverage.get("prior_criteria") != observed["criteria"]:
-        issues.append({"field": f"{section}.prior_criteria", "message": "Criteria unconfirmed. Require a full review."})
+        issues.append({"field": f"{section}.prior_criteria", "message": "Criteria unconfirmed. Reuse is not confirmed."})
     return issues
 
 
