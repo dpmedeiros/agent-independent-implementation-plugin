@@ -620,6 +620,45 @@ class TimelineTest(DigestTestCase):
         self.assertEqual("400 seconds", self.only_item(output, "gap")["body"])
 
 
+class LocalCommandTest(DigestTestCase):
+    """Commands that the user ran in the session, whose text and output are both stored as user entries."""
+
+    def assert_label(self, kind, content):
+        self.write(user("start"), user(content, at=1))
+
+        output = self.digest()
+
+        self.assertEqual([(1, "user"), (2, kind)], keys(timeline(output)))
+        self.assert_measured({"user turns": "2" if kind == "user" else "1"}, output)
+
+    def test_given_command_output_when_digested_then_it_is_harness_text(self):
+        for content in (
+            "<local-command-stdout>Set model to Opus</local-command-stdout>",
+            "<local-command-stdout></local-command-stdout>",
+            "<local-command-stderr>Unknown command</local-command-stderr>",
+            "<bash-stdout>one\ntwo</bash-stdout><bash-stderr></bash-stderr>",
+            "<bash-stderr>not found</bash-stderr>",
+            [text("<bash-stdout>block form</bash-stdout><bash-stderr></bash-stderr>")],
+        ):
+            with self.subTest(content=content):
+                self.assert_label("harness", content)
+
+    def test_given_a_message_that_mentions_an_output_tag_when_digested_then_it_is_a_user_turn(self):
+        for tag in ("local-command-stdout", "local-command-stderr", "bash-stdout", "bash-stderr"):
+            with self.subTest(tag=tag):
+                self.assert_label("user", f"Why does <{tag}>text</{tag}> count as my turn?")
+
+    def test_given_a_command_the_user_typed_when_digested_then_it_is_a_user_turn(self):
+        for content in (
+            "<command-name>/model</command-name>\n<command-message>model</command-message>\n"
+            "<command-args>opus</command-args>",
+            "<command-message>review</command-message>\n<command-name>/review</command-name>",
+            "<bash-input>git status</bash-input>",
+        ):
+            with self.subTest(content=content):
+                self.assert_label("user", content)
+
+
 class MidTurnMessageTest(DigestTestCase):
     def assert_labels(self, expected, *messages):
         """Check one label per message. A message that prints nothing has the label None."""
@@ -864,6 +903,37 @@ class SubagentTest(DigestTestCase):
         self.place_agent("a1", *self.working_entries(), transcript=path)
 
         self.assert_numbers(self.line_for(self.digest(SESSION_ID), "a1"), 3690, 833)
+
+    def place_agents(self, count, description):
+        """Place agents beside a session whose timeline alone exceeds the default cap. Return their file names."""
+        self.write(*(user(f"turn {number} " + "z" * 1900, at=number) for number in range(45)))
+        meta = {"agentType": "Explore", "description": description}
+        return [self.place_agent(f"{number:03d}", user("task"), meta=meta).name for number in range(count)]
+
+    def test_given_many_subagents_when_digested_then_the_timeline_remains_and_the_omitted_ones_are_counted(self):
+        for length in (40, 300):
+            with self.subTest(description_length=length):
+                names = self.place_agents(400, "d" * length)
+
+                output = self.digest()
+
+                self.assertLessEqual(len(output), DEFAULT_CAP)
+                self.assertTrue("\n## Timeline\n" in output, "the subagent list left no room for the timeline")
+                self.assertTrue(timeline(output), "the timeline has no items")
+                lines = section(output, "## Subagents")
+                listed = [name for name in names if any(name in line for line in lines)]
+                notices = [line for line in lines if not re.search(r"agent-\d+\.jsonl", line)]
+                self.assertEqual(1, len(notices), notices)
+                self.assertIn(str(len(names) - len(listed)), re.findall(r"\d+", notices[0]))
+
+    def test_given_a_few_subagents_when_the_cap_binds_then_each_is_listed_without_an_omission_notice(self):
+        names = self.place_agents(13, "d" * 40)
+
+        output = self.digest()
+
+        listed = [re.search(r"agent-\d+\.jsonl|$", line).group() for line in section(output, "## Subagents")]
+        self.assertEqual(names, listed)
+        self.assertTrue(timeline(output))
 
 
 class CapTest(DigestTestCase):

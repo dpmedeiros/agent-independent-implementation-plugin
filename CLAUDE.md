@@ -30,7 +30,7 @@ python3 -B -m evals.prompts --list
 
 **Instructions.** `skills/*/SKILL.md` are the entry points. The main one, `skills/independent-implementation/SKILL.md`, routes each task to a procedure in its `references/` directory. `guides/independent-implementation/` holds the coding, architecture and authoring standards that the skills and hooks both point to.
 
-**Roles.** `agents/*.md` defines the Claude Code roles and `codex/agents/*.toml` the Codex ones. The designer, implementer and defect investigator exist in both, so change them together. The code reviewer is Claude Code only. Role files stay short and point to the procedure to follow: the three shared roles to one under `references/`, the code reviewer to `skills/code-review/SKILL.md`.
+**Roles.** `agents/*.md` defines the Claude Code roles and `codex/agents/*.toml` the Codex ones. The designer, implementer and defect investigator exist in both, so change them together. The code reviewer and the post-mortem analyst are Claude Code only. Role files stay short and point to the procedure to follow: the three shared roles to one under `references/`, the code reviewer to `skills/code-review/SKILL.md` and the post-mortem analyst to `skills/implementation-post-mortem/references/diagnose.md`.
 
 **Claude Code hooks.** `hooks/hooks.json` registers four entry scripts:
 

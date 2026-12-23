@@ -18,10 +18,18 @@ HARNESS_LIMIT = 300
 ASSISTANT_LIMIT = 800
 CALL_LIMIT = 200
 FAILURE_LIMIT = 500
+SUBAGENT_FIELD_LIMIT = 100
+SUBAGENT_SHARE = 4
 CONTEXT_FIELDS = ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 # Control characters, including the C1 range that some terminals obey, and the Unicode line separators.
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+# Command output that the harness stores as a user entry. The tempered dot keeps a wrapper from absorbing the user's
+# words between two wrappers of the same kind.
+COMMAND_OUTPUT = re.compile(
+    r"(?:\s*<(local-command-stdout|local-command-stderr|bash-stdout|bash-stderr)>(?:(?!</\1>).)*</\1>)+\s*",
+    re.DOTALL,
+)
 
 
 class Refusal(Exception):
@@ -104,7 +112,7 @@ class Session:
                 self.add_failure(prefix, block)
 
         text = text_of(content)
-        if text and is_human(entry):
+        if text and is_human(entry) and not COMMAND_OUTPUT.fullmatch(text):
             self.user_turns += 1
             self.add_item(f"{prefix} user: {shorten(text, USER_LIMIT)}", DropOrder.ESSENTIAL)
         elif text:
@@ -307,29 +315,51 @@ def format_measurements(path, session):
     return [clean(f"{label}: {value}") for label, value in measurements.items()]
 
 
-def format_subagents(transcript):
+def format_subagents(transcript, budget):
+    """List the subagents in path order within `budget` characters. When some do not fit, those with failed tool calls
+    stay first, and a final line counts the others."""
     paths = sorted((transcript.with_suffix("") / "subagents").glob("agent-*.jsonl"))
-    return [clean(format_subagent(path)) for path in paths] or ["none"]
+    if not paths:
+        return ["none"]
+
+    described = [describe_subagent(path) for path in paths]
+    by_failures = sorted(range(len(paths)), key=lambda index: -described[index][0])
+    kept = set()
+    for index in by_failures:
+        budget -= len(described[index][1]) + 1
+        if budget < 0:
+            break
+        kept.add(index)
+
+    lines = [clean(line) for index, (_, line) in enumerate(described) if index in kept]
+    if len(kept) < len(paths):
+        lines.append(f"omitted: {len(paths) - len(kept)} of {len(paths)} subagents, to stay within --max-chars")
+    return lines
 
 
-def format_subagent(path):
+def describe_subagent(path):
+    """Return the subagent's failed tool call count, which ranks it, and its line."""
     try:
         session = read_session(path)
     except OSError as error:
-        return f"{path} | could not be read: {error.strerror}"
+        return 0, f"{path} | could not be read: {error.strerror}"
 
     metadata = read_metadata(path.with_suffix(".meta.json"))
     input_tokens, output_tokens = session.token_totals()
-    return " | ".join([
+    return session.failures, " | ".join([
         str(path),
-        f"type: {name_or_unknown(metadata.get('agentType'))}",
-        f"description: {name_or_unknown(metadata.get('description'))}",
-        f"model: {name_or_unknown(metadata.get('model'))}",
+        f"type: {subagent_field(metadata, 'agentType')}",
+        f"description: {subagent_field(metadata, 'description')}",
+        f"model: {subagent_field(metadata, 'model')}",
         f"requests: {len(session.requests)}",
         f"input tokens: {input_tokens}",
         f"output tokens: {output_tokens}",
         f"failed tool calls: {session.failures}",
     ])
+
+
+def subagent_field(metadata, key):
+    return shorten(name_or_unknown(metadata.get(key)), SUBAGENT_FIELD_LIMIT)
 
 
 def read_metadata(path):
@@ -342,7 +372,7 @@ def read_metadata(path):
 def format_digest(path, session, max_chars):
     sections = [
         "## Measurements", *format_measurements(path, session), "",
-        "## Subagents", *format_subagents(path), "",
+        "## Subagents", *format_subagents(path, max_chars // SUBAGENT_SHARE), "",
         "## Timeline",
     ]
     header = "\n".join(sections) + "\n"
