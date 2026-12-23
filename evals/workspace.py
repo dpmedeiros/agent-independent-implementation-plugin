@@ -39,7 +39,7 @@ def cases(held_out):
 
 def plugin_identity(plugin):
     files = [plugin / "plugin.json", plugin / ".claude-plugin/plugin.json"]
-    for folder in ("agents", "codex", "skills"):
+    for folder in ("agents", "codex", "skills", "claude"):
         for path in (plugin / folder).rglob("*"):
             if path.is_symlink():
                 raise ValueError("use a plugin snapshot without symlinks")

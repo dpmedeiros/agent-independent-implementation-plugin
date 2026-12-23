@@ -24,7 +24,7 @@ WORD_CHARACTER = "[A-Za-z0-9_-]"
 
 GUARD_HOOKS = ("hooks/shell_guard.py", "hooks/read_gate.py", "hooks/gate_rules.py")
 LOOP_FILES = ("hooks/hooks.json", "hooks/hook_end.py", "hooks/hook_start.py")
-LOOP_DIRECTORIES = ("loop/", "skills/improvement-loop-setup/")
+LOOP_DIRECTORIES = ("loop/", "skills/improvement-loop-setup/", "claude/skills/improvement-loop-setup/")
 HOOKS_DIRECTORY = "hooks/"
 AGENT_DIRECTORIES = ("agents/", "codex/agents/")
 CI_DIRECTORY = ".github/"

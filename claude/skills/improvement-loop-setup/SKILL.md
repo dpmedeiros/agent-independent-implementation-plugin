@@ -5,10 +5,11 @@ description: Set up the opt-in improvement loop that triages each Claude Code se
 
 # Set up the improvement loop
 
-Run the bundled [installer](../../loop/install.py) as `python3 "$plugin_root/loop/install.py"`, where `plugin_root` is this plugin's absolute root, two directories above this file.
+The loop is for Claude Code on macOS, Linux or WSL2. The installer, `loop/install.py` at the plugin root, checks the platform itself and refuses elsewhere. Run it as `python3 "$plugin_root/loop/install.py"`, where `plugin_root` is this plugin's absolute root, three directories above this file.
 
-1. Ask the user which directory holds their plugin and marketplace checkouts, unless they already said. Run `python3 "$plugin_root/loop/install.py" --discover --search <directory>`. Show the user the marketplace and repos it prints, and ask them to confirm or correct the list.
-2. After the user confirms, run `python3 "$plugin_root/loop/install.py" --repos <repo> ... --marketplace <marketplace> --yes` with the confirmed paths.
-3. Report the files the installer wrote or left unchanged and any warning it prints. If it names missing requirements, nothing was installed: tell the user what to install, then start again from step 1 once they confirm. On Linux these can include `bwrap` and `socat`, which Claude Code's sandbox needs for the loop's background sessions.
+1. Ask the user which directory holds their plugin and marketplace checkouts, unless they already said. Run `python3 "$plugin_root/loop/install.py" --discover --search <directory>`. It prints JSON with `marketplace`, `repos` and `installs`.
+2. Show the user the marketplace, the repos, every `installs` entry (path and purpose), and this: after a Claude Code session with at least two user turns ends, a background Claude session reviews it and uses their tokens; nothing is pushed until they run `improve ship`. Ask for one confirmation of all of it, and let them correct the list first.
+3. After the user confirms, run `python3 "$plugin_root/loop/install.py" --repos <repo> ... --marketplace <marketplace> --yes` with the confirmed paths.
+4. Report the files the installer wrote or left unchanged and any warning it prints. If it names missing requirements or refuses, nothing was installed: tell the user why, then start again from step 1 once they have fixed it. On Linux the requirements can include `bwrap` and `socat`, which Claude Code's sandbox needs for the loop's background sessions.
 
-Tell the user that background sessions run sandboxed in the state directory's `runs/`, that `improve` lists prepared branches, `improve ship` pushes and merges them, and `python3 "$plugin_root/loop/install.py" --uninstall` removes the loop.
+Tell the user to run `improve --help`. `python3 "$plugin_root/loop/install.py" --uninstall` removes the loop. The guide is `docs/improvement-loop.md` at the plugin root.

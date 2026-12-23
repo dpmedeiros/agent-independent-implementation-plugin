@@ -1,4 +1,4 @@
-"""Install, discover or uninstall the opt-in improvement loop.
+"""Install, discover or uninstall the opt-in improvement loop, which works with Claude Code on macOS, Linux and WSL2.
 
 install.py [--repos PATH ...] [--marketplace PATH] [--search DIR] [--yes] [--discover] [--uninstall [--purge]]
 """
@@ -11,10 +11,18 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from typing import NamedTuple
 
 sys.dont_write_bytecode = True
+SUPPORTED_PLATFORMS = ("linux", "darwin")
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN_ROOT))
+
+# The loop package imports modules Windows lacks, such as fcntl, so this check comes before any import of it.
+if sys.platform not in SUPPORTED_PLATFORMS:
+    print("improvement loop isn't supported on this platform; it supports macOS, Linux and Windows through WSL2",
+          file=sys.stderr)
+    sys.exit(1)
 
 # The loop package needs tomllib, so an older interpreter stops here with a message instead of a traceback.
 if sys.version_info < (3, 11):
@@ -27,7 +35,14 @@ REQUIRED_TOOLS = ("git", "jq", "claude", "gh")
 MARKETPLACE_FILE = Path(".claude-plugin") / "marketplace.json"
 SHIM_MODE = 0o755
 IDENTITY_FIELDS = ("user.name", "user.email")
-INSTALLED_FILES = ("config.toml", "plugin_root", "python")
+STATE_PURPOSE = "state directory: the queue of finished sessions, notes, logs and review runs"
+STATE_FILE_PURPOSES = {
+    "config.toml": "the repos and marketplace the loop may change",
+    "plugin_root": "where this plugin is installed, so the `improve` command finds it",
+    "python": "the Python that runs the loop",
+}
+INSTALLED_FILES = tuple(STATE_FILE_PURPOSES)
+SHIM_PURPOSE = "the `improve` command"
 SHIP_TEST_PROFILE = PLUGIN_ROOT / "loop" / "ship-tests.sb"
 
 
@@ -35,13 +50,22 @@ class InstallError(Exception):
     """Installation cannot proceed; nothing has been written."""
 
 
+class InstalledPath(NamedTuple):
+    path: Path
+    purpose: str
+
+
 def parse_arguments(arguments: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(prog="install.py", description="Set up the opt-in improvement loop.")
+    parser = argparse.ArgumentParser(
+        prog="install.py",
+        description="Set up the opt-in improvement loop for Claude Code. It works on macOS, Linux and WSL2.",
+    )
     parser.add_argument("--repos", nargs="+", metavar="PATH", help="plugin checkouts the loop may change")
     parser.add_argument("--marketplace", metavar="PATH", help="checkout containing .claude-plugin/marketplace.json")
     parser.add_argument("--search", metavar="DIR", help="directory to discover checkouts in (default: cwd)")
-    parser.add_argument("--yes", action="store_true", help="install without asking for confirmation")
-    parser.add_argument("--discover", action="store_true", help="print the discovered checkouts as JSON")
+    parser.add_argument("--yes", action="store_true", help="print what will be installed, then skip the question")
+    parser.add_argument("--discover", action="store_true",
+                        help="print the discovered checkouts and what an install adds, as JSON")
     parser.add_argument("--uninstall", action="store_true", help="remove the shim, config.toml, plugin_root and python")
     parser.add_argument("--purge", action="store_true", help="with --uninstall, remove the whole state directory")
     options = parser.parse_args(arguments)
@@ -52,6 +76,19 @@ def parse_arguments(arguments: list[str]) -> argparse.Namespace:
 
 def shim_path() -> Path:
     return Path(os.environ.get("HOME") or Path.home()) / ".local" / "bin" / "improve"
+
+
+def installed_paths(state: Path) -> list[InstalledPath]:
+    """Return every path an install adds, absolute and in the order the installer lists them."""
+    files = [InstalledPath(state / name, purpose) for name, purpose in STATE_FILE_PURPOSES.items()]
+    listed = [InstalledPath(state, STATE_PURPOSE), *files, InstalledPath(shim_path(), SHIM_PURPOSE)]
+    return [InstalledPath(entry.path.absolute(), entry.purpose) for entry in listed]
+
+
+def refuse_codex_session() -> None:
+    """Raise InstallError inside a Codex session. Claude Code started from Codex sets CLAUDECODE, so it passes."""
+    if os.environ.get("CODEX_THREAD_ID") and not os.environ.get("CLAUDECODE"):
+        raise InstallError("the improvement loop is for Claude Code only; run this installer there, not in Codex")
 
 
 def missing_requirements() -> list[str]:
@@ -110,6 +147,11 @@ def discover(search: Path) -> dict:
     listed = marketplace_repos(marketplace) if marketplace else set()
     repos = [path for path in checkouts if path != marketplace and origin_repo(path) in listed]
     return {"marketplace": str(marketplace) if marketplace else None, "repos": [str(path) for path in repos]}
+
+
+def installs_listing() -> list[dict[str, str]]:
+    """Return the paths an install adds as JSON-ready objects with a path and a purpose."""
+    return [{"path": str(entry.path), "purpose": entry.purpose} for entry in installed_paths(common.state_dir())]
 
 
 def resolve_targets(options: argparse.Namespace) -> tuple[list[Path], Path]:
@@ -196,26 +238,53 @@ def write_if_changed(path: Path, content: str, mode: int | None = None) -> bool:
     return changed
 
 
-def confirm(repos: list[Path], marketplace: Path) -> bool:
+def describe_install(repos: list[Path], marketplace: Path) -> None:
+    """Print everything the install adds, what it turns on, and the repos and marketplace it may change."""
+    print("The installer will add:")
+    for entry in installed_paths(common.state_dir()):
+        print(f"  {entry.path}\n      {entry.purpose}")
+    print()
+    print("Installing turns this on:")
+    print("  After a Claude Code session with at least two user turns ends, a background")
+    print("  Claude session reviews it. That uses your tokens.")
+    print("  Nothing is pushed until you run `improve ship` in your own terminal.")
+    print()
     print("Repos the loop may change:")
     print("".join(f"  {path}\n" for path in repos), end="")
     print(f"Marketplace: {marketplace}")
+    print()
+
+
+def confirm() -> bool:
     print("Proceed? [y/N] ", end="", flush=True)
     answer = sys.stdin.readline().strip()
     print()
     return answer == "y"
 
 
+def state_file_contents(repos: list[Path], marketplace: Path) -> dict[str, str]:
+    """Return the text of each file in the state directory, keyed by the names in STATE_FILE_PURPOSES."""
+    return {
+        "config.toml": config_text(repos, marketplace),
+        "plugin_root": f"{PLUGIN_ROOT}\n",
+        "python": f"{sys.executable}\n",
+    }
+
+
 def write_install(repos: list[Path], marketplace: Path) -> None:
     state = common.make_private_directory(common.state_dir())
-    files = (
-        (state / "config.toml", config_text(repos, marketplace), None),
-        (state / "plugin_root", f"{PLUGIN_ROOT}\n", None),
-        (state / "python", f"{sys.executable}\n", None),
-        (shim_path(), shim_text(state), SHIM_MODE),
-    )
+    contents = state_file_contents(repos, marketplace)
+    files = [(state / name, contents[name], None) for name in INSTALLED_FILES]
+    files.append((shim_path(), shim_text(state), SHIM_MODE))
     for path, content, mode in files:
-        print(f"{'written' if write_if_changed(path, content, mode) else 'unchanged'}: {path}")
+        print(f"{'written' if write_if_changed(path, content, mode) else 'unchanged'}: {path.absolute()}")
+
+
+def print_next_commands() -> None:
+    print("Try these commands:")
+    print("  improve           list the fixes the loop prepared")
+    print("  improve --help    explain the commands")
+    print("  improve ship      publish the fixes, in your own terminal")
 
 
 def warn_if_shim_unreachable() -> None:
@@ -227,11 +296,13 @@ def warn_if_shim_unreachable() -> None:
 def install(options: argparse.Namespace) -> int:
     repos, marketplace = resolve_targets(options)
     validate(repos, marketplace)
-    if not options.yes and not confirm(repos, marketplace):
+    describe_install(repos, marketplace)
+    if not options.yes and not confirm():
         print("Cancelled; nothing was written.")
         return 1
     write_install(repos, marketplace)
     warn_if_shim_unreachable()
+    print_next_commands()
     return 0
 
 
@@ -254,13 +325,15 @@ def main(arguments: list[str]) -> int:
     if options.uninstall:
         return uninstall(options.purge)
 
-    missing = missing_requirements()
-    if missing:
-        print("missing requirements: " + "; ".join(missing), file=sys.stderr)
-        return 1
     try:
+        refuse_codex_session()
+        missing = missing_requirements()
+        if missing:
+            print("missing requirements: " + "; ".join(missing), file=sys.stderr)
+            return 1
         if options.discover:
-            print(json.dumps(discover(Path(options.search or os.getcwd())), indent=2))
+            found = {**discover(Path(options.search or os.getcwd())), "installs": installs_listing()}
+            print(json.dumps(found, indent=2))
             return 0
         refusal = common.temp_state_reason(common.state_dir(), os.environ, tempfile.gettempdir())
         if refusal is not None:

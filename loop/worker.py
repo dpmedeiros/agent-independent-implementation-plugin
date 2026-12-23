@@ -291,7 +291,12 @@ def claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: s
     """
     home = str(Path(os.environ.get("HOME") or Path.home()).resolve()).lstrip("/")
     settings = {
-        "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False},
+        "sandbox": {
+            "enabled": True,
+            "failIfUnavailable": True,
+            "autoAllowBashIfSandboxed": True,
+            "allowUnsandboxedCommands": False,
+        },
         "permissions": {
             "allow": ["Read", "Grep", "Glob", "Agent", "Skill", f"Edit(//{str(run_dir).lstrip('/')}/**)"],
             "deny": [f"Read(//{home}/{path})" for path in CREDENTIAL_PATHS],
