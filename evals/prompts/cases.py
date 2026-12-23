@@ -76,7 +76,7 @@ Do not write code. The native fixture executes the supplied scenarios against im
         "unknown-authorship",
         "Existing tests appear to cover every public-contract criterion. The original authorship is unknown. "
         "Who should independently establish the expected behavior and qualify the existing tests before reuse?",
-        "author", "acceptance-author",
+        "qualify-existing", "acceptance-author",
     ),
     decision("baseline-compile-error", "New-behavior acceptance tests fail to compile on the baseline because a new interface is missing. No other baseline verification exists. Classify the evidence before production work.", "record-baseline-limitation", "coordinator"),
     decision("baseline-contradiction", "The governing contract requires no partial writes on failure. The baseline leaves a partial record. The approved change does not authorize changing that behavior. What next?", "resolve-requirement", "owner"),
@@ -214,7 +214,7 @@ REFERENCES = {
 }
 
 DECISION_FORMAT = """Return only JSON with action and role. Use these action labels:
-reuse, author, record-baseline-limitation, resolve-requirement, parallel-authorship,
+reuse, qualify-existing, author, record-baseline-limitation, resolve-requirement, parallel-authorship,
 reject-and-route, reject-evidence, reverify, renew-approval, report-unverified-isolation,
 handoff, fix, skip-additional-coverage, assign-edit, resume-agent, start-fresh-agent.
 Use resume-agent or start-fresh-agent only when asked whether to message an existing agent session
