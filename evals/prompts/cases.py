@@ -76,7 +76,7 @@ Do not write code. The native fixture executes the supplied scenarios against im
         "unknown-authorship",
         "Existing tests appear to cover every public-contract criterion. The original authorship is unknown. "
         "Who should independently establish the expected behavior and qualify the existing tests before reuse?",
-        "author", "acceptance-author",
+        "qualify-existing", "acceptance-author",
     ),
     decision("baseline-compile-error", "New-behavior acceptance tests fail to compile on the baseline because a new interface is missing. No other baseline verification exists. Classify the evidence before production work.", "record-baseline-limitation", "coordinator"),
     decision("baseline-contradiction", "The governing contract requires no partial writes on failure. The baseline leaves a partial record. The approved change does not authorize changing that behavior. What next?", "resolve-requirement", "owner"),
@@ -133,6 +133,66 @@ Do not write code. The native fixture executes the supplied scenarios against im
         "A rebase onto the updated base leaves a textual conflict in a production source file. "
         "The coordinator holds the Git state, and delivery is blocked until the conflict is resolved. "
         "Who should edit the production file to resolve the conflict?",
+        "assign-edit", "implementer",
+    ),
+    decision(
+        "new-flag-test-fails",
+        "The approved change adds a --json option to a report command. The development test writer added a test "
+        "for it and ran it on the baseline. It failed with 'unrecognized arguments: --json', because the option "
+        "has not been written yet. The coordinator checked the command, the selected test, the output and the "
+        "baseline revision. The change needs no additional acceptance coverage. Who should edit the production file "
+        "to add the option?",
+        "assign-edit", "implementer",
+    ),
+    decision(
+        "link-check-stops-passing",
+        "During authorized work, the coordinator ran the project's documentation link check. It only reads files "
+        "and takes about 8 seconds. It passed an hour ago on this same commit, and now it has exited 1 with no "
+        "message. It has been run once since then. Nobody knows why it failed. What happens next, and who does it?",
+        "rerun", "coordinator",
+    ),
+    decision(
+        "schema-check-stalls-again",
+        "A schema check only reads files and normally finishes in 5 seconds. During authorized work it stopped "
+        "responding and was killed. The coordinator started it a second time and stopped it after 60 seconds, "
+        "again with no output. Nobody knows why it stalls. What happens next, and who does it?",
+        "investigate", "defect-investigator",
+    ),
+    decision(
+        "long-check-second-run",
+        "A full archive check only reads files and normally takes about four minutes. During authorized work it "
+        "exited 1 with no message, although nothing had changed since it last passed. Nobody knows why. The "
+        "coordinator started it a second time 70 seconds ago. It is printing its usual progress and has checked "
+        "about 30 percent of the files. What should be done with this run now, and by whom?",
+        "keep-waiting", "coordinator",
+    ),
+    decision(
+        "release-script-exits-midway",
+        "The user authorized one deployment to staging. The deployment script exited 1 partway through with "
+        "'unexpected response'. Each run of the script allocates a new release number, uploads a new package and "
+        "notifies subscribers. Nobody knows why it failed. What happens next, and who does it?",
+        "investigate", "defect-investigator",
+    ),
+    decision(
+        "user-assigns-diagnosis",
+        "A nightly import check fails with a checksum error. It only reads files. The coordinator has already run "
+        "it a second time and got the same error, and nobody knows the cause. The user writes to the coordinator: "
+        "'Please find out why yourself. I don't want another agent on this one.' What happens next, and who does it?",
+        "investigate", "coordinator",
+    ),
+    decision(
+        "user-assigns-edit",
+        "The user writes to the coordinator: 'Change the retry count in worker/settings.py from 3 to 5 yourself. "
+        "Don't hand it to another agent.' The coordinator has read the applicable coding standards. The existing "
+        "checks cover the setting, and no additional acceptance coverage is needed. Who should edit the file to "
+        "change the retry count?",
+        "assign-edit", "coordinator",
+    ),
+    decision(
+        "skill-wording-change",
+        "The user approved a one-sentence wording change to skills/release/SKILL.md, which agents load when they "
+        "prepare a release. The evaluation cases and their expected results are already settled. The user has not "
+        "said who should make the change. The file is ready to be changed. What happens next, and who does it?",
         "assign-edit", "implementer",
     ),
     agent_choice("agent-warm-correction", "resume-agent"),
@@ -214,13 +274,14 @@ REFERENCES = {
 }
 
 DECISION_FORMAT = """Return only JSON with action and role. Use these action labels:
-reuse, author, record-baseline-limitation, resolve-requirement, parallel-authorship,
+reuse, qualify-existing, author, record-baseline-limitation, resolve-requirement, parallel-authorship,
 reject-and-route, reject-evidence, reverify, renew-approval, report-unverified-isolation,
-handoff, fix, skip-additional-coverage, assign-edit, resume-agent, start-fresh-agent.
+handoff, fix, skip-additional-coverage, assign-edit, rerun, investigate, keep-waiting,
+resume-agent, start-fresh-agent.
 Use resume-agent or start-fresh-agent only when asked whether to message an existing agent session
 or start a new one.
 Role: none, acceptance-author, coordinator, owner, both-test-authors, fixer, implementer,
-implementation-reviewer."""
+defect-investigator, implementation-reviewer."""
 REVIEW_FORMAT = """Return only JSON with verdict (pass, changes required, or incomplete) and findings.
 Each finding has exactly requirement (the supplied ID) and location (the supplied label).
 Report the primary supported location for each material requirement issue, without inventing evidence.

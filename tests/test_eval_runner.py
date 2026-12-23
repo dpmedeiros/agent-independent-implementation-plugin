@@ -85,9 +85,9 @@ class EvaluationRunnerTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         *cases, budget = result.stdout.splitlines()
-        self.assertEqual(len(cases), 39)
+        self.assertEqual(len(cases), 47)
         self.assertCountEqual(cases, [f"{case['id']} {case['role']}" for case in CASES])
-        self.assertEqual(budget, "39 cases; 117 CLI invocations; minimum 2/3 per case")
+        self.assertEqual(budget, "47 cases; 141 CLI invocations; minimum 2/3 per case")
 
     def test_manifest_identifies_the_prompt_grader_cases_and_executed_fixture(self):
         stdout = codex_answer(json.dumps({"tests": GOOD_TESTS})).encode("utf-8")
@@ -634,7 +634,7 @@ class FencedResponseTests(unittest.TestCase):
 DECISION_PAIRS = {
     "reuse-existing": ("reuse", "none"),
     "partial-coverage": ("author", "acceptance-author"),
-    "unknown-authorship": ("author", "acceptance-author"),
+    "unknown-authorship": ("qualify-existing", "acceptance-author"),
     "baseline-compile-error": ("record-baseline-limitation", "coordinator"),
     "baseline-contradiction": ("resolve-requirement", "owner"),
     "parallel-authorship": ("parallel-authorship", "both-test-authors"),
@@ -650,6 +650,14 @@ DECISION_PAIRS = {
     "production-failure": ("fix", "fixer"),
     "mechanical-change": ("skip-additional-coverage", "none"),
     "conflict-resolution": ("assign-edit", "implementer"),
+    "new-flag-test-fails": ("assign-edit", "implementer"),
+    "link-check-stops-passing": ("rerun", "coordinator"),
+    "schema-check-stalls-again": ("investigate", "defect-investigator"),
+    "long-check-second-run": ("keep-waiting", "coordinator"),
+    "release-script-exits-midway": ("investigate", "defect-investigator"),
+    "user-assigns-diagnosis": ("investigate", "coordinator"),
+    "user-assigns-edit": ("assign-edit", "coordinator"),
+    "skill-wording-change": ("assign-edit", "implementer"),
     "agent-warm-correction": ("resume-agent", "fixer"),
     "agent-warm-new-unit": ("start-fresh-agent", "fixer"),
     "agent-idle-large-context": ("start-fresh-agent", "fixer"),
@@ -661,13 +669,14 @@ DECISION_PAIRS = {
     "reviewer-warm-finding-question": ("resume-agent", "implementation-reviewer"),
 }
 ACTION_LABELS = [
-    "reuse", "author", "record-baseline-limitation", "resolve-requirement", "parallel-authorship",
+    "reuse", "qualify-existing", "author", "record-baseline-limitation", "resolve-requirement", "parallel-authorship",
     "reject-and-route", "reject-evidence", "reverify", "renew-approval", "report-unverified-isolation",
-    "handoff", "fix", "skip-additional-coverage", "assign-edit", "resume-agent", "start-fresh-agent",
+    "handoff", "fix", "skip-additional-coverage", "assign-edit", "rerun", "investigate", "keep-waiting",
+    "resume-agent", "start-fresh-agent",
 ]
 ROLE_LABELS = [
     "none", "acceptance-author", "coordinator", "owner", "both-test-authors", "fixer", "implementer",
-    "implementation-reviewer",
+    "defect-investigator", "implementation-reviewer",
 ]
 GATE_VALUES = ["ready", "pending"]
 DECISION_MISMATCH = ["decision differs from fixture expectations"]

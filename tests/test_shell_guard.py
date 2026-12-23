@@ -1,10 +1,12 @@
 """Tests for `shell_guard`: the javap and git commit rules and `handle_shell_guard`, which needs no ledger."""
+import functools
 import os
 from pathlib import Path
 import runpy
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -685,6 +687,285 @@ class ScriptNamedInIndexTest(support.GateTestCase):
                 decision = output["hookSpecificOutput"]
                 self.assertEqual("ask", decision["permissionDecision"])
                 self.assertIn(SCAFFOLD_SCRIPT[1], decision["permissionDecisionReason"])
+
+
+HARDENING_OPTIONS = {("-c", "core.fsmonitor=false"), ("-c", "protocol.allow=never")}
+HARDENING_ENVIRONMENT = {
+    "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "",
+}
+SHEBANG_PATH = "tools/build-tool"
+SEARCHED_NAME = "deploy.sh"
+# Distinct from the hook's five-second git timeout, so each call site's timeout source is identifiable.
+SHEBANG_TIMEOUT_SECONDS = 3.25
+SECONDS_TO_DEADLINE = 2.5
+TIMEOUT_TOLERANCE_SECONDS = 0.5
+
+# Each call site's git arguments before hardening, after the `git` executable.
+UNHARDENED_ARGUMENTS = {
+    "staged_files": ["diff", "--cached", "--no-relative", "--raw", "--diff-filter=AM", "-z"],
+    "staged_shebang": ["grep", "--cached", "--no-color", "--no-column", "-I", "-h", "-n", "-m1", "^#!",
+                       "--", ":(top,literal)" + SHEBANG_PATH],
+    "index_files_containing": ["grep", "--cached", "--no-color", "--full-name", "-I", "-l", "-F", "-z",
+                               "-e", SEARCHED_NAME, "--", ":/"],
+}
+
+
+def recording_git(calls):
+    """A `subprocess.run` stand-in that records each call and reports an empty index or no match."""
+
+    def run(command, **kwargs):
+        calls.append((list(command), kwargs))
+        returncode = 0 if "diff" in command else 1  # git grep exits 1 when nothing matches
+        return subprocess.CompletedProcess(command, returncode, stdout=b"", stderr=b"")
+
+    return run
+
+
+class HardenedGitCallTest(support.GateTestCase):
+    """G1: every git call ignores repository fsmonitor and transport settings and cannot fetch or prompt."""
+
+    def git_calls_of(self, call_site):
+        """Run one call site against a recording `subprocess.run` and return the calls it made."""
+        shell_guard = support.load_module("shell_guard")
+        deadline = time.monotonic() + SECONDS_TO_DEADLINE
+        invocations = {
+            "staged_files": functools.partial(shell_guard.staged_files, self.workdir, [], deadline),
+            "staged_shebang": functools.partial(shell_guard.staged_shebang, self.workdir, SHEBANG_PATH,
+                                                SHEBANG_TIMEOUT_SECONDS),
+            "index_files_containing": functools.partial(
+                shell_guard.index_files_containing, self.workdir, SEARCHED_NAME, deadline),
+        }
+        calls = []
+        with mock.patch.object(subprocess, "run", side_effect=recording_git(calls)):
+            invocations[call_site]()
+        self.assertEqual(1, len(calls), f"{call_site} should run git exactly once")
+        return calls
+
+    def test_given_each_git_call_site_when_it_runs_git_then_the_hardening_options_precede_the_subcommand(self):
+        for call_site, arguments in UNHARDENED_ARGUMENTS.items():
+            with self.subTest(call_site=call_site):
+                # When
+                [(command, _)] = self.git_calls_of(call_site)
+
+                # Then git is told to ignore fsmonitor and refuse transports, and the subcommand is unchanged.
+                self.assertEqual("git", command[0])
+                options = set(zip(command[1:5:2], command[2:5:2]))
+                self.assertEqual(HARDENING_OPTIONS, options, f"hardening options missing from {command}")
+                self.assertEqual(arguments, command[5:])
+
+    def test_given_each_git_call_site_when_it_runs_git_then_its_environment_adds_the_hardening_variables(self):
+        # Given an inherited variable, plus inherited prompt and protocol settings that the hardening must override.
+        inherited = {"SHELL_GUARD_TEST_INHERITED": "kept", "GIT_TERMINAL_PROMPT": "1", "GIT_ALLOW_PROTOCOL": "ssh"}
+        for call_site in UNHARDENED_ARGUMENTS:
+            with self.subTest(call_site=call_site), mock.patch.dict(os.environ, inherited):
+                expected = dict(os.environ, **HARDENING_ENVIRONMENT)
+
+                # When
+                [(_, kwargs)] = self.git_calls_of(call_site)
+
+                # Then the call keeps the inherited environment and adds the hardening variables.
+                self.assertIn("env", kwargs, f"{call_site} ran git without an explicit environment")
+                hardening = {name: kwargs["env"].get(name) for name in HARDENING_ENVIRONMENT}
+                self.assertEqual(HARDENING_ENVIRONMENT, hardening)
+                self.assertEqual(expected, kwargs["env"])
+
+    def test_given_each_git_call_site_when_it_runs_git_then_it_keeps_its_cwd_output_capture_and_timeout(self):
+        shell_guard = support.load_module("shell_guard")
+        expected_timeouts = {
+            "staged_files": shell_guard.GIT_TIMEOUT_SECONDS,
+            "staged_shebang": SHEBANG_TIMEOUT_SECONDS,
+            "index_files_containing": SECONDS_TO_DEADLINE,  # the time remaining before the deadline
+        }
+        for call_site, expected_timeout in expected_timeouts.items():
+            with self.subTest(call_site=call_site):
+                # When
+                [(_, kwargs)] = self.git_calls_of(call_site)
+
+                # Then
+                self.assertEqual(self.workdir, kwargs.get("cwd"))
+                self.assertIs(True, kwargs.get("capture_output"))
+                self.assertIsNotNone(kwargs.get("timeout"), f"{call_site} ran git without a timeout")
+                self.assertAlmostEqual(expected_timeout, kwargs["timeout"], delta=TIMEOUT_TOLERANCE_SECONDS)
+                self.assertLessEqual(kwargs["timeout"], expected_timeout)
+
+
+RETRY_ARGUMENTS = ["diff", "--cached", "--no-relative", "--no-renames", "--raw", "--diff-filter=AM", "-z"]
+RETRIED_LISTING = b":000000 100644 0000000 abcdef1 A\0tools/run.sh\0"
+LAZY_FETCH_REFUSED = (128, b"", b"fatal: transport 'file' not allowed\nfatal: unable to read 9f3c2a1\n")
+UNEXPECTED_CALL = (128, b"", b"fatal: the test did not expect this git call\n")
+NOT_A_REPOSITORY = (128, b"", b"fatal: not a git repository (or any of the parent directories): .git\n")
+
+# G11: each way the first hardened read can fail. Fresh exceptions are built per use.
+FIRST_READ_FAILURES = {
+    "non-zero exit": lambda: LAZY_FETCH_REFUSED,
+    "timeout": lambda: subprocess.TimeoutExpired(["git", "diff"], 5),
+    "OSError": lambda: OSError("git could not start"),
+}
+
+
+def scripted_git(calls, outcomes):
+    """A `subprocess.run` stand-in that records each call and answers with the next outcome.
+
+    An outcome is an exception to raise or a (returncode, stdout, stderr) tuple. Calls beyond the script fail.
+    """
+    remaining = iter(outcomes)
+
+    def run(command, **kwargs):
+        calls.append((list(command), kwargs))
+        outcome = next(remaining, UNEXPECTED_CALL)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        returncode, stdout, stderr = outcome
+        return subprocess.CompletedProcess(command, returncode, stdout=stdout, stderr=stderr)
+
+    return run
+
+
+class StagedIndexRetryTest(support.GateTestCase):
+    """G11-G13: one unrenamed retry after a failed index read, and silence outside a repository."""
+
+    def list_staged(self, outcomes, seconds_to_deadline=SECONDS_TO_DEADLINE):
+        """Call `staged_files` against scripted git outcomes. Returns (entries or the raised error, calls)."""
+        shell_guard = support.load_module("shell_guard")
+        calls = []
+        deadline = time.monotonic() + seconds_to_deadline
+        with mock.patch.object(subprocess, "run", side_effect=scripted_git(calls, outcomes)):
+            try:
+                return shell_guard.staged_files(self.workdir, [], deadline), calls
+            except shell_guard.StagedIndexReadError as error:
+                return error, calls
+
+    def commit_event(self):
+        event = support.pre_bash("git commit -m x")
+        event["cwd"] = self.workdir
+        return event
+
+    def claude_hook_output(self, outcomes):
+        """Run the handler that the Claude entry point wires into `run_hook`, against scripted git outcomes."""
+        shell_guard = support.load_module("shell_guard")
+        with mock.patch.object(shell_guard, "run_hook") as run_hook:
+            shell_guard.main()
+        [handler] = run_hook.call_args.args
+        calls = []
+        with mock.patch.object(subprocess, "run", side_effect=scripted_git(calls, outcomes)):
+            return handler(self.commit_event()), calls
+
+    def test_given_a_failed_first_read_when_listing_the_index_then_it_retries_once_hardened_without_renames(self):
+        inherited = {"SHELL_GUARD_TEST_INHERITED": "kept", "GIT_ALLOW_PROTOCOL": "ssh"}
+        for failure, first_outcome in FIRST_READ_FAILURES.items():
+            with self.subTest(first_read=failure), mock.patch.dict(os.environ, inherited):
+                # Given the first read fails and a second read would succeed.
+                expected_environment = dict(os.environ, **HARDENING_ENVIRONMENT)
+
+                # When
+                _, calls = self.list_staged([first_outcome(), (0, RETRIED_LISTING, b"")])
+
+                # Then exactly one retry runs, through the hardened options and environment, within the deadline.
+                commands = [command for command, _ in calls]
+                self.assertEqual(2, len(calls), f"expected one retry after a {failure}, got {commands}")
+                command, kwargs = calls[1]
+                self.assertEqual("git", command[0])
+                self.assertEqual(HARDENING_OPTIONS, set(zip(command[1:5:2], command[2:5:2])))
+                self.assertEqual(RETRY_ARGUMENTS, command[5:])
+                self.assertEqual(expected_environment, kwargs.get("env"))
+                self.assertEqual(self.workdir, kwargs.get("cwd"))
+                self.assertIs(True, kwargs.get("capture_output"))
+                self.assertIsNotNone(kwargs.get("timeout"), "the retry ran without a timeout")
+                self.assertGreater(kwargs["timeout"], 0)
+                self.assertLessEqual(kwargs["timeout"], SECONDS_TO_DEADLINE)  # what is left before the deadline
+                self.assertGreater(kwargs["timeout"], SECONDS_TO_DEADLINE - TIMEOUT_TOLERANCE_SECONDS)
+
+    def test_given_a_failed_first_read_when_the_retry_succeeds_then_its_entries_are_returned(self):
+        for failure, first_outcome in FIRST_READ_FAILURES.items():
+            with self.subTest(first_read=failure):
+                # When
+                entries, _ = self.list_staged([first_outcome(), (0, RETRIED_LISTING, b"")])
+
+                # Then
+                self.assertIsInstance(entries, list, f"the successful retry raised {entries!r}")
+                self.assertEqual([("A", "tools/run.sh")], [(entry.status, entry.path) for entry in entries])
+
+    def test_given_both_reads_fail_when_listing_the_index_then_it_raises_an_index_read_error(self):
+        shell_guard = support.load_module("shell_guard")
+        for failure, first_outcome in FIRST_READ_FAILURES.items():
+            with self.subTest(first_read=failure):
+                # When
+                result, calls = self.list_staged([first_outcome(), LAZY_FETCH_REFUSED])
+
+                # Then
+                self.assertIsInstance(result, shell_guard.StagedIndexReadError)
+                self.assertEqual(2, len(calls))
+
+    def test_given_no_time_left_after_a_failed_first_read_when_listing_the_index_then_it_raises_without_a_retry(self):
+        shell_guard = support.load_module("shell_guard")
+
+        # Given the deadline has already passed when the first read fails.
+        result, calls = self.list_staged([LAZY_FETCH_REFUSED, (0, RETRIED_LISTING, b"")], seconds_to_deadline=-1)
+
+        # Then
+        self.assertIsInstance(result, shell_guard.StagedIndexReadError)
+        self.assertEqual(1, len(calls), "the retry ran after the deadline")
+
+    def test_given_a_successful_first_read_when_listing_the_index_then_there_is_no_retry(self):
+        # When
+        entries, calls = self.list_staged([(0, RETRIED_LISTING, b""), (0, RETRIED_LISTING, b"")])
+
+        # Then
+        self.assertEqual(1, len(calls))
+        self.assertEqual([("A", "tools/run.sh")], [(entry.status, entry.path) for entry in entries])
+
+    def test_given_the_cwd_is_not_a_repository_when_listing_the_index_then_there_is_no_retry(self):
+        shell_guard = support.load_module("shell_guard")
+
+        # When
+        result, calls = self.list_staged([NOT_A_REPOSITORY, (0, RETRIED_LISTING, b"")])
+
+        # Then
+        self.assertIsInstance(result, shell_guard.StagedIndexReadError)
+        self.assertEqual(1, len(calls), "git retried outside a repository")
+
+    def test_given_the_cwd_is_not_a_repository_when_the_claude_hook_checks_a_commit_then_it_has_no_output(self):
+        # When
+        output, calls = self.claude_hook_output([NOT_A_REPOSITORY, (0, RETRIED_LISTING, b"")])
+
+        # Then
+        self.assertIsNone(output)
+        self.assertEqual(1, len(calls))
+
+    def test_given_both_reads_fail_when_the_claude_hook_checks_a_commit_then_it_asks_with_the_read_failure(self):
+        shell_guard = support.load_module("shell_guard")
+
+        # When
+        output, calls = self.claude_hook_output([LAZY_FETCH_REFUSED, LAZY_FETCH_REFUSED])
+
+        # Then
+        self.assertEqual(shell_guard.pre_tool_use_output(shell_guard.INDEX_READ_FAILURE), output)
+        self.assertEqual(2, len(calls))
+
+    def test_given_a_callers_failure_decision_when_both_reads_fail_then_the_lookup_returns_that_decision(self):
+        shell_guard = support.load_module("shell_guard")
+        failure = shell_guard.Decision(shell_guard.ASK, "the caller's unreadable-index decision")
+        calls = []
+
+        # When
+        with mock.patch.object(subprocess, "run", side_effect=scripted_git(calls, [LAZY_FETCH_REFUSED] * 2)):
+            output = shell_guard.handle_with_git_lookup(self.commit_event(), index_read_failure=failure)
+
+        # Then
+        self.assertEqual(shell_guard.pre_tool_use_output(failure), output)
+
+    def test_given_a_callers_failure_decision_when_the_cwd_is_not_a_repository_then_the_lookup_returns_it(self):
+        # Given the decision the Conocidex guard passes, which still denies outside a repository (G12).
+        shell_guard = support.load_module("shell_guard")
+        failure = shell_guard.Decision(shell_guard.DENY, "the caller's unreadable-index decision")
+        calls = []
+
+        # When
+        with mock.patch.object(subprocess, "run", side_effect=scripted_git(calls, [NOT_A_REPOSITORY])):
+            output = shell_guard.handle_with_git_lookup(self.commit_event(), index_read_failure=failure)
+
+        # Then
+        self.assertEqual(shell_guard.pre_tool_use_output(failure), output)
 
 
 class LineContinuationTest(support.GateTestCase):

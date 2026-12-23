@@ -95,14 +95,23 @@ To compare base and candidate guidance, run both under the candidate's grader. R
 
 ```sh
 git worktree add --detach "$BASE_RUN" "$CANDIDATE_COMMIT"
-git -C "$BASE_RUN" restore --source="$BASE_COMMIT" --staged --worktree -- skills/independent-implementation/references
+git -C "$BASE_RUN" restore --source="$BASE_COMMIT" --staged --worktree -- skills/independent-implementation/references skills/independent-implementation/SKILL.md
 (cd "$BASE_RUN" && python3 -B -m evals.prompts <the candidate run's arguments except --output> --output <new folder outside both checkouts>)
 git worktree remove --force "$BASE_RUN"
 ```
 
-The restore also removes reference files that the candidate added. A case whose referenced file does not exist at the base cannot be compared. The runner fails in `prompt_for` with `FileNotFoundError` before any invocation, so running the base first costs nothing, and the failed attempt leaves an empty output folder. Drop the affected roles from both selections and retry with a new output folder. Exit status 1 is expected when any case fails, so a script must not stop on it before the worktree removal. The removal needs `--force` because the restored files differ from the worktree's HEAD.
+The restore includes `SKILL.md` because the coordinator and acceptance-author prompts load it through `REFERENCES`. It also removes reference files that the candidate added. A case whose referenced file does not exist at the base cannot be compared. The runner fails in `prompt_for` with `FileNotFoundError` before any invocation, so running the base first costs nothing, and the failed attempt leaves an empty output folder. Drop the affected roles from both selections and retry with a new output folder. Exit status 1 is expected when any case fails, so a script must not stop on it before the worktree removal. The removal needs `--force` because the restored files differ from the worktree's HEAD.
 
 A decision answer is `action` and `role` only. The decision format no longer asks for `gate`, an ambiguous field that the fixtures did not need. This changes the decision prompts and fixtures, so results from runs made before the change, which asked for `gate`, are not comparable with later runs. Run the base and candidate guidance together under the new format to establish a new baseline.
+
+The decision format now lists `qualify-existing`, and `unknown-authorship` expects it with `acceptance-author`. The guide has
+an independent author qualify existing tests before reuse and write tests only for gaps. The case used to expect `author`,
+which Sonnet 5.6 read as writing new tests, so it chose `reuse` even when it named the right role and explained the step
+correctly. This changes every decision prompt, so earlier decision results are not comparable with later runs.
+
+The decision format also lists the actions `rerun`, `investigate` and `keep-waiting` and the role `defect-investigator`,
+which the eight coordinator boundary cases use. This changes every decision prompt, so earlier decision results are not
+comparable with later runs.
 
 The `acceptance-author` prompt now states that an A1 replacement must change the stored value, which the grader already required. Results for `acceptance-author` from before this change are not comparable with later runs.
 

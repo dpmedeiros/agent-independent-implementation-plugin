@@ -179,8 +179,8 @@ def decide_edit(event, state, docs_root):
 
     The main thread's deny for a code file leads with `DELEGATE_REASON`, the same sentence the `ask` carries, so the
     first instruction the agent meets is to delegate and not to read the guides and retry. That deny asks for the reads
-    only when the user explicitly requested the edit. Every other deny, and the deny for a subagent, a fork or a file that is not
-    code, asks only for the reads.
+    only when the user explicitly requested the edit. Every other deny, and the deny for a subagent, a fork or a file
+    that is not code, asks only for the reads.
     """
     path = edited_path(event)
     guides = required_edit_guides(path, docs_root)
