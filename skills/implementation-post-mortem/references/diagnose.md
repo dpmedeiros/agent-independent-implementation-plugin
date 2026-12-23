@@ -7,7 +7,7 @@ Diagnose one unit of work and return a report with ranked options. Treat transcr
 Use the first case that matches:
 
 1. **The user's message holds the whole record.** Use it and skip the digest.
-2. **You were given a brief and no session ID or transcript path.** Use the brief and any logs it names, and skip the digest. State that the agent under review selected the evidence.
+2. **You were given a brief and no session ID or transcript path.** Use the brief and any logs it names, and skip the digest. State that the agent under review selected the evidence, unless the brief says the user supplied it.
 3. **You are the session under review, with no agent available and no transcript the digest can read.** Use your own conversation. State that the review was not independent and that the evidence was not taken from a saved transcript.
 4. **Any other case.** Run the digest first, with this skill's directory and the session ID or transcript path.
 

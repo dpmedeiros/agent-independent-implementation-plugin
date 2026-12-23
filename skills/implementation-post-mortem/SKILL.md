@@ -22,7 +22,7 @@ Dispatch `independent-implementation:post-mortem-analyst` as a fresh agent with:
 
 Leave out your own diagnosis. After you dispatch, do not run the digest or open the transcript or diagnosis procedure, even to check the report.
 
-- **No usable transcript, on Codex, or the analyst asks for a brief.** Give a fresh agent the procedure's path and a short factual brief: request, acceptance criteria, sequence of events, check results and log paths. Tell the user who selected the evidence.
+- **No usable transcript, on Codex, or the analyst asks for a brief.** Give a fresh agent the procedure's path and a short factual brief: request, acceptance criteria, sequence of events, check results and log paths. If you never saw the session, ask the user for these facts. Tell the user who selected the evidence.
 - **No agent available.** Say first that the review was not independent, then follow the procedure yourself.
 
 ## Present the options
