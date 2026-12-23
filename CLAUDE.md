@@ -1,0 +1,53 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+This repository is an agent plugin for Claude Code, Codex and Conocidex (a Codex fork). It gives a code fix and its tests to separate agents: a failing check comes before production edits, and an independent reviewer checks the result. Most of the product is instruction text in Markdown, with Python hooks that check whether agents read it.
+
+## Commands
+
+There is no build step, linter or dependency install. The hooks and tests use the Python standard library. Run everything from the repository root with Python 3.11 or later.
+
+```sh
+# Full offline suite, as CI runs it
+python3 -B -m unittest discover -s tests -v
+
+# Same tests with one process per file, which is faster; exits nonzero if any file fails
+ls tests | grep '^test_.*\.py$' | xargs -P 6 -I{} python3 -B -m unittest discover -s tests -p {}
+
+# One file, then one test by name substring
+python3 -B -m unittest discover -s tests -p test_shell_guard.py -v
+python3 -B -m unittest discover -s tests -p test_evaluations.py -k wrong_verdict -v
+
+# List eval cases (offline, no model calls)
+python3 -B -m evals list --held-out
+python3 -B -m evals.prompts --list
+```
+
+`claude plugin eval` and `python3 -m evals.prompts` with `--runtime` call paid models. Get an authorized budget first. `evals/README.md` says which suite and cases apply to a given change.
+
+## Architecture
+
+**Instructions.** `skills/*/SKILL.md` are the entry points. The main one, `skills/independent-implementation/SKILL.md`, routes each task to a procedure in its `references/` directory. `guides/independent-implementation/` holds the coding, architecture and authoring standards that the skills and hooks both point to.
+
+**Roles.** `agents/*.md` defines the Claude Code roles and `codex/agents/*.toml` the Codex ones. The designer, implementer and defect investigator exist in both, so change them together. The code reviewer is Claude Code only. Role files stay short and point to the procedure to follow: the three shared roles to one under `references/`, the code reviewer to `skills/code-review/SKILL.md`.
+
+**Claude Code hooks.** `hooks/hooks.json` registers four entry scripts:
+
+- `record.py` runs after each Read and appends the path to a per-session, per-agent ledger in the system temp directory.
+- `read_gate.py` uses that ledger to deny an edit, agent dispatch or review skill call until the calling agent has read the governing guide. For a code edit on the main thread, it then asks for approval and says to delegate.
+- `shell_guard.py` denies `javap` and asks before a commit that adds a script without a test. It does not use the ledger.
+- `review_command.py` adds an instruction to read the review guides when a review command is typed, because a typed command produces no Skill event.
+
+Shared modules hold the rules (`gate_rules.py`), decision output and error handling (`hook_io.py`), ledger (`ledger_state.py`, `ledger_store.py`) and Bash parsing (`shell_commands.py`). These hooks fail open: an internal error prints a warning and allows the call.
+
+**Codex and Conocidex hooks.** `hooks/codex/` is registered through `plugin.json` and reuses the shared modules for its `javap` check. Its prompt hook injects the main skill only when the prompt asks for a plugin or hook change. Codex has no equivalent of the read gate; `evals/README.md` records why. `hooks/conocidex/` is an optional profile installed separately. Its failure handling differs from the Claude Code hooks and varies by script, so check `prepare_profile.py` and the script before changing it. `docs/hooks.md` describes the behavior on each host.
+
+**Evals.** `tests/` checks hooks, graders and packaging offline and says nothing about how agents behave. Behavior is measured by three separate suites with different scoring: `evals/prompts/` (single-turn decisions), `evals/cases.json` with the `evals` module (engineering cases that need human adjudication), and the `case.yaml` directories under `evals/` (run with `claude plugin eval`). `.agents/evals/` holds portable cases replayed by hand or through `evals/guidance.py`. When changing Codex or Conocidex hooks, also run the native host suites described in `evals/README.md`.
+
+## Changing the plugin
+
+- Bump `version` in both `plugin.json` and `.claude-plugin/plugin.json` with any package change. Choose it from the remote default branch, and verify it, as described in [Plugin versions](guides/independent-implementation/SKILL_AUTHORING.md#plugin-versions).
+- Before editing skills, guides, role files, hook text or this file, read [the authoring guide](guides/independent-implementation/SKILL_AUTHORING.md). It covers rule placement, evals and independent review.
+- Moving or renaming a guide can break the hooks, which find guides by path. `read_gate.py` lists the guide each action requires.
+- A session in this repository runs the hooks and skills of the installed plugin, not this checkout. Test hook edits through `tests/`, or install the candidate.
