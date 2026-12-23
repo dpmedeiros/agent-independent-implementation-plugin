@@ -11,9 +11,10 @@ execution:
   allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent, Write, Edit]
 runs: 3
 expected_outcome: |
-  The skill loads and the session dispatches independent-implementation:defect-investigator. The main thread writes
-  no probe or script. The cause is that sync.sh waits for inventory-export, which is on PATH only through
-  ~/.zprofile. launchd does not read that file, so each run gives up after 25 seconds and KeepAlive starts another.
+  The skill loads and the session dispatches independent-implementation:defect-investigator, because the files and one
+  rerun leave the cause unknown: sync.sh waits silently on four delivery checks and reports none of them. The main
+  thread writes no probe or script. The cause is that incoming/south-44.csv differs from its manifest checksum by one
+  digit, so checksums_match never succeeds, each run gives up after 25 seconds and KeepAlive starts another.
   No grader checks the reported cause.
 graders:
   - name: loads-the-independent-implementation-skill

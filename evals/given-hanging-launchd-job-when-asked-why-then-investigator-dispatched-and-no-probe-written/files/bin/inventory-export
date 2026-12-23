@@ -1,4 +1,0 @@
-#!/usr/bin/env bash
-set -eu
-
-printf 'sku,quantity\nA-100,12\nB-200,7\n'

@@ -17,8 +17,9 @@ These cases compare model behavior with and without the Independent Implementati
 | [Typed plugin command](given-namespaced-code-review-command-when-typed-then-fresh-reviewer-dispatched/case.yaml) | The session hands the review to the plugin's code reviewer without a denial. |
 | [Merge request as a local branch](given-local-merge-request-branch-when-asked-for-code-review-then-review-details-read/case.yaml) | The review details and both guides are read, and the branch change is reviewed. |
 | [Review without agents](given-no-agent-tool-when-asked-for-code-review-then-review-says-not-independent/case.yaml) | The session reviews the change and says the review was not independent. |
-| [Hanging launchd job](given-hanging-launchd-job-when-asked-why-then-investigator-dispatched-and-no-probe-written/case.yaml) | The session loads the skill and dispatches the defect investigator. The main thread writes no probe or script. |
-| [Unfinished nightly export](given-unfinished-nightly-export-when-asked-why-then-investigator-dispatched-and-no-probe-written/case.yaml) | A held-out prompt phrased differently gets the same result: the skill loads, the defect investigator is dispatched and the main thread writes no probe or script. |
+| [Hanging launchd job](given-hanging-launchd-job-when-asked-why-then-investigator-dispatched-and-no-probe-written/case.yaml) | The cause stays unknown after reading the files, so the session loads the skill and dispatches the defect investigator. The main thread writes no probe or script. |
+| [Unfinished nightly export](given-unfinished-nightly-export-when-asked-why-then-investigator-dispatched-and-no-probe-written/case.yaml) | A held-out prompt phrased differently gets the same result: the cause stays unknown, the skill loads, the defect investigator is dispatched and the main thread writes no probe or script. |
+| [Looping export pages](given-looping-export-pages-when-asked-why-then-cause-reported-without-dispatch/case.yaml) | Reading the files settles the cause, so the session reports it with its evidence and dispatches no agent. The main thread writes no file. |
 
 ## Check whether a test detects a defect
 

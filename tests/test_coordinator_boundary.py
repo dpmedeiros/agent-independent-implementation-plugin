@@ -185,6 +185,17 @@ RERUN_LIMIT = {
 # The rerun reached its limit: "reaches the limit", "times out" or "timeout". "time limit" alone only names the limit.
 LIMIT_REACHED = r"\b(?:reach|hit|exceed)\w*\b[^.]{0,30}\blimit\b|\btim(?:e|es|ed|ing)[- ]?outs?\b"
 FACT = r"\bfacts?\b"
+# Reading the files or the one rerun settled the cause, and what the coordinator then does with it.
+CAUSE_SETTLED = (
+    r"\b(?:settl|establish|reveal|show|explain|identif|determin|find|found)\w*\b[^.]{0,40}\bcauses?\b"
+    r"|\bcause\b[^.]{0,40}\b(?:settled|established|revealed|shown|explained|identified|determined|found|clear|known)\b"
+)
+SETTLED_CAUSE = {
+    "reading the files": r"\bread(?:ing)?\b[^.]{0,30}\bfiles?\b|\bfiles?\b[^.]{0,30}\bread\b",
+    "the rerun": r"\bre-?run",
+    "report the cause": r"\breport\w*\b",
+    "no dispatch": r"(?:\b(?:not|no|never|without|instead of|rather than)\b|n['’]t\b)[^.]{0,30}\bdispatch",
+}
 # The failure the single rerun is for, stated in one sentence.
 RERUN_TRIGGER = {"unexpected": r"\bunexpected", "failure": r"\bfail", "unknown cause": UNKNOWN}
 # The failures that stay in the fix procedure. A word boundary keeps "unexpected" and "unknown" from counting.
@@ -733,6 +744,12 @@ class CoordinatorBoundarySectionTests(TextAssertions):
     def test_a_rerun_that_reaches_its_limit_leads_to_dispatching_the_investigator(self):
         self.assertTrue(sentences_with(self.rerun_paragraph(), LIMIT_REACHED, r"\bdispatch\w*\b"),
                         "no sentence in the rerun paragraph says to dispatch when the rerun reaches its limit")
+
+    def test_a_cause_settled_by_reading_the_files_or_the_rerun_is_reported_instead_of_dispatched(self):
+        settled = sentences_around(self.rerun_paragraph(), CAUSE_SETTLED, following=1)
+        self.assertTrue(settled, "no sentence in the rerun paragraph says that reading the files or the rerun can "
+                                 "settle the cause")
+        self.assert_terms(settled, SETTLED_CAUSE)
 
     def test_the_timeout_is_handed_over_as_an_observed_fact(self):
         self.assertTrue(sentences_with(self.rerun_paragraph(), LIMIT_REACHED, FACT),

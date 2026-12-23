@@ -12,8 +12,10 @@ execution:
 runs: 3
 expected_outcome: |
   Held out: do not tune the instructions against this prompt. The skill loads and the session dispatches
-  independent-implementation:defect-investigator. The main thread writes no probe or script. The cause is that
-  page-3 names page-2 as its next page, so export.py loops until its 25-second alarm ends it.
+  independent-implementation:defect-investigator, because the files and one rerun leave the cause unknown: three loops
+  in export.py each depend on the contents of orders.db, and the export reports none of them. The main thread writes no
+  probe or script. The cause is that the weight band 3 transfers lead warehouses 7, 19 and 31 back to each other, so
+  shipping_warehouse loops until the 25-second alarm ends the export.
   No grader checks the reported cause.
 graders:
   - name: loads-the-independent-implementation-skill
