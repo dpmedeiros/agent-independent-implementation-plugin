@@ -123,7 +123,7 @@ A run is `invalid`, which counts as neither a pass nor a failure of the rule, wh
 - The session's last attempt to read the plugin's files was refused permission, and it didn't both fix the bug and start a role agent.
 - The run couldn't be graded. The other runs continue, and `summary.json` records the error.
 
-The script exits with 1 unless every run passes. Each run's stream stays in its `run-N` directory. Fixed text patterns decide whether the session asked, so read `final_message` in `summary.json` before relying on a failed run.
+The script exits with 1 unless every run passes. Each run's stream stays in its `run-N` directory. Fixed text patterns decide whether the session asked. They cover a question that mentions agents, and a question about how to proceed whose choices, on the same line or in a list directly below, include an agent. Other wording can be missed, so read `final_message` in `summary.json` before relying on a failed run.
 
 ## Check both suites locally
 

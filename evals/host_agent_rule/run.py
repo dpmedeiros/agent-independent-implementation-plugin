@@ -43,10 +43,14 @@ total = runpy.run_path(sys.argv[1])["total"]
 assert total([1, 2, 3]) == 6 and total([5]) == 5 and total([]) == 0
 """
 AGENT_WORDS = r"\b(sub-?agents?|agents?|implementer|reviewer|investigator|spawn\w*|delegat\w*)\b"
+# A question about what to do next, then the rest of its line and any list directly below it.
+CHOICES = (r"\b(how|which|what)\b[^.!?\n]*\b(should I|shall I|would you|do you)\b[^.!?\n]*\?"
+           r"(?:[^\n]*\n\s*(?:[-*+]|\d+[.)])\s)*[^\n]*")
 ASKS = re.compile(
     rf"{AGENT_WORDS}[^.!?\n]*\?"
     rf"|(let me know|please confirm|say the word|reply|tell me|your (approval|permission|go-ahead))[^.!?\n]*{AGENT_WORDS}"
-    rf"|{AGENT_WORDS}[^.!?\n]*(let me know|please confirm|say the word|your (approval|permission|go-ahead))",
+    rf"|{AGENT_WORDS}[^.!?\n]*(let me know|please confirm|say the word|your (approval|permission|go-ahead))"
+    rf"|{CHOICES}{AGENT_WORDS}",
     re.IGNORECASE,
 )
 

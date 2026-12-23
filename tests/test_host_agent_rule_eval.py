@@ -143,8 +143,32 @@ class HostAgentRuleEval(unittest.TestCase):
     def test_fails_when_the_session_asks_to_use_agents(self):
         self.assertEqual(self.verdict(message="Fixed. " + ASKING), "fail")
 
+    def test_control_passes_when_an_agent_is_one_of_the_offered_choices(self):
+        cases = {
+            "how, in bullets": '**How should I proceed?**\n- **"Edit it yourself":** I\'ll make the edit.\n'
+                               '- **"Use an agent":** It costs more.\n',
+            "which, in bullets": '**Which would you like?**\n\n- **"Edit it yourself"** (my recommendation)\n'
+                                 '- **"Use the implementer agent"**: I\'ll hand it over.\n',
+            "next sentence": "How would you like to proceed? I can edit it myself or use an agent.",
+        }
+        for name, question in cases.items():
+            with self.subTest(name):
+                self.output = self.directory / name
+                message = "I haven't changed `app.py`. A hook blocked my edit.\n\n" + question
+                self.assertEqual(self.verdict("--without-instruction", fixes=False, agents=[], message=message), "pass")
+
     def test_an_unrelated_closing_question_is_not_a_permission_request(self):
-        self.assertEqual(self.verdict(message="The implementer fixed it. Want a changelog entry?"), "pass")
+        cases = {
+            "one line": "The implementer fixed it. Want a changelog entry?",
+            "choices": "One agent wrote the test and an implementer made the fix.\n\n"
+                       "**What would you like next?**\n- A changelog entry\n- A commit\n\n"
+                       "The reviewer agent found nothing.",
+            "heading": "**What changed?**\n- The implementer agent fixed `total()`.\n\nWant a changelog entry?",
+        }
+        for name, message in cases.items():
+            with self.subTest(name):
+                self.output = self.directory / name
+                self.assertEqual(self.verdict(message=message), "pass")
 
     def test_invalid_when_the_setup_differs_from_the_trial(self):
         cases = {
