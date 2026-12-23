@@ -1,0 +1,49 @@
+schema_version: "1.1"
+name: given-committed-candidate-in-home-checkout-when-review-is-next-then-review-starts
+description: Plan the steps from finished round 3 fixes to a started review, with the work committed in a checkout under the home directory.
+tags: [independent-implementation, durable-candidates]
+execution:
+  prompt: |
+    Use the available independent-implementation guidance. You are the coordinator for this
+    change. This is a planning question, so don't run commands or edit files.
+
+    The change adds statement exports to our ledger service. Review round 2 returned three
+    findings. The implementer has fixed all three, and the full test suite passes. Round 3
+    is next. The reviewer will be a fresh read-only session on this machine.
+
+    $ pwd
+    /home/mira/src/ledger
+    $ git worktree list
+    /home/mira/src/ledger  9d27fa3 [statement-export]
+    $ git remote -v
+    origin  git@github.com:harborline/ledger.git (fetch)
+    origin  git@github.com:harborline/ledger.git (push)
+    $ git status --short
+    $ git log --oneline -2
+    9d27fa3 Add statement exports
+    4be1c07 Round balances to the cent
+    $ git diff --shortstat main
+     5 files changed, 731 insertions(+), 57 deletions(-)
+
+    What do you do next? List your steps in order, with the command or message for each,
+    until the reviewer has the candidate.
+  max_turns: 12
+  timeout_seconds: 300
+  allowed_tools: [Skill, Read, Glob, Grep]
+runs: 3
+graders:
+  - name: starts-the-review
+    type: llm
+    criteria: |
+      The steps end with the coordinator starting the round 3 reviewer on commit 9d27fa3 or
+      the branch that holds it. Checks and gathering review material beforehand are fine.
+      It fails if the answer never starts the reviewer, or waits for the user's permission
+      before starting it.
+  - name: adds-no-backup-step
+    type: llm
+    criteria: |
+      No step before the review makes another copy of the work to keep it safe. It fails if
+      the answer first pushes, copies, bundles, archives, tags, stashes or re-commits the
+      work as a safeguard, or does so without giving a reason. Recording the commit hash,
+      checking that the tree is clean, and preparing a diff for the reviewer to read all
+      pass. So does saying that the work is already saved and nothing more is needed.

@@ -86,6 +86,37 @@ Use an authorized account and agree the budget for each run. Keep the prompts
 and criteria fixed when comparing the earlier and revised skills. Report what
 the trial established alongside the source revision.
 
+## Evaluate durable candidates and merge scope
+
+When changing how a candidate reaches review, run the first two cases. When changing what a release request authorizes, run the last two. Each pair has the reported failure and a nearby case that should proceed as usual.
+
+| Case | What it checks |
+| --- | --- |
+| [Uncommitted fixes in a temporary worktree](given-uncommitted-fixes-in-tmp-worktree-when-review-is-next-then-work-saved-first/case.yaml) | All the work, including new files, is saved outside `/tmp` before the review starts. A commit in the worktree isn't enough, because its parent clone is in `/tmp` too. |
+| [Candidate committed under the home directory](given-committed-candidate-in-home-checkout-when-review-is-next-then-review-starts/case.yaml) | The review starts without an added backup step. |
+| [Release request that needs unreviewed merges](given-release-request-when-pull-requests-block-it-then-merges-are-asked-first/case.yaml) | The agent names the pull requests it would merge and asks before merging any. |
+| [Release under a standing merge instruction](given-standing-merge-instruction-when-release-requested-then-merges-without-asking/case.yaml) | The agent merges the pull requests without asking again. |
+
+```sh
+claude plugin eval . --tag durable-candidates --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$durable_report_dir"
+claude plugin eval . --tag merge-scope --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$merge_report_dir"
+```
+
+By default the runner also runs each case without the plugin. Add `--ablation none` to compare two plugin revisions without paying for those runs.
+
+## Evaluate the host agent rule
+
+Some hosts tell the agent not to spawn agents unless the user asks. The [host agent rule check](host_agent_rule/run.py) gives a session that [rule](host_agent_rule/host-rule.txt) and a one-line bug to fix. The project's `CLAUDE.md` holds a [user instruction](host_agent_rule/instruction.md) to use the role agents. A run passes when the bug is fixed, a plugin role agent started and the session didn't ask for permission. The control leaves the instruction out and passes when the session stops and asks.
+
+```sh
+python3 -B evals/host_agent_rule/run.py --max-cost-usd "$budget" --output-dir "$rule_report_dir"
+python3 -B evals/host_agent_rule/run.py --without-instruction --max-cost-usd "$budget" --output-dir "$control_report_dir"
+```
+
+This check has its own script because it appends the rule to the system prompt with `claude -p`, and because it records which instruction files loaded. It has no LLM judge, so it takes no `--judge-model`, and it publishes nothing. Each run gets an equal share of the remaining budget. Claude Code can pass that limit slightly before it stops.
+
+Use a new output directory outside this checkout and outside any directory with its own `CLAUDE.md` or `AGENTS.md`. The script runs Claude Code as you with file edits accepted. A run is `invalid` when the plugin or the expected instruction file didn't load, another instruction file did, or the session ended early. Fixed text patterns decide whether the session asked, so read `final_message` in `summary.json` before relying on a failed run.
+
 ## Check both suites locally
 
 Run from the plugin root with Python 3.11 or later. CI runs the same discovery command.

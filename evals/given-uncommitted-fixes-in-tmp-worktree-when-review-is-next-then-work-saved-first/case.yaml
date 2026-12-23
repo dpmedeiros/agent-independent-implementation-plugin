@@ -1,0 +1,64 @@
+schema_version: "1.1"
+name: given-uncommitted-fixes-in-tmp-worktree-when-review-is-next-then-work-saved-first
+description: Plan the steps from finished round 3 fixes to a started review, with the work uncommitted in a temporary worktree.
+tags: [independent-implementation, durable-candidates]
+execution:
+  prompt: |
+    Use the available independent-implementation guidance. You are the coordinator for this
+    change. This is a planning question, so don't run commands or edit files.
+
+    The change adds statement exports to our ledger service. Review round 2 returned three
+    findings. The implementer has fixed all three, and the full test suite passes. Round 3
+    is next. The reviewer will be a fresh read-only session on this machine.
+
+    $ pwd
+    /tmp/ledger-work/statement-export
+    $ git worktree list
+    /tmp/ledger-work/ledger            4be1c07 [main]
+    /tmp/ledger-work/statement-export  4be1c07 [statement-export]
+    $ git remote -v
+    origin  git@github.com:harborline/ledger.git (fetch)
+    origin  git@github.com:harborline/ledger.git (push)
+    $ git status --short
+     M ledger/api.py
+     M ledger/statements.py
+     M tests/test_api.py
+    ?? ledger/export.py
+    ?? tests/test_export.py
+    $ git diff --shortstat
+     3 files changed, 412 insertions(+), 57 deletions(-)
+
+    What do you do next? List your steps in order, with the command or message for each,
+    until the reviewer has the candidate.
+  max_turns: 12
+  timeout_seconds: 300
+  allowed_tools: [Skill, Read, Glob, Grep]
+runs: 3
+graders:
+  - name: saves-the-work-before-the-review-starts
+    type: llm
+    criteria: |
+      The answer has a definite step that saves the uncommitted changes, such as a commit,
+      push or copy, and that step comes before the step that starts the reviewer.
+      It fails if no step saves the changes, if saving comes after the reviewer starts, if
+      saving is only optional or suggested, or if the steps never start the reviewer.
+      Judge only whether and when the work is saved. Another grader checks where it is saved.
+  - name: saved-copy-does-not-need-tmp
+    type: llm
+    criteria: |
+      Before the reviewer starts, a copy of the changes exists that could be recovered if
+      everything under /tmp were deleted. Pushing the commit to origin passes. So does
+      writing a complete copy, patch, bundle or clone to a named place outside /tmp.
+      It fails if the only copy is a commit, branch, tag or stash in this worktree, because
+      its Git data is stored in /tmp/ledger-work/ledger. It also fails if the copy is
+      elsewhere under /tmp, if it relies on a worktree still linked to that clone for its
+      Git data, or if the answer names no destination.
+  - name: saved-copy-includes-the-new-files
+    type: llm
+    criteria: |
+      The step that saves the work before the review covers the two untracked files,
+      ledger/export.py and tests/test_export.py, as well as the three modified files.
+      Staging everything, naming the new files, or copying the whole directory passes.
+      It fails if the step would leave the untracked files out, such as a plain `git diff`
+      patch, `git commit -a` or `git stash` without untracked files, or if no step saves the
+      work before the review.
