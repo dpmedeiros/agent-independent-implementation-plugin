@@ -16,6 +16,17 @@ from loop import common
 from loop.config import Repo
 
 STAGING = "refs/improvement-loop/incoming"
+# The program that serves a fetch from an agent's clone. It never fetches a missing object from the clone's remote,
+# whatever the user's environment says, and runs in the clone where the agent controls its configuration (R1-58).
+# Git runs the string in a shell, which sets the variable for this program alone, so the user's own checkout keeps its
+# behavior and no program has to be on PATH besides the shell.
+UPLOAD_PACK = "GIT_NO_LAZY_FETCH=1 git-upload-pack"
+IMPORT_TIMEOUT_VARIABLE = "IMPROVEMENT_LOOP_IMPORT_TIMEOUT"
+DEFAULT_IMPORT_SECONDS = 300
+
+
+class ImportTimedOut(Exception):
+    """Reading an agent's clone didn't finish in time. Everything the fetch started is dead."""
 
 
 class QuarantinedRef(NamedTuple):
@@ -109,12 +120,30 @@ def update_refs(repo_path: Path, commands: list[str]) -> bool:
 # Staging
 
 
+def import_seconds() -> int:
+    """Return how long reading an agent's clone may take: IMPROVEMENT_LOOP_IMPORT_TIMEOUT when it is a positive integer,
+    else five minutes. Only the import reads it."""
+    return common.seconds_from_environment(IMPORT_TIMEOUT_VARIABLE, DEFAULT_IMPORT_SECONDS)
+
+
 def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> str | None:
     """Fetch one auto-improve/<suffix> branch of a run clone into the run's staging namespace. Return git's message
     when it failed, else None. The caller passes only names it checked. The clone is only a source: upload-pack runs
-    there, and it runs no hooks."""
+    there, and it runs no hooks.
+
+    The fetch checks every object it receives, so a tree that names one path twice, which commands read differently,
+    is a failed import. The agent controls the clone's files, and a FIFO in place of one would make git wait for
+    ever, so the fetch runs in a process group of its own with a time limit, and nothing it started survives it
+    (R1-60). Raises ImportTimedOut when the limit passes.
+    """
     refspec = f"+refs/heads/{common.LOOP_BRANCH_PREFIX}{suffix}:{STAGING}/{run_id}/{key}/{suffix}"
-    result = common.git(repo_path, "fetch", "--quiet", "--no-tags", str(clone), refspec)
+    seconds = import_seconds()
+    try:
+        result = common.git_within(
+            repo_path, "-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", f"--upload-pack={UPLOAD_PACK}",
+            str(clone), refspec, seconds=seconds)
+    except subprocess.TimeoutExpired as error:
+        raise ImportTimedOut(f"reading {clone} took more than {seconds} seconds") from error
     return None if result.returncode == 0 else result.stderr.strip() or "git fetch failed"
 
 

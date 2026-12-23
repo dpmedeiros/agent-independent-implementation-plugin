@@ -39,8 +39,13 @@ CI_DIRECTORY = ".github/"
 MANIFEST_FILES = ("plugin.json", ".claude-plugin/plugin.json")
 MANIFEST_DIRECTORY = ".claude-plugin"
 # Default test discovery imports a file whose name is a module name and matches test*.py, and the second pattern
-# that ship runs adds *_test.py (R1-57).
+# that ship runs adds *_test.py (R1-57). It enters a directory only when it holds an `__init__.py` (R1-63).
 DISCOVERED_NAME = re.compile(r"(?=(?-i:test.*\.py|.*_test\.py)$)[_a-z]\w*\.py", re.IGNORECASE)
+PACKAGE_FILE = "__init__.py"
+# What a commit object's header may hold (R1-62): the fixed lines in their order, then only signature headers.
+COMMIT_HEADER = re.compile(
+    rb"tree [^\n]*\n(?:parent [^\n]*\n)*author [^\n]*\ncommitter [^\n]*\n"
+    rb"(?:(?:gpgsig|gpgsig-sha256|mergetag) [^\n]*\n(?: [^\n]*\n)*)*")
 REGISTRATION_FILES = (".mcp.json", ".lsp.json")
 C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
 OCTAL_DIGITS = "01234567"
@@ -74,6 +79,20 @@ def whole_word(term: str) -> re.Pattern:
 def jira_keys(text: str) -> list[str]:
     """Return Jira-style keys, skipping standard names with the same shape, such as SHA-256."""
     return [match.group(0) for match in JIRA_KEY.finditer(text) if match.group(1) not in JIRA_LOOKALIKE_PROJECTS]
+
+
+def commit_problem(raw: bytes) -> str | None:
+    """Return why a commit object's bytes can't be scanned as the text that gets published, or None (R1-62).
+
+    A commit is read as the bytes git pushes. It must hold no NUL, which ends the message where git prints it, and no
+    header the loop doesn't expect: a declared `encoding` means the text is in a character set the scan can't read, and
+    any other extra header is text no log shows. Expected are `tree`, any `parent`, `author` and `committer`, then
+    only the signature headers (`gpgsig`, `gpgsig-sha256`, `mergetag`) with their continuation lines.
+    """
+    if b"\0" in raw:
+        return "a NUL byte"
+    header = raw.partition(b"\n\n")[0].removesuffix(b"\n") + b"\n"
+    return None if COMMIT_HEADER.fullmatch(header) else "unexpected headers"
 
 
 def parse_name_status(text: str) -> list[tuple[str, str]]:
@@ -121,20 +140,24 @@ def escape_at(body: str, index: int) -> tuple[int, bytes | None]:
 
 def manual_merge_reason(
     changed: list[tuple[str, str]], diff_text: str, protected_paths: Iterable[str] = (),
-    deny_regressions: Iterable[str] = (),
+    deny_regressions: Iterable[str] = (), case_twins: Iterable[tuple[str, str]] = (),
 ) -> str | None:
     """Return why a change must be merged by hand, or None when it may merge automatically.
 
     `changed` holds (status, path) pairs from `parse_name_status`, a rename's two sides included. `protected_paths` are
     the paths the base manifests register under hooks, mcpServers or lspServers; one ending in "/" protects everything
-    under it. `deny_regressions` are the changed JSON files where a deny value was lost, which the caller computes. The
-    caller also reads the manifests' own changes, which need parsing and so aren't judged here.
+    under it. `deny_regressions` are the changed JSON files where a deny value was lost, and `case_twins` the (changed
+    path, other path) pairs that differ only in letter case, which the caller computes from the trees. The caller also
+    reads the manifests' own changes, which need parsing and so aren't judged here.
     """
     protected = [path.removeprefix("./") for path in protected_paths if path.removeprefix("./")]
     for status, path in changed:
         reason = path_reason(status, path) or protected_path_reason(path, protected)
         if reason:
             return reason
+    twin = next(iter(case_twins), None)
+    if twin:
+        return f"changes {twin[0]}, which differs from {twin[1]} only in letter case"
     regressions = list(deny_regressions)
     if regressions:
         return f"weakens a deny rule in {regressions[0]}"
@@ -204,24 +227,26 @@ def paired_paths(changed: list[tuple[str, str]]) -> list[tuple[str, str]]:
 
 
 def lost_test_reason(changed: list[tuple[str, str]]) -> str | None:
-    """Return a reason when a rename takes a test file where it would no longer run: a test moved to another
-    directory, or to a name that default test discovery doesn't import. Only a rename within its directory, to a
-    name discovery imports, is not one (R1-57)."""
+    """Return a reason when a rename takes a test file, or a file the tests need, where the tests may no longer find or
+    run it: to another directory, to a name default test discovery doesn't import, or off an `__init__.py`, whatever its
+    old name was. Only a rename within its directory to a name discovery imports is not one (R1-57, R1-63)."""
     for source, destination in paired_paths(changed):
         if source != destination and is_test_file(source) and not keeps_test(source, destination):
-            return f"renames test file {source} to {destination}, where it would not run"
+            return f"renames test file {source} to {destination}, where the tests may no longer find or run it"
     return None
 
 
 def keeps_test(source: str, destination: str) -> bool:
-    """Tell whether a renamed test file still runs: in the same directory, under a name discovery imports unless the
-    source wasn't one."""
-    return (is_test_file(destination) and posixpath.dirname(source) == posixpath.dirname(destination)
-            and (is_discovered_name(destination) or not (is_test_name(source) or is_discovered_name(source))))
+    """Tell whether a renamed test file is still found: in the same directory, under a name discovery imports. An
+    `__init__.py` may only keep its name and directory, so it never is (R1-63)."""
+    return (posixpath.basename(source) != PACKAGE_FILE and is_test_file(destination)
+            and posixpath.dirname(source) == posixpath.dirname(destination) and is_discovered_name(destination))
 
 
 def is_discovered_name(path: str) -> bool:
-    return DISCOVERED_NAME.fullmatch(path.rsplit("/", 1)[-1]) is not None
+    """Tell whether default test discovery imports a file of this name: a test module, or a package's `__init__.py`."""
+    name = path.rsplit("/", 1)[-1]
+    return name == PACKAGE_FILE or DISCOVERED_NAME.fullmatch(name) is not None
 
 
 def ci_path(changed: list[tuple[str, str]]) -> str | None:

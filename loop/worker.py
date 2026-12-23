@@ -309,11 +309,7 @@ def claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: s
 
 def timeout_seconds() -> int:
     """Return the run timeout: IMPROVEMENT_LOOP_TIMEOUT when it is a positive integer, else one hour."""
-    try:
-        seconds = int(os.environ.get("IMPROVEMENT_LOOP_TIMEOUT", ""))
-    except ValueError:
-        return DEFAULT_TIMEOUT_SECONDS
-    return seconds if seconds > 0 else DEFAULT_TIMEOUT_SECONDS
+    return common.seconds_from_environment("IMPROVEMENT_LOOP_TIMEOUT", DEFAULT_TIMEOUT_SECONDS)
 
 
 def run_claude(arguments: list[str], run_dir: Path, log_path: Path, lock) -> int | None:
@@ -426,7 +422,6 @@ def apply_review(item: dict, note: dict, state: Path, workspace: Workspace, run_
     result is False, so the session is counted as failed and never runs again.
     """
     pairs = list(zip(workspace.user_repos, workspace.clones))
-    staged: dict[str, dict[str, str]] = {}
     try:
         staged = review.stage_branches(state, pairs, run_id, note)
         session = review.session_info({**item, "session_id": note["session"]}, workspace.user_repos)
@@ -434,16 +429,17 @@ def apply_review(item: dict, note: dict, state: Path, workspace: Workspace, run_
         return True
     except Exception:  # noqa: BLE001 - whatever failed, the note is kept and the branches are saved below.
         log_error(state)
-        keep_unapplied_fixes(state, note, workspace, staged)
+        keep_unapplied_fixes(state, note, workspace, run_id)
         return False
     finally:
         review.delete_staging(workspace.user_repos, run_id)
 
 
-def keep_unapplied_fixes(state: Path, note: dict, workspace: Workspace, staged: dict[str, dict[str, str]]) -> None:
-    """Quarantine what a note that couldn't be applied named. It depends on no state file and the configuration the
-    run started with, and never raises: a failure here is logged."""
+def keep_unapplied_fixes(state: Path, note: dict, workspace: Workspace, run_id: str) -> None:
+    """Quarantine what a note that couldn't be applied named, from whatever the run staged. It depends on no state file
+    and the configuration the run started with, and never raises: a failure here is logged."""
     try:
+        staged = review.staged_branches(workspace.user_repos, run_id)
         review.quarantine_unapplied(state, note, workspace.user_repos, staged)
     except Exception:  # noqa: BLE001 - this is the last resort; nothing may escape it.
         log_error(state)

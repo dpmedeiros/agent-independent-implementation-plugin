@@ -34,9 +34,12 @@ SAFE_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
 SAFE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 SAFE_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # C0 controls except tab and newline, DEL, C1 controls, the bidirectional controls (the marks U+061C, U+200E and U+200F
-# among them), and lone surrogates, which a terminal's encoding can't write.
+# among them), the characters that show nothing and can carry hidden text (zero-width space, non-joiner and joiner, word
+# joiner, the byte order mark and the tag characters U+E0000 to U+E007F), and lone surrogates, which a terminal's
+# encoding can't write.
 UNSAFE_CHARACTERS = re.compile(
-    "[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]")
+    "[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u061c\\u200b-\\u200f\\u202a-\\u202e\\u2060\\u2066-\\u2069\\ufeff"
+    "\\ud800-\\udfff\\U000e0000-\\U000e007f]")
 WHITESPACE_RUNS = re.compile("[\\n\\t]+")
 HELD = set()
 ITEM_TYPES = {
@@ -90,7 +93,8 @@ class StateLockError(RuntimeError):
 
 
 def sanitize(text: object, multiline: bool = False) -> str:
-    """Remove C0 and C1 controls, bidirectional controls and lone surrogates from text meant for a terminal.
+    """Remove C0 and C1 controls, bidirectional controls, characters that show nothing and lone surrogates from text
+    meant for a terminal.
 
     A multiline body keeps newlines and tabs; anything else becomes one line, each run of newlines and tabs one space.
     """

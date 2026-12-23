@@ -38,7 +38,6 @@ import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
 import shutil  # noqa: E402
-import signal  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
 from typing import Collection, Mapping, NamedTuple  # noqa: E402
@@ -61,7 +60,9 @@ VERSION = re.compile(r"\d+(?:\.\d+)*")
 VERSION_FIELD = re.compile(r'("version"\s*:\s*")[^"\\]*(")')
 NO_TESTS_FOUND = 5
 TEST_TIMEOUT_SECONDS = 1800
-KILL_WAIT_SECONDS = 10
+# The setting leaves the rebase to move only the checked-out branch; `-c` works on every git, which `--no-update-refs`
+# (git 2.38) doesn't.
+REBASE_OPTIONS = ("-c", "rebase.updateRefs=false")
 # Each stop is one rebased commit whose only conflicts are manifests; a branch has a handful of commits.
 MAX_REBASE_STOPS = 50
 SHIP_TOOLS = ("git", "gh")
@@ -356,12 +357,15 @@ def ship_layout(state: Path, run: str) -> tuple[Path, Path, Path]:
 def ship_worktree(repo: Path, ref: str, detach: bool = False):
     """Yield a ShipRun whose worktree of the user repo has ref checked out, in a fresh <state>/ship-tmp/<run>/.
 
-    The whole run directory is removed afterwards, whatever happens.
+    The whole run directory is removed afterwards, whatever happens, by ship's own file removal and without running git
+    on any of its directories: the tests may have replaced one with a link, and git would act on the link's target
+    (R1-61). `shutil.rmtree` unlinks a link where it finds one and opens each directory only if it is still the one it
+    listed, so it never follows a link. Pruning then drops the worktree's entry, which is stale once its directory is
+    gone.
     """
     parent = common.make_private_directory(common.state_dir().resolve() / "ship-tmp")
     base = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
     run = ShipRun(*ship_layout(parent.parent, base.name))
-    checked_out = None
     try:
         common.make_private_directory(run.tmp)
         common.make_private_directory(run.home)
@@ -369,13 +373,8 @@ def ship_worktree(repo: Path, ref: str, detach: bool = False):
                             ref)
         if result.returncode != 0:
             raise ShipFailure(f"could not check out {ref}: {result.stderr.strip()}")
-        checked_out = common.directory_identity(run.worktree)
         yield run
     finally:
-        # Git runs in the worktree only while it is the directory it created: the tests may have replaced it, and ship
-        # runs outside their sandbox (R1-54). Removing the run directory below takes whatever stands there.
-        if checked_out is not None and common.directory_identity(run.worktree) == checked_out:
-            common.git(repo, "worktree", "remove", "--force", str(run.worktree))
         shutil.rmtree(base, ignore_errors=True)
         common.git(repo, "worktree", "prune")
 
@@ -391,15 +390,16 @@ def rebase_onto_origin_main(checkout: Path) -> None:
     at the next patch version. Any other failure aborts the rebase and raises ShipFailure with git's message.
     """
     # Merges are dropped, whatever rebase.rebaseMerges says, so the pushed branch is the linear history that was scanned
-    # and tested (R1-58).
-    result = common.git(checkout, "rebase", "--quiet", "--no-rebase-merges", common.BASE_REF)
+    # and tested (R1-58). No other branch moves, whatever rebase.updateRefs says: a fix built on the user's own branch
+    # would otherwise take that branch along (R1-65).
+    result = common.git(checkout, *REBASE_OPTIONS, "rebase", "--quiet", "--no-rebase-merges", common.BASE_REF)
     try:
         for _ in range(MAX_REBASE_STOPS):
             if result.returncode == 0:
                 return
             resolve_manifest_conflicts(checkout, result)
             # Git skips the editor for ":" without running a program, so no `true` binary is needed on PATH.
-            result = common.git(checkout, "rebase", "--continue", env={"GIT_EDITOR": ":"})
+            result = common.git(checkout, *REBASE_OPTIONS, "rebase", "--continue", env={"GIT_EDITOR": ":"})
         raise ShipFailure(f"rebase onto origin/main stopped more than {MAX_REBASE_STOPS} times")
     except ShipFailure:
         common.git(checkout, "rebase", "--abort")
@@ -513,26 +513,34 @@ def run_tests(run: ShipRun) -> None:
 
     The worktree, tmp and home are resolved once, before any branch code runs, and their identities recorded. Each
     run starts only while all three are still those directories: the first run's tests can write to them, and could
-    otherwise leave a link or another directory where the next run's sandbox would open its write access (R1-54).
+    otherwise leave a link or another directory where the next run's sandbox would open its write access (R1-54). The
+    sandbox command takes those resolved paths as given (R1-61).
     """
     if not (run.worktree / "tests").is_dir():
         return
     directories = [Path(directory).resolve() for directory in run]
     identities = [common.directory_identity(directory) for directory in directories]
     worktree, tmp, home = directories
-    real_home = Path(os.environ.get("HOME") or Path.home())
+    real_home = Path(os.environ.get("HOME") or Path.home()).resolve()
     environment = ship_test_environment(os.environ, tmp, home)
-    common_dir = git_common_dir(worktree)
     try:
-        for pattern in ((), ("-p", "*_test.py")):
+        # Both commands are built now, before any branch code runs: building one resolves the common git directory, a
+        # path the first run's leftovers could redirect (R1-61).
+        common_dir = git_common_dir(worktree)
+        commands = [unittest_command(pattern) for pattern in ((), ("-p", "*_test.py"))]
+        wrapped = [sandboxed_command(sys.platform, command, worktree, tmp, home, real_home, SHIP_TEST_PROFILE,
+                                     git_common_dir=common_dir) for command in commands]
+        for command, sandboxed in zip(commands, wrapped):
             require_unmoved(directories, identities)
-            # The preflight checks this same resolved interpreter inside the sandbox.
-            command = [os.path.realpath(sys.executable), "-B", "-m", "unittest", "discover", "-s", "tests", *pattern]
-            wrapped = sandboxed_command(sys.platform, command, worktree, tmp, home, real_home,
-                                        SHIP_TEST_PROFILE, git_common_dir=common_dir)
-            run_test_command(wrapped, command, worktree, environment)
+            run_test_command(sandboxed, command, worktree, environment)
     finally:
         shutil.rmtree(environment["GH_CONFIG_DIR"], ignore_errors=True)
+
+
+def unittest_command(pattern: tuple[str, ...]) -> list[str]:
+    """Return the unittest discovery command for one file pattern, with the interpreter the preflight checks inside the
+    sandbox."""
+    return [os.path.realpath(sys.executable), "-B", "-m", "unittest", "discover", "-s", "tests", *pattern]
 
 
 def require_unmoved(directories: list[Path], identities: list[tuple[int, int] | None]) -> None:
@@ -544,8 +552,12 @@ def require_unmoved(directories: list[Path], identities: list[tuple[int, int] | 
 
 
 def run_test_command(wrapped: list[str], command: list[str], checkout: Path, environment: dict) -> None:
-    """Run the wrapped test command in a new session. On timeout, kill its whole process group and raise
-    ShipFailure, so nothing the tests started outlives the run."""
+    """Run the wrapped test command in a new session, then kill its whole process group, however the run ended: on a
+    timeout ShipFailure is raised, and a process the tests left behind doesn't outlive the run.
+
+    A process that starts a session of its own is not in the group. On Linux the sandbox's PID namespace ends it with
+    the run; on macOS only the sandbox profile limits it, which is why ship resolves nothing again afterwards (R1-61).
+    """
     description = " ".join(command[2:])
     try:
         process = subprocess.Popen(wrapped, cwd=checkout, env=environment, stdin=subprocess.DEVNULL,
@@ -556,22 +568,11 @@ def run_test_command(wrapped: list[str], command: list[str], checkout: Path, env
     try:
         _, stderr = process.communicate(timeout=TEST_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired as timeout:
-        kill_process_group(process)
         raise ShipFailure(f"tests timed out: {description}") from timeout
+    finally:
+        common.kill_process_group(process)
     if process.returncode not in (0, NO_TESTS_FOUND):
         raise ShipFailure(f"tests failed: {description}\n{stderr.strip()[-2000:]}")
-
-
-def kill_process_group(process: subprocess.Popen) -> None:
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    # A process that left the group could keep the pipes open, so the wait is bounded.
-    try:
-        process.communicate(timeout=KILL_WAIT_SECONDS)
-    except subprocess.TimeoutExpired:
-        process.kill()
 
 
 def prepare_branch(repo: Path, branch: str) -> str:

@@ -23,6 +23,7 @@ MISSING = object()
 UNREADABLE = object()
 READY = "ready"
 PROTECTED = "protected-path"
+UNREADABLE_BRANCH = "blocked: privacy scan could not read the branch"
 
 
 class ShipFailure(Exception):
@@ -60,14 +61,62 @@ def run_step(repo: Path, *arguments: str, failure: str, env: dict | None = None)
 
 
 def privacy_hits(checkout: Path, branch: str, head: str) -> list[str]:
-    """Scan everything the branch would publish: its name and every commit from origin/main to head, as text.
+    """Scan everything the branch would publish: its name and every commit from origin/main to head.
 
-    `--format=fuller` shows the committer as well as the author, `--cc` shows merge commits' own changes and
-    `--text` shows files git would treat as binary.
+    The commits are read three ways, because each shows what the others hide (R1-62). As the log prints them, `--cc`
+    shows merge commits' own changes and `--text` the files git would treat as binary. As the bytes git pushes, which
+    hold what a log leaves out: an extra header, text after a NUL, a message in another character set. And as the
+    paths that changed, unquoted, since git's quoting puts digits beside a non-ASCII letter. A commit that can't be read
+    as text is a hit of its own.
     """
     log = run_inspection(checkout, "log", "-p", "--cc", "--text", "--format=fuller", "--no-color",
-                         f"{common.BASE_REF}..{head}", failure="blocked: privacy scan could not read the branch")
-    return privacy.scan(f"{branch}\n{log}", common.private_terms())
+                         f"{common.BASE_REF}..{head}", failure=UNREADABLE_BRANCH)
+    shas = published_commits(checkout, head)
+    commits = raw_commits(checkout, shas)
+    problems = [f"unreadable commit {sha[:12]} ({problem})" for sha, raw in commits
+                if (problem := privacy.commit_problem(raw))]
+    text = "\n".join([branch, log, *(raw.decode("utf-8", errors="replace") for _sha, raw in commits),
+                      *changed_paths(checkout, shas)])
+    return [*privacy.scan(text, common.private_terms()), *problems]
+
+
+def published_commits(checkout: Path, head: str) -> list[str]:
+    """Return the ids of the commits from origin/main to head, which are the ones a push of head sends."""
+    listed = common.git_raw(checkout, "rev-list", f"{common.BASE_REF}..{head}")
+    if listed.returncode != 0:
+        raise ShipFailure(f"{UNREADABLE_BRANCH}: {listed.stderr.decode('utf-8', errors='replace').strip()}")
+    return listed.stdout.decode("ascii", errors="replace").split()
+
+
+def raw_commits(checkout: Path, shas: list[str]) -> list[tuple[str, bytes]]:
+    """Return (id, the commit object's bytes) for each id, read in one `cat-file --batch`, in the order given."""
+    if not shas:
+        return []
+    result = common.git_raw(checkout, "cat-file", "--batch", stdin="".join(f"{sha}\n" for sha in shas).encode())
+    contents, offset = [], 0
+    for sha in shas:
+        end = result.stdout.find(b"\n", offset)
+        fields = result.stdout[offset:end].split(b" ") if result.returncode == 0 and end >= 0 else []
+        if len(fields) != 3 or fields[1] != b"commit" or not fields[2].isdigit():
+            raise ShipFailure(f"{UNREADABLE_BRANCH}: git could not print commit {sha}")
+        start = end + 1
+        contents.append((sha, result.stdout[start:start + int(fields[2])]))
+        offset = start + int(fields[2]) + 1
+    return contents
+
+
+def changed_paths(checkout: Path, shas: list[str]) -> list[str]:
+    """Return the paths each commit changes, as git stores them: unquoted, one per NUL, each side of a rename on its
+    own, and a merge's changes against every parent."""
+    if not shas:
+        return []
+    result = common.git_raw(
+        checkout, *common.inspection_arguments("diff-tree", "--stdin", "-r", "-m", "--root", "--no-renames",
+                                               "--no-commit-id", "--name-only", "-z"),
+        stdin="".join(f"{sha}\n" for sha in shas).encode())
+    if result.returncode != 0:
+        raise ShipFailure(f"{UNREADABLE_BRANCH}: {result.stderr.decode('utf-8', errors='replace').strip()}")
+    return result.stdout.decode("utf-8", errors="replace").split("\0")
 
 
 def require_private_text_free(checkout: Path, branch: str, head: str) -> None:
@@ -107,10 +156,60 @@ def merge_reason_over(checkout: Path, base: str, head: str, changed: list[tuple[
         diff_text = run_inspection(checkout, "diff", "--no-color", "--text", "-M", base, head,
                                    failure="could not read the diff")
         return privacy.manual_merge_reason(
-            changed, diff_text, protected_paths(checkout, base), deny_regressions(checkout, base, head, changed)
+            changed, diff_text, protected_paths(checkout, base), deny_regressions(checkout, base, head, changed),
+            letter_case_twins(checkout, base, head, changed),
         ) or manifest_reason(checkout, base, head)
     except RecursionError:
         return "a JSON file in the change is nested too deeply to check"
+
+
+# Letter-case twins
+
+
+def tree_names(checkout: Path, ref: str) -> set[str]:
+    """Return every path of a commit's full tree and every directory above one, listed once, in time proportional to
+    the tree."""
+    result = common.git_raw(checkout, "ls-tree", "-r", "-z", "--name-only", "--full-tree", ref)
+    if result.returncode != 0:
+        reason = result.stderr.decode("utf-8", errors="replace").strip()
+        raise ShipFailure(f"could not list the files of {ref}: {reason}")
+    names: set[str] = set()
+    for path in result.stdout.decode("utf-8", errors="replace").split("\0"):
+        # A name already listed was reached from a longer path, so its directories are listed too.
+        while path and path not in names:
+            names.add(path)
+            path = path.rpartition("/")[0]
+    return names
+
+
+def letter_case_twins(checkout: Path, base: str, head: str, changed: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Return (changed path, other path) for each changed path that, or whose directory, equals another path or
+    directory of the base or the head except for letter case (R1-64). On a case-insensitive file system the two are
+    one, so the change could replace the other's content, whatever the other is.
+
+    A name the base already holds as spelled isn't new: twins that both stood in the base, and the branch only edits or
+    deletes, are not this change's doing.
+    """
+    if not changed:
+        return []
+    before = tree_names(checkout, base)
+    spellings: dict[str, set[str]] = {}
+    for name in before | tree_names(checkout, head):
+        spellings.setdefault(privacy.folded(name), set()).add(name)
+    twins = ((path, twin_of(path, before, spellings)) for _status, path in changed)
+    return [(path, twin) for path, twin in twins if twin]
+
+
+def twin_of(path: str, before: set[str], spellings: dict[str, set[str]]) -> str | None:
+    """Return a name that differs from the path, or a directory of it, only in letter case, for the first one the base
+    didn't already hold under that spelling; None when there is none."""
+    parts = path.split("/")
+    for depth in range(1, len(parts) + 1):
+        name = "/".join(parts[:depth])
+        others = spellings.get(privacy.folded(name), set()) - {name}
+        if name not in before and others:
+            return min(others)
+    return None
 
 
 # Manifests

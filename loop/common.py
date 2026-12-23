@@ -49,8 +49,9 @@ NO_PUSH_CONFIG = (
 # worker removes it from the agent's environment.
 ALLOW_TEMP_STATE = "IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"
 # Set for every git command the loop runs, and for no other program (R1-58): a replace ref can't swap one commit's
-# content for another's, and a missing object is never fetched from a remote on demand.
-GIT_OBJECT_VARIABLES = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
+# content for another's. A missing object is never fetched on demand only where an agent's clone is read, and the
+# user's own checkout, a partial clone included, keeps git's behavior (see refs.UPLOAD_PACK).
+GIT_OBJECT_VARIABLES = {"GIT_NO_REPLACE_OBJECTS": "1"}
 # Settings and flags for every diff or log that a check or `show` relies on (R1-51), so neither the user's git
 # settings nor the checkout's files can run a program, hide a change, or change how paths and lines are written: the
 # quoting of paths, the a/ and b/ prefixes, colors, a submodule's change, signatures, mailmaps, a root commit's changes
@@ -79,6 +80,8 @@ JSON_ERRORS = (ValueError, RecursionError)
 LOCK_KINDS = ("review", "ship", "cleanup")
 LOCK_STARTERS = ("timer", "session-end", "user")
 CLEANUP_WAIT_SECONDS = 5
+# How long a process that was killed is waited for before the wait gives up on its pipes.
+KILL_WAIT_SECONDS = 10
 
 
 def state_dir() -> Path:
@@ -191,15 +194,17 @@ def is_safe_session_id(value: object) -> bool:
     return isinstance(value, str) and len(value) <= 200 and bool(SAFE_SESSION_ID.fullmatch(value))
 
 
-def git_raw(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = True) -> subprocess.CompletedProcess:
+def git_raw(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = True,
+            stdin: bytes | None = None) -> subprocess.CompletedProcess:
     """Run git in a repository with HARDENING, capturing bytes. Never raises for a non-zero exit.
 
     `env`, when given, holds variables added to the current environment for this one command, or, with
-    inherit=False, the command's whole environment. GIT_OBJECT_VARIABLES are added either way.
+    inherit=False, the command's whole environment. GIT_OBJECT_VARIABLES are added either way. `stdin` is the bytes
+    the command reads; with none, it reads nothing.
     """
     return subprocess.run(
-        ["git", "-C", str(repo), *HARDENING, *arguments],
-        capture_output=True, check=False, stdin=subprocess.DEVNULL, env=git_environment(env, inherit),
+        ["git", "-C", str(repo), *HARDENING, *arguments], capture_output=True, check=False, input=stdin,
+        stdin=None if stdin is not None else subprocess.DEVNULL, env=git_environment(env, inherit),
     )
 
 
@@ -212,9 +217,58 @@ def git_environment(env: dict | None = None, inherit: bool = True) -> dict:
 def git(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = True) -> subprocess.CompletedProcess:
     """Run git like git_raw and return its output as text. A byte that isn't UTF-8 becomes U+FFFD, and no line ending is
     translated: only a newline ends a line of git's output, so a carriage return in a diff stays where it is."""
-    raw = git_raw(repo, *arguments, env=env, inherit=inherit)
+    return as_text(git_raw(repo, *arguments, env=env, inherit=inherit))
+
+
+def as_text(raw: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
     return subprocess.CompletedProcess(raw.args, raw.returncode, raw.stdout.decode("utf-8", errors="replace"),
                                        raw.stderr.decode("utf-8", errors="replace"))
+
+
+def git_within(repo: Path, *arguments: str, seconds: float) -> subprocess.CompletedProcess:
+    """Run git like `git`, in a process group of its own and for at most `seconds`, and return its output as text.
+
+    Whatever the command started, such as the upload-pack of a local fetch, is killed when it ends, however it ends.
+    This is for a command that opens a file an agent controls, which can be a FIFO that never ends. Raises
+    subprocess.TimeoutExpired when the limit passes; the group is dead by then.
+    """
+    process = subprocess.Popen(
+        ["git", "-C", str(repo), *HARDENING, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, env=git_environment(), start_new_session=True,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=seconds)
+    finally:
+        kill_process_group(process)
+    return as_text(subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr))
+
+
+def kill_process_group(process: subprocess.Popen) -> None:
+    """Kill every process in the group that `process` leads, then reap it. The process must have been started with
+    start_new_session, so the group is its own: one that is this process's own group is never killed.
+
+    A process that left the group, by starting a session of its own, is not reached. It could keep the pipes open, so
+    the wait for them is bounded.
+    """
+    if process.pid != os.getpgrp():
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            # An empty group is gone. macOS also refuses a group whose only members are zombies.
+            pass
+    try:
+        process.communicate(timeout=KILL_WAIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        process.kill()
+
+
+def seconds_from_environment(name: str, default: int) -> int:
+    """Return the variable's value when it is a positive integer, else the default: a bad value is no value."""
+    try:
+        seconds = int(os.environ.get(name, ""))
+    except ValueError:
+        return default
+    return seconds if seconds > 0 else default
 
 
 def inspection_arguments(subcommand: str, *arguments: str) -> list[str]:
@@ -339,14 +393,16 @@ def sandboxed_command(platform: str, command: list[str], worktree: Path, tmp: Pa
                       profile: Path, git_common_dir: Path | None = None) -> list[str]:
     """Wrap a command in the ship test sandbox: sandbox-exec with the ship-tests profile on macOS, bwrap elsewhere.
 
-    Every path is resolved first, so the profile's canonical-path filters match. The command can write only to
-    the worktree, tmp and home, has no network, can't start or reach programs outside the sandbox, and can't read
-    the real home's credentials. The tool is named, never given as a path, so PATH decides which one runs.
+    The paths are used as given, and each must already be resolved, so the profile's canonical-path filters match: the
+    tests can replace a directory with a link at any moment, and a path resolved here would follow it (R1-61). The
+    caller resolves them once, before any branch code runs. The command can write only to the worktree, tmp and home,
+    has no network, can't start or reach programs outside the sandbox, and can't read the real home's credentials.
+    The tool is named, never given as a path, so PATH decides which one runs.
 
-    On Linux, git_common_dir, when given, is the user repository's common git directory. It is bound read-only so
-    git works in the linked worktree, whose `.git` file points into it. macOS already reads it, so it is ignored there.
+    On Linux, git_common_dir, when given, is the user repository's common git directory, which no test can replace. It
+    is resolved here and bound read-only so git works in the linked worktree, whose `.git` file points into it. macOS
+    already reads it, so it is ignored there.
     """
-    worktree, tmp, home, real_home = (Path(path).resolve() for path in (worktree, tmp, home, real_home))
     if sandbox_tool(platform) == "sandbox-exec":
         defines = {"WORKTREE": worktree, "PRIVATE_TMP": tmp, "PRIVATE_HOME": home, "REAL_HOME": real_home}
         return ["sandbox-exec", "-f", str(profile),
@@ -415,10 +471,10 @@ def sandbox_works(platform: str, profile: Path) -> str | None:
 
 def sandboxed_check(platform: str, tool: str, name: str, command: list[str], profile: Path) -> str | None:
     """Run one command in the ship test sandbox over fresh directories. Return a reason naming name, or None."""
-    base = Path(tempfile.mkdtemp(prefix="improvement-loop-check-"))
+    base = Path(tempfile.mkdtemp(prefix="improvement-loop-check-")).resolve()
     try:
         worktree, tmp, home = (make_private_directory(base / part) for part in ("worktree", "tmp", "home"))
-        real_home = Path(os.environ.get("HOME") or Path.home())
+        real_home = Path(os.environ.get("HOME") or Path.home()).resolve()
         wrapped = sandboxed_command(platform, command, worktree, tmp, home, real_home, profile)
         environment = {**os.environ, "TMPDIR": str(tmp), "HOME": str(home)}
         return run_sandbox_check(f"{tool} could not run {name} ({command[0]})", wrapped, worktree, environment)

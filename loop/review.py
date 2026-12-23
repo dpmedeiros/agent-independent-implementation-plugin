@@ -185,16 +185,34 @@ def named_branches(note: dict, repos: list[Repo]) -> dict[str, list[str]]:
 
 def stage_branches(state: Path, pairs: list[tuple[Repo, Path]], run_id: str, note: dict) -> dict[str, dict[str, str]]:
     """Fetch the branches the note names from each clone into the run's staging refs, and nothing else. Return
-    {repo key: {suffix: sha}}. The agent controls every other branch, and its name, so none is fetched (R1-45)."""
+    {repo key: {suffix: sha}}. The agent controls every other branch, and its name, so none is fetched (R1-45).
+
+    A clone that can't be read in time fails its repo's import (R1-60): the other repos are still imported, and then
+    ImportTimedOut is raised, so the worker handles the note as one it couldn't apply (R1-29).
+    """
     wanted = named_branches(note, [repo for repo, _clone in pairs])
-    staged = {}
+    timed_out = []
     for repo, clone in pairs:
-        for branch in wanted.get(repo.key, []):
-            problem = refs.stage(repo.path, clone, run_id, repo.key, branch.removeprefix(common.LOOP_BRANCH_PREFIX))
-            if problem:
-                common.log_line(state, f"could not import {branch} into {repo.path}: {problem}")
-        staged[repo.key] = refs.staged(repo.path, run_id, repo.key)
-    return staged
+        try:
+            import_branches(state, repo, clone, run_id, wanted.get(repo.key, []))
+        except refs.ImportTimedOut as error:
+            common.log_line(state, f"could not import into {repo.path}: {error}")
+            timed_out.append(repo.key)
+    if timed_out:
+        raise refs.ImportTimedOut(f"the clones of {', '.join(timed_out)} could not be read in time")
+    return staged_branches([repo for repo, _clone in pairs], run_id)
+
+
+def import_branches(state: Path, repo: Repo, clone: Path, run_id: str, branches: list[str]) -> None:
+    for branch in branches:
+        problem = refs.stage(repo.path, clone, run_id, repo.key, branch.removeprefix(common.LOOP_BRANCH_PREFIX))
+        if problem:
+            common.log_line(state, f"could not import {branch} into {repo.path}: {problem}")
+
+
+def staged_branches(repos: list[Repo], run_id: str) -> dict[str, dict[str, str]]:
+    """Return {repo key: {suffix: sha}} for what the run has staged so far."""
+    return {repo.key: refs.staged(repo.path, run_id, repo.key) for repo in repos}
 
 
 def delete_staging(repos: list[Repo], run_id: str) -> None:
@@ -272,16 +290,17 @@ def resolve(document: dict, findings: list[Finding], repos: list[Repo],
         target = usable_target(document, repo, finding.same_as)
         related = None if target else related_target(document, repo, finding.same_as)
         branch = finding.branch if repo is not None and (repo.key, finding.branch) in accepted \
-            and not held_by_dismissed(document, repo, finding.branch, target) else None
+            and not held_by_dismissed(document, repo, finding.branch) else None
         resolved.append(Resolved(finding, repo, target, related, branch, stale_ref(repo, target)))
     return resolved
 
 
-def held_by_dismissed(document: dict, repo: Repo, branch: str, joining: dict | None) -> bool:
-    """Tell whether a dismissed item other than the one a finding joins holds the branch name. Such a name isn't
-    imported again, by the rule that a published one follows (R1-53): the finding becomes an item with no change."""
-    return any(item["state"] == "dismissed" and item is not joining
-               for item in loop_state.holders_of(document, repo.key, branch))
+def held_by_dismissed(document: dict, repo: Repo, branch: str) -> bool:
+    """Tell whether a dismissed item holds the branch name. Such a name isn't imported again, by the rule that a
+    published one follows (R1-53): the finding becomes an item with no change, or joins its item without one. That
+    holds for the item the finding joins too (R1-59): it reopens with its change cleared, and no other item then holds
+    the old name back."""
+    return any(item["state"] == "dismissed" for item in loop_state.holders_of(document, repo.key, branch))
 
 
 def accepted_branches(repos: list[Repo], candidates: dict, entries: dict) -> set[tuple[str, str]]:
@@ -461,5 +480,5 @@ def quarantine_unapplied(state_dir: Path, note: dict, repos: list[Repo], staged:
     for (key, branch), sha in candidate_branches(findings_of(note), repos, staged).items():
         repo = next(repo for repo in repos if repo.key == key)
         if branch not in reconcile.published_branches(repo, entries) and not (
-                document is not None and held_by_dismissed(document, repo, branch, None)):
+                document is not None and held_by_dismissed(document, repo, branch)):
             refs.update_refs(repo.path, [f"create {common.quarantine_ref(repo.path, branch)} {sha}"])
