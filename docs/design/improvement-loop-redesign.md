@@ -1787,6 +1787,32 @@ These settle the review notes that touch Release 1 (8, 9 and the parts of 10 abo
 - **R1-28. The listing checks move to `loop/checks.py`**, so the worker and `improve` can share them without importing
   each other.
 
+The first independent review of the build led to these:
+
+- **R1-29. The note is appended before it is applied**, as [6.5](#65-from-notes-to-items) says, so a session never runs
+  twice because applying its note failed. When applying fails, the worker logs why, moves the queued session to
+  `queue/failed/` so it is counted, and turns each branch the note names that passes 6.5's stateless rules into a
+  quarantine ref if it has none. The next load lists those as prepared outside the item list. The finding's text stays
+  in `notes.jsonl`. A worker killed between the two steps loses that run's branch, but not its note.
+- **R1-30. A dismissed item reopens only when its old ref is gone.** When git refuses the ref changes, the dismissed
+  item stays as it is, its ref stays sweepable and unshippable, and the finding becomes a new open item with `related`
+  set to it. Two findings that name the same dismissed item delete its ref once.
+- **R1-31. Only a `shipped` item owns a leftover ref at its own head.** A `gone` item doesn't: when its ref comes back
+  ahead of the base, the ref becomes a new `waiting` item.
+- **R1-32. Ship asks about a dismissal again between the push and the pull request**, and says what had been published
+  when it stopped. When the state can't be read, ship stops before the push, the pull request and the merge.
+- **R1-33. `dismiss` starts the worker after a sweep, as the listing does.** Like the listing, it takes the run lock only
+  when a dismissed item has a ref. Ship rechecks once after it releases the lock, as R1-18 says for the worker.
+- **R1-34. An unparseable `published.json` on a first load stops the worker before it runs Claude**, with the queue left
+  as it is. If it breaks while a session runs, applying the note counts as failed (R1-29).
+- **R1-35. One bad repo or ref never stops the others.** Any error while reading or reconciling a repo leaves its items as
+  they were and lists it as `repo-unreadable`. Ref names are read one per `\n`, and a commit date that can't be
+  converted is no date.
+- **R1-36. `show` prints the whole diff**, with no limit. Lone surrogates in untrusted text are removed with the other
+  unsafe characters.
+- **R1-37. A hand-edited `state.json` with an item of the wrong shape** is refused like one that doesn't parse. A
+  `next_id` that isn't above every id is raised, never reused.
+
 ### Release 2: session selection, read-only
 
 - **Files.** New `loop/sessions.py` (transcript discovery, `scan.json`, activity, repos, commits, attribution,
