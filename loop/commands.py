@@ -44,8 +44,17 @@ def status_of(loaded: loop_state.Loaded) -> dict:
     return loaded.status if loaded.status is not None else loop_state.status_document(loaded)
 
 
+def warn_if_published_unreadable(loaded: loop_state.Loaded) -> None:
+    """Name published.json on stderr when it doesn't parse: nothing was reconciled, so the list may lack a prepared
+    fix, and a first load shows "No items." (R1-39)."""
+    if loaded.published_unreadable:
+        print(loop_state.sanitize(f"improve: {loaded.state / 'published.json'} does not parse, so the list may be "
+                                  "missing fixes; fix or move it away"), file=sys.stderr)
+
+
 def list_items(state: Path, as_json: bool) -> int:
     loaded = reconcile.refresh(state)
+    warn_if_published_unreadable(loaded)
     if loaded.dismissed_refs:
         sweep_and_start(state)
     status = status_of(loaded)
@@ -55,6 +64,7 @@ def list_items(state: Path, as_json: bool) -> int:
 
 def show_item(state: Path, number: int, as_json: bool) -> int:
     loaded = reconcile.refresh(state)
+    warn_if_published_unreadable(loaded)
     item = loop_state.item_numbered(loaded.document, number)
     if item is None:
         print(NO_ITEM.format(number=number), file=sys.stderr)

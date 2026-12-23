@@ -43,7 +43,9 @@ import subprocess  # noqa: E402
 import tempfile  # noqa: E402
 from typing import Collection, Mapping, NamedTuple  # noqa: E402
 
-from loop import commands, common, config as loop_config, reconcile, shiplog, state as loop_state  # noqa: E402
+from loop import (  # noqa: E402
+    commands, common, config as loop_config, listing, reconcile, shiplog, state as loop_state,
+)
 from loop.checks import (  # noqa: E402,F401
     ShipFailure, branch_status, changed_files, deny_regressions, merge_reason, privacy_hits, protected_paths,
     require_no_ci_changes, require_private_text_free, require_regular_manifests, run_inspection, run_step,
@@ -253,9 +255,11 @@ def marketplace_document_problem(path: Path) -> str | None:
 
 def report(repo: Path, branch: str, message: str) -> None:
     """Print one outcome. The repo and branch stay on one line; the message keeps its own line breaks, as a failed
-    test run's output needs."""
+    test run's output needs, and each line after the first is indented, so no line of test output can pass for
+    another branch's outcome (R1-52)."""
     prefix = loop_state.sanitize(f"{repo.name} {branch}: ")
-    print(prefix + loop_state.sanitize(message, multiline=True), flush=True)
+    body = loop_state.sanitize(message, multiline=True).replace("\n", "\n" + listing.INDENT)
+    print(prefix + body, flush=True)
 
 
 def github_repo(repo: Path) -> str:
@@ -872,6 +876,8 @@ def ship_published_without_pr(repo: Path, branch: str, marketplace: Path) -> Out
     if entry.get("pending") and on_origin is None:
         forget_published(repo, branch)
         common.git(repo, "branch", "-D", branch)
+        # A dismissal has deleted the quarantine ref that ship_ready's scan would read, so ask about it first.
+        shiplog.stop_if_dismissed(repo, branch)
         return ship_ready(repo, branch, marketplace)
     if not pushed or on_origin != pushed:
         raise ShipFailure("published branch has no PR")

@@ -15,7 +15,8 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 GUIDE = PLUGIN_ROOT / "docs" / "improvement-loop.md"
 SUPPORTED_PLATFORMS = ("linux", "darwin")
 HELP_WORDS = ("-h", "--help", "help")
-SHIP_HELP_WORDS = ("-h", "--help")
+HELP_FLAGS = ("-h", "--help")
+COMMAND_WORDS = ("show", "dismiss", "ship")
 EXIT_USAGE = 2
 AGENT_REFUSALS = {
     "ship": "run `improve ship` in your own terminal; it pushes, and agent sessions must not push",
@@ -149,7 +150,10 @@ def item_number(command: str, arguments: list[str]) -> int:
     match = ITEM_ID.fullmatch(arguments[0])
     if match is None:
         raise UsageError(f"improve: not an item id: {arguments[0]}")
-    return int(match.group(1))
+    try:
+        return int(match.group(1))
+    except ValueError:  # Python refuses to convert more than 4,300 digits.
+        raise UsageError(f"improve: not an item id: {arguments[0][:40]}...") from None
 
 
 def parse_show(arguments: list[str]) -> Request:
@@ -168,17 +172,18 @@ def parse_dismiss(arguments: list[str]) -> Request:
     number = item_number("dismiss", arguments)
     if len(arguments) > 2:
         raise unknown(arguments[2])
-    return Request("dismiss", number, reason=arguments[1] if len(arguments) == 2 else None)
+    reason = arguments[1] if len(arguments) == 2 else None
+    if reason is not None and reason.startswith("--"):
+        raise unknown(reason)  # A mistyped option must never dismiss anything (R1-47).
+    return Request("dismiss", number, reason=reason)
 
 
 def parse(arguments: list[str]) -> Request:
     """Parse the arguments of `improve`, or raise UsageError naming the first one that isn't part of it."""
     if len(arguments) == 1 and arguments[0] in HELP_WORDS:
         return Request("help")
-    if arguments in (["ship", "-h"], ["ship", "--help"]):
-        return Request("ship-help")
-    if len(arguments) == 2 and arguments[0] in ("show", "dismiss") and arguments[1] in SHIP_HELP_WORDS:
-        return Request("help")
+    if arguments and arguments[0] in (*COMMAND_WORDS, "--json") and any(word in HELP_FLAGS for word in arguments[1:]):
+        return Request("ship-help" if arguments[0] == "ship" else "help")
     if not arguments or arguments == ["--json"]:
         return Request("list", as_json=bool(arguments))
     if arguments[0] == "show":

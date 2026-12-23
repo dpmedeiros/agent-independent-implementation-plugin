@@ -37,6 +37,7 @@ def apply(loaded: loop_state.Loaded) -> bool:
     if entries is None:
         common.log_line(loaded.state, "published.json does not parse; items are left as they are until it does")
         loaded.defer_save = loaded.fresh
+        loaded.published_unreadable = True
         return False
     for repo in loop_config.repos(loaded.settings):
         reconcile_repo(loaded, repo, entries)
@@ -153,9 +154,9 @@ def old_work_is_gone(repo: Repo, item: dict, entries: dict | None) -> bool:
     """Tell whether a dismissed item's old work is really gone, so a finding that repeats it may reopen it (R1-38).
 
     It is gone only when the loop has read every place the work could be: the repo's quarantine refs could be listed and
-    hold none for the item's branch, and published.json parsed and has no entry for it. A repo that can't be read, a
-    ref that is still there and a published.json that is missing, unreadable or names the branch all mean it isn't.
-    An item with no change never prepared anything.
+    hold none for the item's branch, and published.json parsed and has no entry for it. A missing published.json has no
+    entries. A repo that can't be read, a ref that is still there and a published.json that doesn't parse or names the
+    branch all mean it isn't gone. An item with no change never prepared anything.
     """
     change = item.get("change")
     if not isinstance(change, dict):
@@ -238,6 +239,7 @@ def refresh(state_dir) -> loop_state.Loaded:
     results = run_checks(state_dir, due)
     with loop_state.transaction(state_dir) as second:
         second.unreadable, second.dismissed_refs = first.unreadable, first.dismissed_refs
+        second.published_unreadable = first.published_unreadable
         store_checks(second, results)
     return second
 

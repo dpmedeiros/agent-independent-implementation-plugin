@@ -113,8 +113,9 @@ def json_lines(path: Path) -> list[object]:
 
 
 def parse_lines(text: str) -> list[object]:
+    """Parse each line that is JSON. Only a newline ends a line: JSON allows U+2028, U+0085 and the like in a string."""
     parsed = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         try:
             parsed.append(json.loads(line))
         except common.JSON_ERRORS:
@@ -443,7 +444,7 @@ def keep_unapplied_fixes(state: Path, note: dict, workspace: Workspace, staged: 
     """Quarantine what a note that couldn't be applied named. It depends on no state file and the configuration the
     run started with, and never raises: a failure here is logged."""
     try:
-        review.quarantine_unapplied(note, workspace.user_repos, staged)
+        review.quarantine_unapplied(state, note, workspace.user_repos, staged)
     except Exception:  # noqa: BLE001 - this is the last resort; nothing may escape it.
         log_error(state)
 

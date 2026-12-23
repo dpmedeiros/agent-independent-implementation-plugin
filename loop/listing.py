@@ -73,7 +73,8 @@ def session_line(entry: object) -> str:
 
 def head_lines(item: dict) -> list[str]:
     lines = [f"#{item['id']} {loop_state.label(item)} - {clean(loop_state.state_text(item))}"]
-    detail = [("detail", item.get("detail")), ("repo", item.get("repo")), ("source", item.get("source")),
+    detail = [("detail", item.get("detail")), ("repo", item.get("repo")),
+              ("source (reported by the review)", item.get("source")),
               ("count", item.get("count"))]
     lines += [f"{name}: {clean(value)}" for name, value in detail if value not in (None, "")]
     sessions = item.get("sessions") if isinstance(item.get("sessions"), list) else []
@@ -104,7 +105,7 @@ def change_lines(item: dict) -> list[str]:
         lines.append(clean(f"check: {check.get('status')}" + (f" ({check['detail']})" if check.get("detail") else "")))
     tests = change.get("tests") if isinstance(change.get("tests"), dict) else {}
     if tests.get("result"):
-        lines.append(f"tests: {clean(tests['result'])}")
+        lines.append(f"tests (reported by the review): {clean(tests['result'])}")
     return lines
 
 
@@ -129,9 +130,10 @@ def reply_lines(item: dict) -> list[str]:
 def diff_of(item: dict, repo_path: Path | None) -> list[str]:
     """Return the change's diff from the base, whole, or one line saying it can't be read. Read through
     common.inspection_arguments, so no repo configuration runs a program. A cut diff would hide what the user is asked
-    to approve (R1-36), and so would a file git calls binary (R1-46)."""
+    to approve (R1-36), and so would a file git calls binary (R1-46). A control character is shown in a visible form,
+    not removed, so it can't join two lines of code (R1-52)."""
     change = item.get("change")
-    if not isinstance(change, dict) or not loop_state.SAFE_SHA.match(str(change.get("head"))):
+    if not isinstance(change, dict) or not loop_state.SAFE_SHA.fullmatch(str(change.get("head"))):
         return []
     if repo_path is None:
         return ["the change can't be read: its repo is not configured"]
@@ -139,7 +141,7 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
         "diff", "--no-color", "--text", f"{common.BASE_REF}...{change['head']}"))
     if result.returncode != 0:
         return [loop_state.sanitize(f"the change can't be read: {result.stderr.strip() or 'git diff failed'}")]
-    return ["diff:", loop_state.sanitize(result.stdout, True).rstrip()]
+    return ["diff:", loop_state.visible(result.stdout).rstrip()]
 
 
 def show(item: dict, repo_path: Path | None) -> str:

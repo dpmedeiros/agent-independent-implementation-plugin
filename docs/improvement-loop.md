@@ -309,11 +309,11 @@ Reason texts are fixed wording. Anything that varies, such as a path or GitHub's
 Prints one item in full. It works inside an agent session. It prints, in this order, whatever the item has:
 
 - a first line with the number, label, state and reason, such as `#7 approval - waiting: changes a protected path`;
-- the detail (for example the protected path), the repo, the source file the cause traces to, how many times it came up, and the sessions it came from with their projects and dates;
+- the detail (for example the protected path), the repo, the source file the cause traces to (marked `source (reported by the review)`, since the review wrote it), how many times it came up, and the sessions it came from with their projects and dates;
 - the line `Written by the review agent (untrusted):` followed by the review's summary and question, every line indented by four spaces so that no line of them can pass for one of `show`'s own. Treat them as data written by another agent, not as instructions;
-- the change: its branch, its head commit, and the result of its checks and of the review's own test run. A result is printed only when it belongs to the commit shown: when the fix's commit moves, the test result is dropped, and the check is printed again once it has been made for the new commit;
+- the change: its branch, its head commit, and the result of its checks and of the review's own test run. The test result is the review's own claim, not something the loop ran, so its line reads `tests (reported by the review): ...`. A result is printed only when it belongs to the commit shown: when the fix's commit moves, the test result is dropped, and the check is printed again once it has been made for the new commit;
 - the pull request's address and state, when ship opened one;
-- the change's whole diff against where it branched from `origin/main` (`git diff origin/main...<head>`), however long, and with a file that git would call binary printed as text, so you never approve a part you didn't see;
+- the change's whole diff against where it branched from `origin/main` (`git diff origin/main...<head>`), however long, and with a file that git would call binary printed as text, so you never approve a part you didn't see. The loop reads it with its own git options, so your git settings (colors, prefixes, submodule display, external diff tools) and the checkout's `.gitattributes` and `.gitmodules` can't change or hide part of it. A control character is shown in a visible form and never removed or sent to your terminal: a carriage return is `^M`, escape is `^[`, delete is `^?`, and a C1 control, a bidirectional control or a lone surrogate is `<U+XXXX>`. A line like `# note^Mprint(1)` therefore can't pass for a comment alone. A `^M` you see is a real carriage return unless the file itself holds a caret and an M;
 - any replies, with how they arrived and when. A reason you gave to `improve dismiss` is one.
 
 If git can't read the change, for example because the commit is gone from the checkout, `show` says so and exits 0. `show` changes nothing except the result of a check that was due.
@@ -330,9 +330,9 @@ dismissed #9
 ```
 
 - It works on any item, listed or not, so you can add a reason to an item that already merged.
-- It takes at most one reason, so quote a reason with spaces. The reason is kept on the item as a reply and `improve show` prints it. Later reviews don't read it.
+- It takes at most one reason, so quote a reason with spaces. A reason that starts with `--` is a usage error (exit 2) and dismisses nothing, so a mistyped option such as `improve dismiss 9 --json` never takes an item off the list. The reason is kept on the item as a reply and `improve show` prints it. Later reviews don't read it.
 - It leaves an open pull request open and prints its address.
-- A later review that reports the same problem reopens the item only when its old work is really gone: the loop could read the repo, the quarantine ref is absent, and `published.json` has no entry for the branch. Otherwise the item stays dismissed and the finding becomes a new item that points back to it. A branch that ship pushed before you dismissed the item keeps its entry until a ship settles it.
+- A later review that reports the same problem reopens the item only when its old work is really gone: the loop could read the repo, the quarantine ref is absent, and `published.json` has no entry for the branch. Otherwise the item stays dismissed and the finding becomes a new item that points back to it. A branch that ship pushed before you dismissed the item keeps its entry until a ship settles it, and its name is never used again: a later review that names the same branch keeps its finding but not the branch, and ship never publishes under a name that a dismissed item holds, whichever other item holds it too.
 - The item keeps its change, so a worker from before an upgrade that puts the ref back is swept again; see [Sweeping](#improve). Like a listing, it takes the run lock only when a dismissed fix still has a ref, and then starts the worker for queued sessions.
 
 ### `improve --json`
@@ -376,7 +376,7 @@ A configured repo that has no `origin/main`, because it has no origin or was nev
 
 ### `improve --help`
 
-Prints help to standard output and exits 0. `improve -h` and `improve help` do the same. Help starts with `improve - propose and ship fixes to your code`, then gives usage, each command and option, the exit codes, examples, the resolved state directory and where this guide is. `improve show --help` and `improve dismiss --help` print the same help. It changes nothing and works when the loop isn't configured and inside an agent session.
+Prints help to standard output and exits 0. `improve -h` and `improve help` do the same. Help starts with `improve - propose and ship fixes to your code`, then gives usage, each command and option, the exit codes, examples, the resolved state directory and where this guide is. `-h` or `--help` anywhere after `show`, `dismiss`, `ship` or `--json` prints help and does nothing else: `improve dismiss 7 --help`, `improve show 7 --json -h` and `improve dismiss 7 "a reason" --help` print the main help, and a `-h` or `--help` after `ship` prints ship's help. Nothing is dismissed or shipped. It changes nothing and works when the loop isn't configured and inside an agent session.
 
 `improve ship --help` (or `-h`) explains what ship does, in order, which changes you merge yourself, that it must run in your own terminal, and its exit codes. It never ships.
 
@@ -414,7 +414,7 @@ Publishes every prepared fix that you haven't dismissed. It doesn't ask which, s
 
 **Then it sweeps dismissed fixes, and settles pushed branches**, so an earlier merge is bumped before a newer one (see [Running ship again](#running-ship-again)), **and handles each ready branch in order:**
 
-1. **Scan.** It scans the branch name, its commits and the committer identity for private text, and refuses a branch that adds, modifies, deletes or renames anything under `.github/`. This happens before any `gh` call names the branch. It also refuses a branch whose `plugin.json` or `.claude-plugin/plugin.json` isn't a regular file (a symbolic link, for example), because ship writes the manifests as it settles the version, and it never follows a link when it does: `failed: ... is not a regular file in the branch`.
+1. **Scan.** It scans the branch name, its commits and the committer identity for private text, and refuses a branch that adds, modifies, deletes or renames anything under `.github/`, or puts a link or file named `.github` there, in any letter case. This happens before any `gh` call names the branch. It also refuses a branch whose `plugin.json` or `.claude-plugin/plugin.json` isn't a regular file (a symbolic link, for example), because ship writes the manifests as it settles the version, and it never follows a link when it does: `failed: ... is not a regular file in the branch`.
 2. **Prepare.** It creates the branch in your checkout from its quarantine ref. In a temporary worktree it rebases the branch onto `origin/main`. If `origin/main` released a version meanwhile, it moves the branch to the next patch version above it. It checks that both manifests agree and are above `origin/main`'s.
 3. **Test.** It runs the branch's tests inside an [OS sandbox](#the-ship-test-sandbox), when the repo has a `tests/` folder. With the Python the installer recorded, it runs `python -B -m unittest discover -s tests` and the same with `-p "*_test.py"`. A run that finds no tests passes, and each run is limited to 30 minutes. This sandboxed run is the merge gate; the headless session's own test runs are advisory.
 4. **Scan again, then push.** It scans again, records the branch in `published.json` as pending, pushes it without tags, and clears the pending flag. The push never replaces a same-named branch already on the origin: it fails unless your branch fast-forwards it.
@@ -439,14 +439,14 @@ When ship finishes, it sweeps once more after it lets go of the lock, in case yo
 
 A branch with no item records nothing. A dismissed item stays dismissed whatever ship does. Ship asks whether the item was dismissed before it runs the branch's tests, again before the push, between the push and the pull request, and before the merge, and stops when it was; a dismissed branch's tests never run. It says what had been published: `skipped: dismissed while it shipped; nothing was published`, or that the branch is pushed to origin with no pull request, or that the pull request is open and stays unmerged. If the items can't be read at one of those points, ship stops there too, with a `failed:` line that says so, and the next `improve ship` settles what was published. A dismissal doesn't stop a ship after the merge, so a merged fix still gets its marketplace step.
 
-Each branch prints `<repo> <branch>: <outcome>`, with control characters removed. An outcome can continue on the lines after it, with their line breaks kept: a test failure adds the end of the test output, and a failed rebase or push quotes git's own message, which often takes several lines. Some examples:
+Each branch prints `<repo> <branch>: <outcome>`, with control characters removed. An outcome can continue on the lines after it, with their line breaks kept and each indented by four spaces: a test failure adds the end of the test output, and a failed rebase or push quotes git's own message, which often takes several lines. The indent means no line of that output can pass for another branch's outcome line. Some examples:
 
 ```
 agent-foo-plugin auto-improve/agent-foo-plugin-20261222153012: merged https://github.com/you/agent-foo-plugin/pull/41; marketplace committed and pushed: Ship foo 0.4.8
 agent-bar-plugin auto-improve/agent-bar-plugin-20261221094455: awaiting manual merge: https://github.com/you/agent-bar-plugin/pull/17; reason: changes an agent definition agents/reviewer.md; the change needs a manual merge
 agent-foo-plugin auto-improve/agent-foo-plugin-20261220101500: failed: tests failed: -m unittest discover -s tests
-FAIL: test_gate (tests.test_gate.GateTest.test_gate)
-...
+    FAIL: test_gate (tests.test_gate.GateTest.test_gate)
+    ...
 agent-baz-plugin auto-improve/agent-baz-plugin-20261219170000: failed: blocked: privacy (<what the scan found>)
 ```
 
@@ -469,17 +469,17 @@ Some changes get a pull request that you merge yourself, because they could chan
 
 | Rule | Example reason |
 | --- | --- |
-| Any change to the guard hooks `hooks/shell_guard.py`, `hooks/read_gate.py` or `hooks/gate_rules.py` | `changes guard hook hooks/shell_guard.py` |
+| Any change to the guard hooks `hooks/shell_guard.py`, `hooks/read_gate.py` or `hooks/gate_rules.py`, wherever they sit | `changes guard hook hooks/shell_guard.py` |
 | The loop's own files: `hooks/hooks.json`, `hooks/hook_end.py`, `hooks/hook_start.py`, anything under `loop/`, and the setup skill (under `claude/skills/improvement-loop-setup/`, or its former place `skills/improvement-loop-setup/`). A rename out of either place counts too. | `changes the improvement loop's own file loop/improve.py` |
 | Anything under `hooks/`, or a file named `.mcp.json` or `.lsp.json` | `changes a hook, MCP or LSP registration hooks/record.py` |
 | Anything under `agents/` or `codex/agents/` | `changes an agent definition agents/reviewer.md` |
-| A deleted test file | `deletes test file tests/test_gate.py` |
+| A deleted test file, a test file whose type changes (a link put in its place), or a test file renamed or moved to where it would not run, such as `tests/test_gate.py` to `checks/gate_old.py` or to `tests/helper.py`. A test renamed to another test name in the same place still merges by itself. | `deletes test file tests/test_gate.py`, `changes the type of test file tests/test_gate.py`, `renames test file tests/test_gate.py to checks/gate_old.py, where it would not run` |
 | A file that the base manifest registers under `hooks`, `mcpServers` or `lspServers` | `changes <path>, which the base manifest registers` |
 | A change in the parsed value of any key of `plugin.json` or `.claude-plugin/plugin.json` other than `name`, `version`, `description`, `author`, `homepage`, `repository`, `license` and `keywords`, such as `hooks`, `agents`, `mcpServers` or `lspServers`. The loop compares what the manifest means at `origin/main` and at the branch, not how its lines read, so an escaped key name or a reordered object changes nothing. | `changes hooks in plugin.json, which can add something Claude Code loads or runs` |
 | A manifest that is not a regular file, or that doesn't parse as a JSON object (an unfinished file, a key named twice, nesting too deep to read) | `plugin.json is not a regular file`, `plugin.json does not parse as a JSON object, so its changes can't be checked` |
-| A removed line that contains `deny`, in any file, including one git would call binary, or a JSON `deny` value that loses an entry | `removes a deny line: ...`, `weakens a deny rule in <file>` |
+| A removed line that contains `deny`, in any file, including one git would call binary, or a JSON `deny` value that loses an entry. A JSON file that holds a `deny` value counts as weakened when the branch deletes it, renames it (nothing reads a settings file under another name), or replaces it with a file that doesn't parse. A changed JSON file that doesn't parse at `origin/main` (a key named twice, a comment) can't be compared, so it counts when its text mentions `deny` at all. | `removes a deny line: ...`, `weakens a deny rule in <file>` |
 
-Renames are detected, so moving a protected file away still counts as changing it. A diff is read by its structure and split at newlines only, so a changed line that starts with `--` or holds an unusual line separator can't pass for a header or hide a line. A version bump with a skill edit, which changes none of those keys, still merges by itself. A branch you merge yourself still gets its tests run and its version checked before ship pushes it, except one with a linked manifest, which ship refuses.
+Renames are detected, so moving a protected file away still counts as changing it, and both sides of a rename are checked against every rule above. A path is compared whatever its letter case (`Hooks/hooks.json`, `.MCP.json` and `.GitHub/` count like the lower-case names, since a case-insensitive file system treats them alike). A changed path that is a protected directory, or a parent of one, also counts: a symbolic link, a submodule or a file put in the place of `hooks/`, `agents/`, `codex/agents/` (or `codex/`), `loop/`, a setup skill's directory (or `claude/skills/` or `claude/`) or a path the base manifest registers replaces everything under it. For `.github/`, which blocks instead of needing a manual merge, the same rules apply. The loop reads paths with its own git options, so your `core.quotePath` setting can't leave a quote on a name and hide its path. A diff is read by its structure and split at newlines only, so a changed line that starts with `--` or holds an unusual line separator can't pass for a header or hide a line. A version bump with a skill edit, which changes none of those keys, still merges by itself. A branch you merge yourself still gets its tests run and its version checked before ship pushes it, except one with a linked manifest, which ship refuses.
 
 #### Ship's exit codes
 
@@ -626,7 +626,7 @@ The prompt adds rules the sandbox can't enforce, and you should treat them as in
 
 - **Before.** It creates a fresh run directory and clones each configured repo into it from `https://github.com/<owner>/<name>.git`. Each clone gets the `user.name` and `user.email` that git reports for your checkout. It holds no branch an earlier run prepared. A repo with no origin or no identity, or whose clone fails, is logged in `logs/worker.log` and skipped for this run.
 - **After.** It kills the session's process group, checks the session's note and appends it to `notes.jsonl` first. It then imports only the branch the note names, into the checkout the note's `target` names: it fetches the branch into a hidden staging ref (only a branch the note names, with a plain ASCII name that starts with `auto-improve/<repo key>-`; no other branch of the clone is fetched), runs the privacy, `.github/` and manual-merge checks on it, and moves it to its quarantine ref in the same step that records the item, so a listing never sees a ref without its item. Any other branch in the clones, and a branch the note names wrongly, is discarded. It deletes the run directory.
-- **When the note can't be applied.** Something may break between the note and the items: `config.toml` or `published.json` stops parsing, the state directory can't be written. The worker logs the traceback in `logs/worker.log`, moves the session to `queue/failed/` so it counts as a failed run, and never reviews it again. It also keeps the branch the note names, if the branch passes the rules that need no state, as a quarantine ref (never replacing one that exists). The next `improve` lists it as `prepared outside the item list`; the finding's text stays in `notes.jsonl`. A worker killed between the two steps loses that run's branch, but not its note.
+- **When the note can't be applied.** Something may break between the note and the items: `config.toml` or `published.json` stops parsing, the state directory can't be written. The worker logs the traceback in `logs/worker.log`, moves the session to `queue/failed/` so it counts as a failed run, and never reviews it again. It also keeps the branch the note names, if the branch passes the rules that need no state, as a quarantine ref (never replacing one that exists, and never for a name that has an entry in `published.json`). The next `improve` lists it as `prepared outside the item list`; the finding's text stays in `notes.jsonl`. A worker killed between the two steps loses that run's branch, but not its note.
 - **Never.** The worker never pushes and never calls a GitHub write API. Neither `improve` nor the `SessionStart` hook runs git inside a run directory.
 
 ### How the fix is written
@@ -635,7 +635,7 @@ The subagent that prepares a fix follows this plugin's [`skill-authoring`](../sk
 
 ### Which branch gets the fix
 
-Every fix goes on a new branch, `auto-improve/<repo>-<UTC time>`, such as `auto-improve/agent-foo-plugin-20261222153012`, made from `origin/main`. The session never reuses or adds to another branch, so one branch holds one fix and one item has one branch. The loop treats a branch the note doesn't name as discarded. If the same problem comes up again, it makes a second item, which you can dismiss.
+Every fix goes on a new branch, `auto-improve/<repo>-<UTC time>`, such as `auto-improve/agent-foo-plugin-20261222153012`, made from `origin/main`. The session never reuses or adds to another branch, so one branch holds one fix and one item has one branch. The loop treats a branch the note doesn't name as discarded. A branch name is used once: a note that names a branch with an entry in `published.json` is applied without the branch, so a name that was pushed never ships a second, different commit. If the same problem comes up again, it makes a second item, which you can dismiss.
 
 ## Where the loop keeps things
 
@@ -781,7 +781,7 @@ Ship checks that the sandbox can run the test interpreter and `git` before any t
 
 ### How ship runs git
 
-Every git command that `improve` and the worker run has repo hooks and fsmonitor turned off. Every diff or log of branch content also ignores external diff tools, textconv filters, signature display and prefix settings. That keeps repo configuration from running a program through those routes during a ship.
+Every git command that `improve` and the worker run has repo hooks and fsmonitor turned off. Every diff or log of branch content, which includes each check and `improve show`, also sets its own options: no external diff tools or textconv filters, no signature display, no colors, no mailmap (so a `.mailmap` can't show a private author address as another), the standard `a/` and `b/` prefixes, paths always quoted, submodule changes always shown (a submodule marked `ignore = all` hides nothing) and UTF-8 output. Your git settings and the checkout's files therefore can't run a program, change what is checked, or hide part of what `show` prints.
 
 ## Troubleshooting
 
@@ -812,6 +812,7 @@ Every git command that `improve` and the worker run has repo hooks and fsmonitor
 | No reviews seem to happen | Check that the session had two user turns and wasn't run under a temporary directory. Look in `queue/` for waiting items and in `logs/hook_end.log` and `logs/worker.log` for errors. If the `SessionStart` hook warns about Python, make `python3` on `PATH` version 3.11 or later. |
 | `N loop run(s) failed — see ...` | Read the newest files in `logs/`. A `failed` note in `notes.jsonl` names the cause, such as `no valid note` or `sandbox not working: bwrap failed (...)`. A session whose note couldn't be applied counts here too: `logs/worker.log` holds the traceback, and the branch it made is listed as `prepared outside the item list`. |
 | `published.json does not parse` in `logs/worker.log`, or `cannot ship: ...published.json does not parse` | Fix the file, or move it away if you know no pushed branch needs it. Until it parses, the loop leaves its items as they are, the worker starts no review (the queue waits), and ship pushes nothing and leaves the file alone. |
+| `improve: ...published.json does not parse, so the list may be missing fixes` on standard error, with `No items.` or a short list | The same file, seen from a listing or `show`. Nothing was reconciled: a prepared fix may be missing from the list until the file parses. Fix it or move it away. |
 | `failed: ... is not a regular file in the branch` | The fix's `plugin.json` or `.claude-plugin/plugin.json` is a link or another kind of entry. Ship won't write through it. Read the change with `improve show`, then dismiss it or merge it yourself. |
 | `skipped: dismissed while it shipped; ...` | You dismissed the item while ship ran. The line says what had been published. A branch pushed with no pull request stays on the origin, and ship keeps reporting it. To drop it, delete the origin branch with `git -C <your checkout> push origin --delete <branch>`, then follow [the repair below](#repairing-published-branch-has-no-pr). |
 | `N repo(s) skipped — see ...` | `logs/worker.log` says why: no readable origin, git identity not set in the repo, or a failed clone. |

@@ -48,12 +48,20 @@ NO_PUSH_CONFIG = (
 # Test-only: set to exactly "1", it lets the acceptance tests keep state under $TMPDIR. Users never set it, and the
 # worker removes it from the agent's environment.
 ALLOW_TEMP_STATE = "IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"
-# Extra settings and flags for a diff or log that reads branch content, so repo configuration can't run a program,
-# hide a signature check or change the a/ and b/ prefixes that the manual-merge rules parse.
+# Settings and flags for every diff or log that a check or `show` relies on (R1-51), so neither the user's git
+# settings nor the checkout's files can run a program, hide a change, or change how paths and lines are written: the
+# quoting of paths, the a/ and b/ prefixes, colors, a submodule's change, signatures, mailmaps and the output encoding.
 INSPECTION_OVERRIDES = (
-    "-c", "log.showSignature=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
+    "-c", "core.quotePath=true", "-c", "color.ui=never", "-c", "log.showSignature=false", "-c", "log.mailmap=false",
+    "-c", "log.decorate=no", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
+    "-c", "diff.ignoreSubmodules=none", "-c", "diff.submodule=short", "-c", "i18n.logOutputEncoding=UTF-8",
 )
-INSPECTION_FLAGS = ("--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
+INSPECTION_FLAGS = (
+    "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none", "--submodule=short",
+    "--src-prefix=a/", "--dst-prefix=b/",
+)
+# Only `log` has a mailmap: a .mailmap in the checkout could otherwise show a private author address as another.
+LOG_FLAGS = ("--no-mailmap",)
 # Claude Code's sandbox needs these on Linux; macOS needs nothing extra.
 LINUX_SANDBOX_TOOLS = ("bwrap", "socat")
 SANDBOX_CHECK_SECONDS = 30
@@ -203,7 +211,8 @@ def git(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = Tr
 def inspection_arguments(subcommand: str, *arguments: str) -> list[str]:
     """Return the arguments after `git -C <repo>` for a diff or log of branch content: HARDENING and
     INSPECTION_OVERRIDES, the subcommand, INSPECTION_FLAGS, then the caller's arguments."""
-    return [*HARDENING, *INSPECTION_OVERRIDES, subcommand, *INSPECTION_FLAGS, *arguments]
+    log_flags = LOG_FLAGS if subcommand == "log" else ()
+    return [*HARDENING, *INSPECTION_OVERRIDES, subcommand, *INSPECTION_FLAGS, *log_flags, *arguments]
 
 
 def is_directory(path: Path) -> bool:

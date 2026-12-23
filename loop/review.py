@@ -276,14 +276,18 @@ def resolve(document: dict, findings: list[Finding], repos: list[Repo],
     return resolved
 
 
-def accepted_branches(repos: list[Repo], candidates: dict) -> set[tuple[str, str]]:
-    """Keep the candidates that have no quarantine ref yet, in a repo whose refs could be listed."""
+def accepted_branches(repos: list[Repo], candidates: dict, entries: dict) -> set[tuple[str, str]]:
+    """Keep the candidates that have no quarantine ref yet, in a repo whose refs could be listed, and whose name has no
+    published.json entry: a name that was pushed is used once (R1-48)."""
     present = {}
+    published = {}
     for repo in repos:
         listing = refs.listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/")
         present[repo.key] = None if listing is None else set(listing)
+        published[repo.key] = reconcile.published_branches(repo, entries)
     return {(key, branch) for (key, branch) in candidates
-            if present.get(key) is not None and branch.removeprefix(common.LOOP_BRANCH_PREFIX) not in present[key]}
+            if present.get(key) is not None and branch.removeprefix(common.LOOP_BRANCH_PREFIX) not in present[key]
+            and branch not in published[key]}
 
 
 def ref_commands(resolved: list[Resolved], candidates: dict) -> dict[str, tuple[Repo, list[str]]]:
@@ -417,17 +421,26 @@ def apply_note(state_dir: Path, note: dict, session: SessionInfo, staged: dict[s
         if not published_readable:
             raise loop_state.StateFileError(f"{state_dir / 'published.json'} does not parse; fix or move it away")
         repos = loop_config.repos(loaded.settings)
-        accepted = accepted_branches(repos, candidates)
+        accepted = accepted_branches(repos, candidates, common.published_state(state_dir) or {})
         resolved = resolve(loaded.document, findings, repos, accepted)
         imported = run_transactions(state_dir, ref_commands(resolved, candidates))
         apply_resolved(loaded, resolved, session, inspected, tests, imported)
 
 
-def quarantine_unapplied(note: dict, repos: list[Repo], staged: dict[str, dict[str, str]]) -> None:
+def quarantine_unapplied(state_dir: Path, note: dict, repos: list[Repo], staged: dict[str, dict[str, str]]) -> None:
     """Keep the work of a note that couldn't be applied (R1-29): give each branch it names that passes the rules of
     6.5 that need no state a quarantine ref, if it has none. Each ref is its own transaction, and `create` fails for a
     ref that exists, so nothing is replaced. The next load lists the refs as prepared outside the item list. It reads
-    no state file and no configuration, only what the worker already holds."""
+    no state.json and no configuration, only what the worker already holds and published.json: a branch name with an
+    entry there is never imported (R1-48). A published.json that doesn't parse (R1-34) can't say which names were
+    used, so the branches are kept as R1-29 says; a ref for a name that a dismissed item still holds is swept at the
+    next load, and ship never publishes under a name a dismissed item holds."""
+    entries = common.published_state(state_dir)
+    if entries is None:
+        common.log_line(state_dir, "published.json does not parse; the unapplied note's branches were kept without "
+                                   "checking it for names already pushed")
+        entries = {}
     for (key, branch), sha in candidate_branches(findings_of(note), repos, staged).items():
         repo = next(repo for repo in repos if repo.key == key)
-        refs.update_refs(repo.path, [f"create {common.quarantine_ref(repo.path, branch)} {sha}"])
+        if branch not in reconcile.published_branches(repo, entries):
+            refs.update_refs(repo.path, [f"create {common.quarantine_ref(repo.path, branch)} {sha}"])

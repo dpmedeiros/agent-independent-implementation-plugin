@@ -1,6 +1,5 @@
 """The privacy scan and the manual-merge rules that gate `improve ship`."""
 
-import ast
 import re
 from typing import Iterable
 
@@ -26,13 +25,17 @@ CREDENTIALS = (
 WORD_CHARACTER = "[A-Za-z0-9_-]"
 
 GUARD_HOOKS = ("hooks/shell_guard.py", "hooks/read_gate.py", "hooks/gate_rules.py")
+# A guard hook can sit under any plugin directory, so a path that ends this way, or a link or submodule named for its
+# directory, counts wherever it is.
+GUARD_DIRECTORY_NAME = "hooks"
 LOOP_FILES = ("hooks/hooks.json", "hooks/hook_end.py", "hooks/hook_start.py")
 LOOP_DIRECTORIES = ("loop/", "skills/improvement-loop-setup/", "claude/skills/improvement-loop-setup/")
 HOOKS_DIRECTORY = "hooks/"
 AGENT_DIRECTORIES = ("agents/", "codex/agents/")
 CI_DIRECTORY = ".github/"
-MCP_FILE = ".mcp.json"
-LSP_FILE = ".lsp.json"
+REGISTRATION_FILES = (".mcp.json", ".lsp.json")
+C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
+OCTAL_DIGITS = "01234567"
 
 
 def scan(text: str, extra_terms: list[str]) -> list[str]:
@@ -79,13 +82,33 @@ def parse_name_status(text: str) -> list[tuple[str, str]]:
 
 
 def unquote_path(path: str) -> str:
-    """Decode a path git C-quoted because it holds a quote, backslash, control or non-ASCII character."""
+    """Decode a path git C-quoted because it holds a quote, backslash, control or non-ASCII character.
+
+    Git writes a quoted name as C escapes and octal bytes, and leaves a non-ASCII character as it is when
+    core.quotePath is false: both decode here, so a user's setting can't leave a quote on a name and hide its path.
+    """
     if len(path) < 2 or not (path.startswith('"') and path.endswith('"')):
         return path
-    try:
-        return ast.literal_eval("b" + path).decode("utf-8", errors="replace")
-    except (SyntaxError, ValueError):
-        return path
+    body, decoded, index = path[1:-1], bytearray(), 0
+    while index < len(body):
+        step, byte = escape_at(body, index)
+        decoded += byte if byte is not None else body[index].encode("utf-8", errors="replace")
+        index += step
+    return decoded.decode("utf-8", errors="replace")
+
+
+def escape_at(body: str, index: int) -> tuple[int, bytes | None]:
+    """Return how many characters the escape at body[index] takes and the byte it stands for, or (1, None) for a
+    character that is not part of one."""
+    if body[index] != "\\" or index + 1 >= len(body):
+        return 1, None
+    named = C_ESCAPES.get(body[index + 1])
+    if named is not None:
+        return 2, bytes([named])
+    digits = body[index + 1:index + 4]
+    if len(digits) == 3 and digits[0] in "0123" and all(digit in OCTAL_DIGITS for digit in digits):
+        return 4, bytes([int(digits, 8)])
+    return 1, None
 
 
 def manual_merge_reason(
@@ -94,35 +117,87 @@ def manual_merge_reason(
 ) -> str | None:
     """Return why a change must be merged by hand, or None when it may merge automatically.
 
-    `changed` holds (status, path) pairs from `parse_name_status`. `protected_paths` are the paths the base
-    manifests register under hooks, mcpServers or lspServers; one ending in "/" protects everything under it.
-    `deny_regressions` are the changed JSON files where a deny value lost an entry, which the caller computes. The
+    `changed` holds (status, path) pairs from `parse_name_status`, a rename's two sides included. `protected_paths` are
+    the paths the base manifests register under hooks, mcpServers or lspServers; one ending in "/" protects everything
+    under it. `deny_regressions` are the changed JSON files where a deny value was lost, which the caller computes. The
     caller also reads the manifests' own changes, which need parsing and so aren't judged here.
     """
     protected = [path.removeprefix("./") for path in protected_paths if path.removeprefix("./")]
     for status, path in changed:
-        reason = path_reason(status, path) or protected_path_reason(path.removeprefix("./"), protected)
+        reason = path_reason(status, path) or protected_path_reason(path, protected)
         if reason:
             return reason
     regressions = list(deny_regressions)
     if regressions:
         return f"weakens a deny rule in {regressions[0]}"
-    return removed_deny_reason(diff_text)
+    return lost_test_reason(changed) or removed_deny_reason(diff_text)
+
+
+def folded(path: str) -> str:
+    """Return a path as protected names are compared: without a leading "./", and in the letter case a
+    case-insensitive file system treats alike, so `Hooks/` is `hooks/` there."""
+    return path.removeprefix("./").casefold()
+
+
+def is_at(path: str, target: str) -> bool:
+    """Tell whether a changed path is the target (a file, or a directory written with a trailing "/"), lies under it,
+    or is a parent of it. A link or a submodule put where a protected directory was is a changed path that is that
+    directory or one of its parents, and replaces everything under it."""
+    changed, wanted = folded(path), folded(target).rstrip("/")
+    return changed == wanted or changed.startswith(wanted + "/") or wanted.startswith(changed + "/")
+
+
+def is_guard_hook(path: str) -> bool:
+    name = folded(path).rsplit("/", 1)[-1]
+    return folded(path).endswith(GUARD_HOOKS) or name == GUARD_DIRECTORY_NAME
+
+
+def is_registration(path: str) -> bool:
+    return is_at(path, HOOKS_DIRECTORY) or folded(path).rsplit("/", 1)[-1] in REGISTRATION_FILES
 
 
 def path_reason(status: str, path: str) -> str | None:
-    name = path.rsplit("/", 1)[-1]
-    if path.endswith(GUARD_HOOKS):
+    """Return why a change to one path needs a manual merge, or None. This and is_loop_file are the only places that
+    decide whether a path is protected, so a path is protected in every rule list or in none."""
+    if is_guard_hook(path):
         return f"changes guard hook {path}"
-    if path in LOOP_FILES or path.startswith(LOOP_DIRECTORIES):
+    if is_loop_file(path):
         return f"changes the improvement loop's own file {path}"
-    if path.startswith(HOOKS_DIRECTORY) or name in (MCP_FILE, LSP_FILE):
+    if is_registration(path):
         return f"changes a hook, MCP or LSP registration {path}"
-    if path.startswith(AGENT_DIRECTORIES):
+    if any(is_at(path, directory) for directory in AGENT_DIRECTORIES):
         return f"changes an agent definition {path}"
     if status == "D" and is_test_file(path):
         return f"deletes test file {path}"
+    if status.startswith("T") and is_test_file(path):
+        return f"changes the type of test file {path}"
     return None
+
+
+def paired_paths(changed: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Pair each changed path with the path it had in base: a rename's source and destination arrive as consecutive
+    entries with the same R status; every other path keeps its name."""
+    pairs, index = [], 0
+    while index < len(changed):
+        status, path = changed[index]
+        renamed = status.startswith("R") and index + 1 < len(changed) and changed[index + 1][0] == status
+        pairs.append((path, changed[index + 1][1]) if renamed else (path, path))
+        index += 2 if renamed else 1
+    return pairs
+
+
+def lost_test_reason(changed: list[tuple[str, str]]) -> str | None:
+    """Return a reason when a rename takes a test file where it would no longer run: a test moved out of the tests
+    directory, or to a name the test runner doesn't pick up. A rename that stays a test is not one."""
+    for source, destination in paired_paths(changed):
+        if source != destination and is_test_file(source) and not keeps_test(source, destination):
+            return f"renames test file {source} to {destination}, where it would not run"
+    return None
+
+
+def keeps_test(source: str, destination: str) -> bool:
+    return (is_test_file(destination) and (is_under_tests(destination) or not is_under_tests(source))
+            and (is_test_name(destination) or not is_test_name(source)))
 
 
 def ci_path(changed: list[tuple[str, str]]) -> str | None:
@@ -130,11 +205,7 @@ def ci_path(changed: list[tuple[str, str]]) -> str | None:
 
     `changed` holds (status, path) pairs from `parse_name_status`, which lists a rename's source too.
     """
-    for _status, path in changed:
-        name = path.removeprefix("./")
-        if name == CI_DIRECTORY.rstrip("/") or name.startswith(CI_DIRECTORY):
-            return path
-    return None
+    return next((path for _status, path in changed if is_at(path, CI_DIRECTORY)), None)
 
 
 def ci_block_reason(changed: list[tuple[str, str]]) -> str | None:
@@ -153,25 +224,33 @@ def touches_loop_files(changed: list[tuple[str, str]]) -> bool:
     Only GitHub merges such a change. Unlike `manual_merge_reason`, which reports the first rule that matches, this
     looks at every path.
     """
-    return any(is_loop_file(path.removeprefix("./")) for _status, path in changed)
+    return any(is_loop_file(path) for _status, path in changed)
 
 
 def is_loop_file(path: str) -> bool:
-    return path.endswith(GUARD_HOOKS) or path in LOOP_FILES or path.startswith(LOOP_DIRECTORIES)
+    """Tell whether a path is one of the plugin's own loop or guard files, or a link or submodule that replaces some."""
+    return is_guard_hook(path) or any(is_at(path, target) for target in (*LOOP_FILES, *LOOP_DIRECTORIES))
 
 
 def protected_path_reason(path: str, protected: list[str]) -> str | None:
-    """Return a reason when the path is, or lies under a directory that is, registered by the base manifests."""
+    """Return a reason when the path is, lies under, or is a parent of a path the base manifests register."""
     for registered in protected:
-        if path == registered.rstrip("/") or (registered.endswith("/") and path.startswith(registered)):
+        if is_at(path, registered):
             return f"changes {path}, which the base manifest registers"
     return None
 
 
-def is_test_file(path: str) -> bool:
+def is_under_tests(path: str) -> bool:
+    return path.startswith("tests/") or "/tests/" in path
+
+
+def is_test_name(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
-    under_tests = path.startswith("tests/") or "/tests/" in path
-    return under_tests or (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py")
+    return (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py")
+
+
+def is_test_file(path: str) -> bool:
+    return is_under_tests(path) or is_test_name(path)
 
 
 def removed_deny_reason(diff_text: str) -> str | None:

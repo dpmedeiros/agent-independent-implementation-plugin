@@ -225,27 +225,26 @@ def as_directory(checkout: Path, base: str, path: str) -> str:
 
 
 def deny_regressions(checkout: Path, base: str, head: str, changed: list[tuple[str, str]]) -> list[str]:
-    """Return the changed JSON files, present in base and head, where a key containing "deny" lost something.
+    """Return the changed JSON files in base that held a deny rule and may no longer: one that lost a deny value,
+    was deleted or renamed, or can't be read at either commit (R1-49).
 
-    A renamed file's base JSON comes from its source path.
+    A renamed file's base JSON comes from its source path. A rename or a deletion drops every rule of the file, since
+    nothing reads a settings file under another name. A base file that doesn't parse can't be compared, so it counts
+    when its text mentions "deny" at all.
     """
-    pairs = dict.fromkeys(pair for pair in base_and_head_paths(changed) if pair[1].endswith(".json"))
-    return [
-        head_path for base_path, head_path in pairs
-        if weakens_deny(json_at(checkout, base, base_path), json_at(checkout, head, head_path))
-    ]
+    pairs = dict.fromkeys(pair for pair in privacy.paired_paths(changed) if pair[0].endswith(".json"))
+    return [base_path for base_path, head_path in pairs if weakens_deny_at(checkout, base, head, base_path, head_path)]
 
 
-def base_and_head_paths(changed: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Pair each changed path with the path it had in base: a rename's source and destination arrive as consecutive
-    entries with the same R status; every other path keeps its name."""
-    pairs, index = [], 0
-    while index < len(changed):
-        status, path = changed[index]
-        renamed = status.startswith("R") and index + 1 < len(changed) and changed[index + 1][0] == status
-        pairs.append((path, changed[index + 1][1]) if renamed else (path, path))
-        index += 2 if renamed else 1
-    return pairs
+def weakens_deny_at(checkout: Path, base: str, head: str, base_path: str, head_path: str) -> bool:
+    before = json_at(checkout, base, base_path)
+    if before is MISSING:
+        return False
+    if before is UNREADABLE:
+        return "deny" in (common.git_output(checkout, "cat-file", "-p", f"{base}:{base_path}") or "").lower()
+    if not deny_values(before):
+        return False
+    return base_path != head_path or weakens_deny(before, json_at(checkout, head, head_path))
 
 
 def json_at(checkout: Path, ref: str, path: str) -> object:
@@ -269,8 +268,8 @@ def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
 
 
 def weakens_deny(base: object, head: object) -> bool:
-    """Tell whether head drops part of any deny value in base. An unreadable head drops everything."""
-    if base is MISSING or base is UNREADABLE or head is MISSING:
+    """Tell whether head drops part of any deny value in base. A head that is missing or unreadable drops everything."""
+    if base is MISSING or base is UNREADABLE:
         return False
     return any(not covers(value_at(head, path), value) for path, value in deny_values(base))
 

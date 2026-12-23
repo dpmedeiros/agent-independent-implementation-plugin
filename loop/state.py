@@ -97,6 +97,20 @@ def sanitize(text: object, multiline: bool = False) -> str:
     return cleaned if multiline else WHITESPACE_RUNS.sub(" ", cleaned)
 
 
+def visible(text: object) -> str:
+    """Return a multiline text with each character `sanitize` would remove written as a form a terminal shows: a
+    control as caret notation (a carriage return as ^M, escape as ^[, delete as ^?) and any other as <U+XXXX>. A diff
+    keeps its meaning this way: `# note<CR>print()` can't pass for one comment (R1-52)."""
+    return UNSAFE_CHARACTERS.sub(visible_form, str(text))
+
+
+def visible_form(match: re.Match) -> str:
+    code = ord(match.group())
+    if code < 0x20:
+        return "^" + chr(code ^ 0x40)
+    return "^?" if code == 0x7F else f"<U+{code:04X}>"
+
+
 def local_time(stamp: object) -> str:
     """Return an ISO time as `YYYY-MM-DD HH:MM` in the local time zone, or "unknown time" when it isn't one."""
     try:
@@ -203,11 +217,16 @@ def owns(item: dict, sha: str | None) -> bool:
     return item.get("reason") == "shipped" and sha is not None and item["change"].get("head") == sha
 
 
-def owner_of(document: dict, repo_key: str, branch: str, sha: str | None = None) -> dict | None:
-    """Return the item that holds a repo's branch: an unfinished one before a dismissed one, the newest of those."""
-    held = [item for item in all_items(document)
+def holders_of(document: dict, repo_key: str, branch: str, sha: str | None = None) -> list[dict]:
+    """Return the items that hold a repo's branch, in id order."""
+    return [item for item in all_items(document)
             if item.get("repo") == repo_key and isinstance(item.get("change"), dict)
             and item["change"].get("branch") == branch and owns(item, sha)]
+
+
+def owner_of(document: dict, repo_key: str, branch: str, sha: str | None = None) -> dict | None:
+    """Return the item that holds a repo's branch: an unfinished one before a dismissed one, the newest of those."""
+    held = holders_of(document, repo_key, branch, sha)
     return min(held, key=lambda item: (item.get("state") == "dismissed", -item["id"]), default=None)
 
 
@@ -378,6 +397,7 @@ class Loaded:
         self.original = original
         self.unreadable: list[str] = []
         self.dismissed_refs: list = []
+        self.published_unreadable = False
         self.status: dict | None = None
         self.defer_status = False
         self.defer_save = False
@@ -567,10 +587,11 @@ def finished_sessions(state: Path, document: dict) -> list[dict]:
 def common_notes(state: Path) -> list[dict]:
     """Return the notes of notes.jsonl that name a session safe to show, in file order."""
     try:
-        lines = (state / "notes.jsonl").read_text(encoding="utf-8", errors="replace").splitlines()
+        text = (state / "notes.jsonl").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return []
-    notes = [parse_line(line) for line in lines]
+    # Only a newline ends a line: JSON allows U+2028, U+0085 and the like inside a string.
+    notes = [parse_line(line) for line in text.split("\n")]
     return [note for note in notes if isinstance(note, dict) and common.is_safe_session_id(note.get("session"))]
 
 

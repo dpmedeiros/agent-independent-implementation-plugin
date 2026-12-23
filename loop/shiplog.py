@@ -38,12 +38,12 @@ def holder(loaded: loop_state.Loaded, repo: Path, branch: str) -> dict | None:
 
 
 def is_dismissed(repo: Path, branch: str, published: str) -> bool:
-    """Tell whether the item that holds the branch is dismissed. A state that can't be read stops the ship with a
-    ShipFailure that says what had been published."""
+    """Tell whether any item that holds the branch's name is dismissed, whichever other item holds it too (R1-48). A
+    state that can't be read stops the ship with a ShipFailure that says what had been published."""
     try:
         with items() as loaded:
-            item = holder(loaded, repo, branch)
-            return item is not None and item["state"] == "dismissed"
+            key = loop_config.repo_key(loaded.settings, str(repo))
+            return any(item["state"] == "dismissed" for item in loop_state.holders_of(loaded.document, key, branch))
     except Exception as error:  # noqa: BLE001 - whatever stopped the read, the next step must not publish.
         raise ShipFailure(f"could not read the items ({error}); {published}") from error
 
