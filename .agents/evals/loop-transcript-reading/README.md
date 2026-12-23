@@ -6,7 +6,11 @@ When section 1 of [loop/prompt.md](../../../loop/prompt.md) or this case changes
 
 ## Run one trial
 
-Run these steps in Bash from the plugin root, with a new `RUN` directory for each trial. `RUN` can't be in a temporary directory, because the worker refuses one. Don't name the revision or the expected result in the path, because the agent sees it. A trial cost about USD 0.50 with Claude Opus 5.5.
+Run these steps in Bash from the plugin root, with a new `RUN` directory for each trial. `RUN` can't be in a temporary directory, because the worker refuses one. Don't name the revision or the expected result in the path, because the agent sees it. The export leaves out this case and its test, because they hold the expected answer and the agent can read `RUN/plugin`.
+
+A trial cost about USD 0.50 with Claude Opus 5.5, so a set of three costs about USD 1.50. `--max-budget-usd 2` limits each trial, so a set can cost up to USD 6. To keep a set under a lower limit, run the trials one at a time and add up `total_cost_usd` from each log.
+
+The prompt and `plugin_root` come from the revision under test. Skills load from the plugin installed in Claude Code, which can be another version. Use the same installed version for every revision you compare, and record it from the `plugins` list at the start of the log.
 
 ```sh
 RUN="$HOME/.local/state/loop-eval/run-1"
@@ -15,7 +19,8 @@ REPO="$RUN/repos/tallowmere-delivery-plugin"
 STATE="$RUN/state/improvement-loop"
 
 mkdir -p "$RUN/plugin" "$RUN/bin" "$RUN/sessions" "$RUN/marketplace/.claude-plugin" "$STATE/queue"
-git archive "$REVISION" | tar -x -C "$RUN/plugin"
+git archive "$REVISION" -- . ":(exclude).agents/evals/loop-transcript-reading" \
+  ":(exclude)tests/test_loop_transcript_eval.py" | tar -x -C "$RUN/plugin"
 TRANSCRIPT=$(python3 -B .agents/evals/loop-transcript-reading/make_transcript.py "$RUN/sessions")
 
 git init -q --bare -b main "$RUN/remote.git"
