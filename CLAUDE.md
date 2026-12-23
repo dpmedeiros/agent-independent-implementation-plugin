@@ -32,14 +32,17 @@ python3 -B -m evals.prompts --list
 
 **Roles.** `agents/*.md` defines the Claude Code roles and `codex/agents/*.toml` the Codex ones. The designer, implementer and defect investigator exist in both, so change them together. The code reviewer and the post-mortem analyst are Claude Code only. Role files stay short and point to the procedure to follow: the three shared roles to one under `references/`, the code reviewer to `skills/code-review/SKILL.md` and the post-mortem analyst to `skills/implementation-post-mortem/references/diagnose.md`.
 
-**Claude Code hooks.** `hooks/hooks.json` registers four entry scripts:
+**Claude Code hooks.** `hooks/hooks.json` registers six entry scripts:
 
 - `record.py` runs after each Read and appends the path to a per-session, per-agent ledger in the system temp directory.
 - `read_gate.py` uses that ledger to deny an edit, agent dispatch or review skill call until the calling agent has read the governing guide. For a code edit on the main thread, it then asks for approval and says to delegate.
 - `shell_guard.py` denies `javap` and asks before a commit that adds a script without a test. It does not use the ledger.
 - `review_command.py` adds an instruction to read the review guides when a review command is typed, because a typed command produces no Skill event.
+- `hook_end.py` (SessionEnd) and `hook_start.py` (SessionStart) serve the improvement loop and do nothing until it is installed. The first queues a session with at least two user turns and starts the background worker. The second records the plugin root and reports ready branches, failed runs and skipped repos.
 
-Shared modules hold the rules (`gate_rules.py`), decision output and error handling (`hook_io.py`), ledger (`ledger_state.py`, `ledger_store.py`) and Bash parsing (`shell_commands.py`). These hooks fail open: an internal error prints a warning and allows the call.
+The first four share modules that hold the rules (`gate_rules.py`), decision output and error handling (`hook_io.py`), ledger (`ledger_state.py`, `ledger_store.py`) and Bash parsing (`shell_commands.py`). Those four fail open: an internal error prints a warning and allows the call. The two session hooks use `loop/` instead, always exit 0 and swallow errors, and `hook_end.py` logs them under the state directory's `logs/`.
+
+**Improvement loop.** `loop/` holds the opt-in loop that triages finished Claude Code sessions: the background worker, the `improve` command, the privacy scan and `prompt.md`. It stays off until the user installs it. `loop/prompt.md` is instruction text for the headless agent. It applies named sections of `skills/implementation-post-mortem/references/diagnose.md`, so a test fails if those headings move. The README's "Improvement loop" section describes its behavior.
 
 **Codex and Conocidex hooks.** `hooks/codex/` is registered through `plugin.json` and reuses the shared modules for its `javap` check. Its prompt hook injects the main skill only when the prompt asks for a plugin or hook change. Codex has no equivalent of the read gate; `evals/README.md` records why. `hooks/conocidex/` is an optional profile installed separately. Its failure handling differs from the Claude Code hooks and varies by script, so check `prepare_profile.py` and the script before changing it. `docs/hooks.md` describes the behavior on each host.
 

@@ -1,0 +1,569 @@
+"""Background worker: run a headless Claude Code triage for each queued session, oldest first.
+
+One worker runs at a time, guarded by an flock on worker.lock, which the claude child also holds until it exits.
+It exits 0 when the queue is empty, when another worker holds the lock, or when the loop is not configured. It
+exits 1 without running anything when the state directory is in a temporary area the sandbox lets the agent write.
+
+Each item runs in a fresh directory, <state>/runs/<session_id>/, under Claude Code's sandbox, which lets the agent
+write only there. The worker clones every configured repo into <run>/clones/, seeded with the branches earlier runs
+left in the user repo's quarantine refs. After the agent exits, the worker kills its process group, imports the
+clones' auto-improve/* branches back into the quarantine refs, appends the agent's note to notes.jsonl and deletes
+the run directory. A queued item is claimed by moving it to queue/processing/.
+"""
+
+from datetime import datetime, timezone
+import fcntl
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import traceback
+from typing import NamedTuple
+
+sys.dont_write_bytecode = True
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN_ROOT))
+
+from loop import common  # noqa: E402
+
+PROMPT_FILE = PLUGIN_ROOT / "loop" / "prompt.md"
+# The headless agent must not publish anything: only `improve ship`, which the user runs, pushes or writes to GitHub.
+DENIED_COMMANDS = ("git push", "gh pr", "gh api", "gh issue", "gh release", "gh repo")
+# A user's RTK PreToolUse hook rewrites `gh pr list` to `rtk gh pr list`, which the plain patterns don't match.
+DISALLOWED_TOOLS = (
+    *(f"Bash({command}:*)" for command in DENIED_COMMANDS),
+    *(f"Bash(rtk {command}:*)" for command in DENIED_COMMANDS),
+    # Deferred and background tools need no permission, so dontAsk doesn't stop them; a scheduled wakeup kept
+    # claude -p alive, holding worker.lock, long after the agent finished.
+    "ScheduleWakeup", "CronCreate", "CronDelete", "Monitor", "RemoteTrigger", "PushNotification",
+)
+DEFAULT_TIMEOUT_SECONDS = 3600
+BWRAP_CHECK_SECONDS = 10
+# Credential files under the user's home that the agent's Read tool is denied, as a second barrier behind the
+# sandbox's lack of network access.
+CREDENTIAL_PATHS = (".ssh/**", ".config/gh/**", ".git-credentials", ".netrc", ".config/git/credentials", ".aws/**")
+DEFAULT_MODEL = "claude-opus-5-5"
+AGENT_PLUGINS = ("independent-implementation",)
+MAX_NOTE_BYTES = 64 * 1024
+IDENTITY_KEYS = ("user.name", "user.email")
+NOTE_VERDICTS = ("clean", "note-only", "changed")
+LATEST = float("inf")
+
+
+class Workspace(NamedTuple):
+    """The configured repos the agent can work on in this run, each with its clone in the run directory."""
+
+    user_repos: list[Path]
+    clones: list[Path]
+
+
+# Queue
+
+
+def read_item(path: Path) -> dict | None:
+    try:
+        item = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return item if isinstance(item, dict) else None
+
+
+def parse_time(text: object) -> datetime | None:
+    """Return an ISO-8601 time as an aware datetime, reading a time without an offset as UTC, or None."""
+    try:
+        stamp = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+
+def queued_order(path: Path) -> tuple[float, str]:
+    """Sort key: queued_at as a UTC timestamp, then the file name. Unreadable times sort last."""
+    stamp = parse_time((read_item(path) or {}).get("queued_at"))
+    return (stamp.timestamp() if stamp else LATEST), path.name
+
+
+def next_item(queue: Path) -> Path | None:
+    """Rescan the queue and return the oldest unclaimed item."""
+    pending = list(queue.glob("*.json"))
+    return min(pending, key=queued_order) if pending else None
+
+
+def json_lines(path: Path) -> list[object]:
+    """Return each line of a JSONL file that parses, skipping the rest. A missing file has no lines."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return parse_lines(text)
+
+
+def parse_lines(text: str) -> list[object]:
+    parsed = []
+    for line in text.splitlines():
+        try:
+            parsed.append(json.loads(line))
+        except ValueError:
+            continue
+    return parsed
+
+
+def already_noted(notes_history: Path, session_id: str, queued_at: str) -> bool:
+    """Tell whether notes.jsonl holds a note for the session whose run started after the item was queued.
+
+    Only `run_started` counts; `at` is ignored. A missing or unparseable time on either side doesn't match.
+    """
+    queued = parse_time(queued_at)
+    if queued is None:
+        return False
+    starts = [parse_time(note.get("run_started")) for note in json_lines(notes_history)
+              if isinstance(note, dict) and note.get("session") == session_id]
+    return any(started is not None and started > queued for started in starts)
+
+
+# Notes
+
+
+def now_utc() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def select_note(note_path: Path, session_id: str, run_started: str) -> dict:
+    """Return the agent's first valid note line with `at` and `run_started` set, or a failed note when none qualifies.
+
+    A valid line is a JSON object whose session is the item's and whose verdict is clean, note-only or changed.
+    The given `run_started` replaces any value the agent wrote.
+    """
+    now = now_utc()
+    for note in parse_lines(read_note_file(note_path)):
+        if isinstance(note, dict) and note.get("session") == session_id and note.get("verdict") in NOTE_VERDICTS:
+            return {**note, "at": now, "run_started": run_started}
+    return {"session": session_id, "verdict": "failed", "cause": "no valid note", "at": now, "run_started": run_started}
+
+
+def read_note_file(note_path: Path) -> str:
+    """Return the agent's note file text, or "" unless it is a regular file of at most MAX_NOTE_BYTES.
+
+    The agent controls the run directory, so the file is opened without following a link or blocking on a FIFO,
+    and checked through the open descriptor before anything is read.
+    """
+    try:
+        descriptor = os.open(note_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return ""
+    try:
+        status = os.fstat(descriptor)
+        if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_NOTE_BYTES:
+            return ""
+        return os.read(descriptor, MAX_NOTE_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    finally:
+        os.close(descriptor)
+
+
+def append_note(state: Path, note: dict) -> None:
+    with common.open_private_append(state / "notes.jsonl") as notes:
+        notes.write(json.dumps(note) + "\n")
+
+
+def failed_note(session_id: str, cause: str, run_started: str) -> dict:
+    return {"session": session_id, "verdict": "failed", "cause": cause, "at": now_utc(), "run_started": run_started}
+
+
+# Clones
+
+
+def prepare_clones(config: dict, state: Path, run_dir: Path) -> Workspace:
+    """Clone each configured repo into <run>/clones/, unable to push, and record the repos skipped in skipped.json.
+
+    A repo without a readable origin or a git identity, or whose clone fails, is logged and left out of this run.
+    """
+    clones = common.make_private_directory(run_dir / "clones")
+    workspace = Workspace([], [])
+    skipped = []
+    environment = common.no_push_environment(os.environ, PLUGIN_ROOT)
+    # The worker's own clone and seed fetch may authenticate through the SSH agent; claude never gets it. ssh_no_push
+    # and pushInsteadOf still refuse pushes.
+    if os.environ.get("SSH_AUTH_SOCK"):
+        environment["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
+    try:
+        for repo in common.configured_repos(config):
+            clone = clones / repo.name
+            problem = create_clone(repo, clone, environment)
+            if problem:
+                log_line(state, f"skipping {repo}: {problem}")
+                skipped.append(str(repo))
+                continue
+            workspace.user_repos.append(repo)
+            workspace.clones.append(clone)
+    finally:
+        shutil.rmtree(environment["GH_CONFIG_DIR"], ignore_errors=True)
+    write_skipped(state, skipped)
+    return workspace
+
+
+def create_clone(repo: Path, clone: Path, environment: dict) -> str | None:
+    """Clone the repo's GitHub origin over https, give the clone the repo's identity and seed it with the
+    quarantined branches. Return the problem met, or None.
+
+    The identity is checked first, so no clone is made for a repo that can't commit under the user's identity.
+    """
+    origin = common.git_output(repo, "remote", "get-url", "origin") if Path(repo).is_dir() else None
+    if not origin:
+        return "no readable origin"
+    identity = {key: common.git_output(repo, "config", "--get", key) for key in IDENTITY_KEYS}
+    missing = [key for key, value in identity.items() if not value]
+    if missing:
+        return f"{' and '.join(missing)} not set in the repo"
+    steps = (
+        (clone.parent, ("clone", "--quiet", common.clone_url(origin), str(clone))),
+        *((clone, ("config", key, value)) for key, value in identity.items()),
+        (clone, ("fetch", "--quiet", "--no-tags", str(repo),
+                 f"+{common.QUARANTINE}/{Path(repo).name}/*:refs/heads/{common.LOOP_BRANCH_PREFIX}*")),
+    )
+    for directory, arguments in steps:
+        result = common.git(directory, *arguments, env=environment, inherit=False)
+        if result.returncode != 0:
+            return f"git {arguments[0]} failed: {result.stderr.strip()}"
+    return None
+
+
+def import_branches(state: Path, workspace: Workspace) -> None:
+    """Copy each clone's auto-improve/* branches into the user repo's quarantine refs.
+
+    The fetch uses the clone only as a source: upload-pack runs there, and it runs no hooks.
+    """
+    for repo, clone in zip(workspace.user_repos, workspace.clones):
+        refspec = f"+refs/heads/{common.LOOP_BRANCH_PREFIX}*:{common.QUARANTINE}/{Path(repo).name}/*"
+        result = common.git(repo, "fetch", "--quiet", "--no-tags", str(clone), refspec)
+        if result.returncode != 0:
+            log_line(state, f"could not import branches into {repo}: {result.stderr.strip()}")
+
+
+def write_skipped(state: Path, repos: list[str], items: tuple[str, ...] = ()) -> None:
+    """Record what this run skipped, for the SessionStart message: repos, and items the preflight refused."""
+    document = {"repos": repos, **({"items": list(items)} if items else {})}
+    common.write_atomically(state / "skipped.json", json.dumps(document) + "\n")
+
+
+# The agent
+
+
+def build_prompt(item: dict, config: dict, state: Path, run_dir: Path, workspace: Workspace) -> str:
+    """Return prompt.md, a blank line, then a fenced json block describing the session."""
+    session = {
+        "session_id": item.get("session_id"),
+        "transcript_path": item.get("transcript_path"),
+        "cwd": item.get("cwd"),
+        "reason": item.get("reason"),
+        "notes_path": str(run_dir / "note.jsonl"),
+        "notes_history": str(state / "notes.jsonl"),
+        "repos": [str(clone) for clone in workspace.clones],
+        "user_repos": [str(repo) for repo in workspace.user_repos],
+        "marketplace": config.get("marketplace"),
+        "plugin_root": str(PLUGIN_ROOT),
+    }
+    instructions = PROMPT_FILE.read_text(encoding="utf-8").rstrip()
+    return f"{instructions}\n\n```json\n{json.dumps(session, indent=2)}\n```\n"
+
+
+def agent_model(config: dict) -> str:
+    """Return the model config.toml names, or the default."""
+    model = config.get("model")
+    return model if isinstance(model, str) and model else DEFAULT_MODEL
+
+
+def claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: str) -> list[str]:
+    """Return the arguments after the claude command: the prompt, only managed settings, the model, dontAsk mode,
+    the sandbox settings and the tools it may not use.
+
+    `--setting-sources ""` keeps user, project and local settings out, so the settings below enable the plugin
+    the prompt needs. The sandbox lets Bash write only in the cwd, the run directory, and the allow-list lets the
+    agent read anywhere and edit only there. `Edit(//<path>/**)` is Claude Code's form for an absolute path.
+    The deny list names the user's credential files under the resolved $HOME, read now.
+    """
+    home = str(Path(os.environ.get("HOME") or Path.home()).resolve()).lstrip("/")
+    settings = {
+        "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False},
+        "permissions": {
+            "allow": ["Read", "Grep", "Glob", "Agent", "Skill", f"Edit(//{str(run_dir).lstrip('/')}/**)"],
+            "deny": [f"Read(//{home}/{path})" for path in CREDENTIAL_PATHS],
+        },
+        "enabledPlugins": {f"{plugin}@{marketplace_name}": True for plugin in AGENT_PLUGINS},
+        # Hook code runs outside the sandbox, as the user. A hook that runs git in the agent's writable directory
+        # would let planted repo config run a program, so no hook runs in the headless session.
+        "disableAllHooks": True,
+    }
+    return ["-p", prompt, "--setting-sources", "", "--model", model, "--permission-mode", "dontAsk",
+            "--settings", json.dumps(settings), "--disallowedTools", *DISALLOWED_TOOLS]
+
+
+def timeout_seconds() -> int:
+    """Return the run timeout: IMPROVEMENT_LOOP_TIMEOUT when it is a positive integer, else one hour."""
+    try:
+        seconds = int(os.environ.get("IMPROVEMENT_LOOP_TIMEOUT", ""))
+    except ValueError:
+        return DEFAULT_TIMEOUT_SECONDS
+    return seconds if seconds > 0 else DEFAULT_TIMEOUT_SECONDS
+
+
+def run_claude(arguments: list[str], run_dir: Path, log_path: Path, lock) -> int | None:
+    """Run the headless agent in the run directory, unable to push or call gh, with its output in the session log.
+
+    Return its exit code, or None when it can't start or outlives the timeout. Session variables such as CLAUDECODE
+    pass through unchanged.
+    """
+    command = shlex.split(os.environ.get("IMPROVEMENT_LOOP_CLAUDE", "claude"))
+    environment = {**common.no_push_environment(os.environ, PLUGIN_ROOT), "IMPROVEMENT_LOOP_WORKER": "1"}
+    environment.pop(common.ALLOW_TEMP_STATE, None)
+    try:
+        return run_agent([*command, *arguments], run_dir, log_path, environment, lock)
+    finally:
+        shutil.rmtree(environment["GH_CONFIG_DIR"], ignore_errors=True)
+
+
+def run_agent(command: list[str], run_dir: Path, log_path: Path, environment: dict, lock) -> int | None:
+    """Start the agent in its own session with output in the log, wait for it up to the timeout, then kill its
+    process group, so no process it started outlives the run.
+
+    The agent inherits the worker.lock descriptor, so the lock stays held while it runs even if the worker dies,
+    and worker.lock names its pid.
+    """
+    limit = timeout_seconds()
+    with common.open_private_append(log_path) as log:
+        try:
+            agent = subprocess.Popen(
+                command, cwd=run_dir, env=environment, stdin=subprocess.DEVNULL, stdout=log,
+                stderr=subprocess.STDOUT, start_new_session=True, pass_fds=(lock.fileno(),),
+            )
+        except OSError as error:
+            log.write(f"could not start {command!r}: {error}\n")
+            return None
+        name_lock_holder(lock, agent.pid)
+        try:
+            returncode = agent.wait(timeout=limit)
+        except subprocess.TimeoutExpired:
+            log.write(f"killed after {limit} seconds\n")
+            returncode = None
+        kill_process_group(agent)
+        return returncode
+
+
+def name_lock_holder(lock, pid: int) -> None:
+    os.ftruncate(lock.fileno(), 0)
+    lock.write(f"{pid}\n")
+    lock.flush()
+
+
+def kill_process_group(process: subprocess.Popen) -> None:
+    """Kill everything in the agent's session, then reap the agent."""
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    process.wait()
+
+
+# One item
+
+
+def process(path: Path, config: dict, state: Path, lock) -> None:
+    """Claim one queued session into queue/processing/ and run it, unless notes.jsonl shows it already ran.
+
+    The claimed file is deleted on success and moved to queue/failed/ otherwise.
+    """
+    processing = common.make_private_directory(path.parent / "processing")
+    claimed = processing / path.name
+    os.replace(path, claimed)
+    item = read_item(claimed)
+    session_id = item.get("session_id") if item else None
+    if item is not None and already_noted(state / "notes.jsonl", session_id, item.get("queued_at")):
+        claimed.unlink(missing_ok=True)
+        return
+    succeeded = item is not None and run_item(item, claimed.stem, config, state, lock)
+    if succeeded:
+        claimed.unlink(missing_ok=True)
+        return
+    failed = common.make_private_directory(path.parent / "failed")
+    os.replace(claimed, failed / claimed.name)
+
+
+def refuse_item(state: Path, name: str, note: dict) -> None:
+    """Record a failed note for an item the worker will not run, and count it as skipped."""
+    append_note(state, note)
+    write_skipped(state, [], (name,))
+
+
+def bwrap_problem() -> str | None:
+    """On Linux, run `bwrap --ro-bind / / true` and return the cause when bwrap can't set up a sandbox, else None.
+
+    Having bwrap on PATH is not enough: user namespaces may be restricted. The cause names the first line bwrap wrote
+    to stderr. macOS needs no check.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        result = subprocess.run(["bwrap", "--ro-bind", "/", "/", "true"], capture_output=True, text=True,
+                                errors="replace", stdin=subprocess.DEVNULL, timeout=BWRAP_CHECK_SECONDS, check=False)
+    except subprocess.TimeoutExpired:
+        return f"sandbox not working: bwrap failed (timed out after {BWRAP_CHECK_SECONDS} s)"
+    except OSError as error:
+        return f"sandbox not working: bwrap failed ({error})"
+    if result.returncode == 0:
+        return None
+    lines = result.stderr.strip().splitlines()
+    return f"sandbox not working: bwrap failed ({lines[0].strip() if lines else f'exit {result.returncode}'})"
+
+
+def run_item(item: dict, fallback_name: str, config: dict, state: Path, lock) -> bool:
+    """Run one session in a fresh run directory and record its note. Return whether the agent exited 0."""
+    session_id = item.get("session_id")
+    name = session_id if common.is_safe_session_id(session_id) else fallback_name
+    checked = now_utc()
+    missing = common.missing_sandbox_tools()
+    if missing:
+        log_line(state, f"not running {name}: the sandbox needs {', '.join(missing)}")
+        refuse_item(state, name, failed_note(session_id, f"sandbox tools missing: {', '.join(missing)}", checked))
+        return False
+    broken = bwrap_problem()
+    if broken:
+        log_line(state, f"not running {name}: {broken}")
+        refuse_item(state, name, failed_note(session_id, broken, checked))
+        return False
+
+    run_dir = (state / "runs" / name).resolve()
+    shutil.rmtree(run_dir, ignore_errors=True)
+    common.make_private_directory(run_dir)
+    try:
+        workspace = prepare_clones(config, state, run_dir)
+        prompt = build_prompt(item, config, state, run_dir, workspace)
+        marketplace = Path(config.get("marketplace") or "")
+        arguments = claude_arguments(prompt, run_dir, agent_model(config),
+                                     common.marketplace_name(marketplace) or marketplace.name)
+        run_started = now_utc()
+        returncode = run_claude(arguments, run_dir, state / "logs" / f"{name}.log", lock)
+        import_branches(state, workspace)
+        append_note(state, select_note(run_dir / "note.jsonl", session_id, run_started))
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
+    return returncode == 0
+
+
+# Draining the queue
+
+
+def requeue_abandoned(queue: Path) -> None:
+    """Move items a crashed worker left in queue/processing/ back to the queue, unless the session was queued
+    again meanwhile, in which case the newer item is kept."""
+    processing = queue / "processing"
+    for path in processing.glob("*.json") if processing.is_dir() else ():
+        if (queue / path.name).exists():
+            path.unlink()
+        else:
+            os.replace(path, queue / path.name)
+
+
+def prepare_state(state: Path) -> None:
+    """Create logs/ and notes.jsonl readable only by the user, and remove run directories a crashed worker left.
+
+    Holding worker.lock means no agent is running, because each agent holds the lock until it exits.
+    """
+    common.make_private_directory(state / "logs")
+    common.open_private_append(state / "notes.jsonl").close()
+    shutil.rmtree(state / "runs", ignore_errors=True)
+    common.make_private_directory(state / "runs")
+
+
+def drain(config: dict, state: Path, lock) -> None:
+    """Process queued sessions, oldest first, rescanning after each, until the queue is empty."""
+    queue = state / "queue"
+    requeue_abandoned(queue)
+    while (path := next_item(queue)) is not None:
+        process(path, config, state, lock)
+
+
+def drain_while_locked(config: dict, state: Path) -> bool:
+    """Drain the queue under worker.lock. Return whether the queue was drained.
+
+    It returns False when another process holds the lock, or when a failure was logged, so a repeating failure
+    ends the run instead of looping.
+    """
+    lock = common.acquire_worker_lock(state)
+    if lock is None:
+        return False
+    try:
+        prepare_state(state)
+        drain(config, state, lock)
+    except Exception:  # noqa: BLE001 - a failure is logged; the worker still exits 0.
+        log_error(state)
+        return False
+    finally:
+        lock.close()
+        # The agents are gone and this process no longer holds the lock. A fresh flock would conflict with this
+        # process's own descriptor, so the check runs after closing it, and a holder may also be a worker that
+        # started in between.
+        if lock_still_held(state / "worker.lock"):
+            log_line(state, "lock still held after the agent exited, by a process the agent started or by a "
+                            "newly started worker")
+    return True
+
+
+def lock_still_held(lock_path: Path) -> bool:
+    """Tell whether another open file description holds worker.lock, trying a non-blocking flock on a fresh one.
+
+    The trial lock is released at once. A missing or unreadable lock file counts as not held.
+    """
+    try:
+        descriptor = os.open(lock_path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(descriptor)
+    return False
+
+
+def log_line(state: Path, message: str) -> None:
+    logs = common.make_private_directory(state / "logs")
+    with common.open_private_append(logs / "worker.log") as log:
+        log.write(f"{datetime.now(timezone.utc).isoformat()} {message}\n")
+
+
+def log_error(state: Path) -> None:
+    logs = common.make_private_directory(state / "logs")
+    with common.open_private_append(logs / "worker.log") as log:
+        log.write(f"{datetime.now(timezone.utc).isoformat()}\n{traceback.format_exc()}\n")
+
+
+def main() -> int:
+    """Drain the queue, then rescan after releasing the lock so a session queued meanwhile isn't left waiting.
+
+    A hook can queue a session and start a worker between this worker's last scan and its unlock; that worker
+    finds the lock held and exits. So after unlocking, this worker takes the lock again while items remain.
+    """
+    config = common.load_config()
+    if config is None:
+        return 0
+    state = common.state_dir()
+    refusal = common.temp_state_reason(state, os.environ, tempfile.gettempdir())
+    if refusal is not None:
+        log_line(state, f"not running: {refusal}; set XDG_STATE_HOME to a directory outside it and reinstall")
+        return 1
+    while drain_while_locked(config, state):
+        if next_item(state / "queue") is None:
+            break
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,12 @@
+#!/bin/sh
+# GIT_SSH_COMMAND for the improvement loop's headless agent and for the repo tests `improve ship` runs.
+# Fetches pass through to ssh; pushes (git-receive-pack) are refused, whatever git command started them.
+for argument in "$@"; do
+    case "$argument" in
+        *git-receive-pack*)
+            echo "push refused by improvement loop" >&2
+            exit 1
+            ;;
+    esac
+done
+exec ssh "$@"

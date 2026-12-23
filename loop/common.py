@@ -1,0 +1,475 @@
+"""Paths, configuration, git helpers and transcript reading shared by the loop's hooks and commands."""
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+from typing import Mapping
+import tomllib
+from urllib.parse import urlsplit
+
+LOOP_BRANCH_PREFIX = "auto-improve/"
+# The worker imports the agent's auto-improve/<suffix> branches into the user repo as
+# refs/improvement-loop/quarantine/<repo directory name>/<suffix>, which nothing checks out.
+QUARANTINE = "refs/improvement-loop/quarantine"
+BASE_REF = "refs/remotes/origin/main"
+SCP_URL = re.compile(r"^[^@/\s]+@([^:/\s]+):(.+)$")
+URL_SCHEMES = {"http", "https", "ssh", "git"}
+SAFE_SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+PRIVATE_DIRECTORY_MODE = 0o700
+# Variables through which a process could authenticate a push or a GitHub API call.
+CREDENTIAL_VARIABLES = (
+    "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "SSH_AUTH_SOCK", "GIT_ASKPASS",
+    "SSH_ASKPASS",
+)
+PRIVATE_FILE_MODE = 0o600
+# Run every git command with repo hooks and fsmonitor off, so a repo's configuration can't run a program.
+HARDENING = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+# A no-push environment's git configuration: no credential helper or extra header, no signing, and every push URL
+# rewritten to a scheme git can't reach. An empty credential.helper resets the list the global configuration builds.
+NO_PUSH_URL = "url.no-push-by-improvement-loop:///.pushInsteadOf"
+NO_PUSH_CONFIG = (
+    ("credential.helper", ""),
+    ("http.extraHeader", ""),
+    ("commit.gpgsign", "false"),
+    *((NO_PUSH_URL, prefix) for prefix in ("https://", "http://", "ssh://", "git@", "file://")),
+)
+# Test-only: set to exactly "1", it lets the acceptance tests keep state under $TMPDIR. Users never set it, and the
+# worker removes it from the agent's environment.
+ALLOW_TEMP_STATE = "IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"
+# Extra settings and flags for a diff or log that reads branch content, so repo configuration can't run a program,
+# hide a signature check or change the a/ and b/ prefixes that the manual-merge rules parse.
+INSPECTION_OVERRIDES = (
+    "-c", "log.showSignature=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
+)
+INSPECTION_FLAGS = ("--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
+# Claude Code's sandbox needs these on Linux; macOS needs nothing extra.
+LINUX_SANDBOX_TOOLS = ("bwrap", "socat")
+SANDBOX_CHECK_SECONDS = 30
+# The only host directories the Linux ship test sandbox shows, read-only.
+LINUX_SYSTEM_DIRECTORIES = ("/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt")
+GIT_CONFIG_VARIABLE = re.compile(r"^GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$")
+
+
+def state_dir() -> Path:
+    """Return the loop's state directory, resolved from the environment at call time. Creates nothing."""
+    xdg = os.environ.get("XDG_STATE_HOME", "")
+    base = Path(xdg) if xdg else Path(os.environ.get("HOME") or Path.home()) / ".local" / "state"
+    return base / "improvement-loop"
+
+
+def temp_state_reason(state: Path, environ: Mapping[str, str], tempdir: str) -> str | None:
+    """Return why state can't hold the loop's state, or None when it can.
+
+    Claude Code's sandbox lets the agent write to the temporary directory, $TMPDIR, /tmp/claude* and
+    /private/tmp/claude*, so a state directory equal to or under any of them would be writable by the agent.
+    Paths are resolved without requiring them to exist. ALLOW_TEMP_STATE=1 skips the check.
+    """
+    if environ.get(ALLOW_TEMP_STATE) == "1":
+        return None
+    candidates = both_forms(state)
+    areas = [tempdir, *([environ["TMPDIR"]] if environ.get("TMPDIR") else [])]
+    areas += [area for candidate in candidates if (area := sandbox_tmp_area(candidate))]
+    for area in areas:
+        if any(candidate.is_relative_to(root) for candidate in candidates for root in both_forms(area)):
+            return f"the state directory {state} is in the temporary area {area}, which the agent's sandbox can write"
+    return None
+
+
+def both_forms(path: str | Path) -> set[Path]:
+    """Return a path made absolute, and also resolved without requiring it to exist."""
+    absolute = Path(os.path.abspath(path))
+    return {absolute, absolute.resolve(strict=False)}
+
+
+def sandbox_tmp_area(path: Path) -> str | None:
+    """Return the /tmp/claude* or /private/tmp/claude* directory that path is in, or None."""
+    parts = path.parts
+    if len(parts) > 2 and parts[1] == "tmp" and parts[2].startswith("claude"):
+        return os.path.join(*parts[:3])
+    if len(parts) > 3 and parts[1:3] == ("private", "tmp") and parts[3].startswith("claude"):
+        return os.path.join(*parts[:4])
+    return None
+
+
+def load_config() -> dict | None:
+    """Return the parsed config.toml, or None when the loop is not configured."""
+    path = state_dir() / "config.toml"
+    if not path.is_file():
+        return None
+    with path.open("rb") as handle:
+        return tomllib.load(handle)
+
+
+def normalize_repo_url(url: str) -> str | None:
+    """Return "github.com/<owner>/<name>" in lowercase for a GitHub remote URL, else None."""
+    text = url.strip().lower()
+    scp = SCP_URL.match(text)
+    if scp and "://" not in text:
+        host, path = scp.group(1), scp.group(2)
+    else:
+        parts = urlsplit(text)
+        if parts.scheme not in URL_SCHEMES:
+            return None
+        host, path = parts.hostname or "", parts.path
+    if host != "github.com":
+        return None
+
+    segments = path.strip("/").removesuffix(".git").strip("/").split("/")
+    if len(segments) != 2 or not all(segments):
+        return None
+    return f"github.com/{segments[0]}/{segments[1]}"
+
+
+def is_user_turn(line: bytes) -> bool:
+    """Tell whether one transcript line is a user turn with text, not only tool results."""
+    if b'"user"' not in line:
+        return False
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return False
+    if not isinstance(entry, dict) or entry.get("type") != "user":
+        return False
+
+    message = entry.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if isinstance(content, str):
+        return bool(content)
+    if isinstance(content, list):
+        return any(isinstance(item, dict) and item.get("type") == "text" for item in content)
+    return False
+
+
+def count_user_turns(transcript: Path, stop_at: int = 2) -> int:
+    """Count user turns in a JSONL transcript, streaming lines and returning as soon as stop_at is reached.
+
+    A missing or unreadable file counts as zero turns read so far.
+    """
+    count = 0
+    try:
+        with Path(transcript).open("rb") as handle:
+            for line in handle:
+                count += is_user_turn(line)
+                if count >= stop_at:
+                    return count
+    except OSError:
+        return count
+    return count
+
+
+def is_safe_session_id(value: object) -> bool:
+    """Tell whether a session id can be used as a file name."""
+    return isinstance(value, str) and len(value) <= 200 and bool(SAFE_SESSION_ID.match(value))
+
+
+def git(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = True) -> subprocess.CompletedProcess:
+    """Run git in a repository with HARDENING, capturing text output. Never raises for a non-zero exit.
+
+    `env`, when given, holds variables added to the current environment for this one command, or, with
+    inherit=False, the command's whole environment.
+    """
+    environment = ({**os.environ, **env} if inherit else env) if env is not None else None
+    return subprocess.run(
+        ["git", "-C", str(repo), *HARDENING, *arguments],
+        capture_output=True, text=True, errors="replace", check=False, stdin=subprocess.DEVNULL, env=environment,
+    )
+
+
+def inspection_arguments(subcommand: str, *arguments: str) -> list[str]:
+    """Return the arguments after `git -C <repo>` for a diff or log of branch content: HARDENING and
+    INSPECTION_OVERRIDES, the subcommand, INSPECTION_FLAGS, then the caller's arguments."""
+    return [*HARDENING, *INSPECTION_OVERRIDES, subcommand, *INSPECTION_FLAGS, *arguments]
+
+
+def git_output(repo: Path, *arguments: str) -> str | None:
+    """Return git's stripped stdout, or None when the command fails."""
+    result = git(repo, *arguments)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def published_key(repo: Path, branch: str) -> str:
+    return f"{Path(repo).name}/{branch}"
+
+
+def quarantine_ref(repo: Path, branch: str) -> str:
+    """Return the user-repo ref that holds the agent branch auto-improve/<suffix>."""
+    return f"{QUARANTINE}/{Path(repo).name}/{branch.removeprefix(LOOP_BRANCH_PREFIX)}"
+
+
+def read_published(state: Path) -> dict[str, dict]:
+    """Return published.json: the branches `improve ship` pushed or is pushing, keyed by
+    "<repo directory name>/<branch>". A missing or unreadable file counts as no published branches."""
+    try:
+        entries = json.loads((state / "published.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(entries, dict):
+        return {}
+    return {key: entry for key, entry in entries.items() if isinstance(entry, dict)}
+
+
+def write_published(state: Path, entries: dict[str, dict]) -> None:
+    write_atomically(state / "published.json", json.dumps(entries, indent=2, sort_keys=True) + "\n")
+
+
+def ready_branches(repo: Path, state: Path) -> list[str]:
+    """Return auto-improve/<suffix> for each quarantine ref in the user repo that is ahead of origin/main and has no
+    published.json entry, pending or not. A missing repo, or one without origin/main, has no ready branches."""
+    if not Path(repo).is_dir() or git_output(repo, "rev-parse", "--verify", "--quiet", BASE_REF) is None:
+        return []
+    prefix = f"{QUARANTINE}/{Path(repo).name}/"
+    listing = git_output(repo, "for-each-ref", "--format=%(refname)", prefix) or ""
+    published = read_published(state)
+    branches = [LOOP_BRANCH_PREFIX + ref.removeprefix(prefix) for ref in listing.splitlines()]
+    return [
+        branch for branch in branches
+        if published_key(repo, branch) not in published and has_commits_ahead(repo, quarantine_ref(repo, branch))
+    ]
+
+
+def published_branches(repo: Path, state: Path) -> list[str]:
+    """Return the branches published.json records for the repo, sorted: shipped, awaiting their PR's outcome."""
+    entries = read_published(state)
+    return sorted(
+        entry["branch"] for key, entry in entries.items()
+        if isinstance(entry.get("branch"), str) and key == published_key(repo, entry["branch"])
+    )
+
+
+def has_commits_ahead(repo: Path, ref: str) -> bool:
+    count = git_output(repo, "rev-list", "--count", f"{BASE_REF}..{ref}")
+    return count is not None and count.isdigit() and int(count) > 0
+
+
+def clone_url(origin: str) -> str:
+    """Return https://github.com/<owner>/<name>.git for a GitHub origin, or the origin unchanged otherwise."""
+    normalized = normalize_repo_url(origin)
+    return f"https://{normalized}.git" if normalized else origin
+
+
+def missing_sandbox_tools(platform: str | None = None) -> list[str]:
+    """Return the tools Claude Code's sandbox needs on this platform that PATH lacks: bwrap and socat on Linux."""
+    platform = platform or sys.platform
+    if not platform.startswith("linux"):
+        return []
+    return [tool for tool in LINUX_SANDBOX_TOOLS if shutil.which(tool) is None]
+
+
+def sandbox_tool(platform: str) -> str:
+    """Return the OS sandbox `improve ship` runs branch tests under: sandbox-exec on macOS, bwrap elsewhere."""
+    return "sandbox-exec" if platform == "darwin" else "bwrap"
+
+
+def sandboxed_command(platform: str, command: list[str], worktree: Path, tmp: Path, home: Path, real_home: Path,
+                      profile: Path, git_common_dir: Path | None = None) -> list[str]:
+    """Wrap a command in the ship test sandbox: sandbox-exec with the ship-tests profile on macOS, bwrap elsewhere.
+
+    Every path is resolved first, so the profile's canonical-path filters match. The command can write only to
+    the worktree, tmp and home, has no network, can't start or reach programs outside the sandbox, and can't read
+    the real home's credentials. The tool is named, never given as a path, so PATH decides which one runs.
+
+    On Linux, git_common_dir, when given, is the user repository's common git directory. It is bound read-only so
+    git works in the linked worktree, whose `.git` file points into it. macOS already reads it, so it is ignored there.
+    """
+    worktree, tmp, home, real_home = (Path(path).resolve() for path in (worktree, tmp, home, real_home))
+    if sandbox_tool(platform) == "sandbox-exec":
+        defines = {"WORKTREE": worktree, "PRIVATE_TMP": tmp, "PRIVATE_HOME": home, "REAL_HOME": real_home}
+        return ["sandbox-exec", "-f", str(profile),
+                *(part for name, value in defines.items() for part in ("-D", f"{name}={value}")), *command]
+    return [
+        "bwrap", *bwrap_system_directories(),
+        "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+        *read_only_bind(git_common_dir),
+        *(part for path in (worktree, tmp, home) for part in ("--bind", str(path), str(path))),
+        "--unshare-net", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent", *command,
+    ]
+
+
+def read_only_bind(path: Path | None) -> list[str]:
+    """Return the bwrap options that bind the resolved path read-only at itself, or none when path is None."""
+    if path is None:
+        return []
+    resolved = str(Path(path).resolve())
+    return ["--ro-bind", resolved, resolved]
+
+
+def bwrap_system_directories() -> list[str]:
+    """Return bwrap options that show the system directories read-only: a symlink stays a symlink to its target,
+    as on merged-usr systems, and a missing directory is left out.
+
+    Nothing else of the host's filesystem is visible, so the real home, /run, /var and /home stay hidden.
+    """
+    options = []
+    for path in LINUX_SYSTEM_DIRECTORIES:
+        if os.path.islink(path):
+            options += ["--symlink", os.readlink(path), path]
+        elif os.path.lexists(path):
+            options += ["--ro-bind", path, path]
+    return options
+
+
+def sandbox_works(platform: str, profile: Path) -> str | None:
+    """Check that the ship test sandbox can run the test interpreter and git. Return a reason naming the tool that
+    failed, or None.
+
+    Each check goes through sandboxed_command, the builder ship uses for tests, over its own fresh worktree, tmp
+    and home directories, which are deleted afterwards. An argument the sandbox tool rejects, or an interpreter or
+    git the sandbox can't see, fails here. The interpreter runs first, and git isn't checked after it fails.
+    """
+    tool = sandbox_tool(platform)
+    if shutil.which(tool) is None:
+        return f"{tool} is not on PATH"
+    interpreter = os.path.realpath(sys.executable)
+    checks = (("python", [interpreter, "-c", "pass"]), ("git", [shutil.which("git") or "git", "--version"]))
+    for name, command in checks:
+        problem = sandboxed_check(platform, tool, name, command, profile)
+        if problem:
+            return problem
+    return None
+
+
+def sandboxed_check(platform: str, tool: str, name: str, command: list[str], profile: Path) -> str | None:
+    """Run one command in the ship test sandbox over fresh directories. Return a reason naming name, or None."""
+    base = Path(tempfile.mkdtemp(prefix="improvement-loop-check-"))
+    try:
+        worktree, tmp, home = (make_private_directory(base / part) for part in ("worktree", "tmp", "home"))
+        real_home = Path(os.environ.get("HOME") or Path.home())
+        wrapped = sandboxed_command(platform, command, worktree, tmp, home, real_home, profile)
+        environment = {**os.environ, "TMPDIR": str(tmp), "HOME": str(home)}
+        return run_sandbox_check(f"{tool} could not run {name} ({command[0]})", wrapped, worktree, environment)
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def run_sandbox_check(failure: str, command: list[str], cwd: Path, environment: dict) -> str | None:
+    try:
+        result = subprocess.run(command, cwd=cwd, env=environment, capture_output=True, text=True, errors="replace",
+                                stdin=subprocess.DEVNULL, timeout=SANDBOX_CHECK_SECONDS, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"{failure}: {error}"
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        return f"{failure} (exit {result.returncode}){': ' + detail if detail else ''}"
+    return None
+
+
+def marketplace_name(marketplace: Path) -> str | None:
+    """Return the `name` in the marketplace checkout's .claude-plugin/marketplace.json, or None."""
+    try:
+        document = json.loads((Path(marketplace) / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    name = document.get("name") if isinstance(document, dict) else None
+    return name if isinstance(name, str) and name else None
+
+
+def skipped_count(state: Path) -> int:
+    """Return how many repos the last worker run skipped, from skipped.json."""
+    try:
+        repos = json.loads((state / "skipped.json").read_text(encoding="utf-8")).get("repos")
+    except (OSError, ValueError, AttributeError):
+        return 0
+    return len(repos) if isinstance(repos, list) else 0
+
+
+def skipped_message(state: Path, count: int) -> str:
+    return f"{count} repo(s) skipped — see {state}/logs/worker.log"
+
+
+def configured_repos(config: dict) -> list[Path]:
+    return [Path(repo) for repo in config.get("repos", []) if isinstance(repo, str)]
+
+
+def make_private_directory(path: Path) -> Path:
+    """Create a directory readable only by the user, with its missing parents, and return it.
+
+    The mode is set explicitly because mkdir applies the umask, and parents=True ignores the mode for parents.
+    An existing directory is left as it is.
+    """
+    if not path.is_dir():
+        path.mkdir(parents=True, exist_ok=True)
+        path.chmod(PRIVATE_DIRECTORY_MODE)
+    return path
+
+
+def open_private_append(path: Path):
+    """Open a text file for appending, creating it readable and writable only by the user."""
+    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, PRIVATE_FILE_MODE)
+    return os.fdopen(descriptor, "a", encoding="utf-8")
+
+
+def write_atomically(path: Path, content: str) -> None:
+    """Replace a file's content in one rename, so a concurrent reader sees the old or the new text, never part."""
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(content)
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
+def acquire_worker_lock(state: Path):
+    """Return the open worker.lock holding an exclusive flock, or None when another process holds it.
+
+    The lock lasts until the returned file is closed or the process exits.
+    """
+    handle = open_private_append(state / "worker.lock")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        return None
+    return handle
+
+
+def failed_run_count(state: Path) -> int:
+    """Return how many queued sessions the worker moved to queue/failed/."""
+    failed = state / "queue" / "failed"
+    return sum(1 for path in failed.glob("*.json") if path.is_file()) if failed.is_dir() else 0
+
+
+def failed_runs_message(state: Path, count: int) -> str:
+    return f"{count} loop run(s) failed — see {state}/logs"
+
+
+def no_push_environment(base: Mapping[str, str], plugin_root: Path) -> dict[str, str]:
+    """Return a copy of base in which git can't push with ambient credentials and gh is unauthenticated.
+
+    Used for the headless agent, the worker's clone and fetch, and the repo tests `improve ship` runs. Credential
+    variables and any GIT_CONFIG_* pairs in base are removed, NO_PUSH_CONFIG is set through GIT_CONFIG_COUNT, and
+    ssh goes through loop/ssh_no_push, which refuses pushes and passes fetches on. This removes ambient
+    credentials for pushing; it is not a sandbox. GH_CONFIG_DIR is a new empty directory that the caller removes
+    when the process ends.
+    """
+    environment = {
+        name: value for name, value in base.items()
+        if name not in CREDENTIAL_VARIABLES and not GIT_CONFIG_VARIABLE.match(name)
+    }
+    environment.update(
+        GH_CONFIG_DIR=tempfile.mkdtemp(prefix="improvement-loop-gh-"),
+        GIT_TERMINAL_PROMPT="0",
+        GIT_CONFIG_NOSYSTEM="1",
+        GIT_CONFIG_COUNT=str(len(NO_PUSH_CONFIG)),
+        GIT_SSH_COMMAND=shlex.quote(str(Path(plugin_root) / "loop" / "ssh_no_push")),
+    )
+    for index, (key, value) in enumerate(NO_PUSH_CONFIG):
+        environment[f"GIT_CONFIG_KEY_{index}"] = key
+        environment[f"GIT_CONFIG_VALUE_{index}"] = value
+    return environment
+
+
+def private_terms() -> list[str]:
+    """Return the directory names under $HOME/vaultdev, which the privacy scan treats as private words."""
+    root = Path(os.environ.get("HOME") or Path.home()) / "vaultdev"
+    if not root.is_dir():
+        return []
+    return sorted(child.name for child in root.iterdir() if child.is_dir())

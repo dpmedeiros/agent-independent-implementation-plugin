@@ -1,0 +1,276 @@
+"""Install, discover or uninstall the opt-in improvement loop.
+
+install.py [--repos PATH ...] [--marketplace PATH] [--search DIR] [--yes] [--discover] [--uninstall [--purge]]
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLUGIN_ROOT))
+
+# The loop package needs tomllib, so an older interpreter stops here with a message instead of a traceback.
+if sys.version_info < (3, 11):
+    print("improvement loop needs Python 3.11+", file=sys.stderr)
+    sys.exit(1)
+
+from loop import common, privacy  # noqa: E402
+
+REQUIRED_TOOLS = ("git", "jq", "claude", "gh")
+MARKETPLACE_FILE = Path(".claude-plugin") / "marketplace.json"
+SHIM_MODE = 0o755
+IDENTITY_FIELDS = ("user.name", "user.email")
+INSTALLED_FILES = ("config.toml", "plugin_root", "python")
+SHIP_TEST_PROFILE = PLUGIN_ROOT / "loop" / "ship-tests.sb"
+
+
+class InstallError(Exception):
+    """Installation cannot proceed; nothing has been written."""
+
+
+def parse_arguments(arguments: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="install.py", description="Set up the opt-in improvement loop.")
+    parser.add_argument("--repos", nargs="+", metavar="PATH", help="plugin checkouts the loop may change")
+    parser.add_argument("--marketplace", metavar="PATH", help="checkout containing .claude-plugin/marketplace.json")
+    parser.add_argument("--search", metavar="DIR", help="directory to discover checkouts in (default: cwd)")
+    parser.add_argument("--yes", action="store_true", help="install without asking for confirmation")
+    parser.add_argument("--discover", action="store_true", help="print the discovered checkouts as JSON")
+    parser.add_argument("--uninstall", action="store_true", help="remove the shim, config.toml, plugin_root and python")
+    parser.add_argument("--purge", action="store_true", help="with --uninstall, remove the whole state directory")
+    options = parser.parse_args(arguments)
+    if options.purge and not options.uninstall:
+        parser.error("--purge requires --uninstall")
+    return options
+
+
+def shim_path() -> Path:
+    return Path(os.environ.get("HOME") or Path.home()) / ".local" / "bin" / "improve"
+
+
+def missing_requirements() -> list[str]:
+    """Return each missing tool, including bwrap and socat on Linux for Claude Code's sandbox, a ship test sandbox
+    (bwrap on Linux, sandbox-exec on macOS) that can't run a command, plus gh when it is present but not
+    authenticated."""
+    missing = [tool for tool in REQUIRED_TOOLS if shutil.which(tool) is None]
+    absent = common.missing_sandbox_tools()
+    missing += [f"{tool} (Claude Code's sandbox needs it on Linux)" for tool in absent]
+    if "bwrap" not in absent:
+        problem = common.sandbox_works(sys.platform, SHIP_TEST_PROFILE)
+        if problem:
+            missing.append(f"a working {common.sandbox_tool(sys.platform)} ({problem})")
+    if "gh" not in missing and not gh_authenticated():
+        missing.append("gh (not authenticated; run gh auth login)")
+    return missing
+
+
+def gh_authenticated() -> bool:
+    result = subprocess.run(["gh", "auth", "status"], capture_output=True, stdin=subprocess.DEVNULL, check=False)
+    return result.returncode == 0
+
+
+def is_checkout(path: Path) -> bool:
+    return (path / ".git").exists()
+
+
+def origin_repo(path: Path) -> str | None:
+    """Return the normalized github.com origin of a checkout, or None."""
+    url = common.git_output(path, "remote", "get-url", "origin") if is_checkout(path) else None
+    return common.normalize_repo_url(url) if url else None
+
+
+def marketplace_repos(marketplace: Path) -> set[str]:
+    try:
+        document = json.loads((marketplace / MARKETPLACE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    urls = [entry_url(entry) for entry in document.get("plugins", [])]
+    return {repo for url in urls if url and (repo := common.normalize_repo_url(url))}
+
+
+def entry_url(entry: object) -> str | None:
+    source = entry.get("source") if isinstance(entry, dict) else None
+    url = source.get("url") if isinstance(source, dict) else None
+    return url if isinstance(url, str) else None
+
+
+def discover(search: Path) -> dict:
+    """Find the marketplace and the plugin checkouts it lists, in search and its immediate subdirectories."""
+    if not search.is_dir():
+        raise InstallError(f"search directory does not exist: {search}")
+    candidates = [search, *sorted(child for child in search.iterdir() if child.is_dir())]
+    checkouts = [path.resolve() for path in candidates if is_checkout(path)]
+    marketplace = next((path for path in checkouts if (path / MARKETPLACE_FILE).is_file()), None)
+    listed = marketplace_repos(marketplace) if marketplace else set()
+    repos = [path for path in checkouts if path != marketplace and origin_repo(path) in listed]
+    return {"marketplace": str(marketplace) if marketplace else None, "repos": [str(path) for path in repos]}
+
+
+def resolve_targets(options: argparse.Namespace) -> tuple[list[Path], Path]:
+    """Return the repos and marketplace from the flags, discovering whichever was omitted."""
+    found = discover(Path(options.search or os.getcwd())) if not (options.repos and options.marketplace) else None
+    repos = [Path(path).resolve() for path in options.repos] if options.repos else [Path(p) for p in found["repos"]]
+    marketplace = options.marketplace or found["marketplace"]
+    if marketplace is None:
+        raise InstallError("no marketplace checkout found; pass --marketplace")
+    if not repos:
+        raise InstallError("no plugin checkouts found; pass --repos")
+    return repos, Path(marketplace).resolve()
+
+
+def colliding_names(repos: list[Path]) -> list[str]:
+    """Return the directory names more than one repo uses, in first-seen order. The loop keys clones, quarantine
+    refs and published.json entries by directory name, so each must be unique."""
+    names = [Path(repo).name for repo in repos]
+    return [name for index, name in enumerate(names) if names.count(name) > 1 and name not in names[:index]]
+
+
+def validate(repos: list[Path], marketplace: Path) -> None:
+    collisions = colliding_names(repos)
+    if collisions:
+        raise InstallError(f"configured repos share a directory name: {', '.join(collisions)}; rename one checkout")
+    invalid = [path for path in [*repos, marketplace] if origin_repo(path) is None]
+    if invalid:
+        listing = ", ".join(str(path) for path in invalid)
+        raise InstallError(f"not a git checkout with a github.com origin: {listing}")
+    if not (marketplace / MARKETPLACE_FILE).is_file():
+        raise InstallError(f"{marketplace} has no {MARKETPLACE_FILE}")
+    private = private_identity_fields([*repos, marketplace])
+    if private:
+        listing = "; ".join(f"{path} {field}" for path, field in private)
+        raise InstallError(f"git identity would publish private text; change it first: {listing}")
+
+
+def private_identity_fields(checkouts: list[Path]) -> list[tuple[Path, str]]:
+    """Return (checkout, field) for each git user.name or user.email the privacy scan flags.
+
+    Every commit `improve ship` publishes carries this identity, so a flagged one would block every branch. The
+    values themselves are never returned, so they aren't echoed.
+    """
+    terms = common.private_terms()
+    return [
+        (path, field)
+        for path in checkouts
+        for field in IDENTITY_FIELDS
+        if privacy.scan(common.git_output(path, "config", field) or "", terms)
+    ]
+
+
+def toml_string(value: str) -> str:
+    """Quote a TOML basic string. JSON escapes are valid TOML escapes; non-ASCII stays literal, which TOML allows."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def config_text(repos: list[Path], marketplace: Path) -> str:
+    listing = ", ".join(toml_string(str(path)) for path in repos)
+    return f"repos = [{listing}]\nmarketplace = {toml_string(str(marketplace))}\n"
+
+
+def shell_double_quoted(text: str) -> str:
+    """Escape text for use inside double quotes in sh."""
+    return "".join("\\" + character if character in '\\"$`' else character for character in text)
+
+
+def shim_text(state: Path) -> str:
+    """Return the `improve` shim, which runs improve.py with the interpreter that ran the installer."""
+    python_file = shell_double_quoted(str(state / "python"))
+    plugin_root_file = shell_double_quoted(str(state / "plugin_root"))
+    return f'#!/bin/sh\nexec "$(cat "{python_file}")" "$(cat "{plugin_root_file}")/loop/improve.py" "$@"\n'
+
+
+def write_if_changed(path: Path, content: str, mode: int | None = None) -> bool:
+    """Write the file atomically, only when its content or mode differs. Return whether anything changed."""
+    changed = not path.is_file() or path.read_text(encoding="utf-8") != content
+    if changed:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        common.write_atomically(path, content)
+    if mode is not None and path.stat().st_mode & 0o777 != mode:
+        path.chmod(mode)
+        changed = True
+    return changed
+
+
+def confirm(repos: list[Path], marketplace: Path) -> bool:
+    print("Repos the loop may change:")
+    print("".join(f"  {path}\n" for path in repos), end="")
+    print(f"Marketplace: {marketplace}")
+    print("Proceed? [y/N] ", end="", flush=True)
+    answer = sys.stdin.readline().strip()
+    print()
+    return answer == "y"
+
+
+def write_install(repos: list[Path], marketplace: Path) -> None:
+    state = common.make_private_directory(common.state_dir())
+    files = (
+        (state / "config.toml", config_text(repos, marketplace), None),
+        (state / "plugin_root", f"{PLUGIN_ROOT}\n", None),
+        (state / "python", f"{sys.executable}\n", None),
+        (shim_path(), shim_text(state), SHIM_MODE),
+    )
+    for path, content, mode in files:
+        print(f"{'written' if write_if_changed(path, content, mode) else 'unchanged'}: {path}")
+
+
+def warn_if_shim_unreachable() -> None:
+    directories = [Path(entry) for entry in os.environ.get("PATH", "").split(os.pathsep) if entry]
+    if shim_path().parent not in directories:
+        print(f"warning: {shim_path().parent} is not on your PATH; add it to run `improve`", file=sys.stderr)
+
+
+def install(options: argparse.Namespace) -> int:
+    repos, marketplace = resolve_targets(options)
+    validate(repos, marketplace)
+    if not options.yes and not confirm(repos, marketplace):
+        print("Cancelled; nothing was written.")
+        return 1
+    write_install(repos, marketplace)
+    warn_if_shim_unreachable()
+    return 0
+
+
+def uninstall(purge: bool) -> int:
+    """Remove the shim, config.toml, plugin_root and python, keeping history unless purge is set."""
+    state = common.state_dir()
+    shim_path().unlink(missing_ok=True)
+    if purge:
+        shutil.rmtree(state, ignore_errors=True)
+        print(f"removed {state}")
+        return 0
+    for name in INSTALLED_FILES:
+        (state / name).unlink(missing_ok=True)
+    print(f"uninstalled; kept notes, logs and queue in {state}")
+    return 0
+
+
+def main(arguments: list[str]) -> int:
+    options = parse_arguments(arguments)
+    if options.uninstall:
+        return uninstall(options.purge)
+
+    missing = missing_requirements()
+    if missing:
+        print("missing requirements: " + "; ".join(missing), file=sys.stderr)
+        return 1
+    try:
+        if options.discover:
+            print(json.dumps(discover(Path(options.search or os.getcwd())), indent=2))
+            return 0
+        refusal = common.temp_state_reason(common.state_dir(), os.environ, tempfile.gettempdir())
+        if refusal is not None:
+            print(f"error: {refusal}; set XDG_STATE_HOME to a directory outside it", file=sys.stderr)
+            return 1
+        return install(options)
+    except InstallError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

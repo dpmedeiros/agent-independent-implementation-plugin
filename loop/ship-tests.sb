@@ -1,0 +1,76 @@
+(version 1)
+; macOS sandbox for the branch tests `improve ship` runs. loop/improve.py passes WORKTREE, PRIVATE_TMP, PRIVATE_HOME
+; and REAL_HOME with -D, each resolved to its canonical path. Tests can write only to the test worktree, the private
+; temp directory and the private home, can connect to or bind unix sockets only there, can't use any other network,
+; can't start programs outside the sandbox through LaunchServices, launchd or AppleEvents, can reach only the mach
+; services listed below, and can't read credentials.
+;
+; Base: (deny default). Everything not allowed below is denied, so an operation macOS adds later is denied too.
+(deny default)
+
+; Running the tests: processes, their own signals and the system information they read.
+(allow process-fork)
+(allow process-exec)
+(allow process-info* (target same-sandbox))
+(allow signal (target same-sandbox))
+(allow sysctl-read)
+; system-socket lets Python and git create sockets, including the unix sockets confined to the write roots below.
+(allow system-socket)
+(allow ipc-posix-sem)
+; ipc-posix-shm lets Python's multiprocessing and other shared-memory users run; it reaches only memory the tests make.
+(allow ipc-posix-shm)
+(allow pseudo-tty)
+
+; Reads: everything except the credential paths denied at the end.
+(allow file-read*)
+
+; Writes: only the three write roots and the standard devices.
+(allow file-write*
+  (subpath (param "WORKTREE"))
+  (subpath (param "PRIVATE_TMP"))
+  (subpath (param "PRIVATE_HOME"))
+  (literal "/dev/null")
+  (literal "/dev/tty")
+  (literal "/dev/dtracehelper")
+  (regex #"^/dev/fd/"))
+(allow file-ioctl
+  (literal "/dev/null")
+  (literal "/dev/tty")
+  (literal "/dev/dtracehelper"))
+
+; Network: none, stated explicitly as well as by the base. The last matching rule wins, so the unix-socket allows
+; below take effect only for their paths.
+(deny network*)
+
+; Unix sockets: bind and connect only under the write roots. Any other socket, such as Docker Desktop's, is denied.
+(allow network-bind network-inbound
+  (local unix-socket (subpath (param "WORKTREE")))
+  (local unix-socket (subpath (param "PRIVATE_TMP")))
+  (local unix-socket (subpath (param "PRIVATE_HOME"))))
+(allow network-outbound
+  (remote unix-socket (subpath (param "WORKTREE")))
+  (remote unix-socket (subpath (param "PRIVATE_TMP")))
+  (remote unix-socket (subpath (param "PRIVATE_HOME"))))
+
+; Mach services the suite needs. Every other mach-lookup is denied by the base.
+(allow mach-lookup
+  ; User and group lookups (getpwuid, getgrgid), which git and Python's pwd module make.
+  (global-name "com.apple.system.opendirectoryd.libinfo")
+  ; Change notifications libc and CoreFoundation read, such as time zone changes.
+  (global-name "com.apple.system.notification_center"))
+
+; Stated explicitly as well as by the base: no LaunchServices opens, launchd jobs or AppleEvents.
+(deny lsopen)
+(deny job-creation)
+(deny appleevent-send)
+
+; Credentials stay unreadable. These denies match canonical paths, so a symlinked ~/.ssh is not covered; with no
+; network the impact is low.
+(deny file-read*
+  (subpath (string-append (param "REAL_HOME") "/.config/gh"))
+  (subpath (string-append (param "REAL_HOME") "/.ssh"))
+  (subpath (string-append (param "REAL_HOME") "/.aws"))
+  (literal (string-append (param "REAL_HOME") "/.git-credentials"))
+  (literal (string-append (param "REAL_HOME") "/.netrc"))
+  (literal (string-append (param "REAL_HOME") "/.config/git/credentials"))
+  (subpath (string-append (param "REAL_HOME") "/Library/Keychains")))
