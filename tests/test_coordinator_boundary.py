@@ -194,7 +194,11 @@ SETTLED_CAUSE = {
     "reading the files": r"\bread(?:ing)?\b[^.]{0,30}\bfiles?\b|\bfiles?\b[^.]{0,30}\bread\b",
     "the rerun": r"\bre-?run",
     "report the cause": r"\breport\w*\b",
-    "no dispatch": r"(?:\b(?:not|no|never|without|instead of|rather than)\b|n['’]t\b)[^.]{0,30}\bdispatch",
+    # Names the investigator, because a cause found during authorized coding work still goes to the fixer.
+    "no dispatch of the investigator": (
+        r"(?:\b(?:not|no|never|without|instead of|rather than)\b|n['’]t\b)[^.]{0,30}\bdispatch\w*\b"
+        r"[^.]{0,30}\binvestigator\b"
+    ),
 }
 # The failure the single rerun is for, stated in one sentence.
 RERUN_TRIGGER = {"unexpected": r"\bunexpected", "failure": r"\bfail", "unknown cause": UNKNOWN}
@@ -697,10 +701,13 @@ class CoordinatorBoundarySectionTests(TextAssertions):
             "no hypotheses": r"\b(?:no|without|never|not|nor|omit\w*|exclud\w*)\b[^.]{0,40}\bhypothes[ie]s\b",
         })
 
-    def test_section_stops_the_coordinator_from_running_further_experiment_variants(self):
+    def test_section_stops_the_coordinator_from_running_further_diagnostic_commands_or_experiment_variants(self):
         variants = sentences_from(self.boundary(), r"\bvariants?\b")
         self.assertTrue(variants, "no sentence in the section mentions experiment variants")
-        self.assert_terms(variants, {"further": r"\bfurther\b", "experiment": r"\bexperiments?\b"})
+        self.assert_terms(variants, {
+            "further": r"\bfurther\b", "experiment": r"\bexperiments?\b",
+            "diagnostic commands": r"\bdiagnostic commands?\b",
+        })
 
     def rerun_paragraph(self):
         paragraph = paragraph_containing(self.boundary(), r"\bre-?run")

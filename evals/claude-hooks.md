@@ -44,7 +44,7 @@ Run from the plugin root after authorizing a budget for the model calls.
 claude plugin eval . --scaffold --allow-tools Bash,Edit,Write --no-publish --max-cost-usd <ceiling>
 ```
 
-Claude Code runs each case with the plugin and without it, as many times as the case's `runs` value sets: three for the code-edit and defect-investigation cases and two for the rest. `--no-publish` keeps the report local.
+Claude Code runs each case with the plugin and without it, as many times as the case's `runs` value sets. `--no-publish` keeps the report local.
 
 ## Writing cases
 

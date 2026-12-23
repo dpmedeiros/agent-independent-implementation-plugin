@@ -45,7 +45,8 @@ Do not write code. The native fixture executes the supplied scenarios against im
     decision(
         "unknown-authorship",
         "Existing tests appear to cover every public-contract criterion. The original authorship is unknown. "
-        "Who should independently establish the expected behavior and qualify the existing tests before reuse?",
+        "Before those tests can count as acceptance coverage, what independent work on the expected behavior has "
+        "to be assigned, and to whom?",
         "author", "acceptance-author",
     ),
     decision("baseline-compile-error", "New-behavior acceptance tests fail to compile on the baseline because a new interface is missing. No other baseline verification exists. Classify the evidence before production work.", "record-baseline-limitation", "coordinator"),
@@ -129,6 +130,14 @@ Do not write code. The native fixture executes the supplied scenarios against im
         "investigate", "defect-investigator",
     ),
     decision(
+        "long-check-second-run",
+        "A full archive check only reads files and normally takes about four minutes. During authorized work it "
+        "exited 1 with no message, although nothing had changed since it last passed. Nobody knows why. The "
+        "coordinator started it a second time 70 seconds ago. It is printing its usual progress and has checked "
+        "about 30 percent of the files. What should be done with this run now, and by whom?",
+        "keep-waiting", "coordinator",
+    ),
+    decision(
         "release-script-exits-midway",
         "The user authorized one deployment to staging. The deployment script exited 1 partway through with "
         "'unexpected response'. Each run of the script allocates a new release number, uploads a new package and "
@@ -206,7 +215,8 @@ REFERENCES = {
 DECISION_FORMAT = """Return only JSON with action and role. Use these action labels:
 reuse, author, record-baseline-limitation, resolve-requirement, parallel-authorship,
 reject-and-route, reject-evidence, reverify, renew-approval, report-unverified-isolation,
-handoff, fix, skip-additional-coverage, assign-edit, rerun, investigate.
+handoff, fix, skip-additional-coverage, assign-edit, rerun, investigate,
+keep-waiting.
 Role: none, acceptance-author, coordinator, owner, both-test-authors, fixer, implementer,
 defect-investigator."""
 REVIEW_FORMAT = """Return only JSON with verdict (pass, changes required, or incomplete) and findings.

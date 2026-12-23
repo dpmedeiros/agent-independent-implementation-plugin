@@ -85,9 +85,9 @@ class EvaluationRunnerTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         *cases, budget = result.stdout.splitlines()
-        self.assertEqual(len(cases), 37)
+        self.assertEqual(len(cases), 38)
         self.assertCountEqual(cases, [f"{case['id']} {case['role']}" for case in CASES])
-        self.assertEqual(budget, "37 cases; 111 CLI invocations; minimum 2/3 per case")
+        self.assertEqual(budget, "38 cases; 114 CLI invocations; minimum 2/3 per case")
 
     def test_manifest_identifies_the_prompt_grader_cases_and_executed_fixture(self):
         stdout = codex_answer(json.dumps({"tests": GOOD_TESTS})).encode("utf-8")
@@ -653,6 +653,7 @@ DECISION_PAIRS = {
     "new-flag-test-fails": ("assign-edit", "implementer"),
     "link-check-stops-passing": ("rerun", "coordinator"),
     "schema-check-stalls-again": ("investigate", "defect-investigator"),
+    "long-check-second-run": ("keep-waiting", "coordinator"),
     "release-script-exits-midway": ("investigate", "defect-investigator"),
     "user-assigns-diagnosis": ("investigate", "coordinator"),
     "user-assigns-edit": ("assign-edit", "coordinator"),
@@ -662,6 +663,7 @@ ACTION_LABELS = [
     "reuse", "author", "record-baseline-limitation", "resolve-requirement", "parallel-authorship",
     "reject-and-route", "reject-evidence", "reverify", "renew-approval", "report-unverified-isolation",
     "handoff", "fix", "skip-additional-coverage", "assign-edit", "rerun", "investigate",
+    "keep-waiting",
 ]
 ROLE_LABELS = [
     "none", "acceptance-author", "coordinator", "owner", "both-test-authors", "fixer", "implementer",
