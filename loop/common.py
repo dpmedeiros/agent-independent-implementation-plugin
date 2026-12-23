@@ -1,5 +1,6 @@
 """Paths, configuration, git helpers and transcript reading shared by the loop's hooks and commands."""
 
+from datetime import datetime, timezone
 import fcntl
 import json
 import os
@@ -7,12 +8,15 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 from typing import Mapping
 import tomllib
 from urllib.parse import urlsplit
+
+from loop import cli
 
 LOOP_BRANCH_PREFIX = "auto-improve/"
 # The worker imports the agent's auto-improve/<suffix> branches into the user repo as
@@ -55,13 +59,15 @@ SANDBOX_CHECK_SECONDS = 30
 # The only host directories the Linux ship test sandbox shows, read-only.
 LINUX_SYSTEM_DIRECTORIES = ("/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt")
 GIT_CONFIG_VARIABLE = re.compile(r"^GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)$")
+# What worker.lock may say it is held for, and by what; a `ship` waits this long for a `cleanup` to let go.
+LOCK_KINDS = ("review", "ship", "cleanup")
+LOCK_STARTERS = ("timer", "session-end", "user")
+CLEANUP_WAIT_SECONDS = 5
 
 
 def state_dir() -> Path:
     """Return the loop's state directory, resolved from the environment at call time. Creates nothing."""
-    xdg = os.environ.get("XDG_STATE_HOME", "")
-    base = Path(xdg) if xdg else Path(os.environ.get("HOME") or Path.home()) / ".local" / "state"
-    return base / "improvement-loop"
+    return cli.state_dir()
 
 
 def temp_state_reason(state: Path, environ: Mapping[str, str], tempdir: str) -> str | None:
@@ -212,6 +218,27 @@ def read_published(state: Path) -> dict[str, dict]:
         return {}
     if not isinstance(entries, dict):
         return {}
+    return {key: entry for key, entry in entries.items() if isinstance(entry, dict)}
+
+
+def published_state(state: Path) -> dict[str, dict] | None:
+    """Return published.json's entries, {} when the file doesn't exist, or None when it exists and doesn't parse.
+
+    read_published can't tell those two apart, and a reconciliation must not read an unreadable file as "nothing
+    was published".
+    """
+    try:
+        text = (state / "published.json").read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError):
+        return None
+    try:
+        entries = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(entries, dict):
+        return None
     return {key: entry for key, entry in entries.items() if isinstance(entry, dict)}
 
 
@@ -405,6 +432,13 @@ def open_private_append(path: Path):
     return os.fdopen(descriptor, "a", encoding="utf-8")
 
 
+def log_line(state: Path, message: str) -> None:
+    """Append a timestamped line to logs/worker.log, creating logs/ readable only by the user."""
+    logs = make_private_directory(state / "logs")
+    with open_private_append(logs / "worker.log") as log:
+        log.write(f"{datetime.now(timezone.utc).isoformat()} {message}\n")
+
+
 def write_atomically(path: Path, content: str) -> None:
     """Replace a file's content in one rename, so a concurrent reader sees the old or the new text, never part."""
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -417,18 +451,191 @@ def write_atomically(path: Path, content: str) -> None:
         raise
 
 
-def acquire_worker_lock(state: Path):
-    """Return the open worker.lock holding an exclusive flock, or None when another process holds it.
+def open_lock_file(path: Path):
+    """Open a lock file for reading and writing, creating it readable and writable only by the user."""
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT, PRIVATE_FILE_MODE)
+    return os.fdopen(descriptor, "r+", encoding="utf-8")
 
-    The lock lasts until the returned file is closed or the process exits.
+
+def acquire_worker_lock(state: Path, what: str, started_by: str):
+    """Return the open worker.lock holding an exclusive flock, its content naming the holder, or None when another
+    process holds it.
+
+    `what` is `review`, `ship` or `cleanup`; `started_by` is `timer`, `session-end` or `user`. The lock lasts until
+    release_worker_lock is called or the process exits.
     """
-    handle = open_private_append(state / "worker.lock")
+    handle = open_lock_file(state / "worker.lock")
     try:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         handle.close()
         return None
+    started_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    write_lock_holder(handle, {"pid": os.getpid(), "agent_pid": None, "what": what, "started_at": started_at,
+                               "started_by": started_by})
     return handle
+
+
+def acquire_worker_lock_after_cleanup(state: Path, what: str, started_by: str, seconds: float = CLEANUP_WAIT_SECONDS):
+    """Take the run lock like acquire_worker_lock, but when a `cleanup` holds it wait up to `seconds` for it to end.
+
+    The wait blocks in flock and is cut short by a timer signal, so it needs the main thread. Another kind of holder,
+    or a cleanup that outlasts the wait, gives None.
+    """
+    lock = acquire_worker_lock(state, what, started_by)
+    holder = read_lock_holder(state) if lock is None else None
+    if lock is not None or holder is None or holder["what"] != "cleanup":
+        return lock
+    return wait_for_lock(state, what, started_by, seconds)
+
+
+class LockWaitExpired(Exception):
+    """The lock was still held when the wait ended."""
+
+
+def raise_wait_expired(_signal_number, _frame) -> None:
+    raise LockWaitExpired
+
+
+def wait_for_lock(state: Path, what: str, started_by: str, seconds: float):
+    handle = open_lock_file(state / "worker.lock")
+    previous = signal.signal(signal.SIGALRM, raise_wait_expired)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+    except LockWaitExpired:
+        handle.close()
+        return None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    started_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    write_lock_holder(handle, {"pid": os.getpid(), "agent_pid": None, "what": what, "started_at": started_at,
+                               "started_by": started_by})
+    return handle
+
+
+def write_lock_holder(lock, holder: dict) -> None:
+    lock.seek(0)
+    lock.truncate()
+    lock.write(json.dumps(holder) + "\n")
+    lock.flush()
+
+
+def set_agent_pid(lock, pid: int) -> None:
+    """Name the headless agent in the lock file, beside the process that holds the lock."""
+    lock.seek(0)
+    holder = parse_lock_holder(lock.read()) or {"pid": os.getpid(), "what": "review", "started_by": "session-end",
+                                                "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    write_lock_holder(lock, {**holder, "agent_pid": pid})
+
+
+def release_worker_lock(lock) -> None:
+    """Empty worker.lock, then let go of the lock, so a file with a holder's line in it means a holder (or a crash)."""
+    try:
+        lock.seek(0)
+        lock.truncate()
+        lock.flush()
+    except (OSError, ValueError):
+        pass
+    lock.close()
+
+
+def is_integer(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def parse_lock_holder(text: str) -> dict | None:
+    """Return the holder a lock file's JSON line names, or None for anything else."""
+    try:
+        holder = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(holder, dict) or not is_integer(holder.get("pid")):
+        return None
+    agent_pid = holder.get("agent_pid")
+    started_at = holder.get("started_at")
+    try:
+        datetime.fromisoformat(started_at)
+    except (TypeError, ValueError):
+        return None
+    if holder.get("what") not in LOCK_KINDS or holder.get("started_by") not in LOCK_STARTERS:
+        return None
+    if agent_pid is not None and not is_integer(agent_pid):
+        return None
+    return {"pid": holder["pid"], "agent_pid": agent_pid, "what": holder["what"], "started_at": started_at,
+            "started_by": holder["started_by"]}
+
+
+def read_lock_holder(state: Path) -> dict | None:
+    """Return the holder worker.lock names, or None when the file is missing, empty or unreadable.
+
+    0.2.81 wrote a bare pid, which reads as a `review` started by `session-end` at the file's modification time.
+    The file is read without the flock, so what it names may have ended.
+    """
+    path = state / "worker.lock"
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+        modified = path.stat().st_mtime
+    except (OSError, UnicodeDecodeError):
+        return None
+    if text.isascii() and text.isdigit():
+        started_at = datetime.fromtimestamp(modified, timezone.utc).astimezone().isoformat(timespec="seconds")
+        return {"pid": int(text), "agent_pid": None, "what": "review", "started_at": started_at,
+                "started_by": "session-end"}
+    return parse_lock_holder(text) if text else None
+
+
+def lock_still_held(lock_path: Path) -> bool:
+    """Tell whether another open file description holds worker.lock, trying a non-blocking flock on a fresh one.
+
+    The trial lock is released at once. A missing or unreadable lock file counts as not held.
+    """
+    try:
+        descriptor = os.open(lock_path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return True
+    finally:
+        os.close(descriptor)
+    return False
+
+
+def clear_stale_holder(lock_path: Path) -> None:
+    """Empty worker.lock while holding its lock, so a line a crashed holder left behind goes away and a holder that
+    starts at the same moment can't have its fresh line emptied. When the lock is held, nothing changes."""
+    try:
+        descriptor = os.open(lock_path, os.O_RDWR | os.O_NOFOLLOW)
+    except OSError:
+        return
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.ftruncate(descriptor, 0)
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
+def running_holder(state: Path) -> dict | None:
+    """Return the holder of the run lock, or None when nothing runs.
+
+    A file the holder emptied is not tested: a test briefly takes the lock, and could turn away a worker that is
+    starting. A line in a free lock is a crash's leftover, and is emptied.
+    """
+    path = state / "worker.lock"
+    try:
+        if path.stat().st_size == 0:
+            return None
+    except OSError:
+        return None
+    if lock_still_held(path):
+        return read_lock_holder(state)
+    clear_stale_holder(path)
+    return None
 
 
 def failed_run_count(state: Path) -> int:

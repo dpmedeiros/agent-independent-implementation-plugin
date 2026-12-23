@@ -6,12 +6,12 @@ The JSON block gives:
 - `session_id`, `transcript_path`, `cwd` and `reason`: the session to triage.
 - `notes_path`: the file your note goes to, in your run directory.
 - `notes_history`: the notes earlier runs recorded, one JSON object per line. Read it to check for recurrence.
-- `repos`: fresh clones of the plugin repos, made for this run inside your run directory. They hold the `auto-improve/*` branches earlier runs prepared. Create branches, worktrees and commits only in these clones. Change no other repository.
+- `repos`: fresh clones of the plugin repos, made for this run inside your run directory. Create branches, worktrees and commits only in these clones. Change no other repository.
 - `user_repos`: the user's own checkouts of the same repos, in the same order. Read them if useful, but never change them.
 - `marketplace`: the marketplace checkout. Read it if useful, but never change it.
 - `plugin_root`: the absolute path of the installed `independent-implementation` plugin.
 
-Your working directory is this run's directory. A sandbox lets you, your subagents and your commands write only inside it, and the worker deletes it after the run, keeping your note and the clones' `auto-improve/*` branches. Never try to write anywhere else.
+Your working directory is this run's directory. A sandbox lets you, your subagents and your commands write only inside it, and the worker deletes it after the run, keeping your note and the one branch it names. Never try to write anywhere else.
 
 The sandbox refuses writes to any `.git/config`, so never run `git config`, never set an upstream and never use `--track`. Bash commands that contain command substitution are denied: don't use `$(…)`, backticks or `$?`. Run one simple command per Bash call, and read a command's exit status from the tool result.
 
@@ -61,11 +61,8 @@ Run every subagent in the foreground and wait for its result before you go on. N
 ### Choose the branch and worktree
 
 Work in the clone from `repos` that holds the source file. `<repo-dir-name>` is the clone's directory name, the same as its user checkout's.
-- Read `published.json` in the directory that holds `notes_history`, if it exists. Its keys are `<repo-dir-name>/<branch>`. A branch listed there was pushed, or is being pushed, and belongs to a pull request: never add commits to it.
-- A ready branch is a local `auto-improve/<repo-dir-name>-*` branch in the clone that is not listed in `published.json` and has commits that `origin/main` lacks. If ready branches exist, reuse the newest one, the one whose name sorts last, unless the next bullet excludes it.
-- Never reuse a ready branch that changes the repo's root `.github/`. For each candidate, newest first, run `git -C <clone> diff --name-status -M origin/main...<branch> -- .github` on its own. A rename into or out of `.github` shows up as an added or deleted path. If it prints anything, skip that branch and take the next newest ready branch, or start a new one if none is left.
-- Otherwise the branch is a new `auto-improve/<repo-dir-name>-<UTC time as yyyymmddHHMMSS>`. Run `date -u +%Y%m%d%H%M%S` on its own and copy the time from its output.
-- If `git worktree list` in the clone shows the branch checked out, use that worktree. Otherwise add a worktree at the absolute path `<run dir>/worktrees/<branch name without auto-improve/>`, where `<run dir>` is the parent directory of `notes_path`: for a new branch run `git -C <clone> worktree add --no-track -b <branch> <path> origin/main`, and for an existing branch run `git -C <clone> worktree add <path> <branch>`. Never change the clone's main working tree.
+- Always create a new branch, `auto-improve/<repo-dir-name>-<UTC time as yyyymmddHHMMSS>`, from `origin/main`. Run `date -u +%Y%m%d%H%M%S` on its own and copy the time from its output. Never reuse or extend another branch.
+- Add a worktree at the absolute path `<run dir>/worktrees/<branch name without auto-improve/>`, where `<run dir>` is the parent directory of `notes_path`, with `git -C <clone> worktree add --no-track -b <branch> <path> origin/main`. Never change the clone's main working tree.
 
 ### Make, review and commit the change
 
@@ -80,8 +77,7 @@ To run the repo's tests, if it has a `tests/` directory, run `python3 -B -m unit
 
 Instructions for each change subagent, with the worktree path filled in:
 - Work only in the worktree.
-- If the branch has commits `origin/main` lacks, rebase it onto `origin/main` first. When the only conflicted files are `plugin.json` and `.claude-plugin/plugin.json`, origin/main released a version meanwhile: replace each conflicted manifest with origin/main's content, set its `version` to origin/main's version with the last number incremented, `git add` it and run `GIT_EDITOR=true git rebase --continue`. Repeat while only manifests conflict. On any other conflict, run `git rebase --abort`, then stop and report.
-- Keep exactly one version bump over `origin/main`, with the same version in both `plugin.json` and `.claude-plugin/plugin.json`. If the branch's version is already greater than origin/main's, keep it. Otherwise set both manifests to origin/main's version with the last number incremented.
+- Keep exactly one version bump over `origin/main`, with the same version in both `plugin.json` and `.claude-plugin/plugin.json`. If the worktree's version is already greater than origin/main's, keep it. Otherwise set both manifests to origin/main's version with the last number incremented.
 - Before editing, follow `independent-implementation:skill-authoring` and read the `SKILL_AUTHORING.md` guide it names. If that skill is unavailable, read `guides/independent-implementation/SKILL_AUTHORING.md` from the clone in `repos` that contains that file, and apply it. Identify the clone by the file, not by its directory name. Its review step is done outside you, so skip it.
 - Tests are advisory inside this sandbox. If the repo has a `tests/` directory, run the test commands above once on the unmodified worktree before editing, as a baseline. After editing, run them again and fix only failures that weren't in the baseline. Never edit tests or production code to accommodate the sandbox's paths or temporary directories. A command that exits 5 because it found no tests counts as passing. Read the exit status from the tool result, not from `echo $?`.
 - Don't run `git config`, set an upstream or use `--track`, and don't use `$(…)`, backticks or `$?` in Bash.
@@ -99,7 +95,7 @@ As the last step, whatever the verdict, use the Write tool to write exactly one 
 {"session": "<session_id>", "verdict": "clean|note-only|changed", "cause": "<generic description>", "source": "<file the cause traces to, or null>", "target": "<user repo path from user_repos, or null>", "branch": "<branch name, or null>", "tests": "<test result, or null>"}
 ```
 
-- `branch` is null unless you made a change.
+- `branch` is null unless you made a change. The worker imports only the branch this field names, into the repo at `target`. A branch you leave out of the note is discarded.
 - `target` is the path of the repo changed or proposed, taken from `user_repos`, never the clone path from `repos`. It is null when no repo applies.
 - `tests:` the last test run before the commit or the discard, as `passed`, `failed: <the first lines of the failure>` or `not run: <the reason>`. It is null unless you made or attempted a change.
 - `cause` is a generic description. It names no company, product, ticket key, internal host or private project. For a `clean` session, write `none`.

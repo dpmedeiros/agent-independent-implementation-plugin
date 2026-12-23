@@ -1,0 +1,93 @@
+"""The reading and dismissing commands: `improve`, `improve show` and `improve dismiss`.
+
+Each one loads state through `loop.reconcile` or `loop.state`, which take the state lock only for local work. The
+commands raise the loading errors (a newer schema, a file that doesn't parse, a value the config can't keep) for
+`improve.main` to turn into an exit code.
+"""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from loop import config as loop_config, listing, reconcile, state as loop_state
+
+NO_ITEM = "improve: no item {number}"
+EXIT_USAGE = 2
+WORKER = Path(__file__).resolve().parent / "worker.py"
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+
+
+def start_worker_if_queued(state: Path) -> None:
+    """Start the worker detached when sessions are queued, as the SessionEnd hook does, unless
+    IMPROVEMENT_LOOP_SPAWN=0. Sessions that ended while the run lock was held are still waiting."""
+    queue = state / "queue"
+    if os.environ.get("IMPROVEMENT_LOOP_SPAWN") == "0" or not queue.is_dir() or not any(queue.glob("*.json")):
+        return
+    subprocess.Popen(
+        [sys.executable, str(PLUGIN_ROOT / "loop" / "worker.py")],
+        start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        close_fds=True,
+    )
+
+
+def sweep_after_listing(loaded: loop_state.Loaded) -> None:
+    """Delete the refs of dismissed items when the run lock is free, then start the worker for queued sessions: the
+    sweep may have turned a starting worker away. A plain listing with nothing to sweep never starts a review."""
+    if not loaded.dismissed_refs:
+        return
+    if reconcile.sweep_if_free(loaded.state, "user") is not None:
+        start_worker_if_queued(loaded.state)
+
+
+def status_of(loaded: loop_state.Loaded) -> dict:
+    return loaded.status if loaded.status is not None else loop_state.status_document(loaded)
+
+
+def list_items(state: Path, as_json: bool) -> int:
+    loaded = reconcile.refresh(state)
+    sweep_after_listing(loaded)
+    status = status_of(loaded)
+    print(json.dumps(status, indent=2) if as_json else listing.listing(loaded, status), end="\n" if as_json else "")
+    return 0
+
+
+def show_item(state: Path, number: int, as_json: bool) -> int:
+    loaded = reconcile.refresh(state)
+    item = loop_state.item_numbered(loaded.document, number)
+    if item is None:
+        print(NO_ITEM.format(number=number), file=sys.stderr)
+        return EXIT_USAGE
+    if as_json:
+        print(json.dumps(item, indent=2))
+        return 0
+    repos = loop_config.repos(loaded.settings)
+    print(listing.show(item, listing.repo_path_of(item, repos)), end="")
+    return 0
+
+
+def dismiss_item(state: Path, number: int, reason: str | None) -> int:
+    """Move an item to `dismissed`, keep the reason as a reply, and delete its quarantine ref when no run holds the
+    lock. A run that holds it deletes the ref before it ends."""
+    with loop_state.transaction(state) as loaded:
+        reconcile.apply(loaded)
+        item = loop_state.item_numbered(loaded.document, number)
+        if item is None:
+            print(NO_ITEM.format(number=number), file=sys.stderr)
+            return EXIT_USAGE
+        loop_state.dismiss(item, reason)
+        pull_request = item.get("pr") if isinstance(item.get("pr"), dict) else {}
+    message = f"dismissed #{number}"
+    if pull_request.get("state") == "OPEN" and pull_request.get("url"):
+        message += f"; its pull request is still open: {pull_request['url']}"
+    print(loop_state.sanitize(message))
+    reconcile.sweep_if_free(state, "user")
+    return 0
+
+
+def check_state(state: Path) -> None:
+    """Load and reconcile state once, so `improve ship` stops before it runs anything when state can't be used, and
+    every branch it ships already has its item."""
+    with loop_state.transaction(state) as loaded:
+        reconcile.apply(loaded)

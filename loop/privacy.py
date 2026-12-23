@@ -112,17 +112,39 @@ def path_reason(status: str, path: str) -> str | None:
     return None
 
 
-def ci_block_reason(changed: list[tuple[str, str]]) -> str | None:
-    """Return the `blocked: ...` listing status when any changed path is the root `.github` or lies under it, else None.
+def ci_path(changed: list[tuple[str, str]]) -> str | None:
+    """Return the first changed path that is the root `.github` or lies under it, else None.
 
-    `changed` holds (status, path) pairs from `parse_name_status`, which lists a rename's source too. CI files block
-    shipping rather than needing a manual merge: a workflow runs on push with the branch's token, before any merge.
+    `changed` holds (status, path) pairs from `parse_name_status`, which lists a rename's source too.
     """
     for _status, path in changed:
         name = path.removeprefix("./")
         if name == CI_DIRECTORY.rstrip("/") or name.startswith(CI_DIRECTORY):
-            return f"blocked: changes CI configuration under {CI_DIRECTORY} ({path})"
+            return path
     return None
+
+
+def ci_block_reason(changed: list[tuple[str, str]]) -> str | None:
+    """Return the `blocked: ...` listing status when any changed path is the root `.github` or lies under it, else None.
+
+    CI files block shipping rather than needing a manual merge: a workflow runs on push with the branch's token,
+    before any merge.
+    """
+    path = ci_path(changed)
+    return f"blocked: changes CI configuration under {CI_DIRECTORY} ({path})" if path else None
+
+
+def touches_loop_files(changed: list[tuple[str, str]]) -> bool:
+    """Tell whether any changed path, on either side of a rename, is one of this plugin's own loop or guard files.
+
+    Only GitHub merges such a change. Unlike `manual_merge_reason`, which reports the first rule that matches, this
+    looks at every path.
+    """
+    return any(is_loop_file(path.removeprefix("./")) for _status, path in changed)
+
+
+def is_loop_file(path: str) -> bool:
+    return path.endswith(GUARD_HOOKS) or path in LOOP_FILES or path.startswith(LOOP_DIRECTORIES)
 
 
 def protected_path_reason(path: str, protected: list[str]) -> str | None:

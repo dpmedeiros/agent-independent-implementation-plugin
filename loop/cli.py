@@ -1,0 +1,219 @@
+"""The `improve` command line: its help text, how arguments parse, and the refusals that need only the standard library.
+
+This module imports nothing from the loop package, so a platform without `fcntl` still reaches the refusal in `gate`
+instead of an ImportError. `gate` runs the checks that come first, in this order: help, usage errors, the agent-session
+refusal and the platform. Later checks (temporary state directory, configuration, state) need the loop's other modules.
+"""
+
+import os
+from pathlib import Path
+import re
+import sys
+from typing import NamedTuple
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+GUIDE = PLUGIN_ROOT / "docs" / "improvement-loop.md"
+SUPPORTED_PLATFORMS = ("linux", "darwin")
+HELP_WORDS = ("-h", "--help", "help")
+SHIP_HELP_WORDS = ("-h", "--help")
+EXIT_USAGE = 2
+AGENT_REFUSALS = {
+    "ship": "run `improve ship` in your own terminal; it pushes, and agent sessions must not push",
+    "dismiss": "run `improve dismiss` in your own terminal; it changes the list, and agent sessions only read it",
+}
+UNSUPPORTED_PLATFORM = ("improvement loop isn't supported on this platform; it supports macOS, Linux and Windows "
+                        "through WSL2")
+ITEM_ID = re.compile(r"^#?(\d+)$")
+HELP = """\
+improve - propose and ship fixes to your code
+
+Usage:
+  improve [--json]
+  improve <command> [arguments] [options]
+
+improve reviews your Claude Code sessions, finds problems in the repos you chose, and
+prepares tested, reviewed fixes.
+
+Everything that needs you is one numbered list of items:
+  finding    a problem a review found, with no change ready to ship
+  fix        a prepared change that needs nothing from you right now
+  approval   a fix that waits for your OK
+  question   something only you can answer
+
+Commands:
+  improve                       List the items, what is running, and any warnings.
+  improve show <id>             Show one item in full: what was found, the change and its
+                                test results, its pull request, and earlier replies.
+  improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
+                                and merge its pull request, and update the marketplace. For
+                                the steps, run `improve ship --help`.
+  improve dismiss <id> [<reason>]
+                                Take an item off the list and delete its prepared change. The
+                                reason is kept with the item.
+  improve help                  Show this help.
+
+Options:
+  --json             With no command: print the list as JSON (the guide lists its fields).
+                     With show: print the stored item.
+  -h, --help         Show help. Works anywhere and changes nothing.
+
+Inside a Claude Code session, improve only lists and shows items. Run everything else in
+your own terminal.
+
+Examples:
+  improve                         see what needs you
+  improve show 7                  read item 7 and its change
+  improve ship                    ship every prepared fix
+  improve dismiss 7 "not a real problem"
+
+Exit codes:
+  0  done, or nothing to do
+  1  a ship step failed; the message says which
+  2  usage error, unknown item, not allowed here, or a missing tool
+  3  a review or another ship is running; try again later
+
+State: {state}
+Guide: {guide}
+"""
+SHIP_HELP = """\
+improve ship - publish the fixes the loop prepared
+
+Usage:
+  improve ship
+  improve ship -h | --help
+
+Run it in your own terminal. It pushes branches and merges pull requests, so
+it refuses to run inside an agent session.
+
+For each ready branch, in this order:
+  1. Scan the branch for private text and for changes under .github/. A
+     branch that fails either is blocked and nothing is pushed.
+  2. Rebase it onto origin/main, raise the version if needed and check the
+     plugin manifests.
+  3. Run the repo's tests in an OS sandbox, if it has a tests/ folder.
+  4. Push the branch and open a pull request.
+  5. Merge the pull request with a squash merge.
+  6. Point the marketplace entry at the merge commit, push the marketplace,
+     and delete the branch on origin and in your repo.
+
+Before it starts, ship checks that the marketplace checkout is on main with
+nothing uncommitted or unpushed. It first settles branches an earlier ship
+published.
+
+Changes you merge yourself:
+  Ship opens the pull request, prints its URL and leaves the merge to you
+  when the change touches the loop's own files, the guard hooks, any hooks,
+  MCP or LSP registration or an agent definition, weakens a deny rule, or
+  deletes a test file. After you merge it, run `improve ship` again to
+  update the marketplace and clean up.
+
+Exit codes:
+  0  Each branch was merged or left for you to merge, or none was ready.
+  1  A branch failed or was blocked, or the marketplace can't take a bump.
+  2  Not run in your own terminal, git or gh is missing, the test sandbox
+     doesn't work, or the arguments are wrong.
+  3  The background worker is running. Try again later.
+
+Example:
+  improve ship        Publish every ready branch.
+"""
+
+class UsageError(Exception):
+    """The arguments aren't a command; the message is what `improve` prints on stderr."""
+
+
+class Request(NamedTuple):
+    """A parsed command line. `command` is help, ship-help, list, show, dismiss or ship."""
+
+    command: str
+    number: int | None = None
+    as_json: bool = False
+    reason: str | None = None
+
+
+def state_dir() -> Path:
+    """Return the loop's state directory, resolved from the environment at call time. Creates nothing."""
+    xdg = os.environ.get("XDG_STATE_HOME", "")
+    base = Path(xdg) if xdg else Path(os.environ.get("HOME") or Path.home()) / ".local" / "state"
+    return base / "improvement-loop"
+
+
+def unknown(argument: str) -> UsageError:
+    return UsageError(f"improve: unknown argument: {argument}; run `improve --help` for usage")
+
+
+def item_number(command: str, arguments: list[str]) -> int:
+    """Return the item id that opens a `show` or `dismiss`'s arguments, as an integer."""
+    if not arguments:
+        raise UsageError(f"improve: {command} needs an item id; run `improve --help` for usage")
+    match = ITEM_ID.match(arguments[0])
+    if match is None:
+        raise UsageError(f"improve: not an item id: {arguments[0]}")
+    return int(match.group(1))
+
+
+def parse_show(arguments: list[str]) -> Request:
+    """Parse the arguments after `show`: one id and, anywhere, --json."""
+    flags = [argument for argument in arguments if argument == "--json"]
+    rest = [argument for argument in arguments if argument != "--json"]
+    number = item_number("show", rest)
+    if len(rest) > 1:
+        raise unknown(rest[1])
+    if len(flags) > 1:
+        raise unknown("--json")
+    return Request("show", number, bool(flags))
+
+
+def parse_dismiss(arguments: list[str]) -> Request:
+    number = item_number("dismiss", arguments)
+    if len(arguments) > 2:
+        raise unknown(arguments[2])
+    return Request("dismiss", number, reason=arguments[1] if len(arguments) == 2 else None)
+
+
+def parse(arguments: list[str]) -> Request:
+    """Parse the arguments of `improve`, or raise UsageError naming the first one that isn't part of it."""
+    if len(arguments) == 1 and arguments[0] in HELP_WORDS:
+        return Request("help")
+    if arguments in (["ship", "-h"], ["ship", "--help"]):
+        return Request("ship-help")
+    if len(arguments) == 2 and arguments[0] in ("show", "dismiss") and arguments[1] in SHIP_HELP_WORDS:
+        return Request("help")
+    if not arguments or arguments == ["--json"]:
+        return Request("list", as_json=bool(arguments))
+    if arguments[0] == "show":
+        return parse_show(arguments[1:])
+    if arguments[0] == "dismiss":
+        return parse_dismiss(arguments[1:])
+    if arguments == ["ship"]:
+        return Request("ship")
+    unknown_at = 1 if arguments[0] in ("ship", "--json") else 0
+    raise unknown(arguments[unknown_at])
+
+
+def help_text(request: Request) -> str:
+    if request.command == "ship-help":
+        return SHIP_HELP
+    return HELP.format(state=state_dir().absolute(), guide=GUIDE)
+
+
+def gate(arguments: list[str]) -> int | None:
+    """Run the checks that come first. Return the exit code when the command ends here (after printing its output),
+    or None when the command may go on."""
+    try:
+        request = parse(arguments)
+    except UsageError as error:
+        print(error, file=sys.stderr)
+        return EXIT_USAGE
+    if request.command in ("help", "ship-help"):
+        print(help_text(request), end="")
+        return 0
+    if request.command in AGENT_REFUSALS and os.environ.get("CLAUDECODE"):
+        # This prevents an agent from running ship or dismiss by accident. It is not a barrier: removing the variable
+        # gets past it.
+        print(AGENT_REFUSALS[request.command], file=sys.stderr)
+        return EXIT_USAGE
+    if sys.platform not in SUPPORTED_PLATFORMS:
+        print(UNSUPPORTED_PLATFORM, file=sys.stderr)
+        return EXIT_USAGE
+    return None

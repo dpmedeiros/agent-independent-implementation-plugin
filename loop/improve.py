@@ -1,7 +1,9 @@
-"""List the improvement branches the loop prepared, or ship them with `improve ship`.
+"""The `improve` command: list the loop's items, show or dismiss one, or ship the prepared fixes.
 
-`improve` only reads. `improve ship` pushes each ready branch, opens and merges its pull request, and bumps the
-marketplace entry. It is the only part of the loop that pushes or calls a GitHub write API.
+`improve`, `improve show` and `improve dismiss` live in loop/commands.py; this module holds `improve ship`, which
+pushes each ready branch, opens and merges its pull request, and bumps the marketplace entry. It is the only part of
+the loop that pushes or calls a GitHub write API. It records each branch's outcome on its item (loop/shiplog.py)
+before 0.2.81's cleanup deletes the refs, and stops before it publishes a branch whose item was dismissed.
 
 The worker's agent commits on auto-improve/* branches in per-run clones, and the worker imports them into the user
 repo as quarantine refs, refs/improvement-loop/quarantine/<repo>/<suffix>. A ready branch is a quarantine ref ahead of
@@ -16,23 +18,40 @@ Every git command runs with repo hooks and fsmonitor disabled (common.HARDENING)
 --no-ext-diff, so no checkout's configuration runs a program during a ship.
 """
 
-from contextlib import contextmanager
-import json
-import os
-from pathlib import Path
-import re
-import shutil
-import signal
-import subprocess
 import sys
-import tempfile
-from typing import Collection, Mapping, NamedTuple
+from pathlib import Path
 
 sys.dont_write_bytecode = True
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN_ROOT))
 
-from loop import common, privacy  # noqa: E402
+from loop import cli  # noqa: E402
+
+if __name__ == "__main__":
+    # The checks that come first need only the standard library: a platform without fcntl must reach its refusal.
+    EARLY_EXIT = cli.gate(sys.argv[1:])
+    if EARLY_EXIT is not None:
+        sys.exit(EARLY_EXIT)
+
+from contextlib import contextmanager  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+import shutil  # noqa: E402
+import signal  # noqa: E402
+import subprocess  # noqa: E402
+import tempfile  # noqa: E402
+from typing import Collection, Mapping, NamedTuple  # noqa: E402
+
+from loop import commands, common, config as loop_config, reconcile, shiplog, state as loop_state  # noqa: E402
+from loop.checks import (  # noqa: E402,F401
+    ShipFailure, branch_status, changed_files, deny_regressions, merge_reason, privacy_hits, protected_paths,
+    require_no_ci_changes, require_private_text_free, run_inspection, run_step,
+)
+from loop.cli import HELP, SHIP_HELP  # noqa: E402,F401
+from loop.commands import start_worker_if_queued  # noqa: E402,F401
+from loop.shiplog import Dismissed  # noqa: E402
+
 
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
 MARKETPLACE_FILE = Path(".claude-plugin") / "marketplace.json"
@@ -45,104 +64,11 @@ KILL_WAIT_SECONDS = 10
 MAX_REBASE_STOPS = 50
 SHIP_TOOLS = ("git", "gh")
 PR_FIELDS = "number,state,mergeCommit,url,headRefOid,isCrossRepository"
-# Manifest keys whose string values name files Claude Code runs or loads, and the prefix those values may use.
-EXTENSION_KEYS = ("hooks", "mcpServers", "lspServers")
-PLUGIN_ROOT_VARIABLE = "${CLAUDE_PLUGIN_ROOT}/"
-MISSING = object()
-UNREADABLE = object()
-NOT_CONFIGURED = "improvement loop not configured; run install.py"
 EXIT_MISSING_TOOLS = 2
 EXIT_AGENT_SESSION = 2
 EXIT_USAGE = 2
-AGENT_SESSION_REFUSAL = "run `improve ship` in your own terminal; it pushes, and agent sessions must not push"
 SHIP_TEST_PROFILE = PLUGIN_ROOT / "loop" / "ship-tests.sb"
 EXIT_WORKER_RUNNING = 3
-GUIDE = PLUGIN_ROOT / "docs" / "improvement-loop.md"
-HELP_WORDS = ("-h", "--help", "help")
-SHIP_HELP_WORDS = ("-h", "--help")
-HELP = """\
-improve - propose and ship fixes to your code
-
-After a Claude Code session ends, a background Claude session reviews it and
-prepares fixes on local branches. Nothing is pushed until you run
-`improve ship`. Today the loop fixes the plugin repos you chose when you
-installed it.
-
-Usage:
-  improve
-  improve ship
-  improve -h | --help | help
-
-Commands:
-  improve         List what the loop prepared: each ready branch with its
-                  commit subjects and status, each branch awaiting merge, and
-                  any failed runs. It only reads.
-  improve ship    Publish the ready branches. It runs their tests, pushes
-                  them, opens and merges pull requests and updates the
-                  marketplace. Run it in your own terminal. For the steps,
-                  run `improve ship --help`.
-
-Options:
-  -h, --help, help
-                  Print this help and exit. It changes nothing.
-
-Examples:
-  improve                  See what is ready.
-  improve ship --help      Read what shipping does before you run it.
-  improve ship             Ship everything that is ready.
-
-State directory:
-  {state}
-
-Guide:
-  {guide}
-"""
-SHIP_HELP = """\
-improve ship - publish the fixes the loop prepared
-
-Usage:
-  improve ship
-  improve ship -h | --help
-
-Run it in your own terminal. It pushes branches and merges pull requests, so
-it refuses to run inside an agent session.
-
-For each ready branch, in this order:
-  1. Scan the branch for private text and for changes under .github/. A
-     branch that fails either is blocked and nothing is pushed.
-  2. Rebase it onto origin/main, raise the version if needed and check the
-     plugin manifests.
-  3. Run the repo's tests in an OS sandbox, if it has a tests/ folder.
-  4. Push the branch and open a pull request.
-  5. Merge the pull request with a squash merge.
-  6. Point the marketplace entry at the merge commit, push the marketplace,
-     and delete the branch on origin and in your repo.
-
-Before it starts, ship checks that the marketplace checkout is on main with
-nothing uncommitted or unpushed. It first settles branches an earlier ship
-published.
-
-Changes you merge yourself:
-  Ship opens the pull request, prints its URL and leaves the merge to you
-  when the change touches the loop's own files, the guard hooks, any hooks,
-  MCP or LSP registration or an agent definition, weakens a deny rule, or
-  deletes a test file. After you merge it, run `improve ship` again to
-  update the marketplace and clean up.
-
-Exit codes:
-  0  Each branch was merged or left for you to merge, or none was ready.
-  1  A branch failed or was blocked, or the marketplace can't take a bump.
-  2  Not run in your own terminal, git or gh is missing, the test sandbox
-     doesn't work, or the arguments are wrong.
-  3  The background worker is running. Try again later.
-
-Example:
-  improve ship        Publish every ready branch.
-"""
-
-
-class ShipFailure(Exception):
-    """A step failed, so the branch is kept and `improve ship` exits 1."""
 
 
 class Outcome(NamedTuple):
@@ -322,229 +248,11 @@ def marketplace_document_problem(path: Path) -> str | None:
     return None if isinstance(document, dict) else f"{path} does not hold a JSON object"
 
 
-# Privacy scan and manual-merge rules
-
-
-def privacy_hits(checkout: Path, branch: str, head: str) -> list[str]:
-    """Scan everything the branch would publish: its name and every commit from origin/main to head, as text.
-
-    `--format=fuller` shows the committer as well as the author, `--cc` shows merge commits' own changes and
-    `--text` shows files git would treat as binary.
-    """
-    log = run_inspection(checkout, "log", "-p", "--cc", "--text", "--format=fuller", "--no-color",
-                         f"{common.BASE_REF}..{head}", failure="blocked: privacy scan could not read the branch")
-    return privacy.scan(f"{branch}\n{log}", common.private_terms())
-
-
-def require_private_text_free(checkout: Path, branch: str, head: str) -> None:
-    hits = privacy_hits(checkout, branch, head)
-    if hits:
-        raise ShipFailure(f"blocked: privacy ({', '.join(hits)})")
-
-
-def changed_files(checkout: Path, base: str, head: str) -> list[tuple[str, str]]:
-    """Return the (status, path) pairs changed from base to head, renames detected. A rename lists both paths."""
-    listing = run_inspection(checkout, "diff", "--no-color", "--name-status", "-M", base, head,
-                             failure="could not list the changed files")
-    return privacy.parse_name_status(listing)
-
-
-def require_no_ci_changes(checkout: Path, head: str) -> None:
-    """Raise ShipFailure with the `blocked: ...` status when the change from origin/main to head touches `.github/`.
-
-    A workflow runs on push with the branch's token, so this check must come before any push.
-    """
-    base = run_step(checkout, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
-    status = privacy.ci_block_reason(changed_files(checkout, base, head))
-    if status:
-        raise ShipFailure(status)
-
-
-def merge_reason(checkout: Path, head: str) -> str | None:
-    """Return why the change from origin/main to head needs a manual merge, or None. Renames are detected."""
-    base = run_step(checkout, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
-    diff_text = run_inspection(checkout, "diff", "--no-color", "-M", base, head, failure="could not read the diff")
-    changed = changed_files(checkout, base, head)
-    return privacy.manual_merge_reason(
-        changed, diff_text, protected_paths(checkout, base), deny_regressions(checkout, base, head, changed)
-    )
-
-
-def protected_paths(checkout: Path, base: str) -> list[str]:
-    """Return the repo-relative paths the base manifests register under hooks, mcpServers or lspServers.
-
-    A path that names a directory in base ends in "/", so it protects everything under it.
-    """
-    values = []
-    for manifest in MANIFESTS:
-        document = json_at(checkout, base, manifest)
-        if isinstance(document, dict):
-            values += [text for key in EXTENSION_KEYS for text in string_values(document.get(key))]
-    candidates = dict.fromkeys(path for text in values for path in referenced_paths(text))
-    return [as_directory(checkout, base, path) for path in candidates]
-
-
-def string_values(value: object) -> list[str]:
-    """Return every string in a JSON value, however deeply nested in objects and lists."""
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, dict):
-        return [text for item in value.values() for text in string_values(item)]
-    if isinstance(value, list):
-        return [text for item in value for text in string_values(item)]
-    return []
-
-
-def referenced_paths(text: str) -> list[str]:
-    """Return the repo-relative paths a manifest string names: the whole string, and each word of a command that
-    starts with ${CLAUDE_PLUGIN_ROOT}/, without a leading "./". Absolute paths and empty names are dropped."""
-    words = [word.strip("\"'") for word in text.split() if PLUGIN_ROOT_VARIABLE in word]
-    paths = [path.strip().removeprefix(PLUGIN_ROOT_VARIABLE).removeprefix("./") for path in (text, *words)]
-    return [path for path in paths if path not in ("", ".") and not path.startswith("/")]
-
-
-def as_directory(checkout: Path, base: str, path: str) -> str:
-    if path.endswith("/"):
-        return path
-    kind = common.git_output(checkout, "cat-file", "-t", f"{base}:{path}")
-    return f"{path}/" if kind == "tree" else path
-
-
-def deny_regressions(checkout: Path, base: str, head: str, changed: list[tuple[str, str]]) -> list[str]:
-    """Return the changed JSON files, present in base and head, where a key containing "deny" lost something.
-
-    A renamed file's base JSON comes from its source path.
-    """
-    pairs = dict.fromkeys(pair for pair in base_and_head_paths(changed) if pair[1].endswith(".json"))
-    return [
-        head_path for base_path, head_path in pairs
-        if weakens_deny(json_at(checkout, base, base_path), json_at(checkout, head, head_path))
-    ]
-
-
-def base_and_head_paths(changed: list[tuple[str, str]]) -> list[tuple[str, str]]:
-    """Pair each changed path with the path it had in base: a rename's source and destination arrive as consecutive
-    entries with the same R status; every other path keeps its name."""
-    pairs, index = [], 0
-    while index < len(changed):
-        status, path = changed[index]
-        renamed = status.startswith("R") and index + 1 < len(changed) and changed[index + 1][0] == status
-        pairs.append((path, changed[index + 1][1]) if renamed else (path, path))
-        index += 2 if renamed else 1
-    return pairs
-
-
-def json_at(checkout: Path, ref: str, path: str) -> object:
-    """Return a file's parsed JSON at ref, MISSING when the file is absent, or UNREADABLE when it isn't JSON."""
-    text = common.git_output(checkout, "cat-file", "-p", f"{ref}:{path}")
-    if text is None:
-        return MISSING
-    try:
-        return json.loads(text)
-    except ValueError:
-        return UNREADABLE
-
-
-def weakens_deny(base: object, head: object) -> bool:
-    """Tell whether head drops part of any deny value in base. An unreadable head drops everything."""
-    if base is MISSING or base is UNREADABLE or head is MISSING:
-        return False
-    return any(not covers(value_at(head, path), value) for path, value in deny_values(base))
-
-
-def deny_values(document: object, path: tuple = ()) -> list[tuple[tuple, object]]:
-    """Return (key path, value) for every key whose name contains "deny", at any depth."""
-    if isinstance(document, list):
-        return [found for index, item in enumerate(document) for found in deny_values(item, (*path, index))]
-    if not isinstance(document, dict):
-        return []
-    found = []
-    for key, value in document.items():
-        found += [((*path, key), value)] if "deny" in str(key).lower() else deny_values(value, (*path, key))
-    return found
-
-
-def value_at(document: object, path: tuple) -> object:
-    for step in path:
-        if isinstance(document, dict) and step in document:
-            document = document[step]
-        elif isinstance(document, list) and isinstance(step, int) and step < len(document):
-            document = document[step]
-        else:
-            return MISSING
-    return document
-
-
-def covers(head: object, base: object) -> bool:
-    """Tell whether head keeps all of base: every list element, every object key recursively, or the same value."""
-    if isinstance(base, list):
-        return isinstance(head, list) and all(item in head for item in base)
-    if isinstance(base, dict):
-        return isinstance(head, dict) and all(key in head and covers(head[key], value) for key, value in base.items())
-    return head == base
-
-
-# Listing
-
-
-def branch_status(repo: Path, branch: str) -> str:
-    head = common.quarantine_ref(repo, branch)
-    try:
-        require_private_text_free(repo, branch, head)
-        require_no_ci_changes(repo, head)
-        reason = merge_reason(repo, head)
-    except ShipFailure as failure:
-        return str(failure)
-    return f"manual merge: {reason}" if reason else "ready"
-
-
-def commit_subjects(repo: Path, branch: str) -> list[str]:
-    span = f"{common.BASE_REF}..{common.quarantine_ref(repo, branch)}"
-    result = common.git(repo, *common.inspection_arguments("log", "--format=%s", span))
-    return result.stdout.splitlines() if result.returncode == 0 else []
-
-
-def describe_branch(repo: Path, branch: str) -> str:
-    subjects = "".join(f"\n    - {subject}" for subject in commit_subjects(repo, branch))
-    return f"{repo.name}  {branch}  {branch_status(repo, branch)}{subjects}"
-
-
-def list_ready(config: dict) -> int:
-    """Print each ready branch with its commit subjects and status, then the published branches awaiting merge
-    and any failed loop runs. Changes nothing."""
-    state = common.state_dir()
-    repos = common.configured_repos(config)
-    descriptions = [describe_branch(repo, branch) for repo in repos for branch in common.ready_branches(repo, state)]
-    descriptions += [f"{repo.name}  {branch}  awaiting merge" for repo in repos
-                     for branch in common.published_branches(repo, state)]
-    print("\n".join(descriptions) if descriptions else "no improvements ready")
-    failed = common.failed_run_count(state)
-    if failed > 0:
-        print(common.failed_runs_message(state, failed))
-    return 0
-
-
 # Running git and gh
 
 
 def report(repo: Path, branch: str, message: str) -> None:
-    print(f"{repo.name} {branch}: {message}", flush=True)
-
-
-def run_inspection(checkout: Path, subcommand: str, *arguments: str, failure: str) -> str:
-    """Run a diff or log of branch content with common.inspection_arguments, raising ShipFailure on failure."""
-    result = common.git(checkout, *common.inspection_arguments(subcommand, *arguments))
-    if result.returncode != 0:
-        raise ShipFailure(f"{failure}: {(result.stderr or result.stdout).strip()}")
-    return result.stdout.strip()
-
-
-def run_step(repo: Path, *arguments: str, failure: str, env: dict | None = None) -> str:
-    """Run git in a checkout and return its stdout, raising ShipFailure with git's message on failure."""
-    result = common.git(repo, *arguments, env=env)
-    if result.returncode != 0:
-        raise ShipFailure(f"{failure}: {(result.stderr or result.stdout).strip()}")
-    return result.stdout.strip()
+    print(loop_state.sanitize(f"{repo.name} {branch}: {message}"), flush=True)
 
 
 def github_repo(repo: Path) -> str:
@@ -863,6 +571,7 @@ def import_and_prepare(repo: Path, branch: str, quarantined: str) -> tuple[str, 
         reason = merge_reason(repo, head)
         require_private_text_free(repo, branch, head)
         require_no_ci_changes(repo, head)
+        shiplog.stop_if_dismissed(repo, branch)
         record_published(repo, branch, common.git_output(repo, "rev-parse", "--verify", quarantined), pending=True)
         # A plain push fails rather than replace a same-named branch already on the origin. Every push in ship passes
         # --no-follow-tags, so push.followTags can't publish a tag that only exists locally.
@@ -1027,6 +736,7 @@ def finish_merged(repo: Path, branch: str, marketplace: Path, merged: PullReques
     one that was published; otherwise it holds later work from the agent, so it is kept and the outcome is
     unintended, as is a failed local cleanup.
     """
+    shiplog.merged(repo, branch, merged.merge_commit, merged.url)
     try:
         summary = ship_to_marketplace(marketplace, repo, merged.merge_commit, version)
     except (ShipFailure, OSError, ValueError) as failure:
@@ -1037,7 +747,9 @@ def finish_merged(repo: Path, branch: str, marketplace: Path, merged: PullReques
     if remote_problem:
         notes.append(remote_problem)
     tip = quarantine_tip(repo, branch)
-    if tip is not None and tip != imported_sha(repo, branch, merged):
+    kept = tip is not None and tip != imported_sha(repo, branch, merged)
+    shiplog.pinned(repo, branch, tip if kept else None)
+    if kept:
         return Outcome(False, "; ".join([*notes, "kept: local commits after the merged PR"]))
     local_problems = clean_up(repo, branch)
     return Outcome(not local_problems, "; ".join(notes + local_problems))
@@ -1054,10 +766,23 @@ def ship_ready(repo: Path, branch: str, marketplace: Path) -> Outcome:
     if existing:
         raise ShipFailure(f"unexpected existing PR for an unpublished branch: {existing[0].url}")
 
+    shiplog.stop_if_dismissed(repo, branch)
     version, reason = import_and_prepare(repo, branch, quarantined)
     url = open_pull_request(repo, branch)
+    shiplog.pull_request_opened(repo, branch, url)
     if reason:
         return Outcome(True, f"{awaiting_manual_merge_message(url, reason)}; the change needs a manual merge")
+    return merge_and_finish(repo, branch, marketplace, url, version)
+
+
+def merge_and_finish(repo: Path, branch: str, marketplace: Path, url: str | None, version: str) -> Outcome:
+    """Merge the branch's pull request and settle the marketplace, unless the item was dismissed before the merge.
+
+    A dismissal stops the merge but not what follows it: a merged fix with no pin would fail again on every later
+    `improve ship`.
+    """
+    if shiplog.is_dismissed(repo, branch):
+        return Outcome(True, f"dismissed while it shipped; the pull request stays open: {url}")
     return finish_merged(repo, branch, marketplace, merge_pull_request(repo, branch, url), version)
 
 
@@ -1068,6 +793,8 @@ def ship_published(repo: Path, branch: str, marketplace: Path) -> Outcome:
     if pull_request is None:
         return ship_published_without_pr(repo, branch, marketplace)
     if pull_request.state == "OPEN":
+        if pull_request.url:
+            shiplog.pull_request_opened(repo, branch, pull_request.url)
         reason = published_merge_reason(repo, branch, pull_request)
         note = unpushed_note(repo, branch, imported_sha(repo, branch, pull_request))
         return Outcome(True, f"{awaiting_manual_merge_message(pull_request.url, reason)}{note}")
@@ -1119,16 +846,18 @@ def ship_published_without_pr(repo: Path, branch: str, marketplace: Path) -> Out
     require_private_text_free(repo, branch, pushed)
     rerun_published_tests(repo, pushed)
     reason = merge_reason(repo, pushed)
+    shiplog.stop_if_dismissed(repo, branch)
     url = open_pull_request(repo, branch)
+    shiplog.pull_request_opened(repo, branch, url)
     if reason:
         return Outcome(True, f"{awaiting_manual_merge_message(url, reason)}; the change needs a manual merge")
-    merged = merge_pull_request(repo, branch, url)
-    return finish_merged(repo, branch, marketplace, merged, version_at(repo, pushed))
+    return merge_and_finish(repo, branch, marketplace, url, version_at(repo, pushed))
 
 
 def closed_outcome(repo: Path, branch: str) -> Outcome:
     """Delete the local branch and the quarantine ref of a branch whose pull request closed unmerged. The origin
     branch is left alone."""
+    shiplog.closed_unmerged(repo, branch, None)
     problems = clean_up(repo, branch)
     message = "closed without merge; deleted the local branch and its quarantine ref; the origin branch is kept"
     return Outcome(not problems, "; ".join([message, *problems]))
@@ -1147,6 +876,9 @@ def attempt(ship_one, repo: Path, branch: str, marketplace: Path) -> bool:
     """Ship one branch with ship_one and report the outcome. Return whether it ended as intended."""
     try:
         outcome = ship_one(repo, branch, marketplace)
+    except Dismissed as stopped:
+        report(repo, branch, f"skipped: {stopped}; nothing was published")
+        return True
     except ShipFailure as failure:
         report(repo, branch, f"failed: {failure}")
         return False
@@ -1176,25 +908,10 @@ def ship_all(config: dict) -> int:
     return 0 if all(results) else 1
 
 
-def start_worker_if_queued(state: Path) -> None:
-    """Start the worker detached when sessions are queued, as the SessionEnd hook does, unless
-    IMPROVEMENT_LOOP_SPAWN=0. Sessions that ended during the ship found the lock held and are still waiting."""
-    queue = state / "queue"
-    if os.environ.get("IMPROVEMENT_LOOP_SPAWN") == "0" or not queue.is_dir() or not any(queue.glob("*.json")):
-        return
-    subprocess.Popen(
-        [sys.executable, str(PLUGIN_ROOT / "loop" / "worker.py")],
-        start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        close_fds=True,
-    )
-
-
 def worker_running_message(state: Path) -> str:
-    """Name the agent pid the worker wrote into worker.lock, when it can be read."""
-    try:
-        pid = (state / "worker.lock").read_text(encoding="utf-8").strip()
-    except OSError:
-        pid = ""
+    """Name the pid the run lock's holder wrote, the agent's when it has one, when it can be read."""
+    holder = common.read_lock_holder(state)
+    pid = (holder.get("agent_pid") or holder["pid"]) if holder else None
     # ship can't tell the agent from a descendant that kept the lock's descriptor, so the clause is always there.
     return (f"worker running (pid {pid or 'unknown'}); try again later "
             "(a process started by the agent may still hold the lock)")
@@ -1203,8 +920,9 @@ def worker_running_message(state: Path) -> str:
 def ship(config: dict) -> int:
     """Ship every ready branch. Return 0 when each merged or was left for manual merge, else non-zero.
 
-    The worker imports into the user repos' quarantine refs, so ship refuses while a worker holds worker.lock, naming
-    the pid the worker wrote there, and holds the lock itself until it is done. Then it starts the worker for any
+    The worker imports into the user repos' quarantine refs, so ship refuses while a review holds the run lock,
+    naming the pid in worker.lock, and holds the lock itself until it is done. A `cleanup` holding it is waited for
+    up to five seconds. Ship sweeps the refs of dismissed items first and last. Then it starts the worker for any
     session queued meanwhile.
     """
     missing = [tool for tool in SHIP_TOOLS if shutil.which(tool) is None]
@@ -1213,55 +931,60 @@ def ship(config: dict) -> int:
         return EXIT_MISSING_TOOLS
     problem = common.sandbox_works(sys.platform, SHIP_TEST_PROFILE)
     if problem:
-        print(f"cannot run branch tests in a sandbox: {problem}", file=sys.stderr)
+        print(f"cannot run branch tests in a sandbox: {loop_state.sanitize(problem)}", file=sys.stderr)
         return EXIT_MISSING_TOOLS
 
     state = common.state_dir()
-    lock = common.acquire_worker_lock(state)
+    lock = common.acquire_worker_lock_after_cleanup(state, "ship", "user")
     if lock is None:
         print(worker_running_message(state), file=sys.stderr)
         return EXIT_WORKER_RUNNING
-    with lock:
+    try:
+        reconcile.sweep(state)
         result = ship_all(config)
+        reconcile.sweep(state)
+    finally:
+        common.release_worker_lock(lock)
     start_worker_if_queued(state)
     return result
 
 
-def help_text(arguments: list[str]) -> str | None:
-    """Return the help for a help request, or None when the arguments aren't one."""
-    if len(arguments) == 1 and arguments[0] in HELP_WORDS:
-        return HELP.format(state=common.state_dir().absolute(), guide=GUIDE)
-    if len(arguments) == 2 and arguments[0] == "ship" and arguments[1] in SHIP_HELP_WORDS:
-        return SHIP_HELP
-    return None
+def report_loading_error(error: Exception) -> int:
+    """Print a state or config error on one line. An error in what the loop reads is a usage problem for the user to
+    fix (exit 2); one in writing it is a failure (exit 1)."""
+    code = 1 if isinstance(error, OSError) else EXIT_USAGE
+    print(loop_state.sanitize(str(error) if code == EXIT_USAGE else f"improve: {error}"), file=sys.stderr)
+    return code
 
 
-def first_unknown_argument(arguments: list[str]) -> str:
-    """Return the first argument that isn't part of `improve`, `improve ship` or a help request."""
-    known = 1 if arguments[0] in ("ship", *HELP_WORDS) else 0
-    if arguments[0] == "ship" and len(arguments) > 1 and arguments[1] in SHIP_HELP_WORDS:
-        known = 2
-    return arguments[known]
+def dispatch(request: cli.Request) -> int:
+    """Run a parsed command once the checks that come first have passed."""
+    state = common.state_dir()
+    refusal = common.temp_state_reason(state, os.environ, tempfile.gettempdir())
+    if refusal is not None:
+        print(f"improve: {refusal}; set XDG_STATE_HOME to a directory outside it and reinstall", file=sys.stderr)
+        return EXIT_USAGE
+    if request.command == "list":
+        return commands.list_items(state, request.as_json)
+    if request.command == "show":
+        return commands.show_item(state, request.number, request.as_json)
+    if request.command == "dismiss":
+        return commands.dismiss_item(state, request.number, request.reason)
+    commands.check_state(state)
+    return ship(loop_config.load(state))
 
 
 def main(arguments: list[str]) -> int:
-    text = help_text(arguments)
-    if text is not None:
-        print(text, end="")
-        return 0
-    if arguments not in ([], ["ship"]):
-        print(f"improve: unknown argument: {first_unknown_argument(arguments)}; run `improve --help` for usage",
-              file=sys.stderr)
-        return EXIT_USAGE
-    if arguments == ["ship"] and os.environ.get("CLAUDECODE"):
-        # This prevents an agent from running ship by accident. It is not a barrier: removing the variable gets past it.
-        print(AGENT_SESSION_REFUSAL, file=sys.stderr)
-        return EXIT_AGENT_SESSION
-    config = common.load_config()
-    if config is None:
-        print(NOT_CONFIGURED, file=sys.stderr)
-        return 0
-    return ship(config) if arguments == ["ship"] else list_ready(config)
+    code = cli.gate(arguments)
+    if code is not None:
+        return code
+    try:
+        return dispatch(cli.parse(arguments))
+    except READ_ERRORS as error:
+        return report_loading_error(error)
+
+
+READ_ERRORS = (loop_state.NewerStateError, loop_state.StateFileError, loop_config.ConfigError, OSError)
 
 
 if __name__ == "__main__":

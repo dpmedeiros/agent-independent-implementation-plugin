@@ -1,0 +1,345 @@
+"""Apply a review run's note: turn its findings into items, and move the branches it accepted into quarantine refs.
+
+The worker stages the run's branches under refs/improvement-loop/incoming/<run id>/<repo key>/, runs the checks on the
+accepted ones outside the state lock, and calls `apply_note`, which does everything else in one hold of the state
+lock: items and quarantine refs change together, so a listing never sees a ref without its item. Every value in a
+note comes from an agent and is checked for type, length and shape before it is used.
+"""
+
+from datetime import datetime, timezone
+from pathlib import Path
+import re
+from typing import NamedTuple
+
+from loop import checks, common, config as loop_config, reconcile, refs, state as loop_state
+from loop.config import Repo
+
+MAX_FINDINGS = 5
+CAUSE_CHARACTERS = 500
+QUESTION_CHARACTERS = 500
+SOURCE_CHARACTERS = 300
+TESTS_CHARACTERS = 500
+BRANCH_SHAPE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+NOTE_VERDICTS_WITH_ITEMS = ("note-only", "changed")
+NO_CAUSE = "(the review gave no cause)"
+
+
+class SessionInfo(NamedTuple):
+    id: str
+    project: str
+    date: str
+
+    def entry(self) -> dict:
+        return {"id": self.id, "project": self.project, "date": self.date}
+
+
+class Finding(NamedTuple):
+    same_as: int | None
+    target: str | None
+    source: str | None
+    cause: str
+    branch: str | None
+    question: str | None
+
+
+class Resolved(NamedTuple):
+    """What the rules of 6.5 decided about one finding: its repo, the item it joins, and the branch it keeps."""
+
+    finding: Finding
+    repo: Repo | None
+    target: dict | None
+    related: dict | None
+    branch: str | None
+
+
+# Reading the note
+
+
+def text_field(value: object, limit: int) -> str | None:
+    return value.strip()[:limit] if isinstance(value, str) and value.strip() else None
+
+
+def finding_from(entry: dict) -> Finding:
+    same_as = entry.get("same_as")
+    return Finding(
+        same_as if loop_state.is_integer(same_as) else None, text_field(entry.get("target"), 4096),
+        text_field(entry.get("source"), SOURCE_CHARACTERS),
+        text_field(entry.get("cause"), CAUSE_CHARACTERS) or NO_CAUSE,
+        text_field(entry.get("branch"), 200), text_field(entry.get("question"), QUESTION_CHARACTERS),
+    )
+
+
+def findings_of(note: dict) -> list[Finding]:
+    """Return at most five findings: the note's `findings`, or, for a note without them, one built from its own
+    `cause`, `source`, `target` and `branch`, as 0.2.81 wrote them. Only `note-only` and `changed` notes have any."""
+    if note.get("verdict") not in NOTE_VERDICTS_WITH_ITEMS:
+        return []
+    listed = note.get("findings")
+    if not isinstance(listed, list):
+        return [finding_from(note)]
+    return [finding_from(entry) for entry in listed[:MAX_FINDINGS] if isinstance(entry, dict)]
+
+
+def tests_of(note: dict) -> dict | None:
+    result = text_field(note.get("tests"), TESTS_CHARACTERS)
+    return {"ran": None, "result": result} if result else None
+
+
+# The session
+
+
+def session_info(queued: dict, repos: list[Repo]) -> SessionInfo:
+    """Name a queued session's project and date: the key of the configured repo sharing its cwd's common git
+    directory (so a linked worktree counts as its repo), else the basename of the repo root; the date is UTC."""
+    return SessionInfo(queued["session_id"], project_of(queued.get("cwd"), repos), utc_date(queued.get("queued_at")))
+
+
+def utc_date(text: object) -> str:
+    try:
+        moment = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return datetime.now(timezone.utc).date().isoformat()
+    moment = moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+    return moment.astimezone(timezone.utc).date().isoformat()
+
+
+def git_path(directory: Path, option: str) -> Path | None:
+    text = common.git_output(directory, "rev-parse", "--path-format=absolute", option)
+    return Path(text).resolve() if text else None
+
+
+def project_of(cwd: object, repos: list[Repo]) -> str:
+    directory = Path(cwd) if isinstance(cwd, str) and cwd else None
+    if directory is None or not directory.is_dir():
+        return "unknown"
+    common_directory = git_path(directory, "--git-common-dir")
+    for repo in repos:
+        if common_directory is not None and common_directory == git_path(repo.path, "--git-common-dir"):
+            return repo.key
+    top = git_path(directory, "--show-toplevel")
+    return (top or directory.resolve()).name or "unknown"
+
+
+# Staging
+
+
+def stage_branches(state: Path, pairs: list[tuple[Repo, Path]], run_id: str) -> dict[str, dict[str, str]]:
+    """Fetch each clone's auto-improve/* branches into the run's staging refs. Return {repo key: {suffix: sha}}."""
+    staged = {}
+    for repo, clone in pairs:
+        problem = refs.stage(repo.path, clone, run_id, repo.key)
+        if problem:
+            common.log_line(state, f"could not import branches into {repo.path}: {problem}")
+        staged[repo.key] = refs.staged(repo.path, run_id, repo.key)
+    return staged
+
+
+def delete_staging(repos: list[Repo], run_id: str) -> None:
+    for repo in repos:
+        refs.delete_staging(repo.path, run_id)
+
+
+# Applying the note
+
+
+def repo_for(target: str | None, repos: list[Repo]) -> Repo | None:
+    """Map a `target` path to the configured repo whose checkout it names."""
+    if target is None:
+        return None
+    try:
+        resolved = Path(target).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return next((repo for repo in repos if repo.path.resolve() == resolved), None)
+
+
+def named_once(findings: list[Finding]) -> set[str]:
+    """Return the branches exactly one finding names."""
+    names = [finding.branch for finding in findings if finding.branch]
+    return {name for name in names if names.count(name) == 1}
+
+
+def candidate_branches(findings: list[Finding], repos: list[Repo], staged: dict[str, dict[str, str]]) -> dict:
+    """Return {(repo key, branch): sha} for the branches that pass every rule that needs no state: named by one
+    finding whose target is the repo, `auto-improve/<repo key>-` named, staged by this run, and ahead of the base."""
+    unique = named_once(findings)
+    found = {}
+    for finding in findings:
+        repo = repo_for(finding.target, repos)
+        branch = finding.branch
+        if repo is None or branch not in unique or not BRANCH_SHAPE.match(branch):
+            continue
+        suffix = branch.removeprefix(common.LOOP_BRANCH_PREFIX)
+        sha = staged.get(repo.key, {}).get(suffix)
+        named = branch.startswith(f"{common.LOOP_BRANCH_PREFIX}{repo.key}-")
+        if sha is not None and named and refs.commits_ahead(repo.path, sha):
+            found[(repo.key, branch)] = sha
+    return found
+
+
+def evaluate_candidates(candidates: dict, repos: list[Repo]) -> dict:
+    """Run the listing checks on each candidate's staged commit, outside the lock. A failed check is None."""
+    by_key = {repo.key: repo for repo in repos}
+    results = {}
+    for (key, branch), sha in candidates.items():
+        check = checks.evaluate(by_key[key].path, branch, sha)
+        results[(key, branch)] = check._asdict() if check is not None else None
+    return results
+
+
+def usable_target(document: dict, repo: Repo | None, number: int | None) -> dict | None:
+    """Return the item `same_as` names when it exists, is in the finding's repo and isn't `done`."""
+    item = loop_state.item_numbered(document, number) if number is not None else None
+    if item is None or repo is None or item.get("repo") != repo.key or item.get("state") == "done":
+        return None
+    return item
+
+
+def related_target(document: dict, repo: Repo | None, number: int | None) -> dict | None:
+    item = loop_state.item_numbered(document, number) if number is not None else None
+    same_repo = item is not None and repo is not None and item.get("repo") == repo.key
+    return item if same_repo and item.get("state") == "done" else None
+
+
+def resolve(document: dict, findings: list[Finding], repos: list[Repo],
+            accepted: set[tuple[str, str]]) -> list[Resolved]:
+    """Decide, for each finding, its repo, the item it joins or relates to, and whether its branch is accepted."""
+    resolved = []
+    for finding in findings:
+        repo = repo_for(finding.target, repos)
+        target = usable_target(document, repo, finding.same_as)
+        related = None if target else related_target(document, repo, finding.same_as)
+        branch = finding.branch if repo is not None and (repo.key, finding.branch) in accepted else None
+        resolved.append(Resolved(finding, repo, target, related, branch))
+    return resolved
+
+
+def accepted_branches(repos: list[Repo], candidates: dict) -> set[tuple[str, str]]:
+    """Keep the candidates that have no quarantine ref yet, in a repo whose refs could be listed."""
+    present = {}
+    for repo in repos:
+        listing = refs.listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/")
+        present[repo.key] = None if listing is None else set(listing)
+    return {(key, branch) for (key, branch) in candidates
+            if present.get(key) is not None and branch.removeprefix(common.LOOP_BRANCH_PREFIX) not in present[key]}
+
+
+def ref_commands(document: dict, resolved: list[Resolved], candidates: dict) -> dict[str, tuple[Repo, list[str]]]:
+    """Return, per repo key, the `update-ref --stdin` commands that create each accepted branch's quarantine ref and
+    delete the ref of a dismissed item this note reopens."""
+    commands: dict[str, tuple[Repo, list[str]]] = {}
+    for entry in resolved:
+        if entry.repo is None:
+            continue
+        lines = commands.setdefault(entry.repo.key, (entry.repo, []))[1]
+        if entry.branch:
+            ref = common.quarantine_ref(entry.repo.path, entry.branch)
+            lines.append(f"create {ref} {candidates[(entry.repo.key, entry.branch)]}")
+        stale = stale_ref(entry)
+        if stale:
+            lines.append(f"delete {stale}")
+    return {key: value for key, value in commands.items() if value[1]}
+
+
+def stale_ref(entry: Resolved) -> str | None:
+    """Return the quarantine ref of a dismissed target that this finding reopens, if it still exists."""
+    target = entry.target
+    if target is None or target["state"] != "dismissed" or not isinstance(target.get("change"), dict):
+        return None
+    ref = common.quarantine_ref(entry.repo.path, target["change"]["branch"])
+    return ref if refs.ref_sha(entry.repo.path, ref) else None
+
+
+def run_transactions(state: Path, commands: dict[str, tuple[Repo, list[str]]]) -> set[str]:
+    """Run each repo's ref transaction. Return the keys of the repos where it succeeded; a failure is logged."""
+    done = set()
+    for key, (repo, lines) in commands.items():
+        if refs.update_refs(repo.path, lines):
+            done.add(key)
+        else:
+            common.log_line(state, f"git refused the ref changes for {key}; its findings are recorded without changes")
+    return done
+
+
+def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session: SessionInfo, candidates: dict,
+                   checked: dict, tests: dict | None, imported: set[str]) -> None:
+    for entry in resolved:
+        ref_done = entry.repo is not None and entry.repo.key in imported
+        branch = entry.branch if ref_done else None
+        target = entry.target
+        if target is not None:
+            join_target(target, entry, session, ref_done)
+        change = new_change_for(entry, branch, candidates, tests)
+        if target is not None and change is not None and not target.get("change"):
+            attach(target, change, checked.get((entry.repo.key, branch)))
+        elif target is None or change is not None:
+            add_item(loaded.document, entry, session, change, checked.get((entry.repo.key, branch)) if change else None,
+                     target)
+
+
+def join_target(target: dict, entry: Resolved, session: SessionInfo, ref_done: bool) -> None:
+    """Count the finding on the item it repeats, and reopen the item when the user had dismissed it."""
+    before = loop_state.snapshot(target)
+    target["count"] += 1
+    if not any(isinstance(known, dict) and known.get("id") == session.id for known in target["sessions"]):
+        target["sessions"].append(session.entry())
+    if target["state"] == "dismissed":
+        loop_state.reopen(target, keep_change=not ref_done and bool(stale_ref(entry)))
+    loop_state.finish(target, before)
+
+
+def new_change_for(entry: Resolved, branch: str | None, candidates: dict, tests: dict | None) -> dict | None:
+    if branch is None:
+        return None
+    sha = candidates[(entry.repo.key, branch)]
+    return loop_state.new_change(branch, sha, refs.commit_date(entry.repo.path, sha), tests)
+
+
+def attach(target: dict, change: dict, check: dict | None) -> None:
+    """Give an item that had no change the branch a finding named."""
+    before = loop_state.snapshot(target)
+    target["change"] = change
+    loop_state.set_state(target, "waiting", "ready-to-ship")
+    if check is not None:
+        loop_state.apply_check(target, check, False)
+    loop_state.finish(target, before)
+
+
+def add_item(document: dict, entry: Resolved, session: SessionInfo, change: dict | None, check: dict | None,
+             target: dict | None) -> None:
+    finding = entry.finding
+    question = None
+    if finding.question:
+        question = {"text": finding.question, "choices": None, "origin": "review", "answered": False}
+    related = target or entry.related
+    item = loop_state.new_item(
+        document, repo=entry.repo.key if entry.repo else None, source=finding.source, summary=finding.cause,
+        sessions=[session.entry()], question=question, related=related["id"] if related else None)
+    if change is not None:
+        item["change"] = change
+        loop_state.set_state(item, "waiting", "ready-to-ship")
+        if check is not None:
+            loop_state.apply_check(item, check, False)
+
+
+def apply_note(state_dir: Path, note: dict, session: SessionInfo, staged: dict[str, dict[str, str]]) -> None:
+    """Apply a note by the rules of the design's 6.5.
+
+    Outside the state lock the candidate branches are checked. Inside one hold of it, state is loaded and
+    reconciled, each finding is resolved, the refs change in one transaction per repo, and the items follow.
+    """
+    findings = findings_of(note)
+    settings = loop_config.load(state_dir)
+    repos = loop_config.repos(loop_config.with_defaults(settings or {}))
+    candidates = candidate_branches(findings, repos, staged)
+    checked = evaluate_candidates(candidates, repos)
+    tests = tests_of(note)
+    with loop_state.transaction(state_dir) as loaded:
+        reconcile.apply(loaded)
+        if not findings:
+            return
+        repos = loop_config.repos(loaded.settings)
+        accepted = accepted_branches(repos, candidates)
+        resolved = resolve(loaded.document, findings, repos, accepted)
+        imported = run_transactions(state_dir, ref_commands(loaded.document, resolved, candidates))
+        apply_resolved(loaded, resolved, session, candidates, checked, tests, imported)
