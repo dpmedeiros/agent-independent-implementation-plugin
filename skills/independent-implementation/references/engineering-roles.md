@@ -20,7 +20,20 @@ Record the assigned role, permitted writes and actual context mode. Start the de
 
 Use the project's model requirements. When it leaves the choice open, match the model to the work. A smaller model can follow a precise specification or handle mechanical edits. Use a stronger model for design decisions, ambiguous requirements and review.
 
-Each turn of an agent resends its whole context, so its cost grows with both turns and context size. Resume an agent when a focused update fits its assigned role and remaining context, instead of starting a new one. Use an agent type limited to the tools its role needs. For a research or review question, use a read-only type. Run routine Git moves, verification commands and publication commands as coordinator. Assign version bumps and regenerated files to the implementer or fixer (the test writer for a test file) under the [coordinator boundary](../SKILL.md#coordinator-boundary). Assign each conflicted file under [Keep the coding roles independent](implement-behavior.md#keep-the-coding-roles-independent). If the coordinator needs a fresh context, save the plan, branch and results before assigning the next phase.
+Use an agent type limited to the tools its role needs. For a research or review question, use a read-only type. Run routine Git moves, verification commands and publication commands as coordinator. Assign version bumps and regenerated files to the implementer or fixer (the test writer for a test file) under the [coordinator boundary](../SKILL.md#coordinator-boundary). Assign each conflicted file under [Keep the coding roles independent](implement-behavior.md#keep-the-coding-roles-independent). If the coordinator needs a fresh context, save the plan, branch and results before assigning the next phase.
+
+## Resume or start fresh
+
+Every turn of an agent resends its whole context, and an expired prompt cache makes the first resend cost full price. A Claude Code subagent's cache lasts about five minutes idle. Use the same five minutes when the host's figure is unknown, as on Codex and Conocidex.
+
+For more work for any agent whose role fits it, other than a reviewer:
+
+- Resume the agent for a short correction or question about its recent work while its cache is warm.
+- Start fresh for a new unit of work or a different repository, whether the agent is warm or idle and even with context capacity left.
+- Within the same unit, start fresh when it has been idle past the cache lifetime, unless its context is small or would be costly to rebuild. Then resume.
+- For a replacement, follow [Keep the coding roles independent](implement-behavior.md#keep-the-coding-roles-independent).
+
+Never resume a reviewer for a new verdict, including a re-review after fixes. Follow [independent review](review.md) for the rule. A clarifying question about the reviewer's own finding may resume it while warm.
 
 ## Select the configured role
 

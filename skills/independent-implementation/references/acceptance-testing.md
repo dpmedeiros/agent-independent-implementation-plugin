@@ -18,7 +18,7 @@ Use the [engineering handoff](engineering-roles.md#prepare-a-handoff). Give a fr
 
 Keep the author distinct from the development test writer, implementer, fixer and every reviewer throughout the unit. Exclude any context that would compromise independent expectations. Allow writes only to assigned acceptance tests, fixtures and necessary test-only support. The author must not redefine authorized behavior. Return requirement mappings, tests, baseline observations, limitations and proposed effectiveness checks to the coordinator.
 
-Use the project's model policy. A separate ordinary worker can perform this role without a named preset. Reuse the author for disputes and corrections within the unit. A replacement must qualify independently and receive the governing evidence and current suite history.
+Use the project's model policy. A separate ordinary worker can perform this role without a named preset. Resume or replace the author for disputes and corrections under [Resume or start fresh](engineering-roles.md#resume-or-start-fresh). A replacement must qualify independently and receive the governing evidence and current suite history.
 
 Acceptance and development test writers may start concurrently from the same identified baseline when behavior and interfaces are settled. Give them disjoint writable paths or separate checkouts. Keep emerging test designs and implementation solutions out of the other author's context. Reconcile both sets of tests before production changes without transferring ownership.
 
