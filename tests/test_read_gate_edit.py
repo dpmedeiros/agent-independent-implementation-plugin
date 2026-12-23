@@ -71,7 +71,7 @@ class EditGateTest(support.GateTestCase):
         for _, stem in LANGUAGE_GUIDES:
             self.add_docs_file("code-style/" + stem + ".md")
 
-    def todays_code_deny(self, path):
+    def subagent_code_deny(self, path):
         """The reason a subagent's unread code edit has always been denied with, spelled out to pin it exactly."""
         return "\n".join([
             "Read these files in full before editing " + path + ", then retry.",
@@ -178,7 +178,7 @@ class EditGateTest(support.GateTestCase):
 
         # Then
         self.assert_denied_without(decision, self.delegate_sentence(), *self.docs_paths(*CODE_GUIDES))
-        self.assertEqual(self.todays_code_deny(JAVA_FILE), decision.reason)
+        self.assertEqual(self.subagent_code_deny(JAVA_FILE), decision.reason)
 
     def test_given_a_forked_agent_code_edit_when_no_guide_was_read_then_the_deny_omits_the_delegate_sentence(self):
         # Given
@@ -189,7 +189,7 @@ class EditGateTest(support.GateTestCase):
 
         # Then
         self.assert_denied_without(decision, self.delegate_sentence(), *self.docs_paths(*CODE_GUIDES))
-        self.assertEqual(self.todays_code_deny(JAVA_FILE), decision.reason)
+        self.assertEqual(self.subagent_code_deny(JAVA_FILE), decision.reason)
 
     def test_given_a_subagent_code_edit_when_code_style_was_read_then_it_is_allowed(self):
         # Given
