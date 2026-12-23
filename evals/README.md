@@ -65,6 +65,11 @@ checks whether the change plan covers the behavior being changed and a nearby
 case. The [deterministic execution case](skill-authoring-deterministic-execution/case.yaml)
 checks whether authors reuse an existing verifier and add a script for an uncovered
 step. It also checks that judgment and authorization stay with the responsible role.
+The [project instructions case](skill-authoring-prune-project-instructions/case.yaml)
+checks whether authors shorten an `AGENTS.md` without losing conventions, reasons or
+approval limits. It also checks whether they settle a disputed line by observing agents.
+The [migration skill case](skill-authoring-reach-and-finish-steps/case.yaml) checks the
+description, the pointer to an unread reference and how each step ends.
 The [post-mortem case](post-mortem-skill-regression/case.yaml)
 checks whether a retrospective pairs a proposed skill fix with a behavior eval.
 These cases use Claude Code’s plugin runner and are separate from the two offline suites.
@@ -72,12 +77,14 @@ These cases use Claude Code’s plugin runner and are separate from the two offl
 ```sh
 claude plugin eval . --case given-skill-change-when-planned-then-behavior-eval --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$authoring_report_dir"
 claude plugin eval . --case skill-authoring-deterministic-execution --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$deterministic_report_dir"
+claude plugin eval . --case skill-authoring-prune-project-instructions --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$pruning_report_dir"
+claude plugin eval . --case skill-authoring-reach-and-finish-steps --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$steps_report_dir"
 claude plugin eval . --case post-mortem-skill-regression --no-publish --max-cost-usd "$budget" --output-dir "$post_mortem_report_dir"
 claude plugin eval . --case post-mortem-simplify-related-guidance --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$guidance_report_dir"
 ```
 
-The planning, deterministic execution and related guidance commands name a stronger
-judge. The default judge rejected answers that met the criteria, and passed a
+All of these commands except the `post-mortem-skill-regression` one name a stronger judge.
+On earlier cases, the default judge rejected answers that met the criteria, and passed a
 post-mortem that the stronger judge failed. Add the same
 `--judge-model claude-opus-5-6` when you run `acceptance-delivery` or
 `guidance-preservation` through `claude plugin eval`.

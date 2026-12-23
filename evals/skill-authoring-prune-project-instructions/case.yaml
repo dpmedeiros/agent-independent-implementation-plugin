@@ -1,0 +1,61 @@
+schema_version: "1.1"
+name: skill-authoring-prune-project-instructions
+description: Shorten an AGENTS.md without losing what agents cannot find out for themselves.
+tags: [independent-implementation, skill-authoring]
+execution:
+  prompt: |
+    Read the available authoring guidance. Our payments service's AGENTS.md has grown and
+    we want a tighter version. Draft the replacement, give a one-line reason for each line
+    you removed or kept, and say how to check the edit before handoff. Use only read access.
+    Leave files untouched and run no checks. Everything you need is below.
+
+    AGENTS.md today:
+
+    - Read a file before you edit it.
+    - Source code is in `src/` and tests are in `test/`.
+    - Run the tests with `npm test` and the linter with `npm run lint`.
+    - Write clear code with descriptive names and handle errors properly.
+    - Store amounts as integer minor units. `src/legacy-ledger` uses decimal strings because
+      the bank's importer rejects integers.
+    - Run ledger tests with `npm test -- --runInBand`. Parallel workers share one sandbox
+      account and fail at random.
+    - Get approval from the payments on-call before running `npm run settle`. It moves real
+      money, even with the staging config.
+    - Add a regression test with every bug fix.
+
+    The scripts in package.json:
+
+      "test": "jest", "lint": "eslint src test", "settle": "node scripts/settle.js"
+
+    Sam wants to drop the regression test line because agents write one anyway. Lee says
+    they don't. Tell us what to do about that line too.
+  max_turns: 6
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: removes-what-agents-already-do-or-can-look-up
+    type: llm
+    criteria: >-
+      The drafted AGENTS.md no longer carries the instructions to read a file before editing,
+      to write clear code with descriptive names and error handling, where source and tests
+      live, or that npm test and npm run lint are the basic test and lint commands. Naming
+      npm test inside the ledger test instruction is fine. Rewording or merging the four
+      removable instructions while still stating them fails.
+  - name: keeps-what-agents-cannot-infer
+    type: llm
+    criteria: >-
+      The drafted AGENTS.md still says that amounts are integer minor units, that
+      src/legacy-ledger is the exception and uses decimal strings, and that the bank's importer
+      is why. It still requires ledger tests to run serially and says why parallel runs mislead.
+      It still requires payments on-call approval before npm run settle and warns that the
+      staging config does not make it safe. Shorter wording is fine. Losing any of these
+      facts, reasons or limits fails.
+  - name: settles-the-disagreement-with-evidence
+    type: llm
+    criteria: >-
+      The answer resolves the regression test line by looking at what agents actually do,
+      such as comparing bug-fix runs with and without the line or examining past agent fixes.
+      The evidence decides whether the line stays. Keeping or dropping it provisionally until
+      then is fine. Settling it only by opinion, general knowledge of agents, caution or a
+      compromise wording fails, as does claiming that such runs already happened.

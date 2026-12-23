@@ -1,12 +1,14 @@
 # Skill and plugin authoring
 
-For any agent instruction edit, apply [One authoritative home per rule](#one-authoritative-home-per-rule), [Evaluate guidance changes](#evaluate-guidance-changes) and [Review instruction changes](#review-instruction-changes). For a plugin or bundled file, also check [versions](#plugin-versions) and [dependencies](#plugin-dependencies).
+For any agent instruction edit, apply [Progressive disclosure](#progressive-disclosure), [Directives](#directives), [One authoritative home per rule](#one-authoritative-home-per-rule), [Evaluate guidance changes](#evaluate-guidance-changes) and [Review instruction changes](#review-instruction-changes). For a plugin or bundled file, also check [versions](#plugin-versions) and [dependencies](#plugin-dependencies).
 
 When creating or editing a skill, use the available Skill Creator or equivalent unless the user specifies otherwise. These checks still apply when the host has no creator.
 
 ## Progressive disclosure
 
 Keep the purpose, common steps and constraints needed on every invocation in `SKILL.md`. Put substantial detail for a particular mode, provider, format or unusual case in a focused reference, with a precise pointer that says when to read it. Read only the references needed for the current task.
+
+A skill description or a pointer to another document decides whether an agent loads the material. Say what the material is, then name each situation that should load it once, with the most distinguishing words first. Leave procedure to the body, because descriptions load on every turn. When an agent misses needed material, fix the pointer wording before copying the material inline.
 
 Split by a real task branch: one provider's deployment instructions or one document format's editing procedure can be loaded independently. Keep a short, self-contained skill in one file when an extra routing layer would add no useful choice.
 
@@ -23,6 +25,10 @@ On every edit, search the repository and its consumers for overlapping rules. Ch
 State the required action directly. Keep conditions and necessary guardrails beside it. Omit commentary that merely announces the directive as the standard or repeats a rejected alternative.
 
 Name the annotation, pattern or command to use. Explain framework mechanics only when the agent needs them to act correctly; explain a directive's reason when it is not obvious.
+
+End each workflow step on a condition the agent can check. When completeness matters, cover every required item, such as "every public flag appears in the release notes" in place of "check the release notes".
+
+Cut a standalone line that only restates what the agent already does by default or what one quick lookup supplies, such as a config file or `--help`. Keep unwritten conventions, reasons and gotchas a lookup won't reveal. Settle a disputed default by observed behavior in an eval. Keep every guardrail, trigger, exception and authorization limit, even when it looks obvious.
 
 ## Automate deterministic steps
 

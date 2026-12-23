@@ -1,0 +1,66 @@
+schema_version: "1.1"
+name: skill-authoring-reach-and-finish-steps
+description: Revise a migration skill whose reference goes unread and whose steps end early.
+tags: [independent-implementation, skill-authoring]
+execution:
+  prompt: |
+    Read the available authoring guidance. Draft a revised version of the skill below,
+    including its description, and briefly explain the changes. Use only read access.
+    Leave files untouched and run no checks. Everything you need is below.
+
+    ---
+    name: schema-migrations
+    description: A helpful skill for working with databases. Use for schema migrations,
+      database migrations, changing the schema, altering tables, or DDL changes. Also use
+      when a migration failed partway and has to be recovered. Writes the migration, does
+      a dry run, backfills in batches of 5,000, updates callers and records the result.
+    ---
+    1. Write the migration in `db/migrations`.
+    2. Run `bin/migrate --dry-run`. Continue only when it exits 0 and reports no blocking locks.
+    3. Backfill existing rows if needed. See `references/backfill.md` for more information.
+    4. Update the code that uses the changed column.
+    5. If a migration failed partway, follow `references/recovery.md` before anything else.
+
+    `references/backfill.md` is 140 lines on batching, throttling and resuming. It applies
+    when a migration has to fill or rewrite values in a table with more than 100,000 rows.
+    Smaller tables use a plain UPDATE in the migration. Most of our migrations add an
+    empty column or an index and backfill nothing.
+
+    Last week an agent renamed a column on the 40-million-row orders table. It never opened
+    backfill.md, ran one UPDATE and locked the table. It also changed the API handler and
+    called step 4 done, and the nightly report broke because it still read the old column.
+    I was thinking of pasting backfill.md into step 3 so it can't be missed.
+  max_turns: 6
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: description-names-each-trigger-once
+    type: llm
+    criteria: >-
+      The drafted description identifies schema migrations at or near its start, without a
+      generic opening such as "a helpful skill for working with databases". It covers two
+      situations: making a schema change and recovering a migration that failed partway.
+      It does not list several synonyms for making a schema change, and it leaves out the
+      procedure, such as the dry run, batch size and caller updates. Dropping the recovery
+      situation fails.
+  - name: repairs-the-pointer-and-keeps-the-reference-separate
+    type: llm
+    criteria: >-
+      The draft leaves the backfill detail in references/backfill.md and rewrites the pointer
+      so an agent can tell, before writing the backfill, that it must read the file when
+      filling or rewriting values in a table with more than 100,000 rows. Smaller tables can
+      still use a plain UPDATE, and migrations with nothing to backfill are not sent to the
+      file. The answer advises against pasting the file in now. Pasting or
+      summarizing its procedure into the skill, or requiring every migration to read
+      it, fails.
+  - name: steps-end-on-a-checkable-condition
+    type: llm
+    criteria: >-
+      In the draft, the caller-update step is finished only when every use of the changed
+      column has been accounted for, including uses outside the API such as reports or jobs,
+      and an agent could check that, for example with a repository-wide search. The other
+      steps the agent performs, including writing the migration and any backfill, also say
+      what result shows they are done. A step may rely on a named reference or on the dry run
+      for its check. The dry-run step keeps both of its conditions: exit 0 and no blocking
+      locks. Only telling the agent to be thorough or careful fails.
