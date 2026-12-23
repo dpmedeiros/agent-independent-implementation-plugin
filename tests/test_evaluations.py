@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 
+from evals import workspace
+
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = {"host": "codex", "model": "example", "effort": "high"}
@@ -370,8 +372,30 @@ class EvaluationTests(unittest.TestCase):
         plugin.mkdir()
         for folder in ("skills", "agents", "codex", ".claude-plugin"):
             shutil.copytree(ROOT / folder, plugin / folder)
+        if (ROOT / "claude").is_dir():
+            shutil.copytree(ROOT / "claude", plugin / "claude")
         shutil.copyfile(ROOT / "plugin.json", plugin / "plugin.json")
         return plugin
+
+    def test_plugin_identity_changes_when_a_file_under_the_claude_folder_changes(self):
+        plugin = self.copy_plugin()
+        skill = plugin / "claude/skills/sample/SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("first\n", encoding="utf-8")
+        original = workspace.plugin_identity(plugin)
+
+        skill.write_text("second\n", encoding="utf-8")
+
+        self.assertNotEqual(workspace.plugin_identity(plugin), original)
+
+    def test_plugin_identity_still_tracks_a_snapshot_without_a_claude_folder(self):
+        plugin = self.copy_plugin()
+        shutil.rmtree(plugin / "claude", ignore_errors=True)
+        original = workspace.plugin_identity(plugin)
+
+        (plugin / "agents/designer.md").write_text("changed\n", encoding="utf-8")
+
+        self.assertNotEqual(workspace.plugin_identity(plugin), original)
 
     def test_writer_accepts_inline_guidance_but_rejects_missing_linked_test_design(self):
         plugin = self.copy_plugin()

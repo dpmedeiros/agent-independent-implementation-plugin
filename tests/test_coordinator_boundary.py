@@ -532,8 +532,10 @@ def broken_links(source):
 
 
 def plugin_markdown():
-    """The plugin's own documents: the README, every skill file and the agent prompts."""
-    return [ROOT / "README.md", *sorted((ROOT / "skills").rglob("*.md")), *sorted((ROOT / "agents").glob("*.md"))]
+    """The plugin's own documents: the README, every shared or Claude-only skill file and the agent prompts."""
+    skill_folders = [folder for folder in (ROOT / "skills", ROOT / "claude" / "skills") if folder.is_dir()]
+    skills = [path for folder in skill_folders for path in sorted(folder.rglob("*.md"))]
+    return [ROOT / "README.md", *skills, *sorted((ROOT / "agents").glob("*.md"))]
 
 
 def frontmatter(text):

@@ -440,6 +440,7 @@ class ManualMergeReasonTests(unittest.TestCase):
             "loop/worker.py",
             "loop/prompt.md",
             "skills/improvement-loop-setup/SKILL.md",
+            "claude/skills/improvement-loop-setup/SKILL.md",
         )
         for path in paths:
             with self.subTest(path=path):
@@ -505,6 +506,7 @@ class ManualMergeReasonTests(unittest.TestCase):
             ("A", "loopback/helper.py"),
             ("A", "docs/loop/x.md"),
             ("M", "skills/improvement-notes/SKILL.md"),
+            ("M", "claude/skills/improvement-notes/SKILL.md"),
             ("M", "tests/test_existing.py"),
             ("A", "tests/test_new.py"),
             ("R100", "tests/test_renamed.py"),
@@ -552,6 +554,10 @@ class ParseNameStatusTests(unittest.TestCase):
         cases = (
             ("guard hook renamed away", "R100\thooks/shell_guard.py\tdocs/old_guard.py", True),
             ("loop file renamed away", "R090\tloop/worker.py\tscripts/worker.py", True),
+            ("setup skill renamed out of its old folder",
+             "R100\tskills/improvement-loop-setup/SKILL.md\tdocs/setup.md", True),
+            ("setup skill renamed out of its new folder",
+             "R100\tclaude/skills/improvement-loop-setup/SKILL.md\tdocs/setup.md", True),
             ("test file renamed", "R100\ttests/test_old.py\ttests/test_new.py", False),
         )
         for name, name_status, needs_manual_merge in cases:
@@ -1155,7 +1161,12 @@ class ClaudeArgumentsTests(unittest.TestCase):
             f"Read(//{home}/.netrc)", f"Read(//{home}/.config/git/credentials)", f"Read(//{home}/.aws/**)",
         ])
         expected = {
-            "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False},
+            "sandbox": {
+                "enabled": True,
+                "failIfUnavailable": True,
+                "autoAllowBashIfSandboxed": True,
+                "allowUnsandboxedCommands": False,
+            },
             "permissions": {},
             "enabledPlugins": {f"independent-implementation@{self.MARKETPLACE}": True},
             "disableAllHooks": True,
