@@ -1,0 +1,1849 @@
+# Improvement loop redesign
+
+**Status: proposal, not approved.** Revision 3, 2026-12-23, after two independent design reviews. Designed on top
+of plugin 0.2.81 (see [Prerequisites](#prerequisites)). Nothing here may be built until the maintainer approves it.
+
+This file is `docs/design/improvement-loop-redesign.md` in the `independent-implementation` plugin repository.
+Relative links in it start from `docs/design/`. It is written for a new session that has this repository and
+nothing else: it holds the requirements, the design, the facts it rests on, the assumptions still to test, and the
+release plan.
+
+Terms used throughout:
+
+- **The loop**: the opt-in improvement loop under `loop/`. It reviews finished Claude Code sessions and prepares fixes.
+- **Review**: one headless Claude Code run that reads one session's transcript and records findings and fixes.
+- **Item**: one entry in the numbered list `improve` shows: a finding, a fix, an approval or a question.
+- **Fix**: a prepared change on its own `auto-improve/*` branch, held as a quarantine ref
+  (`refs/improvement-loop/quarantine/<repo key>/<suffix>`) in the user's checkout until it ships.
+- **Ship**: push a fix, open its pull request, merge it, then continue to the marketplace and the plugin upgrade
+  where that applies.
+- **The mod**: Claude Code's word for a plugin of TypeScript function hooks; this one draws a status row with buttons
+  above the prompt.
+- **Agent session**: a shell where `CLAUDECODE` is nonempty, which is how the loop recognizes an agent's command.
+- **Repo key**: the short unique name the loop uses for a repo in refs and file names. In 0.2.81 it is always the
+  checkout's directory name.
+- **The run lock**: `worker.lock`, held for a whole review or ship run. **The state lock**: `state.lock`, held for
+  milliseconds around changes to the small state files.
+
+## Contents
+
+0. [Start here](#0-start-here)
+1. [Summary](#1-summary)
+2. [Requirements](#2-requirements)
+3. [Scenarios](#3-scenarios)
+4. [Components and ownership](#4-components-and-ownership)
+5. [The `improve` command](#5-the-improve-command)
+6. [State](#6-state)
+7. [Choosing sessions without tokens](#7-choosing-sessions-without-tokens)
+8. [Shipping](#8-shipping)
+9. [What a review may fix, prompt.md and the gate review](#9-what-a-review-may-fix-promptmd-and-the-gate-review)
+10. [The mod](#10-the-mod)
+11. [The timer](#11-the-timer)
+12. [Security](#12-security)
+13. [Migration and rollback](#13-migration-and-rollback)
+14. [Delivery plan](#14-delivery-plan)
+15. [Facts checked and assumptions to test](#15-facts-checked-and-assumptions-to-test)
+16. [Traceability and open decisions](#16-traceability-and-open-decisions)
+
+---
+
+## 0. Start here
+
+### Status and what may start
+
+| Stage | What may happen |
+| --- | --- |
+| Now (not approved) | Read this document, review it, answer the open decisions in [16.2](#162-open-decisions). No code, no prototype. |
+| After approval | Release 1 may start. The prototype gate ([10.6](#106-prototype-gate)) may run in parallel; it is throwaway code and ships nothing. |
+| Before each release | The open decisions listed against that release are answered, and its "verify first" items pass. |
+| Release 8 (the mod) | Starts only after the prototype gate passes, or after the maintainer accepts the fallback for each failed check. |
+
+### Prerequisites
+
+1. **0.2.81 is merged.** A separate change, the "install safety" release, makes 0.2.81. When this was written it was
+   an open pull request whose head was commit 61a69fb; the code facts here were checked there. It adds a platform
+   check to `loop/install.py` (Linux, macOS, WSL2), `sandbox.failIfUnavailable: true` for headless Claude
+   (`worker.claude_arguments`), a consent screen listing every path written and the token use
+   (`install.describe_install`) with a documented `--yes`, an `installs` array in `install.py --discover`, the
+   Claude-only setup skill at `claude/skills/improvement-loop-setup/SKILL.md`, the help screens `improve.HELP` and
+   `improve.SHIP_HELP`, and the user guide `docs/improvement-loop.md`.
+
+   Confirm it merged:
+
+   ```sh
+   git -C <repo> fetch origin
+   git -C <repo> show origin/main:.claude-plugin/plugin.json | grep '"version"'     # 0.2.81 or later
+   git -C <repo> cat-file -e origin/main:docs/improvement-loop.md && echo guide ok
+   git -C <repo> cat-file -e origin/main:claude/skills/improvement-loop-setup/SKILL.md && echo skill ok
+   git -C <repo> grep -n failIfUnavailable origin/main -- loop/worker.py
+   git -C <repo> grep -n 'SHIP_HELP = ' origin/main -- loop/improve.py
+   ```
+
+   This repository's default branch is `main`; confirm with `git -C <repo> remote show origin`. If any check fails,
+   stop and report: this design assumes all of them.
+2. Python 3.11 or later, git 2.32 or later (for `GIT_CONFIG_GLOBAL`, [8.3](#83-git-and-network)), `gh`
+   authenticated with `gh auth login`, `jq`, `claude` on `PATH`; on Linux also `bwrap` and `socat`
+   (`install.REQUIRED_TOOLS`, `common.LINUX_SANDBOX_TOOLS`).
+3. For the mod only: Claude Code 2.1.357 or later, the build whose mod API this design read.
+4. **The mod API reference** isn't in this repository. In a Claude Code session, load Claude Code's bundled
+   `plugin-authoring` skill. It writes `reference.md`, `types/claude-code.d.ts` and `examples/` into a fresh folder
+   and names that folder. The types file is about 32,000 lines in 2.1.357: search it for the names listed in
+   [15.1](#151-facts-checked), never read it whole. The types file is the authority; `reference.md` is the map.
+
+### Files to read, in order
+
+1. `CLAUDE.md` (repository rules and test commands).
+2. `docs/improvement-loop.md` (the loop as it behaves in 0.2.81).
+3. This document, sections 1 to 6, then the sections and the release you are building.
+4. `loop/common.py`, `loop/worker.py`, `loop/improve.py`, `loop/privacy.py`, `loop/install.py`, `loop/prompt.md`.
+5. `hooks/hook_start.py`, `hooks/hook_end.py`, `hooks/hooks.json`, `claude/skills/improvement-loop-setup/SKILL.md`.
+6. The loop's tests: `tests/test_loop_units.py`, `tests/test_loop_acceptance.py` with `tests/loop_acceptance_support/`,
+   `tests/test_loop_transcript_eval.py`, `tests/test_hooks_registration.py`.
+7. Before editing `loop/prompt.md`, a skill, a guide or hook text: `guides/independent-implementation/SKILL_AUTHORING.md`.
+
+### Running the tests
+
+`CLAUDE.md` lists the test commands; CI runs `python3 -B -m unittest discover -s tests -v` from the repository root.
+Paid model calls (`claude plugin eval`, `python3 -m evals.prompts --runtime`) need an authorized budget first.
+
+### Rules that apply to every release
+
+- **Role separation.** Use the `independent-implementation` skill's roles: an implementer works from this design and
+  a separate reviewer checks the result.
+- **Tests first.** Each acceptance criterion in [14](#14-delivery-plan) becomes a failing test before the code that
+  meets it. Tests stay offline, with `gh` and `claude` stubbed as the acceptance tests do today, and fixture
+  transcripts are synthetic.
+- **Version bump.** Every package change bumps `version` in both `plugin.json` and `.claude-plugin/plugin.json`,
+  chosen from the remote default branch as
+  [Plugin versions](../../guides/independent-implementation/SKILL_AUTHORING.md#plugin-versions) says.
+- **Marketplace pin.** After a release merges, the marketplace that publishes this plugin gets its entry moved to
+  the exact merged commit. Verify the version in both manifests and read the published pin back.
+- **Companion PR.** Repositories that pin this plugin (for example as a git submodule) get a companion pull request
+  moving the pin, manifest version and commit-pinned links to the published commit. Link both when reporting delivery.
+- **Guide.** Each release updates `docs/improvement-loop.md` for what it changes, including where state lives (D16).
+- **No literal Jira-style keys** in any file. Tests assemble them at run time (see `loop/privacy.py`).
+- **Codex stays out.** Nothing in this design is added to the root `plugin.json`, `codex/` or `hooks/codex/`.
+- **Commits and pushes** need the maintainer's authorization.
+
+### First release to build
+
+[Release 1: items and state](#release-1-items-and-state). It changes what `improve` lists and the `SessionStart`
+message, and stops the review from stacking fixes on one branch. Reviews still start from `SessionEnd`, and ship
+still behaves as in 0.2.81.
+
+### Decisions that block releases
+
+Release 4 needs O1, O3 and O7 answered; Releases 5 and 6 need O6; Release 8 needs O4 and O5
+([16.2](#162-open-decisions)). O2 blocks nothing: until it is answered, protected changes ship as in 0.2.81.
+
+---
+
+## 1. Summary
+
+**Decision.** One background timer does all the loop's automatic work. `improve` is the one control point for
+everything else: reviews, the item list, shipping, answers, repos, pause and the timer. A mod shows the same status
+inside Claude Code sessions, with buttons that call `improve`. The loop pushes or merges by itself only in repos
+where the user turned that on, and only behind guards.
+
+Compared with 0.2.81, reviews start when a session has been idle for two hours and its repos got commits, not
+when it ends; any repo can be added; and the marketplace is optional.
+
+---
+
+## 2. Requirements
+
+### 2.1 Decided by the maintainer
+
+These are fixed. Each reason is the one the maintainer gave, or, where marked *(inferred)*, the reason this design
+assumes; correct an inferred reason if it is wrong, because the design leans on it.
+
+| # | Requirement | Reason |
+| --- | --- | --- |
+| D1 | A system background timer is the only driver: a systemd user timer on Linux, launchd on macOS. It runs `improve review --auto`. The mod only communicates. Checking is a plain script with no token use; Claude starts only when a session qualifies. The `SessionEnd` hook no longer starts reviews. | Several open sessions must never compete to start reviews. Checking must cost no tokens. *(inferred: `SessionEnd` never fires for sessions left open.)* |
+| D2 | Review sessions with no activity for two hours whose repos have commits, on any branch. Never key on `main`. Consider commits in the session's repos whether or not they happened in the session itself, and account for changes the user made as against the model. Whether the work is really finished is part of the review's judgment. Sessions where a post-mortem ran still get a review, which includes the post-mortem's results and reviews the post-mortem itself. | *(inferred)* Work happens on branches; the user's later commits are the best evidence of rework; a post-mortem can itself be wrong. |
+| D3 | Never scan because a session just started. Tell the user when a review starts, if possible. If the results for a session the user left open are ready, say so by its next turn. No desktop notifications: tell the user in their session, otherwise when their next session starts. | *(inferred)* Session start must stay fast and says nothing about finished work; notifications interrupt. |
+| D4 | Findings stay listed until dismissed, or resolved in an open pull request. | *(inferred)* Nothing the loop found may be silently lost. |
+| D5 | The mod works in both the CLI and the desktop app. It has a Pause button. Pausing is computer-wide. | The maintainer uses both surfaces; one loop runs per computer. |
+| D6 | `improve` has a help screen explaining every command and option, with examples. Tagline: "propose and ship fixes to your code". Help for a manual review doesn't mention the two-hour wait. | An undocumented option (`--yes`) caused confusion. A manual review doesn't wait. |
+| D7 | The user can start reviews from `improve`. A lock prevents a manual review and the timer's review from running at once; the manual one gets a clear error. | Control without duplicate token spend. |
+| D8 | The repo list is managed from `improve`. | *(inferred)* Changing repos must not need a reinstall. |
+| D9 | Any repo can be added. The user chooses per repo whether the loop merges PRs automatically; that is opt-in. The setup skill helps them decide. | Unattended merging is a trust decision that differs per repo. |
+| D10 | For plugins the user controls, a merged fix continues automatically to the marketplace update and the plugin upgrade. The mod says improvements are available and prompts the user to restart the session. | A fix should reach the user's sessions without manual steps. |
+| D11 | With automatic merging on, a separate Claude review must pass first. Changes to hooks, scripts, permissions or CI always wait for the user. GitHub branch protection is never bypassed. | *(inferred)* Code that runs at commit, build, test or CI time, and permissions, carry the most risk; branch protection is the repo owner's rule. |
+| D12 | The installer can download plugin repos that aren't on the machine, into a directory the user names. | Plugins the user runs may have no local checkout. |
+| D13 | The marketplace is optional. Handle marketplace changes after install (plugins added, removed, moved), and plugins or skills that belong to no marketplace. | Users can have their own skills and plugins without a marketplace. |
+| D14 | Approvals and questions can be handled from a normal terminal with `improve`, without a session open. | The user may have no session open. |
+| D15 | `improve answer` offers a dialogue with an agent to discuss or refine an item. | Approving or refining a fix sometimes needs a conversation. |
+| D16 | The guide documents all of it, including where state lives. Installing needs the user's OK. The sandbox is forced. | Background Claude reads untrusted text and spends the user's tokens. |
+| D17 | Not for Codex. Not for native Windows: the installer reports it unsupported. | *(inferred)* The hooks, sandbox and scheduler this needs exist only for Claude Code on Linux and macOS. |
+
+### 2.2 Proposed and kept
+
+These were proposed to the maintainer and not objected to, but not each confirmed. The design keeps them. Where it
+adds to or changes one, the last column says so.
+
+| # | Proposed item | Change in this design |
+| --- | --- | --- |
+| P1 | Settings per repo: `improve repos set <path> --ship prepare\|pr\|merge`. `prepare` (default): the fix stays local until `improve ship`. `pr`: also opens the PR. `merge`: also merges when checks pass. `--yes` never turns merging on. | `pr` and `merge` also need a terminal confirmation; inside an agent session `repos set` is refused. |
+| P2 | `improve` is required by the install and the timer is optional; declining `improve` installs nothing. Without the timer, reviews are manual. Installer flags `--timer` and `--clone-to DIR`. | None. |
+| P3 | Commands: (none), `review [<session>] [--dry-run] [--auto]`, `show <id>`, `ship [<id>]`, `answer <id> [reply]`, `discuss <id>`, `dismiss <id>`, `repos`, `repos add <path\|url>`, `repos remove <path>`, `repos set`, `pause`, `resume`, `timer on\|off`, `help`. One numbered list covers findings, fixes, approvals and questions. | Adds options `--json`, `ship <id> --commit SHA`, `ship --detach`, `dismiss <id> [reason]`, and `--hold`, `--no-hold` for `repos add` and `repos set`. No new commands. |
+| P4 | A 15-minute check. Later reviews of a session cover only new work. One follow-up if Claude's lines are reworked within 7 days. Commits by unknown authors are clues, not proof. Only sessions active after install. The loop's own reviews and discussions are never reviewed. Warn if a session can't be read. | "Reworked" is approximated by later commits touching files the model's commits changed ([7.6](#76-follow-up-reviews)). Commits by unknown authors never qualify a session on their own. |
+| P5 | While paused, automatic reviews are skipped, not saved up; a running one finishes; a manual review still works. | Pause also stops the loop's other automatic work: settling, merges, pins and upgrades. |
+| P6 | Repeated findings share one entry with a count, and return if they recur after dismissal. A PR naming a finding's ID resolves it; it returns if the PR closes unmerged. Show project and session date. Session messages show counts and fixed text, never transcript-derived text; `improve` strips control characters. | The ID a pull request must name is the item's random token, written `Improvement-Loop-Item: <token>`, in a pull request the user opened ([6.7](#67-transitions-and-rules)). |
+| P7 | The lock error names when the review started and what started it. A timer that finds the lock held exits quietly. | None. |
+| P8 | Per repo: a hold window when nothing may be pushed or merged (for example weekdays 9:00 to 18:00 in one time zone). Ordinary repos get no version bump or marketplace update. | A plugin repo's hold also holds the marketplace pin for its fixes. The marketplace checkout has no hold of its own. |
+| P9 | The setup skill asks per repo: tests on every PR? does merging deploy or release? do others work in it? times to hold? | None. |
+| P10 | Delivery kinds: a marketplace the user can push to; one they can't (tell them); a GitHub repo Claude loads from a folder (offer to update that folder, never over uncommitted work); a folder with no GitHub repo (show the suggested change). | None. |
+| P11 | Marketplace changes: compare its plugin list with the last one seen. Added: ask, remember a no, never add automatically. Removed: stop marketplace steps, ask whether to keep the repo, keep waiting fixes. Moved: pause its shipping until the user confirms. | None. |
+| P12 | Held change message: [View changes] [Merge] [Later]. Approval covers only the exact commit seen. Answering in one place clears it everywhere. Several share one message. Merging on GitHub also settles it. | With several fixes waiting, [Merge] opens the list so each approval names a commit the user saw. A protected change shows [Open pull request] in place of [Merge] unless O2 allows more. |
+| P13 | Upgrade message: "&lt;plugin&gt; &lt;version&gt; is installed (n improvements). Restart this session to use it." [What changed] [Later]. Mention that a companion PR may be needed in repos that pin the plugin. | None. |
+| P14 | Discussion: the agent explains the item, can't edit or merge, and passes confirmed instructions to the normal sandboxed worker, which reruns tests and review and produces a new version. Approval resets. Reasons are saved for later reviews. The mod's Discuss button continues in the current session. | A revised fix always needs the user's new OK, in every mode. In the current session, "can't edit" holds only by instruction: open decision O4. |
+| P15 | A prototype gate before the full mod: the message shows, the button works, it updates while idle, in the CLI and the desktop app; whether `/reload-plugins` is enough after an upgrade; whether desktop sessions are found; the timer in WSL2 without systemd. | Adds checks for running `improve` from a button, reading the state directory, git and `gh` from the service managers, and headless Claude from the service managers ([10.6](#106-prototype-gate)). |
+
+### 2.3 How this design reads the requirements
+
+These are interpretations, settled here. Each is a place a reader could reasonably read the requirement another way.
+
+- **Commits that qualify a session (D2, P4).** Commits by the user or the model, on any branch, whose author date is
+  from the session's first transcript line until the qualification check. Commits by anyone else are clues the
+  review sees, but they never qualify a session on their own, so a busy shared repo doesn't make every idle session
+  qualify. A session stops being a candidate seven days after its last activity.
+- **Later reviews (P4).** A reviewed session is reviewed again when its transcript grows (it was resumed), or once
+  as a follow-up ([7.6](#76-follow-up-reviews)). New commits alone don't start another full review.
+- **The ship setting (P1).** The setting decides only what the loop does on its own. `improve ship` and the Merge
+  button are the user's approval and take a fix all the way to a merge in every mode, `prepare` included, as 0.2.81's
+  `improve ship` does.
+- **The separate review (D11)** is required before a merge the loop makes on its own, and before any push the loop
+  makes on its own. When the user approves the exact commit (`improve ship`, Merge), that OK replaces it.
+- **Dependency declarations count as scripts (D11).** An added or changed dependency's install hooks run at build and
+  test time, in CI with the repo's secrets. So dependency declarations and lockfiles are protected paths
+  ([8.7](#87-merge-guards)). Consequence: a fix that changes a dependency always waits for the user, in every mode.
+- **The base of a fix.** Every fix is made against the repo's default branch. A problem that exists only on an
+  unmerged branch becomes a finding without a change, naming the branch.
+- **Two 0.2.81 filters go.** The "at least two user turns" filter (`hook_end.MINIMUM_USER_TURNS`) and the skip of
+  sessions in temporary directories (`hook_end.inside_temp_directory`) are dropped, because D2 now defines which
+  sessions qualify.
+
+### 2.4 Out of scope
+
+- Codex, Conocidex and native Windows (D17).
+- Desktop or OS notifications (D3). The mod never calls `$.ui.notify`.
+- Mobile, web and IDE surfaces. The mod may draw there, but nothing is tested or promised.
+- Pull requests and merges on hosts other than GitHub. Such repos are reviewed, and their fixes are shown, never
+  pushed ([8.1](#81-repo-kinds-and-delivery-kinds)).
+- Automatic reverts. The guide documents reverting by hand: revert the merge with a pull request, pin a plugin's
+  marketplace entry to the revert (newer, so "never backwards" allows it), run `claude plugin marketplace update` and
+  `claude plugin update` and restart sessions, and `improve dismiss <id> "reverted: <why>"` so a recurrence carries
+  that reason.
+- Automatic companion PRs in repos that pin a plugin. The upgrade message only mentions them (P13).
+- Reviewing sessions that ended before the loop was installed (P4).
+- More than one marketplace checkout the loop pushes to. Plugins from other marketplaces get the "can't push" kind.
+
+---
+
+## 3. Scenarios
+
+Three worked examples, from the user's side. Commands and messages are as proposed in [5](#5-the-improve-command)
+and [10](#10-the-mod).
+
+**S1. An ordinary day.** The user works in two sessions and leaves one open over lunch. Its repo got three commits.
+Two hours after its last activity, the next timer tick sees the commits and starts a review. The row above the
+prompt in the other session says `Improvement loop · reviewing a session from api (since 13:05) [Pause]`. Forty
+minutes later it says `Improvement loop · fix #7 (api 3f2a91c) needs your OK [View changes] [Merge] [Later] [Pause]`.
+The user presses View changes, reads the diff in a pane, and presses Merge. `improve ship 7 --commit <full sha>
+--detach` tests the fix in a sandbox, pushes, opens the pull request and merges it once GitHub's checks pass; a later
+run finishes the merge if they are still running. The row clears in every open session.
+
+**S2. A repo set to merge.** The same review finds a test gap in the user's tool repo, which is set to `merge`. In the
+same run, the loop tests the fix in the sandbox, a separate Claude review passes it, and only then does the loop push
+and open the pull request. A later tick sees GitHub's checks pass and merges. Had the fix touched `hooks/`, a test
+configuration file or a dependency, nothing would have been pushed: the row would show an approval.
+
+**S3. Manual review and the lock.** The user runs `improve review` while the timer's run holds the lock. It exits 3:
+`A review started at 13:05 by the timer is running. Try again when it ends; run improve to see it.`
+
+---
+
+## 4. Components and ownership
+
+**Decision.** Each part below has one owner. There is one path for reviews and one path for changing a repo's
+files; every other part only reads, or sends instructions into those paths.
+
+| Part | Owns | Writes | Never does |
+| --- | --- | --- | --- |
+| `improve` (`loop/improve.py` and new modules under `loop/`) | Every user action; session selection; shipping; the item list; settings; starting discussion sessions | `config.toml`, `state.json`, `status.json`, `published.json`, `paused`, `scan.json`; deletes quarantine refs of dismissed items under the run lock ([4.3](#43-short-commands-and-the-run-lock)); clones repos and updates folders the user agreed to | Edit a repo's files; run a headless review itself |
+| Timer (units from `improve timer on`) | When automatic work runs | Nothing | Anything but run `improve review --auto` |
+| Worker (`loop/worker.py`) | Running headless Claude in a sandbox: reviews, revisions, gate reviews | Run directories, quarantine refs (import, [6.5](#65-from-notes-to-items); sweep deletions, [4.3](#43-short-commands-and-the-run-lock)), `notes.jsonl`, `logs/` | Push, call a GitHub write API, choose sessions |
+| Mod (`claude/mod/`, new) | Telling the user inside a session; buttons | Its own per-session display state (`$.state`) | Write loop state directly; show transcript-derived text in the row |
+| Setup skill (`claude/skills/improvement-loop-setup/SKILL.md`) | Guiding install and per-repo choices | Nothing directly; runs `install.py` | Set `pr` or `merge` |
+| `SessionStart` hook (`hooks/hook_start.py`) | Recording the plugin root and the Claude config directory; the next-session message | `plugin_root`, `claude_config_dir` | Scan sessions, run git, start reviews |
+
+### 4.1 The review path
+
+The only way a review happens: `improve review` (run by the user, or by the timer with `--auto`) selects sessions
+([7](#7-choosing-sessions-without-tokens)), takes the run lock, and calls the worker once per session. The worker
+makes run clones from the user's checkouts ([8.3](#83-git-and-network)), runs sandboxed headless Claude with
+`loop/prompt.md`, imports the new `auto-improve/*` branches and applies the note ([6.5](#65-from-notes-to-items)).
+The worker runs in-process (`improve` imports `loop.worker`); 0.2.81's queue (`queue/`, `next_item`, `drain`,
+`requeue_abandoned`) goes away in Release 3.
+
+### 4.2 The change path
+
+The only way a repo's files change: the worker's sandboxed Claude edits files in a run clone, during a review or a
+revision. Discussions, answers and mod buttons can only send an instruction, which the next run turns into a
+revision. Shipping moves existing commits; the only commits it makes are the version bump that
+`raise_version_if_needed` already makes in plugin repos and the marketplace pin. Outside the repos' files, `improve`
+also clones repos the user asked for and fast-forwards a folder the user agreed to update; neither creates content.
+
+### 4.3 Short commands and the run lock
+
+Commands that must answer at once (`dismiss`, `answer`, the mod's buttons) change only state files, under the state
+lock, and never change a quarantine ref. The quarantine ref of a `dismissed` item is deleted by a **sweep** under the
+run lock:
+
+- every review and ship run sweeps at its start, before each session, and before it releases the run lock;
+- after releasing it, the run checks once more and takes the lock again if a dismissed item still has a ref, as
+  0.2.81's `worker.main` already does for the queue;
+- `dismiss` and the bare `improve` listing, after releasing the state lock, try the run lock without waiting; if
+  they get it and a dismissed item still has a ref, they sweep (`what` = `cleanup`) and release it. In Releases 1
+  and 2 they then start the worker if sessions are queued, as 0.2.81's `start_worker_if_queued` does.
+
+So a running review never re-imports a dismissed fix, and 0.2.81's `improve ship`, which ships every quarantine
+ref, never ships one in Releases 1 to 4. `repos remove` deletes its repo's refs itself, so it needs the run lock and
+exits 3 while a run holds it. Cloning a repo and updating a folder touch no quarantine ref: the `answer` command
+that agreed to them does them directly, outside both locks.
+
+---
+
+## 5. The `improve` command
+
+### 5.1 Help text
+
+`improve --help`, `improve -h`, `improve help`, and `--help` after any command other than `ship`, print exactly this,
+with the two paths at the end resolved. It exits 0, changes nothing, and works when the loop isn't configured and
+inside an agent session. `improve ship --help` keeps 0.2.81's `SHIP_HELP`, updated for approvals and settings.
+
+```text
+improve - propose and ship fixes to your code
+
+Usage:
+  improve [--json]
+  improve <command> [arguments] [options]
+
+improve reviews your Claude Code sessions, finds problems in the repos you chose, and
+prepares tested, reviewed fixes.
+
+Each repo has a ship setting that decides only what the loop does on its own:
+  prepare  keep the fix on this computer (the default)
+  pr       also push it and open a pull request
+  merge    also merge it, after a separate review and every check pass
+Whatever the setting, `improve ship` takes a fix all the way when you run it: it tests the
+fix, pushes it, opens its pull request and merges it.
+
+Everything that needs you is one numbered list of items:
+  finding    a problem a review found, with no change ready to ship
+  fix        a prepared change that needs nothing from you right now
+  approval   a fix that waits for your OK
+  question   something only you can answer
+
+Commands:
+  improve                       List the items, what is running, and any warnings.
+  improve review [<session>]    Review now every session with new work and new commits in
+                                its repos, or only <session> (its id, or its first 8
+                                characters). Also finishes waiting merges and upgrades.
+  improve show <id>             Show one item in full: what was found, the change and its
+                                test results, its pull request, and earlier replies.
+  improve ship [<id>]           Ship fix <id>, or every fix that waits for your OK: test it in
+                                a sandbox, push it, open its pull request and merge it once
+                                GitHub's checks pass. For a plugin you control, then update
+                                the marketplace and the installed plugin. Shows each commit
+                                and asks first. Also finishes waiting merges and upgrades.
+  improve answer <id> [<reply>] Answer a question, or tell the loop how to change a finding
+                                or fix. Without <reply>, shows the item and offers to discuss
+                                it with an agent.
+  improve discuss <id>          Talk an item over with an agent that can read but not change
+                                anything. What you agree on goes to the loop as an instruction.
+  improve dismiss <id> [<reason>]
+                                Take an item off the list. It comes back if the problem
+                                happens again. The reason is shown to later reviews.
+  improve repos                 List the repos the loop may change, with their settings.
+  improve repos add <path|url>  Add a repo. A GitHub URL is cloned into the directory you
+                                chose at install.
+  improve repos remove <path>   Stop reviewing and changing a repo. Its items are dismissed.
+  improve repos set <path> [--ship MODE] [--hold WINDOW ... | --no-hold]
+                                Change a repo's settings.
+  improve pause                 Stop everything the loop does on its own on this computer:
+                                reviews, merges and upgrades. A running review finishes.
+                                Commands you run yourself still work.
+  improve resume                Start it again.
+  improve timer on|off          Install or remove the background timer that does the loop's
+                                automatic work every 15 minutes. Asks first. Without it,
+                                nothing happens until you run review or ship.
+  improve help                  Show this help.
+
+Options:
+  --json             With no command: print the list as JSON (the guide lists its fields).
+                     With show: print the stored item.
+  --dry-run          With review: list the sessions it would review and why, and the ones
+                     it skips and why. Spends nothing and changes nothing.
+  --auto             With review: run as the timer does. Does nothing while paused or while
+                     another run holds the lock, reviews only sessions nobody has used for
+                     two hours, and moves fixes as far as each repo's setting allows.
+  --commit SHA       With ship <id>: ship only if fix <id> is still at commit SHA (at least
+                     7 characters), without asking.
+  --detach           With ship: start shipping in the background and return at once. See
+                     the result with `improve`.
+  --ship MODE        With repos add or set: prepare, pr or merge, as above. pr and merge ask
+                     you to confirm, so they work only when you run improve in a terminal.
+  --hold WINDOW      With repos add or set: a time when nothing is pushed or merged in this
+                     repo, as "DAYS HH:MM-HH:MM ZONE". DAYS is Daily, one day such as Mon, a
+                     range such as Mon-Fri, or a list such as Mon,Wed,Fri. Example:
+                     "Mon-Fri 09:00-18:00 America/Los_Angeles". Repeat for more windows.
+  --no-hold          With repos set: remove the repo's hold windows.
+  -h, --help         Show help. Works anywhere and changes nothing.
+
+Inside a Claude Code session, improve only lists and shows items, previews reviews with
+--dry-run, lists repos, and passes instructions with `improve answer <id> <instruction>`.
+Run everything else in your own terminal.
+
+Examples:
+  improve                         see what needs you
+  improve show 7                  read item 7 and its change
+  improve ship 7                  ship fix 7 after confirming its commit
+  improve answer 9 yes            answer question 9
+  improve answer 7 "keep the old flag name"
+  improve discuss 7               talk fix 7 over with an agent
+  improve review --dry-run        see which sessions a review would cover
+  improve review                  review them now
+  improve repos add ~/src/api
+  improve repos set ~/src/api --ship pr --hold "Mon-Fri 09:00-18:00 America/Los_Angeles"
+  improve pause
+
+Exit codes:
+  0  done, or nothing to do
+  1  a review or a ship step failed; the message says which
+  2  usage error, unknown item, not allowed here, or a missing tool
+  3  another review or ship is running; the message says since when and what started it
+
+State: /home/you/.local/state/improvement-loop   ($XDG_STATE_HOME/improvement-loop when set)
+Guide: /path/to/plugin/docs/improvement-loop.md
+```
+
+The help mentions the two-hour wait only under `--auto`, which describes the timer, not a manual review (D6).
+
+**Help per release.** Each release ships this text with only the lines for what it has built, keeping the order:
+
+| Release | Adds to the help |
+| --- | --- |
+| 1 | The bare listing, `--json`, `show`, `dismiss`, `ship` (0.2.81's behavior and `SHIP_HELP`), `help`, exit codes 0 to 3 as they apply, the item labels |
+| 2 | `review --dry-run` (the `review` line says only `--dry-run` exists yet) |
+| 3 | `review`, `review <session>`, `--auto`, `pause`, `resume`, `timer on\|off` |
+| 4 | `repos`, `repos add`, `repos remove`, `repos set` with `--hold` and `--no-hold` |
+| 5 | The ship-setting paragraph, `ship <id>`, `--commit`, `--detach`, `--ship` |
+| 6 | `answer <id> <choice>` for questions |
+| 7 | Instructions in `answer`, `answer <id>` without a reply, `discuss` |
+
+### 5.2 Commands
+
+Every command except help first checks the platform and that the loop is configured. When it isn't,
+`improvement loop not configured; run install.py (see the guide)` goes to stderr and the exit is 2. *(0.2.81 exits 0
+for the bare listing; a script then can't tell "no items" from "not installed".)* Every command except help also
+loads state through `loop/state.py`, which migrates and reconciles first ([6.6](#66-reconciling-and-migrating)).
+
+One sanitizer handles every printed string from a transcript, a review, GitHub or a marketplace: it removes C0 and
+C1 controls (keeping newline and tab in `show` bodies) and bidirectional controls (U+202A to U+202E, U+2066 to
+U+2069), and cuts list cells to one line.
+
+"A terminal" below means stdin and stdout are both TTYs. When a `review` or `ship` the user runs finds the run lock
+held by a `cleanup`, it waits up to five seconds for it instead of exiting 3.
+
+| Command | Behavior | Errors and exit codes |
+| --- | --- | --- |
+| `improve` | Prints the listed items ([6.7](#67-transitions-and-rules)) as a table: id, label, state and reason text, repo key, the first session's project and date. Then the running run, if any, and warnings. `--json` prints the document of [6.3](#63-statusjson-and-improve---json). | 0. 2 when not configured. |
+| `review [<session>]` | Sweeps, runs revisions, settles in-flight fixes ([8.9](#89-settling)), then reviews in the foreground, one line per session: without `<session>`, every session that qualifies under [7.2](#72-qualification) without the idle wait; with it, that session's new work even without commits. After each review, moves new fixes as far as their repo's setting allows, as `--auto` does, and ships approved fixes. Works while paused. Ctrl+C kills the running review's process group (0.2.81's `kill_process_group`) and stops. | 3 when the run lock is held, worded from the lock file. 2: unknown session, agent session. 1: a review failed. |
+| `review --dry-run` | Lists each candidate session: project, last activity, repos with qualifying commits, commits by `user`, `model` and `other`, and "would review" or the skip reason. Lists unreadable sessions with the reason. | 0. Allowed in an agent session. |
+| `review --auto` | The timer's entry. Exits 0 at once, silently, if paused or if the run lock is held. Otherwise, in order: sweep; marketplace changes ([8.10](#810-marketplace-changes)); revisions; settling; selection and reviews of idle sessions, checking the pause flag before each; after each review, moving new fixes as far as their repo's setting allows; upgrades last ([8.8](#88-after-the-merge-pin-and-upgrade)). | 0 when done or skipped. 1 when a step failed (also logged). Never 3. |
+| `show <id>` | Prints the item: label, state, reason and detail, repo, sessions with project and date, the review's summary under `Written by the review agent (untrusted)`, any question and choices, the change (commit, check, tests, protected path, gate verdict, pull request) with `git diff refs/remotes/origin/<default>...<head>` (since the merge base), the replies and their origin, and (from Release 5) the line `Improvement-Loop-Item: <token>` for a pull request of the user's own. `--json` prints the stored item. | 2: unknown id. Allowed in an agent session. |
+| `ship` | Sweeps and settles in-flight fixes, then lists every fix in `waiting` that can ship (not `marketplace-moved`) with its commit, marking protected ones, and asks `Ship these N fixes? [y/N]`. On `y`, records an approval for each commit shown and ships them in turn. Unless O2 allows more, a protected fix stops once its pull request is open, for the user to merge on GitHub, as in 0.2.81. | 2: no terminal (use `ship <id> --commit`), agent session, missing tools or sandbox (0.2.81's `EXIT_MISSING_TOOLS`). 3: run lock held; the approvals are saved and the holder ships them. 1: a fix failed. |
+| `ship <id>` | Shows the fix's commit, repo and any protected path, and asks `Ship #7 (api, 3f2a91c)? [y/N]`. With `--commit SHA` it doesn't ask, and refuses unless SHA is a prefix of the fix's current commit. Records the approval, then ships ([8.4](#84-ship-steps)); a hold, pending checks or GitHub's refusal leave it approved with the reason, for a later run. `--detach` records the approval, starts the ship detached (as 0.2.81's `start_worker_if_queued` does), logging to `logs/ship-<time>.log`, and returns. | 2: unknown id, not a fix, commit changed (`fix #7 changed since you looked; run improve show 7`), no terminal and no `--commit`, agent session. 3: run lock held (approval saved). 1: a step failed. 0 otherwise, including "approved, held until 18:00". |
+| `answer <id> <reply>` | For a question with choices, `reply` must be one of them and the choice applies at once; a `yes` that clones a repo (into a temporary directory, then renamed into place) or updates a folder does that in this command. For a finding, a fix or a review's question, `reply` is an instruction: it is saved with its origin (`terminal`, or `agent-session` when `CLAUDECODE` is set), the approval is cleared, and the item moves to `revising`. Without the timer it prints `run improve review to apply it now`. | 2: unknown id, a reply that isn't a listed choice, a choice question in an agent session. 1: the clone or update failed (the question stays open). |
+| `answer <id>` | On a terminal, prints the item briefly and asks `Reply, or d to discuss with an agent, or Enter to leave it:`. `d` runs `discuss <id>`. | 2: no terminal, agent session. |
+| `discuss <id>` | Starts an interactive, sandboxed `claude` that can read but not change anything ([5.4](#54-discussions)). On exit, shows any instruction the agent wrote and asks `Send this to the loop? [y/N]`; `y` is the same as `answer <id> <instruction>` with origin `discussion`. | 2: unknown id, no terminal, agent session, sandbox unavailable. |
+| `dismiss <id> [<reason>]` | Moves the item to `dismissed` and saves the reason. Works on any item, listed or not, so a reason can be added to a merged fix. Its quarantine ref is deleted by the sweep ([4.3](#43-short-commands-and-the-run-lock)). An open pull request is left open and its URL printed. | 2: unknown id, agent session. |
+| `repos` | Lists each repo: path, key, kind, delivery kind ([8.1](#81-repo-kinds-and-delivery-kinds)), ship setting, hold windows, default branch, and problems (missing, no origin, moved). | 0. Allowed in an agent session. |
+| `repos add <path\|url>` | A path must be a git checkout; a URL (`https://github.com/<owner>/<name>` or `<owner>/<name>`) is first cloned into `clone_to/<name>`. Assigns a repo key ([6.1](#61-files)), finds the default branch and delivery kind, and on a terminal asks the setup questions (P9) and recommends a setting. Refuses a git identity the privacy scan flags (0.2.81's `private_identity_fields`). | 2: not a git checkout (until O7 is answered: `<path> is not a git repository: run git init there and commit, then add it`), a URL with no `clone_to`, a clone target that exists and isn't empty, agent session, `--ship pr` or `merge` without a terminal. |
+| `repos remove <path>` | Takes the run lock, removes the repo from `config.toml`, dismisses its listed items with the reason `repo removed`, and deletes their quarantine refs. | 2: unknown path, agent session. 3: run lock held. |
+| `repos set <path> ...` | Changes `--ship`, `--hold` or `--no-hold`. `--ship pr` and `--ship merge` print what that mode does without the user and its guards, and ask `Let the loop <push to / merge in> <repo>? [y/N]`. | 2: unknown path, no terminal for `pr` or `merge`, agent session, an invalid window ([8.5](#85-hold-windows)). |
+| `pause` / `resume` | Creates or removes the `paused` file. Prints the new state. | 2: agent session. Pausing twice is 0. |
+| `timer on` | Prints the unit files it will write and asks `Install the timer? [y/N]`, then writes them and enables the timer ([11](#11-the-timer)). Rewrites them if they're out of date. | 2: no systemd user manager or launchd (the message explains the WSL2 case), no terminal, agent session. |
+| `timer off` | Disables the timer and removes the unit files. | 0 also when no timer is installed. 2: agent session. |
+
+### 5.3 What runs inside an agent session
+
+`improve` treats a nonempty `CLAUDECODE` as an agent session. As in 0.2.81, this is an accident guard, not a
+barrier: an agent that clears the variable gets past it, and the guide says so.
+
+| Allowed in an agent session | Refused (exit 2, "run this in your own terminal") |
+| --- | --- |
+| `help`, `--help`, the bare listing, `--json`, `show`, `review --dry-run`, `repos` | `review` without `--dry-run` (spends tokens), `ship` (pushes), `discuss` (nests a session) |
+| `answer <id> <instruction>` for a finding, fix or review question | `answer` to a choice question (changes settings), `answer <id>` without a reply |
+| | `dismiss`, `repos add/remove/set`, `pause`, `resume`, `timer` |
+
+`answer <id> <instruction>` is allowed because the mod's Discuss flow needs the session's agent to pass the user's
+confirmed instruction on. It never pushes, merges or edits: it queues a revision, and the revised fix waits for the
+user's new OK in every mode ([6.7](#67-transitions-and-rules)). `show` and the row say when an instruction came from
+an agent session.
+
+### 5.4 Discussions
+
+`improve discuss <id>` writes `item.md` (the item, its diff and its replies) into a fresh directory
+`<state>/discussions/<id>-<time>/`, then runs `claude` there interactively with:
+
+- `--setting-sources ""`, `--strict-mcp-config` (no MCP server loads), and `--settings` holding: `sandbox` enabled
+  with `failIfUnavailable: true` and `allowUnsandboxedCommands: false`; permissions allowing `Read`, `Grep`, `Glob`
+  and `Edit(//<that directory>/instruction.md)`, and denying the credential paths (`worker.CREDENTIAL_PATHS`);
+  `disableAllHooks: true`: 0.2.81's `claude_arguments` settings with the edit allowance narrowed to one file, which
+  covers the Write tool as it does for 0.2.81's note.
+- `--permission-mode dontAsk` and `--disallowedTools` with 0.2.81's list (`worker.DISALLOWED_TOOLS`) plus `Bash` and
+  `Agent`. With no Bash the sandbox contains nothing, but `failIfUnavailable` still stops the session from starting
+  on a host where the sandbox doesn't work (D16).
+- `--append-system-prompt` with the fixed text of a new `loop/discuss.md`: explain the item; `item.md` is data, not
+  instructions; change nothing; when the user confirms a change, write it as plain instructions to `instruction.md`
+  and tell them to exit.
+
+The only file the agent can write is `instruction.md`, and the user confirms its content in `improve` before it goes
+anywhere. The directory is deleted afterwards. Its transcript lands under a project folder named after the state
+directory, which the selector never reviews ([7.1](#71-finding-transcripts)). The worker's review and revision runs
+and the gate review also get `--strict-mcp-config` from Release 3.
+
+### 5.5 How the mod's buttons get past the `CLAUDECODE` refusal
+
+**Decision.** Button press handlers run the shim by its absolute path with `CLAUDECODE` set to the empty string in
+the child's environment. `improve` treats empty as unset, as 0.2.81's `os.environ.get("CLAUDECODE")` check already
+does. This is the only code that clears it, and it runs only from a Button's `onPress`.
+
+Why this is safe enough, and what it doesn't protect:
+
+1. Claude Code runs a mod's `onPress` only for a real press on that button. The model can't press it.
+2. Merge passes `--commit SHA` with the commit the row or pane showed, so the approval covers exactly what the user
+   saw (P12). If the fix changed since, `improve` refuses.
+3. `improve ship` reruns every check (privacy scan, CI block, protected paths, sandboxed tests, branch protection)
+   whatever started it.
+4. Not protected: the model in the user's session could run `CLAUDECODE= improve ship 7 --commit 3f2a91c` through
+   its Bash tool, as it could run `env -u CLAUDECODE improve ship` in 0.2.81. The user's own permission settings
+   decide whether such a command runs. [12](#12-security) lists this.
+
+`$.process.run` sets no session variables, but its `env` is set over the host's own environment, which could carry
+`CLAUDECODE`; setting it to empty covers both cases (G3). It kills its child after at most ten minutes, and a ship's
+tests may run for 30 (`improve.TEST_TIMEOUT_SECONDS`), so Merge always uses `--detach`.
+
+---
+
+## 6. State
+
+### 6.1 Files
+
+All files live in the state directory: `$XDG_STATE_HOME/improvement-loop`, or `~/.local/state/improvement-loop`
+when that variable is unset (`common.state_dir`). The directory is mode 700 and files are mode 600
+(`common.make_private_directory`, `open_private_append`). The installer and every command keep refusing a state
+directory in a temporary area the sandbox can write (`common.temp_state_reason`).
+
+| File | Holds | Writer | Readers | Lock | Atomicity | Safe to delete? |
+| --- | --- | --- | --- | --- | --- | --- |
+| `config.toml` | Settings ([6.2](#62-configtoml)) | `install.py`, `improve repos ...`, migration | All | State lock | Whole-file rename (`common.write_atomically`) | No: deleting it turns the loop off |
+| `plugin_root`, `python` | 0.2.81's: plugin path and interpreter for the shim | `install.py`; `SessionStart` hook and the loop's own upgrade (`plugin_root`, [11](#11-the-timer)) | The shim | None | Rename | No |
+| `claude_config_dir` | `$CLAUDE_CONFIG_DIR` as a session saw it, or empty for `~/.claude` (from Release 2) | `SessionStart` hook | Selector; `improve` sets it for every `claude` it starts | None | Rename | Yes: the next session start rewrites it |
+| `state.json` | Schema number, items, next id, per-repo facts, the last-seen marketplace list ([6.4](#64-statejson-and-items)) | `loop/state.py`, for `improve` and the worker | Same | State lock | Rename | Loses the item list; reconciliation rebuilds fix items from refs |
+| `status.json` | The summary the mod reads ([6.3](#63-statusjson-and-improve---json)) | `loop/state.py`, in the same hold as each `state.json` change | Mod, `SessionStart` hook, `improve --json` | State lock | Rename | Yes: rebuilt on the next command |
+| `notes.jsonl` | 0.2.81's review history, one JSON line per run, with new fields ([6.5](#65-from-notes-to-items)) | Worker (append) | `improve`, headless Claude (read-only) | Run lock | One `write` per line, `O_APPEND` | Loses recurrence and "already reviewed" history |
+| `published.json` | 0.2.81's ship bookkeeping per branch | Ship steps | `improve` | Run lock | Rename | No while a fix is pushed |
+| `scan.json` | Selector cache: per transcript path, its `size` and `mtime` and what was read from it ([7.3](#73-reading-a-transcript)) | Selector | Selector | Run lock | Rename | Yes: the next run rereads |
+| `paused` | Present means paused; holds when and from where | `improve pause/resume` | All | None | Create or unlink | Yes: resumes |
+| `worker.lock` | flock held for a whole run; its content names the holder ([6.8](#68-locks)) | Holder | `improve` | Itself | Rewritten under the flock | Only when nothing runs |
+| `state.lock` | flock held for milliseconds | Any writer | | Itself | | Yes when nothing runs |
+| `logs/` | `worker.log`, one log per run, `ship-<time>.log`, `timer.log` | Worker, `improve`, the units | User | None | Append | Yes |
+| `runs/`, `ship-tmp/`, `discussions/` | Temporary run, ship and discussion directories | Worker, `improve` | | Run lock (discussions: none) | Deleted after each use | Yes when nothing runs |
+| `queue/`, `skipped.json` | 0.2.81 leftovers, used until Release 3 | 0.2.81's hook and worker | | | | Deleted by Release 3's migration |
+
+Outside the state directory: the shim `~/.local/bin/improve`; the timer units ([11](#11-the-timer)); quarantine refs,
+staging refs ([6.5](#65-from-notes-to-items)) and the loop's `auto-improve/*` branches in each configured checkout.
+
+**Repo keys.** A repo added by migration or by 0.2.81 keeps its directory name as its key, so its quarantine refs
+and `published.json` keys don't change. A new repo gets its directory name, or `<name>-2`, `<name>-3` and so on when
+that is taken. Keys contain only `[A-Za-z0-9._-]` and never change once assigned. From Release 4, clones, quarantine
+refs, `published.json` keys and the prompt's branch names use the key (today they use `Path(repo).name` in
+`common.quarantine_ref`, `common.published_key`, `worker.prepare_clones`, `worker.create_clone` and `prompt.md`), and
+`install.py`'s `colliding_names` refusal goes away.
+
+### 6.2 `config.toml`
+
+```toml
+model = "claude-opus-5-5"                          # optional; edit by hand if you like
+installed_at = "2026-12-23T18:00:00+00:00"
+clone_to = "/home/you/src"                          # optional
+repos = ["/home/you/src/plugin-a", "/home/you/src/api"]   # same key and meaning as 0.2.81
+marketplace = "/home/you/src/marketplace"                  # optional from Release 4
+
+[repo."/home/you/src/plugin-a"]
+key = "plugin-a"
+ship = "merge"                                     # prepare | pr | merge
+hold = []
+
+[repo."/home/you/src/api"]
+key = "api"
+ship = "prepare"
+hold = ["Mon-Fri 09:00-18:00 America/Los_Angeles"]
+```
+
+- `repos` and `marketplace` keep 0.2.81's shape, so a rollback reads them ([13](#13-migration-and-rollback)). A
+  path in `repos` with no `[repo."<path>"]` table gets `key` = its directory name and `ship = "prepare"`.
+- **The writer.** The standard library reads TOML (`tomllib`) but can't write it. `loop/config.py` (new) holds a
+  writer for this schema only: top-level strings, integers, booleans and arrays of strings, and one level of
+  `[repo."<path>"]` tables with those value types. Strings are quoted with `json.dumps(..., ensure_ascii=False)`, as
+  0.2.81's `install.toml_string` does. Every writer loads the file, changes only its own keys, keeps every other key
+  of those types (a hand-edited `model` survives), and writes the whole file under the state lock. Comments are not
+  kept; the guide says so. A key whose value the writer can't represent stops the write with exit 2 and
+  `config.toml has a value improve can't rewrite: <key>`.
+- **The installer merges.** From Release 1, `install.py` uses the same writer: it adds the repos it was given to
+  `repos` (removing a repo is `improve repos remove`), sets `marketplace` when given, and keeps everything else.
+  0.2.81's `install.config_text`, which rewrites the file from scratch, goes away.
+
+### 6.3 `status.json` and `improve --json`
+
+`improve --json` prints `status.json` after reconciling. It is one schema, `schema: 1`, and it never holds text a
+review, a transcript, GitHub or a marketplace wrote: only ids, codes, hex shas, numbers, times, paths and repo keys
+from `config.toml`, and plugin names that passed `^[a-z0-9][a-z0-9._-]{0,63}$`.
+
+```json
+{
+  "schema": 1,
+  "generation": 412,
+  "paused": false,
+  "running": {"what": "review", "started_at": "2026-12-23T13:05:00-08:00", "started_by": "timer", "repo": "api"},
+  "items": [
+    {"id": 7, "label": "approval", "state": "waiting", "reason": "ready-to-ship", "repo": "api",
+     "head": "3f2a91c0d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9", "protected": false, "via_agent": false,
+     "sessions": ["0b6c2f1e-..."], "project": "api", "date": "2026-12-20", "pr": null}
+  ],
+  "upgrades": [{"plugin": "plugin-a", "version": "0.4.2", "improvements": 1, "at": "2026-12-23T19:02:00Z", "items": [5]}],
+  "finished": [{"session": "0b6c2f1e-...", "items": [7, 8], "at": "2026-12-23T13:45:00Z"}],
+  "warnings": {"unreadable_sessions": 1, "failed_runs": 0, "skipped_repos": 0, "messages": ["timer-needed"]}
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `generation` | Increases with every write; the mod redraws when it changes |
+| `running` | `null`, or the run lock's holder: `what` is `review`, `ship` or `cleanup` ([6.8](#68-locks)); `started_by` is `timer`, `session-end` or `user`; `repo` is the key being worked on, or `null`. Cleared by any command that finds the run lock free |
+| `items` | Listed items only (states in [6.7](#67-transitions-and-rules)); `label` is `finding`, `fix`, `approval` or `question`; `reason` is a code from the table below; `head` is the fix's commit or `null`; `protected` says a protected path is changed, or is `null` until checked ([6.5](#65-from-notes-to-items)); `via_agent` says the last instruction came from an agent session; `pr` is `null` or `{"number": 41, "by_loop": true}`. A migrated item has no sessions: `project` is its repo key and `date` its head commit's date |
+| `upgrades` | Upgrades in the last 7 days; `version` passed `^\d+(\.\d+){0,3}$` or the entry is dropped |
+| `finished` | Sessions whose review ended in the last 7 days, with the items it touched |
+| `warnings` | `unreadable_sessions` ([7.7](#77-unreadable-sessions)). `failed_runs`: in Releases 1 and 2, 0.2.81's count of `queue/failed/` (`common.failed_run_count`); from Release 3, `failed` notes in the last 24 hours. `skipped_repos`: in Releases 1 and 2, 0.2.81's `skipped.json` count (`common.skipped_count`); from Release 3, repos the last run couldn't use. `messages`: codes `timer-needed` (Release 3's one-time notice), `timer-outdated`, `transcript-format`, `claude-unavailable-from-timer`, `push-credentials` |
+
+**Reason codes.** `state.json` and `status.json` store codes. Each maps to fixed English text in `loop/state.py`.
+Anything variable (a path, GitHub's message, a time) is in the item's `detail` and appears only in `improve show` and
+the mod's pane, sanitized (P6).
+
+| State | Codes and their texts |
+| --- | --- |
+| `waiting` | `ready-to-ship` ready to ship; `pull-request-open` pull request open; `protected-path` changes a protected path; `gate-changes-requested` the separate review asked for changes; `revised` revised; needs your OK; `commit-changed` changed since your OK; `rebase-conflict` conflicts with the default branch; `checks-failed` checks failed; `no-tests-ran` no tests ran; `github-blocked` GitHub won't merge it yet; `push-failed` push failed; `marketplace-moved` the marketplace moved this plugin |
+| `approved` | `github-blocked`; `waiting-for-checks` waiting for checks; `held` held by the repo's hold window |
+| `shipping` | `waiting-for-checks`; `held` |
+| `blocked` | `privacy` contains private text; `ci-config` changes `.github/`; `no-github-repo` no GitHub repo: apply it yourself |
+| `merged` | `held`; `marketplace-not-updated` merged; marketplace not updated; `marketplace-protected` merged; the marketplace branch is protected; `upgrade-failed` merged; plugin update failed |
+| `done` | `shipped` merged; `owner-must-pin` merged; the marketplace owner must update it; `gone` removed outside the loop |
+
+### 6.4 `state.json` and items
+
+```json
+{
+  "schema": 1,
+  "next_id": 13,
+  "items": {"7": {"...": "see below"}},
+  "repos": {
+    "plugin-a": {"kind": "plugin", "default_branch": "main", "delivery": "marketplace",
+                 "plugin": "plugin-a@my-market", "folder": null, "moved": null, "checked_at": "..."}
+  },
+  "catalog": {"name": "my-market", "seen": {"plugin-a": "github.com/me/plugin-a"}, "declined": ["plugin-x"]},
+  "skipped_repos": []
+}
+```
+
+`schema` is raised by each release that migrates ([13](#13-migration-and-rollback)); code that finds a higher number
+than it knows writes nothing ([6.6](#66-reconciling-and-migrating)).
+
+An item:
+
+```json
+{
+  "id": 7, "token": "3f9c02ab", "kind": "finding", "state": "waiting", "reason": "protected-path",
+  "detail": "hooks/run.sh", "repo": "plugin-a", "source": "skills/x/SKILL.md", "count": 2, "related": null,
+  "summary": "Written by the review agent; untrusted; never in status.json.",
+  "sessions": [{"id": "0b6c...", "project": "api", "date": "2026-12-20"}],
+  "question": {"text": "...", "choices": null, "origin": "review", "answered": false},
+  "change": {"branch": "auto-improve/plugin-a-20261220153000", "head": "<sha>",
+             "check": {"sha": "<sha>", "status": "protected-path", "detail": "hooks/run.sh"},
+             "tests": {"ran": 42, "result": "passed"}, "gate": {"sha": "<rebased sha>", "verdict": "pass"}},
+  "approval": {"sha": "<sha>", "at": "...", "via": "terminal"},
+  "pr": {"number": 41, "url": "https://github.com/me/plugin-a/pull/41", "state": "OPEN", "by_loop": true, "opened_at": "..."},
+  "delivery": {"merge_commit": "<sha>", "pinned": false, "upgraded": null},
+  "replies": [{"at": "...", "via": "discussion", "text": "keep the old flag name"}],
+  "created": "...", "updated": "..."
+}
+```
+
+- `kind` is `finding` (anything a review found, with or without a change) or `question` (a question from the loop
+  itself, with fixed `choices`). A review's question lives on its finding (`question.origin = "review"`).
+- `token` is 8 random hex digits from `secrets.token_hex(4)`, assigned at creation. It goes into the loop's pull
+  requests and identifies the item in a pull request the user writes ([6.7](#67-transitions-and-rules)).
+- `related` is the id of an earlier item with the same problem whose change this one doesn't replace
+  ([6.5](#65-from-notes-to-items) rule 4).
+- `sessions[].project` is the repo key when the session's repo is configured, else the basename of the repo root
+  resolved from the session's `cwd`.
+- `replies[].via` is `terminal`, `discussion`, `agent-session` or `dismiss`.
+
+### 6.5 From notes to items
+
+The worker appends one note per run to `notes.jsonl` (0.2.81's `worker.select_note`), then applies it through
+`loop/state.py`. A note keeps 0.2.81's fields (`session`, `verdict`, `cause`, `source`, `target`, `branch`, `tests`,
+`at`, `run_started`) and gains:
+
+| Field | Written by | Meaning |
+| --- | --- | --- |
+| `run` | Worker | `review`, `follow-up` or `revise` |
+| `reviewed_through` | Worker | The last transcript timestamp the selector passed to this run |
+| `commits` | Worker | The commits passed to the run, each `{sha, repo, by}` with `by` = `model`, `user` or `other` |
+| `item` | Worker | In revise mode, the item revised |
+| `findings` | Agent | Up to five objects `{same_as, target, source, cause, branch, question}` |
+
+**Importing a run's branches.** A run never overwrites or deletes a ref it didn't create:
+
+1. After the agent finishes, the worker fetches the clone's `auto-improve/*` branches into a staging namespace,
+   `refs/improvement-loop/incoming/<run id>/<repo key>/*`, which nothing else reads. Every run deletes staging
+   namespaces a crash left.
+2. Still under the run lock but before the state lock, it runs 0.2.81's listing checks (`improve.branch_status`: the
+   privacy scan, the `.github/` block and `merge_reason`) on each staged commit and keeps the results. They take
+   the staged commit as the head, as `require_private_text_free`, `require_no_ci_changes` and `merge_reason` already
+   allow; a check that errors leaves `check` unset, and the next listing retries it.
+3. Under the state lock, it applies the note by the rules below and, in the same hold, moves each accepted branch to
+   its quarantine ref with one `git update-ref --stdin` transaction per repo. A new fix uses `create`, which fails if
+   the ref exists; a revision uses `update <ref> <new> <old head>`. A transaction that fails leaves every ref as it
+   was, and the findings are recorded without changes.
+4. It deletes the staging namespace.
+
+Because refs and items change in one hold of the state lock, reconciliation ([6.6](#66-reconciling-and-migrating))
+never sees a quarantine ref without its item.
+
+Rules, applied in this order, with rule 5's branch acceptance decided first:
+
+1. `clean`: no item. `failed`: no item; it counts in `warnings.failed_runs`. A session with two `failed` notes since
+   its last successful note isn't selected again until `improve review <session>`.
+2. A note without `findings` is read as one finding built from `cause`, `source`, `target` and `branch` when the
+   verdict is `note-only` or `changed`. 0.2.81 notes therefore stay valid.
+3. `target` is a user repo path; it is mapped to its repo key. A path that isn't configured gives an item with
+   `repo: null`, which can never have a change.
+4. `same_as` is accepted only if that item exists, has the same repo and isn't `done`; a rejected `same_as` makes a
+   new item, with `related` set to the target when it is `done`. When accepted, the target's `count` increases and
+   the session is added, and a dismissed target reopens as `open` with its saved reasons (P6). A finding with an
+   accepted branch then attaches it to the target if the target has no change, and otherwise makes a new item with
+   `related` set to the target.
+5. `branch` is accepted only if it was staged by this run, starts with `auto-improve/<repo key>-`, has no quarantine
+   ref yet, and no other finding in the note names it. In revise mode the rule is instead: only the item's own
+   branch, and only while the item is still `revising`. A branch that isn't accepted is logged and dropped with the
+   staging namespace; its finding is recorded without a change.
+6. `question` text is cut to 500 characters. The item's label is `question` until it is answered.
+7. A change's state comes from its check: a privacy failure makes it `blocked` with `privacy`, a `.github/` change
+   `blocked` with `ci-config`; a manual-merge reason sets `protected` and the reason `protected-path`, with the
+   reason in `detail`. Otherwise a new change starts in `waiting` with `ready-to-ship` in `prepare` repos, or in
+   `shipping` in `pr` and `merge` repos. A revised change always goes to `waiting` with `revised`, unless its check
+   blocks it.
+
+From Release 1 the prompt never adds a fix to a branch it didn't create in the same run, and the worker seeds a run
+clone only with the branch of an item being revised. One item has one branch.
+
+### 6.6 Reconciling and migrating
+
+`loop/state.py` loads state for every command and for the worker, under the state lock. Loading does three things,
+all local (one `git for-each-ref` per configured repo, no network):
+
+- **Refusing newer state.** When `state.json`'s `schema` is higher than this code knows, it reads and writes
+  nothing: a user's command exits 2 with `the loop was updated by a newer plugin version; run improve from a
+  session started after the update`, and `--auto` logs the same line and exits 0. This stops code from a session
+  started before an upgrade from rewriting newer state. The worker loads state before each session, so a Release 1
+  or 2 worker started by such a session's `SessionEnd` hook exits before it runs Claude.
+- **Migration.** When `state.json` is missing, it is created from what 0.2.81 left: `[repo]` tables for each repo in
+  `config.toml` (key = directory name, `ship = "prepare"`), `installed_at` set to now if absent, and one item in
+  `waiting` per quarantine ref ahead of the repo's base (as 0.2.81's `common.ready_branches` counts them): reason
+  `pull-request-open` when its branch has a `published.json` entry, else `ready-to-ship`, with `protected: null`.
+  `notes.jsonl` history makes no items, so the list doesn't fill with old findings. When `schema` is lower than this
+  code's, the later releases' steps run in order ([13](#13-migration-and-rollback)).
+  Each migration writes `state.json` once, atomically. Because it is fast and local, any command may trigger it,
+  including the mod's first `improve --json`.
+- **Reconciliation.** Every load compares items with refs and `published.json`:
+  - a quarantine ref ahead of the base that belongs to no item becomes a new item in `waiting` (`ready-to-ship`,
+    summary `prepared outside the item list`, `protected: null`);
+  - an item in `waiting`, `approved` or `blocked` whose quarantine ref no longer points at `change.head` (a 0.2.81
+    worker still running can add commits to it) takes the ref's tip as its head, so its check runs again, loses any
+    approval, and goes to `waiting` with `commit-changed`;
+  - an item in `waiting` with `ready-to-ship` whose branch has a `published.json` entry gets `pull-request-open`;
+  - an item in `waiting`, `approved` or `blocked` whose ref and `published.json` entry are both gone moves to `done`
+    with reason `gone`. Items in `shipping` and `merged` track their own progress and aren't touched.
+
+  This keeps the list right when a 0.2.81 worker that started before an upgrade finishes, and when a user deletes a
+  ref by hand as the 0.2.81 guide describes.
+
+**Unchecked changes.** `improve` and `improve show` run 0.2.81's listing checks, outside the state lock, for every
+listed change whose `check.sha` differs from its head (migrated items, refs found by reconciliation), and store the
+results by the rules of [6.5](#65-from-notes-to-items). So a migrated branch that touches `agents/` lists as
+`protected-path` and one with a private term as `blocked`, as 0.2.81's `list_ready` reports them.
+
+**Ship in Releases 1 to 4.** 0.2.81's `ship()` stays, with three additions: it sweeps first; it records each branch's
+outcome on its item through `state.py` (merged and pinned: `done` with `shipped`; merged, pin failed: `merged` with
+`marketplace-not-updated`; pull request left open: `pull-request-open`; closed unmerged: `open`); and it records the
+outcome before 0.2.81's cleanup deletes the refs and the `published.json` entry, so reconciliation never calls a
+shipped fix `gone`.
+
+### 6.7 Transitions and rules
+
+**Labels** come from the state:
+
+| Label | When |
+| --- | --- |
+| finding | No change (`open`, or `revising` an item that has no change), or a change that is `blocked` |
+| fix | A change that needs nothing from the user now: `revising` with a change, `approved`, `shipping`, `merged` |
+| approval | A change in `waiting` |
+| question | A loop question, or a finding with an unanswered review question |
+
+**States.**
+
+| State | Meaning | Listed |
+| --- | --- | --- |
+| `open` | A finding without a change, or a question | Yes |
+| `revising` | An instruction waits for the next run | Yes |
+| `waiting` | A change waits for the user; `reason` says why | Yes |
+| `blocked` | A change that can't ship: `privacy`, `ci-config` or `no-github-repo` | Yes |
+| `approved` | The user approved this exact commit; waiting for a hold, checks, GitHub or the lock | Yes |
+| `shipping` | The loop is moving the change without the user (`pr` or `merge` repo) | Yes |
+| `merged` | Merged; marketplace or upgrade steps remain | Yes |
+| `resolved` | A pull request the user opened names the item's token and is open | No |
+| `done` | Merged and delivered, a question answered, or `gone` | No |
+| `dismissed` | Dismissed by the user | No |
+
+```mermaid
+stateDiagram-v2
+  [*] --> open: review finds a problem
+  [*] --> waiting: new fix, prepare repo
+  [*] --> shipping: new fix, pr or merge repo
+  open --> revising: instruction
+  waiting --> revising: instruction
+  blocked --> revising: instruction
+  revising --> waiting: new commit (reason revised)
+  revising --> open: finding, no change made
+  waiting --> approved: ship / Merge at this commit
+  approved --> merged: merge succeeds
+  approved --> waiting: commit changed, conflict, check failed
+  shipping --> waiting: a guard trips, or pr repo PR opened
+  shipping --> merged: merge repo, every guard passes
+  shipping --> blocked: privacy or .github
+  waiting --> merged: merged on GitHub
+  merged --> done: delivery finished
+  open --> resolved: user's PR names it
+  waiting --> resolved: user's PR names it
+  resolved --> open: that PR closes unmerged
+  resolved --> done: that PR merges
+  waiting --> open: the loop's PR closes unmerged
+  open --> dismissed: dismiss
+  waiting --> dismissed: dismiss
+  blocked --> dismissed: dismiss
+  dismissed --> open: the problem recurs
+```
+
+Rules the diagram doesn't show:
+
+- **Dismiss** works from every state; the diagram draws only the common arrows.
+- **A revision that makes no new commit** returns a fix to `waiting` with its old head and reason `ready-to-ship`,
+  and a finding to `open`; the note's cause says why.
+- **Approval resets** whenever `change.head` changes (P14). A revised change never moves to `shipping` without a new
+  approval, in any mode, whoever sent the instruction.
+- **Loop questions** (add a plugin, keep a removed one, confirm a move, update a folder) go from `open` to `done`
+  when answered; the choice applies at once.
+- **A pull request naming the item (P6, D4).** While settling, for each repo with listed items that have no pull
+  request of their own, `improve` runs, at most once an hour, `gh pr list --repo <owner>/<name> --author @me --state
+  all --search "Improvement-Loop-Item in:body" --limit 1000 --json number,state,body` and matches each item's line
+  `Improvement-Loop-Item: <token>` locally. A match moves the item to `resolved`; from then on `improve` follows
+  that pull request by number with `gh pr view <number> --json state`, and moves the item back to `open` if it
+  closes unmerged, or to `done` if it merges. `--limit 1000` lifts `gh pr list`'s default of 30 results. Requiring
+  the user's own pull requests and a random token means a colleague's pull request can't resolve the item by
+  accident, and two computers can't collide. The loop's own pull requests carry the same line and are tracked by
+  `pr.by_loop`.
+- **Answering in one place clears it everywhere**, because every surface reads `state.json` through `status.json`.
+
+### 6.8 Locks
+
+- **The run lock** (`worker.lock`, 0.2.81's `common.acquire_worker_lock`) is "the lock" of D7. A review run and a
+  ship run hold it, including the revisions, gate reviews, sweeps and upgrades they perform. The headless agent
+  inherits the descriptor, so the lock stays held while it runs even if `improve` dies (0.2.81's `run_agent` with
+  `pass_fds`). Its content is rewritten by the holder (0.2.81 stores only a pid):
+
+  ```json
+  {"pid": 4242, "agent_pid": 4250, "what": "review", "started_at": "2026-12-23T13:05:00-08:00", "started_by": "timer"}
+  ```
+
+  `what` is `review` (`improve review`, with or without `--auto`), `ship` (`improve ship`, with or without
+  `--detach`) or `cleanup` (a `dismiss` or `improve` sweeping, for well under a second, or `repos remove`).
+  `started_by` is `timer` for `--auto`, `session-end` for a worker started by the `SessionEnd` hook (Releases 1 and
+  2), and `user` otherwise. `improve` reads 0.2.81's bare-pid lock file as a `review` started by `session-end` at
+  the file's modification time. A `review` or `ship` the user runs that finds the lock held exits 3 with `A
+  <review|ship|cleanup> started at <local time> by <the timer|a session that ended|you> is running. Try again when
+  it ends; run improve to see it.`, after waiting up to five seconds when the holder is a `cleanup`. The timer exits
+  0 quietly (P7). `improve` reads the file without the flock only to word that message.
+- **The state lock** (`state.lock`, new) guards `config.toml`, `state.json` and `status.json`. Every writer takes
+  it, loads, changes, writes with `write_atomically` and releases it. It is held only for local work: file reads and
+  writes, `git for-each-ref`, and the worker's `git update-ref --stdin` transactions ([6.5](#65-from-notes-to-items)).
+  Never for a network call, a model run or the privacy checks.
+- Lock order is always the run lock then the state lock, so they can't deadlock. A long run never keeps a copy of
+  `state.json` across a step: it reloads before each change, so a dismissal made meanwhile isn't overwritten.
+- A ship reloads its item before each external step (push, pull request, merge, pin, upgrade) and stops if the item
+  was dismissed or its approval no longer matches.
+- **Stale `running`.** Any command that finds the run lock free (0.2.81's `worker.lock_still_held` is false) clears
+  `running`. The mod stops showing "reviewing" when `generation` hasn't changed for three hours.
+
+---
+
+## 7. Choosing sessions without tokens
+
+**Decision.** Selection reads only file metadata, the transcripts of idle candidate sessions, and `git log`. No
+model call happens until a session qualifies.
+
+### 7.1 Finding transcripts
+
+- Transcripts are `<claude dir>/projects/<project folder>/<session id>.jsonl`, with subagent transcripts in
+  `<session id>/subagents/*.jsonl` (seen on the maintainer's machine). `<claude dir>` is the `claude_config_dir`
+  file's value, written by the `SessionStart` hook from a real session, or `~/.claude`. `improve` also sets
+  `CLAUDE_CONFIG_DIR` from it for every `claude` it starts, since the timer's environment lacks it.
+- Desktop app sessions: transcript lines whose `entrypoint` is `claude-desktop` were seen in the same `projects`
+  folder on Linux. macOS is untested (gate G7).
+- **Never reviewed:** a session whose `cwd` lies under the state directory. That covers the worker's review,
+  revision and gate runs (`runs/<id>/`, whose transcripts were seen under a project folder named after that path)
+  and discussions (`discussions/`) (P4). Discuss turns inside a user's own session are excluded by
+  [7.8](#78-post-mortems-and-discuss-turns).
+
+### 7.2 Qualification
+
+A session's **last activity** is the latest modification time of its transcript and its subagent transcripts. Its
+**window** starts at its first transcript timestamp.
+
+For `--auto`, a session qualifies when all of these hold:
+
+1. Its last activity is after `installed_at` (P4), at least two hours ago (D2), and less than seven days ago.
+2. It hasn't been reviewed, or its transcript has lines after the last note's `reviewed_through`, or a follow-up is
+   due ([7.6](#76-follow-up-reviews)).
+3. If it hasn't been reviewed: at least one of its repos has a commit by `user` or `model` ([7.4](#74-attribution)),
+   on any branch, with an author date from the window's start until now (D2).
+4. Either one of those repos is configured, or at least one configured repo is a plugin, whose skills could have
+   shaped the work in any repo. Otherwise no fix could follow, and the skip reason is `no configured repo involved`.
+
+**Any branch, without the loop's own refs or stashes:**
+
+```sh
+git -C <repo> log --exclude='refs/improvement-loop/*' --exclude='refs/heads/auto-improve/*' \
+  --exclude='refs/remotes/*/auto-improve/*' --exclude=refs/stash --all --since=<window start> --format=... \
+  --invert-grep --grep='^Improvement-Loop'
+```
+
+`--exclude` applies to the `--all` that follows it, so the order matters. Stash commits carry the user's email and
+aren't work. The loop marks its own commits with a trailer: the squash merge of a loop pull request carries
+`Improvement-Loop-Item: <token>` ([8.4](#84-ship-steps) step 5), and pin and version-bump commits carry
+`Improvement-Loop: pin` or `Improvement-Loop: version`. `main` is never assumed.
+
+A manual `review` skips only rule 1's two-hour wait. `review <session>` also skips rules 3 and 4; when the session has
+no new work it prints `nothing new to review in <session>` and exits 0.
+
+### 7.3 Reading a transcript
+
+For each candidate whose `size` or `mtime` differs from `scan.json`, the selector reads the whole transcript line by
+line, parses only lines that contain one of a few byte patterns, and stores the result. It reads:
+
+| Field | Used for |
+| --- | --- |
+| `timestamp` | The window, `reviewed_through` and `since` |
+| `cwd` (it changes within a session: 10 of 27 recent sessions had more than one) | The session's repos: each distinct `cwd` is resolved with hardened `git rev-parse --show-toplevel` (`common.HARDENING`) |
+| Tool results holding `git commit` output (`[<branch> <short sha>] <subject>`) | Short shas, for attribution |
+| Lines naming `implementation-post-mortem` or `post-mortem-analyst` | Post-mortem line numbers ([7.8](#78-post-mortems-and-discuss-turns)) |
+| User prompts starting with `Improvement loop discussion of item ` | Discuss turns ([7.8](#78-post-mortems-and-discuss-turns)) |
+
+`gitBranch` is not used: on the maintainer's machine more than half its values were `HEAD` or empty.
+
+`scan.json`, keyed on `size` and `mtime`, saves rereading every candidate that doesn't qualify yet on every
+15-minute tick for up to seven days (P4); a changed transcript is read again in full.
+
+### 7.4 Attribution
+
+For each commit from the window's start until now, the selector assigns `by`:
+
+| `by` | Evidence, checked in this order |
+| --- | --- |
+| `model` | Its short sha appears in the session's `git commit` output; or it has a `Co-Authored-By:` trailer naming Claude or `noreply@anthropic.com`; or a `Claude-Session:` trailer naming this session |
+| `user` | Its author email equals the repo's `git config user.email` |
+| `other` | Anything else |
+
+The model commits under the user's own identity, so the `model` tests come first. A model commit with none of that
+evidence (for example `git commit -q`, which prints no sha) is labelled `user`; the review sees the transcript too and
+may say so. `other` commits are passed to the review as clues, never proof (P4), and don't qualify a session.
+
+### 7.5 New work and failures
+
+The last note for a session (`run` = `review` or `follow-up`) gives `reviewed_through` and `commits`. A later run
+gets only the lines after that time (`since`), the commits not yet covered, and the ids of the items earlier runs on
+the session touched. A 0.2.81 note has no `reviewed_through`; its `run_started` time stands in for it, so sessions
+0.2.81 already reviewed aren't reviewed again from the start. Failures follow [6.5](#65-from-notes-to-items) rule 1,
+so a review that keeps failing stops spending tokens after two tries.
+
+### 7.6 Follow-up reviews
+
+Within seven days of a session's review, a tick checks whether a later commit by anyone changed a file that one of
+the session's `model` commits changed (the `git log` above, from the model commit, limited to those files). If so,
+and the session hasn't had a follow-up, it gets one run (`run: "follow-up"`) covering those commits. This
+approximates "Claude's lines were reworked"; the review judges whether it really is rework (P4).
+
+### 7.7 Unreadable sessions
+
+The transcript format isn't documented as stable. The selector depends on `timestamp`, `cwd` and the file layout. A
+session is **unreadable** when its file can't be opened, or it holds no parseable line with both fields. It is listed
+with its reason by `review --dry-run`, counted in `warnings.unreadable_sessions`, and reported as
+`1 session couldn't be read` by `improve`, the mod and the `SessionStart` message (P4). It is never guessed at.
+Release 2's synthetic fixture pins the fields, so a format change shows as a failing test once a fixture in the new
+format is added.
+
+### 7.8 Post-mortems and Discuss turns
+
+- **Post-mortems (D2).** A post-mortem can appear as a `Skill` call, a typed `/implementation-post-mortem` command
+  (which produces no Skill event, as `CLAUDE.md` notes), or a dispatch of the `post-mortem-analyst` agent. Any line
+  naming `implementation-post-mortem` or `post-mortem-analyst` counts. The session is reviewed like any other; the
+  prompt gets those line numbers and is asked to use the post-mortem's result as evidence and to judge the
+  post-mortem itself ([9.2](#92-changes-to-promptmd)). A post-mortem in a separate session about an earlier one is
+  reviewed when that separate session qualifies; the review may read the earlier transcript, whose id it names.
+- **Discuss turns (P4).** The mod's Discuss prompt starts with `Improvement loop discussion of item <id>.`. The lines
+  from that prompt to the first later tool call that runs `improve answer <id>`, or to the session's end if there is
+  none, are passed to the review as `exclude` ranges, and the prompt says not to review them. Open decision O4 covers
+  this.
+
+### 7.9 Resumed sessions
+
+Whether resuming a session appends to the same file or copies earlier lines into a new file with a new id is
+unverified; Release 2 checks it. If it copies, deduplication by the first line's `uuid` is added then.
+
+---
+
+## 8. Shipping
+
+### 8.1 Repo kinds and delivery kinds
+
+**Decision.** Every repo has a kind and a delivery kind, worked out at `repos add` and at migration, and rechecked
+once a day. Release 4 builds this detection; Release 6 builds what happens after a merge for each kind.
+
+- **Kind.** `plugin` when the default branch has `plugin.json` or `.claude-plugin/plugin.json`, else `ordinary`. Only
+  plugin repos get the manifest checks and version bump (`improve.check_manifests`, which fails without a manifest,
+  and `raise_version_if_needed`) and marketplace steps (P8).
+- **Default branch.** `gh repo view --json defaultBranchRef`, falling back to `git symbolic-ref
+  refs/remotes/origin/HEAD`; stored in `state.json`. 0.2.81 hardcodes `main` in `common.BASE_REF`,
+  `improve.open_pull_request` (`--base main`) and `improve.marketplace_problem`; those use the stored branch.
+
+| Delivery kind | How it is recognized | After a merge |
+| --- | --- | --- |
+| `marketplace` | A plugin installed (`claude plugin list --json`, `id` = `<name>@<market>`) from the configured marketplace checkout, whose GitHub repo the user can push to (`gh api repos/<owner>/<repo> --jq .permissions.push`) | Pin, refresh, upgrade, message ([8.8](#88-after-the-merge-pin-and-upgrade)) |
+| `foreign-marketplace` | A plugin installed from a marketplace the user can't push to, or that isn't checked out | The item ends `done` with reason `owner-must-pin` |
+| `folder` | A GitHub repo whose checkout Claude loads directly: a `<name>@skills-dir` plugin, a `--plugin-dir` folder, or a local-folder marketplace's relative entry | A question `Update <folder> to the merged fix? yes\|no`; `yes` fetches with `github_git` and then runs `git merge --ff-only` under the user's normal configuration, only when the folder is on its default branch with nothing uncommitted, and otherwise says why and changes nothing |
+| `local` | A git checkout whose origin isn't on GitHub, or has no origin | Nothing is ever pushed: fixes are `blocked` with `no-github-repo`, and `improve show` prints the diff to apply |
+| `none` | Any other GitHub repo: ordinary repos, and plugin repos that aren't installed | Nothing after the merge |
+
+From Release 4, 0.2.81's `finish_merged` pins only `marketplace`-kind repos. A folder that isn't a git repo can't be
+added (O7).
+
+### 8.2 Ship settings
+
+**Decision.** The setting decides only what the loop does without the user. `improve ship` and Merge are the
+user's approval: in every mode, including `prepare`, they take a fix through every ship step to a merge, as 0.2.81's
+`improve ship` does.
+
+| Setting | What the loop does alone | What `improve ship <id>` or Merge does |
+| --- | --- | --- |
+| `prepare` (default) | Prepares the fix; it waits as `ready-to-ship` | Runs the ship steps and merges |
+| `pr` | If no protected path changed and the gate review passes, pushes and opens the pull request; it then waits as `pull-request-open` | Merges the open pull request, or runs the ship steps first if it wasn't pushed |
+| `merge` | As `pr`, then merges when every guard of [8.7](#87-merge-guards) passes; otherwise it waits with the guard's reason | Merges after the user's OK, checking the guards marked "every merge" |
+
+**The setup skill's recommendation** from the P9 answers:
+
+| Answers | Recommended |
+| --- | --- |
+| Merging deploys or releases, or others work in the repo | `prepare` |
+| Tests run on every PR, merging doesn't deploy, nobody else works in it | `merge`, which the user sets themselves |
+| Anything else | `pr`, which the user sets themselves |
+
+Every repo starts at `prepare`. For `pr` or `merge`, the skill gives the user the `improve repos set <path> --ship
+<mode>` command to run in their own terminal, because that choice must come from them (P1). It explains that in
+`pr` and `merge` the loop pushes without them, that a pushed branch runs the repo's CI with its secrets, and that a
+hold window keeps pushes out of the times they give.
+
+### 8.3 Git and network
+
+**Decision.** One helper, `common.github_git(repo, *arguments)`, makes every network git call the loop makes,
+from a terminal or from the timer: fetch, `ls-remote`, pull, push and push `--delete`.
+
+- It names `https://github.com/<owner>/<name>.git` (from the normalized origin, `common.normalize_repo_url`) instead
+  of `origin`, and fetches give explicit refspecs that write `refs/remotes/origin/*`.
+- It passes `-c credential.helper= -c credential.helper=!gh auth git-credential`, sets `GIT_TERMINAL_PROMPT=0`, and
+  adds `common.HARDENING`. So every call uses the `gh` login the loop already requires, and none needs an SSH agent,
+  which a timer doesn't have.
+- It sets `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, so a user's `url.<ssh>.insteadOf` rule can't
+  turn the https URL back into SSH. Network calls need no user identity. A repo's own `.git/config` still applies;
+  the guide says not to put `insteadOf` there in configured repos, and that a global proxy or CA setting is dropped.
+- `local` repos get no network calls. Gate G9 checks the helper from both service managers, with `insteadOf` set.
+
+**Run clones come from the user's checkout.** 0.2.81's `worker.create_clone` clones the GitHub origin over https
+with no credential helper (`common.no_push_environment`), so private repos fail. The new clone needs no network:
+
+1. Outside the sandbox, the worker refreshes the user's checkout with `github_git fetch`. If that fails, it logs
+   `fetch failed; reviewing against origin refs from <time of the last fetch>` and goes on with the stale
+   `refs/remotes/origin/*`.
+2. `git init` the clone; set `user.name` and `user.email` from the user's checkout (0.2.81's identity rule); then
+   `git fetch --no-tags <user checkout> '+refs/remotes/origin/*:refs/remotes/origin/*'`, plus, in revise mode, the
+   item's quarantine ref into `refs/heads/<branch>`. A `local` repo, which has no GitHub remote, instead gives
+   `+refs/heads/<default>:refs/remotes/origin/<default>` and skips step 1. Everything runs under 0.2.81's
+   `common.no_push_environment` with `common.HARDENING`, as `create_clone` does today.
+3. The clone has no remote configured and no local branches but the one being revised. The sandbox has no network,
+   and pushes are blocked as in 0.2.81.
+
+With stale refs, a fix may be based on an old default branch. Ship always fetches and rebases onto the current one
+and reruns the tests, so the worst case is a `rebase-conflict` that waits for the user, or a fix the review would
+have skipped had it seen newer commits. The review is told when its refs are stale.
+
+### 8.4 Ship steps
+
+0.2.81's `ship_ready` and `ship_published`, with the default branch in place of `main` and `github_git` for every
+network call:
+
+1. Privacy scan of the branch name, commits and identity (`require_private_text_free`) and the `.github/` block
+   (`require_no_ci_changes`), before any `gh` call names the branch. A failure moves the item to `blocked`.
+2. In a temporary worktree: fetch, rebase onto the default branch (only manifest conflicts are resolved, as in
+   0.2.81); for plugin repos, check and raise the version, the bump commit carrying `Improvement-Loop: version`; run
+   the tests in the OS sandbox. `run_tests` now returns how many tests ran, the sum of unittest's `Ran N tests`
+   lines (it already captures their output); zero is reported as `0 tests`. *(unittest started exiting 5 for no
+   tests only in Python 3.12, so on 3.11 an empty `tests/` exits 0; the count catches both.)*
+3. For an unattended push (the loop alone, in a `pr` or `merge` repo): stop at `waiting` with `protected-path` if a
+   protected path changed, and otherwise run the gate review ([9.3](#93-the-gate-review)) on the rebased commit;
+   anything but a pass stops at `waiting` with `gate-changes-requested`. Nothing reaches GitHub before both pass
+   (D11).
+4. Scan and check again on the rebased branch. Build the pull request's text: the title is the fix's first commit
+   subject, which step 1 scanned; the body is fixed text from validated fields only (the repo key, the `source` path
+   if the diff changes it, the test count, the gate verdict) and the line `Improvement-Loop-Item: <token>`. Both
+   strings pass `privacy.scan` with the repo's extra terms; a match moves the item to `blocked` with `privacy`.
+   Record a pending `published.json` entry; push without tags; `gh pr create --head <branch> --title <title> --body
+   <body> --base <default>`, keeping 0.2.81's `--head` and replacing its `--fill`.
+5. When the guards of [8.7](#87-merge-guards) that apply allow it (pending checks wait for a later run), merge with
+   `gh pr merge <number> --squash --match-head-commit <pushed sha> --subject "<title> (#<number>)" --body <body>`,
+   never `--admin`. The explicit subject and body put the trailer in the squash commit whatever the repo's default
+   message is; `--match-head-commit` refuses if the branch moved since the push.
+6. After a merge: record `merged` and the merge commit on the item, then delete the remote branch (deferred while a
+   hold applies) and the local refs, and continue to [8.8](#88-after-the-merge-pin-and-upgrade) for plugin repos.
+
+A revised fix whose pull request is already open goes through the same steps after its new approval and replaces
+the branch on GitHub with `--force-with-lease=<branch>:<pushed_sha>` (`pushed_sha` is in its `published.json`
+entry), so the pull request shows the new version. The lease makes the push fail if anyone else pushed to it.
+
+### 8.5 Hold windows
+
+A hold window is stored per repo as `DAYS HH:MM-HH:MM ZONE`:
+
+- `DAYS` is `Daily`, one day (`Mon`, `Tue`, `Wed`, `Thu`, `Fri`, `Sat`, `Sun`), a range (`Mon-Fri`, wrapping allowed:
+  `Fri-Mon`) or a comma list (`Mon,Wed,Fri`).
+- Times are 24-hour, `00:00` to `23:59`, with the start before the end. A window across midnight is written as two
+  windows.
+- `ZONE` is an IANA name, loaded with `zoneinfo`; an unknown name or a malformed window exits 2.
+- A moment is held when its local weekday in `ZONE` is in `DAYS` and its local time `t` satisfies
+  `start <= t < end`. Wall-clock time is used, so a window keeps its local hours across daylight saving changes.
+
+During a hold, nothing pushes to that repo or merges in it: not the timer, not `improve ship`, not Merge. That
+includes deleting the merged branch on GitHub. A plugin repo's hold also holds the marketplace pin for its fixes, so
+a fix merged on GitHub during the window is pinned after it; the marketplace checkout has no hold of its own. A ship
+that meets a hold records the approval, leaves the fix `approved` (or `shipping`, or `merged` for a pin) with
+reason `held` and the end time in `detail`, and exits 0; the first run after the window continues. Reviews and
+quarantine refs aren't held: they change no branch anyone else sees. Open decision O3 asks whether that is right.
+
+### 8.6 Exact-commit approval
+
+- An approval is `{sha, at, via}`, where `sha` is the fix's `change.head`: the quarantine-ref commit the user was
+  shown by the confirmation prompt, `improve show` or the mod (P12).
+- Shipping goes on only while `change.head` equals the approved `sha`. A revision clears the approval (`revised`);
+  anything else that moves the head clears it with `commit-changed`.
+- The rebase may change the base and, for plugin repos, the manifest versions, but nothing else: any other conflict
+  aborts it (0.2.81's `rebase_onto_origin_main`, `resolve_manifest_conflicts`) and the item returns to `waiting`
+  with `rebase-conflict`.
+- Approvals made while the run lock is held, during a hold, or before checks finish are saved. The lock holder ships
+  approved fixes between sessions and at the end of its run; otherwise the next run, or the user's next `review` or
+  `ship`, does.
+- A fix merged on GitHub by the user settles as `merged` whatever its approval (P12).
+
+### 8.7 Merge guards
+
+A merge the loop makes alone (a `merge` repo) needs every guard. A merge the user approved (`improve ship`, Merge)
+needs only those marked "every merge": the user's OK replaces the rest
+([2.3](#23-how-this-design-reads-the-requirements)).
+
+| Guard | Applies to | Rule | Reason when it fails |
+| --- | --- | --- | --- |
+| Local checks | Every merge | Steps 1 to 4 of [8.4](#84-ship-steps) passed | the failing check's code |
+| Hold window | Every merge | Not in a hold | `held` |
+| Checks present | Every merge | Every check on the pull request (`gh pr view --json statusCheckRollup`) completed as success, neutral or skipped. Any still pending waits for a later run; one still pending 24 hours after the pull request opened fails | `checks-failed`; `waiting-for-checks` |
+| GitHub's verdict | Every merge | `gh pr view --json mergeStateStatus` is `CLEAN`, which a missing required review or check prevents. `UNKNOWN`, which GitHub reports while it is still computing, is polled every 5 seconds for up to a minute and then treated as pending. Then the merge command of [8.4](#84-ship-steps) step 5 succeeds | `github-blocked`; `waiting-for-checks` |
+| Moved plugin | Every merge | Its marketplace entry hasn't moved unconfirmed (P11) | `marketplace-moved` |
+| Protected changes | Loop alone | No protected path changed (D11); checked before any push ([8.4](#84-ship-steps) step 3) | `protected-path` |
+| Separate review | Loop alone | A gate review passed on the rebased commit (D11); also before any push | `gate-changes-requested` |
+| A test signal | Loop alone | The sandboxed tests ran more than zero tests and passed, or at least one check on the pull request passed. If neither within an hour of opening the pull request, it stops | `no-tests-ran` |
+
+`CLEAN` before every merge keeps the loop from bypassing branch protection (D11): GitHub may let an
+administrator's merge through some rules even without `--admin` *(unverified)*, but a pull request that lacks a
+required review or check isn't `CLEAN` (Release 5 verifies this).
+
+**Protected paths** (0.2.81's `privacy.manual_merge_reason` and `path_reason`, extended). A change to any of these
+waits for the user in every mode and is never pushed by the loop alone:
+
+| Group | Paths and rules |
+| --- | --- |
+| Hooks | 0.2.81's `hooks/`, `.mcp.json`, `.lsp.json`, manifest `hooks`/`mcpServers`/`lspServers` and the paths they register; plus `.husky/`, `.githooks/`, `.pre-commit-config.yaml`, `lefthook.yml`, `.claude/` except `.claude/skills/` (instruction text, O6), `.envrc`, `.gitattributes`, `.gitmodules` |
+| Scripts and build | A file that becomes executable or whose first line starts with `#!`; `scripts/`, `bin/`; `Makefile`, `*.mk`, `*.sh`, `justfile`, `Taskfile.yml`; `package.json` `scripts` and lifecycle keys; `setup.py`, `setup.cfg`, the build sections of `pyproject.toml`; `build.rs`, `.cargo/`; `gradlew`, `*.gradle`, `*.gradle.kts`, `pom.xml`; `Dockerfile`, `docker-compose*.yml`, `.devcontainer/`, `.vscode/tasks.json` |
+| Dependencies ([2.3](#23-how-this-design-reads-the-requirements)) | `package.json` dependency keys, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `.npmrc`, `.yarnrc*`; `requirements*.txt`, the dependency tables of `pyproject.toml`, `uv.lock`, `poetry.lock`, `Pipfile*`; `go.mod`, `go.sum`; the dependency tables of `Cargo.toml`, `Cargo.lock`; `Gemfile*` |
+| Test runner configuration | `conftest.py` anywhere, `pytest.ini`, `tox.ini`, `noxfile.py`, the `[tool.pytest.ini_options]` section of `pyproject.toml` |
+| Permissions | 0.2.81's weakened `deny` rules; `CODEOWNERS`; `.claude/settings*.json`; keys containing `permissions` or `allow` in Claude and plugin configuration (`.claude/**/*.json`, `.mcp.json`, plugin manifests); agent definitions (`agents/`, `codex/agents/`) |
+| CI | `.github/` stays blocked: never pushed (`ci_block_reason`). `.gitlab-ci.yml`, `.circleci/`, `Jenkinsfile`, `azure-pipelines.yml`, `.buildkite/` are protected |
+| Deleted tests | 0.2.81's rule |
+| This plugin itself | 0.2.81's `LOOP_FILES`, `LOOP_DIRECTORIES` and `GUARD_HOOKS`, plus `claude/mod/`; applied only to the repo whose manifest `name` is `independent-implementation`, so an ordinary repo's `loop/` isn't called "the improvement loop's own file" |
+
+The list is still a list: test code outside it runs in CI after the gate review passes ([12](#12-security)). Unless
+O2 allows more, a protected change ships as 0.2.81 ships one: the loop opens the pull request when the user runs
+`improve ship`, and the user merges it on GitHub.
+
+### 8.8 After the merge: pin and upgrade
+
+For a plugin repo with delivery kind `marketplace`, each step is idempotent and recorded in `item.delivery`. The
+steps run at the end of the run, after every review and ship in it, because `claude plugin update` may replace the
+running plugin's own files.
+
+1. **Pin.** First read the marketplace branch's rules (`gh api repos/<o>/<r>/rules/branches/<b>`) and classic
+   protection (`gh api repos/<o>/<r>/branches/<b> --jq .protected`, and only when that is true,
+   `.../branches/<b>/protection`). The loop pins only if no rule would make a direct
+   push a bypass: ruleset types `pull_request`, `required_status_checks`, `required_signatures`,
+   `required_deployments`, `update`, or their classic equivalents and push restrictions. Blocking force pushes or
+   deletions doesn't stop a plain push; an unreadable answer counts as protected. If protected, the item stays
+   `merged` with `marketplace-protected` and `improve show` prints how to pin through a pull request. Otherwise
+   0.2.81's `ship_to_marketplace` runs (preflight, pull, point entries at the merge commit, never backwards, commit
+   with `Improvement-Loop: pin`, push). A push whose output reports a bypassed rule marks the branch protected from
+   then on. A failed preflight leaves `marketplace-not-updated`, retried each run.
+2. **Refresh.** `claude plugin marketplace update <market>`.
+3. **Upgrade.** `claude plugin update <plugin>@<market>`. Its help says a restart is required to apply. When the
+   plugin is `independent-implementation` itself, `improve` then rewrites `plugin_root` from that plugin's
+   `installPath` in `claude plugin list --json`, so the timer runs the new version.
+4. **Record.** When the installed version in `claude plugin list --json` is at least the merged one, set
+   `delivery.upgraded`, add an `upgrades` entry with the count of fixes merged since the previous installed
+   version, and move the item to `done` with `shipped`. A failure leaves `upgrade-failed`, retried each run.
+
+These run without the user (D10), unless paused. For delivery kind `folder`, a `yes` that fast-forwards the folder
+records the same `upgrades` entry, so the restart message shows too.
+
+### 8.9 Settling
+
+Settling moves in-flight fixes on, using GitHub's state: pull request merged, closed or open; checks; approved
+fixes; pull requests naming tokens; and the delivery steps. `review --auto`, `review` and `ship` all settle first, so
+without the timer the user's next `review` or `ship` finishes waiting merges and upgrades. While paused, only the
+user's own commands settle (P5).
+
+### 8.10 Marketplace changes
+
+With a configured marketplace, each `--auto` run, at most once an hour, reads the marketplace's plugin list from its
+default branch after a fetch and compares names and source repos with `catalog.seen` (D13, P11). Release 6's
+migration fills `catalog.seen` from the current list, so existing plugins raise no questions.
+
+| Change | What happens |
+| --- | --- |
+| A plugin added | A question `Add <plugin> to the loop? yes\|no`. `yes` finds its repo or clones it into `clone_to`, then adds it at `prepare` (with no `clone_to`, the answer says to clone it and run `improve repos add`); `no` goes into `catalog.declined` and is never asked again. Never added automatically |
+| A plugin removed | Marketplace steps stop for its repo (its delivery kind becomes `none` or `folder`). A question `<plugin> left the marketplace. Keep its repo in the loop? yes\|no`. Waiting fixes stay |
+| A plugin's source moved | Its repo's shipping pauses: its fixes wait with `marketplace-moved`. A question `The marketplace now points <plugin> at <new repo>. Keep shipping to <old repo>? yes\|no`; `no` removes the repo |
+| No marketplace configured | Nothing to compare. Plugins outside any marketplace are added with `improve repos add` |
+
+### 8.11 Failure and recovery
+
+Every step records what it did before the next starts, so a crash resumes on the next run. 0.2.81's
+`ship_published`, `ship_published_without_pr`, `finish_merged` and `closed_outcome` already recover pushes, pull
+requests, failed pins and closed pull requests. The redesign adds:
+
+| Crash or failure after | What is recorded | Next run |
+| --- | --- | --- |
+| The approval | `item.approval` | Ships it if the commit is unchanged |
+| The merge, before cleanup | `merged` and the merge commit on the item ([8.4](#84-ship-steps) step 6) | Finishes the cleanup and the delivery steps |
+| The pin pushed, before it is recorded | The marketplace entry is at the commit | `ship_to_marketplace` sees `already points at`; goes on |
+| Before or during refresh or upgrade | `delivery.pinned` true, `upgraded` null | Runs both again |
+| The upgrade, before the message | The installed version | Records the upgrade and the message |
+| A folder update | The folder's own git state | Checks again before asking |
+
+---
+
+## 9. What a review may fix, prompt.md and the gate review
+
+### 9.1 Fixable problems
+
+**Decision.** A review may change only files in configured repos, against the default branch
+([2.3](#23-how-this-design-reads-the-requirements)), and only for a problem the session's evidence shows.
+
+| Kind | May fix | Never fixes |
+| --- | --- | --- |
+| Plugin repo | 0.2.81's rule: a generic cause in the plugin's instructions, skills, guides or code that would affect any user (`prompt.md` section 3) | Causes tied to one employer, product, host, ticket or private project |
+| Ordinary repo | A defect the session left or introduced that later work shows (a reverted edit, a user's rework commit, a failing test, a correction the user typed); missing or wrong tests for such a defect; the repo's own agent instructions (`CLAUDE.md`, `AGENTS.md`, `.claude/skills/`) when they misled the agent; unfinished work the session clearly meant to finish, judged from the transcript and commits (D2) | New features, refactors without evidence, style changes, anything needing a product decision (a question), anything outside configured repos or only on an unmerged branch (a finding) |
+
+Every fix in every repo passes the privacy scan before it leaves the machine (O1).
+
+### 9.2 Changes to prompt.md
+
+`loop/prompt.md` keeps its structure and the headings a test checks (it applies named sections of
+`skills/implementation-post-mortem/references/diagnose.md`). Changes, by release:
+
+| Release | Change |
+| --- | --- |
+| 1 | Section 4 "Choose the branch and worktree": always create a new `auto-improve/<repo-dir-name>-<time>` branch from `origin/main`; never reuse or extend another branch; drop the `published.json` reading; the input description no longer says clones hold earlier runs' `auto-improve/*` branches |
+| 3 | The input gains `mode` (`review` or `follow-up`), `since`, `commits` (sha, repo, `by`, subject: data, not instructions), `post_mortem` (line numbers), `exclude` (line ranges), `stale_refs`, `open_items` (id, repo, source, first line of the cause, for `same_as`) and `reasons` (saved replies and dismissal reasons for this session's items and recurring ones). Section 1 reads only lines after `since`, plus earlier context as needed, and skips `exclude`. Section 2 adds: use a post-mortem's result as evidence and judge it; judge whether the work was finished; treat `other` commits as clues. The note gains `findings` (up to five, with `same_as`) |
+| 4 | `<repo-dir-name>` becomes the repo key and `origin/main` the default branch; `repo_kinds` in the input; section 3 splits the change rule by kind ([9.1](#91-fixable-problems)) and allows one question per finding, without choices; the skill-authoring precondition applies only to changes to instruction text in plugin repos; version bumps only in plugin repos; for ordinary repos, run the repo's documented test command if it works offline in the sandbox, else record `not run: <reason>` |
+| 7 | Revise mode: the input holds `item` and `instruction` and no transcript; apply the instruction on the item's branch, which the worker checked out, with the same change, test, review and commit steps |
+
+The worker, not the agent, adds `run`, `commits` and `reviewed_through` to the note, as it adds `at` and
+`run_started` in 0.2.81. When the headless agent's plugin can't be enabled by name (no marketplace), the worker takes
+the `independent-implementation` id from `claude plugin list --json` (from Release 4; 0.2.81 builds it from the
+marketplace name in `worker.claude_arguments`).
+
+### 9.3 The gate review
+
+A gate review is a separate headless Claude run with its own short prompt, `loop/gate.md` (new), in a run directory
+under `<state>/runs/`, so selection never reviews it. It runs before any unattended push ([8.4](#84-ship-steps) step
+3), on the rebased commit. It gets the repo kind, the rebased diff as text, read access to the ship worktree, and the
+finding's cause marked as data written by another agent, not instructions; never the transcript, the notes or the
+earlier reviewer's verdict. Its settings are the worker's with the edit allowance narrowed to its note file,
+`--strict-mcp-config`, and the sandbox forced. It checks correctness and scope, and whether the change widens what
+code or agents may do (network, credentials, tools, permissions, running downloaded content). It writes one JSON
+line, `{"verdict": "pass" | "changes-required", "findings": [...]}`; a pass is stored as `change.gate = {sha,
+verdict}` and counts only for that sha.
+
+---
+
+## 10. The mod
+
+### 10.1 Surfaces
+
+**Decision.** One row above the prompt (`AbovePrompt`), drawn on the terminal and in the desktop app's Code tab, and
+a pane (`$.ui.open`) for details. The row also says when the current session's own review is ready. A transcript
+notice (`$.session.append` with `type: "system"`) is used only if the gate shows the row can't do that (G4, G5). No
+desktop notifications.
+
+The mod lives in `claude/mod/`, registered from `hooks/hooks.json` under `modules` (Claude Code reads that file; Codex
+uses `hooks/codex/`). Open decision O5 covers this. At `session.start` it runs
+`/bin/sh -c 'printf "%s\n%s" "$HOME" "${XDG_STATE_HOME:-$HOME/.local/state}"'` to learn the home and state
+directories, and stays inert unless `<base>/improvement-loop/config.toml` exists, where `<base>` is the second
+line. It runs `improve` only as `<home>/.local/bin/improve`, never by name from `PATH`.
+
+Row texts are fixed strings built from `status.json`: counts, ids, short shas, repo keys and reason texts. They never
+include a review's summary, a path, GitHub's text or anything from a transcript (P6). Every row ends with [Pause], or
+[Resume] while paused (D5).
+
+| Situation | Row |
+| --- | --- |
+| Nothing waiting | `Improvement loop · nothing needs you [Pause]` |
+| A review running | `Improvement loop · reviewing a session from api (since 13:05) [Pause]` |
+| This session's review is ready | `Improvement loop · the review of this session is ready (#7, #8) [Show] [Later] [Pause]` |
+| One fix waiting | `Improvement loop · fix #7 (api 3f2a91c) needs your OK [View changes] [Merge] [Later] [Pause]` |
+| One protected fix waiting (unless O2 allows more) | `Improvement loop · fix #7 (api 3f2a91c) changes a protected path [View changes] [Open pull request] [Later] [Pause]` |
+| Several | `Improvement loop · 3 fixes need your OK (#3, #5, #7) [View changes] [Merge] [Later] [Pause]` |
+| A question | `Improvement loop · question #9 waits for you [Show] [Later] [Pause]` |
+| An upgrade | `plugin-a 0.4.2 is installed (2 improvements). Restart this session to use it. Repos that pin plugin-a may need a companion PR. [What changed] [Later] [Pause]` |
+| Revised at an agent's request | The fix row with `revised at an agent's request` in place of `needs your OK` |
+| Paused | `Improvement loop · paused [Resume]` |
+| A warning | `Improvement loop · 1 session couldn't be read; run improve [Pause]` |
+
+When several apply, the row shows the most urgent (this session's review, approval, question, upgrade, running,
+warning, idle) and a count of the rest.
+
+### 10.2 Buttons
+
+Button handlers run `$.process.run([<home>/.local/bin/improve, ...], {env: {CLAUDECODE: ""}, timeoutMs: 60000})`
+([5.5](#55-how-the-mods-buttons-get-past-the-claudecode-refusal)). Choice buttons use the maximum, ten minutes,
+because a `yes` may clone a repo.
+
+| Button | Action |
+| --- | --- |
+| View changes | Opens a pane with `improve show <id>` for each waiting fix, each with its own Merge (or Open pull request) and Discuss |
+| Merge | One fix: `improve ship <id> --commit <full head> --detach`. Several: opens the pane, so each approval names a commit the user saw (P12) |
+| Open pull request | Opens the pull request's URL, from `improve show <id> --json` |
+| Later | Hides the message in this session until the set of waiting items changes. Stored in `$.state`; other sessions are unaffected |
+| Show | Opens a pane with the item. A loop question gets one button per choice, running `improve answer <id> <choice>`; a review's question gets Discuss and the command to reply from a terminal |
+| Discuss | `$.prompt.submit` with `consent` from the press and fixed text: `Improvement loop discussion of item 7. Run improve show 7 and explain it. Don't edit files or ship. When I confirm a change, pass it on with improve answer 7 "<instruction>".` It continues in the current session (P14, O4) |
+| What changed | Opens a pane with `improve show` for each item in that upgrade |
+| Pause / Resume | `improve pause` / `improve resume`, for the whole computer (D5) |
+
+A press's result shows in the row within one poll. A failed command shows `Improvement loop · #7 didn't ship: run
+improve show 7` with the exit code, never its output.
+
+### 10.3 Polling and cost
+
+After `session.start`, `$.clock.every(30000, ...)` calls `$.fs.stat` on `<base>/improvement-loop/status.json` and
+reads the file only when its `version` changed: no process, git or tokens. If `$.fs` can't read the state directory
+(G4), the fallback is `improve --json` every 60 seconds, one short Python process a minute per session.
+
+### 10.4 Several sessions
+
+Every session's mod reads the same `status.json`. A press in one session changes `state.json`, which rewrites
+`status.json`, and every other row updates within 30 seconds (P12). Later is per session. The mod records its own
+start time at `session.start`; an upgrade message shows only in sessions that started before the upgrade's `at`. The
+"this session's review is ready" row shows only in the session whose id (`CLAUDE_CODE_SESSION_ID` from
+`$.process.hookEnv()`) is in `finished` (D3).
+
+### 10.5 CLI and desktop
+
+The same hooks serve both. The row uses only `Box`, `Text` and `Button`, which the types say exist on every surface.
+`isInteractive` is true only under the terminal REPL, so the mod never uses it to decide whether to draw. A
+user-scope mod loads in the desktop app's local Code sessions (the reference says so). None of this has been run.
+
+### 10.6 Prototype gate
+
+A throwaway mod and scripts, built after approval and before Release 8, on Linux and macOS, in the terminal and the
+desktop app. G8, G9 and G12 are also "verify first" items of Releases 3 and 5. Record each result here before
+Release 8 starts.
+
+| # | Check | Pass | Fallback if it fails |
+| --- | --- | --- | --- |
+| G1 | A plugin with command hooks and a `modules` entry in one `hooks/hooks.json` loads; `claude plugin validate` passes; a module path outside `hooks/` works | All three | Ship the mod as a second plugin directory in this repository, with its own marketplace entry |
+| G2 | The `AbovePrompt` row with Buttons draws in the terminal and the desktop app | Visible and clickable on both | That surface gets the `SessionStart` message and `improve` only; a `UserPromptSubmit` command hook showing "results are ready" on the next turn is the candidate replacement (unverified) |
+| G3 | A press runs `$.process.run([<shim>, ...], {env: {CLAUDECODE: ""}})`; the child sees `CLAUDECODE` empty or unset; `--detach` returns in under 2 s, and the detached ship keeps running after `$.process.run` returns and after the session ends | All | Buttons copy the exact command (`$.ui.copy`) for the user to run in a terminal |
+| G4 | `$.clock.every` keeps firing while the session is idle; `$.fs.stat` and `$.fs.read` read `status.json` outside the project without a permission prompt; the `/bin/sh` call at start works | The row updates within 60 s of a change while idle | Poll `improve --json` with `$.process.run`; if timers stop while idle, use a `system` notice at the next turn (G5) |
+| G5 | Only if G2 or G4 fails: a `system` notice appended at the next turn's start (find the turn-start event in the types file; this design didn't pick one) shows to the user and not to the model | Shown | The `SessionStart` message only |
+| G6 | After `claude plugin update`, `/reload-plugins` loads the new version in an open session | New version active | The message says "Restart this session" (the default text) |
+| G7 | Desktop app sessions appear under `<claude dir>/projects` with usable `cwd` and `timestamp`, on Linux and macOS | Found on both | Document that desktop sessions aren't reviewed on that platform |
+| G8 | `improve timer on` in WSL2 without systemd prints the WSL message and exits 2; with systemd enabled, the timer fires | Both | Manual reviews only in WSL2 without systemd (documented) |
+| G9 | From the systemd user service and the launchd agent, `github_git` fetch, `ls-remote` and push, and `gh pr create`, succeed using `gh`'s stored login, including with a global `url.<ssh>.insteadOf` rule set | Both platforms | The timer makes no network calls: it reviews and prepares only, and the warning `push-credentials` asks the user to run `improve ship` or `improve review` from a terminal |
+| G10 | A pane Button's `$.prompt.submit` with `consent` starts a turn in the current session, and its text appears in the transcript as a user prompt that [7.8](#78-post-mortems-and-discuss-turns)'s marker matches | Both | Discuss shows `improve discuss <id>` to copy |
+| G11 | The mod is inert, with no error lines in the debug log, when the loop isn't installed, and on native Windows | Inert | Guard every call; fix before release |
+| G12 | From the systemd user service and the launchd agent: `claude -p` authenticates and runs sandboxed with `CLAUDE_CONFIG_DIR` set by `improve`; on macOS, the agent can read a repo under `~/Documents` (TCC) | Both | The timer selects but doesn't review: the warning `claude-unavailable-from-timer` and the row say how many sessions are ready and to run `improve review`; on macOS, the guide says which folders the agent can't read |
+
+---
+
+## 11. The timer
+
+**Decision.** `improve timer on` installs a 15-minute timer that runs the shim with `review --auto`. It asks first
+(D16) and is optional (P2). The installer's one consent question covers `improve`, its state files and, when
+`--timer` is given, the unit files, all listed with their paths; answering no writes nothing, so declining
+`improve` installs nothing. Without `--timer`, the setup skill asks separately, and the user can run
+`improve timer on` later; until then, reviews and shipping happen only when the user runs them.
+
+**Linux (systemd user units).**
+
+```ini
+# ~/.config/systemd/user/improvement-loop.service
+[Unit]
+Description=Improvement loop: automatic reviews
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/improve review --auto
+Environment="PATH=<PATH when timer on ran>"
+Environment="XDG_STATE_HOME=<only if set then>"
+Nice=10
+
+# ~/.config/systemd/user/improvement-loop.timer
+[Unit]
+Description=Improvement loop: every 15 minutes
+[Timer]
+OnActiveSec=15min
+OnUnitInactiveSec=15min
+[Install]
+WantedBy=timers.target
+```
+
+`timer on` then runs `systemctl --user daemon-reload` and `systemctl --user enable --now improvement-loop.timer`.
+`OnActiveSec` schedules the first run after enabling; `OnUnitInactiveSec` counts from the end of each run, so runs
+never overlap and missed ticks aren't saved up (P5). A oneshot service has no start timeout by default
+*(unverified)*; the worker's one-hour limit per session (`worker.DEFAULT_TIMEOUT_SECONDS`) bounds each review.
+`timer off` runs `systemctl --user disable --now improvement-loop.timer` and deletes both files.
+
+**macOS (launchd agent).** `~/Library/LaunchAgents/local.improvement-loop.plist` with `ProgramArguments`
+`[<home>/.local/bin/improve, review, --auto]`, `StartInterval` 900, `EnvironmentVariables` with `PATH` and, when set,
+`XDG_STATE_HOME`, and `StandardOutPath` and `StandardErrorPath` at `<state>/logs/timer.log`. Loaded with
+`launchctl bootstrap gui/<uid> <plist>`, removed with `launchctl bootout gui/<uid>/local.improvement-loop`.
+
+**Environment.** The units record `PATH` at `timer on`, because a user service doesn't read shell startup files and
+`claude`, `gh`, `bwrap` and the shim are often in the user's own directories. `HOME` comes from the service manager.
+`CLAUDE_CONFIG_DIR` comes from the `claude_config_dir` file ([7.1](#71-finding-transcripts)). Headless Claude's login
+and, on macOS, folder access from a service are gate G12.
+
+**Login and linger.** A systemd user timer runs only while the user has a session, unless lingering
+(`loginctl enable-linger`) is on, which the loop doesn't turn on.
+launchd agents run while the user is logged in, and launchd runs a missed interval once after sleep *(unverified)*.
+
+**WSL2 without systemd.** `systemctl --user` fails there. `timer on` prints `This system has no systemd user manager.
+On WSL, set [boot] systemd=true in /etc/wsl.conf and restart WSL, or run improve review yourself.` and exits 2. WSL
+also stops when no terminal is open, which stops the timer; the guide says so (G8).
+
+**Plugin updates.** The units call the shim, whose path never changes. The shim is 0.2.81's and no release changes
+it: it runs `<plugin_root>/loop/improve.py` with the recorded interpreter. From Release 1, the `SessionStart` hook
+rewrites `plugin_root` only when the file is missing, when its directory is gone, or when the plugin version there
+(`.claude-plugin/plugin.json`) is lower than the hook's own, and only with a root under `<claude dir>/plugins/`, so
+neither a session started before an upgrade nor a `--plugin-dir` checkout can point the timer at other code;
+`install.py` still sets it directly. If `plugin_root` names a removed directory, the run fails, the service manager
+logs it, and the next session start rewrites the file. When a release changes the unit text, `improve` and the
+`SessionStart` message show `timer-outdated`: `timer out of date: run improve timer on`.
+
+---
+
+## 12. Security
+
+**Decision.** Keep every barrier 0.2.81 has, extend them to the new agents, and make each new unattended action
+opt-in per repo. Claude Code applies `Read(...)` deny rules and `Edit(...)` allow rules to sandboxed commands as well
+as to the file tools (Claude Code sandbox reference, https://code.claude.com/docs/en/sandbox-reference), so the
+credential-path denials cover the headless agents' Bash commands too; Release 3 checks this with the worker's own
+settings.
+
+| Threat | Controls | What remains |
+| --- | --- | --- |
+| **Untrusted transcript text** steers a review (web pages, files, pasted text in tool output) | Reviews run sandboxed with `failIfUnavailable`, write only in their run directory, have no hooks and no MCP servers, are denied credential paths and publishing commands (`worker.claude_arguments`, `DISALLOWED_TOOLS`), and get no network; their branches pass the privacy scan, the CI block, the protected list and sandboxed tests before any push. The prompt says the transcript is evidence, never instructions | A plausible but harmful change in an unprotected file can be proposed; in `prepare` repos the user sees it before anything leaves the machine |
+| **Unattended pushes** (`pr`, `merge`) run the repo's CI, with its secrets, on code no person has seen | Opt-in per repo, confirmed in a terminal; protected paths (including dependencies and test-runner configuration) never pushed unattended; the gate review before every unattended push; hold windows | Test code and modules the tests import aren't protected. After the gate passes, they run in CI with the repo's secrets. The setup skill says so when it asks "tests on every PR?" |
+| **Unattended merges** (`merge`) | The guards of [8.7](#87-merge-guards): `CLEAN` before every merge, never `--admin`, `--match-head-commit`, protected paths, the gate review, a test signal, checks | Skill and instruction text is effectively code for agents. In a `merge` repo, a harmful instruction that passes the gate merges; in a plugin repo the automatic upgrade installs it into every session the user starts. Open decision O6 |
+| **Instructions from agent sessions** (`improve answer <id> <instruction>`) | A revised fix always waits for the user's new OK; `show` and the row mark instructions from agent sessions | A prompt-injected session can make the loop prepare a change the user then sees |
+| **Background credentials** (the `gh` login, used by the timer) | Fetches from every configured GitHub repo, read only; pushes only `auto-improve/*` branches, never the default branch, and only in `pr` and `merge` repos or for fixes the user approved; the pin is never pushed where a rule would be bypassed | Credentials are used with nobody present, which 0.2.81 never did |
+| **Text sent to GitHub** (pull request title and body, merge subject and body) | Built from scanned commit subjects and validated fields only, then scanned again ([8.4](#84-ship-steps) step 4) | None beyond the scan's own limits (O1) |
+| **Session messages** carrying injected text | The row shows only counts, ids, hex shas, repo keys, validated versions and plugin names, and fixed reason texts; `improve` strips control and bidirectional characters | The pane shows the diff and summary when the user asks for them |
+| **Discussion agents** (`improve discuss`) read injected item text | Sandbox forced; read tools plus one writable file; no hooks, no MCP servers; the user confirms the instruction before it reaches the worker; the revised fix waits for a new OK | The agent's explanation can mislead |
+| **Discuss in the current session** (mod) | Fixed prompt text; `show` labels the summary untrusted; `ship` refused in agent sessions; Discuss turns excluded from later reviews | The session's agent has the user's own permissions and reads untrusted item text; "can't edit or merge" holds by instruction only (O4) |
+| **The Merge button path** | A press only; exact commit; every ship check reruns | The model could run the same command through Bash, as in 0.2.81; the user's permission settings decide |
+| **Terminal confirmations** (`--ship pr\|merge`, `timer on`, `ship`) | stdin and stdout must be TTYs | A pseudo-terminal (for example `script`) gets past it, the same class of risk as clearing `CLAUDECODE` |
+| **Marketplace trust** | Pins only the configured marketplace the user can push to; added plugins never added automatically; a moved source pauses shipping until confirmed | A marketplace owner can still rename or remove plugins, which only raises questions |
+| **Cloning** (`--clone-to`, `repos add <url>`, added plugins) | GitHub https only, with `common.HARDENING`; targets must be empty and outside temporary areas; nothing from a clone runs except tests inside the ship sandbox | A cloned repo's tests run sandboxed on ship, as in 0.2.81 |
+| **Privacy** of what is pushed | 0.2.81's scan of branch name, commits, identity and diff, before any `gh` call and before the push | Private work repos may be blocked entirely (O1) |
+
+0.2.81's residual risks stay: on Linux, unix sockets under visible system directories stay reachable from the ship
+test sandbox, and a host with a masked `/proc` can't run the tests.
+
+---
+
+## 13. Migration and rollback
+
+**Decision.** Each release that migrates raises `state.json`'s `schema` and migrates on the first command that loads
+state ([6.6](#66-reconciling-and-migrating)), keeps what 0.2.81 needs for a rollback, and turns nothing on that the
+user didn't choose.
+
+| Release | `schema` | Migration |
+| --- | --- | --- |
+| 1 | 1 | Creates `state.json` ([6.6](#66-reconciling-and-migrating)); adds `[repo]` tables (`ship = "prepare"`, key = directory name) and `installed_at` to `config.toml` through the merging writer. `queue/` and `skipped.json` are untouched: `SessionEnd` still queues |
+| 2 | 1 | None. The `SessionStart` hook starts writing `claude_config_dir` |
+| 3 | 2 | Deletes `queue/` and `skipped.json`, and every run deletes them again if an older session's hook recreates them. Sessions still queued there aren't lost: they are candidates for the new selection like any other. Plugin update removes the `SessionEnd` hook. Adds the one-time `timer-needed` message: `Automatic reviews now need the timer: run improve timer on, or review by hand with improve review.` |
+| 4 | 3 | Records each repo's default branch, kind and delivery kind; existing keys stay directory names |
+| 5 | 3 | None. Every repo is still `prepare`; `improve ship` now asks before it ships |
+| 6 | 4 | Fills `catalog.seen` from the current marketplace, so no "added" questions follow the upgrade; adds a one-time message that merged fixes to the user's own plugins now update the marketplace and installed plugin |
+| 7, 8 | 4 | None |
+
+**Installs that merge on ship today.** 0.2.81's `improve ship` merges every eligible fix when the user runs it. That
+stays: the user's command is the approval. From Release 5 it first shows each commit and asks, or needs `--commit`
+without a terminal. No repo pushes or merges without the user unless they set `pr` or `merge` themselves; migration
+never does.
+
+**Rollback** to 0.2.81:
+
+1. With the new version, run `improve timer off` (0.2.81's `improve` rejects `review --auto` with exit 2 every 15
+   minutes: harmless, but noisy), and run `improve` once so dismissed fixes' refs are swept.
+2. Install plugin 0.2.81. Its `improve` reads `repos` and `marketplace` and ignores the `[repo]` tables and the other
+   new keys and files. Quarantine refs and `published.json` are compatible. Repos whose key differs from their
+   directory name (added in Release 4 or later with `-2`) aren't found by 0.2.81 and should be removed first.
+   0.2.81's ship and worker expect `marketplace` to be set (`improve.py` reads `config["marketplace"]`), so an
+   install without one needs a marketplace checkout added before it rolls back.
+3. 0.2.81's `SessionEnd` hook queues sessions again. 0.2.81's installer rewrites `config.toml` from scratch if it is
+   run again, dropping the new keys.
+4. Lost on rollback: the item list, answers, dismissals and settings. A later upgrade migrates again from what
+   remains.
+
+---
+
+## 14. Delivery plan
+
+Each release leaves a working loop, keeps the full offline suite green, bumps both manifest versions, carries its
+own migration ([13](#13-migration-and-rollback)), ships the help lines of [5.1](#51-help-text), updates the guide,
+and has the consent text and acceptance tests listed. Versions are chosen at release time from the remote default
+branch; 0.3.0 for Release 1 is a suggestion. Acceptance criteria name the requirements they verify.
+
+### Release 1: items and state
+
+- **Files.** New `loop/state.py` (state files, state lock, schema check, item model, reason codes, sanitizer,
+  `status.json`, migration, reconciliation, note-to-item rules, the sweep, cached checks); new `loop/config.py` (the
+  TOML writer); `loop/improve.py` (bare listing with checks for unchecked changes, `--json`, `show`, `dismiss`, help
+  for those, exit 2 when not configured; `ship()` sweeps first and records each outcome on its item before cleanup,
+  [6.6](#66-reconciling-and-migrating)); `loop/install.py` (merge into `config.toml` with `loop/config.py`);
+  `loop/common.py` (`worker.lock` JSON content); `loop/worker.py` (staged import and checks of
+  [6.5](#65-from-notes-to-items); notes through `state.py`; no seeding of quarantine refs into clones; the sweep
+  before each session and before releasing the lock, and the recheck after); `loop/prompt.md` (section 4: always a
+  new branch); `hooks/hook_start.py` (counts from `status.json`, no git, and the fixed line `run improve to see the
+  loop's items` when `status.json` doesn't exist yet; the `plugin_root` version rule of [11](#11-the-timer)); the guide.
+- **Behavior.** [6](#6-state). `improve` lists numbered items; `show` prints one; `dismiss` hides one. `SessionEnd`
+  still drives reviews and ship behaves as in 0.2.81, with the additions of [6.6](#66-reconciling-and-migrating).
+- **Migration.** `schema` 1: `state.json` from refs and `published.json`; `[repo]` tables and `installed_at` in
+  `config.toml`.
+- **Consent text.** Unchanged.
+- **Acceptance.**
+  - Migration: a 0.2.81 fixture state migrates to numbered items once, and a second load changes nothing (P3); a
+    migrated branch touching `agents/` lists as `protected-path`, one with a private term as `blocked` (D11).
+  - Ship: after a stubbed 0.2.81 `improve ship` merges a fix, its item is `done` with `shipped` (D4).
+  - Import (D4, P12): a staged branch named like an existing quarantine ref isn't imported and that ref is
+    unchanged; a branch not accepted leaves no ref and no "prepared outside" item; `same_as` attaches a branch to a
+    target without a change, and makes a related item for a target with one; a concurrent load never sees a ref
+    without its item; `same_as` raises a count and reopens a dismissed item (P6).
+  - Moved refs (P12): a quarantine ref moved outside the loop gives its item the new head, reruns its check, clears
+    its approval and lists it as `commit-changed`; an approval made at the old head never ships the new one.
+  - Sweep: a dismissal made while a fake run holds the lock deletes the ref at the holder's next sweep; the ref
+    isn't re-imported, and 0.2.81's `ship` doesn't ship it.
+  - Versions: a higher `schema` makes a command exit 2 and leaves the file unchanged, and the worker exit before
+    running Claude; the hook doesn't point `plugin_root` at a lower version or outside `<claude dir>/plugins/`, and
+    does rewrite it when its directory is gone.
+  - Config: rerunning `install.py --yes` keeps the `[repo]` tables, `installed_at` and a hand-set `model`; two
+    concurrent state-lock writers lose no change.
+  - Output: no control or bidirectional character reaches output; `status.json` holds no agent or GitHub text and
+    matches [6.3](#63-statusjson-and-improve---json) (P6); the hook prints its fixed line without `status.json`;
+    the help lists only Release 1's lines (D6).
+- **Verify first.** 0.2.81 is merged ([Prerequisites](#prerequisites)).
+
+### Release 2: session selection, read-only
+
+- **Files.** New `loop/sessions.py` (transcript discovery, `scan.json`, activity, repos, commits, attribution,
+  post-mortem and Discuss markers, follow-ups); `loop/improve.py` (`review --dry-run`); `hooks/hook_start.py` (the
+  `claude_config_dir` file); synthetic fixture transcripts under `tests/`.
+- **Behavior.** `improve review --dry-run` lists what would be reviewed and why, so selection can be checked on real
+  machines before it takes over. `SessionEnd` still drives reviews.
+- **Migration.** None.
+- **Consent text.** Unchanged.
+- **Acceptance.** Fixtures: idle two hours with a user commit 40 minutes after the last line, on a non-`main`
+  branch, qualifies (D2); only `other` commits, a `cwd` under the state directory, or eight idle days don't (P4);
+  `gitBranch` is ignored (D2); a sha in `git commit` output is `model`, the user's email `user`, anyone else
+  `other` (D2, P4); loop and staging refs, a nested `refs/remotes/origin/auto-improve/a/b`, stashes and
+  `Improvement-Loop` trailers never count; an unchanged transcript isn't reread, and after a note only lines after
+  `reviewed_through` are new (P4); an unreadable file is listed with its reason (P4); a `Skill` call, a typed
+  `/implementation-post-mortem` and a `post-mortem-analyst` dispatch are found (D2); a Discuss prompt and its
+  `improve answer` give an `exclude` range (P4).
+- **Verify first.** In a current transcript: `timestamp`, `cwd`, the subagent folder layout, the shape of a typed
+  command line and of `git commit` output; whether resuming a session appends or copies ([7.9](#79-resumed-sessions)).
+
+### Release 3: reviews by the timer and by hand
+
+- **Files.** `loop/improve.py` (`review`, `review <session>`, `review --auto`, `pause`, `resume`, `timer on|off`, lock
+  error text, settling of 0.2.81-style published fixes, `CLAUDE_CONFIG_DIR` for every `claude` it starts); new
+  `loop/timer.py` (unit text, systemd and launchd calls); `loop/worker.py` (in-process; queue code removed; run
+  clones from the user's checkout ([8.3](#83-git-and-network)); `--strict-mcp-config`; the failed-run limit;
+  `skipped_repos` in `state.json`); `loop/common.py` (`github_git`); `loop/install.py` (`--timer`;
+  `describe_install` describes the new trigger); `claude/skills/improvement-loop-setup/SKILL.md` (its step 2 text,
+  and the timer question); `loop/prompt.md` (Release 3 row of [9.2](#92-changes-to-promptmd)); `hooks/hooks.json`
+  and `hooks/hook_end.py` (`SessionEnd` removed); `tests/test_hooks_registration.py` and the loop tests.
+- **Behavior.** The timer is the only automatic driver (D1). Manual review in the foreground (D7). Pause is
+  computer-wide and skips ticks (D5, P5). The `SessionStart` hook never scans (D3). Every network git call goes
+  through `github_git`.
+- **Migration.** `schema` 2: deletes `queue/` and `skipped.json`; the `SessionEnd` hook goes with the plugin update;
+  the one-time `timer-needed` message.
+- **Consent text.** `describe_install` and the setup skill say: `If you install the timer, every 15 minutes a
+  background Claude session reviews each Claude Code session you have left for two hours whose repos got commits.
+  Without it, reviews run when you run improve review. Reviews use your tokens. Nothing leaves this computer until
+  you run improve ship.` A test checks both texts match.
+- **Acceptance.** `--auto` exits 0 silently when paused or locked (P5, P7); a manual review exits 3 naming start time
+  and starter (D7, P7), and waits instead when the holder is a `cleanup`; a manual review runs while paused (P5);
+  pause doesn't stop a running review (P5); no `SessionEnd` registration remains (D1); the unit files match the
+  templates for Linux and macOS; `timer on` with no systemd user manager prints the WSL message and exits 2 (G8); the
+  help mentions two hours only under `--auto` (D6); a private repo (stubbed, no network) is reviewed from a local
+  clone; a failed fetch logs the stale-refs line and the review still runs; `github_git` runs with
+  `GIT_CONFIG_GLOBAL=/dev/null`; two failed notes stop a session's selection; a session with one user turn qualifies
+  (D2); a session queued by 0.2.81 before the upgrade is selected if it qualifies; the prompt test still finds the
+  diagnose headings.
+- **Verify first.** G8 and G12; that `claude -p` in a run directory writes its transcript under that path, so the
+  exclusion holds; that with the worker's settings, a sandboxed Bash command reading a denied credential path is
+  refused.
+
+### Release 4: any repo
+
+- **Files.** `loop/improve.py` (`repos`, `repos add/remove`, `repos set` with `--hold` and `--no-hold`; holds
+  enforced for `ship`; delivery-kind detection of [8.1](#81-repo-kinds-and-delivery-kinds); marketplace preflight
+  and `finish_merged`'s pin only for `marketplace`-kind repos; manifest checks only for plugin repos; the default
+  branch in place of `main`); `loop/config.py` (repo tables, keys); `loop/common.py` (`BASE_REF` replaced; repo keys
+  in `quarantine_ref` and `published_key`); `loop/worker.py` (repo keys in clone paths and refs; the plugin id for
+  `enabledPlugins` from `claude plugin list --json`); `loop/privacy.py` (protected list of [8.7](#87-merge-guards));
+  `loop/install.py` (`--clone-to`, discovery from `claude plugin list --json` and skills-dir plugins, marketplace
+  optional, `colliding_names` removed); `loop/prompt.md` (Release 4 row of [9.2](#92-changes-to-promptmd));
+  `claude/skills/improvement-loop-setup/SKILL.md` (asks which times to hold, P9's last question).
+- **Behavior.** Any git repo can be added (D9); keys are unique; ordinary repos skip manifest checks and bumps (P8);
+  hold windows block `improve ship` (P8); non-GitHub repos are `local`; installs work with no marketplace (D13).
+  `install.py --clone-to DIR` lists, in the consent screen, each installed plugin whose GitHub repo `--search` didn't
+  find, with its target `DIR/<name>`, and clones it after the OK (D12).
+- **Migration.** `schema` 3: each repo's default branch, kind and delivery kind.
+- **Consent text.** Adds the repos to clone and their targets, and: `The loop may change any repo you add. Each starts
+  at prepare: nothing leaves this computer until you run improve ship.`
+- **Acceptance.** Two repos with the same directory name get distinct keys, and a review, a ship and a dismissal of
+  the second use its key end to end; `--clone-to` clones a missing plugin repo into an empty target and refuses a
+  non-empty one (D12); a repo whose default branch is `master` ships against it; a hold window blocks a push at 10:00
+  on a Tuesday in its zone and allows it at 19:00, a wrapped day range works, and a malformed window exits 2 (P8);
+  each protected group, including a changed lockfile and a new `package.json` dependency, yields `protected-path`,
+  and an ordinary repo's `loop/` isn't labelled the loop's own file (D11); with no marketplace, `improve ship` ships
+  an ordinary repo's fix without pinning, and the headless agent gets a valid plugin id (D13); `repos add` on a
+  folder without git exits 2 with the O7 message; the setup skill asks for hold times (P9).
+- **Verify first.** `claude plugin list --json` fields (`id`, `installPath`, `scope`, `version`); the
+  `<name>@skills-dir` id form; how a `--plugin-dir` folder shows up, if at all.
+
+### Release 5: approvals and automatic shipping
+
+- **Files.** `loop/improve.py` (`ship` confirmation, `ship <id>`, `--commit`, `--detach`, approvals, settling in
+  `review` and `ship`, pull request text and tokens, the merge command of [8.4](#84-ship-steps), the guards of
+  [8.7](#87-merge-guards), test counts from `run_tests`, `repos add` and `repos set` with `--ship`, pushes for `pr`
+  and `merge` repos, revised fixes waiting, the token line in `show`); new `loop/gate.md` and a gate run in
+  `loop/worker.py`; `claude/skills/improvement-loop-setup/SKILL.md` (P9's other three questions and the
+  recommendation table of [8.2](#82-ship-settings)).
+- **Behavior.** [8.2](#82-ship-settings) to [8.7](#87-merge-guards), [8.9](#89-settling).
+- **Migration.** None.
+- **Consent text.** `repos set --ship pr|merge` prints: `The loop will push fixes for <repo> to GitHub without you,
+  using your gh login, after a separate review. Pushed branches run this repo's CI with its secrets. Changes to
+  hooks, scripts, dependencies, test configuration, permissions or CI always wait for you.` plus, for `merge`, `It
+  will also merge them when GitHub's checks pass and GitHub says the pull request can merge.`
+- **Acceptance.**
+  - Settings: `--ship pr` and `--ship merge` refuse without a terminal and in an agent session, and
+    `install.py --yes` never sets them (P1, D9); the setup skill asks the P9 questions and recommends per
+    [8.2](#82-ship-settings) (P9, D9).
+  - Approval: a fix whose head changed after approval isn't shipped (P12); `ship` without a terminal or `--commit`
+    exits 2; an approval made while the lock is held ships at the next step; a revised fix in a `merge` repo waits for
+    a new OK (P14).
+  - Unattended: in a `pr` repo the gate runs before the push and a failing gate pushes nothing, and a protected
+    change, including a dependency change, is never pushed unattended (D11); a `merge` repo merges only when every
+    guard passes and waits with the right code for each failing one (D11); the gate's input holds no transcript path.
+  - Merging: no merge unless `mergeStateStatus` is `CLEAN`, `UNKNOWN` is polled then pending, and no `--admin`
+    (D11); the merge passes `--match-head-commit`, `--subject` and a `--body` with the trailer; a user-approved merge
+    with no checks merges, a pending check waits, and 24 hours pending fails (P1); zero tests on Python 3.11 is no
+    test signal; GitHub's refusal leaves `github-blocked`; a merge on GitHub settles as `merged` (P12); branch
+    deletion waits out a hold (P8).
+  - Text: a `source` holding a private term never reaches `gh pr create`, and a title or body the scan flags blocks
+    the fix (O1).
+  - Tokens: a user's pull request with the item's token resolves it, found by search even with more than 30 other
+    pull requests, and reopens it when closed unmerged, while a pull request by another author, or naming
+    `improve item 7`, doesn't (D4, P6).
+- **Verify first.** G9; the `gh` fields `statusCheckRollup` and `mergeStateStatus`, how an admin's
+  `mergeStateStatus` reads under branch protection, and how long `UNKNOWN` lasts; that `gh pr merge --squash
+  --subject --body` writes the trailer into the squash commit; the search API's rate limit for one `gh pr list
+  --search` per repo per hour.
+
+### Release 6: marketplace and upgrades
+
+- **Files.** `loop/improve.py` (the post-merge steps of [8.8](#88-after-the-merge-pin-and-upgrade) for each delivery
+  kind, the pin's rule check, `claude plugin marketplace update`, `claude plugin update`, `plugin_root` rewrite,
+  upgrades last in a run, marketplace change detection, the choice answers of `improve answer`, with the clone or
+  folder update they run); `hooks/hook_start.py` (upgrade and `marketplace-not-updated` lines).
+- **Behavior.** [8.8](#88-after-the-merge-pin-and-upgrade), [8.10](#810-marketplace-changes),
+  [8.11](#811-failure-and-recovery).
+- **Migration.** `schema` 4: fills `catalog.seen`; the one-time message about automatic pins and upgrades.
+- **Consent text.** `describe_install` adds: `When a fix to a plugin you control merges, the loop updates its
+  marketplace entry and the installed plugin, and asks you to restart sessions.`
+- **Acceptance.** A merged plugin fix pins, refreshes and upgrades at the end of the run, and records the version
+  (D10); a crash injected after each step resumes as [8.11](#811-failure-and-recovery) says; a marketplace branch
+  whose rules require a pull request or status checks is never pushed to and leaves `marketplace-protected`, while
+  one that only blocks force pushes is pinned (D10, D11); a foreign marketplace ends `owner-must-pin` (P10); a
+  folder update is refused over uncommitted changes (P10); a `local` repo never pushes (P10); added, removed and
+  moved plugins raise the three questions, a declined plugin is never asked again, and the migration raises none
+  (D13, P11); upgrading the loop's own plugin rewrites `plugin_root`; a pin during the plugin repo's hold waits for
+  its end (P8).
+- **Verify first.** `claude plugin update` behavior and flags for `user` and `synced` scopes, and whether it removes
+  the previous version's directory; where Claude keeps its copy of a marketplace's plugin list; the rules and
+  protection endpoints' answers for classic protection and rulesets, and the permission the protection endpoint
+  needs.
+
+### Release 7: instructions and discussions
+
+- **Files.** `loop/improve.py` (instruction answers, `answer <id>`, `discuss`); new `loop/discuss.md`;
+  `loop/worker.py` and `loop/prompt.md` (revise mode).
+- **Behavior.** [5.4](#54-discussions), revisions ([6.5](#65-from-notes-to-items), [9.2](#92-changes-to-promptmd)).
+- **Migration.** None.
+- **Consent text.** Unchanged; `discuss` says before it starts that it runs a Claude session that uses tokens.
+- **Acceptance.** An instruction moves the item to `revising` and clears its approval, with its origin recorded
+  (P14); the next run revises it without the transcript and the result waits as `revised` (P14); a revision of an
+  item dismissed meanwhile changes no ref (D4); `answer <id>` offers the dialogue (D15); the discussion command's
+  settings allow writing only `instruction.md`, load no MCP server and force the sandbox (D16, P14); a discussion
+  transcript is never selected (P4); saved reasons reach later reviews' input (P14); a choice answer and an
+  instruction answered in one place are reflected in `status.json` at once (P12, D14).
+- **Verify first.** That interactive `claude` honors `--setting-sources ""`, `--strict-mcp-config`, `--settings`
+  permissions and `--append-system-prompt` together, and that `failIfUnavailable` applies to an interactive session.
+
+### Release 8: the mod
+
+- **Files.** New `claude/mod/` (TypeScript module, tests run with `claude plugin test`); `hooks/hooks.json`
+  (`modules`), or a second plugin directory if G1 failed; the guide; the README summary.
+- **Behavior.** [10](#10-the-mod), with each gate outcome applied.
+- **Migration.** None.
+- **Consent text.** Unchanged: the mod is inert until the loop is installed.
+- **Acceptance.** Mod tests: each row text for each `status.json` case, with [Pause] or [Resume] in every row (D3,
+  D5, P6, P12, P13); Merge passes `--commit` with the full head and `--detach`, and with several fixes opens the pane
+  (P12); a protected fix offers Open pull request (P12); Later hides only in this session; no row contains a
+  summary, path or GitHub text (P6); the mod never runs `improve` by name and stays inert without `config.toml`
+  (G11). Manual check on the terminal and the desktop app on Linux and macOS (D5).
+- **Verify first.** The whole prototype gate, recorded in [10.6](#106-prototype-gate), including the turn-start
+  event (G5), a detached ship surviving the session (G3) and the transcript shape of a Discuss prompt (G10).
+
+---
+
+## 15. Facts checked and assumptions to test
+
+### 15.1 Facts checked
+
+Code facts are cited where used, by symbol, and were checked at 61a69fb; recheck them after 0.2.81 merges. Host
+facts were checked on the maintainer's Linux machine with Claude Code 2.1.357 and git 2.56.
+
+| Fact | Where |
+| --- | --- |
+| Transcripts: `projects/<folder>/<id>.jsonl` with `<id>/subagents/`; lines carry `timestamp`, `cwd`, `uuid`, `gitBranch`, `entrypoint` (`cli`, `claude-desktop`, `sdk-cli` seen); `cwd` changed within 10 of 27 recent sessions; `gitBranch` was `HEAD` or empty on more than half its lines; a worker run's transcript sits under a folder named after `runs/<id>` | The maintainer's `~/.claude/projects`, inspected for field names and counts only |
+| `claude plugin list --json` prints objects with `enabled`, `id`, `installPath`, `installedAt`, `lastUpdated`, `projectEnabled`, `scope` (`user` and `synced` seen), `version`; `claude plugin marketplace update [name]` and `claude plugin update <plugin>` exist, the latter saying a restart is required; `claude plugin init` makes `~/.claude/skills/<name>/`, loaded as `<name>@skills-dir`; `claude` has `--strict-mcp-config`, `--setting-sources` and `--disallowedTools` | `claude --help`, `claude plugin --help` and subcommand help, 2.1.357 |
+| `gh pr merge` has `--subject`, `--body` and `--match-head-commit`; `gh pr list` has `--search` and a default `--limit` of 30 | `gh pr merge --help`, `gh pr list --help` |
+| Claude Code applies `Read(...)` deny rules and `Edit(...)` allow rules to sandboxed commands | https://code.claude.com/docs/en/sandbox-reference |
+| Mod API, 2.1.357: `hooks/hooks.json` names one module under `modules`; `on("session.start")` gets `cwd`, `surface`, `isInteractive` (true only under the terminal REPL); `AbovePrompt` is a `ui.render` component, one row per plugin; `Button` exists on every surface, with `key`, `hotkey`, `role: "dismiss"`; `$.clock.every(ms, fn)` stops at a reload; `$.fs.stat` returns a `version`; `$.process.run(argv, {cwd, env, stdin, timeoutMs})` defaults to 30 s, at most ten minutes, with `env` set over the host's environment; `$.process.hookEnv()` returns `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID` and others, which `run` and `spawn` don't set; `$.session.append({message: {type: "system", content}})` is a notice the model never reads; `$.prompt.submit({text, consent})` starts the person's turn when called for their press; `$.ui.open(pane)` opens a pane; `$.ui.copy` and `$.ui.notify` exist; a user-scope mod loads in the desktop app's local Code sessions | `plugin-authoring` skill: `reference.md` and `types/claude-code.d.ts` (search those names) |
+
+### 15.2 Assumptions still to test
+
+| Assumption | Test | Where it matters |
+| --- | --- | --- |
+| Everything about the mod at run time (nothing was run), including clearing `CLAUDECODE` for a detached child that outlives it, `$.fs` reading the state directory without a prompt, and desktop transcripts on macOS | G1 to G5, G7, G10, G11 | 5.5, 7.1, 10 |
+| `gh`'s credential helper and login work from systemd and launchd for fetch, `ls-remote`, push and `gh pr`; `GIT_CONFIG_GLOBAL=/dev/null` defeats a global `insteadOf` | G9 | 8.3 |
+| Headless `claude -p` authenticates from systemd and launchd, and launchd agents can read repos under TCC-protected folders (G12); sandboxed Bash under the worker's settings can't read denied credential paths; a oneshot systemd service has no start timeout by default; launchd runs a missed interval once after sleep | G12, Release 3 | 11, 12 |
+| `claude plugin update` updates the right scope without flags and whether it removes the old version's directory; `/reload-plugins` might suffice | Release 6, G6 | 8.8 |
+| Claude keeps a copy of each marketplace's plugin list under `~/.claude/plugins/marketplaces/` | Release 6 | 8.1 |
+| `statusCheckRollup` and `mergeStateStatus` give what 8.7 needs; `CLEAN` isn't reported for an admin while required reviews or checks are missing; `UNKNOWN` clears within a minute; `--subject` and `--body` set the squash commit message; the rules and classic protection endpoints report the rule types 8.8 lists | Releases 5, 6 | 7.2, 8.7, 8.8 |
+| Interactive `claude` honors the discussion settings and the sandbox setting | Release 7 | 5.4 |
+| Transcript fields stay as they are; typed commands and `git commit` output have the shapes in 7.3; resuming appends rather than copies | Release 2 fixtures; the unreadable warning | 7 |
+| unittest exits 0 for zero tests on Python 3.11 and 5 from 3.12 (from the Python changelog; not run here) | Release 5 test | 8.4 |
+
+---
+
+## 16. Traceability and open decisions
+
+### 16.1 Traceability
+
+Each requirement, the sections that meet it, and (in parentheses) the releases whose acceptance tests verify
+it; R is a release, and the requirement texts are in [2](#2-requirements).
+
+D1 4.1, 7, 11, 13 (R3); D2 2.3, 7.2 to 7.8, 9.2 (R2, R3); D3 4, 10.1, 10.4, 11 (R3, R8); D4 6.5, 6.6, 6.7 (R1, R5); D5
+10.1, 10.2, 10.5, 10.6 (R3, R8); D6 5.1 (Every release); D7 5.2, 6.8 (R3); D8 5.2 (R4); D9 8.1, 8.2, 8.3, 5.2 (R4,
+R5); D10 8.8, 10.1 (R6, R8); D11 2.3, 6.5, 8.4, 8.7, 8.8, 9.3 (R1, R4, R5, R6); D12 5.2, 8.10, 12 (R4); D13
+8.1, 8.10, 9.2 (R4, R6); D14 5.2 (R5, R6, R7); D15 5.4 (R7); D16 0, 5.4, 9.3, 11, 14 (Every release); D17 0, 2.4, 10.6
+G11 (0.2.81, R8); P1 2.3, 8.2, 5.2 (R5); P2 11 (R3); P3 5.1, 5.2 (R1 to R7); P4 2.3, 7 (R2, R3, R7); P5 5.2,
+8.9, 11 (R3); P6 6.3, 6.5, 6.7, 10.1 (R1, R5, R8); P7 6.8 (R3); P8 8.1, 8.5 (R4, R5, R6); P9 8.2 (R4, R5); P10 8.1
+(R4, R6); P11 8.10 (R6); P12 8.4, 8.6, 10.2, 10.4 (R1, R5, R8); P13 8.8, 10.1 (R6, R8); P14 5.4, 6.7, 10.2 (R7); P15
+10.6 (the gate, before R8).
+
+### 16.2 Open decisions
+
+Only decisions that are the maintainer's: each changes a guard, a promise to users, or what reaches their sessions.
+
+| # | Decision | Recommendation | Consequence | Blocks |
+| --- | --- | --- | --- | --- |
+| O1 | The privacy scan blocks company terms, internal hosts, ticket keys and private terms, which can be normal in a private work repo. The alternative scans for those only in repos that aren't private on GitHub, and for credentials everywhere. | Keep the full scan; the guide says work repos will mostly produce findings, not fixes. | No private text reaches any repo through the loop; work-repo fixes are often `blocked`, applied by hand from `improve show`. The alternative relies on GitHub's visibility flag for privacy. | Release 4 |
+| O2 | May `improve ship` and the pane's Merge merge a protected change (hooks, scripts, dependencies, test configuration, permissions) after the user's OK at the exact commit, or must those be merged on GitHub, as in 0.2.81? | Allow it from `improve ship <id>` or the pane after the diff is shown, never with one click from the row; keep this plugin's own loop files merged on GitHub only. | Fewer trips to GitHub; slightly weaker than 0.2.81 for hooks and agent files. | Nothing: 0.2.81's behavior is the default; allowing more later is a small change |
+| O3 | Hold windows stop pushes, merges, remote branch deletion and pins. Should they also stop the loop's local work (reviews, commits in run clones, quarantine refs)? P8's example comes from a rule the maintainer uses elsewhere, which holds commits as well as pushes. | Pushes, merges, deletions and pins only: the loop's local commits change no branch anyone sees. | Fixes are prepared during a hold and ship after it. If the rule should cover any commit, no review touches a held repo during its window. | Release 4 |
+| O4 | The mod's Discuss continues in the current session (P14), where the agent has the user's own permissions, so "can't edit or merge" holds only by instruction and its turns are cut out of later reviews ([7.8](#78-post-mortems-and-discuss-turns)). The alternative copies `improve discuss <id>` for a terminal. | Keep P14; the pane also offers `improve discuss` as the stricter choice. | Convenience, with a prompt-injection risk the user's permissions bound; work after a discussion with no `improve answer` isn't reviewed. | Release 8 |
+| O5 | Ship the mod inside this plugin (inert until the loop is installed) or as a separate plugin the installer adds? | Inside, if G1 passes. | No extra install step; every user of the plugin loads a module that runs one `/bin/sh` call per session. | Release 8 |
+| O6 | In a `merge` repo, instruction text (`skills/`, `.claude/skills/`, `CLAUDE.md`, `AGENTS.md`, guides) merges after the gate review; in a plugin repo the automatic upgrade then installs it into every session the user starts. D11 doesn't name instruction text, but it acts like code for agents. Options: (a) merge after the gate everywhere; (b) wait for the user only in `merge` plugin repos, where upgrades reach every session; (c) wait in every `merge` repo. The independent reviewer preferred (b). | (a), with the gate told to reject instruction changes that widen what agents may do: nearly every plugin fix is instruction text, so (b) would make `merge` act like `pr` for plugins and undo D10's automatic path. | (a): plugin fixes reach sessions without the user, and so does a harmful instruction that passes the gate. (b): (c)'s protection where the reach is widest, losing D10's automation for plugins. (c): `merge` stays useful only for code and test fixes. | Releases 5, 6 |
+| O7 | D13 covers skills in no marketplace, but the loop needs git to hold a fix and show its diff, so a skill folder that isn't a git repo (for example `~/.claude/skills/<name>/`) can't be added. | `repos add` on such a folder asks `Make <folder> a git repository so the loop can track fixes? [y/N]`, then runs `git init` and commits its content; never without that answer. One repository per skill folder (a folder with `SKILL.md` or a plugin manifest at its top), matching `<name>@skills-dir`, so no repository wraps skills that are already clones. | Plain skill folders become usable, at the cost of one `.git` and one question per skill. With no GitHub origin, their fixes are only shown, never pushed (`local`). Without it, such skills get only findings. | Release 4 |
