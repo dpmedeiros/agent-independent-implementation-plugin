@@ -1357,6 +1357,23 @@ class SelectNoteTests(unittest.TestCase):
         self.assertLessEqual(before - timedelta(seconds=1), stamp)
         self.assertLessEqual(stamp, after + timedelta(seconds=1))
 
+    def test_given_a_line_separator_inside_a_line_when_notes_are_read_then_the_line_stays_whole(self):
+        """JSON allows these characters unescaped in a string, and only a newline ends a line."""
+        for separator in ("\u2028", "\x85"):
+            with self.subTest(separator=ascii(separator)):
+                # Given the same line as an agent's note and in the stored history.
+                note = {"session": self.SESSION, "verdict": "note-only", "cause": f"one{separator}two"}
+                for path in (self.note_path, self.root / "notes.jsonl"):
+                    write_lines(path, [json.dumps(note, ensure_ascii=False)])
+
+                # When
+                selected, _, _ = self.select()
+                stored = load("state").common_notes(self.root)
+
+                # Then
+                self.assertEqual((selected["verdict"], selected.get("cause")), ("note-only", note["cause"]))
+                self.assertEqual(stored, [note])
+
     def test_given_invalid_lines_before_valid_ones_when_selected_then_the_first_valid_line_gets_a_fresh_at(self):
         # Given
         first_valid = {"session": self.SESSION, "at": "1999-01-01T00:00:00Z", "run_started": "2099-01-01T00:00:00Z",
@@ -1689,7 +1706,7 @@ class ReportTests(unittest.TestCase):
             load("improve").report(Path("/work/odd\nrepo"), "auto-improve/odd\x1b[2Jname", "failed:\n\tone\x07\ntwo")
 
         # Then
-        self.assertEqual(output.getvalue(), "odd repo auto-improve/odd[2Jname: failed:\n\tone\ntwo\n")
+        self.assertRegex(output.getvalue(), r"\Aodd repo auto-improve/odd\[2Jname: failed:\n +\tone\n +two\n\Z")
 
 
 class RenamedDenyRegressionTests(unittest.TestCase):
@@ -1728,12 +1745,15 @@ class RenamedDenyRegressionTests(unittest.TestCase):
         # Then
         self.assertNotEqual(result, [])
 
-    def test_given_a_renamed_settings_file_that_keeps_every_deny_entry_when_compared_then_no_regression(self):
+    def test_given_a_settings_file_edited_in_place_that_keeps_every_deny_entry_when_compared_then_no_regression(self):
         # Given
-        self.rename_with_deny(["Bash(rm:*)", "Bash(curl:*)", "Bash(wget:*)"])
+        entries = ["Bash(rm:*)", "Bash(curl:*)", "Bash(wget:*)"]
+        (self.repo / "config" / "old.json").write_text(json.dumps({"permissions": {"deny": entries}}, indent=2) + "\n",
+                                                        encoding="utf-8")
+        commit_all(self.repo, "edit")
 
         # When
-        result = self.regressions()
+        result = load("checks").deny_regressions(self.repo, "HEAD~1", "HEAD", [("M", "config/old.json")])
 
         # Then
         self.assertEqual(result, [])

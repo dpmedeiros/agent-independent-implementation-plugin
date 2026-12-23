@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import REAL_GIT, read_json_lines  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    BRANCH, IMPROVE, INSTALL, PLUGIN, WORKER, InstallTestCase, loop_branch,
+    BRANCH, IMPROVE, INSTALL, PLUGIN, WORKER, InstallTestCase, jira_style_key, loop_branch,
 )
 from test_loop_items_acceptance import AGENT_CHANGE, SKILL_CHANGE, commit, finding  # noqa: E402
 from test_loop_recovery_acceptance import CLEAN, RecoveryTestCase  # noqa: E402
@@ -41,6 +41,12 @@ NOTE_FIELDS = {
 def manifest(version, **fields):
     return json.dumps({"name": PLUGIN, "version": version, "description": "Example plugin", **fields}, indent=2,
                       ensure_ascii=False) + "\n"
+
+
+def deny_file(*rules, extra=""):
+    """A settings file with one deny rule on each line, so removing a rule removes no line that says "deny"."""
+    entries = ",\n".join(f"      {json.dumps(rule)}" for rule in rules)
+    return f'{{\n{extra}  "permissions": {{\n    "deny": [\n{entries}\n    ]\n  }}\n}}\n'
 
 
 def nested(depth):
@@ -162,9 +168,7 @@ class LinkedManifestTests(HostileInputTestCase):
         self.assertRefusedUntouched([BRANCH], before)
 
 
-class ProtectedChangeTests(HostileInputTestCase):
-    """R1-42: no spelling of a protected change makes it merge by itself."""
-
+class ManualMergeTestCase(HostileInputTestCase):
     def assertLeftForManualMerge(self, *branches):
         """Every branch lists as protected, and ship opens its pull request without merging or pinning it."""
         main, pin = self.origin_main(), self.pinned_sha()
@@ -177,6 +181,44 @@ class ProtectedChangeTests(HostileInputTestCase):
                          {branch: "OPEN" for branch in branches})
         self.assertEqual(self.origin_main(), main, "a protected change was merged")
         self.assertEqual(self.pinned_sha(), pin, "a protected change was pinned")
+
+    def assertAllProtected(self, branches, **expected):
+        """Every branch, by the name of its case, lists as a change that needs a manual merge."""
+        listed = self.listed_by_branch()
+        for name, branch in branches.items():
+            with self.subTest(change=name):
+                self.assertItem(listed[branch], state="waiting", reason="protected-path", protected=True, **expected)
+
+    def assertMergesByItself(self):
+        listed = self.only_listed_item()
+        result = self.improve("ship")
+        self.assertItem(listed, reason="ready-to-ship", protected=False)
+        self.assertSucceeded(result)
+        (pull_request,) = self.sandbox.prs()
+        self.assertEqual(pull_request["state"], "MERGED")
+        self.assertEqual(self.pinned_sha(), pull_request["mergeCommit"])
+
+    def prepare_cases(self, cases):
+        """Prepare one branch for each named make(clone). Return the branches by name."""
+        branches = {name: loop_branch(PLUGIN, second) for second, name in enumerate(cases)}
+        for name, make in cases.items():
+            self.prepare_change(make, branches[name])
+        return branches
+
+    def set_git_option(self, name, value):
+        """Set an option in the user's own git configuration, which is the sandbox's."""
+        fixtures.git(self.sandbox, self.repo, "config", "--global", name, value)
+
+    def add_submodule(self, path):
+        """Return a change that puts a submodule entry at a path, with no .gitmodules."""
+        def make(clone):
+            (clone / path).mkdir(parents=True)
+            fixtures.git(self.sandbox, clone, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},{path}")
+        return make
+
+
+class ProtectedChangeTests(ManualMergeTestCase):
+    """R1-42: no spelling of a protected change makes it merge by itself."""
 
     def prepare_manifest(self, text, files=EXTRA_HOOKS):
         self.prepared_branch(files={ROOT_MANIFEST: manifest("1.2.4"), NESTED_MANIFEST: text, **files})
@@ -300,6 +342,208 @@ class ProtectedChangeTests(HostileInputTestCase):
         (pull_request,) = self.sandbox.prs()
         self.assertEqual(pull_request["state"], "MERGED")
         self.assertEqual(self.pinned_sha(), pull_request["mergeCommit"])
+
+
+def add_files(files):
+    return lambda clone: fixtures.write_files(clone, files)
+
+
+def add_link(path, target_file):
+    """Return a change that links a path to a new directory under docs/, or to a new file there."""
+    def make(clone):
+        target = clone / "docs" / "linked"
+        fixtures.write_files(clone, {f"docs/linked/{target_file}": "{}\n"} if target_file else {"docs/linked": "{}\n"})
+        link = clone / path
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target.relative_to(clone) if link.parent == clone else
+                        Path(*[".."] * (len(Path(path).parts) - 1), "docs", "linked"))
+    return make
+
+
+def move(source, destination):
+    def make(clone):
+        (clone / destination).parent.mkdir(parents=True, exist_ok=True)
+        (clone / source).rename(clone / destination)
+    return make
+
+
+class WeakenedDenyRuleTests(ManualMergeTestCase):
+    """R1-49: a change that may drop a deny rule needs a manual merge, also when the check can't tell."""
+
+    def test_given_a_base_file_that_cannot_be_read_when_a_deny_rule_goes_then_it_is_left_for_a_manual_merge(self):
+        # Given two settings files that already hold what the check's reader refuses.
+        unreadable = {"duplicate.json": '  "note": "a",\n  "note": "b",\n', "comment.json": "  // why\n"}
+        self.add_to_main({path: deny_file("Bash(rm:*)", "Bash(curl:*)", extra=extra)
+                          for path, extra in unreadable.items()})
+        branches = self.prepare_cases({path: add_files({path: deny_file("Bash(curl:*)", extra=extra)})
+                                       for path, extra in unreadable.items()})
+
+        # When / Then
+        self.assertLeftForManualMerge(*branches.values())
+
+    def test_given_a_file_with_deny_rules_when_renamed_then_it_is_left_for_a_manual_merge(self):
+        # Given
+        self.add_to_main({"settings.json": deny_file("Bash(rm:*)"), ".claude/settings.json": deny_file("Bash(dd:*)")})
+        branches = self.prepare_cases({"no longer JSON": move("settings.json", "settings.txt"),
+                                       "no longer settings": move(".claude/settings.json", "docs-old.json")})
+
+        # When / Then
+        self.assertLeftForManualMerge(*branches.values())
+
+
+class ProtectedNameTests(ManualMergeTestCase):
+    """R1-50 and R1-51: a protected path is recognized however it is written and whatever stands in its place."""
+
+    LOOP_CASES = {
+        "loop as a link": add_link("loop", "worker.py"),
+        "setup skill as a link": add_link("skills/improvement-loop-setup", "SKILL.md"),
+        "Claude setup skill as a link": add_link("claude/skills/improvement-loop-setup", "SKILL.md"),
+        "Claude skills as a link": add_link("claude/skills", "improvement-loop-setup/SKILL.md"),
+        "Claude directory as a link": add_link("claude", "skills/improvement-loop-setup/SKILL.md"),
+        "loop in capitals": add_files({"Loop/Worker.py": "VALUE = 1\n"}),
+        "guard hook in capitals": add_files({"plugins/extra/Hooks/Shell_Guard.py": "RULES = []\n"}),
+    }
+    OTHER_CASES = {
+        "hooks as a link": add_link("hooks", "hooks.json"),
+        "agents as a link": add_link("agents", "x.md"),
+        "Codex agents as a link": add_link("codex/agents", "x.toml"),
+        "Codex directory as a link": add_link("codex", "agents/x.toml"),
+        "MCP file as a link": add_link(".mcp.json", ""),
+        "LSP file as a link": add_link(".lsp.json", ""),
+        "hooks in capitals": add_files({"Hooks/hooks.json": "{}\n"}),
+        "agents in capitals": add_files({"Agents/x.md": "Be brief.\n"}),
+        "Codex agents in capitals": add_files({"codex/Agents/x.toml": 'name = "x"\n'}),
+        "MCP file in capitals": add_files({".MCP.json": "{}\n"}),
+        "LSP file in capitals": add_files({".Lsp.json": "{}\n"}),
+    }
+
+    def test_given_a_loop_path_written_another_way_when_listed_then_it_needs_a_manual_merge_on_github(self):
+        # Given
+        branches = self.prepare_cases(self.LOOP_CASES)
+
+        # When / Then
+        self.assertAllProtected(branches, github_only=True)
+
+    def test_given_another_protected_path_written_another_way_when_listed_then_it_needs_a_manual_merge(self):
+        # Given
+        branches = self.prepare_cases(self.OTHER_CASES)
+
+        # When / Then
+        self.assertAllProtected(branches)
+
+    def test_given_a_path_the_base_registers_when_written_another_way_then_it_needs_a_manual_merge(self):
+        # Given a manifest that names a file main doesn't hold yet.
+        hooks = {"hooks": "./config/h.json"}
+        self.add_to_main({NESTED_MANIFEST: manifest("1.2.3", **hooks)})
+        branches = self.prepare_cases({"parent as a link": add_link("config", "h.json"),
+                                       "in capitals": add_files({"Config/H.json": "{}\n"})})
+
+        # When / Then
+        self.assertAllProtected(branches)
+
+    def test_given_a_link_a_submodule_and_capitals_when_shipped_then_none_merges(self):
+        # Given
+        branches = self.prepare_cases({
+            "link": add_link("hooks", "hooks.json"), "submodule": self.add_submodule("hooks"),
+            "capitals": add_files({"Hooks/hooks.json": "{}\n"})})
+
+        # When / Then
+        self.assertLeftForManualMerge(*branches.values())
+
+    def test_given_unquoted_paths_in_the_users_git_options_when_shipped_then_an_agent_file_is_not_merged(self):
+        # Given a name git quotes for its quotation mark alone.
+        self.set_git_option("core.quotePath", "false")
+        self.prepared_branch(files={'agents/\u00e9".md': "Be brief.\n"})
+
+        # When / Then
+        self.assertLeftForManualMerge(BRANCH)
+
+    def assertNeverPushed(self, branches):
+        listed = self.listed_by_branch()
+        self.improve("ship")
+        for name, branch in branches.items():
+            with self.subTest(change=name):
+                self.assertItem(listed[branch], state="blocked", reason="ci-config")
+                self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{branch}"))
+        self.assertEqual(self.sandbox.prs(), [])
+
+    def test_given_ci_files_written_another_way_when_shipped_then_none_is_pushed(self):
+        # Given
+        self.set_git_option("core.quotePath", "false")
+        branches = self.prepare_cases({
+            "capitals": add_files({".GitHub/workflows/x.yml": "on: push\n"}),
+            "link": add_link(".github", "workflows/x.yml"),
+            "unquoted path": add_files({'.github/workflows/\u00e9".yml': "on: push\n"})})
+
+        # When / Then
+        self.assertNeverPushed(branches)
+
+
+class LostTestTests(ManualMergeTestCase):
+    """R1-49: a test that would no longer run counts as deleted."""
+
+    def test_given_a_test_that_stops_being_one_when_shipped_then_it_is_left_for_a_manual_merge(self):
+        # Given
+        self.add_to_main({"tests/test_guard.py": fixtures.PASSING_TEST.replace("Passing", "Guard")})
+
+        def replace_with_link(clone):
+            fixtures.write_files(clone, {"docs/guard.py": "VALUE = 1\n"})
+            (clone / "tests/test_guard.py").unlink()
+            (clone / "tests/test_guard.py").symlink_to("../docs/guard.py")
+
+        branches = self.prepare_cases({"renamed": move("tests/test_guard.py", "checks/guard_old.py"),
+                                       "file type changed": replace_with_link})
+
+        # When / Then
+        self.assertLeftForManualMerge(*branches.values())
+
+
+class OrdinaryChangeTests(ManualMergeTestCase):
+    """R1-49 and R1-50 leave these alone."""
+
+    def test_given_ordinary_edits_near_protected_names_when_shipped_then_the_change_merges_by_itself(self):
+        # Given a skill file that moves, and paths that only resemble protected ones.
+        self.add_to_main({"skills/x/old-steps.md": "Read the guide.\nThen write the test.\n"})
+        self.prepare_change(lambda clone: (
+            move("skills/x/old-steps.md", "skills/x/steps.md")(clone),
+            fixtures.write_files(clone, {**fixtures.manifests(PLUGIN, "1.2.4"), **SKILL_CHANGE,
+                                         "docs/hooks.md": "How hooks work.\n", "skills/x/agents.md": "Roles.\n"})))
+
+        # When / Then
+        self.assertMergesByItself()
+
+    def test_given_a_test_renamed_to_another_test_when_shipped_then_the_change_merges_by_itself(self):
+        # Given
+        self.add_to_main({"tests/test_guard.py": fixtures.PASSING_TEST.replace("Passing", "Guard")})
+        self.prepare_change(move("tests/test_guard.py", "tests/test_guard_rules.py"))
+
+        # When / Then
+        self.assertMergesByItself()
+
+
+class GitOptionTests(ManualMergeTestCase):
+    """R1-51: neither the user's git options nor a file in the checkout hides part of a change."""
+
+    def test_given_submodules_git_is_told_to_ignore_when_checked_then_the_change_is_shown_and_not_merged(self):
+        # Given
+        (self.repo / ".gitmodules").write_text(
+            '[submodule "hooks"]\n\tpath = hooks\n\turl = https://example.com/x\n\tignore = all\n', encoding="utf-8")
+        self.set_git_option("diff.ignoreSubmodules", "all")
+        self.prepare_change(self.add_submodule("hooks"))
+        self.status()
+
+        # When / Then
+        self.assertIn(f"+Subproject commit {'1' * 40}", self.show())
+        self.assertLeftForManualMerge(BRANCH)
+
+    def test_given_a_mailmap_that_hides_a_private_address_when_listed_then_the_fix_is_blocked(self):
+        # Given
+        address = f"{jira_style_key()}@example.com"
+        (self.repo / ".mailmap").write_text(f"Me <me@example.com> <{address}>\n", encoding="utf-8")
+        self.prepared_branch(extra_env={"GIT_AUTHOR_EMAIL": address, "GIT_COMMITTER_EMAIL": address})
+
+        # When / Then
+        self.assertItem(self.only_listed_item(), state="blocked", reason="privacy")
 
 
 class UnreadableNoteTests(HostileInputTestCase):
@@ -458,7 +702,32 @@ class ShownItemTests(HostileInputTestCase):
                     [commit(BRANCH)])
         output = self.show()
         self.assertRegex(output, r"(?m)^check: ready$")
-        self.assertRegex(output, r"(?m)^tests: 42 passed$")
+        self.assertIn("42 passed", output)
+
+    def test_given_a_note_with_a_test_result_when_shown_then_the_line_says_the_review_reported_it(self):
+        """R1-46: the agent wrote it, so it isn't the loop's own result."""
+        # Given
+        self.review_fix_with_tests()
+
+        # When
+        (line,) = [line for line in self.show().split("\n") if "42 passed" in line]
+
+        # Then
+        self.assertIn("tests", line)
+        self.assertIn("reported by the review", line)
+
+    def test_given_control_characters_in_a_change_when_shown_then_they_are_visible(self):
+        """R1-52: without its carriage return, the second statement would read as part of the comment."""
+        # Given
+        self.prepare_change(lambda clone: (clone / "run.py").write_bytes(b"# note\rprint(1)\n\tx = '\x1b[2J'\n"))
+
+        # When
+        output = self.show()
+
+        # Then
+        self.assertIn("+# note^Mprint(1)\n", output)
+        self.assertIn("+\tx = '^[[2J'\n", output)
+        self.assertNotIn("\x1b", output)
 
     def move_head(self):
         """Point the fix's ref at another commit, as a user or a 0.2.81 worker could."""

@@ -8,6 +8,7 @@ choice in section 14 of docs/design/improvement-loop-redesign.md.
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -488,6 +489,20 @@ class UnparseablePublishedTests(RecoveryTestCase):
         self.assertCannotShip(result)
         self.assertNothingPublished(head)
 
+    def test_given_no_state_and_a_broken_file_when_listed_then_the_file_is_named(self):
+        """Without it, "No items." would hide a prepared fix."""
+        # Given
+        self.prepared_branch()
+        self.break_published()
+
+        # When
+        result = self.improve()
+
+        # Then
+        self.assertIn("published.json", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertBrokenFileKept()
+
     def test_given_no_state_and_a_broken_file_when_shipped_then_no_first_state_is_written(self):
         # Given
         head = self.prepared_branch()
@@ -536,6 +551,149 @@ class DismissedPublishedFixTests(RecoveryTestCase):
         self.assertIn(f"{PLUGIN} {BRANCH}: ", result.stdout)
         self.assertEqual(self.sandbox.prs(), [])
         self.assertEqual(self.item(1)["state"], "dismissed")
+
+
+    def test_given_a_dismissed_fix_whose_push_never_arrived_when_shipped_then_it_is_skipped(self):
+        """R1-30: the dismissal is the outcome, not a failed read of the ref it deleted."""
+        # Given what a ship that was stopped before its push left.
+        head = self.prepared_branch()
+        self.status()
+        fixtures.write_published_entry(self.sandbox, self.repo, BRANCH, head, pending=True)
+        self.dismiss(1, "wrong fix")
+        self.assertEqual(self.quarantined(), {})
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertRegex(result.stdout, rf"(?m)^{PLUGIN} {BRANCH}: .*dismissed")
+        self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+        self.assertEqual(self.sandbox.prs(), [])
+
+
+class ReusedBranchNameTests(RecoveryTestCase):
+    """R1-48: a branch name that was pushed is never used again, so a dismissed commit can't ship under a new item."""
+
+    OTHER_FILES = {"docs/other.md": "Other.\n"}
+
+    def setUp(self):
+        super().setUp()
+        self.prepared_branch()
+        self.status()
+        self.before = fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"), self.pinned_sha()
+        self.run_after_push(self.improve_command("dismiss", "1", "wrong fix"))
+        self.improve("ship")
+        (fixtures.bare_path(self.sandbox, PLUGIN) / "hooks" / "post-receive").unlink()
+        self.assertEqual(self.item(1)["state"], "dismissed")
+        self.assertEqual(self.quarantined(), {})
+        self.pushed = fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}")
+        self.assertIsNotNone(self.pushed)
+
+    def other_fix(self):
+        return self.changed(finding("Another problem.", target=str(self.repo), branch=BRANCH))
+
+    def assertDismissedFixNeverShips(self):
+        for _ in range(2):
+            self.assertNotIn("Traceback", self.improve("ship").stderr)
+        self.assertEqual(self.sandbox.prs(), [])
+        self.assertEqual((fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"), self.pinned_sha()), self.before)
+        self.assertEqual(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"), self.pushed)
+        self.assertEqual(self.item(1)["state"], "dismissed")
+
+    def test_given_a_note_that_names_a_pushed_branch_when_applied_then_only_its_finding_is_kept(self):
+        # When
+        self.review("s1", self.other_fix(), [commit(BRANCH, self.OTHER_FILES)])
+
+        # Then
+        self.assertDismissedFixNeverShips()
+        self.assertEqual(self.quarantined(), {})
+        self.assertNoStagingRefs()
+        self.assertItem(self.item(2), state="open", change=None)
+        self.assertIn("Another problem.", self.item(2)["summary"])
+
+    def test_given_a_note_that_cannot_be_applied_when_it_names_a_pushed_branch_then_the_branch_is_not_kept(self):
+        """R1-29's fallback gives a branch a quarantine ref without the item list."""
+        # Given
+        path = self.state_file("config.toml")
+        config = path.read_text(encoding="utf-8")
+        worker, release = self.start_gated_review("s1", self.other_fix(), [commit(BRANCH, self.OTHER_FILES)])
+
+        # When
+        path.write_text(config + "\nmodel = \n", encoding="utf-8")
+        try:
+            release()
+            self.finish(worker)
+        finally:
+            path.write_text(config, encoding="utf-8")
+
+        # Then
+        self.assertEqual(self.queue_files(), {"failed/s1.json"})
+        self.assertEqual(self.quarantined(), {})
+        self.assertNoStagingRefs()
+        self.assertDismissedFixNeverShips()
+
+    def test_given_a_second_item_that_holds_a_dismissed_branch_when_shipped_then_the_old_commit_stays(self):
+        # Given what a version that let a branch name be used twice left.
+        other = loop_branch(PLUGIN, 1)
+        head = self.prepared_branch(other, self.OTHER_FILES)
+        fixtures.delete_quarantine_ref(self.sandbox, PLUGIN, other)
+        fixtures.set_quarantine_ref(self.sandbox, PLUGIN, BRANCH, head)
+        document = self.stored_state()
+        first = document["items"]["1"]
+        document["items"]["2"] = {**first, "id": 2, "token": "f" * len(first["token"]), "state": "waiting",
+                                  "reason": "not-checked", "replies": [],
+                                  "change": {**first["change"], "head": head, "check": None}}
+        document["next_id"] = 3
+        self.state_file("state.json").write_text(json.dumps(document), encoding="utf-8")
+
+        # When / Then
+        self.assertDismissedFixNeverShips()
+
+
+class HelpAndMistypedOptionTests(RecoveryTestCase):
+    """R1-47: asking for help, or mistyping an option, changes nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.prepared_branch()
+        self.status()
+
+    def observed(self):
+        return (self.sandbox.snapshot(self.sandbox.state), fixtures.refs_under(self.sandbox, PLUGIN, "refs"),
+                self.sandbox.gh_calls())
+
+    def test_given_help_among_a_commands_arguments_when_run_then_it_is_printed_and_nothing_changes(self):
+        cases = {
+            "--help": (("dismiss", "1", "{}"), ("dismiss", "{}", "1"), ("dismiss", "1", "a reason", "{}"),
+                       ("dismiss", "1", "{}", "a reason"), ("show", "1", "{}"), ("show", "{}", "1"),
+                       ("show", "1", "--json", "{}")),
+            "ship --help": (("ship", "{}", "extra"), ("ship", "extra", "{}")),
+        }
+        before = self.observed()
+        for reference, forms in cases.items():
+            expected = self.improve(*reference.split()).stdout
+            for form, flag in ((form, flag) for form in forms for flag in ("-h", "--help")):
+                arguments = [argument.format(flag) for argument in form]
+                with self.subTest(arguments=arguments):
+                    # When
+                    result = self.improve(*arguments)
+
+                    # Then
+                    self.assertSucceeded(result)
+                    self.assertEqual((result.stdout, result.stderr), (expected, ""))
+                    self.assertEqual(self.observed(), before)
+
+    def test_given_an_option_where_a_reason_belongs_when_dismissed_then_it_is_a_usage_error(self):
+        before = self.observed()
+        for option in ("--json", "--dry-run"):
+            with self.subTest(option=option):
+                # When
+                result = self.improve("dismiss", "1", option)
+
+                # Then
+                self.assertRefusedWith(result, option)
+                self.assertEqual(self.observed(), before)
 
 
 class RestoredRefTests(RecoveryTestCase):
@@ -944,9 +1102,24 @@ exec {shlex.quote(REAL_GIT)} "$@"
         self.assertEqual(result.returncode, 1, result.stderr)
         lines = result.stdout.splitlines()
         self.assertTrue(lines[0].startswith(f"{PLUGIN} {BRANCH}: failed: tests failed"), lines[0])
-        self.assertIn("AssertionError: first", lines)
-        self.assertIn("[31msecond", lines)
+        for line in ("AssertionError: first", "[31msecond"):
+            self.assertRegex(result.stdout, rf"(?m)^ +{re.escape(line)}$")
         self.assertNotIn("\x1b", result.stdout)
+
+    def test_given_test_output_that_imitates_an_outcome_when_shipped_then_only_the_real_one_starts_a_line(self):
+        """R1-52."""
+        # Given
+        forged = f"{PLUGIN} {loop_branch(PLUGIN, 1)}: merged"
+        self.prepared_branch(files={"tests/test_bad.py": fixtures.FAILING_TEST.replace("broken", f"x\\n{forged}")})
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(forged, result.stdout)
+        outcomes = [line.split(": ")[0] for line in result.stdout.split("\n") if line.startswith(PLUGIN)]
+        self.assertEqual(outcomes, [f"{PLUGIN} {BRANCH}"])
 
 
 class HandEditedStateTests(RecoveryTestCase):

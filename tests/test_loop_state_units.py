@@ -255,6 +255,13 @@ class TrailingNewlineTests(unittest.TestCase):
                 with self.assertRaises(cli.UsageError):
                     cli.parse([command, "7\n"])
 
+    def test_given_an_item_id_too_long_for_a_number_when_parsed_then_it_is_a_usage_error(self):
+        """Python refuses to convert more than 4,300 digits."""
+        cli = load("cli")
+        for command in ("show", "dismiss"):
+            with self.subTest(command=command), self.assertRaises(cli.UsageError):
+                cli.parse([command, "9" * 5000])
+
 
 class MovedHeadTests(unittest.TestCase):
     def test_given_a_tested_change_when_ship_records_a_new_head_then_the_old_test_result_is_dropped(self):
