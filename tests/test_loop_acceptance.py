@@ -4345,12 +4345,16 @@ def readme_loop_section():
     return re.search(r"(?ms)^## Improvement loop.*?(?=^## |\Z)", text).group(0)
 
 
-def git_commands(text):
-    """Return every git command written in the text, as inline code or as a line of a fenced block."""
+def commands_in(text, program):
+    """Return every command for the program written in the text, as inline code or as a line of a fenced block."""
     fence = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
     candidates = [line.strip() for block in fence.findall(text) for line in block.splitlines()]
     candidates += re.findall(r"`([^`\n]+)`", fence.sub("", text))
-    return [command for command in candidates if command.startswith("git ")]
+    return [command for command in candidates if command.startswith(f"{program} ")]
+
+
+def git_commands(text):
+    return commands_in(text, "git")
 
 
 def discard_commands():
@@ -4492,12 +4496,56 @@ class PromptContentTests(unittest.TestCase):
                    if re.search(r"(?i)transcript", paragraph)]
         self.assertTrue(reading, "no paragraph says to read the transcript with the Read tool's offset and limit")
 
-    def test_given_the_prompt_when_read_then_jq_is_allowed_only_with_a_select(self):
-        # A93
-        allowing = [unit for unit in text_units(prompt_section(1)) if "jq -c" in unit]
-        self.assertTrue(allowing, "section 1 no longer mentions jq -c")
-        for unit in allowing:
-            self.assertIn("select(", unit, "section 1 allows a jq filter without select(...)")
+    def test_given_the_prompt_when_read_then_jq_is_not_run_on_the_transcript(self):
+        # L2 supersedes A93: dontAsk denies jq filters that use select(...).
+        section = prompt_section(1)
+        self.assertRegex(section, r"(?i)\b(don't|do not|never)\s+(run|use)\b[^.]*\bjq\b",
+                         "section 1 doesn't tell the agent not to run jq")
+        self.assertNotRegex(section, r"\bjq\s+-|select\(", "section 1 still gives a jq command or filter")
+
+    def test_given_the_prompt_when_read_then_every_grep_limits_its_lines_and_the_text_per_match(self):
+        # L-F5
+        commands = commands_in(prompt_section(1), "grep")
+        self.assertTrue(commands, "section 1 has no example grep command")
+        for command in commands:
+            with self.subTest(command=command):
+                limit = re.search(r"\s-m\s*(\d+)\b", command)
+                self.assertTrue(limit and int(limit.group(1)) <= 50, "the command has no -m limit of at most 50 lines")
+                self.assertRegex(command, r"<pattern>(\[[^\]]*\]|\.)\{\d*,\d+\}",
+                                 "the command has no bounded repeat after the pattern")
+
+    def test_given_the_prompt_when_read_then_it_says_what_to_do_when_the_line_limit_is_reached(self):
+        # L-F6
+        prose = re.sub(r"`[^`\n]+`", "", prompt_section(1))
+        advice = [sentence for sentence in re.split(r"(?<=[.;:])\s", prose)
+                  if re.search(r"(?i)\b(narrow|refine|tighten|more specific)\b", sentence)
+                  and re.search(r"(?i)\b(50|limit)\b", sentence)]
+        self.assertTrue(advice, "section 1 doesn't say to narrow the pattern when the limit is reached")
+
+    def test_given_long_and_numerous_matching_lines_when_the_example_grep_runs_then_its_output_is_bounded(self):
+        # L2, L-F5: the filler has no quotes, so only the example's repeat limit can end a match inside it.
+        commands = commands_in(prompt_section(1), "grep")
+        self.assertTrue(commands, "section 1 has no example grep command")
+        filler = "lorem ipsum " * 20_000
+        contents = [f"Error: command failed with exit code 1 {filler}that is wrong, revert it: error, {filler}",
+                    *["error: tests failed"] * 400]
+        entries = [{"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "is_error": True, "content": content}]}} for content in contents]
+        with tempfile.TemporaryDirectory() as directory:
+            transcript = Path(directory) / "transcript.jsonl"
+            transcript.write_text("".join(json.dumps(entry, separators=(",", ":")) + "\n"
+                                          for entry in [{"type": "system"}, *entries]), encoding="utf-8")
+            for command in commands:
+                with self.subTest(command=command):
+                    filled = PLACEHOLDER.sub(
+                        lambda match: str(transcript) if "transcript" in match.group(1) else "error", command)
+                    result = subprocess.run(["bash", "-c", filled], capture_output=True, text=True, timeout=30)
+                    self.assertEqual(result.returncode, 0, f"no match, or a bad command: {result.stderr}")
+                    self.assertRegex(result.stdout, r"^2:", "the output doesn't give the matching line's number")
+                    printed = result.stdout.splitlines()
+                    self.assertLess(max(map(len, printed)), 1_000, "the example prints an unbounded part of a line")
+                    self.assertLessEqual(len({line.partition(":")[0] for line in printed}), 50,
+                                         "the example prints matches from more than 50 lines")
 
     def test_given_the_prompt_when_read_then_a_change_that_needs_ci_configuration_is_note_only(self):
         # A89, section 3
