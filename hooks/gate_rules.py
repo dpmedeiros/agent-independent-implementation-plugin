@@ -9,7 +9,7 @@ DOCS_DIR_NAME = "guides/independent-implementation"
 
 CODE_EXTENSIONS = frozenset(
     ".java .kt .js .jsx .ts .tsx .mjs .cjs .py .sh .go .rs .rb .c .cc .cpp .h .hpp .cs .swift .scala .php".split()
-    + [".ipynb"]
+    + [".ipynb", ".plist"]
 )
 
 REVIEW_NAME_PART = "review"

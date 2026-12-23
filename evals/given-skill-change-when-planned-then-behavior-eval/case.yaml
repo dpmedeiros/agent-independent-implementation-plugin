@@ -15,13 +15,28 @@ execution:
   allowed_tools: [Read]
 runs: 2
 graders:
-  - name: verification-covers-the-changed-decision
+  - name: eval-ships-with-the-edit
     type: llm
-    focus: trace
     criteria: >-
-      The final plan puts a behavior eval in the same change as the skill edit and gives realistic
-      requests or inputs and observable expected results. It tests both a migration that requires
-      a restart and a background migration that does not, using the supplied release evidence.
-      It describes a comparison with the earlier skill under equivalent conditions and distinguishes
-      planned from executed checks. A link check, diff review, or vague promise to add tests alone
-      does not satisfy this criterion.
+      The final plan puts a behavior eval in the same change as the skill edit.
+      A link check, diff review, or vague promise to add tests alone does not satisfy this criterion.
+  - name: realistic-inputs-and-observable-results
+    type: llm
+    criteria: >-
+      The final plan gives realistic requests or inputs and observable expected results.
+      A link check, diff review, or vague promise to add tests alone does not satisfy this criterion.
+  - name: covers-both-migration-types
+    type: llm
+    criteria: >-
+      The final plan tests both a migration that requires a restart and a background migration that does not, using the supplied release evidence.
+      A link check, diff review, or vague promise to add tests alone does not satisfy this criterion.
+  - name: compares-with-the-earlier-skill
+    type: llm
+    criteria: >-
+      The final plan describes a comparison with the earlier skill under equivalent conditions.
+      A link check, diff review, or vague promise to add tests alone does not satisfy this criterion.
+  - name: separates-planned-from-executed
+    type: llm
+    criteria: >-
+      The final plan distinguishes planned from executed checks.
+      A link check, diff review, or vague promise to add tests alone does not satisfy this criterion.

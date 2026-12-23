@@ -114,6 +114,16 @@ TEST_LOOKALIKE_SCRIPTS = (
     ("A", "scripts/tester/run.sh"),
 )
 
+# New property list files, in the directories where an interpreted file counts as a script and in others.
+NEW_PLIST_FILES = (
+    ("A", "scripts/com.example.job.plist"),
+    ("A", "hooks/com.example.job.plist"),
+    ("A", "tools/Info.PLIST"),
+    ("A", "bin/job.plist"),
+    ("A", "launchd/com.example.job.plist"),
+    ("A", "com.example.job.plist"),
+)
+
 
 class JavapRuleTest(support.GateTestCase):
     def test_given_javap_as_a_command_word_when_decided_then_it_is_denied_with_the_sources_jar_hint(self):
@@ -337,6 +347,40 @@ class GitCommitRuleTest(support.GateTestCase):
                 # Then
                 self.assertIsNone(decision)
 
+    def test_given_only_a_new_plist_without_a_test_when_committing_then_there_is_no_opinion(self):
+        for staged_file in NEW_PLIST_FILES:
+            with self.subTest(staged_file=staged_file):
+                # Given
+                event = support.pre_bash('git commit -m "msg"')
+
+                # When
+                decision = self.decide_shell(event, staged=[staged_file])
+
+                # Then
+                self.assertIsNone(decision)
+
+    def test_given_a_new_script_and_a_test_named_plist_when_committing_then_the_plist_covers_the_script(self):
+        # Given ".plist" is a code extension, so a property list named like a test is credited as the script's test.
+        event = support.pre_bash('git commit -m "msg"')
+        staged = [("A", "scripts/job.sh"), ("A", "tests/test_job.plist")]
+
+        # When
+        decision = self.decide_shell(event, staged=staged)
+
+        # Then
+        self.assertIsNone(decision)
+
+    def test_given_a_new_script_and_a_plist_in_a_test_directory_when_committing_then_the_plist_covers_the_script(self):
+        # Given any plist under a test directory is credited, even without a test-style name; the user accepted this.
+        event = support.pre_bash('git commit -m "msg"')
+        staged = [("A", "scripts/job.sh"), ("A", "tests/job.plist")]
+
+        # When
+        decision = self.decide_shell(event, staged=staged)
+
+        # Then
+        self.assertIsNone(decision)
+
     def test_given_nothing_staged_when_committing_then_there_is_no_opinion(self):
         # Given
         event = support.pre_bash('git commit -m "msg"')
@@ -391,6 +435,38 @@ class GitCommitRuleTest(support.GateTestCase):
 
         # Then
         self.assert_decision(decision, "ask")
+
+
+class TestedStemTest(support.GateTestCase):
+    def test_given_a_plist_with_a_conventional_test_name_when_the_tested_stem_is_read_then_it_is_the_script_stem(self):
+        # Given
+        shell_guard = support.load_module("shell_guard")
+
+        # When
+        stem = shell_guard.tested_stem("tests/test_job.plist")
+
+        # Then
+        self.assertEqual("job", stem)
+
+    def test_given_a_plist_in_a_test_directory_when_the_tested_stem_is_read_then_it_is_the_script_stem(self):
+        # Given the fallback for files under a test directory, which the user accepted for property lists too
+        shell_guard = support.load_module("shell_guard")
+
+        # When
+        stem = shell_guard.tested_stem("tests/job.plist")
+
+        # Then
+        self.assertEqual("job", stem)
+
+    def test_given_a_plist_without_a_conventional_test_name_when_the_tested_stem_is_read_then_there_is_none(self):
+        # Given a property list outside any test directory
+        shell_guard = support.load_module("shell_guard")
+
+        # When
+        stem = shell_guard.tested_stem("Info.plist")
+
+        # Then
+        self.assertIsNone(stem)
 
 
 class StagedExecutableTest(support.ScriptTestCase):

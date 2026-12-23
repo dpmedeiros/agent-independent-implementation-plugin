@@ -1,18 +1,27 @@
 ---
 name: independent-implementation
-description: Use when starting any coding task, before the first edit to code, tests, scripts, hooks or configuration. This includes features, bug fixes, refactors, review fixes, small edits, work through other skills, and read-only requests that turn into edits. Also use when a project or user requires separate agents for design, defect investigation or independent review.
+description: Use when starting any coding task, before the first edit to code, tests, scripts, hooks or configuration, and when diagnosing a job, test, deployment or running system that fails or hangs. Coding tasks include features, bug fixes, refactors, review fixes, small edits, work through other skills, and read-only requests that turn into edits. Also use when a project or user requires separate agents for design, defect investigation or independent review.
 ---
 
 # Independent Implementation
 
 ## Choose the task
 
-Read the authorized request or work record, governing requirements and project role rules before writing or assigning work. Apply the project's separate approval and publication rules. Recheck authorization before expanding scope.
+Read the authorized request or work record, governing requirements and project role rules before writing or assigning work. Apply the project's separate approval and publication rules. Recheck authorization before expanding scope. If you were not assigned a role, you are the [coordinator](#coordinator-boundary).
 
 - **Coding.** Follow the [implementation and fix procedure](references/implement-behavior.md). Each writer reads the [coding standards](references/implement-behavior.md#coding-standards) before editing. Assess [independent acceptance coverage](references/acceptance-testing.md#determine-applicability) before production implementation.
 - **Delegated design.** Follow the [design procedure](references/delegate-design.md).
-- **Delegated defect investigation.** Follow the [investigation procedure](references/investigate-defect.md).
+- **Delegated defect investigation.** For a failing check, job or running system whose cause is unknown, the coordinator dispatches the defect investigator under the [coordinator boundary](#coordinator-boundary).
+- **Assigned defect investigator.** If you were assigned the investigator role, follow the [investigation procedure](references/investigate-defect.md).
 - **Independent review.** When the project or user requires it, [select the reviewer, qualify the runner and verify the verdict](references/review.md).
+
+## Coordinator boundary
+
+Unless you were assigned a role, you are the coordinator. The coordinator reads files, runs existing commands and tests, compares results with the frozen evidence and relays reports. It writes no file that runs or configures anything, however small or temporary: code, tests, scripts, hooks, configuration, instruction files, scheduler and service definitions, probes and one-off experiment harnesses. Assign each to a role under [Keep the coding roles independent](references/implement-behavior.md#keep-the-coding-roles-independent). Make such an edit, or investigate a defect, yourself only if the user explicitly asks you to do that. The rule covers a file you create or edit through any tool or any command. You may still run routine Git moves, verification commands and publication commands such as a push or a pull request, even when they write files such as build outputs.
+
+As coordinator, when a check, job or running system fails unexpectedly and the cause is unknown, rerun the failing command once and read its output, but only if it is a read-only or idempotent check within your authorization. If reading the files or the rerun settles the cause, report it with its evidence and do not dispatch the investigator. If the check does not qualify for a rerun, or the rerun reaches its time limit or leaves the cause unknown, dispatch the defect investigator without a further rerun, with a bounded handoff of observed facts and without your hypotheses ([procedure](references/investigate-defect.md)). Stop the rerun after 60 seconds, or after the command's known normal run time if that is longer, and hand over the timeout as an observed fact. After the rerun, you may still read files, but run no further diagnostic commands or experiment variants yourself, except where the first paragraph allows it. An expected test-first failure or a failure with a known cause stays in the [implementation and fix procedure](references/implement-behavior.md#implement-one-behavior).
+
+As coordinator, treat a hook or tool message as a stop signal when it asks you to delegate or names the coordinator boundary. Reread this section instead of meeting the message's precondition and retrying, except where the first paragraph allows the edit. A message that only gates dispatching an agent is not a stop signal, so meet its precondition and dispatch.
 
 ## Coordinate assignments
 

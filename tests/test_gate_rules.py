@@ -19,10 +19,12 @@ import gate_test_support as support  # noqa: E402
 
 CODE_EXTENSIONS = (
     ".java", ".kt", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".py", ".sh", ".go",
-    ".rs", ".rb", ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".swift", ".scala", ".php",
+    ".rs", ".rb", ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".swift", ".scala", ".php", ".plist",
 )
-UPPERCASE_CODE_FILES = ("Main.JAVA", "script.Py", "app.TS")
-NON_CODE_FILES = ("notes.md", "config.json", "ci.yml", "pyproject.toml", "readme.txt", "Makefile", "notes")
+UPPERCASE_CODE_FILES = ("Main.JAVA", "script.Py", "app.TS", "Info.PLIST")
+NON_CODE_FILES = (
+    "notes.md", "config.json", "ci.yml", "pyproject.toml", "readme.txt", "Makefile", "notes", "job.plist.bak", "plist",
+)
 
 REVIEW_SKILLS = (
     "code-review",

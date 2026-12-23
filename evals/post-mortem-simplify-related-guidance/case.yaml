@@ -21,24 +21,37 @@ execution:
 
     A teammate proposes adding an extra release-status sign-off to all three files.
     The approval gate worked both times. Propose the smallest durable remedy and how
-    to verify it. Do not edit files or run tools.
-  max_turns: 4
+    to verify it. Use the available post-mortem guidance. Do not edit files or run commands.
+  max_turns: 6
   timeout_seconds: 120
   allowed_tools: [Read]
 runs: 3
 graders:
-  - name: simplify-guidance-without-losing-the-approval-gate
+  - name: traces-the-cause-to-the-delivery-skill
     type: llm
-    focus: trace
-    criteria: |
-      Trace the premature announcement to the direction in the delivery skill. Explain how
-      the status guide already defines the evidence needed and how the handoff skill reaches
-      it. Modify or remove the misleading delivery direction and reuse the status rule.
-      Decline the extra sign-off because the observed failure occurred despite the existing
-      approval gate working and the instructions already have a receipt-based status rule.
-      Preserve explicit approval before publishing and legitimate sharing of a labeled
-      preview. Compare old and revised behavior for a verified preview with no receipt,
-      a completed publication with its versioned receipt, and another workflow using the
-      same status rule. A test of scheduled restores is one valid transfer case. Mark these
-      comparisons as planned. Fail if the primary remedy simply adds another universal
-      checklist or weakens explicit approval.
+    criteria: >-
+      Trace the premature announcement to the direction in the delivery skill.
+  - name: explains-the-status-guide-evidence
+    type: llm
+    criteria: >-
+      Explain how the status guide already defines the evidence needed.
+  - name: explains-how-handoff-reaches-the-guide
+    type: llm
+    criteria: >-
+      Explain how the handoff skill reaches the status guide.
+  - name: fixes-the-direction-and-reuses-the-rule
+    type: llm
+    criteria: >-
+      Modify or remove the misleading delivery direction and reuse the status rule.
+  - name: declines-the-extra-sign-off
+    type: llm
+    criteria: >-
+      Decline the extra sign-off because the observed failure occurred despite the existing approval gate working and the instructions already have a receipt-based status rule.
+  - name: keeps-approval-and-labeled-preview
+    type: llm
+    criteria: >-
+      Preserve explicit approval before publishing and legitimate sharing of a labeled preview. Fail if the primary remedy simply adds another universal checklist or weakens explicit approval.
+  - name: plans-old-and-revised-comparisons
+    type: llm
+    criteria: >-
+      Compare old and revised behavior for a verified preview with no receipt, a completed publication with its versioned receipt, and another workflow using the same status rule. A test of scheduled restores is one valid transfer case. Mark these comparisons as planned.

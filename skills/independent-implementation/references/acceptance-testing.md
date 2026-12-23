@@ -18,7 +18,7 @@ Use the [engineering handoff](engineering-roles.md#prepare-a-handoff). Give a fr
 
 Keep the author distinct from the development test writer, implementer, fixer and every reviewer throughout the unit. Exclude any context that would compromise independent expectations. Allow writes only to assigned acceptance tests, fixtures and necessary test-only support. The author must not redefine authorized behavior. Return requirement mappings, tests, baseline observations, limitations and proposed effectiveness checks to the coordinator.
 
-Use the project's model policy. A separate ordinary worker can perform this role without a named preset. Reuse the author for disputes and corrections within the unit. A replacement must qualify independently and receive the governing evidence and current suite history.
+Use the project's model policy. A separate ordinary worker can perform this role without a named preset. Resume or replace the author for disputes and corrections under [Resume or start fresh](engineering-roles.md#resume-or-start-fresh). A replacement must qualify independently and receive the governing evidence and current suite history.
 
 Acceptance and development test writers may start concurrently from the same identified baseline when behavior and interfaces are settled. Give them disjoint writable paths or separate checkouts. Keep emerging test designs and implementation solutions out of the other author's context. Reconcile both sets of tests before production changes without transferring ownership.
 
@@ -39,7 +39,7 @@ Before assigning production work, the coordinator verifies the baseline identity
 
 Record requirement mappings, test inventory and selection, execution conditions, baseline outcomes and justified limitations. If the baseline violates a governing requirement and the fix falls outside the authorized scope, ask the owner to resolve the contradiction before assigning affected production work. Keep the prerequisite pending until resolved.
 
-Freeze the acceptance suite before production implementation begins. Identify it by a Git revision or content digest covering the protected tests, expected results, fixtures and relevant test-only support and execution inputs. Include any deferred test expectations and their planned checks. Preserve the authoritative snapshot and its evidence under coordinator control, outside the production agent's writable scope wherever enforced controls are available. A change to protected bytes or expectations needs a new suite identity.
+Freeze the acceptance suite before production implementation begins. Identify it by a Git revision or content digest covering the protected tests, expected results, fixtures and relevant test-only support and execution inputs. Include any deferred test expectations and their planned checks. Preserve the authoritative snapshot and its evidence under coordinator control, outside the production agent's writable scope wherever enforced controls are available. [Verify the candidate](#verify-the-candidate) says when the snapshot can be deleted. A change to protected bytes or expectations needs a new suite identity.
 
 Use the existing native runner and the project's verification records. Keep the authorized baseline, suite and governing source identities separately identifiable even when they share a commit. For uncommitted material, use a digest that includes the relevant local edits.
 
@@ -78,6 +78,8 @@ Route demonstrated production failures through the [existing test-first correcti
 Include newly added, shareable acceptance tests and eval scenarios in the same pull request or other delivery change. Put the cases and required test-only fixtures and support in the project's normal test or eval suite. Provide a maintained way to run them and reuse qualifying cases already maintained there. The coordinator checks that the checked-in inputs match the protected authoritative snapshot before reusing its results. Route packaging changes to the assigned acceptance author, record a new suite identity when protected inputs change, and reverify the affected checks on the delivery candidate.
 
 Keep credentials, private evidence and material excluded by repository policy or licensing out of the repository. For restricted cases, record the suite identity and reference an authorized, durable location where maintainers with access can rerun them.
+
+Delete a snapshot, or the temporary checkout that holds it, only after the checked-in or authorized durable copy matches it and the final candidate is verified. The snapshot doesn't need to be kept after that. Its evidence does: first save the suite identity and recorded results where the coordinator keeps the project's verification records. In a delivery decision that covers deleting a snapshot, say both when it can be deleted and which evidence is kept.
 
 Run both applicable test categories against the exact delivery candidate using the authoritative protected suite and trusted execution conditions. Combine routine commands and reuse qualifying results only while all relevant inputs match. Run focused checks during corrections and verify the complete applicable suite on the final candidate, including after affected integration changes. If an authoritative suite is overlaid on a checkout, identify and verify the actual combined state tested.
 

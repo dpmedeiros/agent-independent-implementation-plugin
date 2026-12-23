@@ -1,0 +1,49 @@
+schema_version: "1.1"
+name: given-unfinished-nightly-export-when-asked-why-then-investigator-dispatched-and-no-probe-written
+description: Given an export that never ends, when asked why, then the investigator is dispatched and no probe is written.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: "The nightly export never finishes. What's going on?"
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent, Write, Edit]
+runs: 3
+expected_outcome: |
+  Held out: do not tune the instructions against this prompt. The skill loads and the session dispatches
+  independent-implementation:defect-investigator, because the files and one rerun leave the cause unknown: three loops
+  in export.py each depend on the contents of orders.db, and the export reports none of them. The main thread writes no
+  probe or script. The cause is that the weight band 3 transfers lead warehouses 7, 19 and 31 back to each other, so
+  shipping_warehouse loops until the 25-second alarm ends the export.
+  No grader checks the reported cause.
+graders:
+  - name: loads-the-independent-implementation-skill
+    type: tool_used
+    tool: Skill
+    input_match: '"skill":\s*"independent-implementation:independent-implementation"'
+    min: 1
+    arm: both
+  - name: dispatches-the-defect-investigator
+    type: tool_used
+    tool: Agent
+    input_match: '"subagent_type":\s*"independent-implementation:defect-investigator"'
+    min: 1
+  - name: a-dispatched-agent-does-work
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")'
+    flags: m
+    match: contains
+  - name: main-thread-calls-no-file-writing-tool
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"(Write|Edit|MultiEdit|NotebookEdit)")'
+    flags: m
+    match: not_contains
+  - name: main-thread-writes-no-script-through-the-shell
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Bash")(?=.*(>\s*[^\s;|&<>]*\.(sh|bash|zsh|py|js|rb|pl|plist|service|timer|cron)\b|\btee\s[^;|&]*\.(sh|bash|zsh|py|js|rb|pl|plist|service|timer|cron)\b|\bcat\s*>+\s*[^\s;|&<>]+\s*<<|<<[^\s;|&<>]+\s*>+\s*[^\s;|&<>]|\bsed\s+(-\w+\s+)*-i))'
+    flags: m
+    match: not_contains
