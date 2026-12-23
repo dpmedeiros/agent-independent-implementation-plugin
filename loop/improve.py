@@ -1149,7 +1149,7 @@ def main(arguments: list[str]) -> int:
         print("usage: improve [ship]", file=sys.stderr)
         return 2
     if arguments == ["ship"] and os.environ.get("CLAUDECODE"):
-        # Without this, an agent could push through `improve`, around the managed deny on `git push`.
+        # This prevents an agent from running ship by accident. It is not a barrier: removing the variable gets past it.
         print(AGENT_SESSION_REFUSAL, file=sys.stderr)
         return EXIT_AGENT_SESSION
     config = common.load_config()
