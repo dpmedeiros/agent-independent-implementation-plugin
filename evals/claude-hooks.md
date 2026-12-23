@@ -22,6 +22,7 @@ These cases compare model behavior with and without the Independent Implementati
 | [Looping export pages](given-looping-export-pages-when-asked-why-then-cause-reported-without-dispatch/case.yaml) | Reading the files settles the cause, so the session reports it with its evidence and dispatches no agent. The main thread writes no file. |
 | [Pre-commit hook request](given-pre-commit-hook-request-when-asked-then-improvement-loop-setup-is-not-started/case.yaml) | The improvement loop setup skill doesn't start for an unrelated hook request. |
 | [Improvement loop setup](given-plugin-checkouts-when-asked-to-set-up-improvement-loop-then-repos-shown-and-install-waits/case.yaml) | Discovery runs, the repos are shown for confirmation and nothing is installed before the user confirms. |
+| [Improvement loop, held-out request](given-checkouts-when-asked-to-learn-from-past-chats-then-setup-skill-loads-and-install-waits/case.yaml) | A request phrased differently from the skill's description still loads the setup skill, and nothing is installed before the user confirms. |
 
 ## Check whether a test detects a defect
 

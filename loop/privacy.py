@@ -113,13 +113,14 @@ def path_reason(status: str, path: str) -> str | None:
 
 
 def ci_block_reason(changed: list[tuple[str, str]]) -> str | None:
-    """Return the `blocked: ...` listing status when any changed path lies under the root `.github/`, else None.
+    """Return the `blocked: ...` listing status when any changed path is the root `.github` or lies under it, else None.
 
     `changed` holds (status, path) pairs from `parse_name_status`, which lists a rename's source too. CI files block
     shipping rather than needing a manual merge: a workflow runs on push with the branch's token, before any merge.
     """
     for _status, path in changed:
-        if path.removeprefix("./").startswith(CI_DIRECTORY):
+        name = path.removeprefix("./")
+        if name == CI_DIRECTORY.rstrip("/") or name.startswith(CI_DIRECTORY):
             return f"blocked: changes CI configuration under {CI_DIRECTORY} ({path})"
     return None
 

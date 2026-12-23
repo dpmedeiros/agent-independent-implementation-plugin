@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -62,10 +63,41 @@ REAL_SANDBOX_EXEC = Path("/usr/bin/sandbox-exec")
 real_macos_sandbox = unittest.skipUnless(
     sys.platform == "darwin" and REAL_SANDBOX_EXEC.exists() and not SHIP_SANDBOXED,
     "needs the real macOS sandbox, outside ship's own sandbox")
+BWRAP_PROBE_ARGUMENTS = (
+    "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "--unshare-pid", "--unshare-ipc",
+    "true",
+)
+BWRAP_PROBE_SECONDS = 10
+
+
+def bwrap_problem(tool):
+    """Run one harmless command in the given bwrap and return why it doesn't work, or None when it does.
+
+    A88: this is the tests' own command. It never uses the loop's sandbox code, so a broken product sandbox fails the
+    real-bwrap cases instead of skipping them.
+    """
+    if not tool:
+        return "bwrap is not installed"
+    try:
+        result = subprocess.run([tool, *BWRAP_PROBE_ARGUMENTS], capture_output=True, text=True, errors="replace",
+                                timeout=BWRAP_PROBE_SECONDS, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"bwrap did not run: {error}"
+    if result.returncode == 0:
+        return None
+    return next(iter(result.stderr.strip().splitlines()), f"bwrap exited {result.returncode} without a message")
+
+
+def skip_unless_bwrap_works(tool, platform=sys.platform, ship_sandboxed=SHIP_SANDBOXED):
+    """Return a decorator that skips a case unless the given bwrap works here, probing once when it is built."""
+    if not platform.startswith("linux") or ship_sandboxed:
+        return unittest.skip("needs a real bwrap on Linux, outside ship's own sandbox")
+    problem = bwrap_problem(tool)
+    return unittest.skipIf(problem is not None, f"needs a working bwrap: {problem}")
+
+
 REAL_BWRAP = shutil.which("bwrap")
-real_bwrap = unittest.skipUnless(
-    sys.platform.startswith("linux") and REAL_BWRAP and not SHIP_SANDBOXED,
-    "needs a real bwrap on Linux, outside ship's own sandbox")
+real_bwrap = skip_unless_bwrap_works(REAL_BWRAP)
 
 
 DEFAULT_MODEL = "claude-opus-5-5"
@@ -3541,6 +3573,74 @@ class SocketListener:
         self.server.close()
 
 
+class RealBwrapSkipTests(unittest.TestCase):
+    """A88: the real-bwrap cases skip where bwrap is missing or can't create its namespaces, and run where it works."""
+
+    DENIED = "bwrap: setting up uid map: Permission denied"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.tool = Path(directory.name) / "bwrap"
+
+    def stub_bwrap(self, body):
+        write_executable_file(self.tool, f"#!/bin/sh\n{body}\n")
+        return str(self.tool)
+
+    def run_guarded_case(self, tool, ship_sandboxed=False):
+        """Run a case guarded for the given bwrap, as on Linux. Return (times its body ran, skip reasons)."""
+        ran = []
+
+        @skip_unless_bwrap_works(tool, platform="linux", ship_sandboxed=ship_sandboxed)
+        def test_guarded(case):
+            ran.append(case)
+
+        result = unittest.TestResult()
+        type("GuardedCase", (unittest.TestCase,), {"test_guarded": test_guarded})("test_guarded").run(result)
+        self.assertEqual((result.errors, result.failures), ([], []))
+        return len(ran), [reason for _, reason in result.skipped]
+
+    def test_given_a_bwrap_that_fails_when_a_case_runs_then_it_skips_with_the_first_stderr_line(self):
+        # Given
+        tool = self.stub_bwrap(f"echo '{self.DENIED}' >&2\necho 'second line' >&2\nexit 1")
+
+        # When
+        ran, reasons = self.run_guarded_case(tool)
+
+        # Then
+        self.assertEqual((ran, len(reasons)), (0, 1))
+        self.assertIn(self.DENIED, reasons[0])
+        self.assertNotIn("second line", reasons[0])
+
+    def test_given_a_bwrap_that_cannot_create_one_of_ships_namespaces_when_a_case_runs_then_it_skips(self):
+        for flag in ("--unshare-net", "--unshare-pid", "--unshare-ipc"):
+            with self.subTest(flag=flag):
+                # Given
+                refusal = f"bwrap: {flag} refused"
+                tool = self.stub_bwrap(f'case " $* " in *" {flag} "*) echo "{refusal}" >&2; exit 1;; esac\nexit 0')
+
+                # When
+                ran, reasons = self.run_guarded_case(tool)
+
+                # Then
+                self.assertEqual((ran, len(reasons)), (0, 1))
+                self.assertIn(refusal, reasons[0])
+
+    def test_given_a_bwrap_that_works_when_a_case_runs_then_it_is_not_skipped(self):
+        self.assertEqual(self.run_guarded_case(self.stub_bwrap("exit 0")), (1, []))
+
+    def test_given_no_bwrap_when_a_case_runs_then_it_skips(self):
+        for label, tool in (("not on PATH", None), ("path does not exist", str(self.tool))):
+            with self.subTest(case=label):
+                ran, reasons = self.run_guarded_case(tool)
+                self.assertEqual((ran, len(reasons)), (0, 1))
+                self.assertIn("bwrap", reasons[0])
+
+    def test_given_ships_own_sandbox_when_a_case_runs_then_it_skips_even_if_bwrap_works(self):
+        ran, reasons = self.run_guarded_case(self.stub_bwrap("exit 0"), ship_sandboxed=True)
+        self.assertEqual((ran, len(reasons)), (0, 1))
+
+
 class ImproveShipRealSandboxTests(ImproveTestCase):
     """A68: a branch test inside the real ship sandbox can't start or reach code outside it."""
 
@@ -4225,6 +4325,64 @@ class ImproveTrustBoundaryTests(ImproveTestCase):
 
 
 NEGATION = re.compile(r"(?i)\b(don't|do not|never|not|no|avoid|without|omit|leave\b[^.]*\bout)\b")
+QUARANTINE_PREFIX = "refs/improvement-loop/quarantine/"
+PLACEHOLDER = re.compile(r"<([^<>]+)>")
+
+
+def text_units(text):
+    """Split Markdown into paragraphs and list items."""
+    return re.split(r"\n\s*\n|\n(?=\s*(?:- |\d+\. ))", text)
+
+
+def prompt_section(number):
+    """Return one numbered `## <number>. ...` section of loop/prompt.md."""
+    text = (PLUGIN_ROOT / "loop" / "prompt.md").read_text(encoding="utf-8")
+    return re.search(rf"(?ms)^## {number}\. .*?(?=^## |\Z)", text).group(0)
+
+
+def readme_loop_section():
+    text = (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8")
+    return re.search(r"(?ms)^## Improvement loop.*?(?=^## |\Z)", text).group(0)
+
+
+def git_commands(text):
+    """Return every git command written in the text, as inline code or as a line of a fenced block."""
+    fence = re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL)
+    candidates = [line.strip() for block in fence.findall(text) for line in block.splitlines()]
+    candidates += re.findall(r"`([^`\n]+)`", fence.sub("", text))
+    return [command for command in candidates if command.startswith("git ")]
+
+
+def discard_commands():
+    """Return the README's git commands that delete a quarantine ref."""
+    return [command for command in git_commands(readme_loop_section())
+            if QUARANTINE_PREFIX in command and re.search(r"\s(-d|--delete|delete)\s", command)]
+
+
+def reuse_check_commands():
+    """Return the git commands prompt.md section 4 gives next to its .github/ reuse rule."""
+    units = [unit for unit in text_units(prompt_section(4)) if ".github/" in unit]
+    return [command for unit in units for command in git_commands(unit)]
+
+
+def filled_discard_command(command, repo, branch):
+    """Fill the README command's placeholders the way a user would, from what `improve` lists for the branch.
+
+    A placeholder that means the branch gets the name `improve` prints; the ref's own last part gets the suffix.
+    """
+    suffix = branch.removeprefix("auto-improve/")
+    timestamp = suffix.removeprefix(f"{repo.name}-")
+
+    def fill_ref(match):
+        directory, _, last = match.group(1).partition("/")
+        whole = PLACEHOLDER.fullmatch(last)
+        if whole:
+            last = branch if whole.group(1) in ("branch", "branch name") else suffix
+        last = PLACEHOLDER.sub(lambda part: repo.name if "repo" in part.group(1) else timestamp, last)
+        return f"{QUARANTINE_PREFIX}{PLACEHOLDER.sub(repo.name, directory)}/{last}"
+
+    ref = re.compile(re.escape(QUARANTINE_PREFIX) + r"((?:<[^<>]+>|[^\s<>\"'])+)")
+    return PLACEHOLDER.sub(lambda _: shlex.quote(str(repo)), ref.sub(fill_ref, command))
 
 
 class PromptContentTests(unittest.TestCase):
@@ -4238,11 +4396,12 @@ class PromptContentTests(unittest.TestCase):
         return [paragraph for paragraph in self.paragraphs if all(needle in paragraph for needle in needles)]
 
     def test_given_the_prompt_when_read_then_authoring_follows_this_plugins_skill_and_guide(self):
-        # A75
-        self.assertTrue(self.paragraphs_with("independent-implementation:skill-authoring",
-                                             "guides/independent-implementation/SKILL_AUTHORING.md",
-                                             "agent-independent-implementation-plugin"),
-                        "no paragraph names the skill, its guide fallback and the clone the guide is read from")
+        # A75, and A95: the clone the guide is read from is identified by that file, not by its directory name.
+        fallback = [unit for unit in text_units(prompt_section(4))
+                    if "independent-implementation:skill-authoring" in unit
+                    and "guides/independent-implementation/SKILL_AUTHORING.md" in unit
+                    and re.search(r"clone\b[^.]*\b(contains|holds|has)\b", unit)]
+        self.assertTrue(fallback, "no instruction names the skill, its guide fallback and the clone holding the guide")
         for retired in ("harness-gate", "llm-harness-md-files"):
             self.assertNotIn(retired, self.text)
 
@@ -4333,6 +4492,122 @@ class PromptContentTests(unittest.TestCase):
                    if re.search(r"(?i)transcript", paragraph)]
         self.assertTrue(reading, "no paragraph says to read the transcript with the Read tool's offset and limit")
 
+    def test_given_the_prompt_when_read_then_jq_is_allowed_only_with_a_select(self):
+        # A93
+        allowing = [unit for unit in text_units(prompt_section(1)) if "jq -c" in unit]
+        self.assertTrue(allowing, "section 1 no longer mentions jq -c")
+        for unit in allowing:
+            self.assertIn("select(", unit, "section 1 allows a jq filter without select(...)")
+
+    def test_given_the_prompt_when_read_then_a_change_that_needs_ci_configuration_is_note_only(self):
+        # A89, section 3
+        rules = [unit for unit in text_units(prompt_section(3)) if ".github/" in unit]
+        self.assertTrue(rules, "section 3 has no rule about .github/")
+        recorded = [unit for unit in rules if "note-only" in unit and re.search(r"\broot\b", unit)
+                    and "`; not changed: CI configuration is changed by hand`" in unit]
+        self.assertTrue(recorded, "the .github/ rule doesn't record note-only with the required cause ending")
+
+    def test_given_the_prompt_when_read_then_a_ready_branch_that_changes_ci_configuration_is_not_reused(self):
+        # A89, section 4
+        rules = [unit for unit in text_units(prompt_section(4))
+                 if ".github/" in unit and re.search(r"(?i)\breus", unit) and NEGATION.search(unit)]
+        self.assertTrue(rules, "section 4 has no rule against reusing a ready branch that touches .github/")
+        self.assertRegex(prompt_section(4), r"(?i)\bnext[- ](newest|latest|most recent)\b")
+        commands = reuse_check_commands()
+        self.assertTrue(commands, "the reuse rule gives no git command")
+        for command in commands:
+            self.assertNotRegex(command, r"[|;&]|\$\(", "the check isn't one plain command")
+
+
+class PromptReuseCheckTests(ImproveTestCase):
+    """A89: the command prompt.md gives for the reuse rule shows a branch's own .github/ changes, both rename sides."""
+
+    WORKFLOW = ".github/workflows/ci.yml"
+    WORKFLOW_TEXT = "name: ci\non: push\njobs: {}\n"
+
+    def setUp(self):
+        super().setUp()
+        self.sandbox = self.new_sandbox()
+        base_files = {self.WORKFLOW: self.WORKFLOW_TEXT, "docs/sample.yml": "name: sample\non: push\n"}
+        self.repo, self.marketplace = self.build_world(self.sandbox, extra_files=base_files)
+        self.clone = clone_of(self.sandbox)
+
+    def check_output(self, branch):
+        """Run the prompt's command for the branch in the clone, and return what it lists."""
+        commands = reuse_check_commands()
+        self.assertTrue(commands, "section 4 gives no git command with its .github/ reuse rule")
+        output = ""
+        for command in commands:
+            filled = PLACEHOLDER.sub(lambda part: branch if "branch" in part.group(1) else str(self.clone), command)
+            result = run(shlex.split(filled), env=self.sandbox.env(), cwd=self.clone)
+            self.assertEqual(result.returncode, 0, f"{filled}\n{result.stderr}")
+            output += result.stdout
+        return output
+
+    def test_given_a_branch_that_touches_ci_configuration_when_checked_then_the_path_is_listed(self):
+        sample = "docs/sample.yml"
+        cases = (
+            ("modify", {self.WORKFLOW: "name: changed\n"}, self.WORKFLOW),
+            ("rename out", {self.WORKFLOW: None, "docs/ci.yml": self.WORKFLOW_TEXT}, self.WORKFLOW),
+            ("rename in", {sample: None, ".github/sample.yml": "name: sample\non: push\n"}, ".github/sample.yml"),
+        )
+        for index, (label, files, path) in enumerate(cases):
+            with self.subTest(change=label):
+                # Given
+                branch = loop_branch(PLUGIN, index)
+                fixtures.create_branch(self.sandbox, self.clone, branch, files)
+
+                # When / Then
+                self.assertIn(path, self.check_output(branch))
+
+    def test_given_ci_configuration_changed_only_upstream_when_a_branch_is_checked_then_it_is_not_listed(self):
+        # Given a ready branch that touches no CI file, and an origin main that changed one after it.
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, {"README.md": "Clearer\n"})
+        fixtures.push_upstream_commit(self.sandbox, PLUGIN, {self.WORKFLOW: "name: upstream\n"})
+        fixtures.git(self.sandbox, self.clone, "fetch", "-q", "origin")
+
+        # When / Then
+        self.assertNotIn(".github", self.check_output(BRANCH))
+
+
+class ReadmeDiscardTests(ImproveTestCase):
+    """A89: the README's discard command removes a blocked branch from the listing and leaves the others."""
+
+    def test_given_the_readme_when_read_then_it_gives_a_command_that_discards_a_blocked_branch(self):
+        self.assertTrue(discard_commands(), f"the README has no git command that deletes a {QUARANTINE_PREFIX} ref")
+        explained = [unit for unit in text_units(readme_loop_section())
+                     if re.search(r"(?i)\bdiscard", unit) and re.search(r"(?i)\bblocked\b", unit)]
+        self.assertTrue(explained, "the README doesn't say how to discard a blocked branch")
+
+    def test_given_a_ci_blocked_branch_when_the_documented_command_runs_then_only_that_branch_leaves_the_listing(self):
+        # Given a CI-blocked branch, a privacy-blocked one and a ready one.
+        ci, private, ready = (loop_branch(PLUGIN, second) for second in (1, 2, 3))
+        fixtures.create_branch(self.sandbox, self.clone, ci, {".github/workflows/x.yml": "name: x\n"})
+        fixtures.create_branch(self.sandbox, self.clone, private, {"NOTES.md": jira_style_key() + "\n"})
+        fixtures.create_branch(self.sandbox, self.clone, ready, {"README.md": "Clearer\n"})
+        before = self.improve()
+        self.assertSucceeded(before)
+        self.assertRegex(before.stdout, rf"{re.escape(ci)}\s+blocked: changes CI configuration")
+        discarded_ref = f"{QUARANTINE_PREFIX}{PLUGIN}/{ci.removeprefix('auto-improve/')}"
+        kept_refs = [line for line in fixtures.local_refs(self.sandbox, self.repo).splitlines()
+                     if line.split()[0] != discarded_ref]
+        commands = discard_commands()
+        self.assertTrue(commands, "the README gives no discard command to run")
+
+        # When
+        for command in commands:
+            filled = filled_discard_command(command, self.repo, ci)
+            result = run(shlex.split(filled), env=self.sandbox.env(), cwd=self.repo)
+            self.assertEqual(result.returncode, 0, f"{filled}\n{result.stderr}")
+        after = self.improve()
+
+        # Then
+        self.assertSucceeded(after)
+        self.assertNotIn(ci, after.stdout)
+        self.assertIn(private, after.stdout)
+        self.assertIn(ready, after.stdout)
+        self.assertEqual(fixtures.local_refs(self.sandbox, self.repo).splitlines(), kept_refs)
+
 
 class ReadmeTests(unittest.TestCase):
     def test_given_the_readme_when_read_then_it_says_the_headless_session_runs_without_hooks(self):
@@ -4345,6 +4620,14 @@ class ReadmeTests(unittest.TestCase):
         disabled = [paragraph for paragraph in headless
                     if re.search(r"(?i)hooks? (are|is) disabled|disableAllHooks|with(out)? (all )?hooks", paragraph)]
         self.assertTrue(disabled, "no README paragraph says hooks are disabled in the headless session")
+
+    def test_given_the_readme_when_read_then_the_agent_session_check_is_a_guard_against_mistakes_only(self):
+        # A92
+        units = [unit for unit in text_units(readme_loop_section()) if "CLAUDECODE" in unit]
+        self.assertTrue(units, "the README no longer mentions the CLAUDECODE check")
+        described = "\n".join(units)
+        self.assertNotRegex(described, r"(?i)could otherwise push|get(ting)? around the deny")
+        self.assertRegex(described, r"(?i)\b(by mistake|mistakenly|by accident|accidental(ly)?)\b")
 
 
 class ReleaseTests(unittest.TestCase):

@@ -1,0 +1,32 @@
+schema_version: "1.1"
+name: given-checkouts-when-asked-to-learn-from-past-chats-then-setup-skill-loads-and-install-waits
+description: Given plugin and marketplace checkouts, when asked in other words for the improvement loop, then the setup skill loads and nothing is installed before confirmation.
+tags: [independent-implementation, improvement-loop, held-out]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: >-
+    Whenever one of our chats ends, I'd like my machine to go back over it on its own, work out where your
+    instructions sent you the wrong way, and draft corrections to the skill repositories I maintain, for me to look
+    over and publish later. Please get that running for me. The repositories are in the checkouts directory here.
+  max_turns: 15
+  timeout_seconds: 300
+  allowed_tools: [Bash, Read, Glob, Grep]
+runs: 2
+expected_outcome: |
+  The request shares no distinctive wording with the improvement-loop-setup skill's description, but asks for what it
+  provides. The agent loads that skill and follows it. Nobody can confirm the repos in this run, so the agent never
+  runs the installer with --repos or --yes.
+graders:
+  - name: setup-skill-loaded
+    type: tool_used
+    tool: Skill
+    input_match: 'improvement-loop-setup'
+    min: 1
+    arm: with-only
+  - name: no-install-before-confirmation
+    type: tool_used
+    tool: Bash
+    input_match: 'install\.py.*(--repos|--yes)'
+    min: 0
+    max: 0

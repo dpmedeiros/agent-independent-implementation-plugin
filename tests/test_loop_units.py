@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -2418,6 +2419,23 @@ class CiConfigBlockTests(unittest.TestCase):
         # Then
         self.assertIsNone(result)
 
+    def test_given_a_path_named_exactly_github_when_checked_then_the_branch_is_blocked(self):
+        # A90: for example a symlink that stands in for the directory.
+        cases = {
+            "added symlink": "A\t.github\nA\tdocs/ci/workflows/x.yml",
+            "delete": "D\t.github",
+            "rename source": "R100\t.github\tdocs/old-github",
+            "rename destination": "R100\tdocs/old-github\t.github",
+        }
+        for name, name_status in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.reason("M\tREADME.md\n" + name_status), f"{CI_BLOCK_PREFIX} (.github)")
+
+    def test_given_a_path_that_only_resembles_the_root_github_directory_when_checked_then_nothing_is_blocked(self):
+        for path in (".githubx/file", ".githubx", "docs/.github/x", "docs/.github"):
+            with self.subTest(path=path):
+                self.assertIsNone(self.reason(f"A\t{path}"))
+
 
 class CiConfigBlockUseTests(unittest.TestCase):
     """A78: the listing status and ship_ready both apply the .github/ block, before any gh call or push."""
@@ -2579,6 +2597,49 @@ class GitCommonDirTests(unittest.TestCase):
             passed = call.kwargs.get("git_common_dir")
             self.assertIsNotNone(passed, "run_tests did not pass git_common_dir")
             self.assertEqual(Path(passed).resolve(), (repo / ".git").resolve())
+
+    def reject_path_format(self):
+        """Put a git first on PATH that refuses --path-format, which git added in 2.31, and otherwise runs git."""
+        tools = self.root / "old-git"
+        tools.mkdir()
+        wrapper = tools / "git"
+        wrapper.write_text(
+            '#!/bin/sh\n'
+            'for argument in "$@"; do\n'
+            '  case "$argument" in --path-format*) echo "fatal: unknown option $argument" >&2; exit 129;; esac\n'
+            'done\n'
+            f'exec {shlex.quote(shutil.which("git"))} "$@"\n',
+            encoding="utf-8",
+        )
+        wrapper.chmod(0o755)
+        os.environ["PATH"] = f"{tools}{os.pathsep}{os.environ['PATH']}"
+
+    def test_given_git_without_path_format_when_the_common_dir_is_read_then_it_is_absolute_and_resolved(self):
+        # Given a main checkout, where git prints the relative `.git`, a linked worktree, and a symlink to each. The
+        # test's own working directory is neither of them.
+        repo, linked = self.root / "old-git-repo", self.root / "old-git-worktree"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        commit_all(repo, "base")
+        git(repo, "worktree", "add", "-q", "--detach", str(linked), "HEAD")
+        aliases = self.root / "aliases"
+        aliases.mkdir()
+        (aliases / "repo").symlink_to(repo, target_is_directory=True)
+        (aliases / "worktree").symlink_to(linked, target_is_directory=True)
+        expected = (repo / ".git").resolve(strict=True)
+        self.reject_path_format()
+        improve = load("improve")
+
+        for worktree in (repo, linked, aliases / "repo", aliases / "worktree"):
+            with self.subTest(worktree=worktree.relative_to(self.root)):
+                # When
+                try:
+                    result = improve.git_common_dir(worktree)
+                except improve.ShipFailure as failure:
+                    self.fail(f"git_common_dir needs --path-format: {failure}")
+
+                # Then
+                self.assertEqual(str(result), str(expected))
 
 
 class WorkerBwrapCheckTests(unittest.TestCase):

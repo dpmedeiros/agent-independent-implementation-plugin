@@ -681,14 +681,16 @@ def ship_test_environment(base: Mapping[str, str], tmp: Path, home: Path) -> dic
 
 
 def git_common_dir(worktree: Path) -> Path:
-    """Return the absolute common git directory of the user's repository, which the linked ship worktree points to.
+    """Return the absolute, resolved common git directory of the user's repository, which the linked ship worktree
+    points to.
 
-    This runs trusted git in the worktree git itself created, before any branch code runs.
+    This runs trusted git in the worktree git itself created, before any branch code runs. It avoids
+    `--path-format`, which needs git 2.31, so a relative answer is resolved against the worktree.
     """
-    result = common.git_output(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    result = common.git_output(worktree, "rev-parse", "--git-common-dir")
     if not result:
         raise ShipFailure("could not find the repository's git directory")
-    return Path(result)
+    return (Path(worktree) / result).resolve()
 
 
 def run_tests(run: ShipRun) -> None:
