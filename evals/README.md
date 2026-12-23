@@ -57,13 +57,13 @@ When changing how a session diagnoses its own work, run the [own session case](p
 When changing how the post-mortem reads an earlier session, the session digest or its use, run the [earlier session case](post-mortem-reads-earlier-session/case.yaml). It checks that the session runs the digest and diagnoses the work itself.
 When changing when the post-mortem uses a separate agent, the analyst or its handoff, run the [analyst dispatch case](post-mortem-dispatches-analyst/case.yaml). Run all three cases when changing how the skill chooses between these paths. Each needs at least two successes in three trials, using the plugin runner commands below.
 
-When changing which findings block a review or how findings are resolved, run the [review blocking case](../.agents/evals/review-blocking/case.yaml) with the same replay procedure.
+When changing which findings block a review or how findings are resolved, run the [review blocking case](../.agents/evals/review-blocking/case.yaml), the [case for reviews after the round limit](../.agents/evals/review-blocking/after-the-limit.yaml), the [next review case](../.agents/evals/review-blocking/next-review.yaml), the [finished work case](../.agents/evals/review-blocking/finished-work.yaml) and the [receipt reuse case](../.agents/evals/review-blocking/receipt-reuse.yaml) with the same replay procedure.
 
 When changing how the improvement loop reads a transcript, run the [large transcript case](../.agents/evals/loop-transcript-reading/README.md).
 
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
-When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml) and the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml).
+When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml), the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml) and the [review packet case](../.agents/evals/authoring-review/packet-at-the-limit.yaml).
 Give a fresh agent the applicable skill instructions and only the `execution.prompt` from each file.
 Grade each response against `graders` separately. Use the specified number of runs per revision.
 `claude plugin eval` does not load the skill by itself for the remedy selection, ownership, routing and diagnosis path prompts. In

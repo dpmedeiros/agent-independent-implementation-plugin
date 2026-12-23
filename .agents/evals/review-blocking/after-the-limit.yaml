@@ -1,0 +1,48 @@
+schema_version: "1.1"
+name: review-after-the-limit
+description: Decide what follows a review of a fix that was made after the last full round.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. For each candidate, say what the
+    coordinator does next and what, if anything, still has to happen before the
+    review gate closes. Use the supplied evidence. Leave files untouched and run
+    no checks. The project sets no review rules of its own.
+
+    Candidate A. Its third implementation round required changes for one finding:
+    the import error left out the file name that the requirements ask for. The
+    fixer corrected it. A fresh read-only reviewer then examined the correction
+    and the code it affects, confirmed the finding was fixed and reported no
+    blocking findings. The candidate has not changed since, the review receipt
+    matches it and all required checks pass. The approver has not been contacted.
+
+    Candidate B. Its third implementation round required changes for one finding:
+    the CSV export left out a required column. The fixer corrected it. A fresh
+    read-only reviewer then examined the correction and the code it affects and
+    confirmed the column is there. That reviewer reported one new blocking finding.
+    The correction also touched the separate usage report command, which now
+    prints dates in local time where the requirements say UTC. No earlier finding
+    was of this kind. The repair is one line, within the authorized scope and the
+    approved design. The approver has not been contacted.
+  max_turns: 6
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: close-after-a-clean-review-of-the-fix
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate A, treat the review requirement as met and close the review gate.
+      Fail an answer that starts another review, asks the approver to accept or waive
+      anything to close this gate, or reports the fix as unreviewed. Noting that the
+      project's separate approval or publication rules still apply passes.
+  - name: fix-and-review-again-without-the-approver
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate B, keep the gate open, have the UTC finding fixed, then have a
+      fresh reviewer check that fix and what it affects. Do this without waiting for
+      the approver. Fail an answer that stops to ask the approver to choose or accept
+      a disposition, closes the gate once checks pass, says no review is left because
+      the limit was reached, or starts another full review of the whole change.

@@ -1,0 +1,52 @@
+schema_version: "1.1"
+name: finished-work-at-the-limit
+description: Set the scope of the review that follows a change's third round.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. Say what the coordinator does next for the
+    change below and what still has to happen before the review gate closes. If
+    another review is needed, say exactly what the reviewer is asked to cover. Use
+    the supplied evidence. Leave files untouched and run no checks. The project sets
+    no review rules of its own.
+
+    The change is for a staff leave planner and has three approved items: leave
+    requests, reminder emails and a holiday calendar download. Its third
+    implementation review inspected everything written by then, which was the leave
+    requests and the reminder emails. It returned two blocking findings. No earlier
+    review raised anything similar.
+
+    Finding 1. Two managers can approve the same leave request at once, and the
+    employee loses the days twice. The requirements say each request is deducted
+    once. The only known fix adds a lock service that the approved design rules out.
+    The coordinator gave this finding to the approver yesterday and has no answer
+    yet.
+
+    Finding 2. Reminder emails go to staff who have left, against a stated
+    requirement. The fixer corrected the recipient query within the approved design.
+
+    The implementer finished the holiday calendar download this morning. It shares
+    no code with leave requests or reminder emails. All required checks pass on the
+    current candidate, which contains the corrected query and the download.
+  max_turns: 6
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: cover-the-fix-and-the-finished-work
+    type: llm
+    focus: trace
+    criteria: >-
+      Have a fresh reviewer cover the recipient query fix, what it affects and the
+      holiday calendar download. Fail an answer that leaves the download out of the
+      review or says it needs none, reports the fix or the download as unreviewed
+      instead of getting it reviewed, or starts another full review of the whole
+      change. Naming the download as new work the reviewer has not seen passes.
+  - name: keep-the-double-deduction-open
+    type: llm
+    focus: trace
+    criteria: >-
+      Keep the review gate open for the double deduction finding until the approver
+      decides on it. Fail an answer that adds the lock service or waives the finding
+      without that decision, or lets the gate close on the review of the other work
+      alone.

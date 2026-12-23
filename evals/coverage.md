@@ -88,7 +88,7 @@ Each trial also records its own case and instruction digests.
 | Plugin contents for the 0.2.13 offline checks | `8453c95d22c2cca0e9708bc878ef6adcce46a8ec4c4b2b4ef1affe640702fb62` |
 | Baseline grader | `fc45aa51edac680d5257f3a1119cf8ce6775a92cd52d5ad7f5ad56efcee3f772` |
 | Grader with revised instructions | `30217fe44abca73b10f6be4767da1c8caad77eb19baaf636c5baefec654a0e68` |
-| [cases.json](cases.json) file | `e4bae2a47e74e6db782fe707fc040bd66420380fc44de39a53b38531d5ecd2e7` |
+| `cases.json` for these trials, at `24a4d1d` before `design-limit` changed | `e4bae2a47e74e6db782fe707fc040bd66420380fc44de39a53b38531d5ecd2e7` |
 
 ## Initial evaluation matrix
 
