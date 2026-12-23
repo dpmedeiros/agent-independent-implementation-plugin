@@ -7,7 +7,7 @@ description: Use when starting any coding task, before the first edit to code, t
 
 ## Choose the task
 
-Read the authorized request or work record, governing requirements and project role rules before writing or assigning work. Apply the project's separate approval and publication rules. Recheck authorization before expanding scope. If you were not assigned a role, you are the [coordinator](#coordinator-boundary).
+Read the authorized request or work record, governing requirements and project role rules before writing or assigning work. Apply the project's separate approval and publication rules. A request to publish or release does not by itself authorize merging pull requests the user has not approved for merging. Name the pull requests you would merge and get the user's approval before merging any of them, even after independent review and CI pass or the user waives a blocked check, unless the user or a standing user or project instruction already covers those merges. Recheck authorization before expanding scope. If you were not assigned a role, you are the [coordinator](#coordinator-boundary).
 
 - **Coding.** Follow the [implementation and fix procedure](references/implement-behavior.md). Each writer reads the [coding standards](references/implement-behavior.md#coding-standards) before editing. Assess [independent acceptance coverage](references/acceptance-testing.md#determine-applicability) before production implementation.
 - **Delegated design.** Follow the [design procedure](references/delegate-design.md).
