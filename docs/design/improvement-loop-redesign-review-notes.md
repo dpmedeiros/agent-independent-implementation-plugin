@@ -5,6 +5,12 @@ blocking findings. It left these notes for whoever builds each release. They are
 ones that touch your release, and record what you chose in the design. "The Fn fix" refers to that review's findings,
 which the design already resolves.
 
+**Settled in Release 1:** note 8, note 9, and from note 10 the `instruction-text` wording and `change.shown`. The design's
+[Choices made while building Release 1](improvement-loop-redesign.md#choices-made-while-building-release-1) records
+them. The others belong to later releases: 2, 3, 4, 6, 7 and note 10's O7 entry to Release 4, 1 and note 10's `--commit` line to
+Release 5, and 5 to
+Release 6.
+
 1. **Unknown checks at the interactive prompt (§5.2 `ship <id>`, §8.7).**
    - "A check that errors counts as protected" is stated only for `--commit`. The interactive prompt prints the diff "for a protected fix".
    - With `protected: null` and a check that errors again, an implementer could ask `[y/N]` without showing the diff. For user-approved merges, the protected guard is "loop alone".

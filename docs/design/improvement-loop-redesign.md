@@ -2,7 +2,8 @@
 
 **Status: approved.** Approved at revision 3, on 2026-12-23, with the answers to O1 to O7 ([16.2](#162-decisions));
 revision 4 applies those answers and the passing review's notes, and revision 5 the fixes from the review of
-revision 4. 0.2.81 merged as d3a30f2 (pull request 67) and is published in the marketplace, so a new session may
+revision 4. Revision 6 settles the review notes that touch Release 1 and records
+[the choices made while building it](#choices-made-while-building-release-1). 0.2.81 merged as d3a30f2 (pull request 67) and is published in the marketplace, so a new session may
 start Release 1 ([Prerequisites](#prerequisites)). Later gates still apply,
 including the prototype gate before Release 8. The approval covers the design only: each release's commits, pushes,
 merges and publishing still need the maintainer's authorization.
@@ -482,7 +483,7 @@ held by a `cleanup`, it waits up to five seconds for it instead of exiting 3.
 | `review [<session>]` | Sweeps, runs revisions, settles in-flight fixes ([8.9](#89-settling)), then reviews in the foreground, one line per session: without `<session>`, every session that qualifies under [7.2](#72-qualification) without the idle wait; with it, that session's new work even without commits. After each review, moves new fixes as far as their repo's setting allows, as `--auto` does, and ships approved fixes. Works while paused. Ctrl+C kills the running review's process group (0.2.81's `kill_process_group`) and stops. | 3 when the run lock is held, worded from the lock file. 2: unknown session, agent session. 1: a review failed. |
 | `review --dry-run` | Lists each candidate session: project, last activity, repos with qualifying commits, commits by `user`, `model` and `other`, and "would review" or the skip reason. Lists unreadable sessions with the reason. | 0. Allowed in an agent session. |
 | `review --auto` | The timer's entry. Exits 0 at once, silently, if paused or if the run lock is held. Otherwise, in order: sweep; marketplace changes ([8.10](#810-marketplace-changes)); revisions; settling; selection and reviews of idle sessions, checking the pause flag before each; after each review, moving new fixes as far as their repo's setting allows; upgrades last ([8.8](#88-after-the-merge-pin-and-upgrade)). | 0 when done or skipped. 1 when a step failed (also logged). Never 3. |
-| `show <id>` | Prints the item: label, state, reason and detail, repo, sessions with project and date, the review's summary under `Written by the review agent (untrusted)`, any question and choices, the change (commit, check, tests, protected path, gate verdict, pull request) with `git diff <base>...<head>` (since the merge base; the base is `refs/remotes/origin/<default>`, or `refs/heads/<default>` for a `local` repo), the replies and their origin, and (from Release 5) the line `Improvement-Loop-Item: <token>` for a pull request of the user's own. Outside an agent session, printing a change's diff records `change.shown` at that head ([8.7](#87-merge-guards)). `--json` prints the stored item. | 2: unknown id. Allowed in an agent session. |
+| `show <id>` | Prints the item: label, state, reason and detail, repo, sessions with project and date, the review's summary under `Written by the review agent (untrusted)`, any question and choices, the change (commit, check, tests, protected path, gate verdict, pull request) with `git diff <base>...<head>` (since the merge base; the base is `refs/remotes/origin/<default>`, or `refs/heads/<default>` for a `local` repo), the replies and their origin, and (from Release 5) the line `Improvement-Loop-Item: <token>` for a pull request of the user's own. From Release 5, printing a change's diff outside an agent session records `change.shown` at that head ([8.7](#87-merge-guards)); until then `show` records nothing but the results of a check that was due ([6.6](#66-reconciling-and-migrating)). `--json` prints the stored item. | 2: unknown id. Allowed in an agent session. |
 | `ship` | Sweeps and settles in-flight fixes, then lists every fix in `waiting` that can ship (not `marketplace-moved`) with its commit, marking protected ones, and asks `Ship these N fixes? [y/N]`. On `y`, records an approval for each commit shown and ships them in turn. A protected fix, whose diff this list doesn't show, gets an approval with scope `pull-request` ([8.6](#86-exact-commit-approval)): it stops once its pull request is open, as in 0.2.81, and waits as `pull-request-open` until `ship <id>` merges it (O2). | 2: no terminal (use `ship <id> --commit`), agent session, missing tools or sandbox (0.2.81's `EXIT_MISSING_TOOLS`). 3: run lock held; the approvals are saved and the holder ships them. 1: a fix failed. |
 | `ship <id>` | Shows the fix's commit, repo and any protected path, and asks `Ship #7 (api, 3f2a91c)? [y/N]`; for a protected fix it prints the diff first, recording `change.shown` (O2). With `--commit SHA` it doesn't ask, and refuses unless SHA is a prefix of the fix's current commit and, for a protected fix (its check runs first if missing, and a check that errors counts as protected), unless `change.shown` is at that commit; both are checked before any approval is recorded. A fix to this plugin's own loop files stops once its pull request is open, for the user to merge on GitHub (O2). Records the approval, then ships ([8.4](#84-ship-steps)); a hold, pending checks or GitHub's refusal leave it approved with the reason, for a later run. `--detach` records the approval, starts the ship detached (as 0.2.81's `start_worker_if_queued` does), logging to `logs/ship-<time>.log`, and returns. | 2: unknown id, not a fix, commit changed (`fix #7 changed since you looked; run improve show 7`), no terminal and no `--commit`, a protected fix whose diff wasn't shown at that commit (`fix #7 changes a protected path; run improve show 7 first`), agent session. 3: run lock held (approval saved). 1: a step failed. 0 otherwise, including "approved, held until 18:00". |
 | `answer <id> <reply>` | For a question with choices, `reply` must be one of them and the choice applies at once; a `yes` that clones a repo ([8.3](#83-git-and-network)) or updates a folder does that in this command, holding the question's claim ([6.8](#68-locks)) throughout. For a finding, a fix or a review's question, `reply` is an instruction: it is saved with its origin (`terminal`, or `agent-session` when `CLAUDECODE` is set), the approval is cleared, and the item moves to `revising`. Without the timer it prints `run improve review to apply it now`. | 2: unknown id, a reply that isn't a listed choice, a choice question in an agent session, a question another answer is working on (`question #9 is already being answered`). 1: the clone or update failed (the question stays open). |
@@ -655,7 +656,7 @@ from `config.toml`, and plugin names that passed `^[a-z0-9][a-z0-9._-]{0,63}$`.
 | --- | --- |
 | `generation` | Increases with every write; the mod redraws when it changes |
 | `running` | `null`, or the run lock's holder: `what` is `review`, `ship` or `cleanup` ([6.8](#68-locks)); `started_by` is `timer`, `session-end` or `user`; `repo` is the key being worked on, or `null`. Cleared by any command that finds the run lock free |
-| `items` | Listed items only (states in [6.7](#67-transitions-and-rules)); `label` is `finding`, `fix`, `approval` or `question`; `reason` is a code from the table below; `head` is the fix's commit or `null`; `protected` says a protected path is changed, or is `null` until checked ([6.5](#65-from-notes-to-items)); `github_only` says the change touches this plugin's own loop files, which only GitHub merges (O2): it is set with the check, from 0.2.81's guard-hook and loop's-own-file reasons until Release 4 and from the "This plugin itself" group of [8.7](#87-merge-guards) after, and stored as `change.check.github_only`; `via_agent` says the last instruction came from an agent session; `pr` is `null` or `{"number": 41, "by_loop": true}`. A migrated item has no sessions: `project` is its repo key and `date` its head commit's date |
+| `items` | Listed items only (states in [6.7](#67-transitions-and-rules)); `label` is `finding`, `fix`, `approval` or `question`; `reason` is a code from the table below; `head` is the fix's commit or `null`; `protected` says a protected path is changed, or is `null` until checked ([6.5](#65-from-notes-to-items)); `github_only` says the change touches this plugin's own loop files, which only GitHub merges (O2): it is set with the check, from 0.2.81's guard-hook and loop's-own-file reasons until Release 4 and from the "This plugin itself" group of [8.7](#87-merge-guards) after, computed over every changed path rather than from the stored reason, which names only the first match, and stored as `change.check.github_only`; `via_agent` says the last instruction came from an agent session; `pr` is `null` or `{"number": 41, "by_loop": true}`. A migrated item has no sessions: `project` is its repo key and `date` its head commit's date |
 | `upgrades` | Upgrades in the last 7 days; `version` passed `^\d+(\.\d+){0,3}$` or the entry is dropped |
 | `finished` | Sessions whose review ended in the last 7 days, with the items it touched |
 | `warnings` | `unreadable_sessions` ([7.7](#77-unreadable-sessions)). `failed_runs`: in Releases 1 and 2, 0.2.81's count of `queue/failed/` (`common.failed_run_count`); from Release 3, `failed` notes in the last 24 hours. `skipped_repos`: in Releases 1 and 2, 0.2.81's `skipped.json` count (`common.skipped_count`); from Release 3, repos the last run couldn't use. `messages`: codes `timer-needed` (Release 3's one-time notice), `timer-outdated`, `transcript-format`, `claude-unavailable-from-timer`, `push-credentials`, `repo-unreadable` ([6.6](#66-reconciling-and-migrating)) |
@@ -666,7 +667,7 @@ the mod's pane, sanitized (P6).
 
 | State | Codes and their texts |
 | --- | --- |
-| `waiting` | `ready-to-ship` ready to ship; `pull-request-open` pull request open; `protected-path` changes a protected path; `instruction-text` changes a plugin's instructions; `gate-changes-requested` the separate review asked for changes; `revised` revised; needs your OK; `commit-changed` changed since your OK; `rebase-conflict` conflicts with the default branch; `checks-failed` checks failed; `no-tests-ran` no tests ran; `github-blocked` GitHub won't merge it yet; `push-failed` push failed; `marketplace-moved` the marketplace moved this plugin |
+| `waiting` | `ready-to-ship` ready to ship; `pull-request-open` pull request open; `protected-path` changes a protected path; `instruction-text` changes a plugin's or skill's instructions; `gate-changes-requested` the separate review asked for changes; `revised` revised; needs your OK; `commit-changed` changed since your OK; `rebase-conflict` conflicts with the default branch; `checks-failed` checks failed; `no-tests-ran` no tests ran; `github-blocked` GitHub won't merge it yet; `push-failed` push failed; `marketplace-moved` the marketplace moved this plugin |
 | `approved` | `github-blocked`; `waiting-for-checks` waiting for checks; `held` held by the repo's hold window |
 | `shipping` | `waiting-for-checks`; `held` |
 | `blocked` | `privacy` contains private text; `ci-config` changes `.github/`; `no-github-repo` no GitHub repo: apply it yourself |
@@ -785,7 +786,8 @@ clone only with the branch of an item being revised. One item has one branch.
 ### 6.6 Reconciling and migrating
 
 `loop/state.py` loads state for every command and for the worker, under the state lock. Loading does three things,
-all local (one `git for-each-ref` per configured repo, no network):
+all local and without network. Per configured repo it runs one `git for-each-ref`, a `git rev-parse` of the base,
+and a `git rev-list --count` per quarantine ref:
 
 - **Refusing newer state.** When `state.json`'s `schema` is higher than this code knows, it reads and writes
   nothing: a user's command exits 2 with `the loop was updated by a newer plugin version; run improve from a
@@ -931,7 +933,9 @@ Rules the diagram doesn't show:
   question exits 2 while it is held; a killed answer's claim ends with its process.
 - **The state lock** (`state.lock`, new) guards `config.toml`, `state.json` and `status.json`. Every writer takes
   it, loads, changes, writes with `write_atomically` and releases it. It is held only for local work: file reads and
-  writes, `git for-each-ref`, and the worker's `git update-ref --stdin` transactions ([6.5](#65-from-notes-to-items)).
+  writes, the local git reads of [6.6](#66-reconciling-and-migrating) (`for-each-ref`, the base `rev-parse`, a
+  `rev-list --count` per ref), and the worker's `git update-ref --stdin` transactions
+  ([6.5](#65-from-notes-to-items)).
   Never for a network call, a model run or the privacy checks.
 - Lock order is always the run lock then the state lock, so they can't deadlock. A long run never keeps a copy of
   `state.json` across a step: it reloads before each change, so a dismissal made meanwhile isn't overwritten.
@@ -1699,6 +1703,89 @@ branch; 0.3.0 for Release 1 is a suggestion. Acceptance criteria name the requir
     matches [6.3](#63-statusjson-and-improve---json) (P6); the hook prints its fixed line without `status.json`;
     the help lists only Release 1's lines (D6).
 - **Verify first.** 0.2.81 is merged ([Prerequisites](#prerequisites)).
+
+#### Choices made while building Release 1
+
+These settle the review notes that touch Release 1 (8, 9 and the parts of 10 about `instruction-text` and
+`change.shown`) and the points the sections above leave open. Where one narrows a rule above, it says why.
+
+**Items and refs**
+
+- **R1-1. A dismissed item keeps its `change`** until it reopens, so a ref a 0.2.81 worker puts back still belongs to
+  it and is swept again. Reopening through `same_as` clears `change`, `approval`, `pr` and `delivery`, keeps the
+  replies, and deletes the old quarantine ref in the same `update-ref` transaction if no sweep has done it yet.
+- **R1-2. An `open` item may briefly name a change.** When the loop's pull request closes unmerged, ship records
+  `open` before its cleanup and leaves `change` in place, so a concurrent load doesn't take the ref for a new fix. The
+  next load that finds the ref gone, with no `published.json` entry, clears `change`.
+- **R1-3. A failed push goes back to `ready-to-ship`.** A load during a ship can see the pending `published.json`
+  entry and record `pull-request-open`. If the push then fails, the entry goes away, so a load that finds
+  `pull-request-open`, no entry and the ref still ahead of the base sets the reason its check gives.
+- **R1-4. A check never hides a more useful reason.** It always sets `protected` and `github_only`. It replaces the
+  reason `ready-to-ship` with `protected-path`, but keeps `pull-request-open` and `commit-changed`. It moves an item to
+  `blocked` unless its branch has a `published.json` entry, because that branch has already left the machine. A
+  blocked item's `protected` and `github_only` stay `null`: the later checks didn't run.
+- **R1-5. `github_only` covers every changed path** (note 8), both sides of a rename included.
+- **R1-6. A migrated item's summary** is its head commit's subject. One that reconciliation finds later has
+  `prepared outside the item list`, as [6.6](#66-reconciling-and-migrating) says.
+- **R1-7. New fixes always start in `waiting`.** Nothing reads `ship` before Release 5, so a hand-edited `pr` or
+  `merge` has no effect.
+- **R1-8. An item whose repo was removed from `config.toml` by hand** stays as it is, and can be dismissed.
+
+**Ship**
+
+- **R1-9. Ship records the pull request as soon as it is open** (`pull-request-open`, with `pr`), then the merge, then
+  the pin, so a stop at any point leaves the item telling the truth. A dismissed item stays `dismissed` whatever ship
+  records.
+- **R1-10. A dismissal stops a ship before the push, the pull request and the merge, not after the merge.**
+  [6.8](#68-locks) lists the pin too. In Releases 1 to 4 a merged fix with no pin would fail again on every later
+  `improve ship`, and [6.7](#67-transitions-and-rules) lets the user dismiss a merged item only to add a reason.
+- **R1-11. A merged fix whose quarantine ref has moved on** (0.2.81's `kept: local commits after the merged PR`) isn't
+  recorded as `done`. Its item stays listed as `commit-changed`, because those commits haven't shipped.
+- **R1-12. The lock message stays 0.2.81's** (`worker running (pid N); try again later ...`) until Release 3, which owns
+  the new text. Ship already waits up to five seconds when the holder is a `cleanup`.
+
+**State, status and locks**
+
+- **R1-13. `status.json` and `state.json` are written only when their content changes**, so `generation` means a
+  change. `running` comes from `worker.lock`: the holder writes its line after it takes the lock and empties the file
+  before it lets go. A command tests the lock only when the file isn't empty, because a test briefly takes the lock
+  and could turn away a worker that is starting. If the test finds it free, the command empties the file.
+- **R1-14. `running.repo` is `null`** in Release 1: one review covers every configured repo. `paused` is `false` and
+  `upgrades` is empty until the releases that build them.
+- **R1-15. `finished` is read from `notes.jsonl`**: each session's last note in the past 7 days that isn't `failed`.
+- **R1-16. A `state.json` that doesn't parse is never overwritten.** The command exits 2 and names the file; the user
+  moves it away to rebuild the list. The worker logs it and exits before it runs Claude. A `config.toml` that doesn't
+  parse, or that the writer can't represent, is handled the same way.
+- **R1-17. The bare listing takes the run lock only when a dismissed item still has a ref**, and starts the worker for
+  queued sessions only after such a sweep, which could have turned a worker away. A plain `improve` therefore never
+  starts a review, in an agent session or outside one.
+- **R1-18. The recheck after a run releases the lock runs once.** A ref git refuses to delete can't make it loop.
+
+**Reviews**
+
+- **R1-19. `run` is the only new field the worker adds to a note.** Release 2's selector is what knows
+  `reviewed_through` and `commits`.
+- **R1-20. A branch no accepted finding names is dropped**, as [6.5](#65-from-notes-to-items) says, and that includes the
+  branches of a run with no valid note. 0.2.81 imported those. Two findings that name one branch both lose it.
+- **R1-21. The prompt doesn't ask for `findings` or `same_as` yet** ([9.2](#92-changes-to-promptmd), Release 3). The
+  worker accepts them from Release 1. Until then repeated problems make separate items.
+- **R1-22. A session's `project`** is the key of the configured repo that shares the `cwd`'s common git directory, so
+  a linked worktree counts as its repo. Its date is the UTC date the session was queued.
+
+**Commands, install and hook**
+
+- **R1-23. The help's text for Release 1** drops what isn't true yet: `dismiss` says the reason is kept with the item,
+  not that later reviews read it, and `ship` describes 0.2.81's behavior.
+- **R1-24. The installer merges, so it can't remove a repo.** It shows every repo the loop will be able to change, the
+  ones already configured included, and refuses a directory name that collides with one of them. Until Release 4 the
+  guide says to remove a repo by editing `repos`.
+- **R1-25. The `SessionStart` message** counts approvals, findings and questions from `status.json`, then adds 0.2.81's
+  failed-run and skipped-repo texts and a fixed line for `repo-unreadable`.
+- **R1-26. `improve` refuses a temporary state directory** and an unsupported platform with exit 2.
+- **R1-27. A configured repo with no `origin/main` lists `repo-unreadable` for good in Releases 1 to 3** (note 9).
+  0.2.81 ignored such repos silently. The guide says so.
+- **R1-28. The listing checks move to `loop/checks.py`**, so the worker and `improve` can share them without importing
+  each other.
 
 ### Release 2: session selection, read-only
 
