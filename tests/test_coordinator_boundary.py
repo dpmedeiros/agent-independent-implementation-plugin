@@ -158,7 +158,11 @@ ROUTINE_COMMANDS = {
     "build outputs": r"\bbuild\b[^.]{0,30}\boutputs?\b|\boutputs?\b[^.]{0,30}\bbuild\b",
 }
 INSTRUCTION_FILES = r"\binstruction files?\b"
-# The rerun of a failing command: the authorization condition and the time limit.
+# The rerun of a failing command: its two conditions and the time limit.
+SAFE_RERUN = (
+    r"\bread-only\b|\bidempotent\b|\bside[- ]effect[- ]free\b|\b(?:no|without) side[- ]effects?\b"
+    r"|\bsafe to (?:repeat|re-?run|run again)\b"
+)
 AUTHORIZATION = r"\bauthori[sz]\w*"
 CONDITION_WORD = r"\b(?:only|if|unless|provided|as long as|when|where)\b"
 RERUN_LIMIT = {
@@ -669,10 +673,15 @@ class CoordinatorBoundarySectionTests(TextAssertions):
         self.assertRegex(self.rerun_paragraph(), re.compile(r"\bcoordinator\b", re.IGNORECASE),
                          "the rerun paragraph never says the coordinator")
 
+    def assert_rerun_is_conditional_on(self, term, what):
+        self.assertTrue(sentences_with(self.rerun_paragraph(), CONDITION_WORD + r"[^.]*(?:" + term + ")"),
+                        f"no sentence in the rerun paragraph makes the rerun conditional on {what}")
+
+    def test_rerun_is_conditional_on_a_read_only_or_idempotent_check(self):
+        self.assert_rerun_is_conditional_on(SAFE_RERUN, "the command being a read-only or idempotent check")
+
     def test_rerun_is_conditional_on_authorization(self):
-        condition = re.compile(CONDITION_WORD + r"[^.]*" + AUTHORIZATION, re.IGNORECASE)
-        self.assertTrue([text for text in sentences(self.rerun_paragraph()) if condition.search(text)],
-                        "no sentence in the rerun paragraph makes the rerun conditional on authorization")
+        self.assert_rerun_is_conditional_on(AUTHORIZATION, "authorization")
 
     def test_section_links_the_fix_procedure_from_one_sentence(self):
         linking = [text for text in sentences(self.boundary()) if links_the_fix_procedure(text)]
