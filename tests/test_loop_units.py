@@ -3,6 +3,7 @@ import contextlib
 from datetime import datetime, timedelta, timezone
 import fcntl
 import importlib
+import io
 import json
 import os
 from pathlib import Path
@@ -43,6 +44,9 @@ def isolated_environment(test_case, home, **overrides):
     test_case.addCleanup(patcher.stop)
     if "XDG_STATE_HOME" not in overrides:
         os.environ.pop("XDG_STATE_HOME", None)
+    # A85: improve ship refuses inside an agent session, and this suite may itself run in one.
+    if "CLAUDECODE" not in overrides:
+        os.environ.pop("CLAUDECODE", None)
 
 
 def make_temp_dir(test_case):
@@ -1126,6 +1130,14 @@ class ClaudeArgumentsTests(unittest.TestCase):
         return load("worker").claude_arguments("the prompt text", self.run_dir, self.MODEL, self.MARKETPLACE)
 
     def test_given_a_run_dir_when_arguments_are_built_then_they_use_dont_ask_mode_with_sandbox_settings(self):
+        # Given HOME names the user's home through a symlink (A81 resolves it).
+        real_home = self.root / "real-home"
+        real_home.mkdir()
+        linked_home = self.root / "linked-home"
+        linked_home.symlink_to(real_home, target_is_directory=True)
+        os.environ["HOME"] = str(linked_home)
+        home = str(real_home.resolve()).lstrip("/")
+
         # When
         result = self.arguments()
 
@@ -1136,6 +1148,11 @@ class ClaudeArgumentsTests(unittest.TestCase):
         self.assertEqual(len(settings), 1, settings)
         document = json.loads(settings[0])
         allow = document.get("permissions", {}).pop("allow", None)
+        deny = document.get("permissions", {}).pop("deny", None)
+        self.assertCountEqual(deny or [], [
+            f"Read(//{home}/.ssh/**)", f"Read(//{home}/.config/gh/**)", f"Read(//{home}/.git-credentials)",
+            f"Read(//{home}/.netrc)", f"Read(//{home}/.config/git/credentials)", f"Read(//{home}/.aws/**)",
+        ])
         expected = {
             "sandbox": {"enabled": True, "autoAllowBashIfSandboxed": True, "allowUnsandboxedCommands": False},
             "permissions": {},
@@ -2363,6 +2380,353 @@ class ControlNestingTests(unittest.TestCase):
 
                 # Then
                 self.assertLessEqual(depth, 2)
+
+
+CI_BLOCK_PREFIX = "blocked: changes CI configuration under .github/"
+
+
+class CiConfigBlockTests(unittest.TestCase):
+    """A78: privacy.ci_block_reason(changed: list[tuple[str, str]]) -> str | None, the listing status
+    `blocked: changes CI configuration under .github/ (<path>)`, or None."""
+
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def reason(self, name_status):
+        privacy = load("privacy")
+        return privacy.ci_block_reason(privacy.parse_name_status(name_status))
+
+    def test_given_a_change_under_github_when_checked_then_the_branch_is_blocked_naming_the_path(self):
+        cases = {
+            "add": ("A\t.github/workflows/new.yml", ".github/workflows/new.yml"),
+            "modify": ("M\t.github/workflows/offline.yml", ".github/workflows/offline.yml"),
+            "delete": ("D\t.github/dependabot.yml", ".github/dependabot.yml"),
+            "rename source": ("R100\t.github/workflows/old.yml\tdocs/old-workflow.yml", ".github/workflows/old.yml"),
+        }
+        for name, (name_status, path) in cases.items():
+            with self.subTest(case=name):
+                # When
+                result = self.reason("M\tREADME.md\n" + name_status)
+
+                # Then
+                self.assertEqual(result, f"{CI_BLOCK_PREFIX} ({path})")
+
+    def test_given_changes_outside_github_when_checked_then_nothing_is_blocked(self):
+        # When
+        result = self.reason("M\tdocs/github.md\nA\tdocs/workflows/ci.yml\nM\tREADME.md")
+
+        # Then
+        self.assertIsNone(result)
+
+
+class CiConfigBlockUseTests(unittest.TestCase):
+    """A78: the listing status and ship_ready both apply the .github/ block, before any gh call or push."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        self.state = self.root / "xdg" / "improvement-loop"
+        self.state.mkdir(parents=True)
+        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"))
+        self.repo = self.root / "sample-repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        (self.repo / "README.md").write_text("base\n", encoding="utf-8")
+        commit_all(self.repo, "base")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def quarantine_change(self, relative, suffix):
+        """Commit a change to one path on a side branch and keep it only as the quarantine ref for suffix."""
+        git(self.repo, "checkout", "-q", "-b", f"work-{suffix}", "origin/main")
+        path = self.repo / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("name: sample\n", encoding="utf-8")
+        commit_all(self.repo, f"Change {relative}")
+        git(self.repo, "update-ref", f"refs/improvement-loop/quarantine/sample-repo/{suffix}", "HEAD")
+        git(self.repo, "checkout", "-q", "main")
+        return f"auto-improve/{suffix}"
+
+    def test_given_a_quarantined_branch_when_its_status_is_listed_then_only_a_github_change_is_blocked(self):
+        cases = (
+            (".github/workflows/ci.yml", f"{CI_BLOCK_PREFIX} (.github/workflows/ci.yml)"),
+            ("docs/github.md", "ready"),
+        )
+        for index, (relative, expected) in enumerate(cases):
+            with self.subTest(path=relative):
+                # Given
+                branch = self.quarantine_change(relative, f"case-{index}")
+
+                # When
+                result = load("improve").branch_status(self.repo, branch)
+
+                # Then
+                self.assertEqual(result, expected)
+
+    def test_given_a_github_change_when_shipped_then_it_is_refused_before_any_gh_call_or_push(self):
+        # Given
+        branch = self.quarantine_change(".github/workflows/ci.yml", "ci-change")
+        improve = load("improve")
+        untouched = mock.Mock(side_effect=AssertionError("must not run for a blocked branch"))
+
+        # When
+        with mock.patch.object(improve, "pull_requests", untouched), \
+                mock.patch.object(improve, "import_and_prepare", untouched), \
+                mock.patch.object(improve, "open_pull_request", untouched):
+            with self.assertRaises(improve.ShipFailure) as raised:
+                improve.ship_ready(self.repo, branch, self.root / "marketplace")
+
+        # Then
+        self.assertIn(f"{CI_BLOCK_PREFIX} (.github/workflows/ci.yml)", str(raised.exception))
+        untouched.assert_not_called()
+
+
+class AgentDefinitionReasonTests(unittest.TestCase):
+    """A79: privacy.path_reason returns `changes an agent definition <path>` under agents/ or codex/agents/."""
+
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def test_given_an_agent_definition_path_when_checked_then_it_needs_a_manual_merge(self):
+        for path in ("agents/x.md", "codex/agents/x.toml"):
+            with self.subTest(path=path):
+                # When
+                result = load("privacy").path_reason("M", path)
+
+                # Then
+                self.assertEqual(result, f"changes an agent definition {path}")
+
+    def test_given_a_path_that_only_resembles_an_agent_directory_when_checked_then_no_reason_is_returned(self):
+        for path in ("docs/agents/x.md", "agentsx/y.md", "codex/agents.md"):
+            with self.subTest(path=path):
+                # When
+                result = load("privacy").path_reason("M", path)
+
+                # Then
+                self.assertIsNone(result)
+
+
+class GitCommonDirTests(unittest.TestCase):
+    """A80: sandboxed_command(..., git_common_dir=<path>) adds a read-only bind of the resolved common git dir on
+    Linux, after the system directories and before the write binds; improve.run_tests passes it through."""
+
+    COMMAND = ["python3", "-B", "-m", "unittest"]
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        run = self.root / "state" / "ship-tmp" / "run-1"
+        self.worktree, self.tmp, self.home = run / "worktree", run / "tmp", run / "home"
+        self.profile = self.root / "ship-tests.sb"
+
+    def test_given_a_common_git_dir_when_wrapped_on_linux_then_it_is_bound_read_only_between_system_and_writes(self):
+        # Given a common dir named through a symlink.
+        common_dir = self.root / "user-repo" / ".git"
+        common_dir.mkdir(parents=True)
+        linked = self.root / "linked-git"
+        linked.symlink_to(common_dir, target_is_directory=True)
+        resolved = str(common_dir.resolve())
+
+        # When
+        with system_directories({"/usr": "dir", "/etc": "dir", "/bin": "link:usr/bin"}):
+            result = load("improve").sandboxed_command("linux", list(self.COMMAND), self.worktree, self.tmp,
+                                                       self.home, self.root, self.profile, git_common_dir=linked)
+
+        # Then
+        options, command = parse_bwrap(result)
+        self.assertEqual(command, self.COMMAND)
+        position = options.index(("--ro-bind", resolved, resolved))
+        system = [index for index, option in enumerate(options)
+                  if option[0] == "--symlink" or (option[0] == "--ro-bind" and option[1] in SYSTEM_DIRECTORIES)]
+        binds = [index for index, option in enumerate(options) if option[0] == "--bind"]
+        self.assertLess(max(system), position)
+        # A87: after the --tmpfs /tmp pair, so a common dir under /tmp isn't hidden by the tmpfs.
+        self.assertLess(options.index(("--tmpfs", "/tmp")), position)
+        self.assertLess(position, min(binds))
+
+    def test_given_a_common_git_dir_when_wrapped_on_macos_then_the_command_is_unchanged(self):
+        # Given
+        improve = load("improve")
+        arguments = ("darwin", list(self.COMMAND), self.worktree, self.tmp, self.home, self.root, self.profile)
+
+        # When
+        with_dir = improve.sandboxed_command(*arguments, git_common_dir=self.root / "user-repo" / ".git")
+
+        # Then
+        self.assertEqual(with_dir, improve.sandboxed_command(*arguments))
+
+    def test_given_a_linked_ship_worktree_when_tests_run_then_its_common_git_dir_reaches_the_sandbox(self):
+        # Given a user repo and a linked worktree of it, as ship creates.
+        repo = self.root / "user-repo"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        (repo / "tests").mkdir()
+        (repo / "tests" / "test_sample.py").write_text("", encoding="utf-8")
+        commit_all(repo, "base")
+        self.worktree.parent.mkdir(parents=True)
+        git(repo, "worktree", "add", "-q", "--detach", str(self.worktree), "HEAD")
+        self.tmp.mkdir()
+        self.home.mkdir()
+        improve = load("improve")
+        builder = mock.Mock(return_value=["true"])
+
+        # When
+        with mock.patch.object(improve, "sandboxed_command", builder), \
+                mock.patch.object(improve, "run_test_command", mock.Mock()):
+            improve.run_tests(improve.ShipRun(self.worktree, self.tmp, self.home))
+
+        # Then
+        self.assertTrue(builder.call_args_list)
+        for call in builder.call_args_list:
+            passed = call.kwargs.get("git_common_dir")
+            self.assertIsNotNone(passed, "run_tests did not pass git_common_dir")
+            self.assertEqual(Path(passed).resolve(), (repo / ".git").resolve())
+
+
+class WorkerBwrapCheckTests(unittest.TestCase):
+    """A82: on Linux, before running an item, the worker runs `bwrap --ro-bind / / true`; a failure refuses the item
+    with `sandbox not working: bwrap failed (<first stderr line>)` and never starts claude."""
+
+    SESSION = "session-82"
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        self.state = self.root / "xdg" / "improvement-loop"
+        self.state.mkdir(parents=True)
+        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"))
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.record = self.root / "bwrap-argv.txt"
+        os.environ["PATH"] = f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"
+        os.environ["BWRAP_RECORD"] = str(self.record)
+        socat = self.bin / "socat"
+        socat.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        socat.chmod(0o755)
+
+    def stub_bwrap(self, exit_code):
+        tool = self.bin / "bwrap"
+        tool.write_text(
+            '#!/bin/sh\n'
+            'printf \'%s\\n\' "$@" > "$BWRAP_RECORD"\n'
+            'printf \'%s\\n\' "bwrap: setting up uid map: Permission denied" "second line" >&2\n'
+            f'exit {exit_code}\n',
+            encoding="utf-8",
+        )
+        tool.chmod(0o755)
+
+    def run_item(self, worker, run_claude):
+        item = {"session_id": self.SESSION, "transcript_path": str(self.root / "t.jsonl"), "cwd": str(self.root),
+                "reason": "exit", "queued_at": "2026-12-22T10:00:00+00:00"}
+        config = {"repos": [], "marketplace": str(self.root / "marketplace")}
+        worker.prepare_state(self.state)
+        with mock.patch.object(sys, "platform", "linux"), \
+                mock.patch.object(worker, "run_claude", run_claude), \
+                mock.patch.object(worker, "prepare_clones", mock.Mock(return_value=mock.Mock(clones=[]))), \
+                mock.patch.object(worker, "build_prompt", mock.Mock(return_value="prompt")), \
+                mock.patch.object(worker, "import_branches", mock.Mock()):
+            return worker.run_item(item, self.SESSION, config, self.state, None)
+
+    def notes(self):
+        path = self.state / "notes.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def test_given_a_bwrap_that_fails_when_an_item_runs_then_it_is_refused_and_claude_never_starts(self):
+        # Given
+        self.stub_bwrap(1)
+        worker = load("worker")
+        run_claude = mock.Mock(return_value=0)
+
+        # When
+        result = self.run_item(worker, run_claude)
+
+        # Then
+        self.assertFalse(result)
+        run_claude.assert_not_called()
+        self.assertEqual(self.record.read_text(encoding="utf-8").splitlines(), ["--ro-bind", "/", "/", "true"])
+        causes = [note.get("cause") for note in self.notes() if note.get("session") == self.SESSION]
+        self.assertEqual(causes, ["sandbox not working: bwrap failed (bwrap: setting up uid map: Permission denied)"])
+
+    def test_given_a_bwrap_that_works_when_an_item_runs_then_the_worker_proceeds_to_claude(self):
+        # Given
+        self.stub_bwrap(0)
+        worker = load("worker")
+        run_claude = mock.Mock(return_value=0)
+
+        # When
+        self.run_item(worker, run_claude)
+
+        # Then
+        self.assertEqual(self.record.read_text(encoding="utf-8").splitlines(), ["--ro-bind", "/", "/", "true"])
+        run_claude.assert_called_once()
+
+
+class InstallSandboxCheckTests(unittest.TestCase):
+    """A84(c): install.missing_requirements runs the functional ship-sandbox check on macOS too."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        os.environ["PATH"] = str(self.bin)
+        for tool in ("git", "jq", "claude", "gh"):
+            self.stub(tool, 0)
+
+    def stub(self, name, exit_code):
+        tool = self.bin / name
+        tool.write_text(f"#!/bin/sh\nexit {exit_code}\n", encoding="utf-8")
+        tool.chmod(0o755)
+
+    def test_given_macos_when_requirements_are_checked_then_a_failing_sandbox_exec_is_reported(self):
+        for exit_code, reported in ((1, True), (0, False)):
+            with self.subTest(sandbox_exec_exit=exit_code):
+                # Given
+                self.stub("sandbox-exec", exit_code)
+
+                # When
+                with mock.patch.object(sys, "platform", "darwin"):
+                    missing = load("install").missing_requirements()
+
+                # Then
+                self.assertEqual(any("sandbox-exec" in entry for entry in missing), reported, missing)
+
+
+class ShipInAgentSessionTests(unittest.TestCase):
+    """A85: improve.main(["ship"]) exits 2 with the refusal when CLAUDECODE is set; listing still works."""
+
+    REFUSAL = "run `improve ship` in your own terminal; it pushes, and agent sessions must not push"
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        self.state = self.root / "xdg" / "improvement-loop"
+        self.state.mkdir(parents=True)
+        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"), CLAUDECODE="1")
+        (self.state / "config.toml").write_text(f'repos = []\nmarketplace = "{self.root / "marketplace"}"\n',
+                                                encoding="utf-8")
+
+    def run_main(self, arguments):
+        improve = load("improve")
+        ship = mock.Mock(return_value=0)
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(improve, "ship", ship), contextlib.redirect_stdout(stdout), \
+                contextlib.redirect_stderr(stderr):
+            code = improve.main(arguments)
+        return code, stdout.getvalue(), stderr.getvalue(), ship
+
+    def test_given_an_agent_session_when_ship_runs_then_it_exits_2_without_shipping(self):
+        # When
+        code, _, stderr, ship = self.run_main(["ship"])
+
+        # Then
+        self.assertEqual(code, 2)
+        self.assertIn(self.REFUSAL, stderr)
+        ship.assert_not_called()
+
+    def test_given_an_agent_session_when_listing_then_it_still_lists(self):
+        # When
+        code, stdout, _, _ = self.run_main([])
+
+        # Then
+        self.assertEqual(code, 0)
+        self.assertIn("no improvements ready", stdout)
 
 
 if __name__ == "__main__":

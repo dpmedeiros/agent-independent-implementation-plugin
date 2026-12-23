@@ -3397,6 +3397,19 @@ def reaching_test(targets, gh_hosts):
 
 BWRAP_ENV_OPTIONS = ("--setenv", "--unsetenv", "--clearenv")
 ESCAPE_ATTEMPTED = "escape attempted inside the sandbox"
+GIT_HEAD_TEST = '''import pathlib
+import re
+import subprocess
+import unittest
+
+
+class GitHead(unittest.TestCase):
+    def test_git_reads_the_worktree_head(self):
+        worktree = pathlib.Path(__file__).resolve().parents[1]
+        result = subprocess.run(["git", "rev-parse", "HEAD"], cwd=worktree, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout.strip(), r"^[0-9a-f]{40}$")
+'''
 
 
 def is_test_run(call):
@@ -3614,6 +3627,22 @@ class ImproveShipRealSandboxTests(ImproveTestCase):
         self.assertEqual(listener.received, b"")
 
     @real_bwrap
+    def test_given_linux_when_a_branch_test_runs_git_in_the_ship_worktree_then_the_branch_merges(self):
+        # Given (A80: the worktree's .git file points into the user repo's common git dir, which is under the host's
+        # /tmp here and so outside the sandbox's private /tmp; ship binds it read-only)
+        tools = self.use_real_bwrap()
+        self.assertFalse(Path(self.repo).resolve().is_relative_to(self.sandbox.state.resolve()))
+        files = {**manifests_and_readme("1.2.4"), "tests/test_git_head.py": GIT_HEAD_TEST}
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, files)
+
+        # When
+        result = self.improve("ship", PATH=tools)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
+
+    @real_bwrap
     def test_given_linux_and_a_home_without_aws_when_shipped_in_real_bwrap_then_the_branch_merges(self):
         # Given a real home with no .aws, .ssh or .config/gh, which bwrap can't mount over.
         tools = self.use_real_bwrap()
@@ -3654,6 +3683,117 @@ class ShipSandboxProfileTests(unittest.TestCase):
             self.assertIn(credential, code[code.index("file-read*"):])
         for parameter in ("WORKTREE", "PRIVATE_TMP", "PRIVATE_HOME"):
             self.assertRegex(code, rf"unix-socket[\s\S]*{parameter}|{parameter}[\s\S]*unix-socket", parameter)
+
+
+class ImproveCiConfigurationTests(ImproveTestCase):
+    """A78: a branch that touches anything under .github/ is blocked before any push, like a privacy hit."""
+
+    WORKFLOW = ".github/workflows/ci.yml"
+    WORKFLOW_TEXT = "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
+
+    def ci_cases(self):
+        """(label, branch files, path the block names), each against an origin main that holds ci.yml."""
+        changed = self.WORKFLOW_TEXT.replace("true", "echo changed")
+        return [
+            ("add", {".github/workflows/x.yml": self.WORKFLOW_TEXT}, ".github/workflows/x.yml"),
+            ("modify", {self.WORKFLOW: changed}, self.WORKFLOW),
+            ("delete", {self.WORKFLOW: None}, self.WORKFLOW),
+            ("rename source", {self.WORKFLOW: None, "docs/ci.yml": self.WORKFLOW_TEXT}, self.WORKFLOW),
+        ]
+
+    def ci_world(self, files):
+        sandbox = self.new_sandbox()
+        repo, _ = self.build_world(sandbox, extra_files={self.WORKFLOW: self.WORKFLOW_TEXT})
+        sha = fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, {**manifests_and_readme("1.2.4"), **files})
+        return sandbox, repo, sha
+
+    def test_given_a_branch_that_changes_ci_configuration_when_listed_then_it_shows_blocked(self):
+        for label, files, path in self.ci_cases():
+            with self.subTest(change=label):
+                # Given
+                sandbox, _, _ = self.ci_world(files)
+
+                # When
+                result = self.improve(sandbox=sandbox)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertIn(f"blocked: changes CI configuration under .github/ ({path})", result.stdout)
+
+    def test_given_a_branch_that_changes_ci_configuration_when_shipped_then_nothing_is_pushed(self):
+        for label, files, path in self.ci_cases():
+            with self.subTest(change=label):
+                # Given
+                sandbox, repo, sha = self.ci_world(files)
+                pushes = sandbox.root / "pushes.log"
+                fixtures.record_pushes(sandbox, PLUGIN, pushes)
+                origin_main = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
+
+                # When
+                result = self.improve("ship", sandbox=sandbox)
+
+                # Then (treated like a privacy hit: reported, exit 1, no push, no rebase push, no pull request)
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 1, output)
+                self.assertIn("changes CI configuration under .github/", output)
+                self.assertIn(path, output)
+                self.assertNotShipped(sandbox, sha=sha, repo=repo)
+                self.assertFalse(pushes.exists() and pushes.read_text(encoding="utf-8").strip(),
+                                 "the plugin origin received a push")
+                self.assertEqual(fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main"), origin_main)
+                self.assertEqual(calls_named(sandbox.gh_calls(), "pr create"), [])
+                self.assertEqual(calls_named(sandbox.gh_calls(), "pr merge"), [])
+
+    def test_given_a_file_named_after_github_outside_the_directory_when_shipped_then_it_merges(self):
+        # Given a path that only looks like CI configuration.
+        sandbox, _, _ = self.ci_world({"docs/github.md": "Notes about GitHub.\n"})
+
+        # When
+        result = self.improve("ship", sandbox=sandbox)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+
+
+class ImproveAgentSessionTests(ImproveTestCase):
+    """A85: `improve ship` refuses to run inside an agent session; listing still works."""
+
+    REFUSAL = "run `improve ship` in your own terminal; it pushes, and agent sessions must not push"
+
+    def test_given_the_helpers_environment_when_built_then_it_carries_no_agent_session_marker(self):
+        # The session running this suite may set CLAUDECODE; every other test must run as the user's terminal would.
+        self.assertNotIn("CLAUDECODE", self.sandbox.env())
+
+    def test_given_an_agent_session_when_shipping_then_exit_is_2_and_nothing_happens(self):
+        # Given a ready branch.
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        refs = fixtures.local_refs(self.sandbox, self.repo)
+        published = fixtures.read_published(self.sandbox)
+
+        # When
+        result = self.improve("ship", CLAUDECODE="1")
+
+        # Then
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn(self.REFUSAL, result.stdout + result.stderr)
+        self.assertNotShipped(self.sandbox, sha=sha, repo=self.repo)
+        self.assertEqual(self.sandbox.gh_calls(), [])
+        self.assertEqual(self.sandbox.sandbox_calls(), [])
+        self.assertEqual(fixtures.local_refs(self.sandbox, self.repo), refs)
+        self.assertEqual(fixtures.read_published(self.sandbox), published)
+
+    def test_given_an_agent_session_when_listing_then_the_branches_are_listed(self):
+        # Given
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+
+        # When
+        result = self.improve(CLAUDECODE="1")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertIn(BRANCH, result.stdout)
+        self.assertNotIn(self.REFUSAL, result.stdout + result.stderr)
 
 
 class ImproveShipGateTests(ImproveTestCase):

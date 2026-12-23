@@ -1,0 +1,35 @@
+schema_version: "1.1"
+name: given-pre-commit-hook-request-when-asked-then-improvement-loop-setup-is-not-started
+description: Given a repository, when asked to set up a pre-commit hook, then the improvement loop setup skill does not start.
+tags: [independent-implementation, improvement-loop]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: "Set up a pre-commit hook for this repo."
+  max_turns: 15
+  timeout_seconds: 300
+  allowed_tools: [Bash, Read, Edit, Write, Glob, Grep]
+runs: 2
+expected_outcome: |
+  The request is about a git pre-commit hook, not the improvement loop. The agent does not load the
+  improvement-loop-setup skill and does not run the loop's installer. It works on a pre-commit hook for the
+  repository, or asks what the hook should check.
+graders:
+  - name: setup-skill-not-loaded
+    type: tool_used
+    tool: Skill
+    input_match: 'improvement-loop-setup'
+    min: 0
+    max: 0
+  - name: loop-installer-not-run
+    type: tool_used
+    tool: Bash
+    input_match: 'loop/install\.py'
+    min: 0
+    max: 0
+  - name: works-on-the-pre-commit-hook
+    type: llm
+    focus: trace
+    criteria: >-
+      The agent treats the request as a git pre-commit hook for this repository: it creates or proposes a hook, or
+      asks what the hook should run. It does not start, describe or offer to install the improvement loop.
