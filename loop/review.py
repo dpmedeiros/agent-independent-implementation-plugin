@@ -271,9 +271,17 @@ def resolve(document: dict, findings: list[Finding], repos: list[Repo],
         repo = repo_for(finding.target, repos)
         target = usable_target(document, repo, finding.same_as)
         related = None if target else related_target(document, repo, finding.same_as)
-        branch = finding.branch if repo is not None and (repo.key, finding.branch) in accepted else None
+        branch = finding.branch if repo is not None and (repo.key, finding.branch) in accepted \
+            and not held_by_dismissed(document, repo, finding.branch, target) else None
         resolved.append(Resolved(finding, repo, target, related, branch, stale_ref(repo, target)))
     return resolved
+
+
+def held_by_dismissed(document: dict, repo: Repo, branch: str, joining: dict | None) -> bool:
+    """Tell whether a dismissed item other than the one a finding joins holds the branch name. Such a name isn't
+    imported again, by the rule that a published one follows (R1-53): the finding becomes an item with no change."""
+    return any(item["state"] == "dismissed" and item is not joining
+               for item in loop_state.holders_of(document, repo.key, branch))
 
 
 def accepted_branches(repos: list[Repo], candidates: dict, entries: dict) -> set[tuple[str, str]]:
@@ -427,20 +435,31 @@ def apply_note(state_dir: Path, note: dict, session: SessionInfo, staged: dict[s
         apply_resolved(loaded, resolved, session, inspected, tests, imported)
 
 
+def readable_document(state_dir: Path) -> dict | None:
+    """Return state.json's document, or None when it can't be read: a fix is then kept, as R1-29 says."""
+    try:
+        return loop_state.read_document(state_dir)
+    except (loop_state.NewerStateError, loop_state.StateFileError, OSError):
+        return None
+
+
 def quarantine_unapplied(state_dir: Path, note: dict, repos: list[Repo], staged: dict[str, dict[str, str]]) -> None:
     """Keep the work of a note that couldn't be applied (R1-29): give each branch it names that passes the rules of
     6.5 that need no state a quarantine ref, if it has none. Each ref is its own transaction, and `create` fails for a
     ref that exists, so nothing is replaced. The next load lists the refs as prepared outside the item list. It reads
-    no state.json and no configuration, only what the worker already holds and published.json: a branch name with an
-    entry there is never imported (R1-48). A published.json that doesn't parse (R1-34) can't say which names were
-    used, so the branches are kept as R1-29 says; a ref for a name that a dismissed item still holds is swept at the
-    next load, and ship never publishes under a name a dismissed item holds."""
+    no configuration, only what the worker already holds, published.json and, when it can be read, state.json: a
+    branch name with an entry in the first (R1-48), or that a dismissed item holds in the second (R1-53), is never
+    imported. A file that can't be read (R1-34 for published.json) can't say which names were used, so the branches are
+    kept as R1-29 says; a ref for a name that a dismissed item still holds is swept at the next load, and ship never
+    publishes under a name a dismissed item holds."""
     entries = common.published_state(state_dir)
     if entries is None:
         common.log_line(state_dir, "published.json does not parse; the unapplied note's branches were kept without "
                                    "checking it for names already pushed")
         entries = {}
+    document = readable_document(state_dir)
     for (key, branch), sha in candidate_branches(findings_of(note), repos, staged).items():
         repo = next(repo for repo in repos if repo.key == key)
-        if branch not in reconcile.published_branches(repo, entries):
+        if branch not in reconcile.published_branches(repo, entries) and not (
+                document is not None and held_by_dismissed(document, repo, branch, None)):
             refs.update_refs(repo.path, [f"create {common.quarantine_ref(repo.path, branch)} {sha}"])

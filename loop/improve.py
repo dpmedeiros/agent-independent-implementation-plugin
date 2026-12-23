@@ -361,6 +361,7 @@ def ship_worktree(repo: Path, ref: str, detach: bool = False):
     parent = common.make_private_directory(common.state_dir().resolve() / "ship-tmp")
     base = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
     run = ShipRun(*ship_layout(parent.parent, base.name))
+    checked_out = None
     try:
         common.make_private_directory(run.tmp)
         common.make_private_directory(run.home)
@@ -368,9 +369,12 @@ def ship_worktree(repo: Path, ref: str, detach: bool = False):
                             ref)
         if result.returncode != 0:
             raise ShipFailure(f"could not check out {ref}: {result.stderr.strip()}")
+        checked_out = common.directory_identity(run.worktree)
         yield run
     finally:
-        if run.worktree.exists():
+        # Git runs in the worktree only while it is the directory it created: the tests may have replaced it, and ship
+        # runs outside their sandbox (R1-54). Removing the run directory below takes whatever stands there.
+        if checked_out is not None and common.directory_identity(run.worktree) == checked_out:
             common.git(repo, "worktree", "remove", "--force", str(run.worktree))
         shutil.rmtree(base, ignore_errors=True)
         common.git(repo, "worktree", "prune")
@@ -386,7 +390,9 @@ def rebase_onto_origin_main(checkout: Path) -> None:
     A manifest conflict means origin/main released a version meanwhile, so the branch takes origin/main's manifest
     at the next patch version. Any other failure aborts the rebase and raises ShipFailure with git's message.
     """
-    result = common.git(checkout, "rebase", "--quiet", common.BASE_REF)
+    # Merges are dropped, whatever rebase.rebaseMerges says, so the pushed branch is the linear history that was scanned
+    # and tested (R1-58).
+    result = common.git(checkout, "rebase", "--quiet", "--no-rebase-merges", common.BASE_REF)
     try:
         for _ in range(MAX_REBASE_STOPS):
             if result.returncode == 0:
@@ -503,21 +509,38 @@ def git_common_dir(worktree: Path) -> Path:
 
 def run_tests(run: ShipRun) -> None:
     """Run both unittest discovery patterns in the OS sandbox when the repo has tests/. A run that finds no tests
-    passes."""
+    passes.
+
+    The worktree, tmp and home are resolved once, before any branch code runs, and their identities recorded. Each
+    run starts only while all three are still those directories: the first run's tests can write to them, and could
+    otherwise leave a link or another directory where the next run's sandbox would open its write access (R1-54).
+    """
     if not (run.worktree / "tests").is_dir():
         return
+    directories = [Path(directory).resolve() for directory in run]
+    identities = [common.directory_identity(directory) for directory in directories]
+    worktree, tmp, home = directories
     real_home = Path(os.environ.get("HOME") or Path.home())
-    environment = ship_test_environment(os.environ, run.tmp, run.home)
-    common_dir = git_common_dir(run.worktree)
+    environment = ship_test_environment(os.environ, tmp, home)
+    common_dir = git_common_dir(worktree)
     try:
         for pattern in ((), ("-p", "*_test.py")):
+            require_unmoved(directories, identities)
             # The preflight checks this same resolved interpreter inside the sandbox.
             command = [os.path.realpath(sys.executable), "-B", "-m", "unittest", "discover", "-s", "tests", *pattern]
-            wrapped = sandboxed_command(sys.platform, command, run.worktree, run.tmp, run.home, real_home,
+            wrapped = sandboxed_command(sys.platform, command, worktree, tmp, home, real_home,
                                         SHIP_TEST_PROFILE, git_common_dir=common_dir)
-            run_test_command(wrapped, command, run.worktree, environment)
+            run_test_command(wrapped, command, worktree, environment)
     finally:
         shutil.rmtree(environment["GH_CONFIG_DIR"], ignore_errors=True)
+
+
+def require_unmoved(directories: list[Path], identities: list[tuple[int, int] | None]) -> None:
+    """Raise ShipFailure when one of the sandbox's directories is no longer the directory it was, or was never one."""
+    moved = [str(directory) for directory, identity in zip(directories, identities)
+             if identity is None or common.directory_identity(directory) != identity]
+    if moved:
+        raise ShipFailure(f"the tests replaced the sandbox directory {', '.join(moved)}; no further tests were run")
 
 
 def run_test_command(wrapped: list[str], command: list[str], checkout: Path, environment: dict) -> None:

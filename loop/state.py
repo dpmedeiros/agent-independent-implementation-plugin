@@ -33,9 +33,10 @@ MAX_REPLY_CHARACTERS = 2000
 SAFE_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
 SAFE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 SAFE_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-# C0 controls except tab and newline, DEL, C1 controls, the bidirectional controls, and lone surrogates, which a
-# terminal's encoding can't write.
-UNSAFE_CHARACTERS = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]")
+# C0 controls except tab and newline, DEL, C1 controls, the bidirectional controls (the marks U+061C, U+200E and U+200F
+# among them), and lone surrogates, which a terminal's encoding can't write.
+UNSAFE_CHARACTERS = re.compile(
+    "[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u061c\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]")
 WHITESPACE_RUNS = re.compile("[\\n\\t]+")
 HELD = set()
 ITEM_TYPES = {
@@ -271,8 +272,13 @@ def check_is_due(item: dict) -> bool:
 
 
 def dismiss(item: dict, reason: str | None) -> None:
-    """Move an item to `dismissed`, keeping its change until it reopens (R1-1), and keep the reason as a reply."""
+    """Move an item to `dismissed`, keeping its change until it reopens (R1-1), and keep the reason as a reply.
+
+    A `gone` item's change is cleared: nothing is left of it, and its branch name must not hold back a new item that
+    has the same one (R1-53)."""
     before = snapshot(item)
+    if item.get("state") == "done" and item.get("reason") == "gone":
+        item["change"] = None
     set_state(item, "dismissed", None)
     item["approval"] = None
     if reason:

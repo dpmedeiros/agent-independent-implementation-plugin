@@ -1,5 +1,6 @@
 """The privacy scan and the manual-merge rules that gate `improve ship`."""
 
+import posixpath
 import re
 from typing import Iterable
 
@@ -33,6 +34,13 @@ LOOP_DIRECTORIES = ("loop/", "skills/improvement-loop-setup/", "claude/skills/im
 HOOKS_DIRECTORY = "hooks/"
 AGENT_DIRECTORIES = ("agents/", "codex/agents/")
 CI_DIRECTORY = ".github/"
+# The manifests, spelled as git stores them, and the directory of one. Another spelling of either, in letter case only,
+# is the same file on a case-insensitive file system (R1-56).
+MANIFEST_FILES = ("plugin.json", ".claude-plugin/plugin.json")
+MANIFEST_DIRECTORY = ".claude-plugin"
+# Default test discovery imports a file whose name is a module name and matches test*.py, and the second pattern
+# that ship runs adds *_test.py (R1-57).
+DISCOVERED_NAME = re.compile(r"(?=(?-i:test.*\.py|.*_test\.py)$)[_a-z]\w*\.py", re.IGNORECASE)
 REGISTRATION_FILES = (".mcp.json", ".lsp.json")
 C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
 OCTAL_DIGITS = "01234567"
@@ -152,6 +160,13 @@ def is_guard_hook(path: str) -> bool:
     return folded(path).endswith(GUARD_HOOKS) or name == GUARD_DIRECTORY_NAME
 
 
+def is_manifest_lookalike(path: str) -> bool:
+    """Tell whether a path is a manifest's, or the manifests' directory's, in a letter case other than the exact one.
+    The manifests themselves are compared by what they mean, not here."""
+    name = path.removeprefix("./")
+    return name not in (*MANIFEST_FILES, MANIFEST_DIRECTORY) and folded(name) in (*MANIFEST_FILES, MANIFEST_DIRECTORY)
+
+
 def is_registration(path: str) -> bool:
     return is_at(path, HOOKS_DIRECTORY) or folded(path).rsplit("/", 1)[-1] in REGISTRATION_FILES
 
@@ -165,6 +180,8 @@ def path_reason(status: str, path: str) -> str | None:
         return f"changes the improvement loop's own file {path}"
     if is_registration(path):
         return f"changes a hook, MCP or LSP registration {path}"
+    if is_manifest_lookalike(path):
+        return f"changes {path}, which names a manifest in another letter case"
     if any(is_at(path, directory) for directory in AGENT_DIRECTORIES):
         return f"changes an agent definition {path}"
     if status == "D" and is_test_file(path):
@@ -187,8 +204,9 @@ def paired_paths(changed: list[tuple[str, str]]) -> list[tuple[str, str]]:
 
 
 def lost_test_reason(changed: list[tuple[str, str]]) -> str | None:
-    """Return a reason when a rename takes a test file where it would no longer run: a test moved out of the tests
-    directory, or to a name the test runner doesn't pick up. A rename that stays a test is not one."""
+    """Return a reason when a rename takes a test file where it would no longer run: a test moved to another
+    directory, or to a name that default test discovery doesn't import. Only a rename within its directory, to a
+    name discovery imports, is not one (R1-57)."""
     for source, destination in paired_paths(changed):
         if source != destination and is_test_file(source) and not keeps_test(source, destination):
             return f"renames test file {source} to {destination}, where it would not run"
@@ -196,8 +214,14 @@ def lost_test_reason(changed: list[tuple[str, str]]) -> str | None:
 
 
 def keeps_test(source: str, destination: str) -> bool:
-    return (is_test_file(destination) and (is_under_tests(destination) or not is_under_tests(source))
-            and (is_test_name(destination) or not is_test_name(source)))
+    """Tell whether a renamed test file still runs: in the same directory, under a name discovery imports unless the
+    source wasn't one."""
+    return (is_test_file(destination) and posixpath.dirname(source) == posixpath.dirname(destination)
+            and (is_discovered_name(destination) or not (is_test_name(source) or is_discovered_name(source))))
+
+
+def is_discovered_name(path: str) -> bool:
+    return DISCOVERED_NAME.fullmatch(path.rsplit("/", 1)[-1]) is not None
 
 
 def ci_path(changed: list[tuple[str, str]]) -> str | None:

@@ -105,8 +105,8 @@ Changes you merge yourself:
   Ship opens the pull request, prints its URL and leaves the merge to you
   when the change touches the loop's own files, the guard hooks, any hooks,
   MCP or LSP registration or an agent definition, weakens a deny rule, or
-  deletes a test file. After you merge it, run `improve ship` again to
-  update the marketplace and clean up.
+  deletes a test file, or moves it to where it would not run. After you
+  merge it, run `improve ship` again to update the marketplace and clean up.
 
 Exit codes:
   0  Each branch was merged or left for you to merge, or none was ready.
@@ -182,8 +182,9 @@ def parse(arguments: list[str]) -> Request:
     """Parse the arguments of `improve`, or raise UsageError naming the first one that isn't part of it."""
     if len(arguments) == 1 and arguments[0] in HELP_WORDS:
         return Request("help")
-    if arguments and arguments[0] in (*COMMAND_WORDS, "--json") and any(word in HELP_FLAGS for word in arguments[1:]):
-        return Request("ship-help" if arguments[0] == "ship" else "help")
+    lead = next((word for word in arguments if word not in HELP_FLAGS), None)
+    if lead in (*COMMAND_WORDS, "--json") and any(word in HELP_FLAGS for word in arguments):
+        return Request("ship-help" if lead == "ship" else "help")
     if not arguments or arguments == ["--json"]:
         return Request("list", as_json=bool(arguments))
     if arguments[0] == "show":

@@ -11,7 +11,7 @@ from typing import NamedTuple
 
 from loop import common, privacy
 
-MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
+MANIFESTS = privacy.MANIFEST_FILES
 # Manifest keys whose string values name files Claude Code runs or loads, and the prefix those values may use.
 EXTENSION_KEYS = ("hooks", "mcpServers", "lspServers", "agents")
 # Manifest keys that only describe the plugin. A change to any other key may add something Claude Code loads or runs.
@@ -241,7 +241,7 @@ def weakens_deny_at(checkout: Path, base: str, head: str, base_path: str, head_p
     if before is MISSING:
         return False
     if before is UNREADABLE:
-        return "deny" in (common.git_output(checkout, "cat-file", "-p", f"{base}:{base_path}") or "").lower()
+        return mentions_deny(common.git_raw(checkout, "cat-file", "-p", f"{base}:{base_path}").stdout)
     if not deny_values(before):
         return False
     return base_path != head_path or weakens_deny(before, json_at(checkout, head, head_path))
@@ -249,13 +249,18 @@ def weakens_deny_at(checkout: Path, base: str, head: str, base_path: str, head_p
 
 def json_at(checkout: Path, ref: str, path: str) -> object:
     """Return a file's parsed JSON at ref, MISSING when the file is absent, or UNREADABLE when it isn't JSON, nests
-    too deeply to read or names a key twice."""
-    text = common.git_output(checkout, "cat-file", "-p", f"{ref}:{path}")
-    if text is None:
+    too deeply to read or names a key twice.
+
+    The file is read strictly (R1-55): its exact bytes, which must be UTF-8, with no character removed but JSON's own
+    white space, and without `NaN` or `Infinity`. A reader that is more lenient than the one that uses the file would
+    otherwise see rules the other doesn't."""
+    result = common.git_raw(checkout, "cat-file", "-p", f"{ref}:{path}")
+    if result.returncode != 0:
         return MISSING
     try:
-        return json.loads(text, object_pairs_hook=reject_duplicate_keys)
-    except common.JSON_ERRORS:
+        return json.loads(result.stdout.decode("utf-8"), object_pairs_hook=reject_duplicate_keys,
+                          parse_constant=reject_constant)
+    except (UnicodeDecodeError, *common.JSON_ERRORS):
         return UNREADABLE
 
 
@@ -265,6 +270,16 @@ def reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict:
     if len(set(keys)) != len(keys):
         raise ValueError("duplicate key")
     return dict(pairs)
+
+
+def reject_constant(name: str) -> object:
+    """Refuse `NaN`, `Infinity` and `-Infinity`, which Python reads and JSON doesn't have."""
+    raise ValueError(f"{name} is not JSON")
+
+
+def mentions_deny(content: bytes) -> bool:
+    """Tell whether a file's bytes spell "deny" in any letter case, also with a NUL between letters, as in UTF-16."""
+    return b"deny" in content.replace(b"\0", b"").lower()
 
 
 def weakens_deny(base: object, head: object) -> bool:

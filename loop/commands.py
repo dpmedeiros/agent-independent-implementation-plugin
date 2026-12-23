@@ -84,6 +84,7 @@ def dismiss_item(state: Path, number: int, reason: str | None) -> int:
         reconcile.apply(loaded)
         item = loop_state.item_numbered(loaded.document, number)
         if item is None:
+            warn_if_published_unreadable(loaded)
             print(NO_ITEM.format(number=number), file=sys.stderr)
             return EXIT_USAGE
         loop_state.dismiss(item, reason)

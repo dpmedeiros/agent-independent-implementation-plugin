@@ -101,7 +101,7 @@ def update_refs(repo_path: Path, commands: list[str]) -> bool:
     result = subprocess.run(
         ["git", "-C", str(repo_path), *common.HARDENING, "update-ref", "--stdin"],
         input="".join(f"{line}\n" for line in commands).encode("utf-8", errors="surrogateescape"),
-        capture_output=True, check=False,
+        capture_output=True, check=False, env=common.git_environment(),
     )
     return result.returncode == 0
 

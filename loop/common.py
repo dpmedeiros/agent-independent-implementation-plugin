@@ -48,12 +48,16 @@ NO_PUSH_CONFIG = (
 # Test-only: set to exactly "1", it lets the acceptance tests keep state under $TMPDIR. Users never set it, and the
 # worker removes it from the agent's environment.
 ALLOW_TEMP_STATE = "IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"
+# Set for every git command the loop runs, and for no other program (R1-58): a replace ref can't swap one commit's
+# content for another's, and a missing object is never fetched from a remote on demand.
+GIT_OBJECT_VARIABLES = {"GIT_NO_REPLACE_OBJECTS": "1", "GIT_NO_LAZY_FETCH": "1"}
 # Settings and flags for every diff or log that a check or `show` relies on (R1-51), so neither the user's git
 # settings nor the checkout's files can run a program, hide a change, or change how paths and lines are written: the
-# quoting of paths, the a/ and b/ prefixes, colors, a submodule's change, signatures, mailmaps and the output encoding.
+# quoting of paths, the a/ and b/ prefixes, colors, a submodule's change, signatures, mailmaps, a root commit's changes
+# and the output encoding.
 INSPECTION_OVERRIDES = (
     "-c", "core.quotePath=true", "-c", "color.ui=never", "-c", "log.showSignature=false", "-c", "log.mailmap=false",
-    "-c", "log.decorate=no", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
+    "-c", "log.decorate=no", "-c", "log.showRoot=true", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
     "-c", "diff.ignoreSubmodules=none", "-c", "diff.submodule=short", "-c", "i18n.logOutputEncoding=UTF-8",
 )
 INSPECTION_FLAGS = (
@@ -191,13 +195,18 @@ def git_raw(repo: Path, *arguments: str, env: dict | None = None, inherit: bool 
     """Run git in a repository with HARDENING, capturing bytes. Never raises for a non-zero exit.
 
     `env`, when given, holds variables added to the current environment for this one command, or, with
-    inherit=False, the command's whole environment.
+    inherit=False, the command's whole environment. GIT_OBJECT_VARIABLES are added either way.
     """
-    environment = ({**os.environ, **env} if inherit else env) if env is not None else None
     return subprocess.run(
         ["git", "-C", str(repo), *HARDENING, *arguments],
-        capture_output=True, check=False, stdin=subprocess.DEVNULL, env=environment,
+        capture_output=True, check=False, stdin=subprocess.DEVNULL, env=git_environment(env, inherit),
     )
+
+
+def git_environment(env: dict | None = None, inherit: bool = True) -> dict:
+    """Return the environment of one loop git command: the current one (unless inherit is False) with `env` over it,
+    and GIT_OBJECT_VARIABLES over both. The loop's own process and the user's programs keep theirs."""
+    return {**(os.environ if inherit else {}), **(env or {}), **GIT_OBJECT_VARIABLES}
 
 
 def git(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = True) -> subprocess.CompletedProcess:
@@ -349,6 +358,16 @@ def sandboxed_command(platform: str, command: list[str], worktree: Path, tmp: Pa
         *(part for path in (worktree, tmp, home) for part in ("--bind", str(path), str(path))),
         "--unshare-net", "--unshare-pid", "--unshare-ipc", "--new-session", "--die-with-parent", *command,
     ]
+
+
+def directory_identity(path: Path) -> tuple[int, int] | None:
+    """Return a directory's (device, inode) without following a link, or None when the path is missing, a link or
+    anything but a directory. Two reads that differ mean the path was replaced between them."""
+    try:
+        found = os.lstat(path)
+    except OSError:
+        return None
+    return (found.st_dev, found.st_ino) if stat.S_ISDIR(found.st_mode) else None
 
 
 def read_only_bind(path: Path | None) -> list[str]:
