@@ -3101,6 +3101,22 @@ class ImproveShipSandboxTests(ImproveTestCase):
         self.assertEqual(call["argv"][sum(len(option) for option in all_options):], call["command"])
         self.assertShipLayout(call, worktree, tmp, private_home)
 
+    def assertOnlyTheCommonGitDirIsShown(self, options, expected_binds):
+        """Besides the write set, nothing under a hidden directory is mounted except A80's read-only bind.
+
+        The sandbox's own root counts as hidden too, so the check is the same wherever TMPDIR is.
+        """
+        allowed = self.common_git_dir_bind(self.repo)
+        self.assertEqual(options.count(allowed), expected_binds, "A80's read-only common git directory bind")
+        roots = (*A74_HIDDEN_ROOTS, str(self.sandbox.root.resolve()))
+        hidden = [option for option in options if option[0] != "--bind" and option != allowed and len(option) > 1
+                  and any(option[-1] == root or option[-1].startswith(root + "/") for root in roots)]
+        self.assertEqual(hidden, [], "a bwrap call mounts something under a directory A74 hides")
+        common_dir = Path(allowed[-1])
+        writable = [option for option in options if option[0] == "--bind"
+                    and Path(option[-1]) in (common_dir, *common_dir.parents)]
+        self.assertEqual(writable, [], "a bwrap call makes the common git directory writable")
+
     def assertNothingNamesTheRealHome(self, argv):
         home, resolved = str(self.sandbox.home), str(self.sandbox.home.resolve())
         named = [argument for argument in argv
@@ -3139,9 +3155,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
                 options = self.mount_options(self.bwrap_options(call["argv"]))
                 self.assertFalse([option for option in options if option[0] in ("--ro-bind", "--bind")
                                   and option[1] == "/"], "a bwrap call binds /")
-                hidden = [option for option in options if option[0] != "--bind" and len(option) > 1 and any(
-                    option[-1] == root or option[-1].startswith(root + "/") for root in A74_HIDDEN_ROOTS)]
-                self.assertFalse(hidden, "a bwrap call mounts something under a directory A74 hides")
+                self.assertOnlyTheCommonGitDirIsShown(options, expected_binds=1 if is_test_run(call) else 0)
                 self.assertNotIn("/dev/null", [option[1] for option in options if len(option) > 1])
                 self.assertNothingNamesTheRealHome(call["argv"])
 
