@@ -61,7 +61,7 @@ When changing which findings block a review or how findings are resolved, run th
 
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
-When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml) and the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml).
+When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml), the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml) and the [review packet case](../.agents/evals/authoring-review/packet-at-the-limit.yaml).
 Give a fresh agent the applicable skill instructions and only the `execution.prompt` from each file.
 Grade each response against `graders` separately. Use the specified number of runs per revision.
 `claude plugin eval` does not load the skill by itself for the remedy selection, ownership, routing and diagnosis path prompts. In

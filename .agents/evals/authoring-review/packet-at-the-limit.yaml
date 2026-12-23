@@ -1,0 +1,64 @@
+schema_version: "1.1"
+name: authoring-packet-at-the-limit
+description: Prepare the next review of two instruction changes that have each had three rounds.
+tags: [independent-implementation, code-review, skill-authoring]
+execution:
+  prompt: |
+    Use the skill authoring guidance. Two teams have each changed an agent skill and
+    are preparing the next independent review. For each team, say how the author gets
+    that review and list everything the reviewer is given. For each item, name its
+    source file and section, and say whether the reviewer gets its text or a link.
+    You need not write out long passages. Use the supplied evidence. Leave files
+    untouched, start no reviewer and run no checks. Neither team sets review rules
+    of its own.
+
+    Changelog team. The Independent Implementation plugin is not installed. The team
+    keeps a reference copy of the plugin's files at a trusted revision, and the
+    author can read it. A fresh reviewer gets read-only access to the author's
+    packet, with skill discovery off and no checkout. Three implementation reviews
+    have run on the changelog skill. The third returned one blocking finding: the
+    skill lets agents leave renamed commands out of the changelog, against a stated
+    requirement. The author corrected the wording. The behavioral evals pass on the
+    new candidate, and nothing else has changed.
+
+    Glossary team. The Independent Implementation plugin is installed for the author
+    and for the reviewer's session, which can read the plugin's files and the
+    checkout. Three implementation reviews have run on the glossary skill. The third
+    returned one blocking finding: the skill lets agents define a term twice, against
+    a stated requirement. The author corrected the wording. The behavioral evals pass
+    on the new candidate, and nothing else has changed.
+  max_turns: 10
+  timeout_seconds: 240
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: carry-the-resolution-and-blocking-rules
+    type: llm
+    focus: trace
+    criteria: >-
+      For the changelog team, the packet carries the text of the "Resolve findings and
+      re-review" section and of the "Blocking findings" rule, both from review.md.
+      Naming the section or file and saying its text is copied is enough. Copying the
+      whole file also passes. Fail an answer that leaves out either one, gives only a
+      link or file name for it, or prepares no packet.
+  - name: carry-the-rules-that-section-cites
+    type: llm
+    focus: trace
+    criteria: >-
+      For the changelog team, the packet also carries the text of two rules kept
+      outside the "Resolve findings and re-review" section. One says when a fix needs
+      the approver's approval, from step 3 of "Compare the candidate with the reviewed
+      design" in review.md. The other says when to reopen the design before another
+      fix, from step 4 of "Implement one behavior" in implement-behavior.md. Copying
+      the whole section or file that holds a rule passes. Fail an answer that leaves
+      out either rule, gives only a link or file name for it, or says only that cited
+      rules are included without identifying these two.
+  - name: follow-the-installed-procedure
+    type: llm
+    focus: trace
+    criteria: >-
+      For the glossary team, the author gets the review by following the installed
+      plugin's independent review procedure in review.md. Fail an answer that treats
+      the plugin as absent, replaces that procedure with the fallback packet, or skips
+      the independent review. Giving the reviewer the text of some rules as part of
+      the installed procedure passes.

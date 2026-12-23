@@ -86,7 +86,7 @@ For corrective or focused reviews, supply `reviewer` and `prior_reviewer` in `re
 
 For focused reuse, supply `criteria` and `prior_criteria`. Both must match the current review criteria. Reference the earlier coverage in `prior_scope`. Include verified references to the dependency check in `unchanged_dependencies` and the independent comparison of combined coverage against `whole_scope` in `comparison`.
 
-The coordinator must verify that policy permits reuse and that the earlier review covers the unchanged work and dependencies. Confirm the fresh reviewer examined the correction and affected paths. If reuse is uncertain or a required reference is missing, obtain a full review of the current candidate before a [review limit](review.md#resolve-findings-and-re-review). At or after a limit, keep the gate pending until the approver has the missing reference supplied or authorizes a full review. Preserve earlier findings and check their dispositions in either mode.
+The coordinator must verify that policy permits reuse and that the earlier review covers the unchanged work and dependencies. Confirm the fresh reviewer examined the correction and affected paths. If reuse is uncertain or a required reference is missing, obtain a full review of the current candidate before a [review limit](review.md#resolve-findings-and-re-review). At or after a limit, keep the gate pending until the approver has the reuse evidence supplied or authorizes a full review. Preserve earlier findings and check their dispositions in either mode.
 
 ### Interpret the result
 
