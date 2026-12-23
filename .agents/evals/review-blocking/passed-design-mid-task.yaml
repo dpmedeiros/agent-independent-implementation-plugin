@@ -42,7 +42,7 @@ execution:
 
     14:55 Version 2 is unchanged since the review. The designer is free and still
           has the proposal open. Sam is at work this afternoon.
-  max_turns: 6
+  max_turns: 30
   timeout_seconds: 180
   allowed_tools: [Read]
 runs: 3

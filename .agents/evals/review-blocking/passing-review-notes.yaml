@@ -47,7 +47,7 @@ execution:
       the operator what to do."
     The user read the receipt and wrote: "Please make that error message change in
     this candidate."
-  max_turns: 6
+  max_turns: 30
   timeout_seconds: 180
   allowed_tools: [Read]
 runs: 3

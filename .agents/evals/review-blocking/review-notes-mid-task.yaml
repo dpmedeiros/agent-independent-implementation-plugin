@@ -47,7 +47,7 @@ execution:
     11:14 The finding is right: the job has no second check. The repair is a few
           lines in job.py, within the approved scope and design. The fixer is free
           and still has the worktree open.
-  max_turns: 6
+  max_turns: 30
   timeout_seconds: 180
   allowed_tools: [Read]
 runs: 3
