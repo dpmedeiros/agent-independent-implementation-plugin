@@ -5,11 +5,12 @@ It exits 0 when the queue is empty, when another worker holds the lock, or when 
 exits 1 without running anything when the state directory is in a temporary area the sandbox lets the agent write.
 
 Each item runs in a fresh directory, <state>/runs/<session_id>/, under Claude Code's sandbox, which lets the agent
-write only there. The worker clones every configured repo into <run>/clones/, seeded with the branches earlier runs
-left in the user repo's quarantine refs. After the agent exits, the worker kills its process group, stages the
-clones' auto-improve/* branches, applies the agent's note through loop/review.py (which turns the accepted branches
-into quarantine refs and the findings into items), appends the note to notes.jsonl and deletes the run directory.
-A queued item is claimed by moving it to queue/processing/.
+write only there. The worker clones every configured repo into <run>/clones/, holding no earlier branch. After the
+agent exits, the worker kills its process group, appends the agent's note to notes.jsonl, stages the clones'
+auto-improve/* branches, applies the note through loop/review.py (which turns the accepted branches into quarantine
+refs and the findings into items) and deletes the run directory. A note that can't be applied is logged, the session
+moves to queue/failed/, and the branches it names that pass the rules needing no state are kept as quarantine refs, so
+a session never runs twice because applying its note failed. A queued item is claimed by moving it to queue/processing/.
 
 worker.lock names its holder in JSON while a run lasts and is emptied before the lock is let go. State is loaded
 before each session; a state the worker can't use is logged and ends the run before Claude starts.
@@ -197,7 +198,7 @@ def prepare_clones(config: dict, state: Path, run_dir: Path) -> Workspace:
     workspace = Workspace([], [])
     skipped = []
     environment = common.no_push_environment(os.environ, PLUGIN_ROOT)
-    # The worker's own clone and seed fetch may authenticate through the SSH agent; claude never gets it. ssh_no_push
+    # The worker's own clone may authenticate through the SSH agent; claude never gets it. ssh_no_push
     # and pushInsteadOf still refuse pushes.
     if os.environ.get("SSH_AUTH_SOCK"):
         environment["SSH_AUTH_SOCK"] = os.environ["SSH_AUTH_SOCK"]
@@ -223,7 +224,7 @@ def create_clone(repo: Path, clone: Path, environment: dict) -> str | None:
 
     The identity is checked first, so no clone is made for a repo that can't commit under the user's identity.
     """
-    origin = common.git_output(repo, "remote", "get-url", "origin") if Path(repo).is_dir() else None
+    origin = common.git_output(repo, "remote", "get-url", "origin") if common.is_directory(repo) else None
     if not origin:
         return "no readable origin"
     identity = {key: common.git_output(repo, "config", "--get", key) for key in IDENTITY_KEYS}
@@ -415,20 +416,40 @@ def bwrap_problem() -> str | None:
     return f"sandbox not working: bwrap failed ({lines[0].strip() if lines else f'exit {result.returncode}'})"
 
 
-def apply_review(item: dict, note: dict, state: Path, workspace: Workspace, run_id: str) -> None:
-    """Stage the clones' branches, apply the note to the items and refs, and delete the staging refs again."""
+def apply_review(item: dict, note: dict, state: Path, workspace: Workspace, run_id: str) -> bool:
+    """Stage the clones' branches, apply the note to the items and refs, and delete the staging refs again.
+
+    The note is already in notes.jsonl. When applying fails for any reason, the failure is logged with its traceback,
+    each branch the note names that passes the rules needing no state is kept as a quarantine ref (R1-29), and the
+    result is False, so the session is counted as failed and never runs again.
+    """
     pairs = list(zip(workspace.user_repos, workspace.clones))
+    staged: dict[str, dict[str, str]] = {}
     try:
         staged = review.stage_branches(state, pairs, run_id)
-        queued = {**item, "session_id": note["session"]}
-        session = review.session_info(queued, workspace.user_repos)
+        session = review.session_info({**item, "session_id": note["session"]}, workspace.user_repos)
         review.apply_note(state, note, session, staged)
+        return True
+    except Exception:  # noqa: BLE001 - whatever failed, the note is kept and the branches are saved below.
+        log_error(state)
+        keep_unapplied_fixes(state, note, workspace, staged)
+        return False
     finally:
         review.delete_staging(workspace.user_repos, run_id)
 
 
+def keep_unapplied_fixes(state: Path, note: dict, workspace: Workspace, staged: dict[str, dict[str, str]]) -> None:
+    """Quarantine what a note that couldn't be applied named. It depends on no state file and the configuration the
+    run started with, and never raises: a failure here is logged."""
+    try:
+        review.quarantine_unapplied(note, workspace.user_repos, staged)
+    except Exception:  # noqa: BLE001 - this is the last resort; nothing may escape it.
+        log_error(state)
+
+
 def run_item(item: dict, fallback_name: str, config: dict, state: Path, lock) -> bool:
-    """Run one session in a fresh run directory and record its note. Return whether the agent exited 0."""
+    """Run one session in a fresh run directory, record its note, then apply it. Return whether the agent exited 0 and
+    the note was applied."""
     session_id = item.get("session_id")
     name = session_id if common.is_safe_session_id(session_id) else fallback_name
     checked = now_utc()
@@ -455,11 +476,11 @@ def run_item(item: dict, fallback_name: str, config: dict, state: Path, lock) ->
         run_started = now_utc()
         returncode = run_claude(arguments, run_dir, state / "logs" / f"{name}.log", lock)
         note = {**select_note(run_dir / "note.jsonl", session_id, run_started), "run": REVIEW_RUN}
-        apply_review(item, note, state, workspace, secrets.token_hex(6))
         append_note(state, note)
+        applied = apply_review(item, note, state, workspace, secrets.token_hex(6))
     finally:
         shutil.rmtree(run_dir, ignore_errors=True)
-    return returncode == 0
+    return returncode == 0 and applied
 
 
 # Draining the queue
@@ -493,7 +514,10 @@ def load_state(state: Path) -> bool:
     in that case, and the queue is left as it is."""
     try:
         with loop_state.transaction(state) as loaded:
-            reconcile.apply(loaded)
+            if not reconcile.apply(loaded) and loaded.fresh:
+                log_line(state, "not running: published.json does not parse, and a first load would number items "
+                                "without knowing which fixes were published; fix or move it away")
+                return False
     except STATE_ERRORS as error:
         log_line(state, str(error))
         return False
@@ -556,9 +580,13 @@ log_line = common.log_line
 
 
 def log_error(state: Path) -> None:
-    logs = common.make_private_directory(state / "logs")
-    with common.open_private_append(logs / "worker.log") as log:
-        log.write(f"{datetime.now(timezone.utc).isoformat()}\n{traceback.format_exc()}\n")
+    """Log the exception being handled, with its traceback. A log that can't be written is all there is to lose."""
+    try:
+        logs = common.make_private_directory(state / "logs")
+        with common.open_private_append(logs / "worker.log") as log:
+            log.write(f"{datetime.now(timezone.utc).isoformat()}\n{traceback.format_exc()}\n")
+    except OSError:
+        pass
 
 
 def work_remains(state: Path) -> bool:

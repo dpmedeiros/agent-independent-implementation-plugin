@@ -6,6 +6,8 @@ reconcile, run the checks that are due outside the lock, then store the results 
 refs of dismissed items; its caller holds the run lock.
 """
 
+import copy
+import traceback
 from typing import NamedTuple
 
 from loop import checks, common, config as loop_config, refs, state as loop_state
@@ -26,15 +28,19 @@ class DueCheck(NamedTuple):
 # Reconciliation
 
 
-def apply(loaded: loop_state.Loaded) -> None:
-    """Reconcile every configured repo with the document in `loaded`, in place. Nothing is saved here."""
+def apply(loaded: loop_state.Loaded) -> bool:
+    """Reconcile every configured repo with the document in `loaded`, in place. Nothing is saved here.
+
+    Return False when published.json doesn't parse: nothing was reconciled, and a first load saves nothing.
+    """
     entries = common.published_state(loaded.state)
     if entries is None:
         common.log_line(loaded.state, "published.json does not parse; items are left as they are until it does")
         loaded.defer_save = loaded.fresh
-        return
+        return False
     for repo in loop_config.repos(loaded.settings):
         reconcile_repo(loaded, repo, entries)
+    return True
 
 
 def published_branches(repo: Repo, entries: dict) -> set[str]:
@@ -44,11 +50,39 @@ def published_branches(repo: Repo, entries: dict) -> set[str]:
 
 
 def reconcile_repo(loaded: loop_state.Loaded, repo: Repo, entries: dict) -> None:
-    reads = refs.read_repo(repo)
-    if reads is None:
-        loaded.unreadable.append(repo.key)
+    """Reconcile one repo. A repo that can't be read in full, or any error while reading or reconciling it, leaves its
+    items exactly as they were loaded, lists it as unreadable and logs why, so one bad repo or ref never stops the
+    others (R1-35)."""
+    kept = keep_items(loaded.document, repo.key)
+    try:
+        reads = refs.read_repo(repo)
+        if reads is not None:
+            reconcile_reads(loaded, repo, reads, entries)
+            return
         common.log_line(loaded.state, f"can't read {repo.key} ({repo.path}); its items stay as last seen")
-        return
+    except Exception:  # noqa: BLE001 - whatever went wrong, the other repos go on.
+        restore_items(loaded.document, repo.key, kept)
+        common.log_line(loaded.state, f"can't reconcile {repo.key} ({repo.path}); its items stay as last seen\n"
+                        f"{traceback.format_exc()}")
+    loaded.unreadable.append(repo.key)
+
+
+def keep_items(document: dict, key: str) -> tuple[dict, int]:
+    """Copy a repo's items and the next id, to put back when reconciling the repo fails."""
+    items = {number: copy.deepcopy(item) for number, item in document["items"].items() if item.get("repo") == key}
+    return items, document["next_id"]
+
+
+def restore_items(document: dict, key: str, kept: tuple[dict, int]) -> None:
+    """Put a repo's items back as keep_items found them, and remove the ones reconciling it added."""
+    items, next_id = kept
+    for number in [number for number, item in document["items"].items() if item.get("repo") == key]:
+        del document["items"][number]
+    document["items"].update(items)
+    document["next_id"] = next_id
+
+
+def reconcile_reads(loaded: loop_state.Loaded, repo: Repo, reads: dict[str, QuarantinedRef], entries: dict) -> None:
     published = published_branches(repo, entries)
     document = loaded.document
     for item in [item for item in loop_state.all_items(document) if item.get("repo") == repo.key]:
@@ -139,11 +173,17 @@ def due_checks(loaded: loop_state.Loaded) -> list[DueCheck]:
     return due
 
 
-def run_checks(due: list[DueCheck]) -> list[tuple[DueCheck, dict]]:
-    """Run the checks for each due change, outside every lock. A check that couldn't run is left out."""
+def run_checks(state_dir, due: list[DueCheck]) -> list[tuple[DueCheck, dict]]:
+    """Run the checks for each due change, outside every lock. A check that couldn't run, or that raised, is left out
+    and the next listing retries it; one bad change never stops the others."""
     results = []
     for change in due:
-        check = checks.evaluate(change.repo.path, change.branch, change.head)
+        try:
+            check = checks.evaluate(change.repo.path, change.branch, change.head)
+        except Exception:  # noqa: BLE001 - the error is logged; the other changes are still checked.
+            common.log_line(state_dir, f"could not check {change.branch} in {change.repo.key}\n"
+                            f"{traceback.format_exc()}")
+            continue
         if check is not None:
             results.append((change, check._asdict()))
     return results
@@ -176,7 +216,7 @@ def refresh(state_dir) -> loop_state.Loaded:
         first.defer_status = bool(due)
     if not due:
         return first
-    results = run_checks(due)
+    results = run_checks(state_dir, due)
     with loop_state.transaction(state_dir) as second:
         second.unreadable, second.dismissed_refs = first.unreadable, first.dismissed_refs
         store_checks(second, results)

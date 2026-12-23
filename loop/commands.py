@@ -32,13 +32,12 @@ def start_worker_if_queued(state: Path) -> None:
     )
 
 
-def sweep_after_listing(loaded: loop_state.Loaded) -> None:
+def sweep_and_start(state: Path) -> None:
     """Delete the refs of dismissed items when the run lock is free, then start the worker for queued sessions: the
-    sweep may have turned a starting worker away. A plain listing with nothing to sweep never starts a review."""
-    if not loaded.dismissed_refs:
-        return
-    if reconcile.sweep_if_free(loaded.state, "user") is not None:
-        start_worker_if_queued(loaded.state)
+    sweep may have turned a starting worker away. The run lock is taken only when a dismissed item still has a ref,
+    so a plain listing or a dismissal with nothing to sweep never starts a review (R1-17, R1-33)."""
+    if reconcile.sweep_if_free(state, "user") is not None:
+        start_worker_if_queued(state)
 
 
 def status_of(loaded: loop_state.Loaded) -> dict:
@@ -47,7 +46,8 @@ def status_of(loaded: loop_state.Loaded) -> dict:
 
 def list_items(state: Path, as_json: bool) -> int:
     loaded = reconcile.refresh(state)
-    sweep_after_listing(loaded)
+    if loaded.dismissed_refs:
+        sweep_and_start(state)
     status = status_of(loaded)
     print(json.dumps(status, indent=2) if as_json else listing.listing(loaded, status), end="\n" if as_json else "")
     return 0
@@ -69,7 +69,7 @@ def show_item(state: Path, number: int, as_json: bool) -> int:
 
 def dismiss_item(state: Path, number: int, reason: str | None) -> int:
     """Move an item to `dismissed`, keep the reason as a reply, and delete its quarantine ref when no run holds the
-    lock. A run that holds it deletes the ref before it ends."""
+    lock, as a listing does (R1-33). A run that holds it deletes the ref before it ends."""
     with loop_state.transaction(state) as loaded:
         reconcile.apply(loaded)
         item = loop_state.item_numbered(loaded.document, number)
@@ -82,7 +82,8 @@ def dismiss_item(state: Path, number: int, reason: str | None) -> int:
     if pull_request.get("state") == "OPEN" and pull_request.get("url"):
         message += f"; its pull request is still open: {pull_request['url']}"
     print(loop_state.sanitize(message))
-    reconcile.sweep_if_free(state, "user")
+    if reconcile.has_dismissed_refs(state):
+        sweep_and_start(state)
     return 0
 
 

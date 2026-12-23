@@ -252,7 +252,10 @@ def marketplace_document_problem(path: Path) -> str | None:
 
 
 def report(repo: Path, branch: str, message: str) -> None:
-    print(loop_state.sanitize(f"{repo.name} {branch}: {message}"), flush=True)
+    """Print one outcome. The repo and branch stay on one line; the message keeps its own line breaks, as a failed
+    test run's output needs."""
+    prefix = loop_state.sanitize(f"{repo.name} {branch}: ")
+    print(prefix + loop_state.sanitize(message, multiline=True), flush=True)
 
 
 def github_repo(repo: Path) -> str:
@@ -315,7 +318,7 @@ def find_worktree(repo: Path, branch: str) -> Path | None:
     """Return the worktree that has the branch checked out, or None."""
     listing = common.git_output(repo, "worktree", "list", "--porcelain") or ""
     current = None
-    for line in listing.splitlines():
+    for line in listing.split("\n"):
         current = Path(line.removeprefix("worktree ")) if line.startswith("worktree ") else current
         if line == f"branch refs/heads/{branch}":
             return current
@@ -324,7 +327,7 @@ def find_worktree(repo: Path, branch: str) -> Path | None:
 
 def main_worktree(repo: Path) -> Path | None:
     listing = common.git_output(repo, "worktree", "list", "--porcelain") or ""
-    first = next((line for line in listing.splitlines() if line.startswith("worktree ")), None)
+    first = next((line for line in listing.split("\n") if line.startswith("worktree ")), None)
     return Path(first.removeprefix("worktree ")) if first else None
 
 
@@ -369,8 +372,8 @@ def ship_worktree(repo: Path, ref: str, detach: bool = False):
         common.git(repo, "worktree", "prune")
 
 
-# The rebase, version and test rules below have a companion statement for the headless subagent in prompt.md §4
-# ("Change"). Change both together.
+# The version and test rules below have a companion statement for the headless subagent in prompt.md §4 ("Change").
+# Change both together. The rebase has none: the agent always starts a new branch from origin/main.
 
 
 def rebase_onto_origin_main(checkout: Path) -> None:
@@ -768,6 +771,7 @@ def ship_ready(repo: Path, branch: str, marketplace: Path) -> Outcome:
 
     shiplog.stop_if_dismissed(repo, branch)
     version, reason = import_and_prepare(repo, branch, quarantined)
+    shiplog.stop_if_dismissed(repo, branch, shiplog.PUSHED)
     url = open_pull_request(repo, branch)
     shiplog.pull_request_opened(repo, branch, url)
     if reason:
@@ -776,12 +780,13 @@ def ship_ready(repo: Path, branch: str, marketplace: Path) -> Outcome:
 
 
 def merge_and_finish(repo: Path, branch: str, marketplace: Path, url: str | None, version: str) -> Outcome:
-    """Merge the branch's pull request and settle the marketplace, unless the item was dismissed before the merge.
+    """Merge the branch's pull request and settle the marketplace, unless the item was dismissed before the merge, or
+    its state can't be read (R1-32).
 
     A dismissal stops the merge but not what follows it: a merged fix with no pin would fail again on every later
     `improve ship`.
     """
-    if shiplog.is_dismissed(repo, branch):
+    if shiplog.is_dismissed(repo, branch, shiplog.PULL_REQUEST_OPEN):
         return Outcome(True, f"dismissed while it shipped; the pull request stays open: {url}")
     return finish_merged(repo, branch, marketplace, merge_pull_request(repo, branch, url), version)
 
@@ -846,7 +851,7 @@ def ship_published_without_pr(repo: Path, branch: str, marketplace: Path) -> Out
     require_private_text_free(repo, branch, pushed)
     rerun_published_tests(repo, pushed)
     reason = merge_reason(repo, pushed)
-    shiplog.stop_if_dismissed(repo, branch)
+    shiplog.stop_if_dismissed(repo, branch, shiplog.PUSHED)
     url = open_pull_request(repo, branch)
     shiplog.pull_request_opened(repo, branch, url)
     if reason:
@@ -877,7 +882,7 @@ def attempt(ship_one, repo: Path, branch: str, marketplace: Path) -> bool:
     try:
         outcome = ship_one(repo, branch, marketplace)
     except Dismissed as stopped:
-        report(repo, branch, f"skipped: {stopped}; nothing was published")
+        report(repo, branch, f"skipped: {stopped}")
         return True
     except ShipFailure as failure:
         report(repo, branch, f"failed: {failure}")
@@ -895,7 +900,7 @@ def ship_all(config: dict) -> int:
     first, so a branch this run pushes isn't settled again in the same run."""
     problem = marketplace_problem(config)
     if problem:
-        print(f"cannot ship: {problem}", file=sys.stderr)
+        print(f"cannot ship: {loop_state.sanitize(problem)}", file=sys.stderr)
         return 1
     marketplace = Path(config["marketplace"])
     state = common.state_dir()
@@ -922,8 +927,8 @@ def ship(config: dict) -> int:
 
     The worker imports into the user repos' quarantine refs, so ship refuses while a review holds the run lock,
     naming the pid in worker.lock, and holds the lock itself until it is done. A `cleanup` holding it is waited for
-    up to five seconds. Ship sweeps the refs of dismissed items first and last. Then it starts the worker for any
-    session queued meanwhile.
+    up to five seconds. Ship sweeps the refs of dismissed items first and last, and once more after it lets go of the
+    lock, in case a dismissal came in between (R1-33). Then it starts the worker for any session queued meanwhile.
     """
     missing = [tool for tool in SHIP_TOOLS if shutil.which(tool) is None]
     if missing:
@@ -945,6 +950,8 @@ def ship(config: dict) -> int:
         reconcile.sweep(state)
     finally:
         common.release_worker_lock(lock)
+    if reconcile.has_dismissed_refs(state):
+        reconcile.sweep_if_free(state, "user")
     start_worker_if_queued(state)
     return result
 
@@ -962,7 +969,8 @@ def dispatch(request: cli.Request) -> int:
     state = common.state_dir()
     refusal = common.temp_state_reason(state, os.environ, tempfile.gettempdir())
     if refusal is not None:
-        print(f"improve: {refusal}; set XDG_STATE_HOME to a directory outside it and reinstall", file=sys.stderr)
+        print(loop_state.sanitize(f"improve: {refusal}; set XDG_STATE_HOME to a directory outside it and reinstall"),
+              file=sys.stderr)
         return EXIT_USAGE
     if request.command == "list":
         return commands.list_items(state, request.as_json)

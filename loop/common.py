@@ -194,6 +194,15 @@ def inspection_arguments(subcommand: str, *arguments: str) -> list[str]:
     return [*HARDENING, *INSPECTION_OVERRIDES, subcommand, *INSPECTION_FLAGS, *arguments]
 
 
+def is_directory(path: Path) -> bool:
+    """Tell whether a directory exists. One that can't be reached doesn't: Python 3.11 and 3.12 raise for it, so a
+    checkout the user can't enter would stop everything that reads the others."""
+    try:
+        return Path(path).is_dir()
+    except OSError:
+        return False
+
+
 def git_output(repo: Path, *arguments: str) -> str | None:
     """Return git's stripped stdout, or None when the command fails."""
     result = git(repo, *arguments)
@@ -249,12 +258,14 @@ def write_published(state: Path, entries: dict[str, dict]) -> None:
 def ready_branches(repo: Path, state: Path) -> list[str]:
     """Return auto-improve/<suffix> for each quarantine ref in the user repo that is ahead of origin/main and has no
     published.json entry, pending or not. A missing repo, or one without origin/main, has no ready branches."""
-    if not Path(repo).is_dir() or git_output(repo, "rev-parse", "--verify", "--quiet", BASE_REF) is None:
+    if not is_directory(repo) or git_output(repo, "rev-parse", "--verify", "--quiet", BASE_REF) is None:
         return []
     prefix = f"{QUARANTINE}/{Path(repo).name}/"
-    listing = git_output(repo, "for-each-ref", "--format=%(refname)", prefix) or ""
+    listing = git(repo, "for-each-ref", "--format=%(refname)", prefix)
     published = read_published(state)
-    branches = [LOOP_BRANCH_PREFIX + ref.removeprefix(prefix) for ref in listing.splitlines()]
+    # Git ends each name with a newline and allows other line separators inside one, so only newlines split.
+    names = listing.stdout.split("\n") if listing.returncode == 0 else []
+    branches = [LOOP_BRANCH_PREFIX + ref.removeprefix(prefix) for ref in names if ref]
     return [
         branch for branch in branches
         if published_key(repo, branch) not in published and has_commits_ahead(repo, quarantine_ref(repo, branch))
@@ -427,9 +438,10 @@ def make_private_directory(path: Path) -> Path:
 
 
 def open_private_append(path: Path):
-    """Open a text file for appending, creating it readable and writable only by the user."""
+    """Open a text file for appending, creating it readable and writable only by the user. A character UTF-8 can't
+    encode, such as a lone surrogate in a file name, is written as an escape instead of raising."""
     descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, PRIVATE_FILE_MODE)
-    return os.fdopen(descriptor, "a", encoding="utf-8")
+    return os.fdopen(descriptor, "a", encoding="utf-8", errors="backslashreplace")
 
 
 def log_line(state: Path, message: str) -> None:
@@ -470,23 +482,31 @@ def acquire_worker_lock(state: Path, what: str, started_by: str):
     except BlockingIOError:
         handle.close()
         return None
-    started_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
-    write_lock_holder(handle, {"pid": os.getpid(), "agent_pid": None, "what": what, "started_at": started_at,
-                               "started_by": started_by})
+    name_holder(handle, what, started_by)
     return handle
+
+
+def name_holder(lock, what: str, started_by: str) -> None:
+    """Write this process as the holder of a lock it has just taken."""
+    started_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    write_lock_holder(lock, {"pid": os.getpid(), "agent_pid": None, "what": what, "started_at": started_at,
+                             "started_by": started_by})
 
 
 def acquire_worker_lock_after_cleanup(state: Path, what: str, started_by: str, seconds: float = CLEANUP_WAIT_SECONDS):
     """Take the run lock like acquire_worker_lock, but when a `cleanup` holds it wait up to `seconds` for it to end.
 
     The wait blocks in flock and is cut short by a timer signal, so it needs the main thread. Another kind of holder,
-    or a cleanup that outlasts the wait, gives None.
+    or a cleanup that outlasts the wait, gives None. A holder that let go between the failed attempt and the read of
+    its name leaves nothing to wait for, so the attempt is made once more.
     """
     lock = acquire_worker_lock(state, what, started_by)
-    holder = read_lock_holder(state) if lock is None else None
-    if lock is not None or holder is None or holder["what"] != "cleanup":
+    if lock is not None:
         return lock
-    return wait_for_lock(state, what, started_by, seconds)
+    holder = read_lock_holder(state)
+    if holder is None:
+        return acquire_worker_lock(state, what, started_by)
+    return wait_for_lock(state, what, started_by, seconds) if holder["what"] == "cleanup" else None
 
 
 class LockWaitExpired(Exception):
@@ -509,9 +529,7 @@ def wait_for_lock(state: Path, what: str, started_by: str, seconds: float):
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
-    started_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
-    write_lock_holder(handle, {"pid": os.getpid(), "agent_pid": None, "what": what, "started_at": started_at,
-                               "started_by": started_by})
+    name_holder(handle, what, started_by)
     return handle
 
 

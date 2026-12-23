@@ -234,7 +234,8 @@ def branch_status(repo: Path, branch: str) -> str:
 
 def evaluate(repo: Path, branch: str, head: str) -> Check | None:
     """Run the privacy scan, the `.github/` block and the manual-merge rules on a commit, in that order, and return
-    what they found, or None when a git read failed: a check that can't run says nothing, and the next listing retries.
+    what they found, or None when a git read failed or a manifest nests too deeply to read: a check that can't run says
+    nothing, and the next listing retries.
 
     `github_only` looks at every changed path, so a loop file behind another protected file still counts.
     """
@@ -248,6 +249,6 @@ def evaluate(repo: Path, branch: str, head: str) -> Check | None:
         if path:
             return Check(head, "ci-config", path, None)
         reason = merge_reason_over(repo, base, head, changed)
-    except ShipFailure:
+    except (ShipFailure, RecursionError):  # a manifest nested deeper than Python reads says nothing either
         return None
     return Check(head, PROTECTED if reason else READY, reason, privacy.touches_loop_files(changed))

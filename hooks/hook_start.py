@@ -118,7 +118,7 @@ def label_counts(status: dict) -> dict:
     items = status.get("items")
     for item in items if isinstance(items, list) else []:
         label = item.get("label") if isinstance(item, dict) else None
-        if label in counts:
+        if isinstance(label, str) and label in counts:
             counts[label] += 1
     return counts
 

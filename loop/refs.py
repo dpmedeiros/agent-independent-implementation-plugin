@@ -24,16 +24,16 @@ class QuarantinedRef(NamedTuple):
     ahead: bool
 
 
-def quarantine_ref(repo: Repo, branch: str) -> str:
-    return common.quarantine_ref(repo.path, branch)
-
-
 def listing(repo_path: Path, prefix: str) -> dict[str, str] | None:
-    """Return {ref name without the prefix: sha} for the refs under a prefix ending in "/", or None when git failed."""
+    """Return {ref name without the prefix: sha} for the refs under a prefix ending in "/", or None when git failed.
+
+    Git ends each name with a newline and allows other line separators, such as U+2028, inside one, so the output is
+    split on newlines only (R1-35).
+    """
     result = common.git(repo_path, "for-each-ref", "--format=%(objectname) %(refname)", prefix)
     if result.returncode != 0:
         return None
-    entries = (line.split(" ", 1) for line in result.stdout.splitlines() if line.strip())
+    entries = (line.split(" ", 1) for line in result.stdout.split("\n") if line)
     return {name.removeprefix(prefix): sha for sha, name in entries}
 
 
@@ -48,7 +48,7 @@ def commits_ahead(repo_path: Path, sha: str) -> bool | None:
 def read_repo(repo: Repo) -> dict[str, QuarantinedRef] | None:
     """Return {branch: its quarantine ref} for a configured repo, or None when its checkout, its base ref, its ref
     listing or any commit count can't be read."""
-    if not repo.path.is_dir() or ref_sha(repo.path, common.BASE_REF) is None:
+    if not common.is_directory(repo.path) or ref_sha(repo.path, common.BASE_REF) is None:
         return None
     present = listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/")
     if present is None:
@@ -57,12 +57,6 @@ def read_repo(repo: Repo) -> dict[str, QuarantinedRef] | None:
     if None in counted.values():
         return None
     return {common.LOOP_BRANCH_PREFIX + suffix: QuarantinedRef(present[suffix], counted[suffix]) for suffix in present}
-
-
-def present_branches(repo: Repo) -> set[str] | None:
-    """Return the branches that have a quarantine ref, or None when git failed."""
-    present = listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/")
-    return None if present is None else {common.LOOP_BRANCH_PREFIX + suffix for suffix in present}
 
 
 def ref_sha(repo_path: Path, ref: str) -> str | None:
@@ -75,13 +69,14 @@ def commit_subject(repo_path: Path, sha: str) -> str | None:
 
 
 def commit_date(repo_path: Path, sha: str) -> str | None:
-    """Return the UTC date of a commit's committer time, as YYYY-MM-DD."""
+    """Return the UTC date of a commit's committer time, as YYYY-MM-DD, or None when it has none Python can hold (a
+    year 9999 date in a late time zone has no UTC form)."""
     result = common.git(repo_path, *common.inspection_arguments("log", "-1", "--format=%cI", sha))
     try:
         stamp = datetime.fromisoformat(result.stdout.strip())
-    except ValueError:
+        return stamp.astimezone(timezone.utc).date().isoformat()
+    except (ValueError, OverflowError):
         return None
-    return stamp.astimezone(timezone.utc).date().isoformat()
 
 
 def update_refs(repo_path: Path, commands: list[str]) -> bool:
@@ -94,10 +89,6 @@ def update_refs(repo_path: Path, commands: list[str]) -> bool:
         input="".join(f"{line}\n" for line in commands), capture_output=True, text=True, errors="replace", check=False,
     )
     return result.returncode == 0
-
-
-def delete_ref(repo_path: Path, ref: str) -> bool:
-    return update_refs(repo_path, [f"delete {ref}"])
 
 
 # Staging

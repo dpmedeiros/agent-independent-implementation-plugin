@@ -3,14 +3,19 @@
 Ship holds the run lock for its whole run and takes the state lock only here, for one local change at a time, so a
 dismissal made meanwhile gets through. A branch with no item records nothing. A failure to record is reported on
 stderr and never stops the ship: the branch has already left the machine, and 0.2.81's cleanup must still run.
+A failure to ask is the opposite: a state that can't be read stops the ship before the next step that publishes.
 """
 
 from pathlib import Path
 import sys
 
 from loop import common, config as loop_config, state as loop_state
+from loop.checks import ShipFailure
 
-READ_ERRORS = (loop_state.NewerStateError, loop_state.StateFileError, loop_config.ConfigError, OSError)
+# What ship says had been published when a dismissal, or a state it couldn't read, stopped it.
+NOTHING_PUBLISHED = "nothing was published"
+PUSHED = "its branch is pushed to origin and no pull request was opened"
+PULL_REQUEST_OPEN = "its pull request is open and stays unmerged"
 
 
 class Dismissed(Exception):
@@ -22,19 +27,20 @@ def holder(loaded: loop_state.Loaded, repo: Path, branch: str) -> dict | None:
     return loop_state.owner_of(loaded.document, key, branch)
 
 
-def is_dismissed(repo: Path, branch: str) -> bool:
-    """Tell whether the item that holds the branch is dismissed. A state that can't be read says no."""
+def is_dismissed(repo: Path, branch: str, published: str) -> bool:
+    """Tell whether the item that holds the branch is dismissed. A state that can't be read stops the ship with a
+    ShipFailure that says what had been published."""
     try:
         with loop_state.transaction(common.state_dir()) as loaded:
             item = holder(loaded, repo, branch)
             return item is not None and item["state"] == "dismissed"
-    except READ_ERRORS:
-        return False
+    except Exception as error:  # noqa: BLE001 - whatever stopped the read, the next step must not publish.
+        raise ShipFailure(f"could not read the items ({error}); {published}") from error
 
 
-def stop_if_dismissed(repo: Path, branch: str) -> None:
-    if is_dismissed(repo, branch):
-        raise Dismissed(f"{branch} was dismissed while it shipped")
+def stop_if_dismissed(repo: Path, branch: str, published: str = NOTHING_PUBLISHED) -> None:
+    if is_dismissed(repo, branch, published):
+        raise Dismissed(f"dismissed while it shipped; {published}")
 
 
 def record(repo: Path, branch: str, **outcome) -> None:
@@ -44,7 +50,7 @@ def record(repo: Path, branch: str, **outcome) -> None:
             item = holder(loaded, repo, branch)
             if item is not None:
                 loop_state.record_outcome(item, **outcome)
-    except READ_ERRORS as error:
+    except Exception as error:  # noqa: BLE001 - nothing that goes wrong here may stop a ship between merge and pin.
         print(loop_state.sanitize(f"could not record the outcome of {branch} on its item: {error}"), file=sys.stderr)
 
 

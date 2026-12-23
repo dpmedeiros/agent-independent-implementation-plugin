@@ -33,10 +33,16 @@ MAX_REPLY_CHARACTERS = 2000
 SAFE_NAME = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 SAFE_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 SAFE_SHA = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
-# C0 controls except tab and newline, DEL, C1 controls, and the bidirectional controls.
-UNSAFE_CHARACTERS = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u202a-\\u202e\\u2066-\\u2069]")
+# C0 controls except tab and newline, DEL, C1 controls, the bidirectional controls, and lone surrogates, which a
+# terminal's encoding can't write.
+UNSAFE_CHARACTERS = re.compile("[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u202a-\\u202e\\u2066-\\u2069\\ud800-\\udfff]")
 WHITESPACE_RUNS = re.compile("[\\n\\t]+")
 HELD = set()
+ITEM_TYPES = {
+    "state": str, "reason": (str, type(None)), "count": int, "sessions": list, "replies": list,
+    "change": (dict, type(None)), "pr": (dict, type(None)), "delivery": (dict, type(None)),
+    "question": (dict, type(None)),
+}
 
 REASON_TEXTS = {
     "ready-to-ship": "ready to ship",
@@ -82,7 +88,7 @@ class StateLockError(RuntimeError):
 
 
 def sanitize(text: object, multiline: bool = False) -> str:
-    """Remove C0 and C1 controls and bidirectional controls from text meant for a terminal.
+    """Remove C0 and C1 controls, bidirectional controls and lone surrogates from text meant for a terminal.
 
     A multiline body keeps newlines and tabs; anything else becomes one line, each run of newlines and tabs one space.
     """
@@ -189,11 +195,11 @@ def snapshot(item: dict) -> str:
 
 
 def owns(item: dict, sha: str | None) -> bool:
-    """Tell whether an item still holds its branch's ref: any unfinished item does, and a finished one does while the
-    ref is still the commit it finished with."""
-    if item.get("state") != "done" or sha is None:
-        return item.get("state") != "done"
-    return item["change"].get("head") == sha
+    """Tell whether an item still holds its branch's ref: any unfinished item does. A `done` item does only when it
+    shipped and the ref is still at the commit it shipped (R1-31); a ref that comes back after `gone` is new."""
+    if item.get("state") != "done":
+        return True
+    return item.get("reason") == "shipped" and sha is not None and item["change"].get("head") == sha
 
 
 def owner_of(document: dict, repo_key: str, branch: str, sha: str | None = None) -> dict | None:
@@ -254,12 +260,9 @@ def dismiss(item: dict, reason: str | None) -> None:
     finish(item, before)
 
 
-def reopen(item: dict, keep_change: bool = False) -> None:
-    """Reopen a dismissed item for a problem that came back: open, with its replies and without its old change,
-    unless the old change's ref couldn't be deleted, which leaves it for the next load to settle."""
-    item.update(state="open", reason=None, detail=None, approval=None, pr=None, delivery=None)
-    if not keep_change:
-        item["change"] = None
+def reopen(item: dict) -> None:
+    """Reopen a dismissed item for a problem that came back: open, with its replies and without its old change."""
+    item.update(state="open", reason=None, detail=None, approval=None, pr=None, delivery=None, change=None)
 
 
 def pr_number(url: object) -> int | None:
@@ -326,6 +329,11 @@ def read_document(state: Path) -> dict | None:
 
 
 def checked_document(path: Path, document: object) -> dict:
+    """Return a stored document with its defaults filled in, or raise for one this version can't use.
+
+    An item of the wrong shape refuses the whole file, as an unparseable one does (R1-37). A `next_id` that isn't above
+    every item's id is raised, so an item is never overwritten.
+    """
     unusable = StateFileError(f"{path} is not in a format this version reads; move it away to rebuild the list")
     if not isinstance(document, dict) or not is_integer(document.get("schema")):
         raise unusable
@@ -333,7 +341,22 @@ def checked_document(path: Path, document: object) -> dict:
         raise NewerStateError(NEWER_MESSAGE)
     if document["schema"] < 1 or not isinstance(document.get("items"), dict) or not is_integer(document.get("next_id")):
         raise unusable
-    return {**new_document(), **document}
+    if not all(has_item_shape(key, item) for key, item in document["items"].items()):
+        raise unusable
+    next_id = max([document["next_id"], *(item["id"] + 1 for item in document["items"].values())])
+    return {**new_document(), **document, "next_id": next_id}
+
+
+def has_item_shape(key: str, item: object) -> bool:
+    """Tell whether a stored item has the fields the code reads, with the types it reads them as."""
+    if not isinstance(item, dict) or not is_integer(item.get("id")) or str(item["id"]) != key:
+        return False
+    typed = all(name in item and isinstance(item[name], types) for name, types in ITEM_TYPES.items())
+    return typed and is_integer(item["count"]) and change_has_shape(item["change"])
+
+
+def change_has_shape(change: object) -> bool:
+    return change is None or (isinstance(change.get("branch"), str) and isinstance(change.get("head"), str))
 
 
 class Loaded:

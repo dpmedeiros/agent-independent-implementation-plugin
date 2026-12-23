@@ -9,7 +9,6 @@ from pathlib import Path
 from loop import common, state as loop_state
 
 STARTERS = {"timer": "the timer", "session-end": "a session that ended", "user": "you"}
-SHOWN_DIFF_CHARACTERS = 200_000
 
 
 def clean(text: object) -> str:
@@ -41,9 +40,9 @@ def running_line(running: dict | None) -> list[str]:
 def warning_lines(state: Path, warnings: dict) -> list[str]:
     lines = []
     if warnings["failed_runs"] > 0:
-        lines.append(common.failed_runs_message(state, warnings["failed_runs"]))
+        lines.append(clean(common.failed_runs_message(state, warnings["failed_runs"])))
     if warnings["skipped_repos"] > 0:
-        lines.append(common.skipped_message(state, warnings["skipped_repos"]))
+        lines.append(clean(common.skipped_message(state, warnings["skipped_repos"])))
     return lines
 
 
@@ -122,8 +121,9 @@ def reply_lines(item: dict) -> list[str]:
 
 
 def diff_of(item: dict, repo_path: Path | None) -> list[str]:
-    """Return the change's diff from the base, or one line saying it can't be read. Read through
-    common.inspection_arguments, so no repo configuration runs a program."""
+    """Return the change's diff from the base, whole, or one line saying it can't be read. Read through
+    common.inspection_arguments, so no repo configuration runs a program. A cut diff would hide what the user is asked
+    to approve (R1-36)."""
     change = item.get("change")
     if not isinstance(change, dict) or not loop_state.SAFE_SHA.match(str(change.get("head"))):
         return []
@@ -133,7 +133,7 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
         "diff", "--no-color", f"{common.BASE_REF}...{change['head']}"))
     if result.returncode != 0:
         return [loop_state.sanitize(f"the change can't be read: {result.stderr.strip() or 'git diff failed'}")]
-    return ["diff:", loop_state.sanitize(result.stdout[:SHOWN_DIFF_CHARACTERS], True).rstrip()]
+    return ["diff:", loop_state.sanitize(result.stdout, True).rstrip()]
 
 
 def show(item: dict, repo_path: Path | None) -> str:
