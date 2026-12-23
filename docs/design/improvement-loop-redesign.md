@@ -1813,6 +1813,28 @@ The first independent review of the build led to these:
 - **R1-37. A hand-edited `state.json` with an item of the wrong shape** is refused like one that doesn't parse. A
   `next_id` that isn't above every id is raised, never reused.
 
+The second review led to these:
+
+- **R1-38. A dismissed item's old work counts as gone only when the loop has read that it is**: the repo was readable,
+  its quarantine ref is absent and `published.json` has no entry for its branch. Otherwise R1-30's refused path applies:
+  the item stays dismissed and the finding becomes a new item with `related` set.
+- **R1-39. An unparseable `published.json` stops the worker before every session**, not only on a first load, and stops
+  `improve ship` as `cannot ship`, so it is never overwritten. Ship never writes a first `state.json` while it is broken.
+- **R1-40. Ship asks about a dismissal before it runs a branch's tests**, and again where R1-10 and R1-32 say.
+- **R1-41. A branch whose `plugin.json` or `.claude-plugin/plugin.json` isn't a regular file** needs a manual merge
+  (`protected-path`), and ship refuses it before it writes anything. Ship writes manifests without following links.
+  0.2.81 followed them.
+- **R1-42. The manual-merge check compares what the manifests mean**: the parsed values of the keys that add
+  hooks, agents, servers or other extensions, at the base and at the head. A manifest that doesn't parse needs a manual
+  merge. Diffs are split on `\n` only and read as text, so an odd character can't hide a line.
+- **R1-43. The privacy scan's time grows in proportion to its input**, since the worker now runs it under the run lock.
+- **R1-44. Only the fields a note is allowed to have are stored**, and a note that can't be read for any reason is a
+  failed note, so its session never runs again.
+- **R1-45. Only branches the note names, with a plain ASCII name, are fetched into staging refs.** None remain after a
+  run.
+- **R1-46. `show` prints binary files as text**, prints a check or a test result only when it belongs to the commit
+  shown, and indents every line of the review's summary by four spaces, so none can pass for one of `show`'s own lines.
+
 ### Release 2: session selection, read-only
 
 - **Files.** New `loop/sessions.py` (transcript discovery, `scan.json`, activity, repos, commits, attribution,
