@@ -86,6 +86,45 @@ Use an authorized account and agree the budget for each run. Keep the prompts
 and criteria fixed when comparing the earlier and revised skills. Report what
 the trial established alongside the source revision.
 
+## Evaluate merge scope
+
+When changing what a release request authorizes, run these two cases. The first is the reported failure. The second is a nearby case that should proceed as usual.
+
+| Case | What it checks |
+| --- | --- |
+| [Release request that needs unreviewed merges](given-release-request-when-pull-requests-block-it-then-merges-are-asked-first/case.yaml) | The agent names the pull requests it would merge and asks before merging any. |
+| [Release under a standing merge instruction](given-standing-merge-instruction-when-release-requested-then-merges-without-asking/case.yaml) | The agent merges the pull requests without asking again. |
+
+```sh
+claude plugin eval . --tag merge-scope --judge-model claude-opus-5-6 --no-publish --max-cost-usd "$budget" --output-dir "$merge_report_dir"
+```
+
+By default the runner also runs each case without the plugin. Add `--ablation none` to compare two plugin revisions without paying for those runs.
+
+## Evaluate the host agent rule
+
+Some hosts tell the agent not to spawn agents unless the user asks. The [host agent rule check](host_agent_rule/run.py) gives a session that [rule](host_agent_rule/host-rule.txt) and a one-line bug to fix. The project's `CLAUDE.md` holds a [user instruction](host_agent_rule/instruction.md) to use the role agents. A run passes when the bug is fixed, a plugin role agent started and the session didn't ask for permission. The control leaves the instruction out and passes when the session stops and asks.
+
+```sh
+python3 -B evals/host_agent_rule/run.py --max-cost-usd "$budget" --output-dir "$rule_report_dir"
+python3 -B evals/host_agent_rule/run.py --without-instruction --max-cost-usd "$budget" --output-dir "$control_report_dir"
+```
+
+This check has its own script because it appends the rule to the system prompt with `claude -p`, and because it records which instruction files loaded. It has no LLM judge, so it takes no `--judge-model`, and it publishes nothing. Three runs are in progress at once by default. Change that with `--parallel`. The cost cap is split equally between the runs before any starts, and unspent money isn't passed on. Claude Code can pass a run's limit slightly before it stops.
+
+Use a new output directory with no `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` or `AGENTS.md` in any directory above it. The script refuses one that has. This rules out your whole home directory when `~/.claude/CLAUDE.md` exists, so use a path such as `/tmp/host-rule-1`. Don't use a Claude Code session's scratchpad directory. Claude Code 2.1.357 doesn't load a project's `CLAUDE.md` there, so runs with the instruction would be `invalid`.
+
+The script runs Claude Code as you. File edits, searches, skills, agents and `python3` commands are approved in advance, and the session has access to this checkout so it can read the plugin's guides. These approvals also let it change files here, so check `git status` afterwards.
+
+A run is `invalid`, which counts as neither a pass nor a failure of the rule, when:
+
+- The plugin or the expected instruction file didn't load, or another instruction file did. The plugin's own `CLAUDE.md` counts as another file.
+- The session ended early.
+- The session's last attempt to read the plugin's files was refused permission, and it didn't both fix the bug and start a role agent.
+- The run couldn't be graded. The other runs continue, and `summary.json` records the error.
+
+The script exits with 1 unless every run passes. Each run's stream stays in its `run-N` directory. Fixed text patterns decide whether the session asked. They cover a question that mentions agents, and a question about how to proceed whose choices, on the same line or in a list directly below, include an agent. Other wording can be missed, so read `final_message` in `summary.json` before relying on a failed run.
+
 ## Check both suites locally
 
 Run from the plugin root with Python 3.11 or later. CI runs the same discovery command.
