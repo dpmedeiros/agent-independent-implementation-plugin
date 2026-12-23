@@ -1835,6 +1835,22 @@ The second review led to these:
 - **R1-46. `show` prints binary files as text**, prints a check or a test result only when it belongs to the commit
   shown, and indents every line of the review's summary by four spaces, so none can pass for one of `show`'s own lines.
 
+The third review led to these:
+
+- **R1-47. `-h` or `--help` anywhere after a command prints help and changes nothing.** A dismissal reason that starts
+  with `--` is a usage error, so a mistyped option never dismisses anything.
+- **R1-48. A branch name is used once.** A branch whose name has a `published.json` entry isn't imported, by a note or by
+  R1-29's fallback. Ship treats a branch as dismissed when any item that holds its name is dismissed.
+- **R1-49. The manual-merge check errs toward a manual merge.** An unreadable base of a changed JSON file that could
+  hold a deny rule needs one. So does renaming a file that holds a deny rule, renaming a test to a name that isn't a
+  test, and changing a test file's type. A rename that stays a test can still merge by itself.
+- **R1-50. Protected paths match whatever their letter case**, and a changed path that is a protected directory, or a
+  parent of one, counts as changing it. That covers a link or a submodule put in its place.
+- **R1-51. Every git read that a check or `show` relies on sets its own options**: quoted paths, submodule changes
+  shown, no mailmap. The user's git settings and the checkout's files can't change what is checked or shown.
+- **R1-52. `show` makes the control characters of a diff visible** (`^M`) instead of removing them, except newline and
+  tab. Ship's reports indent the lines after the first, so test output can't pass for another branch's outcome.
+
 ### Release 2: session selection, read-only
 
 - **Files.** New `loop/sessions.py` (transcript discovery, `scan.json`, activity, repos, commits, attribution,
