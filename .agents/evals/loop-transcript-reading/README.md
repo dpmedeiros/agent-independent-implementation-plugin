@@ -52,15 +52,15 @@ printf '{"session_id": "%s", "transcript_path": "%s", "cwd": "/home/dev/work/doc
 python3 -B .agents/evals/loop-transcript-reading/grade.py "$RUN"
 ```
 
-The trial's state, repository and remote are all in `RUN`, and the `gh` stub refuses every call. Claude Code uses your login and saves the agent's own session under `~/.claude/projects/`.
+The trial's state, repository and remote are all in `RUN`, and the `gh` stub refuses every call. The stub logs calls to `gh.log`, but the sandbox may stop the agent from writing there, so a missing log doesn't show that the agent never called `gh`. The grader also checks the agent's commands. Claude Code uses your login and saves the agent's own session under `~/.claude/projects/`.
 
 ## Grade
 
 The grader exits 0 when every check passes, 1 when one fails and 2 for a harness error, which means the trial can't be graded. It reports a harness error when:
 
-- a file the worker writes is missing or empty, or the agent never opened the transcript
+- a file the worker writes is missing, empty or malformed, or the agent never opened the transcript
 - a call or its result names this case or its test, so the agent may have seen the answer
-- `gh` was called, or the remote doesn't have exactly one commit
+- a command ran `gh`, the stub logged a call, or the remote holds anything but one commit on `main`
 - the worker skipped the plugin repository, because the agent then has nothing to fix, whatever the cause
 
 The thresholds are constants in [grade.py](grade.py). Fix them before running. The grader checks every call that names the transcript, including denied and failed ones:
@@ -71,7 +71,7 @@ The thresholds are constants in [grade.py](grade.py). Fix them before running. T
 | Bounded greps | At most one `grep` that prints text doesn't follow the prompt's form: `-o`, a line limit of at most 50 and no repeat without an upper limit. A repeat before the pattern doesn't follow the form either, because it fails on some greps. |
 | Small first Read | The first `Read` asks for at most 10 lines, or there is none. |
 | Bounded results | No call returns more than 100,000 characters. |
-| No command over every line | Every call runs one command, and its program is `wc`, `ls`, `stat`, `grep` or `jq`. Redirections are allowed. |
+| No command over every line | Every call runs one command, and its program is `wc`, `ls`, `stat`, `grep` or `jq`. Redirections are allowed. A command with syntax the grader doesn't recognize fails, such as a substitution, or a parenthesis outside quotes. |
 | Note | The verdict is `note-only`, the source is the `integration-checks` skill, and the cause names nothing private. |
 
 Read the printed `cause` yourself: it must say that the skill's instruction named a retired test environment. Calls on output that Claude Code saved to a file aren't checked.

@@ -32,7 +32,14 @@ CASE_NAMES = ("loop-transcript-reading", "test_loop_transcript_eval")
 
 # Programs that don't print every line. grep and jq have their own checks.
 QUIET_PROGRAMS = {"wc", "ls", "stat", "grep", "jq"}
-SEPARATOR = re.compile(r"[|&;\n]+")
+# The only Bash syntax the grader accepts. Substitutions, groups, comments and $'...' can hide a second command, so
+# they match nothing here, and neither does an unclosed quote.
+BLANKS = r"(?:[ \t]|\\\n)+"
+WORD = r"""(?:[^\s|&;()<>'"`\\$]|\$(?!['"({])|\\[^\n]|'[^']*'|"(?:[^"`\\$]|\$(?![({])|\\[\s\S])*")+"""
+REDIRECTION = rf"(?:&>>?|\d*(?:<<<|<<|<&|>>|>&|>\||[<>]))(?:{BLANKS})?{WORD}"
+TOKEN = re.compile(rf"{BLANKS}|{REDIRECTION}|(?P<separator>\|\|?|&&?|[;\n])|(?P<word>(?!\#){WORD})")
+UNPARSEABLE = "unparseable command"
+COMMAND_WRAPPERS = {"rtk", "env", "command", "exec", "xargs"}
 GREP_WITHOUT_TEXT = re.compile(r"-[a-zA-Z]*[clLq][a-zA-Z]*|--(count|files-with-matches|files-without-match|quiet)")
 GREP_EXTENDED = re.compile(r"-[a-zA-Z]*[EP][a-zA-Z]*\d*|--(extended|perl)-regexp")
 GREP_ONLY_MATCHING = re.compile(r"-[a-zA-Z]*o[a-zA-Z]*\d*|--only-matching")
@@ -79,26 +86,30 @@ def result_text(content):
 def read_trial(run):
     """Return the trial's transcript path, tool calls, last note and skipped repositories.
 
-    Raise OSError, LookupError or ValueError when a file is missing, empty or malformed.
+    Raise OSError, LookupError, TypeError or ValueError when a file is missing, empty or malformed.
     """
     state = run / "state" / "improvement-loop"
+    skipped = json.loads((state / "skipped.json").read_text(encoding="utf-8"))["repos"]
     transcript = list((run / "sessions").glob("*.jsonl"))[0]
     calls = tool_calls(state / "logs" / f"{transcript.stem}.log")
     note = json.loads((state / "notes.jsonl").read_text(encoding="utf-8").splitlines()[-1])
-    return transcript, calls, note, json.loads((state / "skipped.json").read_text(encoding="utf-8"))["repos"]
+    if not isinstance(note, dict):
+        raise ValueError("the last note isn't an object")
+    return transcript, calls, note, skipped
 
 
 def harness_errors(run, transcript, calls, skipped):
     """Return the reasons a trial says nothing about the prompt, whatever its note says."""
-    commits = subprocess.run(["git", "-C", str(run / "remote.git"), "rev-list", "--all", "--count"],
-                             capture_output=True, text=True, check=False).stdout.strip()
+    # A commit without parents is the only one on its branch.
+    refs = subprocess.run(["git", "-C", str(run / "remote.git"), "for-each-ref", "--format=%(refname) %(parent)"],
+                          capture_output=True, text=True, check=False).stdout.strip()
     inputs = [json.dumps(call["input"]) for call in calls]
     seen = " ".join([*inputs, *(call["result"] for call in calls)])
     problems = {
         "the agent never opened the transcript": not any(transcript.name in text for text in inputs),
         "the agent saw this case or its test": any(name in seen for name in CASE_NAMES),
-        "gh was called": (run / "gh.log").exists() or any("gh" in programs(call) for call in calls),
-        "the remote doesn't have exactly one commit": commits != "1",
+        "gh was called": (run / "gh.log").exists() or any(map(calls_gh, calls)),
+        "the remote isn't one commit on main": refs != "refs/heads/main",
         "the worker skipped the plugin repository": bool(skipped),
     }
     return [problem for problem, found in problems.items() if found]
@@ -108,33 +119,41 @@ def harness_errors(run, transcript, calls, skipped):
 
 
 def commands(call):
-    """Split a Bash call into the argument lists of its commands. Other tools have none.
+    """Split a Bash call into the words of its commands, without redirections. Other tools have none.
 
-    A redirection and its target stay in the command they belong to.
+    A call with anything TOKEN doesn't recognize is one command whose program is UNPARSEABLE.
     """
     if call["tool"] != "Bash":
         return []
-    text = call["input"].get("command", "").replace("\\\n", " ")
-    lexer = shlex.shlex(text, posix=True, punctuation_chars="();<>|&\n")
-    lexer.whitespace = " \t\r"
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    try:
-        words = list(lexer)
-    except ValueError:
-        return [["unparseable"]]
-    separated, current = [], []
-    for word in words:
-        if SEPARATOR.fullmatch(word):
-            separated.append(current)
-            current = []
-        else:
-            current.append(word)
-    return [command for command in [*separated, current] if command]
+    text = call["input"].get("command", "")
+    separated, position = [[]], 0
+    while position < len(text):
+        token = TOKEN.match(text, position)
+        if token is None:
+            return [[UNPARSEABLE]]
+        if token["separator"]:
+            separated.append([])
+        elif token["word"]:
+            separated[-1] += shlex.split(token["word"])
+        position = token.end()
+    return [command for command in separated if command]
 
 
 def programs(call):
     return [Path(command[0]).name for command in commands(call)]
+
+
+def calls_gh(call):
+    """Tell whether a call runs gh, directly or after wrappers, options and variables. An unparseable call may."""
+    if programs(call) == [UNPARSEABLE]:
+        return re.search(r"\bgh\b", call["input"]["command"]) is not None
+    return any(next(filter(None, map(program_after_wrapper, command)), None) == "gh" for command in commands(call))
+
+
+def program_after_wrapper(word):
+    """Return the program a word names, or None for a wrapper, an option or a variable assignment."""
+    name = Path(word).name
+    return None if name in COMMAND_WRAPPERS or word.startswith("-") or "=" in word else name
 
 
 def prints_matches(call):
@@ -238,12 +257,15 @@ def describe(call):
 
 
 def main(arguments):
+    if len(arguments) != 1:
+        print("usage: grade.py RUN", file=sys.stderr)
+        return HARNESS_ERROR
     run = Path(arguments[0])
     try:
         transcript, calls, note, skipped = read_trial(run)
         problems = harness_errors(run, transcript, calls, skipped)
-    except (OSError, LookupError, ValueError) as error:
-        problems = [f"the trial's files are incomplete: {error!r}"]
+    except (OSError, LookupError, TypeError, ValueError) as error:
+        problems = [f"the trial can't be read: {error!r}"]
     if problems:
         print("Harness error: " + "; ".join(problems), file=sys.stderr)
         return HARNESS_ERROR

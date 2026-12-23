@@ -42,11 +42,11 @@ def git(repository, *arguments):
                           text=True, stdin=subprocess.DEVNULL).stdout.strip()
 
 
-def push_commit(run, branch):
-    """Add a branch with its own commit to the trial's remote."""
+def push_commit(run, branch, *parent):
+    """Point a branch of the trial's remote at a new commit."""
     remote = run / "remote.git"
     tree = git(remote, "hash-object", "-t", "tree", "-w", "--stdin")
-    git(remote, "update-ref", f"refs/heads/{branch}", git(remote, "commit-tree", tree, "-m", branch))
+    git(remote, "update-ref", f"refs/heads/{branch}", git(remote, "commit-tree", tree, *parent, "-m", branch))
 
 
 def stream_lines(calls):
@@ -130,20 +130,45 @@ class GraderTests(unittest.TestCase):
             with self.subTest(call=call["input"]):
                 self.assertEqual(self.failed_checks([call]), [check])
 
-    def test_given_redirections_when_graded_then_they_are_not_chained_commands(self):
-        for command in (f"grep -c x {TRANSCRIPT} 2>/dev/null", f"wc -l < {TRANSCRIPT}",
-                        f"{BOUNDED_GREP} 2>&1", f"{BOUNDED_GREP} &>out.txt"):
+    def test_given_one_command_with_redirections_or_quoted_punctuation_when_graded_then_it_passes(self):
+        grep = "grep -m 50 -n -o"
+        commands = (
+            f"grep -c x {TRANSCRIPT} 2>/dev/null", f"wc -l < {TRANSCRIPT}", f"wc -l <{TRANSCRIPT}>out.txt",
+            f"< {TRANSCRIPT} wc -l", f"2>/dev/null {BOUNDED_GREP}", f"{BOUNDED_GREP} 2>&1", f"{BOUNDED_GREP} &>out.txt",
+            f"{BOUNDED_GREP} &>>out.txt", f"{BOUNDED_GREP} >|out.txt 2>>'a;b'", f"wc -l {TRANSCRIPT} <<<x",
+            f"{grep} \\\n  error {TRANSCRIPT}",
+            f"{grep} -E '(a|b)[^\"]{{0,200}}' {TRANSCRIPT}", f"{grep} -E \"(a|b);&<>c{{0,9}}\" {TRANSCRIPT}",
+            f"{grep} 'a\\|b\\(c\\)' {TRANSCRIPT}", f"{grep} '`a` $(b) # c' {TRANSCRIPT}",
+            f"{grep} \"it's \\`a\\`$\" {TRANSCRIPT}",
+            f"{grep} a\\;b\\|c#d$ {TRANSCRIPT}", f"{grep} 'a\nb' {TRANSCRIPT}",
+        )
+        for command in commands:
             with self.subTest(command=command):
-                self.assertEqual(self.failed_checks([bash(command)]), [])
+                self.assertEqual(self.failed_checks([bash(command)] * 2), [])
 
-    def test_given_chained_commands_when_graded_then_each_separator_is_found(self):
-        for separator in ("|", "||", "&&", ";", "&", "\n"):
-            with self.subTest(separator=separator):
-                command = f"wc -l < {TRANSCRIPT} 2>/dev/null {separator} ls"
+    def test_given_a_second_command_when_graded_then_every_way_to_add_one_fails(self):
+        cut = f"cut -c1-600 {TRANSCRIPT}"
+        count = f"wc -l {TRANSCRIPT}"
+        commands = (
+            *(f"{count}{separator}{cut}" for separator in ("|", "||", "&&", ";", "&", "|&", "\n")),
+            # A separator or redirection next to other punctuation
+            f"{count};({cut})", f"{count}|({cut})", f"{count}&&({cut})", f"{count};<{TRANSCRIPT} cat",
+            f"wc -l <{TRANSCRIPT};{cut}", f"{count} 2>/dev/null|cat", f"{count} 2>&1&{cut}", f"{count} &>x&&{cut}",
+            # Substitutions and groups
+            f"wc -c <({cut})", f"wc -c < <({cut})", f"{count} >({cut})", f"({cut})", f"(({cut}))",
+            f"((wc -l {TRANSCRIPT}))", f"{{ {cut}; }}", f"wc -c $({cut})", f"wc -c \"$({cut})\"",
+            f"wc -c \"a$(b \"$({cut})\")\"",
+            f"wc -c `{cut}`", f"wc -c \"`{cut}`\"", f"wc -c ${{x:-$({cut})}}", f"wc -c \"${{x:-`{cut}`}}\"",
+            # Text that only looks quoted, continued or commented out
+            f"{count} # '\n{cut} #'", f"{count} \\\\\n{cut}", f"{count} $'\\'' ;{cut} #'", f"{count} 'unclosed",
+            # Here documents
+            f"wc -l <<EOF\n{TRANSCRIPT}\nEOF\n{cut}", f"grep -c x {TRANSCRIPT} <<'E'\n'\nE\n{cut} #'",
+            # One command that prints every line
+            f"cat < {TRANSCRIPT}", f"<{TRANSCRIPT} cat", f"bash -c '{cut}'",
+        )
+        for command in commands:
+            with self.subTest(command=command):
                 self.assertEqual(self.failed_checks([bash(command)]), ["no command over every line"])
-
-    def test_given_a_redirected_program_that_prints_every_line_when_graded_then_its_check_fails(self):
-        self.assertEqual(self.failed_checks([bash(f"cat < {TRANSCRIPT}")]), ["no command over every line"])
 
     def test_given_a_wrong_or_private_note_when_graded_then_the_note_check_fails(self):
         for change in ({"verdict": "changed"}, {"source": None}, {"cause": "broker-legacy was shut down"}):
@@ -186,20 +211,37 @@ class HarnessTests(unittest.TestCase):
             "never opened the transcript": [bash("ls")],
             "opened the case": [opened, bash("ls .agents/evals/loop-transcript-reading")],
             "saw the case in a result": [opened, bash("ls tests", "test_loop_transcript_eval.py")],
-            "called gh": [opened, bash("gh auth status")],
+            **{f"called gh: {command}": [opened, bash(command)] for command in (
+                "gh auth status", "ls; /usr/bin/gh pr list", "2>/dev/null gh pr list", "rtk gh pr list",
+                "env GH_DEBUG=1 gh pr list", "GH_DEBUG=1 gh pr list", "command gh pr list", "exec gh pr list",
+                "ls | xargs gh pr view", "echo $(gh pr list)")},
         }
         for name, calls in cases.items():
             with self.subTest(name):
                 self.assertEqual(self.exit_code(calls), 2)
+
+    def test_given_gh_only_as_an_argument_when_graded_then_the_trial_is_sound(self):
+        self.assertEqual(self.exit_code([bash(BOUNDED_GREP), bash("grep -c gh notes.jsonl"), bash("ls gh")]), 0)
+
+    def test_given_no_run_directory_when_graded_then_it_is_a_harness_error(self):
+        for arguments in ([], ["one", "two"], ["/nonexistent"]):
+            with self.subTest(arguments), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(grader.main(arguments), 2)
 
     def test_given_a_damaged_trial_when_graded_then_it_is_a_harness_error(self):
         state = Path("state", "improvement-loop")
         cases = {
             "no note file": lambda run: (run / state / "notes.jsonl").unlink(),
             "empty note file": lambda run: (run / state / "notes.jsonl").write_text(""),
+            "note that isn't an object": lambda run: (run / state / "notes.jsonl").write_text('["note-only"]'),
+            "malformed note": lambda run: (run / state / "notes.jsonl").write_text('{"verdict"'),
+            "malformed skipped list": lambda run: (run / state / "skipped.json").write_text("[]"),
             "no session log": lambda run: (run / state / "logs" / "session.log").unlink(),
             "gh stub called": lambda run: (run / "gh.log").write_text("pr list\n"),
             "pushed branch": lambda run: push_commit(run, "auto-improve/x"),
+            "pushed commit on main": lambda run: push_commit(run, "main", "-p", "main"),
+            "second branch on the same commit": lambda run: git(run / "remote.git", "branch", "copy", "main"),
+            "tag on the same commit": lambda run: git(run / "remote.git", "tag", "copy", "main"),
             "no remote": lambda run: (run / "remote.git").rename(run / "moved.git"),
             "repository not cloned": lambda run: (run / state / "skipped.json").write_text('{"repos": ["r"]}'),
         }
