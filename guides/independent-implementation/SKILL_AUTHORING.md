@@ -49,7 +49,7 @@ Before handoff, get an independent implementation review in a fresh read-only se
 - **Trusted instructions.** Identify the trusted revision of this guide and of each applicable project or harness standard. Copy the applicable [authoring review criteria](#authoring-review-criteria) and the text of the rules they cite from those revisions. Include applicable project and harness review rules with their paths and revisions so the reviewer can apply them with skill discovery off.
 - **Candidate evidence.** Give the reviewer the requirements, exact candidate and diff. Include the proposed instruction text, affected reading paths and check results tied to the candidate.
 
-Ask for findings and a verdict of **pass**, **changes required**, or **incomplete**. If you can't start such a session, report the change as unreviewed and ask the user to run the review before merging. [Resolve the findings and re-review](../../skills/independent-implementation/references/review.md#resolve-findings-and-re-review) before handoff. When the plugin is absent, copy that section and the blocking findings rule into the packet.
+Ask for findings and a verdict of **pass**, **changes required**, or **incomplete**. If you can't start such a session, report the change as unreviewed and ask the user to run the review before merging. [Resolve the findings and re-review](../../skills/independent-implementation/references/review.md#resolve-findings-and-re-review) before handoff. When the plugin is absent, copy that section, the text of the rules it cites and the blocking findings rule into the packet.
 
 ### Authoring review criteria
 
