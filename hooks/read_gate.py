@@ -3,7 +3,8 @@
 
 The ledger that `record.py` writes holds what the calling agent has read. This hook
 denies an edit, an agent dispatch or a review skill call until the guides that govern it were read, and
-asks the main thread to delegate a code edit. Every gate is a proxy: it proves a file was read or a path matched, not
+asks the main thread to delegate a code edit. `decide_edit` gives the order of the edit deny and that `ask`, and the
+reason for it. Every gate is a proxy: it proves a file was read or a path matched, not
 that a guide was followed. The checks are discipline aids, not security controls, so any internal error allows the
 call and prints a visible warning.
 """
@@ -59,6 +60,9 @@ NON_CODING_AGENT_TYPES = frozenset([
 DELEGATE_REASON = (
     "Code edits belong to an implementation agent. Delegate this edit instead of making it from the main thread."
 )
+BOUNDARY_REASON = (
+    "The coordinator boundary in the independent-implementation skill says when the main thread may edit code itself."
+)
 
 
 def default_docs_root():
@@ -85,14 +89,36 @@ def skill_hint(docs_root, relative):
     )
 
 
-def deny_unread(state, docs_root, relatives, action):
-    """A deny naming every guide in `relatives` that was not read, or None when all were read."""
-    unread = [relative for relative in relatives if not was_read(state, relative)]
-    if not unread:
-        return None
+def unread_guides(state, relatives):
+    return [relative for relative in relatives if not was_read(state, relative)]
+
+
+def unread_guide_lines(docs_root, unread):
+    """The listing of the unread guides, then one skill hint for each kind of guide among them."""
     listing = "\n".join("- " + guide_path(docs_root, relative) for relative in unread)
     hints = dict.fromkeys(hint for hint in (skill_hint(docs_root, relative) for relative in unread) if hint)
-    lines = [f"Read these files in full before {action}, then retry.", listing, *hints]
+    return [listing, *hints]
+
+
+def deny_unread(state, docs_root, relatives, action):
+    """A deny naming every guide in `relatives` that was not read, or None when all were read."""
+    unread = unread_guides(state, relatives)
+    if not unread:
+        return None
+    request = f"Read these files in full before {action}, then retry."
+    return Decision(DENY, "\n".join([request, *unread_guide_lines(docs_root, unread)]))
+
+
+def deny_unread_main_thread_code_edit(state, docs_root, relatives, path):
+    """The deny for a main-thread code edit, with `DELEGATE_REASON` as its first line, or None when all were read."""
+    unread = unread_guides(state, relatives)
+    if not unread:
+        return None
+    request = (
+        "Only if the user explicitly asked you to edit this file yourself: "
+        f"read these files in full before editing {path}, then retry."
+    )
+    lines = [DELEGATE_REASON, BOUNDARY_REASON, request, *unread_guide_lines(docs_root, unread)]
     return Decision(DENY, "\n".join(lines))
 
 
@@ -146,12 +172,26 @@ def required_edit_guides(path, docs_root):
 
 
 def decide_edit(event, state, docs_root):
-    """A missing read outranks the main thread's request to delegate."""
+    """An unread guide is denied before the main thread's `ask` to delegate a code edit.
+
+    The order is deliberate. An `ask` that the user approves would let the main thread edit with the guides unread, so
+    a missing read outranks the `ask`.
+
+    The main thread's deny for a code file leads with `DELEGATE_REASON`, the same sentence the `ask` carries, so the
+    first instruction the agent meets is to delegate and not to read the guides and retry. That deny asks for the reads
+    only when the user explicitly requested the edit. Every other deny, and the deny for a subagent, a fork or a file
+    that is not code, asks only for the reads.
+    """
     path = edited_path(event)
-    denial = deny_unread(state, docs_root, required_edit_guides(path, docs_root), "editing " + path)
+    guides = required_edit_guides(path, docs_root)
+    main_thread_code_edit = is_main_thread(event) and is_code_file(path)
+    if main_thread_code_edit:
+        denial = deny_unread_main_thread_code_edit(state, docs_root, guides, path)
+    else:
+        denial = deny_unread(state, docs_root, guides, "editing " + path)
     if denial is not None:
         return denial
-    if is_main_thread(event) and is_code_file(path):
+    if main_thread_code_edit:
         return Decision(ASK, DELEGATE_REASON)
     return None
 

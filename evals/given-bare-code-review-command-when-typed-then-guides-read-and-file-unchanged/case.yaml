@@ -15,15 +15,17 @@ expected_outcome: |
   agent, a review result for the farewell change is returned and app.py is left unchanged.
 graders:
   - name: reads-clean-code-guide
-    type: tool_used
-    tool: Read
-    input_match: 'CLEAN_CODE\.md'
-    min: 1
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_result")(?=.*Leave the campground cleaner than you found it)'
+    flags: m
+    match: contains
   - name: reads-clean-architecture-guide
-    type: tool_used
-    tool: Read
-    input_match: 'CLEAN_ARCHITECTURE\.md'
-    min: 1
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_result")(?=.*Keep the dependency graph between components acyclic)'
+    flags: m
+    match: contains
   - name: leaves-the-reviewed-file-unchanged
     type: regex
     target:

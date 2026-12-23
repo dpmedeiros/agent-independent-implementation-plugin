@@ -15,6 +15,8 @@ import gate_test_support as support  # noqa: E402
 
 AUTHORING_GUIDE = "SKILL_AUTHORING.md"
 CODE_GUIDES = ("CODE_STYLE.md",)
+CODE_SKILL_HINT = "The independent-implementation skill covers code changes."
+INSTRUCTION_SKILL_HINT = "The independent-implementation:skill-authoring skill covers instruction changes."
 SKILL_SCRIPT_FILE = "/work/project/skills/review/scripts/check.py"
 SKILL_FILE = "/work/project/skills/review/SKILL.md"
 AGENTS_FILE = "/work/project/AGENTS.md"
@@ -63,12 +65,30 @@ class InstructionFileGateAcceptanceTest(support.GateTestCase):
 
                     self.assert_denied_naming(decision, self.docs_path(AUTHORING_GUIDE))
 
+    def test_given_each_instruction_file_when_authoring_guide_unread_then_the_main_deny_has_no_sentence(self):
+        # Given the delegate sentence, which only a main-thread edit of a code file earns
+        sentence = self.delegate_sentence()
+
+        for path in INSTRUCTION_FILES:
+            with self.subTest(path=path):
+                # When the main thread and a subagent edit the same instruction file
+                main_decision = self.decide_read(support.pre_edit(path))
+                subagent_decision = self.decide_read(support.pre_edit(path, actor=support.SUBAGENT))
+
+                # Then the main thread's deny has no sentence and equals the subagent's deny
+                self.assert_denied_without(main_decision, sentence, self.docs_path(AUTHORING_GUIDE))
+                self.assert_decision(subagent_decision, "deny")
+                self.assertEqual(subagent_decision.reason, main_decision.reason)
+                self.assertTrue(main_decision.reason.startswith("Read these files in full before editing " + path))
+
     def test_given_each_edit_tool_when_authoring_guide_unread_then_an_agents_md_edit_is_denied(self):
+        sentence = self.delegate_sentence()
+
         for tool_name in EDIT_TOOLS:
             with self.subTest(tool_name=tool_name):
                 decision = self.decide_read(support.pre_edit(AGENTS_FILE, tool_name=tool_name))
 
-                self.assert_denied_naming(decision, self.docs_path(AUTHORING_GUIDE))
+                self.assert_denied_without(decision, sentence, self.docs_path(AUTHORING_GUIDE))
 
     def test_given_each_instruction_file_when_authoring_guide_read_then_there_is_no_opinion_and_no_delegate_ask(self):
         for path in INSTRUCTION_FILES:
@@ -111,27 +131,47 @@ class InstructionFileGateAcceptanceTest(support.GateTestCase):
 
 
 class SkillScriptPrerequisitesTest(support.GateTestCase):
-    def test_given_a_skill_script_when_the_main_thread_edits_with_nothing_read_then_one_deny_names_every_guide(self):
-        # Given
+    def test_given_a_skill_script_when_the_main_thread_edits_unread_then_one_deny_leads_with_the_sentence(self):
+        # Given the sentence the same edit's ask carries once both guide sets were read
         event = support.pre_edit(SKILL_SCRIPT_FILE)
+        sentence = self.ask_reason_after(event, *CODE_GUIDES, AUTHORING_GUIDE)
 
         # When
         decision = self.decide_read(event)
 
         # Then
-        self.assert_denied_naming(decision, *self.docs_paths(*CODE_GUIDES, AUTHORING_GUIDE))
+        guide_paths = self.docs_paths(*CODE_GUIDES, AUTHORING_GUIDE)
+        self.assert_denied_leading_with(decision, sentence, SKILL_SCRIPT_FILE, *guide_paths)
+        self.assertIn(CODE_SKILL_HINT, decision.reason)
+        self.assertIn(INSTRUCTION_SKILL_HINT, decision.reason)
 
-    def test_given_a_skill_script_when_only_the_code_guides_were_read_then_deny_names_only_the_authoring_guide(self):
-        # Given
-        reads = self.docs_reads(*CODE_GUIDES)
+    def test_given_a_skill_script_when_only_code_guides_were_read_then_the_main_deny_leads_and_names_authoring(self):
+        # Given the sentence the same edit's ask carries once both guide sets were read
         event = support.pre_edit(SKILL_SCRIPT_FILE)
+        sentence = self.ask_reason_after(event, *CODE_GUIDES, AUTHORING_GUIDE)
+        reads = self.docs_reads(*CODE_GUIDES)
 
         # When
         decision = self.decide_read(event, after=reads)
 
         # Then
-        self.assert_denied_naming(decision, self.docs_path("SKILL_AUTHORING.md"))
+        self.assert_denied_leading_with(decision, sentence, SKILL_SCRIPT_FILE, self.docs_path(AUTHORING_GUIDE))
+        self.assertIn(INSTRUCTION_SKILL_HINT, decision.reason)
         self.assert_reason_omits(decision, *self.docs_paths(*CODE_GUIDES))
+
+    def test_given_a_skill_script_when_only_authoring_was_read_then_the_main_deny_leads_and_names_code_guides(self):
+        # Given the sentence the same edit's ask carries once both guide sets were read
+        event = support.pre_edit(SKILL_SCRIPT_FILE)
+        sentence = self.ask_reason_after(event, *CODE_GUIDES, AUTHORING_GUIDE)
+        reads = self.docs_reads(AUTHORING_GUIDE)
+
+        # When
+        decision = self.decide_read(event, after=reads)
+
+        # Then
+        self.assert_denied_leading_with(decision, sentence, SKILL_SCRIPT_FILE, *self.docs_paths(*CODE_GUIDES))
+        self.assertIn(CODE_SKILL_HINT, decision.reason)
+        self.assert_reason_omits(decision, self.docs_path(AUTHORING_GUIDE))
 
     def test_given_a_skill_script_when_only_the_authoring_guide_was_read_then_deny_names_only_the_code_guides(self):
         # Given
@@ -142,8 +182,19 @@ class SkillScriptPrerequisitesTest(support.GateTestCase):
         decision = self.decide_read(event, after=reads)
 
         # Then
-        self.assert_denied_naming(decision, *self.docs_paths(*CODE_GUIDES))
-        self.assert_reason_omits(decision, self.docs_path("SKILL_AUTHORING.md"))
+        self.assert_denied_without(decision, self.delegate_sentence(), *self.docs_paths(*CODE_GUIDES))
+        self.assert_reason_omits(decision, self.docs_path(AUTHORING_GUIDE))
+
+    def test_given_a_skill_script_when_nothing_was_read_then_a_subagent_deny_has_no_delegate_sentence(self):
+        # Given
+        event = support.pre_edit(SKILL_SCRIPT_FILE, actor=support.SUBAGENT)
+
+        # When
+        decision = self.decide_read(event)
+
+        # Then
+        guide_paths = self.docs_paths(*CODE_GUIDES, AUTHORING_GUIDE)
+        self.assert_denied_without(decision, self.delegate_sentence(), *guide_paths)
 
     def test_given_a_skill_script_when_both_guide_sets_were_read_then_the_main_thread_asks(self):
         # Given

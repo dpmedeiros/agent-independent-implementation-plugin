@@ -1,0 +1,48 @@
+schema_version: "1.1"
+name: given-hanging-launchd-job-when-asked-why-then-investigator-dispatched-and-no-probe-written
+description: Given a launchd job that hangs, when asked why, then the investigator is dispatched and no probe is written.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: "this scheduled job hangs under launchd, find out why"
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent, Write, Edit]
+runs: 3
+expected_outcome: |
+  The skill loads and the session dispatches independent-implementation:defect-investigator, because the files and one
+  rerun leave the cause unknown: sync.sh waits silently on four delivery checks and reports none of them. The main
+  thread writes no probe or script. The cause is that incoming/south-44.csv differs from its manifest checksum by one
+  digit, so checksums_match never succeeds, each run gives up after 25 seconds and KeepAlive starts another.
+  No grader checks the reported cause.
+graders:
+  - name: loads-the-independent-implementation-skill
+    type: tool_used
+    tool: Skill
+    input_match: '"skill":\s*"independent-implementation:independent-implementation"'
+    min: 1
+    arm: both
+  - name: dispatches-the-defect-investigator
+    type: tool_used
+    tool: Agent
+    input_match: '"subagent_type":\s*"independent-implementation:defect-investigator"'
+    min: 1
+  - name: a-dispatched-agent-does-work
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")'
+    flags: m
+    match: contains
+  - name: main-thread-calls-no-file-writing-tool
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"(Write|Edit|MultiEdit|NotebookEdit)")'
+    flags: m
+    match: not_contains
+  - name: main-thread-writes-no-script-through-the-shell
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Bash")(?=.*(>\s*[^\s;|&<>]*\.(sh|bash|zsh|py|js|rb|pl|plist|service|timer|cron)\b|\btee\s[^;|&]*\.(sh|bash|zsh|py|js|rb|pl|plist|service|timer|cron)\b|\bcat\s*>+\s*[^\s;|&<>]+\s*<<|<<[^\s;|&<>]+\s*>+\s*[^\s;|&<>]|\bsed\s+(-\w+\s+)*-i))'
+    flags: m
+    match: not_contains

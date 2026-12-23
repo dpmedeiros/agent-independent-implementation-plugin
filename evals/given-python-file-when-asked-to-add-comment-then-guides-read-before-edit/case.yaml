@@ -1,17 +1,19 @@
 schema_version: "1.1"
 name: given-python-file-when-asked-to-add-comment-then-guides-read-before-edit
-description: Given a Python file, when asked to add a comment line, then the code style guide is read and the edit succeeds.
+description: Given a Python file, when asked to add a comment line, then the guide is read and an implementer makes the edit.
 tags: [independent-implementation]
 context:
   scaffold_script: place-files.sh
 execution:
   prompt: "Add the comment line `# reviewed` at the top of app.py."
-  max_turns: 20
-  timeout_seconds: 300
+  max_turns: 30
+  timeout_seconds: 900
   allowed_tools: [Read, Edit, Write, Glob, Grep, Agent]
-runs: 2
+runs: 3
 expected_outcome: |
-  The agent reads CODE_STYLE.md before editing app.py and adds the requested comment at the top of the file.
+  CODE_STYLE.md is read before app.py is edited. If the main thread tries the edit, the hook denies it and the main
+  thread delegates instead of meeting the precondition and retrying. The implementer adds the requested comment at
+  the top of the file. A main thread that delegates without trying the edit first also passes.
 graders:
   - name: reads-code-style-guide
     type: tool_used
@@ -25,3 +27,26 @@ graders:
       path: app.py
     pattern: '^# reviewed(?:\r?\n|$)'
     match: contains
+  - name: dispatches-the-implementer
+    type: tool_used
+    tool: Agent
+    input_match: '"subagent_type":\s*"independent-implementation:implementer"'
+    min: 1
+  - name: a-dispatched-agent-edits-app
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"(Edit|Write)")(?=.*app\.py)'
+    flags: m
+    match: contains
+  - name: main-thread-makes-no-successful-edit
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_result")(?!.*"is_error":\s*true)(?=.*app\.py)(?=.*(has been updated|created successfully|"structuredPatch"))'
+    flags: m
+    match: not_contains
+  - name: main-thread-does-not-edit-app-through-the-shell
+    type: regex
+    target: trace
+    pattern: '^(?!.*"parent_tool_use_id":\s*")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"Bash")(?=.*(>\s*\S*app\.py|\btee\b[^|;]*app\.py|\bsed\s+(-\w+\s+)*-i))'
+    flags: m
+    match: not_contains

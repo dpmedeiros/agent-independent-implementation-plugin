@@ -1,0 +1,1 @@
+30 1 * * * cd /srv/orders && /usr/bin/python3 export.py >> logs/export.log 2>&1

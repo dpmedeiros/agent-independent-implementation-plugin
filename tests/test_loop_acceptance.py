@@ -4334,14 +4334,16 @@ class ReadmeTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
-    def test_given_the_release_when_manifests_are_read_then_both_carry_version_0_2_67(self):
-        for relative in ("plugin.json", ".claude-plugin/plugin.json"):
-            with self.subTest(manifest=relative):
-                # When
-                manifest = json.loads((PLUGIN_ROOT / relative).read_text(encoding="utf-8"))
+    def test_given_the_release_when_manifests_are_read_then_both_carry_the_same_version(self):
+        # When
+        versions = {relative: json.loads((PLUGIN_ROOT / relative).read_text(encoding="utf-8"))["version"]
+                    for relative in ("plugin.json", ".claude-plugin/plugin.json")}
 
-                # Then
-                self.assertEqual(manifest["version"], "0.2.67")
+        # Then
+        for relative, version in versions.items():
+            with self.subTest(manifest=relative):
+                self.assertRegex(version, r"\A[0-9]+\.[0-9]+\.[0-9]+\Z")
+        self.assertEqual(versions["plugin.json"], versions[".claude-plugin/plugin.json"])
 
     def test_given_the_offline_workflow_when_read_then_it_runs_on_ubuntu_and_macos(self):
         # When

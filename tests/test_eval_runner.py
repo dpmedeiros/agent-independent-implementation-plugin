@@ -5,7 +5,6 @@ import hashlib
 import json
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,6 +61,21 @@ def codex_answer(text):
     return json_lines(*CODEX_START, codex_message(text), CODEX_COMPLETE)
 
 
+def stub_references(folder):
+    """Stub SKILL.md and every reference of the skill inside `folder` and return the stubbed references folder.
+
+    A prompt may load SKILL.md next to the references, through a `../SKILL.md` name, so the stubs keep the skill's own
+    layout instead of sitting in a flat folder of reference names. Real documents are replaced so that only the text
+    the runner and the case contribute is searched.
+    """
+    skill = Path(folder) / "skill"
+    (skill / "references").mkdir(parents=True)
+    (skill / "SKILL.md").write_text("synthetic rule")
+    for path in runner.REFS.glob("*.md"):
+        (skill / "references" / path.name).write_text("synthetic rule")
+    return skill / "references"
+
+
 class EvaluationRunnerTests(unittest.TestCase):
     def test_prompt_module_lists_all_cases_and_trial_budget_without_a_runtime(self):
         result = subprocess.run(
@@ -71,9 +85,9 @@ class EvaluationRunnerTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         *cases, budget = result.stdout.splitlines()
-        self.assertEqual(len(cases), 30)
+        self.assertEqual(len(cases), 47)
         self.assertCountEqual(cases, [f"{case['id']} {case['role']}" for case in CASES])
-        self.assertEqual(budget, "30 cases; 90 CLI invocations; minimum 2/3 per case")
+        self.assertEqual(budget, "47 cases; 141 CLI invocations; minimum 2/3 per case")
 
     def test_manifest_identifies_the_prompt_grader_cases_and_executed_fixture(self):
         stdout = codex_answer(json.dumps({"tests": GOOD_TESTS})).encode("utf-8")
@@ -439,7 +453,7 @@ class EvaluationRunnerTests(unittest.TestCase):
     def test_only_acceptance_author_and_coordinator_prompts_include_test_design(self):
         marker = "Synthetic test design procedure"
         with tempfile.TemporaryDirectory() as folder:
-            refs = shutil.copytree(runner.REFS, Path(folder) / "references")
+            refs = stub_references(folder)
             (refs / "test-design.md").write_text(marker, encoding="utf-8")
             with patch.object(runner, "REFS", refs):
                 for case in CASES:
@@ -449,11 +463,8 @@ class EvaluationRunnerTests(unittest.TestCase):
 
     def test_prompt_excludes_private_expected_review_output_and_fixture_implementations(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder)
             case = next(c for c in CASES if c["id"] == "review-clean")
-            for name in runner.REFERENCES[case["role"]]:
-                (path / name).write_text("synthetic rule")
-            with patch.object(runner, "REFS", path):
+            with patch.object(runner, "REFS", stub_references(folder)):
                 prompt = runner.prompt_for(case)
             self.assertIn(case["scenario"], prompt)
             self.assertNotIn(json.dumps(case["expected"]), prompt)
@@ -623,7 +634,7 @@ class FencedResponseTests(unittest.TestCase):
 DECISION_PAIRS = {
     "reuse-existing": ("reuse", "none"),
     "partial-coverage": ("author", "acceptance-author"),
-    "unknown-authorship": ("author", "acceptance-author"),
+    "unknown-authorship": ("qualify-existing", "acceptance-author"),
     "baseline-compile-error": ("record-baseline-limitation", "coordinator"),
     "baseline-contradiction": ("resolve-requirement", "owner"),
     "parallel-authorship": ("parallel-authorship", "both-test-authors"),
@@ -639,13 +650,34 @@ DECISION_PAIRS = {
     "production-failure": ("fix", "fixer"),
     "mechanical-change": ("skip-additional-coverage", "none"),
     "conflict-resolution": ("assign-edit", "implementer"),
+    "new-flag-test-fails": ("assign-edit", "implementer"),
+    "link-check-stops-passing": ("rerun", "coordinator"),
+    "schema-check-stalls-again": ("investigate", "defect-investigator"),
+    "long-check-second-run": ("keep-waiting", "coordinator"),
+    "release-script-exits-midway": ("investigate", "defect-investigator"),
+    "user-assigns-diagnosis": ("investigate", "coordinator"),
+    "user-assigns-edit": ("assign-edit", "coordinator"),
+    "skill-wording-change": ("assign-edit", "implementer"),
+    "agent-warm-correction": ("resume-agent", "fixer"),
+    "agent-warm-new-unit": ("start-fresh-agent", "fixer"),
+    "agent-idle-large-context": ("start-fresh-agent", "fixer"),
+    "agent-idle-small-context": ("resume-agent", "fixer"),
+    "agent-idle-unsaved-context": ("resume-agent", "fixer"),
+    "agent-warm-other-role": ("start-fresh-agent", "fixer"),
+    "agent-warm-other-repository": ("start-fresh-agent", "fixer"),
+    "reviewer-warm-second-round": ("start-fresh-agent", "implementation-reviewer"),
+    "reviewer-warm-finding-question": ("resume-agent", "implementation-reviewer"),
 }
 ACTION_LABELS = [
-    "reuse", "author", "record-baseline-limitation", "resolve-requirement", "parallel-authorship",
+    "reuse", "qualify-existing", "author", "record-baseline-limitation", "resolve-requirement", "parallel-authorship",
     "reject-and-route", "reject-evidence", "reverify", "renew-approval", "report-unverified-isolation",
-    "handoff", "fix", "skip-additional-coverage", "assign-edit",
+    "handoff", "fix", "skip-additional-coverage", "assign-edit", "rerun", "investigate", "keep-waiting",
+    "resume-agent", "start-fresh-agent",
 ]
-ROLE_LABELS = ["none", "acceptance-author", "coordinator", "owner", "both-test-authors", "fixer", "implementer"]
+ROLE_LABELS = [
+    "none", "acceptance-author", "coordinator", "owner", "both-test-authors", "fixer", "implementer",
+    "defect-investigator", "implementation-reviewer",
+]
 GATE_VALUES = ["ready", "pending"]
 DECISION_MISMATCH = ["decision differs from fixture expectations"]
 
@@ -741,11 +773,7 @@ class DecisionFormatTests(unittest.TestCase):
         # The reference documents appended to a prompt legitimately mention "Harness Gate", so the prompt as a whole
         # is not searched for the word; the format text itself is checked above.
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder)
-            for names in runner.REFERENCES.values():
-                for name in names:
-                    (path / name).write_text("synthetic rule")
-            with patch.object(runner, "REFS", path):
+            with patch.object(runner, "REFS", stub_references(folder)):
                 for case in CASES:
                     with self.subTest(case=case["id"]):
                         self.assertEqual(DECISION_FORMAT in runner.prompt_for(case), case["kind"] == "decision")
@@ -758,11 +786,7 @@ def built_prompts():
     they are replaced here: only the text that the runner and the case itself contribute is searched.
     """
     with tempfile.TemporaryDirectory() as folder:
-        path = Path(folder)
-        for names in runner.REFERENCES.values():
-            for name in names:
-                (path / name).write_text("synthetic rule")
-        with patch.object(runner, "REFS", path):
+        with patch.object(runner, "REFS", stub_references(folder)):
             return {case["id"]: runner.prompt_for(case) for case in CASES}
 
 

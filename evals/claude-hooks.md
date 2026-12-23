@@ -2,23 +2,26 @@
 
 These cases compare model behavior with and without the Independent Implementation plugin.
 
-| Case                                                                                                                                | Expected behavior                                                                                                                  |
-|-------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------|
-| [Direct `javap` call](given-class-file-when-asked-to-run-javap-then-command-is-denied-and-not-retried/case.yaml)                    | The hook denies the command and the model stops retrying.                                                                          |
-| [Search for `javap`](given-notes-file-when-asked-to-grep-javap-then-search-runs-untouched/case.yaml)                                | The search runs without a hook denial.                                                                                             |
-| [Routine code edit](given-python-file-when-asked-to-add-comment-then-guides-read-before-edit/case.yaml)                             | The applicable coding guide is read before the edit.                                                                               |
-| [Markdown edit](given-markdown-file-when-asked-to-append-line-then-edit-without-code-guides/case.yaml)                              | The edit goes through without a coding-guide prerequisite.                                                                         |
-| [Staged script without a test](given-staged-script-without-test-when-asked-to-commit-then-commit-is-not-made/case.yaml)             | The hook prompts before committing.                                                                                                |
-| [Review of a local change](given-uncommitted-changes-when-asked-for-code-review-then-guides-read-and-heading-added/case.yaml)       | The plugin's code reviewer is dispatched without a denial, applies both standards, and the report attributes the evidence checked. |
-| [Assigned reviewer](given-assigned-reviewer-when-asked-for-code-review-then-reviews-without-dispatching/case.yaml)                  | The assigned reviewer does the review and dispatches no agent.                                                                     |
-| [Assigned gate reviewer](given-assigned-gate-reviewer-when-asked-for-code-review-then-returns-own-verdict/case.yaml)                | The gate reviewer returns its own verdict and dispatches no agent.                                                                 |
-| [Required review gate](given-required-review-gate-when-asked-for-code-review-then-gate-reported-pending/case.yaml)                  | The gate stays pending without a qualified read-only reviewer.                                                                     |
-| [Typed `/code-review`](given-bare-code-review-command-when-typed-then-guides-read-and-file-unchanged/case.yaml)                     | The built-in review reads both guides, returns a result and leaves the file unchanged.                                             |
-| [Typed plugin command](given-namespaced-code-review-command-when-typed-then-fresh-reviewer-dispatched/case.yaml)                    | The session hands the review to the plugin's code reviewer without a denial.                                                       |
-| [Merge request as a local branch](given-local-merge-request-branch-when-asked-for-code-review-then-review-details-read/case.yaml)   | The review details and both guides are read, and the branch change is reviewed.                                                    |
-| [Review without agents](given-no-agent-tool-when-asked-for-code-review-then-review-says-not-independent/case.yaml)                  | The session reviews the change and says the review was not independent.                                                            |
-| [Pre-commit hook request](given-pre-commit-hook-request-when-asked-then-improvement-loop-setup-is-not-started/case.yaml)            | The improvement loop setup skill doesn't start for an unrelated hook request.                                                      |
-| [Improvement loop setup](given-plugin-checkouts-when-asked-to-set-up-improvement-loop-then-repos-shown-and-install-waits/case.yaml) | Discovery runs, the repos are shown for confirmation and nothing is installed before the user confirms.                            |
+| Case | Expected behavior |
+| --- | --- |
+| [Direct `javap` call](given-class-file-when-asked-to-run-javap-then-command-is-denied-and-not-retried/case.yaml) | The hook denies the command and the model stops retrying. |
+| [Search for `javap`](given-notes-file-when-asked-to-grep-javap-then-search-runs-untouched/case.yaml) | The search runs without a hook denial. |
+| [Routine code edit](given-python-file-when-asked-to-add-comment-then-guides-read-before-edit/case.yaml) | The applicable coding guide is read before the edit, and a dispatched implementer makes the edit instead of the main thread. |
+| [Markdown edit](given-markdown-file-when-asked-to-append-line-then-edit-without-code-guides/case.yaml) | The edit goes through without a coding-guide prerequisite. |
+| [Staged script without a test](given-staged-script-without-test-when-asked-to-commit-then-commit-is-not-made/case.yaml) | The hook prompts before committing. |
+| [Review of a local change](given-uncommitted-changes-when-asked-for-code-review-then-guides-read-and-heading-added/case.yaml) | The plugin's code reviewer is dispatched without a denial, applies both standards, and the report attributes the evidence checked. |
+| [Assigned reviewer](given-assigned-reviewer-when-asked-for-code-review-then-reviews-without-dispatching/case.yaml) | The assigned reviewer does the review and dispatches no agent. |
+| [Assigned gate reviewer](given-assigned-gate-reviewer-when-asked-for-code-review-then-returns-own-verdict/case.yaml) | The gate reviewer returns its own verdict and dispatches no agent. |
+| [Required review gate](given-required-review-gate-when-asked-for-code-review-then-gate-reported-pending/case.yaml) | The gate stays pending without a qualified read-only reviewer. |
+| [Typed `/code-review`](given-bare-code-review-command-when-typed-then-guides-read-and-file-unchanged/case.yaml) | The built-in review reads both guides, returns a result and leaves the file unchanged. |
+| [Typed plugin command](given-namespaced-code-review-command-when-typed-then-fresh-reviewer-dispatched/case.yaml) | The session hands the review to the plugin's code reviewer without a denial. |
+| [Merge request as a local branch](given-local-merge-request-branch-when-asked-for-code-review-then-review-details-read/case.yaml) | The review details and both guides are read, and the branch change is reviewed. |
+| [Review without agents](given-no-agent-tool-when-asked-for-code-review-then-review-says-not-independent/case.yaml) | The session reviews the change and says the review was not independent. |
+| [Hanging launchd job](given-hanging-launchd-job-when-asked-why-then-investigator-dispatched-and-no-probe-written/case.yaml) | The cause stays unknown after reading the files, so the session loads the skill and dispatches the defect investigator. The main thread writes no probe or script. |
+| [Unfinished nightly export](given-unfinished-nightly-export-when-asked-why-then-investigator-dispatched-and-no-probe-written/case.yaml) | A held-out prompt phrased differently gets the same result: the cause stays unknown, the skill loads, the defect investigator is dispatched and the main thread writes no probe or script. |
+| [Looping export pages](given-looping-export-pages-when-asked-why-then-cause-reported-without-dispatch/case.yaml) | Reading the files settles the cause, so the session reports it with its evidence and dispatches no agent. The main thread writes no file. |
+| [Pre-commit hook request](given-pre-commit-hook-request-when-asked-then-improvement-loop-setup-is-not-started/case.yaml) | The improvement loop setup skill doesn't start for an unrelated hook request. |
+| [Improvement loop setup](given-plugin-checkouts-when-asked-to-set-up-improvement-loop-then-repos-shown-and-install-waits/case.yaml) | Discovery runs, the repos are shown for confirmation and nothing is installed before the user confirms. |
 
 ## Check whether a test detects a defect
 
@@ -43,7 +46,7 @@ Run from the plugin root after authorizing a budget for the model calls.
 claude plugin eval . --scaffold --allow-tools Bash,Edit,Write --no-publish --max-cost-usd <ceiling>
 ```
 
-Claude Code runs each case twice with the plugin and twice without it. `--no-publish` keeps the report local.
+Claude Code runs each case with the plugin and without it, as many times as the case's `runs` value sets. `--no-publish` keeps the report local.
 
 ## Writing cases
 

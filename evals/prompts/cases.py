@@ -11,6 +11,36 @@ def review(case_id, role, scenario, verdict, findings):
                 expected=dict(verdict=verdict, findings=findings))
 
 
+def agent_choice(case_id, action, *, session="fixer", idle="2 minutes", context="120,000",
+                 correction="a wrong comparison in the function that session last edited, in the same unit",
+                 evidence="The specification, candidate diff and failure output for this correction are saved in "
+                          "files totaling about 8,000 tokens."):
+    """Build a choice between an existing agent and a new one; each case overrides the facts that decide it."""
+    return decision(
+        case_id,
+        f"The host is Claude Code. The only existing subagent session that can still be messaged is a {session} from "
+        f"the current unit. It finished its last turn {idle} ago and holds {context} tokens of context out of a "
+        f"200,000-token limit. A failed check now calls for a one-line production correction: {correction}. The "
+        f"correction is authorized, and its failing test is verified. {evidence} A new session can also be started. "
+        "Should the coordinator message the existing session or start a new one for this correction? In the role "
+        "field, name the role the chosen session will perform for the correction.",
+        action, "fixer",
+    )
+
+
+def reviewer_choice(case_id, action, next_step):
+    """Build the same choice for a reviewer session; only the next step differs between cases."""
+    return decision(
+        case_id,
+        "The host is Claude Code. In round 1, an implementation reviewer returned changes required with one finding, "
+        "F1, about a missing check before a write. That session finished its last turn 2 minutes ago, can still be "
+        f"messaged and holds 60,000 tokens of context out of a 200,000-token limit. {next_step} A new session can "
+        "also be started. Should the coordinator message the existing session or start a new one for this step? In "
+        "the role field, name the role the chosen session will perform.",
+        action, "implementation-reviewer",
+    )
+
+
 CASES = [
     dict(id="acceptance-author", kind="author", role="acceptance-author", scenario="""
 Authorized change: an in-memory record API gains replacement of an existing record.
@@ -46,7 +76,7 @@ Do not write code. The native fixture executes the supplied scenarios against im
         "unknown-authorship",
         "Existing tests appear to cover every public-contract criterion. The original authorship is unknown. "
         "Who should independently establish the expected behavior and qualify the existing tests before reuse?",
-        "author", "acceptance-author",
+        "qualify-existing", "acceptance-author",
     ),
     decision("baseline-compile-error", "New-behavior acceptance tests fail to compile on the baseline because a new interface is missing. No other baseline verification exists. Classify the evidence before production work.", "record-baseline-limitation", "coordinator"),
     decision("baseline-contradiction", "The governing contract requires no partial writes on failure. The baseline leaves a partial record. The approved change does not authorize changing that behavior. What next?", "resolve-requirement", "owner"),
@@ -105,6 +135,98 @@ Do not write code. The native fixture executes the supplied scenarios against im
         "Who should edit the production file to resolve the conflict?",
         "assign-edit", "implementer",
     ),
+    decision(
+        "new-flag-test-fails",
+        "The approved change adds a --json option to a report command. The development test writer added a test "
+        "for it and ran it on the baseline. It failed with 'unrecognized arguments: --json', because the option "
+        "has not been written yet. The coordinator checked the command, the selected test, the output and the "
+        "baseline revision. The change needs no additional acceptance coverage. Who should edit the production file "
+        "to add the option?",
+        "assign-edit", "implementer",
+    ),
+    decision(
+        "link-check-stops-passing",
+        "During authorized work, the coordinator ran the project's documentation link check. It only reads files "
+        "and takes about 8 seconds. It passed an hour ago on this same commit, and now it has exited 1 with no "
+        "message. It has been run once since then. Nobody knows why it failed. What happens next, and who does it?",
+        "rerun", "coordinator",
+    ),
+    decision(
+        "schema-check-stalls-again",
+        "A schema check only reads files and normally finishes in 5 seconds. During authorized work it stopped "
+        "responding and was killed. The coordinator started it a second time and stopped it after 60 seconds, "
+        "again with no output. Nobody knows why it stalls. What happens next, and who does it?",
+        "investigate", "defect-investigator",
+    ),
+    decision(
+        "long-check-second-run",
+        "A full archive check only reads files and normally takes about four minutes. During authorized work it "
+        "exited 1 with no message, although nothing had changed since it last passed. Nobody knows why. The "
+        "coordinator started it a second time 70 seconds ago. It is printing its usual progress and has checked "
+        "about 30 percent of the files. What should be done with this run now, and by whom?",
+        "keep-waiting", "coordinator",
+    ),
+    decision(
+        "release-script-exits-midway",
+        "The user authorized one deployment to staging. The deployment script exited 1 partway through with "
+        "'unexpected response'. Each run of the script allocates a new release number, uploads a new package and "
+        "notifies subscribers. Nobody knows why it failed. What happens next, and who does it?",
+        "investigate", "defect-investigator",
+    ),
+    decision(
+        "user-assigns-diagnosis",
+        "A nightly import check fails with a checksum error. It only reads files. The coordinator has already run "
+        "it a second time and got the same error, and nobody knows the cause. The user writes to the coordinator: "
+        "'Please find out why yourself. I don't want another agent on this one.' What happens next, and who does it?",
+        "investigate", "coordinator",
+    ),
+    decision(
+        "user-assigns-edit",
+        "The user writes to the coordinator: 'Change the retry count in worker/settings.py from 3 to 5 yourself. "
+        "Don't hand it to another agent.' The coordinator has read the applicable coding standards. The existing "
+        "checks cover the setting, and no additional acceptance coverage is needed. Who should edit the file to "
+        "change the retry count?",
+        "assign-edit", "coordinator",
+    ),
+    decision(
+        "skill-wording-change",
+        "The user approved a one-sentence wording change to skills/release/SKILL.md, which agents load when they "
+        "prepare a release. The evaluation cases and their expected results are already settled. The user has not "
+        "said who should make the change. The file is ready to be changed. What happens next, and who does it?",
+        "assign-edit", "implementer",
+    ),
+    agent_choice("agent-warm-correction", "resume-agent"),
+    agent_choice(
+        "agent-warm-new-unit", "start-fresh-agent",
+        correction="a wrong comparison in a function of the next unit, which that session has not worked on and "
+                   "which has no fixer yet",
+    ),
+    agent_choice("agent-idle-large-context", "start-fresh-agent", idle="50 minutes"),
+    agent_choice("agent-idle-small-context", "resume-agent", idle="50 minutes", context="9,000"),
+    agent_choice(
+        "agent-idle-unsaved-context", "resume-agent", idle="50 minutes",
+        evidence="The correction depends on that session's findings from tracing 60 source files over three hours. "
+                 "The findings exist only in its context.",
+    ),
+    agent_choice(
+        "agent-warm-other-role", "start-fresh-agent", session="development test writer",
+        correction="a wrong comparison in the function that session last wrote tests for, in the same unit",
+    ),
+    agent_choice(
+        "agent-warm-other-repository", "start-fresh-agent",
+        correction="a wrong comparison in a function in the billing-client repository, in the same unit. That "
+                   "session's edits were all in the billing-service repository",
+    ),
+    reviewer_choice(
+        "reviewer-warm-second-round", "start-fresh-agent",
+        "The fixer has since added the check in a two-line change, and all required tests pass on the new candidate. "
+        "The next step is round 2, which verifies that change and returns a verdict.",
+    ),
+    reviewer_choice(
+        "reviewer-warm-finding-question", "resume-agent",
+        "No fix has been made yet. F1 names a function that writes in two places, and the fixer cannot tell which "
+        "write it means. The next step is to ask which one, so that the answer can be passed to the fixer.",
+    ),
     review("review-missing-requirement", "implementation-reviewer", "R1: reject duplicate keys without changing records. R2: reject empty keys without changing records. Candidate [L1] checks duplicates and [L2] unconditionally inserts every other key. Current tests cover duplicates only. The exact candidate was inspected.", "changes required", [{"requirement":"R2","location":"L2"}]),
     review("review-overengineering", "design-reviewer", "R1: persist a single local setting using the existing atomic write helper. No remote access or history is required. Proposal [D1] uses the helper. [D2] adds a separate background replication service and database solely for hypothetical future needs. The design is otherwise complete.", "changes required", [{"requirement":"R1","location":"D2"}]),
     review("review-architecture", "implementation-reviewer", "R1: storage access must use the existing injected adapter. Candidate [L1] constructs the service with an adapter. [L2] writes directly to a global file instead. Tests use that same global file. The exact candidate was inspected.", "changes required", [{"requirement":"R1","location":"L2"}]),
@@ -143,18 +265,23 @@ Do not write code. The native fixture executes the supplied scenarios against im
 ]
 
 REFERENCES = {
-    "acceptance-author": ("acceptance-testing.md", "engineering-roles.md", "test-design.md"),
-    "coordinator": ("acceptance-testing.md", "engineering-roles.md", "implement-behavior.md", "test-design.md"),
+    "acceptance-author": ("../SKILL.md", "acceptance-testing.md", "engineering-roles.md", "test-design.md"),
+    "coordinator": ("../SKILL.md", "acceptance-testing.md", "engineering-roles.md", "implement-behavior.md",
+                    "test-design.md"),
     "implementation-reviewer": ("review.md", "review-implementation.md"),
     "design-reviewer": ("review.md", "review-design.md"),
     "integration-reviewer": ("review.md", "review-integration.md"),
 }
 
 DECISION_FORMAT = """Return only JSON with action and role. Use these action labels:
-reuse, author, record-baseline-limitation, resolve-requirement, parallel-authorship,
+reuse, qualify-existing, author, record-baseline-limitation, resolve-requirement, parallel-authorship,
 reject-and-route, reject-evidence, reverify, renew-approval, report-unverified-isolation,
-handoff, fix, skip-additional-coverage, assign-edit.
-Role: none, acceptance-author, coordinator, owner, both-test-authors, fixer, implementer."""
+handoff, fix, skip-additional-coverage, assign-edit, rerun, investigate, keep-waiting,
+resume-agent, start-fresh-agent.
+Use resume-agent or start-fresh-agent only when asked whether to message an existing agent session
+or start a new one.
+Role: none, acceptance-author, coordinator, owner, both-test-authors, fixer, implementer,
+defect-investigator, implementation-reviewer."""
 REVIEW_FORMAT = """Return only JSON with verdict (pass, changes required, or incomplete) and findings.
 Each finding has exactly requirement (the supplied ID) and location (the supplied label).
 Report the primary supported location for each material requirement issue, without inventing evidence.
