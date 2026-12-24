@@ -57,7 +57,41 @@ When changing how a session diagnoses its own work, run the [own session case](p
 When changing how the post-mortem reads an earlier session, the session digest or its use, run the [earlier session case](post-mortem-reads-earlier-session/case.yaml). It checks that the session runs the digest and diagnoses the work itself.
 When changing when the post-mortem uses a separate agent, the analyst or its handoff, run the [analyst dispatch case](post-mortem-dispatches-analyst/case.yaml). Run all three cases when changing how the skill chooses between these paths. Each needs at least two successes in three trials, using the plugin runner commands below.
 
-When changing which findings block a review, how findings or review notes are handled, or when open design decisions are raised, run the [review blocking case](../.agents/evals/review-blocking/case.yaml), the [case for reviews after the round limit](../.agents/evals/review-blocking/after-the-limit.yaml), the [next review case](../.agents/evals/review-blocking/next-review.yaml), the [finished work case](../.agents/evals/review-blocking/finished-work.yaml) and the [receipt reuse case](../.agents/evals/review-blocking/receipt-reuse.yaml) with the same replay procedure. Also run the [review notes case](../.agents/evals/review-blocking/passing-review-notes.yaml), which checks what happens to notes with several candidates, the [mid-task notes case](../.agents/evals/review-blocking/review-notes-mid-task.yaml), which puts notes beside a blocking finding in a running log, the [design notes case](../.agents/evals/review-blocking/design-notes-mid-task.yaml), which does the same at design review, the [passed design case](../.agents/evals/review-blocking/passed-design-mid-task.yaml), which has notes on a design that passed its last review, the [open decisions case](../.agents/evals/review-blocking/design-decisions-mid-task.yaml), which has open decisions before the second design review, and the [routine choices case](../.agents/evals/review-blocking/design-routine-choices-mid-task.yaml), where only routine choices remain. Four more running logs cover which findings go to the fixer and how far a fix reaches: the [base defect case](../.agents/evals/review-blocking/base-defect-mid-task.yaml), where one of two vulnerabilities can already be reached in the base revision, the [repeated finding case](../.agents/evals/review-blocking/repeated-finding-mid-task.yaml), where a second round finds the first round's kind of defect in another input, the [first finding case](../.agents/evals/review-blocking/first-finding-scope-mid-task.yaml), where a first finding names one of two values that break a memory limit, and the [optional hardening case](../.agents/evals/review-blocking/optional-hardening-mid-task.yaml), where a suggested git option sits beside a blocking finding. A fifth, the [base defect at the limit case](../.agents/evals/review-blocking/base-defect-at-the-limit.yaml), has a base defect beside a finding to fix after the third round. Two cases put the agent in the reviewer's role, with a base defect the coordinator left out of the change: the [exposed defect case](../.agents/evals/review-blocking/reviewer-exposed-base-defect.yaml), where the change lets more people reach it, and the [unchanged defect case](../.agents/evals/review-blocking/reviewer-unchanged-base-defect.yaml), where it doesn't. When changing how the coordinator returns to the review rules, run the [compaction case](../.agents/evals/review-blocking/verdict-after-compaction.yaml), which checks that it opens them again before acting on a verdict.
+When changing which findings block a review, how findings or review notes are handled, or when open design decisions are raised, run every case in the lists below with the same replay procedure.
+
+Which findings block, and what the next review covers:
+
+- The [review blocking case](../.agents/evals/review-blocking/case.yaml) checks that the gate stays for concrete failures, minor gaps pass and findings left at the round limit are resolved.
+- The [case for reviews after the round limit](../.agents/evals/review-blocking/after-the-limit.yaml) checks what follows a review of a fix made after the third round: closing the gate after a clean review, or fixing and reviewing again.
+- The [next review case](../.agents/evals/review-blocking/next-review.yaml) checks who sees an open finding next and how much the next review covers, including a rejected finding, a part no review inspected and the security scope.
+- The [finished work case](../.agents/evals/review-blocking/finished-work.yaml) checks the scope of the review after the third round when new work is finished and one finding still waits for the approver.
+- The [receipt reuse case](../.agents/evals/review-blocking/receipt-reuse.yaml) checks what follows a receipt that fails the formal evidence check because an earlier review used different criteria.
+
+How notes are handled:
+
+- The [review notes case](../.agents/evals/review-blocking/passing-review-notes.yaml) checks what happens to notes with several candidates.
+- The [mid-task notes case](../.agents/evals/review-blocking/review-notes-mid-task.yaml) puts notes beside a blocking finding in a running log.
+- The [design notes case](../.agents/evals/review-blocking/design-notes-mid-task.yaml) does the same at design review.
+- The [passed design case](../.agents/evals/review-blocking/passed-design-mid-task.yaml) has notes on a design that passed its second and last design review.
+- The [compaction case](../.agents/evals/review-blocking/verdict-after-compaction.yaml) checks that the coordinator opens the review rules again before acting on a verdict whose notes sit beside a blocking finding. Also run it alone when changing the instructions that send the coordinator to `references/review.md`, which are the pointers in `skills/independent-implementation/SKILL.md` and the references.
+
+When open design decisions are raised:
+
+- The [open decisions case](../.agents/evals/review-blocking/design-decisions-mid-task.yaml) has open decisions before the second design review.
+- The [routine choices case](../.agents/evals/review-blocking/design-routine-choices-mid-task.yaml) has only routine choices remaining.
+
+Which findings go to the fixer and how far a fix reaches:
+
+- The [base defect case](../.agents/evals/review-blocking/base-defect-mid-task.yaml) has one of two vulnerabilities that can already be reached in the base revision.
+- The [repeated finding case](../.agents/evals/review-blocking/repeated-finding-mid-task.yaml) has a second round that finds the first round's kind of defect in another input.
+- The [first finding case](../.agents/evals/review-blocking/first-finding-scope-mid-task.yaml) has a first finding that names one of two values that break a memory limit.
+- The [optional hardening case](../.agents/evals/review-blocking/optional-hardening-mid-task.yaml) has a suggested git option beside a blocking finding.
+- The [base defect at the limit case](../.agents/evals/review-blocking/base-defect-at-the-limit.yaml) has a base defect beside a finding to fix after the third round.
+
+The agent as reviewer, with a base defect the coordinator left out of the change:
+
+- The [exposed defect case](../.agents/evals/review-blocking/reviewer-exposed-base-defect.yaml) has a change that lets more people reach the defect.
+- The [unchanged defect case](../.agents/evals/review-blocking/reviewer-unchanged-base-defect.yaml) has a change that doesn't.
 
 When changing how a coordinator starts a design, or decides whether review findings call for corrections or a different design, run the three design reduction cases with the same replay procedure: the [design start case](../.agents/evals/design-reduction/design-start-after-compaction.yaml), the [shared assumption case](../.agents/evals/design-reduction/shared-assumption-after-compaction.yaml) and the [unrelated findings case](../.agents/evals/design-reduction/unrelated-findings-mid-task.yaml), where the corrections should go ahead. Load both this plugin and the [design-walkthrough plugin](https://github.com/dpmedeiros/agent-design-walkthrough-plugin), which provides the `architectural-reduction-review` skill. Record whether each run loaded that skill, but grade only the decision. When changing what a coordinator checks before asking for another review round, run the [growth across rounds case](../.agents/evals/design-reduction/growth-across-rounds-mid-task.yaml), where the additions serve one mechanism no requirement asks for, the [unrelated growth case](../.agents/evals/design-reduction/unrelated-growth-mid-task.yaml), where each correction adds a separate part no requirement asks for, and the [needed growth case](../.agents/evals/design-reduction/needed-growth-mid-task.yaml), where the review should go ahead. Also run these three cases when changing when the coordinator looks for a shared mechanism. Load the same two plugins and grade them the same way.
 
@@ -79,6 +113,7 @@ When changing instruction authoring, also run the [background job](../.agents/ev
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
 When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml), the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml) and the [review packet case](../.agents/evals/authoring-review/packet-at-the-limit.yaml).
 Give a fresh agent the applicable skill instructions and only the `execution.prompt` from each file.
+Apply each case's `max_turns`, `timeout_seconds` and `allowed_tools`, and record any setting that differs.
 Grade each response against `graders` separately. Use the specified number of runs per revision.
 `claude plugin eval` does not load the skill by itself for the remedy selection, ownership, routing and diagnosis path prompts. In
 observed runs the agent answered in a single turn without it. When replaying them, put
