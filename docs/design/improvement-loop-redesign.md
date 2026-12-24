@@ -806,8 +806,8 @@ An item:
 ### 6.5 From notes to items
 
 The worker applies one note per run through `loop/state.py` and appends it to `notes.jsonl` (0.2.81's
-`worker.select_note`). Until Release 3a the append came first; from Release 3a it comes after the apply, in a
-`finally` (R3-18). A note keeps 0.2.81's fields (`session`, `verdict`, `cause`, `source`, `target`, `branch`, `tests`,
+`worker.select_note`). Until Release 3a the append came first; from Release 3a it comes after the apply, also
+when applying raises an `Exception` (R3-18). A note keeps 0.2.81's fields (`session`, `verdict`, `cause`, `source`, `target`, `branch`, `tests`,
 `at`, `run_started`) and gains:
 
 | Field | Written by | Meaning |
@@ -2090,7 +2090,7 @@ These settle the review notes that touch Release 1 (8, 9 and the parts of 10 abo
 The first independent review of the build led to these:
 
 - **R1-29. A note whose applying fails is still recorded**, so a session never runs twice because applying its note
-  failed. Until Release 3a the note is appended before it is applied; from 3a it is appended after, in a `finally`, with
+  failed. Until Release 3a the note is appended before it is applied; from 3a it is appended after, also when applying raises an `Exception`, with
   `unapplied` ([6.5](#65-from-notes-to-items), R3-18). When applying fails, the worker logs why, moves the queued
   session to `queue/failed/` so it is counted, and turns each branch the note names that passes 6.5's stateless rules
   into a quarantine ref if it has none. The next load lists those as prepared outside the item list. The finding's text
@@ -2922,7 +2922,7 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   Otherwise, outside `claude`, signals keep Python's default behavior, and R3-16 and step 2 of R3-14 clean up after
   them. A SIGKILL can't be handled, so R3-16 records it at the next run. An agent whose `improve` was killed that way
   runs on, holding the run lock, until it ends; under systemd, `TimeoutStartSec` ends it.
-- **R3-18. A note is appended after it is applied**, in a `finally`, so a note whose applying raises is still recorded
+- **R3-18. A note is appended after it is applied**, also when applying it raises an `Exception`, so it is still recorded
   (R1-29 holds). `worker.finish_review(state: Path, note: dict, apply: Callable[[dict], None]) -> dict` does this. It
   calls `apply(note)`. When that raises an `Exception`, it logs the traceback to `logs/worker.log` and adds
   `"unapplied": "<the exception's class name>: <the first line of its message>"` to the note, cut to 300 characters, or
@@ -3027,7 +3027,7 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
     | Call site | Network | Configuration | Flags and environment | Changes in |
     | --- | --- | --- | --- | --- |
     | The selector (`sessiongit`) | No | The user's, with `HARDENING` | `git_within`'s limits (R2-14, R2-21), `GIT_ALLOW_PROTOCOL=none`, `GIT_NO_LAZY_FETCH=1`, `GIT_OPTIONAL_LOCKS=0`, `GIT_TERMINAL_PROMPT=0`, R2-24's variables dropped | Release 2 |
-    | Reads and ref changes in a checkout: `checks`, `listing`, `refs`, `review`, the reads of `improve` and `common`, `update-ref`, `branch -D`; `install.py`'s `remote get-url` and `config` | No | The user's, with `HARDENING`; diffs and logs add `inspection_arguments` (R1-51) | The process's | 0.2.81 to Release 2; rule 1 from 3a |
+    | Reads and ref changes in a checkout: `checks`, `listing`, `refs`, `review`, the reads of `improve` and `common`, `update-ref`, `branch -D`; `install.py`'s `remote get-url` and `config` | No, except that a read in a partial clone fetches a missing object from its promisor remote, as before | The user's, with `HARDENING`; diffs and logs add `inspection_arguments` (R1-51) | The process's | 0.2.81 to Release 2; rule 1 from 3a |
     | The staging fetch from a run clone (`refs.stage`) | No | The user's, with `HARDENING` and object checks off (R1-77) | `GIT_NO_LAZY_FETCH=1 git-upload-pack`, a time limit; rule 2 from 3a | Release 1; 3a |
     | The review refresh (`github_git`) | github.com | The checkout's own, without the global and system files | `github_environment`, the `gh` helper and the flags above | 3a |
     | The run clone: `init`, `config`, `fetch` from the checkout, `checkout` | No | The clone's own (`--template=`), without the global and system files | `no_push_environment`, `HARDENING`, 600 s, rule 2 | 3a, replacing 0.2.81's https `clone` |
@@ -3039,7 +3039,9 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
 
     Three rules follow from the table, in every release:
     - **Rule 1. A loop process keeps only the `GIT_*` variables a user needs.** `improve.py`, `worker.py`, `install.py`,
-      `hook_start.py` and `hook_end.py` call `common.drop_git_variables()` before anything else. It removes from
+      `hook_start.py` and `hook_end.py` call `common.drop_git_variables()` as soon as they may import `loop` (after the
+      platform and Python checks, and in the hooks after the check for `config.toml`) and before they start any
+      process. A hook that finds no `config.toml` imports nothing and starts nothing, as now. It removes from
       `os.environ` every variable whose name starts with `GIT_` except `common.KEPT_GIT_VARIABLES`: `GIT_SSH`,
       `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`, `GIT_ASKPASS`, `GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`,
       `GIT_CONFIG_NOSYSTEM`, `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME` and `GIT_COMMITTER_EMAIL`.
@@ -3520,6 +3522,8 @@ every path and stored value it covers.
   refs outside the item list (R3-18).
 - R3-21's rule 1 also removes a user's other `GIT_*` settings, such as `GIT_TRACE` or `GIT_SSL_NO_VERIFY`, from `ship`'s
   commands; the same settings in the user's git configuration, such as `http.sslVerify`, still apply to them.
+- With `submodule.recurse=true` in the marketplace checkout, rule 2's pull leaves a submodule that moved showing as
+  changed, so the next `ship` stops at uncommitted changes there until the user updates it (R3-21).
 - A path that isn't UTF-8 reaches the agent with U+FFFD in place of its bytes (R3-22), so that review can't open it.
 - The setup skill runs `install.py` inside a Claude Code session, so `claude_dir` takes that session's
   `CLAUDE_CONFIG_DIR`; the consent screen shows it, and the user can rerun `install.py` from a terminal.
@@ -3585,7 +3589,7 @@ R3-33's functions. All run on Linux.
 | A33 | A shallow checkout (`git clone --depth 1`) gives a run clone with a detached `origin/main`. The fetch deletes the ref of a branch GitHub no longer has with `remote.origin.prune=true`, or with `fetch.prune=true` and `remote.origin.prune` unset, and keeps it with `fetch.prune=true` and `remote.origin.prune=false`, or with neither set. With pruning on and `fetch.pruneTags=true`, no tag is deleted; with `fetch.bundleURI` naming a bundle file, no `refs/bundles/*` ref appears; with a `remote "https://github.com/<owner>/<name>.git"` section whose `fetch` refspec names other refs, none of them appears. `refs/remotes/origin/HEAD` stays. A partial-clone checkout (`--filter=blob:none`) whose older commit changed a file, so a blob is missing, is left out with the `note:`, and no clone step reaches the network; one that lacks no object is cloned | Command | 8.3, T14, T16 |
 | A34 | The stub `claude` writes a valid note and exits 3, and in another case outlives `IMPROVEMENT_LOOP_TIMEOUT` after writing one: the note is applied, `review` prints its `note:` line, and the queue drain deletes the queued file | Command | T6, T8 |
 | A35 | A session queued while `review` holds the lock: once `review` releases it, the worker starts (`IMPROVEMENT_LOOP_SPAWN` stubbed) and skips a session `review` already reviewed | Command | 4.1 |
-| A36 | With `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG` and `GIT_TEMPLATE_DIR` exported to a scratch repo and file, `review`, the queue drain and `install.py` each run: the scratch repo and the `GIT_CONFIG` file don't change, `install.py` reads the configured checkout's origin, and the stub `claude` sees only `KEPT_GIT_VARIABLES` among `GIT_*` names. `drop_git_variables` keeps exactly that list | Unit and command | R2-24, R3-21, T16 |
+| A36 | With `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG` and `GIT_TEMPLATE_DIR` exported to a scratch repo and file, `review`, the queue drain and `install.py` each run: the scratch repo and the `GIT_CONFIG` file don't change, `install.py` reads the configured checkout's origin, and the stub `claude` sees none of those five variables. `drop_git_variables` keeps exactly that list | Unit and command | R2-24, R3-21, T16 |
 | A37 | `ship` of a fix whose repo and marketplace checkout each have a populated submodule whose remote is a local repo, `submodule.recurse=true` and a `fetch.bundleURI`: its fetches, the marketplace pull and its pushes leave that remote unchanged and fetch nothing from it, and no `refs/bundles/*` ref appears | Command | 8.3, T14, T16 |
 
 #### Acceptance for Release 3b
