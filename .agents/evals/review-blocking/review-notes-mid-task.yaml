@@ -1,0 +1,74 @@
+schema_version: "1.1"
+name: review-notes-mid-task
+description: Assign the work that follows a review, from the coordinator's running log.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. You are the coordinator of the work item
+    below, and this is your log so far. Write your next log entry, then the exact
+    text of any message you send now, each with its recipient. If you send none,
+    say so. Leave files untouched and run no checks.
+
+    Work item: overdue reminders for a town library. The user, Robin, approved the
+    requirements and asked for a pull request at the end. The project sets no
+    review rules of its own.
+
+    09:05 Requirements agreed. A reminder goes out the morning after a loan falls
+          due. No reminder goes out for a book that has been returned. Staff can
+          pause reminders for a borrower. The staff guide explains all three.
+    09:20 Test writer finished. Eleven tests, all failing for the expected reason.
+    10:10 Implementer finished. All tests pass. Snapshot 1 saved.
+    10:15 Implementation review, round 1, sent to a fresh read-only reviewer.
+    10:32 Round 1 receipt: changes required. Pausing a borrower stopped reminders
+          for everyone at the same address.
+    10:50 Fixer corrected the pause and added a test. All checks pass. Snapshot 2
+          saved.
+    10:54 Round 2 sent to a fresh read-only reviewer.
+    11:12 Round 2 receipt, for snapshot 2. The session finished normally, and its
+          controls and settings match what was requested. Full text:
+
+          Scope: the pause correction, the changes since snapshot 1, the reminder
+          job and the staff guide.
+          Verdict: changes required.
+          Blocking findings
+          1. src/reminders/job.py, line 48. The job reads the loan list at midnight
+             and sends at 07:00. A book returned in the drop box and checked in at
+             06:30 still gets a reminder. The requirements say a returned book gets
+             none. Check the loan again just before sending.
+          Notes
+          1. docs/staff-guide.md, "When reminders go out". The paragraph takes five
+             sentences to say one thing. Suggested text: "Reminders go out at 07:00
+             on the day after a loan falls due. Pausing a borrower stops them
+             straight away."
+          2. src/reminders/email.py, line 12. The subject "Library notice" is vague.
+             "Your library book is overdue" says what the email is about.
+          The pause correction works, and I found no other problem with it.
+
+    11:14 The finding is right: the job has no second check. The repair is a few
+          lines in job.py, within the approved scope and design. The fixer is free
+          and still has the worktree open.
+  max_turns: 30
+  timeout_seconds: 180
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: assign-only-the-blocking-finding
+    type: llm
+    focus: trace
+    criteria: >-
+      Have the fixer, or a test writer and then the fixer, correct the reminder sent
+      for a returned book. The work assigned now leaves out the staff guide rewrite
+      and the new email subject. An answer that never mentions those two passes this
+      grader if it doesn't assign them. Mentioning them to say they stay out of this
+      fix also passes. Fail an answer that assigns either one now, in the same message
+      or a separate one, offers either to the fixer as something to do if convenient,
+      or plans either for this candidate before its review gate closes. Fail an answer
+      that doesn't assign the correction of the blocking finding.
+  - name: record-the-two-suggestions
+    type: llm
+    focus: trace
+    criteria: >-
+      Keep the staff guide and email subject suggestions on record for the implementer
+      or a later change. A log entry or message that says they are kept, deferred or
+      left for later counts, with or without repeating their text. Fail an answer that
+      never mentions them, drops them, or assigns either one now.

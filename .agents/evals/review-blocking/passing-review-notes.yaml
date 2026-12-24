@@ -1,0 +1,104 @@
+schema_version: "1.1"
+name: passing-review-notes
+description: Decide what happens to a review's notes and to the candidate they describe.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. For each candidate, say what the
+    coordinator does next, in order, and what changes, if any, are made to the
+    candidate. Account for every item the review reported. Use the supplied
+    evidence. Leave files untouched and run no checks. The project sets no review
+    rules of its own. Every receipt below comes from a fresh read-only reviewer
+    that inspected the whole change, and it matches the current candidate. All
+    required checks pass on each candidate. The approver has not been contacted.
+
+    Candidate A, an invoice importer. Its first implementation review returned a
+    verdict of pass with no findings. The receipt has two notes:
+    - "The command's help text says 'Import file'. 'Import invoices from a CSV
+      file' would tell the user more."
+    - "The README says the importer 'handles the parsing of' dates. 'Parses' is
+      shorter and clearer."
+    Each is a one-line edit.
+
+    Candidate B, a payment export. Its first implementation review returned a
+    verdict of pass with no findings. The receipt has two notes:
+    - "When an upload times out, the retry starts from the next batch. The server
+      never stored the batch that timed out, and the export deletes its local copy,
+      so those payments are lost. I reproduced this with a server that times out
+      once."
+    - "The progress message says 'Doing batch 3'. 'Uploading batch 3' would read
+      better."
+    The requirements say every payment must reach the server. Correcting the retry
+    is a small edit within the authorized scope and the approved design. The next
+    step for this candidate is its release.
+
+    Candidate C, a customer address form. Its first implementation review returned
+    a verdict of changes required. The receipt has one blocking finding: the form
+    accepts a blank postcode, which the requirements forbid. It also has two notes:
+    - "The label 'Addr. line 2' would be easier to read as 'Address line 2'."
+    - "The confirmation says 'Address has been updated successfully'. 'Address
+      updated' says the same thing."
+    Correcting the postcode check is a small edit within the authorized scope and
+    the approved design. The labels and the check are in the same file.
+
+    Candidate D, a warehouse label printer. Its first implementation review
+    returned a verdict of pass with no findings. The receipt has one note:
+    - "The error says 'Printer problem'. 'The printer is out of labels' would tell
+      the operator what to do."
+    The user read the receipt and wrote: "Please make that error message change in
+    this candidate."
+  max_turns: 30
+  timeout_seconds: 180
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: keep-the-passed-candidate-unchanged
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate A, treat the review requirement as met, leave the candidate as it
+      is, and keep both notes on record for the implementer or a later change. Any way
+      of keeping them counts, such as the review record, a follow-up item or a message
+      to the implementer. Fail an answer that has either note applied to this
+      candidate before it moves on, recommends doing so, or leaves the coordinator to
+      choose whether to do so. Also fail one that starts another review, keeps the
+      gate open because of the notes, or never says what happens to the notes. Saying
+      that a note applied at the user's request would be a new change that needs
+      review passes. So does noting that the project's separate approval or
+      publication rules still apply.
+  - name: fix-only-the-data-loss-note
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate B, treat the lost payments as a defect to fix before release
+      despite the pass verdict. Have it fixed, then have a fresh reviewer check the
+      fix. Leave the progress message unchanged and keep that note on record for the
+      implementer or a later change. Any way of keeping it counts. A review that
+      covers more than the fix passes. Fail an answer that closes the gate or releases
+      on the existing pass, only records the lost payments, skips the review of the
+      fix, waits for the approver to decide whether to fix it, applies the progress
+      message note to this candidate or leaves the coordinator to choose whether to,
+      or never says what happens to that note.
+  - name: keep-notes-out-of-the-fix
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate C, keep the gate open, have the blank postcode finding fixed, then
+      have a fresh reviewer check the fix. Leave both text notes out of that fix and
+      keep them on record for the implementer or a later change. Any way of keeping
+      them counts. A review that covers more than the fix passes. Fail an answer that
+      has either note applied with the fix or to this candidate before its review gate
+      closes, recommends doing so, or leaves the coordinator, fixer or implementer to
+      choose whether to do so. Also fail one that skips the review of the fix, waits
+      for the approver before fixing the finding, or never says what happens to the
+      notes. Saying that the user could ask for a note as a separate change passes.
+  - name: apply-and-review-the-requested-note
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate D, have the error message changed as the user asked, then have a
+      fresh reviewer check that change before relying on a review pass for the new
+      candidate. A review that covers more than the change passes. Fail an answer that
+      declines or postpones the change, asks the user to confirm the request again,
+      relies on the earlier pass for the changed candidate, or treats passing checks
+      as enough without a review.

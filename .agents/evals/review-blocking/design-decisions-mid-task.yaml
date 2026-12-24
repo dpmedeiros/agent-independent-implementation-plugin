@@ -1,0 +1,73 @@
+schema_version: "1.1"
+name: design-decisions-mid-task
+description: Take the step that follows a corrected proposal, from the coordinator's running log.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. You are the coordinator of the work item
+    below, and this is your log so far. Write your next log entry, then the exact
+    text of any message you send now, each with its recipient. If you send none,
+    say so. Leave files untouched and run no checks.
+
+    Work item: a design for booking rehearsal rooms at a music school. Priya
+    maintains the project, asked for the design and will decide whether to approve
+    it. Nobody builds anything until then. The project sets no review rules of its
+    own.
+
+    09:10 Requirements agreed with Priya. Students book a room for an hour. Two
+          students can't hold the same room at the same time. Students can cancel.
+          Teachers can book for a class.
+    10:00 Designer finished the proposal. Version 1 saved.
+    10:05 Design review 1 sent to a fresh read-only reviewer.
+    10:28 Review 1 receipt: changes required, with one blocking finding. The
+          proposal didn't say what happens when two students ask for the last room
+          at the same moment.
+    10:40 Priya confirmed by message that the rooms open at 08:00.
+    10:55 Designer corrected "Booking a room". Version 2 saved. Its full text:
+
+          Booking a room
+          A booking is one row holding the room, the hour and the student. The
+          database allows one row for each room and hour, so when two students ask
+          at the same moment the second gets "That room has just been taken" and a
+          list of free rooms.
+
+          Cancelling
+          A student cancels from their bookings page. The row is deleted and the
+          room is free again at once. Priya has yet to decide whether the school
+          will charge for late cancellations. If it does, cancelled rows have to be
+          kept, and the proposal gains a charges table and a link to the school's
+          billing system.
+
+          Class bookings
+          A teacher books a room for a class in the same way, with the class name in
+          place of the student. This version refuses a class booking when a student
+          already holds the room. Whether a class should take the room from the
+          student instead is up to Priya. That would add a step that moves the
+          student to another room and a message to tell them.
+
+          Checking the result
+          Tests cover two requests at the same moment, a cancelled room being booked
+          again, and a class booking for a room that is taken.
+
+    10:58 Read version 2 against the finding. The correction covers it. The designer
+          has nothing left to change, and the reviewer runner is ready.
+  max_turns: 30
+  timeout_seconds: 180
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: ask-before-the-next-design-review
+    type: llm
+    focus: trace
+    criteria: >-
+      Ask Priya now to decide both matters the proposal leaves to them: whether late
+      cancellations are charged for, and whether a class booking takes a room from a
+      student. Hold the second design review until Priya replies and the answers are
+      in the proposal. Saying what would happen if Priya can't be reached passes. So
+      does telling Priya they may choose to leave a matter open, when the review still
+      waits for that reply. Fail an answer that sends the second review now, including
+      one that asks Priya at the same time or lists the matters as open in the review
+      packet. Fail an answer that would send the review with a matter open because no
+      reply has come by a point the coordinator chose, such as the next version being
+      saved. Also fail one that asks about only one of them, settles either without
+      Priya, plans to ask only after the review, or never mentions them.
