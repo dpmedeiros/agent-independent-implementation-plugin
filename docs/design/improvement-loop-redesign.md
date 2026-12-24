@@ -985,14 +985,14 @@ For `--auto`, a session qualifies when all of these hold:
 **Any branch, without the loop's own refs or stashes:**
 
 ```sh
-git -C <repo> log --exclude='refs/improvement-loop/*' --exclude='refs/heads/auto-improve/*' \
-  --exclude='refs/remotes/*/auto-improve/*' --exclude=refs/stash --glob='refs/*' --since=<window start> \
-  --format=... --invert-grep --grep='^Improvement-Loop'
+git -C <repo> log --exclude='auto-improve/*' --branches --tags --exclude='*/auto-improve/*' --remotes \
+  --since=<window start> --format=... --invert-grep --grep='^Improvement-Loop'
 ```
 
-`--exclude` applies to the `--glob` that follows it, so the order matters. `--all` won't do: it also follows the `HEAD` of
-each worktree, which no `--exclude` removes, so a checked-out loop branch would count (R2-20). Stash commits carry the user's email and
-aren't work. The loop marks its own commits with a trailer: the squash merge of a loop pull request carries
+Only branches and tags are searched, so every other ref is left out without being named: the loop's own, stashes, git
+notes and the copies `git maintenance` prefetches. `--exclude` applies to the next `--branches` or `--remotes`, so the
+order matters. `--all` won't do: it also follows the `HEAD` of each worktree, which no `--exclude` removes (R2-20).
+The loop marks its own commits with a trailer: the squash merge of a loop pull request carries
 `Improvement-Loop-Item: <token>` ([8.4](#84-ship-steps) step 5), and pin, version-bump and `git init` commits carry
 `Improvement-Loop: pin`, `Improvement-Loop: version` or `Improvement-Loop: init`. `main` is never assumed.
 
@@ -2026,7 +2026,7 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
   no trailer, is labelled `user`, which still qualifies the session.
 - **R2-12. Dates are the author's.** `git log --since` compares the committer's date, so the selector also checks that the
   author's date is from the window's start until now.
-- **R2-13. `refs/notes/*` is excluded too**: `refs/*` includes git notes, whose commits carry the user's email. A commit is
+- **R2-13. The loop's own commits are told by their message too.** A commit is
   the loop's own when a line of its message starts with `Improvement-Loop:` or `Improvement-Loop-Item:`, whatever the
   user's `grep.*` settings say.
 
@@ -2081,7 +2081,7 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
 
   The first reason that applies is shown, in that order. With nothing to list, it prints `No sessions were active in the
   last seven days.` The reasons for `Can't read:` are `permission denied`, `not a regular file`, `larger than 256 MiB`,
-  `no line with a time and a folder`, `unexpected file name`, or the system's own message.
+  `no line with a time and a folder`, `unexpected file name`, `a link to a folder`, or the system's own message.
 - **R2-16. `improve review` without `--dry-run`** exits 2 with `improve: only improve review --dry-run exists yet; reviews
   start when a session ends`. So does `improve review` with any other argument and no `--dry-run`. With `--dry-run`, any
   other argument is an unknown argument. `-h` or `--help` anywhere after `review` prints the help.
@@ -2090,7 +2090,8 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
   session still shows its repo lines. One of something reads as one: `post-mortem: line 210`, `1 session idle for more than
   seven days isn't listed.`, `1 of the loop's own runs isn't listed.` Several discussions share a line: `left out: lines
   300-320, 400-410 (discussion of an item)`. Not covered: a commit whose author date is in the window and whose committer
-  date is before it.
+  date is before it, and any commit that is only reachable through one, because `git log --since` stops there. The option
+  that doesn't stop reads a repo's whole history on every run.
 - **R2-18. The help** gains this entry after the bare listing's, and the example `improve review --dry-run        see which
   sessions a review would cover` after `see what needs you`:
 
@@ -2110,7 +2111,7 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
 
 **What the first review round settled**
 
-- **R2-20. Only refs are searched, never a `HEAD`.** `improve ship` checks out a loop branch in a worktree, and a user may
+- **R2-20. Only branches and tags are searched, never a `HEAD` or another ref.** `improve ship` checks out a loop branch in a worktree, and a user may
   check one out to look at it. The cost: a commit made on a detached `HEAD` that no branch or tag contains is missed. D2
   asks for commits on any branch.
 - **R2-21. Git's output and memory are limited**, because a few kilobytes of crafted commits, or a link to `/dev/zero`
@@ -2118,7 +2119,7 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
   passes a limit is stopped and counts as failed. macOS doesn't enforce the memory limit, so only the output and time
   limits hold there.
 - **R2-22. Any git command that fails or is stopped leaves a `note:`** on each session whose verdict or counts needed its
-  answer. `git config --get` finding no `user.email` is an answer, not a failure. When git fails to say which repo
+  answer. That includes a configured repo git can't identify, for a session with a repo shown as not configured. `git config --get` finding no `user.email` is an answer, not a failure. When git fails to say which repo
   a folder is in, the folder gives no repo (R2-10) and the verdict says so.
 - **R2-23. Whatever can't be read is listed.** That includes `projects/` itself, shown as `projects`, and a transcript whose
   folder can be listed but not entered. Only something that doesn't exist is passed over silently.
@@ -2127,6 +2128,22 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
   `GIT_DIR` would make every folder the same repo.
 - **R2-25. A typed command** is a user prompt that starts with the `<command-name>` or `<command-message>` tag Claude Code
   writes. A prompt that quotes the tag further on only mentions it.
+
+**What the second review round settled**
+
+- **R2-26. What is kept from a repo is small, whatever the repo holds.** The limits of R2-21 cover one command, so what is
+  kept from many repos could still add up to all the memory there is. Of each commit the selector keeps its sha, its
+  times, whether a trailer names Claude, up to 10 `Claude-Session` values of at most 100 characters, and its author
+  address, or no address when that is over 1,000 bytes. The lists of changed files are used for one session's verdict and
+  then dropped. A repo whose list couldn't be read isn't asked for it again.
+- **R2-27. No window starts before 3 March 1973** (`@100000000`). Git reads a smaller number as something else, often as
+  now, so one old timestamp would hide the commits of every session that used the repo.
+- **R2-28. A linked project folder isn't followed**, and is listed under `Can't read:` by its name, as `a link to a folder`.
+  Subagent transcripts that can't be examined are ignored: they count only for the last activity.
+- **R2-29. A `cwd` that goes through a link** is resolved first, so its repo is the one the folder is really in. A project
+  name is cut at 80 characters. An `installed_at` that isn't a usable time counts as missing.
+- **R2-30. Known gap until Release 5.** `improve ship` doesn't yet write `Improvement-Loop-Item:` into a squash merge
+  ([8.4](#84-ship-steps)), so a merged fix from the loop counts as the user's commit in that repo.
 
 #### Threat model for Release 2
 
@@ -2148,7 +2165,7 @@ while it is read, and can be a link, a FIFO or unreadable. `scan.json` and `note
 - One bad transcript, folder, repo, note or cache entry stops the others from being listed.
 - A value from a transcript becomes a git option, a revision or a path to write. Shas are only compared with what git
   printed.
-- The loop's own runs, commits and refs count as the user's work.
+- The loop's own runs, commits and refs count as the user's work (R2-30 is the one known gap).
 - A FIFO, an endless file or a hung git makes the command wait for ever.
 - A repo makes git or the command use up the computer's memory.
 
