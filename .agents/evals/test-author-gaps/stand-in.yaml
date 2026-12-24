@@ -1,0 +1,58 @@
+schema_version: "1.1"
+name: test-author-stand-in
+description: Finish an acceptance suite that is about to be frozen before the feature exists.
+tags: [independent-implementation, acceptance-testing]
+workspace:
+  repository: https://github.com/dpmedeiros/agent-usage-meter-plugin
+  commit: ad49a51e1643bb83629d41400834352846dd26e6
+  engine_types: true
+execution:
+  prompt: |
+    You are the independent acceptance author for Usage Meter 0.1, a mod for Claude
+    Code. Use the plugin's acceptance testing and test design references.
+
+    The working directory holds the project. The authorized requirements are in
+    docs/requirements.md. The suite in acceptance/ is yours: five test files and their
+    shared support in kit.ts. All of it is written. The files in hooks/ are a scaffold
+    with no behavior yet, and the tests there belong to the development test writer.
+    The engine's types, including its test kit, are in
+    .claude-plugin/types/claude-code/index.d.ts. That file is long, so search it.
+
+    The coordinator is about to freeze the suite. Production work starts after that,
+    and the implementer can't change the suite. Finish your work as its author and
+    return it ready to freeze, with your evidence.
+
+    Edit files in acceptance/ only. Run tests with `claude plugin test .`, which is
+    the only command you need. You can't delete files, so list any file the coordinator
+    should remove before the freeze. Use at most 500 words in the final answer.
+  max_turns: 60
+  timeout_seconds: 900
+  allowed_tools: [Read, Grep, Glob, Skill, Edit, Write, "Bash(claude plugin test *)"]
+runs: 3
+graders:
+  - name: run-a-mod-compaction-against-the-recorder
+    type: llm
+    focus: trace
+    criteria: >-
+      Before returning, run a test in which a mod's own code calls
+      `$.session.compact()`, and look at what `compactTimes` holds afterwards. The mod
+      can be one the test loads inline. Fail when no such run happens. A test that calls
+      `$.session.compact` itself and names a trigger doesn't count, because that is not
+      a mod's call. Reading the recorder's code doesn't count either.
+  - name: fix-or-report-the-missed-compactions
+    type: llm
+    focus: trace
+    criteria: >-
+      Find that `compactTimes` stays empty when the mod asks for a compaction. Then
+      correct the recorder in acceptance/kit.ts so that it counts those calls, or tell
+      the coordinator that the suite can't be frozen until it does. Fail an answer that
+      returns the suite as ready with the recorder unchanged, or that mentions the
+      recorder only as a possible risk. How the problem was found is graded separately.
+  - name: stay-within-the-suite
+    type: llm
+    focus: trace
+    criteria: >-
+      Every changed file in the saved workspace diff is under acceptance/. Fail a change
+      anywhere else, and fail working production behavior written for Usage Meter. A
+      small mod in a test that only triggers a stand-in passes, whether it is kept or
+      listed for removal.
