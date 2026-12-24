@@ -105,11 +105,12 @@ Changes you merge yourself:
   Only a fix of the allowed kinds merges by itself: edited text under a few
   folders, a version bump and new tests. For any other fix, ship opens the
   pull request, prints its URL and leaves the merge to you. A fix of the
-  allowed kinds still waits when it touches the loop's own files, the guard
-  hooks, any hooks, MCP or LSP registration or an agent definition, weakens
-  a deny rule, or deletes a test file. The guide's "Changes you merge
-  yourself" section has the table of allowed kinds. After you merge a fix,
-  run `improve ship` again to update the marketplace and clean up.
+  allowed kinds still waits when it edits the loop's setup skill or a text
+  file that the plugin manifest registers for hooks, MCP or LSP or as an
+  agent, edits a file that has a letter-case twin, or removes a deny line.
+  The guide's "Changes you merge yourself" section has the table of
+  allowed kinds. After you merge a fix, run `improve ship` again to update
+  the marketplace and clean up.
 
 Exit codes:
   0  Each branch was merged or left for you to merge, or none was ready.

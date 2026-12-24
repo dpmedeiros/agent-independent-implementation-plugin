@@ -172,7 +172,8 @@ def require_no_ci_changes(checkout: Path, head: str) -> None:
 
 
 def merge_reason(checkout: Path, head: str) -> str | None:
-    """Return why the change from origin/main to head needs a manual merge, or None. Renames are detected."""
+    """Return why the change from origin/main to head needs a manual merge, or None: the older rules' reason, else the
+    allowed kinds' reason."""
     base = run_step(checkout, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
     return merge_reason_over(checkout, base, head, changed_files(checkout, base, head))
 
@@ -180,7 +181,7 @@ def merge_reason(checkout: Path, head: str) -> str | None:
 def merge_reason_over(checkout: Path, base: str, head: str, changed: list[tuple[str, str]]) -> str | None:
     """Return why the change from base to head needs a manual merge, given its changed files, or None: the older rules'
     reason, else the allowed kinds'."""
-    return protected_reason(checkout, base, head, changed) or allowlist_reason(checkout, base, head)
+    return merge_status(checkout, base, head, changed)[1]
 
 
 def protected_reason(checkout: Path, base: str, head: str, changed: list[tuple[str, str]]) -> str | None:
@@ -565,15 +566,23 @@ DOCUMENT_DIRECTORIES = ("skills/", "guides/", "docs/")
 EDITED_TEXT_MODES = (("100644", "100644"),)
 UNCHANGED_FILE_MODES = (("100644", "100644"), ("100755", "100755"))
 NEW_REGULAR_FILE_MODES = (("000000", "100644"),)
-VERSION = "version"
+VERSION_KEY = "version"
 NOT_BY_ITSELF = ", which doesn't merge by itself"
 # A listing entry: `:<old mode> <new mode> <old id> <new id> <status>`, one letter because renames are off.
 RAW_ENTRY = re.compile(rb":([0-7]{6}) ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])")
 # A first line `---`, then lines up to one that is exactly `---`; that line's line feed, if it has one, ends the match.
-FRONTMATTER = re.compile(rb"---\n(?:[^\n]*\n)*?---(?:\n|\Z)")
+# Group 1 holds the lines between the two, which are none when the closing line comes right after the opening one.
+FRONTMATTER = re.compile(rb"---\n((?:[^\n]*\n)*?)---(?:\n|\Z)")
+# White space as a reader might take it: every character that Python's `\s` matches on text (those that
+# str.isspace() accepts), plus U+FEFF, which JavaScript's `\s` matches and Python's doesn't. Over all code points, it
+# is the only one of the two that Python lacks. U+200B is in neither.
+WHITE_SPACE = r"\s\ufeff"
 # The two forms that run a shell command before Claude sees a file: `!` right before a backtick, and a fence of
-# three backticks or three tildes followed, after any spaces and tabs, by `!`.
-LOAD_TIME_COMMAND = re.compile(rb"!`|(?:```|~~~)[ \t]*!")
+# three backticks or three tildes followed, after any white space, by `!`. It is matched on text. The possessive `*+`
+# never backs off, so a long run of white space after a fence is read once.
+LOAD_TIME_COMMAND = re.compile(rf"!`|(?:```|~~~)[{WHITE_SPACE}]*+!")
+# Text that is empty or all white space.
+BLANK = re.compile(rf"[{WHITE_SPACE}]*+")
 
 
 class Entry(NamedTuple):
@@ -610,10 +619,12 @@ def is_manifest(path: str) -> bool:
     return path in MANIFESTS
 
 
-def is_test_file(path: str) -> bool:
+def is_new_test_path(path: str) -> bool:
+    """Tell whether a new file's path is a test: all ASCII, under `tests/` and named as a test. A name beyond ASCII
+    waits, since one the file system folds into another name could replace an existing test."""
     name = path.rpartition("/")[2]
     named_as_test = name.startswith("test_") and name.endswith(".py") or name.endswith("_test.py")
-    return path.startswith("tests/") and named_as_test
+    return path.isascii() and path.startswith("tests/") and named_as_test
 
 
 def version_bump_reason(checkout: Path, base: str, head: str, manifest: str) -> str | None:
@@ -635,10 +646,10 @@ def version_bump_reason(checkout: Path, base: str, head: str, manifest: str) -> 
 def first_differing_key(base: dict, head: dict) -> str | None:
     """Return the first key in code point order, `version` excepted, that one side lacks or whose values differ. Failing
     that, `version` when only one side has it."""
-    for key in sorted({*base, *head} - {VERSION}):
+    for key in sorted({*base, *head} - {VERSION_KEY}):
         if canonical_json(base.get(key, MISSING)) != canonical_json(head.get(key, MISSING)):
             return key
-    return VERSION if (VERSION in base) != (VERSION in head) else None
+    return VERSION_KEY if (VERSION_KEY in base) != (VERSION_KEY in head) else None
 
 
 def printable(key: str) -> str:
@@ -683,11 +694,22 @@ def frontmatter_of(side: bytes) -> bytes | None:
     """Return a side's frontmatter, the empty bytes when it has none, or None when it is in doubt.
 
     A side has none when it is empty or starts with a printable ASCII byte other than `-`. Any other start that isn't
-    a closed frontmatter (`--- ` with a space, a byte order mark, a blank first line, an unclosed `---`) is in doubt."""
+    a closed frontmatter (`--- ` with a space, a byte order mark, a blank first line, an unclosed `---`) is in doubt.
+    So is a frontmatter with nothing but white space between its two lines: a reader that skips it could close later,
+    at a line that a fix added."""
     matched = FRONTMATTER.match(side)
     if matched:
-        return matched.group()
+        return None if is_blank(matched.group(1)) else matched.group()
     return b"" if not side or (0x21 <= side[0] <= 0x7E and side[0] != ord("-")) else None
+
+
+def is_blank(lines: bytes) -> bool:
+    """Tell whether the bytes are empty or hold only white space (see WHITE_SPACE). Bytes that aren't UTF-8 are not
+    blank."""
+    try:
+        return BLANK.fullmatch(lines.decode("utf-8")) is not None
+    except UnicodeDecodeError:
+        return False
 
 
 def changes_frontmatter(base: bytes, head: bytes) -> bool:
@@ -696,8 +718,11 @@ def changes_frontmatter(base: bytes, head: bytes) -> bool:
 
 def holds_load_time_command(_base: bytes, head: bytes) -> bool:
     """Tell whether the head holds either form anywhere, frontmatter and code spans included, so a command the base
-    already held still waits."""
-    return LOAD_TIME_COMMAND.search(head) is not None
+    already held still waits. The head has passed `is_unreadable`, so it decodes; one that doesn't counts as a hit."""
+    try:
+        return LOAD_TIME_COMMAND.search(head.decode("utf-8")) is not None
+    except UnicodeDecodeError:
+        return True
 
 
 # The table of 8.7, row for row: repo kinds, status, path, (old, new) modes and what else is required.
@@ -705,7 +730,7 @@ ALLOWED_KINDS = (
     AllowedKind((PLUGIN,), "M", is_plugin_document, EDITED_TEXT_MODES, text_reason),
     AllowedKind((PLUGIN,), "M", is_manifest, UNCHANGED_FILE_MODES, version_bump_reason),
     AllowedKind((ORDINARY,), "M", is_docs_document, EDITED_TEXT_MODES, text_reason),
-    AllowedKind((PLUGIN, ORDINARY), "A", is_test_file, NEW_REGULAR_FILE_MODES, None),
+    AllowedKind((PLUGIN, ORDINARY), "A", is_new_test_path, NEW_REGULAR_FILE_MODES, None),
 )
 # The conditions on an edited `.md` file's two sides, in the order they are checked. Each is true when the edit fails
 # it, and comes with the `detail` it gives.
