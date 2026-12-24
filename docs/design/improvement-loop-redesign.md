@@ -1929,13 +1929,14 @@ The next review of those fixes led to these:
 
 - **R1-79. A registered command is searched at every step of resolving `/../`.** Resolving can join two arguments and
   erase a path that was there, as in `scripts/guard.sh ../../lib/x`. So the search reads the string before any `/../` is
-  resolved and again after each single one is. A match at any step needs a manual merge.
+  resolved, after each of the first 16 single ones is, and once all are. A match at any step needs a manual merge. The
+  limit keeps the time bounded, and the manifests searched are the base's, which a branch can't change.
 - **R1-80. The changed paths lose their quotes and backslashes too**, before they are compared with a string that lost
   its own.
 - **R1-81. A linked `runs/` is used but never emptied**, because the directory it leads to may hold files the loop never
-  made. The worker removes only the run directory it made there, and one with the same name as the next run. What a
-  crashed worker left under another name stays until the user removes it. A link whose target is missing stays a link,
-  and the worker logs that and ends with the queue untouched. An ordinary `runs/` is still emptied at each start.
+  made. The worker removes only the run directory it made there. If the next run's name is taken, that run uses a new
+  name. What a crashed worker left there stays until the user removes it. A link that doesn't lead to a directory stays
+  a link, and the worker logs that and ends with the queue untouched. An ordinary `runs/` is still emptied at each start.
 - **R1-82. The test of `queue/failed/` moves a file there from `queue/processing/`**, as filing a failed session does. A
   `queue/failed/` on another disk is then found before a session is claimed.
 - **Not covered: a relative path after a change of directory.** With `cd ${CLAUDE_PLUGIN_ROOT}/servers/api && node
