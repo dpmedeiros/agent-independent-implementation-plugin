@@ -102,11 +102,14 @@ nothing uncommitted or unpushed. It first settles branches an earlier ship
 published.
 
 Changes you merge yourself:
-  Ship opens the pull request, prints its URL and leaves the merge to you
-  when the change touches the loop's own files, the guard hooks, any hooks,
-  MCP or LSP registration or an agent definition, weakens a deny rule, or
-  deletes a test file, or moves it to where it would not run. After you
-  merge it, run `improve ship` again to update the marketplace and clean up.
+  Only a fix of the allowed kinds merges by itself: edited text under a few
+  folders, a version bump and new tests. For any other fix, ship opens the
+  pull request, prints its URL and leaves the merge to you. A fix of the
+  allowed kinds still waits when it touches the loop's own files, the guard
+  hooks, any hooks, MCP or LSP registration or an agent definition, weakens
+  a deny rule, or deletes a test file. The guide's "Changes you merge
+  yourself" section has the table of allowed kinds. After you merge a fix,
+  run `improve ship` again to update the marketplace and clean up.
 
 Exit codes:
   0  Each branch was merged or left for you to merge, or none was ready.
