@@ -21,14 +21,15 @@ REGULAR_FILE_MODES = ("100644", "100755")
 DIRECTORY_MODE = "040000"
 # Either spelling of the plugin root in a registered string, with any modifier, in any letter case (R1-74).
 PLUGIN_ROOT_SPELLING = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT[^}]*\}|\$CLAUDE_PLUGIN_ROOT(?![A-Za-z0-9_])", re.IGNORECASE)
-# What is removed from a registered string before it is searched, and the dot segments that are resolved in it. A
-# `..` segment never takes a plugin root with it.
+# What is removed from a registered string and from a changed name before they are compared, and the dot segments that
+# are resolved in a registered string. A `..` segment never takes a plugin root with it.
 QUOTES_AND_BACKSLASHES = re.compile(r"""["'\\]""")
 EXTRA_SLASHES = re.compile(r"/{2,}")
 CURRENT_DIRECTORY = re.compile(r"/(?:\./)+")
 PARENT_DIRECTORY = re.compile(r"/[^/{}$]+/\.\./")
-# A resolution that needs more passes than this is left as it is: the manifests are the base's, not the branch's.
-RESOLUTION_PASSES = 16
+# The registered string is searched after each of this many single `/../` resolutions (R1-79), and its last search
+# follows up to this many passes that resolve every one. The manifests are the base's, not the branch's.
+RESOLUTION_LIMIT = 16
 # A character that can continue a file name. After a changed path, any other character, or the end of the string, ends
 # the name, so a separator, a space or a quote can't hide it (R1-74).
 NON_NAME_CHARACTER = re.compile(r"[^\w.+@%~-]")
@@ -316,17 +317,18 @@ def protected_paths(checkout: Path, base: str, changed: list[tuple[str, str]]) -
     never split into the paths they hold: a path may hold a space, a quote, a colon or a comma, and no way of cutting a
     command into paths agrees with every program that reads it. A string names a path when it is that path, or starts
     with it, or holds a plugin root, in either spelling, followed by it, and the character after it can't continue a
-    name. A registered directory covers its whole subtree, so a directory above a changed path counts when the string
-    ends with it, with or without a slash, and a changed path counts when the string goes on below it, since a link or
-    a submodule put in its place replaces everything there.
+    name. The names and the strings both lose their quotes and backslashes first (R1-80), and each string is searched
+    again after each single `/../` in it is resolved (R1-79). A registered directory covers its whole subtree, so a
+    directory above a changed path counts when the string ends with it, with or without a slash, and a changed path
+    counts when the string goes on below it, since a link or a submodule put in its place replaces everything there.
     """
     names = candidate_names([path for _status, path in changed])
     if not names:
         return []
-    exact = {privacy.folded(path) for _status, path in changed}
+    exact = {comparable(path) for _status, path in changed}
     searched = Searched(exact, set(names) - exact, {len(name) for name in names}, max(len(name) for name in names))
     found = (name for text in registered_strings(checkout, base) for name in names_in(text, searched))
-    return [names[name] for name in dict.fromkeys(found)]
+    return [spelling for name in dict.fromkeys(found) for spelling in names[name]]
 
 
 def registered_strings(checkout: Path, base: str) -> list[str]:
@@ -360,22 +362,40 @@ class Searched(NamedTuple):
     longest: int
 
 
-def candidate_names(paths: list[str]) -> dict[str, str]:
-    """Return {folded name: a spelling of it} for each path and each directory above one, listed once."""
-    names: dict[str, str] = {}
+def candidate_names(paths: list[str]) -> dict[str, list[str]]:
+    """Return {name as it is compared: its spellings} for each path and each directory above one. Two names that become
+    equal once their quotes and backslashes are removed are both listed (R1-80)."""
+    names: dict[str, list[str]] = {}
+    listed: set[str] = set()
     for path in paths:
-        # A name already listed was reached from a longer path, so its directories are listed too.
-        while path and privacy.folded(path) not in names:
-            names[privacy.folded(path)] = path
+        # A path already listed was reached from a longer one, so its directories are listed too.
+        while path and path not in listed:
+            listed.add(path)
+            if name := comparable(path):
+                names.setdefault(name, []).append(path)
             path = path.rpartition("/")[0]
     return names
 
 
+def comparable(path: str) -> str:
+    """Return a changed name as it is compared with a registered string: folded, and without the quotes, backslashes
+    and extra slashes that the string lost (R1-80)."""
+    return privacy.folded(without_quotes(path))
+
+
+def without_quotes(text: str) -> str:
+    """Return the text without quotes or backslashes, and with `//` and `/./` resolved."""
+    return CURRENT_DIRECTORY.sub("/", EXTRA_SLASHES.sub("/", QUOTES_AND_BACKSLASHES.sub("", text)))
+
+
 def names_in(text: str, searched: Searched) -> list[str]:
-    """Return the folded names that a registered string holds as a path, as protected_paths describes. Only the first
-    `longest` characters after a plugin root are read, so a long string takes time in proportion to its length and
-    the longest name."""
-    plain = spelled_plainly(text)
+    """Return the folded names that a registered string holds as a path, as protected_paths describes, at any of the
+    spellings of `spellings`. Only the first `longest` characters after a plugin root are read, so a long string takes
+    time in proportion to its length and the longest name."""
+    return [name for plain in spellings(text) for name in names_in_spelling(plain, searched)]
+
+
+def names_in_spelling(plain: str, searched: Searched) -> list[str]:
     relative = plain.strip()
     while relative.startswith("./"):
         relative = relative[2:]
@@ -386,15 +406,26 @@ def names_in(text: str, searched: Searched) -> list[str]:
     return [name for source, start in starts for name in prefixes_at(source, start, searched)]
 
 
-def spelled_plainly(text: str) -> str:
-    """Return a registered string without quotes or backslashes, and with `//`, `/./` and `/../` resolved."""
-    text = EXTRA_SLASHES.sub("/", QUOTES_AND_BACKSLASHES.sub("", text))
-    for _ in range(RESOLUTION_PASSES):
-        resolved = PARENT_DIRECTORY.sub("/", CURRENT_DIRECTORY.sub("/", text))
-        if resolved == text:
+def spellings(text: str) -> list[str]:
+    """Return the ways a registered string can read, for a search of each (R1-79): without quotes or backslashes and
+    before any `/../` is resolved, after each single one is (the first RESOLUTION_LIMIT), and with all of them resolved.
+
+    Resolving a `/../` can join two arguments, as in `scripts/guard.sh ../../lib/x`, and erase a path that was there,
+    so a match at any of these counts."""
+    plain = without_quotes(text)
+    steps = [plain]
+    for _ in range(RESOLUTION_LIMIT):
+        step = PARENT_DIRECTORY.sub("/", steps[-1], count=1)
+        if step == steps[-1]:
             break
-        text = resolved
-    return text
+        steps.append(step)
+    resolved = plain
+    for _ in range(RESOLUTION_LIMIT):
+        step = PARENT_DIRECTORY.sub("/", CURRENT_DIRECTORY.sub("/", resolved))
+        if step == resolved:
+            break
+        resolved = step
+    return list(dict.fromkeys([*steps, resolved]))
 
 
 def prefixes_at(text: str, start: int, searched: Searched) -> list[str]:

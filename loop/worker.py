@@ -12,8 +12,9 @@ refs and the findings into items) and deletes the run directory. A note that can
 moves to queue/failed/, and the branches it names that pass the rules needing no state are kept as quarantine refs, so
 a session never runs twice because applying its note failed. A queued item is claimed by moving it to queue/processing/
 and leaves it, for queue/failed/ or deletion, whatever is raised while it runs (R1-66). A run directory that can't be
-removed is logged and left, and the next run of that session takes a new name. A queued session that can be neither
-deleted nor moved to queue/failed/ stays in queue/processing/ and ends the worker (R1-78).
+removed is logged and left, and the next run of that session takes a new name. A runs/ that is a link is used and never
+emptied, since its target may hold files the loop never made (R1-81). A queued session that can be neither deleted nor
+moved to queue/failed/ stays in queue/processing/ and ends the worker (R1-78).
 
 worker.lock names its holder in JSON while a run lasts and is emptied before the lock is let go. State is loaded
 before each session; a state the worker can't use is logged and ends the run before Claude starts.
@@ -367,8 +368,8 @@ class UnsettledClaim(Exception):
 def process(path: Path, config: dict, state: Path, lock) -> None:
     """Claim one queued session into queue/processing/ and run it, unless notes.jsonl shows it already ran.
 
-    queue/failed/ is made and tried for writing before the claim, so a session that fails always has somewhere to go
-    and a queue where it can't be is left untouched (R1-78). The claimed file is deleted on success and moved to
+    queue/failed/ is made and a file moved into it before the claim, so a session that fails always has somewhere to go
+    and a queue where it can't be is left untouched (R1-78, R1-82). The claimed file is deleted on success and moved to
     queue/failed/ otherwise, whatever is raised while it runs (R1-66): an error is logged and the next session runs. A
     claim that still can't be settled stays in processing/ and raises UnsettledClaim, which ends this worker: the next
     worker requeues it, and its note, when one was recorded, keeps Claude from running it again. A shutdown such as
@@ -376,8 +377,7 @@ def process(path: Path, config: dict, state: Path, lock) -> None:
     first.
     """
     queue = path.parent
-    failed = require_writable_directory(queue / "failed")
-    processing = common.make_private_directory(queue / "processing")
+    failed, processing = require_settling_directories(queue)
     claimed = processing / path.name
     os.replace(path, claimed)
     succeeded = False
@@ -391,14 +391,22 @@ def process(path: Path, config: dict, state: Path, lock) -> None:
         raise UnsettledClaim(f"{claimed} could not be settled; it stays in queue/processing/")
 
 
-def require_writable_directory(directory: Path) -> Path:
-    """Make a directory readable only by the user, if it is missing, and prove that a file can be made in it. Raises
-    OSError otherwise. The probe's name doesn't end in .json, so it is never taken for a failed session."""
-    common.make_private_directory(directory)
-    descriptor, probe = tempfile.mkstemp(dir=directory, prefix=".probe-", suffix=".tmp")
+def require_settling_directories(queue: Path) -> tuple[Path, Path]:
+    """Make queue/failed/ and queue/processing/, readable only by the user, and prove that a file can move from the
+    second to the first, as filing a failed session does, which fails between two disks even when a file can be made in
+    each (R1-82). Return (failed, processing). Raises OSError otherwise, and leaves no probe in either directory. The
+    probe's name doesn't end in .json, so it is never taken for a session, whenever the worker stops."""
+    failed = common.make_private_directory(queue / "failed")
+    processing = common.make_private_directory(queue / "processing")
+    descriptor, name = tempfile.mkstemp(dir=processing, prefix=".probe-", suffix=".tmp")
     os.close(descriptor)
-    os.unlink(probe)
-    return directory
+    probe = Path(name)
+    try:
+        os.replace(probe, failed / probe.name)
+    finally:
+        probe.unlink(missing_ok=True)
+        (failed / probe.name).unlink(missing_ok=True)
+    return failed, processing
 
 
 def run_claimed(claimed: Path, config: dict, state: Path, lock) -> bool:
@@ -500,8 +508,7 @@ def run_item(item: dict, fallback_name: str, config: dict, state: Path, lock) ->
         refuse_item(state, name, failed_note(session_id, broken, checked))
         return False
 
-    run_dir = fresh_run_directory(state, name)
-    common.make_private_directory(run_dir)
+    run_dir = make_run_directory(state, name)
     try:
         workspace = prepare_clones(config, state, run_dir)
         prompt = build_prompt(item, config, state, run_dir, workspace)
@@ -527,18 +534,23 @@ def run_name(session_id: object, fallback_name: str) -> str:
     return f"session-{secrets.token_hex(4)}"
 
 
-def fresh_run_directory(state: Path, name: str) -> Path:
-    """Return a run directory path with nothing at it: <state>/runs/<name>, or, when something there can't be removed,
-    the name with a random suffix. A run directory that is left behind is never reused (R1-66)."""
+def make_run_directory(state: Path, name: str) -> Path:
+    """Make and return <state>/runs/<name>, or, when anything is there already, a directory with a random suffix on the
+    name. Nothing is removed to make room, since in a linked runs/ it may be the user's own (R1-81), and a run
+    directory that is left behind is never reused (R1-66). The directory is new, so it is the worker's and the only
+    thing the worker removes there."""
     runs = (state / "runs").resolve()
-    if remove_run_directory(state, runs / name):
-        return runs / name
-    return runs / f"{name[:RUN_NAME_LIMIT]}-{secrets.token_hex(4)}"
+    try:
+        (runs / name).mkdir(mode=common.PRIVATE_DIRECTORY_MODE)
+    except FileExistsError:
+        return Path(tempfile.mkdtemp(prefix=f"{name[:RUN_NAME_LIMIT]}-", dir=runs))
+    return runs / name
 
 
 def remove_run_directory(state: Path, run_dir: Path) -> bool:
-    """Remove a run directory, or what a worker left in runs/, whatever the agent did to its permissions or depth.
-    Return whether it is gone; when not, say so in the log, since what is left stays until the user removes it."""
+    """Remove a run directory the worker made, or an ordinary runs/ with what a worker left in it, whatever the agent
+    did to its permissions or depth. Return whether it is gone; when not, say so in the log, since what is left stays
+    until the user removes it."""
     if common.remove_tree(run_dir):
         return True
     log_line(state, f"{run_dir} could not be removed; it is left as it is and never reused")
@@ -560,26 +572,22 @@ def requeue_abandoned(queue: Path) -> None:
 
 
 def prepare_state(state: Path) -> None:
-    """Create logs/ and notes.jsonl readable only by the user, and remove run directories a crashed worker left. One
-    that can't be removed is logged and left, and no run uses it (R1-66).
+    """Create logs/, notes.jsonl and runs/ readable only by the user, and remove what a crashed worker left in an
+    ordinary runs/. What can't be removed is logged and left, and no run uses it (R1-66).
 
-    Holding worker.lock means no agent is running, because each agent holds the lock until it exits.
+    Holding worker.lock means no agent is running, because each agent holds the lock until it exits. A link in place of
+    runs/, which a user may point at another disk, is used and never emptied, since what it leads to may hold files the
+    loop never made (R1-81). One that leads to no directory raises NotADirectoryError, which ends the worker with the
+    queue untouched, since the disk may only be unplugged.
     """
     common.make_private_directory(state / "logs")
     common.open_private_append(state / "notes.jsonl").close()
-    empty_runs(state)
-    common.make_private_directory(state / "runs")
-
-
-def empty_runs(state: Path) -> None:
-    """Empty runs/. A link to a directory, which a user may point at another disk, stays a link and is emptied at what
-    it leads to (R1-76); a refused target raises common.UnsafeDirectory and ends the worker, since runs/ can't be used.
-    Anything else is removed, and made again by the caller."""
     runs = state / "runs"
-    if not (runs.is_symlink() and runs.is_dir()):
+    if not runs.is_symlink():
         remove_run_directory(state, runs)
-    elif not common.empty_linked_directory(runs):
-        log_line(state, f"{runs} could not be emptied; what is left is never reused")
+    elif not runs.is_dir():
+        raise NotADirectoryError(f"{runs} is a link that leads to no directory; the worker did not run")
+    common.make_private_directory(runs)
 
 
 def load_state(state: Path) -> bool:
