@@ -5,6 +5,7 @@ docs/design/improvement-loop-redesign.md; everything else runs the commands as s
 section 14, and A-n a row of its acceptance table.
 """
 
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import inspect
 import json
@@ -524,7 +525,7 @@ class CheckLimitTests(unittest.TestCase):
     def test_given_any_check_when_it_runs_git_then_no_transport_or_lazy_fetch_is_allowed_and_no_variable_moves_it(self):
         """The selector's environment, so a missing object is a failed read (R3-20)."""
         # Given a fix whose checks read it in every way, and variables that name another repo.
-        self.head = self.commit("docs/y.md", "Another.\n")
+        self.head = self.commit("docs/x.md", "Another.\n")
         log = install_stub_git(self.bin, self.root)
         elsewhere = {name: str(self.root / "elsewhere") for name in load("common").LOCATING_VARIABLES}
 
@@ -541,6 +542,73 @@ class CheckLimitTests(unittest.TestCase):
                                  {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"})
                 self.assertEqual(set(elsewhere) & set(call["env"]), set())
         self.assertEqual(check and check.status, "ready")
+
+    BOUNDED = {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"}
+    UNSET = {"GIT_ALLOW_PROTOCOL": None, "GIT_NO_LAZY_FETCH": None}
+
+    def without_the_bounded_variables(self):
+        """Take the variables the loop sets out of the test's own environment, so a value that git sees came from the
+        loop, and name another repo in each locating variable. Return those names."""
+        elsewhere = {name: str(self.root / "elsewhere") for name in load("common").LOCATING_VARIABLES}
+        patched = mock.patch.dict(os.environ, elsewhere)
+        patched.start()
+        self.addCleanup(patched.stop)
+        for name in self.BOUNDED:
+            os.environ.pop(name, None)
+        return set(elsewhere)
+
+    def bounded_variables_of(self, call):
+        return {name: call["env"].get(name) for name in self.BOUNDED}
+
+    def test_given_where_a_command_runs_when_it_reads_git_then_only_a_ship_budget_leaves_the_environment_alone(self):
+        """A30, R3-20: the budget decides the environment, and one opened inside another keeps the outer one."""
+        # Given each way to open the budgets around one command, and a log of what git was given.
+        inspect_git, budget = needed(self, "checks", "inspect_git"), needed(self, "checks", "budget")
+        log = install_stub_git(self.bin, self.root)
+        locating = self.without_the_bounded_variables()
+        ship, ordinary, keeps_out = {"fetch_missing": True}, {}, {"fetch_missing": False}
+        cases = {
+            "outside any budget": ([], self.BOUNDED),
+            "in a default budget": ([ordinary], self.BOUNDED),
+            "in a budget that keeps the variables": ([keeps_out], self.BOUNDED),
+            "in a ship budget": ([ship], self.UNSET),
+            "in a default budget inside a ship budget": ([ship, ordinary], self.UNSET),
+            "in a bounded budget inside a ship budget": ([ship, keeps_out], self.UNSET),
+            "in a ship budget inside a default budget": ([ordinary, ship], self.BOUNDED),
+        }
+        for name, (openings, expected) in cases.items():
+            with self.subTest(case=name):
+                log.unlink(missing_ok=True)
+
+                # When
+                with ExitStack() as stack:
+                    for arguments in openings:
+                        stack.enter_context(budget(**arguments))
+                    inspect_git(self.repo, "log", "-1")
+
+                # Then
+                (call,) = read_json_lines(log)
+                self.assertEqual(self.bounded_variables_of(call), expected)
+                self.assertEqual(locating & set(call["env"]), set())
+
+    def test_given_a_ship_budget_when_its_inner_budget_ends_then_the_environment_changes_only_when_it_ends(self):
+        """A30: leaving the budget opened inside a ship budget leaves the command after it unbounded, and leaving the
+        ship budget brings the bounded environment back."""
+        # Given
+        inspect_git, budget = needed(self, "checks", "inspect_git"), needed(self, "checks", "budget")
+        log = install_stub_git(self.bin, self.root)
+        self.without_the_bounded_variables()
+
+        # When
+        with budget(fetch_missing=True):
+            with budget():
+                inspect_git(self.repo, "log", "-1")
+            inspect_git(self.repo, "rev-parse", "HEAD")
+        inspect_git(self.repo, "rev-parse", "HEAD")
+
+        # Then
+        self.assertEqual([self.bounded_variables_of(call) for call in read_json_lines(log)],
+                         [self.UNSET, self.UNSET, self.BOUNDED])
 
     def test_given_an_ordinary_fix_when_evaluated_within_the_limits_then_its_result_is_as_before(self):
         # Given 300 new tests of 200 lines each, which the real limits must leave room for.
