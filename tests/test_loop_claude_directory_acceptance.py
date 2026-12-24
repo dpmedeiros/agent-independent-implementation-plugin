@@ -84,7 +84,9 @@ class ReviewDirectoryTests(ReviewedSessionsTestCase):
         for path in self.PATHS:
             with self.subTest(claude_dir=content, path=path):
                 # Given
-                (self.sandbox.state / "notes.jsonl").unlink(missing_ok=True)
+                # The starts go with the notes: a start without a note is a failed try (R3-7).
+                for record in ("notes.jsonl", "starts.jsonl"):
+                    (self.sandbox.state / record).unlink(missing_ok=True)
                 self.record(content)
 
                 # When

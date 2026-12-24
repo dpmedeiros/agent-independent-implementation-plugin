@@ -2367,14 +2367,15 @@ class InstallDiscoveryTests(InstallTestCase):
         # When
         result = self.run_command(INSTALL, arguments)
 
-        # Then: anything new is listed, or is a directory that had to exist to hold something listed. The state lock is
-        # the exception: the installer writes config.toml under it, and the consent text stays as it was.
+        # Then: anything new is listed, or is a directory that had to exist to hold something listed. The exceptions
+        # are the state lock, under which the installer writes config.toml, and the empty `queue` file, which stops
+        # 0.4.1's hooks (R3-26). The consent text stays as it was.
         self.assertSucceeded(result)
         added = set(self.user_files()) - set(before)
         parents = {str(parent) for path in listed for parent in Path(path).parents}
         self.assertEqual(listed - added, set(), "listed but not written")
-        lock = {str(self.sandbox.state / "state.lock")}
-        self.assertEqual(added - listed - parents - lock, set(), "written but not listed")
+        unlisted = {str(self.sandbox.state / name) for name in ("state.lock", "queue")}
+        self.assertEqual(added - listed - parents - unlisted, set(), "written but not listed")
 
 
 class ImproveTestCase(LoopCommandTestCase):
@@ -2607,7 +2608,8 @@ class ImproveItemListingTests(ItemCommandTestCase):
         self.assertEqual((document["schema"], document["paused"], document["running"], document["upgrades"]),
                          (1, False, None, []))
         self.assertEqual(document["warnings"], {"unreadable_sessions": 0, "failed_runs": 1, "skipped_repos": 0,
-                                                "messages": []})
+                                                "sessions_not_read": 0, "waiting_sessions": 0,
+                                                "waiting_reason": None, "messages": []})
         shared = {"repo": PLUGIN, "via_agent": False, "project": "api", "date": "2026-12-20"}
         listed = {item["id"]: item for item in document["items"]}
         self.assertEqual(set(listed), {1, 2})

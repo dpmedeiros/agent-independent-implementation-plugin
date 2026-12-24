@@ -14,7 +14,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import tracemalloc
 import unittest
 from unittest import mock
 
@@ -59,19 +58,6 @@ def make_temp_dir(test_case):
 def name_status_z(*lines):
     """Return `git diff -z --name-status` output for entries written with tabs: a status, then one path or two."""
     return "".join(line.replace("\t", "\0") + "\0" for line in lines)
-
-
-def user_line(content):
-    return json.dumps({"type": "user", "message": {"role": "user", "content": content}})
-
-
-def assistant_line(text):
-    content = [{"type": "text", "text": text}]
-    return json.dumps({"type": "assistant", "message": {"role": "assistant", "content": content}})
-
-
-def tool_result_block():
-    return {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}
 
 
 def write_lines(path, lines):
@@ -154,36 +140,6 @@ class StateDirTests(unittest.TestCase):
         self.assertEqual(Path(second), other_home / ".local/state/improvement-loop")
 
 
-class LoadConfigTests(unittest.TestCase):
-    def setUp(self):
-        self.root = make_temp_dir(self)
-        self.state = self.root / "xdg" / "improvement-loop"
-        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"))
-
-    def test_given_no_config_file_when_loaded_then_none_is_returned_and_nothing_is_created(self):
-        # Given no state directory at all.
-
-        # When
-        result = load("common").load_config()
-
-        # Then
-        self.assertIsNone(result)
-        self.assertFalse(self.state.exists())
-
-    def test_given_a_config_file_when_loaded_then_its_parsed_values_are_returned(self):
-        # Given
-        self.state.mkdir(parents=True)
-        (self.state / "config.toml").write_text(
-            'repos = ["/work/plugin-a", "/work/plugin-b"]\nmarketplace = "/work/marketplace"\n', encoding="utf-8"
-        )
-
-        # When
-        result = load("common").load_config()
-
-        # Then
-        self.assertEqual(result, {"repos": ["/work/plugin-a", "/work/plugin-b"], "marketplace": "/work/marketplace"})
-
-
 class NormalizeRepoUrlTests(unittest.TestCase):
     def setUp(self):
         isolated_environment(self, make_temp_dir(self))
@@ -222,100 +178,6 @@ class NormalizeRepoUrlTests(unittest.TestCase):
 
                 # Then
                 self.assertIsNone(result)
-
-
-class CountUserTurnsTests(unittest.TestCase):
-    def setUp(self):
-        self.root = make_temp_dir(self)
-        isolated_environment(self, self.root)
-        self.transcript = self.root / "transcript.jsonl"
-
-    def count(self, stop_at):
-        return load("common").count_user_turns(self.transcript, stop_at=stop_at)
-
-    def test_given_user_turns_in_each_counted_form_when_counted_then_each_is_counted(self):
-        # Given a string turn, a text-block turn and a mixed tool_result + text turn.
-        write_lines(self.transcript, [
-            user_line("first request"),
-            user_line([{"type": "text", "text": "second request"}]),
-            user_line([tool_result_block(), {"type": "text", "text": "third request"}]),
-        ])
-
-        # When
-        result = self.count(stop_at=10)
-
-        # Then
-        self.assertEqual(result, 3)
-
-    def test_given_lines_that_are_not_user_turns_when_counted_then_they_are_ignored(self):
-        # Given one real turn mixed with lines the definition excludes, including unparseable ones.
-        write_lines(self.transcript, [
-            user_line([tool_result_block()]),
-            user_line([tool_result_block(), tool_result_block()]),
-            user_line(""),
-            user_line([]),
-            assistant_line("an assistant reply"),
-            "this is not json",
-            '{"type": "user", "message": {"content": "truncated',
-            "null",
-            "[1, 2]",
-            '{"type": "user", "message": "not an object"}',
-            user_line("the only real request"),
-        ])
-        with self.transcript.open("ab") as handle:
-            handle.write(b"\xff\xfe invalid utf-8 \x80\n")
-
-        # When
-        result = self.count(stop_at=10)
-
-        # Then
-        self.assertEqual(result, 1)
-
-    def test_given_no_transcript_file_when_counted_then_zero_is_returned(self):
-        # Given the transcript path does not exist.
-
-        # When
-        result = self.count(stop_at=2)
-
-        # Then
-        self.assertEqual(result, 0)
-
-    def test_given_more_turns_than_stop_at_when_counted_then_exactly_stop_at_is_returned(self):
-        for stop_at in (2, 3):
-            with self.subTest(stop_at=stop_at):
-                # Given
-                write_lines(self.transcript, [user_line(f"request {index}") for index in range(5)])
-
-                # When
-                result = self.count(stop_at=stop_at)
-
-                # Then
-                self.assertEqual(result, stop_at)
-
-    def test_given_a_large_transcript_when_counted_with_the_default_stop_then_reading_stops_early(self):
-        # Given two user turns, one short spacer line, then a single line of about 24 MB.
-        # Counting past the stop would have to allocate that line; stopping never reads it.
-        chunk = "x" * (1024 * 1024)
-        with self.transcript.open("w", encoding="utf-8") as handle:
-            handle.write(user_line("first request") + "\n" + user_line("second request") + "\n")
-            handle.write(assistant_line("spacer") + "\n")
-            handle.write('{"type": "user", "message": {"content": "')
-            for _ in range(24):
-                handle.write(chunk)
-            handle.write('"}}\n')
-        common = load("common")
-
-        # When
-        tracemalloc.start()
-        try:
-            result = common.count_user_turns(self.transcript)
-            _, peak = tracemalloc.get_traced_memory()
-        finally:
-            tracemalloc.stop()
-
-        # Then
-        self.assertEqual(result, 2)
-        self.assertLess(peak, 8 * 1024 * 1024)
 
 
 class PrivacyScanTests(unittest.TestCase):
@@ -2691,7 +2553,7 @@ def release_fifo_reader(path):
 
 
 class LockStillHeldTests(unittest.TestCase):
-    """A67: worker.lock_still_held(lock_path: Path) -> bool, a non-blocking flock attempt on a fresh descriptor."""
+    """A67: common.lock_still_held(lock_path: Path) -> bool, a non-blocking flock attempt on a fresh descriptor."""
 
     def setUp(self):
         self.root = make_temp_dir(self)
@@ -2705,14 +2567,14 @@ class LockStillHeldTests(unittest.TestCase):
             fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
             # When
-            result = load("worker").lock_still_held(self.lock_path)
+            result = load("common").lock_still_held(self.lock_path)
 
         # Then
         self.assertTrue(result)
 
     def test_given_no_holder_when_checked_then_it_is_free_and_left_unlocked(self):
         # When
-        result = load("worker").lock_still_held(self.lock_path)
+        result = load("common").lock_still_held(self.lock_path)
 
         # Then
         self.assertFalse(result)
@@ -3344,6 +3206,7 @@ class ShipInAgentSessionTests(unittest.TestCase):
                              IMPROVEMENT_LOOP_ALLOW_TEMP_STATE="1")
         (self.state / "config.toml").write_text(f'repos = []\nmarketplace = "{self.root / "marketplace"}"\n',
                                                 encoding="utf-8")
+        (self.state / "claude_dir").write_text("\n", encoding="utf-8")  # So the no-timer text isn't due (R3-25).
 
     def run_main(self, arguments):
         improve = load("improve")

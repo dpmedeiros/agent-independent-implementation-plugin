@@ -210,6 +210,20 @@ class QuietRunTests(AutomaticReviewTestCase):
                 self.assertReviewed()
                 self.assertNotEqual(self.worker_log().strip(), "")
 
+    def test_given_a_configuration_that_does_not_parse_when_the_timer_runs_then_it_is_a_failure_that_names_it(self):
+        # Given
+        self.sessions(3)
+        self.config.write_text("repos = [", encoding="utf-8")
+
+        # When
+        result = self.auto()
+
+        # Then
+        self.assertRan(result, code=1, failures=1)
+        self.assertIn(f"{self.config} does not parse", result.stderr)
+        self.assertReviewed()
+        self.assertEqual((self.notes(), self.starts()), ([], []))
+
     def test_given_no_configuration_or_a_temporary_state_directory_when_the_timer_runs_then_it_exits_2(self):
         # Given
         self.sessions(3)

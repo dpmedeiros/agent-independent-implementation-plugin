@@ -170,9 +170,10 @@ class PauseTests(PauseTestCase):
         self.assertRegex(kept.stderr.strip(), r"^improve: couldn't resume: .+$")
         self.assertTrue((self.paused / "inside").is_dir())
 
-    def test_given_a_pause_when_listed_or_started_then_it_replaces_the_last_runs_line(self):
+    def test_given_a_pause_when_listed_or_started_then_it_replaces_only_the_waiting_line(self):
         # Given a pause that status.json, written before it, doesn't show.
-        self.record_last_run(waiting=3, reason=DAY_REASON)
+        self.record_last_run(waiting=3, reason=DAY_REASON, unreadable=2)
+        unreadable = "2 sessions couldn't be read"
         waiting_line, waiting_part = f"3 sessions wait for a review: {DAY_REASON}.", "3 sessions wait for a review"
         self.assertIn(waiting_line, self.listed())
         self.assertIn(waiting_part, self.message())
@@ -185,8 +186,10 @@ class PauseTests(PauseTestCase):
         # Then
         self.assertIn(timers.PAUSED_HOOK, message)
         self.assertNotIn(waiting_part, message)
+        self.assertIn(unreadable, message)
         self.assertIn(LISTED_SINCE.format(time=LONG_AGO_THERE), listed)
         self.assertNotIn(waiting_line, listed)
+        self.assertIn(unreadable, listed)
 
     def test_given_no_pause_when_a_stale_status_says_paused_then_the_file_decides(self):
         # Given

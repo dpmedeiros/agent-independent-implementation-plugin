@@ -63,6 +63,7 @@ class UpgradeTestCase(ManualReviewTestCase):
         self.new_root = self.plugin_copy("new", NEW_VERSION)
         old_root = self.plugins / "old"
         fixtures.write_files(old_root, fixtures.manifests("independent-implementation", "0.4.1"))
+        (self.state / "claude_dir").unlink()  # enable_loop writes it, as 0.5.0's installer does.
         (self.state / "claude_config_dir").write_text("\n", encoding="utf-8")
         (self.state / "python").write_text(f"{sys.executable}\n", encoding="utf-8")
         self.recorded_root.write_text(f"{old_root}\n", encoding="utf-8")

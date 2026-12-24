@@ -1284,6 +1284,8 @@ Can't read:
 
 12 sessions idle for more than seven days aren't listed.
 4 of the loop's own runs aren't listed.
+
+Automatic reviews need the timer: run improve timer on.
 """)
 
     def test_given_one_of_something_when_listed_then_it_reads_as_one(self):
