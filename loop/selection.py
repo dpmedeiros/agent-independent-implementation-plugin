@@ -313,9 +313,10 @@ class Selector:
         if self.keys is None:
             self.keys = {}
             for each in self.configured:
-                self.git.share = Share(self.git.seconds)  # Each command of this has the whole of R2-14's time.
+                self.git.share = Share(self.git.seconds)  # No session's time counts here.
                 found = self.git.repo_at(str(each.path)) if transcripts.is_folder(str(each.path)) else None
                 if isinstance(found, Repo):
+                    found.configured = True  # Its commands count towards no session's time (R3-2).
                     self.keys.setdefault(found, each.key)
                 elif isinstance(found, (Hung, Failed)):
                     self.unidentified.append((each.key, found))

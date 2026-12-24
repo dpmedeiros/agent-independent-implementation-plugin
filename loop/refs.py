@@ -16,11 +16,9 @@ from loop import common
 from loop.config import Repo
 
 STAGING = "refs/improvement-loop/incoming"
-# The program that serves a fetch from an agent's clone. It never fetches a missing object from the clone's remote,
-# whatever the user's environment says, and runs in the clone where the agent controls its configuration (R1-58).
-# Git runs the string in a shell, which sets the variable for this program alone, so the user's own checkout keeps its
-# behavior and no program has to be on PATH besides the shell.
-UPLOAD_PACK = "GIT_NO_LAZY_FETCH=1 git-upload-pack"
+# The staging fetch runs in the user's checkout, under its configuration, so it allows local paths only and no lazy
+# fetch, whatever the user's environment says (R3-11).
+STAGING_ENVIRONMENT = {**common.BOUNDED_ENVIRONMENT, "GIT_ALLOW_PROTOCOL": "file"}
 IMPORT_TIMEOUT_VARIABLE = "IMPROVEMENT_LOOP_IMPORT_TIMEOUT"
 DEFAULT_IMPORT_SECONDS = 300
 # Object checks off for the staging fetch, whatever the user's own configuration says (R1-72, R1-77).
@@ -140,12 +138,14 @@ def import_seconds() -> int:
 
 def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> str | None:
     """Fetch one auto-improve/<suffix> branch of a run clone into the run's staging namespace. Return git's message
-    when it failed, else None. The caller passes only names it checked. The clone is only a source: upload-pack runs
-    there, and it runs no hooks.
+    when it failed, else None. The caller passes only names it checked. The clone is only a source: the fetch reads it
+    and runs no hook there.
 
     The fetch doesn't check the objects it receives: in a partial clone that check fails and the fix is lost (R1-72).
     It says so itself, so the user's `fetch.fsckObjects` or `transfer.fsckObjects` can't turn the check on (R1-77).
-    It fetches no submodule and no bundle (R3-16). The agent controls the clone's files, and a FIFO in place
+    It fetches no submodule and no bundle (R3-16), and nothing the checkout's settings name can run: STAGING_ENVIRONMENT
+    allows no other transport and no lazy fetch, and the fetch turns off automatic maintenance and
+    `core.alternateRefsCommand` (R3-11). The agent controls the clone's files, and a FIFO in place
     of one would make git wait for ever, so the fetch runs in a process group of its own with a time limit, and
     nothing it started survives it (R1-60). Raises ImportTimedOut when the limit passes.
     """
@@ -153,8 +153,10 @@ def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> s
     seconds = import_seconds()
     try:
         result = common.git_within(
-            repo_path, *NO_OBJECT_CHECKS, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-tags",
-            "--no-recurse-submodules", f"--upload-pack={UPLOAD_PACK}", str(clone), refspec, seconds=seconds)
+            repo_path, *NO_OBJECT_CHECKS, *common.NO_BUNDLE_URI, "-c", "core.alternateRefsCommand=true",
+            "fetch", "--quiet", "--no-tags",
+            "--no-recurse-submodules", "--no-auto-maintenance", str(clone), refspec, seconds=seconds,
+            env=STAGING_ENVIRONMENT)
     except subprocess.TimeoutExpired as error:
         raise ImportTimedOut(f"reading {clone} took more than {seconds} seconds") from error
     return None if result.returncode == 0 else result.stderr.strip() or "git fetch failed"

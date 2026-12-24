@@ -284,7 +284,7 @@ def git_within(repo: Path, *arguments: str, seconds: float, env: dict | None = N
                inherit: bool = True, stdin: bytes | None = None) -> subprocess.CompletedProcess:
     """Run git like `git`, in a process group of its own and for at most `seconds`, and return its output as text.
 
-    Whatever the command started, such as the upload-pack of a local fetch, is killed when it ends, however it ends.
+    Whatever the command started, such as the program a fetch runs, is killed when it ends, however it ends.
     This is for a command that opens a file an agent controls, which can be a FIFO that never ends. Raises
     subprocess.TimeoutExpired when the limit passes; the group is dead by then. `env` adds variables for this one
     command, as in git_raw. With text=False the output stays bytes, for a path or a message that may not be UTF-8.

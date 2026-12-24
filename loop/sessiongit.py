@@ -3,11 +3,11 @@
 Everything here treats a repo as hostile: its configuration can name a program, a transport or a file that never ends,
 and its commits, authors and messages come from anyone. So every command goes through `Git.run`, which adds the
 loop's hardening and inspection settings, an environment that allows no transport, no lazy fetch and no lock, and a
-time limit that kills the whole process group (R2-14). One session's git shares one time limit (`Share`, R3-2). A repo
-whose command ran the whole limit is never asked again in the same run; one the session's limit didn't reach is asked
-again by the next session that needs it. A value from a transcript is only ever a folder to run in, an absolute path, and shas are compared with
-what git printed, never passed to it. Output that holds text from a commit is NUL-separated: a message can imitate
-any other separator but not a NUL.
+time limit that kills the whole process group (R2-14). A command that ran the whole limit marks its folder or repo,
+which is never asked again in the same run. A session starts no command once its commands have taken the limit in all
+(`Share`, R3-2), and what it left unasked is asked again by the next session that needs it. A value from a transcript is
+only ever a folder to run in, an absolute path, and shas are compared with what git printed, never passed to it.
+Output that holds text from a commit is NUL-separated: a message can imitate any other separator but not a NUL.
 """
 
 import os
@@ -50,8 +50,8 @@ class Slow(Exception):
 
 
 class Short(Exception):
-    """The session's time for git was used up before a command could finish, or start, and that command wasn't given the
-    whole of it: whatever it was to read isn't known to hang git."""
+    """The session's time for git was used up before a command could start, so whatever it was to read isn't known to
+    hang git."""
 
 
 class Late(Exception):
@@ -59,10 +59,10 @@ class Late(Exception):
 
 
 class Share:
-    """What is left of one session's time for git, in seconds (R3-2), and whether no command has used any of it."""
+    """What is left of one session's time for git, in seconds (R3-2)."""
 
     def __init__(self, seconds: float):
-        self.left, self.untouched = float(seconds), True
+        self.left = float(seconds)
 
 
 class Commit(NamedTuple):
@@ -154,7 +154,7 @@ class Repo:
     `since` is the earliest window start of the sessions that used it, set before the first question. Each question is
     asked once per run. After a command ran the whole of its time, `problem` says so and every answer is empty. A
     question the session's time didn't reach leaves `unreached` set for that answer, which isn't kept: the next session
-    that needs it asks again.
+    that needs it asks again. `configured` says the repo is a configured one, whose commands count towards no session.
     """
 
     def __init__(self, git: "Git", top: str, common_dir: str):
@@ -162,7 +162,7 @@ class Repo:
         # The folder of the main checkout names the repo for the user.
         self.name = os.path.basename(os.path.dirname(common_dir)) if os.path.basename(common_dir) == ".git" \
             else os.path.basename(top)
-        self.since = None
+        self.since, self.configured = None, False
         self.problem, self.late, self.unreached = "", False, ""
         self.email, self.email_read, self.email_problem = None, False, ""
         self.history_read, self.changes_unreadable, self.changes_problem = None, False, ""
@@ -174,7 +174,7 @@ class Repo:
         if self.problem:
             return None
         try:
-            return self.git.run(self.top, *arguments, accepted=accepted)
+            return self.git.run(self.top, *arguments, accepted=accepted, counted=not self.configured)
         except Slow:
             self.problem = f"git didn't answer in {self.git.seconds} seconds"
             return None
@@ -203,8 +203,8 @@ class Repo:
                                              f"--max-count={COMMIT_LIMIT + 1}", *LOOP_COMMITS, *format_and_more)]
 
     def history(self) -> History:
-        """Return the commits since `since`, once. The newest 1,000 are read, whatever their authors' dates say. An answer
-        the session's time didn't reach is returned and not kept."""
+        """Return the commits since `since`, once. The newest 1,000 are read, whatever their authors' dates say. An
+        answer the session's time didn't reach is returned and not kept."""
         if self.history_read is None:
             output = self.ask(*self.log_arguments(COMMIT_FORMAT))
             parsed = parse_history(output) if output is not None else None
@@ -219,7 +219,8 @@ class Repo:
         """Return {sha: (authored time, paths)} for the same commits, or {} when git can't tell, as in a partial clone
         that lacks the trees: a missing object is never fetched. The answer is not kept, since a repo's lists add up
         across repos (R2-26): each session that needs one asks again. A repo whose list couldn't be read is not asked
-        again, and `changes_problem` says why; one the session's time didn't reach is asked again by the next session."""
+        again, and `changes_problem` says why; one the session's time didn't reach is asked again by the next
+        session."""
         if self.changes_unreadable:
             return {}
         self.changes_problem = ""
@@ -243,28 +244,28 @@ class Git:
         self.found = {}  # top -> Repo, Hung, Failed or None
         self.repos = {}  # (device, inode) of the common git directory -> Repo
 
-    def run(self, top: str, *arguments: str, accepted: tuple = (0,)) -> bytes | None:
+    def run(self, top: str, *arguments: str, accepted: tuple = (0,), counted: bool = True) -> bytes | None:
         """Return a command's output, or None when it failed, exited with a status not in `accepted`, or printed more
-        than OUTPUT_LIMIT. It gets what is left of the share. Raises Slow when it was given the whole untouched share and
-        ran it out, Short when the share was used up, before it or by it, and Late when the selection's time was up."""
-        share, remaining = self.share, self.deadline - time.monotonic()
+        than OUTPUT_LIMIT. It gets the whole limit, or what is left of the selection's time. Raises Slow when it ran the
+        limit out, Late when the selection's time was up, and Short when it is `counted` and the session's commands
+        have taken the limit already."""
+        share, remaining = self.share if counted else None, self.deadline - time.monotonic()
         if remaining <= 0:
             raise Late()
-        if share.left <= 0:
+        if share and share.left <= 0:
             raise Short()
-        allowed, whole, started = share.left, share.untouched, time.monotonic()
-        share.untouched = False
+        started = time.monotonic()
         try:
-            result = common.git_within(top, *arguments, seconds=min(allowed, remaining), env=GIT_ENVIRONMENT,
+            result = common.git_within(top, *arguments, seconds=min(self.seconds, remaining), env=GIT_ENVIRONMENT,
                                        text=False, max_output=OUTPUT_LIMIT, memory=MEMORY_LIMIT,
                                        drop=common.LOCATING_VARIABLES)
         except subprocess.TimeoutExpired:
-            share.left = 0
-            raise (Late() if remaining < allowed else Slow() if whole else Short()) from None
+            raise (Late() if remaining < self.seconds else Slow()) from None
         except common.OutputTooLarge:
             return None
         finally:
-            share.left = max(share.left - (time.monotonic() - started), 0)
+            if share:
+                share.left = max(share.left - (time.monotonic() - started), 0)
         return result.stdout if result.returncode in accepted else None
 
     def top_of(self, folder: str) -> str | None:
