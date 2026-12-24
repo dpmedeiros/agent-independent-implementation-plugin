@@ -165,7 +165,7 @@ class GuideTests(unittest.TestCase):
     def test_given_the_improve_commands_when_the_guide_is_read_then_it_names_each(self):
         # Given
         commands = self.improve_commands()
-        self.assertIn("ship", commands)
+        self.assertLessEqual({"dismiss", "ship", "show"}, set(commands))
         guide = self.guide()
 
         # Then

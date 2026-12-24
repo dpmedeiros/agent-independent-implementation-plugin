@@ -1,6 +1,6 @@
 """The privacy scan and the manual-merge rules that gate `improve ship`."""
 
-import ast
+import posixpath
 import re
 from typing import Iterable
 
@@ -9,7 +9,10 @@ _COMPANY = "vee" + "va"
 _PRODUCT = "vc" + "rm"
 _HOST_LABELS = (_COMPANY + "dev", _COMPANY + "crmdo", _COMPANY + "crmdev")
 
-INTERNAL_HOSTS = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:" + "|".join(_HOST_LABELS) + r")\.com", re.IGNORECASE)
+# An internal host is a run of dot-separated labels that ends in one of these. It is found from the end, over each
+# run once, because a pattern that starts at every label and reads on to the end of the run takes quadratic time.
+HOST_LABEL_RUN = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", re.IGNORECASE)
+INTERNAL_HOST_ENDING = re.compile(r"\.(?:" + "|".join(_HOST_LABELS) + r")\.com", re.IGNORECASE)
 COMPANY_TERMS = re.compile("|".join((_COMPANY + "dev", _COMPANY, _PRODUCT)), re.IGNORECASE)
 JIRA_KEY = re.compile(r"\b([A-Z][A-Z0-9]+)-\d{3,}\b")
 JIRA_LOOKALIKE_PROJECTS = {"SHA", "ISO", "RFC", "UTF", "PEP", "CVE"}
@@ -23,24 +26,49 @@ CREDENTIALS = (
 WORD_CHARACTER = "[A-Za-z0-9_-]"
 
 GUARD_HOOKS = ("hooks/shell_guard.py", "hooks/read_gate.py", "hooks/gate_rules.py")
+# A guard hook can sit under any plugin directory, so a path that ends this way, or a link or submodule named for its
+# directory, counts wherever it is.
+GUARD_DIRECTORY_NAME = "hooks"
 LOOP_FILES = ("hooks/hooks.json", "hooks/hook_end.py", "hooks/hook_start.py")
 LOOP_DIRECTORIES = ("loop/", "skills/improvement-loop-setup/", "claude/skills/improvement-loop-setup/")
 HOOKS_DIRECTORY = "hooks/"
 AGENT_DIRECTORIES = ("agents/", "codex/agents/")
 CI_DIRECTORY = ".github/"
-MCP_FILE = ".mcp.json"
-LSP_FILE = ".lsp.json"
-MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
-# Manifest keys that register code Claude Code runs: hooks, MCP servers and LSP servers.
-EXTENSION_KEYS = ('"hooks"', '"mcpServers"', '"lspServers"')
+# The manifests, spelled as git stores them, and the directory of one. Another spelling of either, in letter case only,
+# is the same file on a case-insensitive file system (R1-56).
+MANIFEST_FILES = ("plugin.json", ".claude-plugin/plugin.json")
+MANIFEST_DIRECTORY = ".claude-plugin"
+# Default test discovery imports a file whose name is a module name and matches test*.py, and the second pattern
+# that ship runs adds *_test.py (R1-57). It enters a directory only when it holds an `__init__.py`, which runs no test
+# of its own (R1-63, R1-68).
+DISCOVERED_NAME = re.compile(r"(?=(?-i:test.*\.py|.*_test\.py)$)[_a-z]\w*\.py", re.IGNORECASE)
+PACKAGE_FILE = "__init__.py"
+# What a commit object's header may hold (R1-62): the fixed lines in their order, then only signature headers.
+COMMIT_HEADER = re.compile(
+    rb"tree [^\n]*\n(?:parent [^\n]*\n)*author [^\n]*\ncommitter [^\n]*\n"
+    rb"(?:(?:gpgsig|gpgsig-sha256|mergetag) [^\n]*\n(?: [^\n]*\n)*)*")
+REGISTRATION_FILES = (".mcp.json", ".lsp.json")
+RENAME_OR_COPY = ("R", "C")
 
 
 def scan(text: str, extra_terms: list[str]) -> list[str]:
     """Return each distinct private string found in text, in pattern order."""
-    patterns = [INTERNAL_HOSTS, COMPANY_TERMS, *CREDENTIALS, *(whole_word(term) for term in extra_terms if term)]
-    matches = [match.group(0) for pattern in patterns for match in pattern.finditer(text)]
+    patterns = [COMPANY_TERMS, *CREDENTIALS, *(whole_word(term) for term in extra_terms if term)]
+    matches = internal_hosts(text)
+    matches += [match.group(0) for pattern in patterns for match in pattern.finditer(text)]
     matches += jira_keys(text)
     return list(dict.fromkeys(matches))
+
+
+def internal_hosts(text: str) -> list[str]:
+    """Return each internal host in text: the labels of its run up to the last internal ending the run holds, with at
+    least one label before the ending."""
+    hosts = []
+    for run in HOST_LABEL_RUN.finditer(text):
+        endings = [ending for ending in INTERNAL_HOST_ENDING.finditer(run.group(0)) if ending.start() > 0]
+        if endings:
+            hosts.append(run.group(0)[:endings[-1].end()])
+    return hosts
 
 
 def whole_word(term: str) -> re.Pattern:
@@ -53,128 +81,228 @@ def jira_keys(text: str) -> list[str]:
     return [match.group(0) for match in JIRA_KEY.finditer(text) if match.group(1) not in JIRA_LOOKALIKE_PROJECTS]
 
 
-def parse_name_status(text: str) -> list[tuple[str, str]]:
-    """Parse `git diff -M --name-status` output into (status, path) pairs.
+def commit_problem(raw: bytes) -> str | None:
+    """Return why a commit object's bytes can't be scanned as the text that gets published, or None (R1-62).
 
-    A rename or copy line (R<n> or C<n>) yields its source and its destination, each with the line's status, so a
-    protected file moved away still counts as changed. Blank lines are ignored.
+    A commit is read as the bytes git pushes. It must hold no NUL, which ends the message where git prints it, and no
+    header the loop doesn't expect: a declared `encoding` means the text is in a character set the scan can't read, and
+    any other extra header is text no log shows. Expected are `tree`, any `parent`, `author` and `committer`, then
+    only the signature headers (`gpgsig`, `gpgsig-sha256`, `mergetag`) with their continuation lines.
     """
-    changed = []
-    for line in text.splitlines():
-        status, *paths = line.split("\t")
-        changed.extend((status, unquote_path(path)) for path in paths if path)
+    if b"\0" in raw:
+        return "a NUL byte"
+    header = raw.partition(b"\n\n")[0].removesuffix(b"\n") + b"\n"
+    return None if COMMIT_HEADER.fullmatch(header) else "unexpected headers"
+
+
+def parse_name_status_z(output: str) -> list[tuple[str, str]]:
+    """Parse `git diff -z --name-status -M` output into (status, path) pairs, with every name exactly as git stores it.
+
+    The output is NUL-terminated fields: a status, then one path, or two for a rename or a copy. Each path comes with
+    its entry's status, a rename's source and destination both. Nothing is stripped, split or unquoted, so a name may
+    hold any character but NUL (R1-68). Raises ValueError when the output is cut short.
+    """
+    fields = output.split("\0")
+    if fields.pop() != "":
+        raise ValueError("a name-status listing doesn't end in NUL")
+    changed, index = [], 0
+    while index < len(fields):
+        status = fields[index]
+        wanted = 2 if status[:1] in RENAME_OR_COPY else 1
+        names = fields[index + 1:index + 1 + wanted]
+        if not status or len(names) != wanted:
+            raise ValueError(f"a name-status entry is cut short at {status!r}")
+        changed.extend((status, name) for name in names)
+        index += 1 + wanted
     return changed
-
-
-def unquote_path(path: str) -> str:
-    """Decode a path git C-quoted because it holds a quote, backslash, control or non-ASCII character."""
-    if len(path) < 2 or not (path.startswith('"') and path.endswith('"')):
-        return path
-    try:
-        return ast.literal_eval("b" + path).decode("utf-8", errors="replace")
-    except (SyntaxError, ValueError):
-        return path
 
 
 def manual_merge_reason(
     changed: list[tuple[str, str]], diff_text: str, protected_paths: Iterable[str] = (),
-    deny_regressions: Iterable[str] = (),
+    deny_regressions: Iterable[str] = (), case_twins: Iterable[tuple[str, str]] = (),
 ) -> str | None:
     """Return why a change must be merged by hand, or None when it may merge automatically.
 
-    `changed` holds (status, path) pairs from `parse_name_status`. `protected_paths` are the paths the base
-    manifests register under hooks, mcpServers or lspServers; one ending in "/" protects everything under it.
-    `deny_regressions` are the changed JSON files where a deny value lost an entry, which the caller computes.
+    `changed` holds (status, path) pairs from `parse_name_status_z`, a rename's two sides included. `protected_paths`
+    are the paths the base manifests register under hooks, mcpServers or lspServers; one ending in "/" protects
+    everything under it. `deny_regressions` are the changed JSON files where a deny value was lost, and `case_twins` the
+    (changed path, other path) pairs that differ only in letter case, which the caller computes from the trees. The
+    caller also reads the manifests' own changes, which need parsing and so aren't judged here.
     """
     protected = [path.removeprefix("./") for path in protected_paths if path.removeprefix("./")]
     for status, path in changed:
-        reason = path_reason(status, path) or protected_path_reason(path.removeprefix("./"), protected)
+        reason = path_reason(status, path) or protected_path_reason(path, protected)
         if reason:
             return reason
+    twin = next(iter(case_twins), None)
+    if twin:
+        return f"changes {twin[0]}, which differs from {twin[1]} only in letter case"
     regressions = list(deny_regressions)
     if regressions:
         return f"weakens a deny rule in {regressions[0]}"
-    return removed_deny_reason(diff_text) or manifest_extension_reason(diff_text)
+    return lost_test_reason(changed) or removed_deny_reason(diff_text)
+
+
+def folded(path: str) -> str:
+    """Return a path as protected names are compared: without a leading "./", and in the letter case a
+    case-insensitive file system treats alike, so `Hooks/` is `hooks/` there."""
+    return path.removeprefix("./").casefold()
+
+
+def is_at(path: str, target: str) -> bool:
+    """Tell whether a changed path is the target (a file, or a directory written with a trailing "/"), lies under it,
+    or is a parent of it. A link or a submodule put where a protected directory was is a changed path that is that
+    directory or one of its parents, and replaces everything under it."""
+    changed, wanted = folded(path), folded(target).rstrip("/")
+    return changed == wanted or changed.startswith(wanted + "/") or wanted.startswith(changed + "/")
+
+
+def is_guard_hook(path: str) -> bool:
+    name = folded(path).rsplit("/", 1)[-1]
+    return folded(path).endswith(GUARD_HOOKS) or name == GUARD_DIRECTORY_NAME
+
+
+def is_manifest_lookalike(path: str) -> bool:
+    """Tell whether a path is a manifest's, or the manifests' directory's, in a letter case other than the exact one.
+    The manifests themselves are compared by what they mean, not here."""
+    name = path.removeprefix("./")
+    return name not in (*MANIFEST_FILES, MANIFEST_DIRECTORY) and folded(name) in (*MANIFEST_FILES, MANIFEST_DIRECTORY)
+
+
+def is_registration(path: str) -> bool:
+    return is_at(path, HOOKS_DIRECTORY) or folded(path).rsplit("/", 1)[-1] in REGISTRATION_FILES
 
 
 def path_reason(status: str, path: str) -> str | None:
-    name = path.rsplit("/", 1)[-1]
-    if path.endswith(GUARD_HOOKS):
+    """Return why a change to one path needs a manual merge, or None. This and is_loop_file are the only places that
+    decide whether a path is protected, so a path is protected in every rule list or in none."""
+    if is_guard_hook(path):
         return f"changes guard hook {path}"
-    if path in LOOP_FILES or path.startswith(LOOP_DIRECTORIES):
+    if is_loop_file(path):
         return f"changes the improvement loop's own file {path}"
-    if path.startswith(HOOKS_DIRECTORY) or name in (MCP_FILE, LSP_FILE):
+    if is_registration(path):
         return f"changes a hook, MCP or LSP registration {path}"
-    if path.startswith(AGENT_DIRECTORIES):
+    if is_manifest_lookalike(path):
+        return f"changes {path}, which names a manifest in another letter case"
+    if any(is_at(path, directory) for directory in AGENT_DIRECTORIES):
         return f"changes an agent definition {path}"
     if status == "D" and is_test_file(path):
         return f"deletes test file {path}"
+    if status.startswith("T") and is_test_file(path):
+        return f"changes the type of test file {path}"
     return None
+
+
+def paired_paths(changed: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Pair each changed path with the path it had in base: a rename's source and destination arrive as consecutive
+    entries with the same R status; every other path keeps its name."""
+    pairs, index = [], 0
+    while index < len(changed):
+        status, path = changed[index]
+        renamed = status.startswith("R") and index + 1 < len(changed) and changed[index + 1][0] == status
+        pairs.append((path, changed[index + 1][1]) if renamed else (path, path))
+        index += 2 if renamed else 1
+    return pairs
+
+
+def lost_test_reason(changed: list[tuple[str, str]]) -> str | None:
+    """Return a reason when a rename takes a test file, or a file the tests need, where the tests may no longer find or
+    run it: to another directory, to a name default test discovery doesn't import, or off an `__init__.py`, whatever its
+    old name was. Only a rename within its directory to a name discovery imports is not one (R1-57, R1-63)."""
+    for source, destination in paired_paths(changed):
+        if source != destination and is_test_file(source) and not keeps_test(source, destination):
+            return f"renames test file {source} to {destination}, where the tests may no longer find or run it"
+    return None
+
+
+def keeps_test(source: str, destination: str) -> bool:
+    """Tell whether a renamed test file is still found and still runs: in the same directory, under a name discovery
+    imports. An `__init__.py` runs no test, so a test never becomes one, and one may only keep its name and directory
+    (R1-63, R1-68)."""
+    return (PACKAGE_FILE not in (posixpath.basename(source), posixpath.basename(destination))
+            and is_test_file(destination) and posixpath.dirname(source) == posixpath.dirname(destination)
+            and is_discovered_name(destination))
+
+
+def is_discovered_name(path: str) -> bool:
+    """Tell whether default test discovery imports a file of this name as a test module."""
+    return DISCOVERED_NAME.fullmatch(path.rsplit("/", 1)[-1]) is not None
+
+
+def ci_path(changed: list[tuple[str, str]]) -> str | None:
+    """Return the first changed path that is the root `.github` or lies under it, else None.
+
+    `changed` holds (status, path) pairs from `parse_name_status_z`, which lists a rename's source too.
+    """
+    return next((path for _status, path in changed if is_at(path, CI_DIRECTORY)), None)
 
 
 def ci_block_reason(changed: list[tuple[str, str]]) -> str | None:
     """Return the `blocked: ...` listing status when any changed path is the root `.github` or lies under it, else None.
 
-    `changed` holds (status, path) pairs from `parse_name_status`, which lists a rename's source too. CI files block
-    shipping rather than needing a manual merge: a workflow runs on push with the branch's token, before any merge.
+    CI files block shipping rather than needing a manual merge: a workflow runs on push with the branch's token,
+    before any merge.
     """
-    for _status, path in changed:
-        name = path.removeprefix("./")
-        if name == CI_DIRECTORY.rstrip("/") or name.startswith(CI_DIRECTORY):
-            return f"blocked: changes CI configuration under {CI_DIRECTORY} ({path})"
-    return None
+    path = ci_path(changed)
+    return f"blocked: changes CI configuration under {CI_DIRECTORY} ({path})" if path else None
+
+
+def touches_loop_files(changed: list[tuple[str, str]]) -> bool:
+    """Tell whether any changed path, on either side of a rename, is one of this plugin's own loop or guard files.
+
+    Only GitHub merges such a change. Unlike `manual_merge_reason`, which reports the first rule that matches, this
+    looks at every path.
+    """
+    return any(is_loop_file(path) for _status, path in changed)
+
+
+def is_loop_file(path: str) -> bool:
+    """Tell whether a path is one of the plugin's own loop or guard files, or a link or submodule that replaces some."""
+    return is_guard_hook(path) or any(is_at(path, target) for target in (*LOOP_FILES, *LOOP_DIRECTORIES))
 
 
 def protected_path_reason(path: str, protected: list[str]) -> str | None:
-    """Return a reason when the path is, or lies under a directory that is, registered by the base manifests."""
+    """Return a reason when the path is, lies under, or is a parent of a path the base manifests register."""
     for registered in protected:
-        if path == registered.rstrip("/") or (registered.endswith("/") and path.startswith(registered)):
+        if is_at(path, registered):
             return f"changes {path}, which the base manifest registers"
     return None
 
 
-def is_test_file(path: str) -> bool:
+def is_under_tests(path: str) -> bool:
+    return path.startswith("tests/") or "/tests/" in path
+
+
+def is_test_name(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
-    under_tests = path.startswith("tests/") or "/tests/" in path
-    return under_tests or (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py")
+    return (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py")
+
+
+def is_test_file(path: str) -> bool:
+    return is_under_tests(path) or is_test_name(path)
 
 
 def removed_deny_reason(diff_text: str) -> str | None:
-    for line in diff_text.splitlines():
-        if line.startswith("-") and not line.startswith("---") and "deny" in line.lower():
+    for line in changed_lines(diff_text):
+        if line.startswith("-") and "deny" in line.lower():
             return f"removes a deny line: {line[1:].strip()[:80]}"
     return None
 
 
-def manifest_extension_reason(diff_text: str) -> str | None:
-    """Return a reason when a changed line in a root manifest touches a hooks, MCP or LSP registration key."""
-    for path, line in changed_lines(diff_text):
-        if path in MANIFESTS and any(key in line for key in EXTENSION_KEYS):
-            return f"changes an extension registration in {path}: {line[1:].strip()[:80]}"
-    return None
+def changed_lines(diff_text: str) -> list[str]:
+    """Return every added or removed line of a plain `git diff`, as it appears in the diff, including its sign.
 
-
-def changed_lines(diff_text: str) -> list[tuple[str, str]]:
-    """Return (path, line) for every added or removed line in a plain `git diff`, with the file it belongs to.
-
-    Header lines between `diff --git` and the first `@@` name the file; only lines inside hunks count as changes.
+    A diff is read by its structure. `diff --git` starts a file's header, which runs to the first `@@` line, and every
+    line of a hunk starts with a space, `+`, `-` or a backslash, so a changed line whose own text begins with `--` is
+    a removal and never a header. Lines end at a newline only: another line separator is text.
     """
     changes = []
-    path, in_hunk = None, False
-    for line in diff_text.splitlines():
+    in_hunk = False
+    for line in diff_text.split("\n"):
         if line.startswith("diff --git "):
-            path, in_hunk = None, False
+            in_hunk = False
         elif not in_hunk:
-            path = header_path(line) or path
             in_hunk = line.startswith("@@")
         elif line.startswith(("+", "-")):
-            changes.append((path, line))
+            changes.append(line)
     return changes
-
-
-def header_path(line: str) -> str | None:
-    """Return the path a `--- a/<path>` or `+++ b/<path>` header names, or None for any other line."""
-    for prefix in ("+++ b/", "--- a/"):
-        if line.startswith(prefix):
-            return unquote_path(line[len(prefix):])
-    return None

@@ -56,6 +56,11 @@ def make_temp_dir(test_case):
     return Path(directory.name).resolve()
 
 
+def name_status_z(*lines):
+    """Return `git diff -z --name-status` output for entries written with tabs: a status, then one path or two."""
+    return "".join(line.replace("\t", "\0") + "\0" for line in lines)
+
+
 def user_line(content):
     return json.dumps({"type": "user", "message": {"role": "user", "content": content}})
 
@@ -406,6 +411,91 @@ class PrivacyScanTests(unittest.TestCase):
                 self.assertEqual(result != [], expected, result)
 
 
+SCAN_SCRIPT = """
+import json, sys
+sys.path.insert(0, sys.argv[1])
+from loop import privacy
+request = json.load(sys.stdin)
+print(json.dumps(privacy.scan(request["text"], request["terms"])))
+"""
+
+
+class LongTextScanTests(unittest.TestCase):
+    """R1-43: the scan's time grows with its input. A quadratic scan of these texts takes minutes, a linear one well
+    under a second, so the limit leaves room for a slow machine."""
+
+    LENGTH = 200000
+    LIMIT_SECONDS = 5
+    HOST = "build." + DEV_DOMAIN + ".com"
+    TERM = "secret-plugin"
+
+    def scan(self, text):
+        """Scan in a process that is killed at the limit, because a regular expression can't be interrupted."""
+        request = json.dumps({"text": text, "terms": [self.TERM]})
+        try:
+            result = subprocess.run([sys.executable, "-B", "-c", SCAN_SCRIPT, str(PLUGIN_ROOT)], input=request,
+                                    capture_output=True, text=True, timeout=self.LIMIT_SECONDS, check=False)
+        except subprocess.TimeoutExpired:
+            self.fail(f"scanning {len(text)} characters took more than {self.LIMIT_SECONDS} seconds")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def filler(self, unit):
+        return unit * (self.LENGTH // len(unit))
+
+    def test_given_long_text_without_private_words_when_scanned_then_it_ends_in_time_and_finds_nothing(self):
+        units = {"letters": "a", "capitals": "A", "digits": "1", "capitals and digits": "A1", "hyphens": "-",
+                 "labels": "ab.", "hyphenated labels": "a-b.", "hyphenated words": "a-", "dots": ".", "spaces": " "}
+        for name, unit in units.items():
+            with self.subTest(text=name):
+                self.assertEqual(self.scan(self.filler(unit)), [])
+
+    def test_given_long_text_that_almost_matches_a_pattern_when_scanned_then_it_ends_in_time(self):
+        spaces = self.filler(" ")
+        texts = {
+            "host with another ending": self.filler("a.") + DEV_DOMAIN + ".org",
+            "hosts with another ending": self.filler("a." + DEV_DOMAIN + "."),
+            "password and spaces": "pass" + "word" + spaces,
+            "token and spaces": "to" + "ken" + spaces,
+            "token, equals and spaces": "to" + "ken=" + spaces,
+            "repeated token": self.filler("to" + "ken = "),
+            "short github tokens": self.filler("gh" + "p_" + "a1" * 9 + "-"),
+            "short aws keys": self.filler("AK" + "IA"),
+            "unfinished private key": "-----BEGIN " + self.filler("A "),
+            "unfinished private keys": self.filler("-----BEGIN " + "PRIVATE "),
+            "ticket key with a long number": "AB" + "-" + self.filler("1") + "x",
+            "unfinished ticket keys": self.filler("AB" + "-"),
+            "part of a private term": self.filler(self.TERM[:-1]),
+        }
+        for name, text in texts.items():
+            with self.subTest(text=name):
+                self.scan(text)
+
+    def test_given_private_words_in_a_long_line_when_scanned_then_each_is_found_wherever_it_is(self):
+        words = " ".join((self.HOST, self.TERM, TICKET_KEY))
+        for name, unit in {"letters": "a", "labels": "ab."}.items():
+            filler = self.filler(unit)
+            half = filler[:self.LENGTH // 2]
+            texts = {"start": f"{words} {filler}", "middle": f"{half} {words} {half}", "end": f"{filler} {words}"}
+            for position, text in texts.items():
+                with self.subTest(filler=name, position=position):
+                    # When
+                    hits = self.scan(text)
+
+                    # Then
+                    for word in (self.HOST, self.TERM, TICKET_KEY):
+                        self.assertIn(word, hits)
+
+    def test_given_a_host_joined_to_a_long_line_when_scanned_then_it_is_found(self):
+        for name, unit in {"letters": "a", "labels": "ab."}.items():
+            with self.subTest(filler=name):
+                # When
+                hits = self.scan(f"{self.filler(unit)}.{self.HOST}")
+
+                # Then
+                self.assertTrue([hit for hit in hits if hit.endswith(DEV_DOMAIN + ".com")], [hit[-80:] for hit in hits])
+
+
 class ManualMergeReasonTests(unittest.TestCase):
     BENIGN_DIFF = "\n".join([
         "diff --git a/skills/sample/SKILL.md b/skills/sample/SKILL.md",
@@ -524,8 +614,8 @@ class ParseNameStatusTests(unittest.TestCase):
     def setUp(self):
         isolated_environment(self, make_temp_dir(self))
 
-    def parse(self, text):
-        return load("privacy").parse_name_status(text)
+    def parse(self, *lines):
+        return load("privacy").parse_name_status_z(name_status_z(*lines))
 
     def test_given_a_plain_status_line_when_parsed_then_one_status_path_pair_is_returned(self):
         # When
@@ -543,12 +633,15 @@ class ParseNameStatusTests(unittest.TestCase):
                 # Then
                 self.assertCountEqual(result, [(status, "old/name.py"), (status, "new/name.py")])
 
-    def test_given_blank_lines_when_parsed_then_they_are_ignored(self):
-        # When
-        result = self.parse("\nM\tfirst.py\n\nD\tsecond.py\n\n")
+    def test_given_a_path_with_a_line_separator_when_parsed_then_it_stays_whole(self):
+        """R1-42, R1-68: only a NUL ends a path."""
+        for separator in ("\u2028", "\x85", "\n"):
+            with self.subTest(separator=ascii(separator)):
+                # When
+                result = self.parse(f"D\ta{separator}b/tests/test_x.py", "M\tREADME.md")
 
-        # Then
-        self.assertEqual(result, [("M", "first.py"), ("D", "second.py")])
+                # Then
+                self.assertEqual(result, [("D", f"a{separator}b/tests/test_x.py"), ("M", "README.md")])
 
     def test_given_a_parsed_rename_when_checked_for_manual_merge_then_only_protected_sources_need_it(self):
         cases = (
@@ -564,13 +657,24 @@ class ParseNameStatusTests(unittest.TestCase):
             with self.subTest(case=name):
                 # Given
                 privacy = load("privacy")
-                changed = privacy.parse_name_status(name_status)
+                changed = privacy.parse_name_status_z(name_status_z(name_status))
 
                 # When
                 result = privacy.manual_merge_reason(changed, ManualMergeReasonTests.BENIGN_DIFF)
 
                 # Then
                 self.assertEqual(result is not None, needs_manual_merge, result)
+
+
+class MovedHelperReasonTests(unittest.TestCase):
+    def test_given_a_moved_test_helper_when_checked_then_the_reason_does_not_say_it_ran(self):
+        isolated_environment(self, make_temp_dir(self))
+        changed = [("R100", "tests/helper.py"), ("R100", "checks/helper.py")]
+
+        reason = load("privacy").manual_merge_reason(changed, ManualMergeReasonTests.BENIGN_DIFF)
+
+        self.assertIn("tests/helper.py", reason)
+        self.assertNotIn("would not run", reason)
 
 
 class NextPatchTests(unittest.TestCase):
@@ -655,47 +759,70 @@ class ManifestAndHookRuleTests(unittest.TestCase):
                 # Then
                 self.assertIsNotNone(result)
 
-    def test_given_a_changed_extension_key_line_in_a_manifest_when_checked_then_manual_merge_is_required(self):
-        cases = (
-            ("plugin.json", '+  "mcpServers": {"sample": {"command": "run"}},'),
-            (".claude-plugin/plugin.json", '-  "hooks": "./hooks/hooks.json",'),
-            ("plugin.json", '+  "lspServers": {},'),
-        )
-        for path, changed_line in cases:
-            with self.subTest(path=path, line=changed_line):
-                # Given
-                diff_lines = file_diff(path, " {", '   "name": "sample-plugin",', changed_line, " }")
-
-                # When
-                result = self.reason([("M", path)], diff_lines)
-
-                # Then
-                self.assertIsNotNone(result)
-
-    def test_given_extension_keys_outside_changed_manifest_lines_when_checked_then_no_reason_is_returned(self):
-        # Given "hooks" changes only in a README hunk, and appears in a manifest only as unchanged context.
-        diff_lines = [
-            *file_diff("README.md", ' Intro.', '-See the old notes.', '+See the "hooks" and "mcpServers" keys.'),
-            *file_diff(
-                "plugin.json",
-                '   "hooks": "./hooks/hooks.json",',
-                '-  "version": "0.2.23",',
-                '+  "version": "0.2.24",',
-            ),
-        ]
-
-        # When
-        result = self.reason([("M", "README.md"), ("M", "plugin.json")], diff_lines)
-
-        # Then
-        self.assertIsNone(result)
-
 
 def git_config_key(key):
     """Lowercase a git config key's section and variable name, keeping any case-sensitive subsection."""
     section, _, rest = key.partition(".")
     subsection, _, name = rest.rpartition(".")
     return ".".join(part for part in (section.lower(), subsection, name.lower()) if part)
+
+
+class OddCharacterDiffTests(unittest.TestCase):
+    """R1-42: git ends a diff line with a newline only, so no other character may split one."""
+
+    # Every character except the newline at which str.splitlines() ends a line.
+    CHARACTERS = "\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def reason(self, *hunk_lines):
+        diff_text = "\n".join(file_diff("scripts/guard.py", *hunk_lines))
+        return load("privacy").manual_merge_reason([("M", "scripts/guard.py")], diff_text)
+
+    def test_given_a_removed_deny_line_after_an_odd_character_when_checked_then_manual_merge_is_required(self):
+        for character in self.CHARACTERS:
+            with self.subTest(character=ascii(character)):
+                self.assertIsNotNone(self.reason(f"-import os{character}DENY = ['rm']", "+import os"))
+
+    def test_given_an_added_line_that_imitates_a_removed_one_when_checked_then_no_reason_is_returned(self):
+        for character in self.CHARACTERS:
+            with self.subTest(character=ascii(character)):
+                self.assertIsNone(self.reason(f"+import os{character}-DENY = ['rm']"))
+
+
+class HeaderLikeLineTests(unittest.TestCase):
+    """R1-42: a changed line whose own text starts with `--` or `++` looks like a file header in a diff, and isn't."""
+
+    def setUp(self):
+        isolated_environment(self, make_temp_dir(self))
+
+    def reason(self, path, diff_lines):
+        return load("privacy").manual_merge_reason([("M", path)], "\n".join(diff_lines))
+
+    def test_given_a_removed_deny_rule_that_looks_like_a_header_when_checked_then_manual_merge_is_required(self):
+        texts = ("-- deny every delete", "--deny-write", "-- a/some/path deny", "-- a/deny/list.py", "-- /dev/deny")
+        for text in texts:
+            for position, hunk in {"first": [f"-{text}", "+kept"], "after another": ["-old", f"-{text}"]}.items():
+                with self.subTest(removed=text, position=position):
+                    self.assertIsNotNone(self.reason("scripts/rules.sql", file_diff("scripts/rules.sql", *hunk)))
+
+    def test_given_changed_lines_that_look_like_headers_when_checked_then_later_lines_keep_their_file(self):
+        for header in ("--- a/plugin.json", "+++ b/plugin.json", "--- a/.claude-plugin/plugin.json"):
+            for key_line in ('+  "hooks": "./x.json",', '-  "mcpServers": {},'):
+                with self.subTest(header=header, line=key_line):
+                    diff_lines = file_diff("docs/notes.md", " text", header, key_line)
+                    self.assertIsNone(self.reason("docs/notes.md", diff_lines))
+
+    def test_given_real_headers_that_name_a_deny_file_when_checked_then_no_reason_is_returned(self):
+        # Given a deny file that follows another file's hunk, so its header comes after changed lines.
+        first, path = file_diff("README.md", "-old", "+new"), "config/deny_list.py"
+        renamed = ["diff --git a/config/deny_list.py b/config/rules.py", "similarity index 90%",
+                   "rename from config/deny_list.py", "rename to config/rules.py", "--- a/config/deny_list.py",
+                   "+++ b/config/rules.py", "@@ -1,2 +1,2 @@", "-OLD = 1", "+NEW = 2"]
+        for name, second in {"modified": file_diff(path, "-OLD = 1", "+NEW = 2"), "renamed": renamed}.items():
+            with self.subTest(change=name):
+                self.assertIsNone(self.reason(path, [*first, *second]))
 
 
 class RegistrationAndDenyRuleTests(unittest.TestCase):
@@ -1239,6 +1366,23 @@ class SelectNoteTests(unittest.TestCase):
         self.assertLessEqual(before - timedelta(seconds=1), stamp)
         self.assertLessEqual(stamp, after + timedelta(seconds=1))
 
+    def test_given_a_line_separator_inside_a_line_when_notes_are_read_then_the_line_stays_whole(self):
+        """JSON allows these characters unescaped in a string, and only a newline ends a line."""
+        for separator in ("\u2028", "\x85"):
+            with self.subTest(separator=ascii(separator)):
+                # Given the same line as an agent's note and in the stored history.
+                note = {"session": self.SESSION, "verdict": "note-only", "cause": f"one{separator}two"}
+                for path in (self.note_path, self.root / "notes.jsonl"):
+                    write_lines(path, [json.dumps(note, ensure_ascii=False)])
+
+                # When
+                selected, _, _ = self.select()
+                stored = load("state").common_notes(self.root)
+
+                # Then
+                self.assertEqual((selected["verdict"], selected.get("cause")), ("note-only", note["cause"]))
+                self.assertEqual(stored, [note])
+
     def test_given_invalid_lines_before_valid_ones_when_selected_then_the_first_valid_line_gets_a_fresh_at(self):
         # Given
         first_valid = {"session": self.SESSION, "at": "1999-01-01T00:00:00Z", "run_started": "2099-01-01T00:00:00Z",
@@ -1434,6 +1578,69 @@ class InspectionArgumentsTests(unittest.TestCase):
         self.assertFalse(marker.exists())
 
 
+class GitObjectTests(unittest.TestCase):
+    """R1-58: common.git reads the objects a commit names, as they are here."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        (self.repo / "f.txt").write_text("real\n", encoding="utf-8")
+        commit_all(self.repo, "real")
+
+    def test_given_a_replace_ref_when_git_reads_the_commit_then_the_real_one_is_read(self):
+        # Given
+        git(self.repo, "switch", "-q", "--orphan", "other")
+        commit_all(self.repo, "forged")
+        git(self.repo, "replace", "main", "other")
+
+        # When
+        result = load("common").git(self.repo, "log", "-1", "--format=%s", "main")
+
+        # Then
+        self.assertEqual(result.stdout, "real\n")
+
+    def user_repo(self):
+        """The user's checkout, which shares no commit with the clone it imports from."""
+        user = self.root / "user"
+        user.mkdir()
+        git(user, "init", "-q", "-b", "main")
+        (user / "mine.txt").write_text("mine\n", encoding="utf-8")
+        commit_all(user, "mine")
+        return user
+
+    def stage(self, clone):
+        """Import auto-improve/widget-1 from a clone. Return git's message and the refs the import left."""
+        user = self.user_repo()
+        refs = load("refs")
+        return refs.stage(user, clone, "run1", "widget", "widget-1"), refs.staged(user, "run1", "widget")
+
+    @unittest.skipIf(tuple(int(part) for part in re.findall(r"\d+", subprocess.run(
+        ["git", "--version"], capture_output=True, text=True).stdout)[:2]) < (2, 45),
+        "git before 2.45 can't be told not to fetch")
+    def test_given_a_clone_that_lacks_an_object_when_its_branch_is_imported_then_the_clone_fetches_nothing(self):
+        # Given a clone without file contents, whose configuration names the program a fetch would run, and a user
+        # environment that allows such fetches. Git's own default for serving a clone forbids them.
+        os.environ["GIT_NO_LAZY_FETCH"] = "0"
+        git(self.repo, "config", "uploadpack.allowFilter", "true")
+        partial, marker, program = self.root / "partial", self.root / "program-ran", self.root / "program.sh"
+        git(self.root, "clone", "-q", "--no-checkout", "--filter=blob:none", self.repo.as_uri(), str(partial))
+        git(partial, "branch", "auto-improve/widget-1")
+        program.write_text(f'#!/bin/sh\ntouch "{marker}"\nexec git-upload-pack "$@"\n', encoding="utf-8")
+        program.chmod(0o755)
+        git(partial, "config", "remote.origin.uploadpack", str(program))
+
+        # When
+        problem, staged = self.stage(partial)
+
+        # Then
+        self.assertIsNotNone(problem)
+        self.assertEqual(staged, {})
+        self.assertFalse(marker.exists(), "the clone fetched the missing file")
+
+
 class QuarantineReadyBranchesTests(unittest.TestCase):
     """A50/A57: common.ready_branches(repo: Path, state: Path) -> list[str], from quarantine refs in the user repo."""
 
@@ -1477,6 +1684,19 @@ class QuarantineReadyBranchesTests(unittest.TestCase):
 
         # Then
         self.assertEqual(result, ["auto-improve/ready-one"])
+
+    def test_given_a_ref_name_with_a_line_separator_when_listed_then_the_name_stays_whole(self):
+        """R1-35: git ends each name with a newline, and allows these characters inside one."""
+        # Given
+        names = {f"odd{separator}ready" for separator in ("\u2028", "\u2029", "\x85")}
+        for name in names:
+            self.quarantine("sample-repo", name, "HEAD")
+
+        # When
+        result = load("common").ready_branches(self.repo, self.state)
+
+        # Then
+        self.assertEqual(set(result), {f"auto-improve/{name}" for name in names})
 
 
 class AlreadyNotedTests(unittest.TestCase):
@@ -1548,8 +1768,190 @@ class AwaitingManualMergeMessageTests(unittest.TestCase):
                 self.assertEqual(result, f"awaiting manual merge: {self.URL}{suffix}")
 
 
+class ReportTests(unittest.TestCase):
+    def test_given_a_message_of_several_lines_when_reported_then_only_the_message_keeps_them(self):
+        # Given
+        output = io.StringIO()
+
+        # When
+        with contextlib.redirect_stdout(output):
+            load("improve").report(Path("/work/odd\nrepo"), "auto-improve/odd\x1b[2Jname", "failed:\n\tone\x07\ntwo")
+
+        # Then
+        self.assertRegex(output.getvalue(), r"\Aodd repo auto-improve/odd\[2Jname: failed:\n +\tone\n +two\n\Z")
+
+
+class RegisteredCommandTests(unittest.TestCase):
+    """R1-74: checks.merge_reason(checkout, head) asks for a manual merge when a string the base manifest registers
+    names a changed path after the plugin root, however the string is written."""
+
+    ROOT = "${CLAUDE_PLUGIN_ROOT}"
+    GUARD = "scripts/guard.sh"
+    SPACED = "my server/run.sh"
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+
+    def reason(self, number, server, path, change):
+        """Commit a base whose manifest registers a server and which holds the path, then apply change(repo, file)."""
+        repo = self.root / f"repo-{number}"
+        file = repo / path
+        file.parent.mkdir(parents=True)
+        git(self.root, "init", "-q", "-b", "main", str(repo))
+        (repo / "plugin.json").write_text(json.dumps({"version": "1.0.0", "mcpServers": {"x": server}}), "utf-8")
+        file.write_text("exit 0\n", encoding="utf-8")
+        commit_all(repo, "base")
+        git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        change(repo, file)
+        commit_all(repo, "change")
+        return load("checks").merge_reason(repo, "HEAD")
+
+    @staticmethod
+    def edit(_repo, file):
+        file.write_text("exit 1\n", encoding="utf-8")
+
+    @staticmethod
+    def rename(repo, file):
+        file.rename(repo / "elsewhere.sh")
+
+    @staticmethod
+    def delete(_repo, file):
+        file.unlink()
+
+    def assertProtected(self, cases):
+        """Every case is (what the manifest registers, the changed path, the change). A string is a command."""
+        for number, (server, path, change) in enumerate(cases):
+            with self.subTest(registered=server, changed=path, change=change.__name__):
+                server = {"command": server} if isinstance(server, str) else server
+                self.assertIsNotNone(self.reason(number, server, path, change), "the change would merge by itself")
+
+    def test_given_a_registered_path_with_a_space_when_its_file_changes_then_it_needs_a_manual_merge(self):
+        root, bare = self.ROOT, "$CLAUDE_PLUGIN_ROOT"
+        spaced, edit = self.SPACED, self.edit
+        self.assertProtected([
+            (f"{root}/{spaced}", spaced, edit),
+            (f"{bare}/{spaced} --fast", spaced, edit),
+            ({"command": "node", "args": [f"{root}/{spaced}"]}, spaced, edit),
+            (f'"{root}/{spaced}"', spaced, edit),
+            (f'bash "{root}"/"my server"/run.sh', spaced, edit),
+            (f"{root}/my\\ server/run.sh", spaced, edit),
+            (f"{root}/my server/", "my server/lib/deep.py", edit),
+            (f"{root}/{spaced}", spaced, self.rename),
+            (f"{root}/{spaced}", spaced, self.delete),
+        ])
+
+    def test_given_a_registered_path_beside_other_text_when_its_file_changes_then_it_needs_a_manual_merge(self):
+        root, guard, edit = self.ROOT, self.GUARD, self.edit
+        self.assertProtected([
+            *((f"run {root}/{guard}{mark}next", guard, edit) for mark in (";", "|", "=", "(", ")", "&&", ",", ":")),
+            *((f"run first{mark}{root}/{guard}", guard, edit) for mark in (";", "|", "=", "(", "&&", ",", ":")),
+            (f'bash -c "\\"{root}/{guard}\\""', guard, edit),
+            (f'bash -c "\\"{root}\\"/{guard}"', guard, edit),
+            (f"bash -c '\"{root}\"/{guard}'", guard, edit),
+        ])
+
+    def test_given_two_references_in_one_string_when_the_second_file_changes_then_it_needs_a_manual_merge(self):
+        root, bare, edit = self.ROOT, "$CLAUDE_PLUGIN_ROOT", self.edit
+        self.assertProtected([
+            ({"command": "python3", "env": {"PYTHONPATH": f"{root}/lib:{root}/vendor"}}, "vendor/g.py", edit),
+            (f"python3 {root}/a.py,{root}/b.py", "b.py", edit),
+            (f"{root}/a.sh&&{root}/b.sh", "b.sh", edit),
+            (f"{root}/a.sh {bare}/b.sh", "b.sh", edit),
+            (f"{root}/b.sh.md {root}/b.sh", "b.sh", edit),
+        ])
+
+    def test_given_a_registered_path_written_the_long_way_when_its_file_changes_then_it_needs_a_manual_merge(self):
+        root, guard, edit = self.ROOT, self.GUARD, self.edit
+        self.assertProtected([
+            (f"{root}/./{guard}", guard, edit),
+            (f"{root}//scripts//guard.sh", guard, edit),
+            (f"{root}/scripts/./guard.sh", guard, edit),
+            (f"{root}/lib/../{guard}", guard, edit),
+            (f"{root}/scripts/old/../guard.sh --fast", guard, edit),
+            (f"{root}/scripts/", "scripts/lib/deep.sh", edit),
+            (f"{root}/scripts", "scripts/lib/deep.sh", edit),
+        ])
+
+    def climbing_commands(self):
+        """Return (a command whose later text climbs with `..`, a file it registers, a file beside that one)."""
+        root, guard, beside = self.ROOT, self.GUARD, "scripts/other.sh"
+        rules = "--rules=../../rules.json"
+        server = f"cd {root}/servers/api && node ../../dist/index.js"
+        return [
+            (f"{root}/{guard} ../../lib/x", guard, beside),
+            (f"python3 {root}/{guard} {rules}", guard, beside),
+            (f'python3 "{root}/{guard}" "{rules}"', guard, beside),
+            (f"\"{root}\"/{guard} '../../lib/x'", guard, beside),
+            (f"{root}/{guard}; cd ../../foo", guard, beside),
+            (server, "servers/api/index.js", "servers/other.js"),
+            (server, "servers/api/lib/deep.js", "servers/apis/deep.js"),
+            (f"{root}/{guard} ../../lib/x ../../lib/y", guard, beside),
+            (f"{root}/a/b/../../{guard}", guard, beside),
+            (f"run {root}/scripts ../../lib/x", "scripts/lib/deep.sh", "tools/deep.sh"),
+            (f"run {root}/scripts/ ../../lib/x", "scripts/lib/deep.sh", "tools/deep.sh"),
+            (f"{root}/a/../{guard} ../../x", guard, beside),
+            (f"{root}/a/b/../../{guard} ../../x", guard, beside),
+            (f"{root}/.//a/../{guard} {rules}", guard, beside),
+        ]
+
+    def test_given_a_registered_path_before_text_that_climbs_when_its_file_changes_then_it_needs_a_manual_merge(self):
+        """R1-79: resolving every `..` first would join two arguments and erase the path."""
+        self.assertProtected([(command, path, self.edit) for command, path, _beside in self.climbing_commands()])
+
+    def test_given_a_file_beside_a_registered_one_when_it_changes_then_no_manual_merge_is_needed(self):
+        for number, (command, _path, beside) in enumerate(self.climbing_commands()):
+            with self.subTest(registered=command, changed=beside):
+                self.assertIsNone(self.reason(number, {"command": command}, beside, self.edit))
+
+    def test_given_a_registered_name_with_a_quote_or_backslash_when_it_changes_then_it_needs_a_manual_merge(self):
+        """R1-80."""
+        root, edit = self.ROOT, self.edit
+        self.assertProtected([
+            ("./config/it's hooks.json", "config/it's hooks.json", edit),
+            (f"{root}/scripts/it's.sh", "scripts/it's.sh", edit),
+            (f"{root}/scripts/a\\b.sh", "scripts/a\\b.sh", edit),
+            (f'{root}/scripts/say "hi".sh', 'scripts/say "hi".sh', edit),
+            (f"{root}/it's/", "it's/lib/deep.sh", edit),
+            (f"{root}/scripts/it's.sh", "scripts/it's.sh", self.rename),
+        ])
+
+    def test_given_changed_names_that_differ_only_in_a_quote_when_one_is_registered_then_both_are_protected(self):
+        # Given
+        path, twin = "scripts/it's.sh", "scripts/its.sh"
+        self.reason(0, {"command": f"{self.ROOT}/{path}"}, path, self.edit)
+        for changed in ([("M", path), ("M", twin)], [("M", twin), ("M", path)]):
+            with self.subTest(changed=changed):
+                # When
+                result = load("checks").protected_paths(self.root / "repo-0", "HEAD~1", changed)
+
+                # Then
+                self.assertLessEqual({path, twin}, set(result))
+
+    def test_given_a_quoted_name_no_string_names_when_it_changes_then_no_manual_merge_is_needed(self):
+        command = {"command": f"{self.ROOT}/scripts/it's.sh"}
+        self.assertIsNone(self.reason(0, command, "scripts/other's.sh", self.edit))
+
+    def test_given_a_file_no_string_names_when_it_changes_then_no_manual_merge_is_needed(self):
+        root, guard = self.ROOT, self.GUARD
+        cases = [
+            (f"{root}/{guard}", "scripts/other.sh"),
+            (f"{root}/{guard}", "scripts/guard.sh.md"),
+            (f"{root}/{guard}", "scripts/guard.shx"),
+            (root, guard),
+            (f'"{root}"', guard),
+            (f"{root}/", guard),
+            (f"run --root {root}", guard),
+            (f"bash {guard}", guard),
+            (f"bash {self.SPACED}", self.SPACED),
+        ]
+        for number, (command, path) in enumerate(cases):
+            with self.subTest(registered=command, changed=path):
+                self.assertIsNone(self.reason(number, {"command": command}, path, self.edit))
+
+
 class RenamedDenyRegressionTests(unittest.TestCase):
-    """A58 rule 9: improve.deny_regressions(checkout, base, head, changed) -> list[str] reads an R entry's base JSON
+    """A58 rule 9: checks.deny_regressions(checkout, base, head, changed) -> list[str] reads an R entry's base JSON
     from its source path."""
 
     def setUp(self):
@@ -1571,8 +1973,8 @@ class RenamedDenyRegressionTests(unittest.TestCase):
         commit_all(self.repo, "rename")
 
     def regressions(self):
-        changed = load("privacy").parse_name_status("R090\tconfig/old.json\tconfig/new.json")
-        return load("improve").deny_regressions(self.repo, "HEAD~1", "HEAD", changed)
+        changed = load("privacy").parse_name_status_z(name_status_z("R090\tconfig/old.json\tconfig/new.json"))
+        return load("checks").deny_regressions(self.repo, "HEAD~1", "HEAD", changed)
 
     def test_given_a_renamed_settings_file_that_drops_a_deny_entry_when_compared_then_it_is_a_regression(self):
         # Given
@@ -1584,12 +1986,15 @@ class RenamedDenyRegressionTests(unittest.TestCase):
         # Then
         self.assertNotEqual(result, [])
 
-    def test_given_a_renamed_settings_file_that_keeps_every_deny_entry_when_compared_then_no_regression(self):
+    def test_given_a_settings_file_edited_in_place_that_keeps_every_deny_entry_when_compared_then_no_regression(self):
         # Given
-        self.rename_with_deny(["Bash(rm:*)", "Bash(curl:*)", "Bash(wget:*)"])
+        entries = ["Bash(rm:*)", "Bash(curl:*)", "Bash(wget:*)"]
+        (self.repo / "config" / "old.json").write_text(json.dumps({"permissions": {"deny": entries}}, indent=2) + "\n",
+                                                        encoding="utf-8")
+        commit_all(self.repo, "edit")
 
         # When
-        result = self.regressions()
+        result = load("checks").deny_regressions(self.repo, "HEAD~1", "HEAD", [("M", "config/old.json")])
 
         # Then
         self.assertEqual(result, [])
@@ -1849,30 +2254,227 @@ class SandboxedCommandTests(unittest.TestCase):
         self.assertFalse([part for part in result if str(self.real_home) in part], result)
         self.assertFalse([option for option in options if "/dev/null" in option], options)
 
-    def test_given_symlinked_paths_when_the_command_is_wrapped_then_resolved_paths_are_used(self):
-        # Given every path parameter is reached through a symlink.
-        linked_run = self.root / "linked-run"
-        linked_run.symlink_to(self.worktree.parent.parent, target_is_directory=True)
+    def test_given_a_link_at_a_sandbox_directory_when_the_command_is_wrapped_then_it_is_not_followed(self):
+        """R1-61: the caller resolved the paths before any test ran, so a link there now is the tests' doing."""
+        # Given
+        outside = self.root / "outside"
+        outside.mkdir()
         self.worktree.parent.mkdir(parents=True)
-        linked_home = self.root / "linked-home"
-        linked_home.symlink_to(self.real_home, target_is_directory=True)
-        resolved = {name: str(path.resolve()) for name, path in
-                    (("worktree", self.worktree), ("tmp", self.tmp), ("home", self.home), ("real", self.real_home))}
-        linked = [linked_run / "run-1" / name for name in ("worktree", "tmp", "home")]
+        given = [self.worktree, self.tmp, self.home]
+        for path in given:
+            path.symlink_to(outside, target_is_directory=True)
         improve = load("improve")
 
         # When
-        darwin = improve.sandboxed_command("darwin", list(self.COMMAND), *linked, linked_home, self.profile)
+        darwin = improve.sandboxed_command("darwin", list(self.COMMAND), *given, self.real_home, self.profile)
         with system_directories({"/usr": "dir"}):
-            linux = improve.sandboxed_command("linux", list(self.COMMAND), *linked, linked_home, self.profile)
+            linux = improve.sandboxed_command("linux", list(self.COMMAND), *given, self.real_home, self.profile)
 
         # Then
         defines = dict(value.split("=", 1) for value in values_of_flag(darwin, "-D"))
-        self.assertEqual(defines, {"WORKTREE": resolved["worktree"], "PRIVATE_TMP": resolved["tmp"],
-                                   "PRIVATE_HOME": resolved["home"], "REAL_HOME": resolved["real"]})
+        self.assertEqual([defines[name] for name in ("WORKTREE", "PRIVATE_TMP", "PRIVATE_HOME")],
+                         [str(path) for path in given])
         options, _ = parse_bwrap(linux)
-        binds = [option for option in options if option[0] == "--bind"]
-        self.assertEqual(binds, [("--bind", resolved[name], resolved[name]) for name in ("worktree", "tmp", "home")])
+        self.assertEqual([option for option in options if option[0] == "--bind"],
+                         [("--bind", str(path), str(path)) for path in given])
+
+
+class RemoveTreeTests(unittest.TestCase):
+    """R1-67: common.remove_tree(path: Path) -> bool."""
+
+    @unittest.skipUnless(hasattr(os, "O_PATH") and os.geteuid() != 0, "needs O_PATH and an ordinary user")
+    def test_given_a_parent_that_cannot_be_listed_when_a_tree_in_it_is_removed_then_it_is_gone(self):
+        # Given
+        isolated_environment(self, make_temp_dir(self))
+        parent = make_temp_dir(self) / "parent"
+        (parent / "tree" / "inner").mkdir(parents=True)
+        parent.chmod(0o300)
+        self.addCleanup(parent.chmod, 0o700)
+
+        # When
+        removed = load("common").remove_tree(parent / "tree")
+
+        # Then
+        self.assertEqual((removed, (parent / "tree").exists()), (True, False))
+
+
+class LeftBehindWorktreeTests(unittest.TestCase):
+    """R1-75: whatever stays in ship's run directory, the branch is freed. What a process of the tests, or a flag only
+    macOS has, would do happens here at a fixed point."""
+
+    BRANCH = "auto-improve/widget-1"
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"),
+                             IMPROVEMENT_LOOP_ALLOW_TEMP_STATE="1")
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        commit_all(self.repo, "base")
+        git(self.repo, "branch", self.BRANCH)
+
+    def ship_leaving_files(self, rename):
+        """Go through a ship's worktree whose files can't be removed, with os.rename replaced for its cleanup."""
+        improve, common = load("improve"), load("common")
+        with mock.patch.object(common, "remove_tree", lambda _path: False), mock.patch.object(os, "rename", rename):
+            with improve.ship_worktree(self.repo, self.BRANCH):
+                pass
+
+    def assertFreed(self):
+        """No worktree entry is left, the branch can be checked out by a second ship, and then deleted."""
+        listed = load("common").git(self.repo, "worktree", "list", "--porcelain").stdout
+        self.assertEqual(listed.count("worktree "), 1, listed)
+        with load("improve").ship_worktree(self.repo, self.BRANCH) as second:
+            self.assertTrue((second.worktree / ".git").is_file())
+        git(self.repo, "branch", "-D", self.BRANCH)
+
+    def test_given_a_worktree_that_cannot_be_removed_or_renamed_when_ship_ends_then_the_branch_is_freed(self):
+        # Given
+        rename = os.rename
+
+        def refuse_the_worktree(source, target, **options):
+            if Path(source).name == "worktree":
+                raise PermissionError(1, "Operation not permitted", str(source))
+            rename(source, target, **options)
+
+        # When
+        self.ship_leaving_files(refuse_the_worktree)
+
+        # Then
+        self.assertFreed()
+
+    def test_given_a_process_that_makes_the_worktree_again_when_ship_ends_then_the_branch_is_freed(self):
+        # Given a process that can write in the run directory, but can't make the run directory itself.
+        rename = os.rename
+
+        def rename_then_recreate(source, target, **options):
+            rename(source, target, **options)
+            with contextlib.suppress(FileNotFoundError):
+                worktree = self.recorded_worktree(Path(source))
+                worktree.mkdir(exist_ok=True)
+                (worktree / ".git").touch()
+
+        # When
+        self.ship_leaving_files(rename_then_recreate)
+
+        # Then
+        self.assertFreed()
+
+    @staticmethod
+    def recorded_worktree(renamed):
+        """The path git recorded, given the worktree or the run directory that was renamed."""
+        return renamed if renamed.name == "worktree" else renamed / "worktree"
+
+
+class ReplacedSandboxDirectoryTests(unittest.TestCase):
+    """R1-61: a process the tests left behind can replace a sandbox directory at any moment. These tests replace one at
+    a fixed point instead of racing."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"),
+                             IMPROVEMENT_LOOP_ALLOW_TEMP_STATE="1")
+        self.outside = self.root / "outside"
+        self.outside.mkdir()
+        (self.outside / "keep.txt").write_text("original\n", encoding="utf-8")
+
+    def test_given_read_only_directories_and_links_when_ship_ends_then_they_go_and_the_links_targets_stay(self):
+        """R1-67: ship restores permissions only on its own directories."""
+        # Given
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        commit_all(repo, "base")
+        kept = self.outside / "keep.txt"
+        kept.chmod(0o400)
+        self.outside.chmod(0o500)
+        self.addCleanup(subprocess.run, ["chmod", "-R", "u+rwX", str(self.root)], check=True)
+
+        # When
+        with load("improve").ship_worktree(repo, "main", detach=True) as run:
+            inner = run.worktree / "inner"
+            inner.mkdir()
+            (inner / "directory").symlink_to(self.outside, target_is_directory=True)
+            (inner / "file").symlink_to(kept)
+            (run.worktree / "directory").symlink_to(self.outside, target_is_directory=True)
+            for directory in (inner, run.worktree):
+                directory.chmod(0o500)
+
+        # Then
+        self.assertEqual([oct(path.stat().st_mode & 0o777) for path in (self.outside, kept)], ["0o500", "0o400"])
+        self.assertEqual(kept.read_text(encoding="utf-8"), "original\n")
+        self.assertFalse(run.worktree.parent.exists(), "the run directory was left behind")
+
+    def replace_with_link(self, path):
+        path.rename(path.with_name(f"{path.name}-moved"))
+        path.symlink_to(self.outside, target_is_directory=True)
+
+    def sandboxed_runs(self, platform, name):
+        """Run the tests of a ship run reached through a link, with one directory replaced right after the check that
+        precedes the second run. Return the resolved directories and each run's command."""
+        base = self.root / f"{platform}-{name}"
+        for part in ("worktree/tests", "tmp", "home"):
+            (base / part).mkdir(parents=True)
+        git(base / "worktree", "init", "-q", "-b", "main")
+        linked = self.root / f"{platform}-{name}-link"
+        linked.symlink_to(base, target_is_directory=True)
+        improve = load("improve")
+        check, checks, runs = improve.require_unmoved, [], []
+
+        def check_then_replace(*arguments):
+            check(*arguments)
+            checks.append(arguments)
+            if len(checks) == 2:
+                self.replace_with_link(base / name)
+
+        with mock.patch.object(sys, "platform", platform), \
+                mock.patch.object(improve, "require_unmoved", check_then_replace), \
+                mock.patch.object(improve, "run_test_command", lambda wrapped, *_rest: runs.append(wrapped)):
+            improve.run_tests(improve.ShipRun(*(linked / part for part in ("worktree", "tmp", "home"))))
+        self.assertTrue((base / name).is_symlink(), "the directory was never replaced")
+        return [str(base / part) for part in ("worktree", "tmp", "home")], runs
+
+    def test_given_a_directory_replaced_after_its_check_when_the_second_run_starts_then_it_gets_the_first_paths(self):
+        for platform in ("darwin", "linux"):
+            for name in ("worktree", "tmp", "home"):
+                with self.subTest(platform=platform, replaced=name):
+                    # When
+                    directories, runs = self.sandboxed_runs(platform, name)
+
+                    # Then
+                    self.assertEqual(len(runs), 2)
+                    for run in runs:
+                        text = "\n".join(run)
+                        self.assertEqual([directory for directory in directories if directory not in text], [])
+                        self.assertNotIn(str(self.outside), text)
+
+    def test_given_a_worktree_replaced_during_the_cleanup_when_ship_ends_then_the_links_target_is_untouched(self):
+        # Given a link target that git would take for the worktree.
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        commit_all(repo, "base")
+        improve, common = load("improve"), load("common")
+        real_git, removals = common.git, []
+
+        def replace_then_git(checkout, *arguments, **options):
+            if arguments[:2] == ("worktree", "remove"):
+                removals.append(arguments)
+                self.replace_with_link(Path(arguments[-1]))
+            return real_git(checkout, *arguments, **options)
+
+        # When
+        with mock.patch.object(common, "git", replace_then_git):
+            with improve.ship_worktree(repo, "main", detach=True) as run:
+                shutil.copy(run.worktree / ".git", self.outside / ".git")
+
+        # Then
+        self.assertEqual(sorted(path.name for path in self.outside.iterdir()), [".git", "keep.txt"])
+        self.assertEqual(removals, [], "git was run on the test directories")
+        self.assertFalse(run.worktree.parent.exists())
+        listed = common.git(repo, "worktree", "list", "--porcelain").stdout
+        self.assertEqual(listed.count("worktree "), 1, listed)
 
 
 class ShipLayoutTests(unittest.TestCase):
@@ -2282,6 +2884,22 @@ class RunTestCommandTests(unittest.TestCase):
         self.assertEqual(new_session, "True")
         self.assertTrue(self.wait_until_gone(int(grandchild)), "the test command's child outlived the timeout")
 
+    def test_given_tests_that_leave_a_process_behind_when_they_end_then_it_is_killed(self):
+        # Given a child that holds none of the command's output open.
+        improve = load("improve")
+        code = ("import subprocess, sys; quiet = subprocess.DEVNULL; "
+                "child = subprocess.Popen(['sleep', '60'], stdin=quiet, stdout=quiet, stderr=quiet); "
+                "open(sys.argv[1], 'w').write(str(child.pid))")
+        wrapped = [sys.executable, "-c", code, str(self.record)]
+
+        # When
+        improve.run_test_command(wrapped, wrapped, self.root, dict(os.environ))
+
+        # Then
+        child = int(self.record.read_text(encoding="utf-8"))
+        self.addCleanup(kill_quietly, child)
+        self.assertTrue(self.wait_until_gone(child), "the test command's child outlived the run")
+
 
 def kill_quietly(pid):
     try:
@@ -2406,7 +3024,7 @@ class CiConfigBlockTests(unittest.TestCase):
 
     def reason(self, name_status):
         privacy = load("privacy")
-        return privacy.ci_block_reason(privacy.parse_name_status(name_status))
+        return privacy.ci_block_reason(privacy.parse_name_status_z(name_status_z(*name_status.split("\n"))))
 
     def test_given_a_change_under_github_when_checked_then_the_branch_is_blocked_naming_the_path(self):
         cases = {
@@ -2663,7 +3281,10 @@ class WorkerBwrapCheckTests(unittest.TestCase):
         self.root = make_temp_dir(self)
         self.state = self.root / "xdg" / "improvement-loop"
         self.state.mkdir(parents=True)
-        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"))
+        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"),
+                             IMPROVEMENT_LOOP_ALLOW_TEMP_STATE="1")
+        (self.state / "config.toml").write_text(f'repos = []\nmarketplace = "{self.root / "marketplace"}"\n',
+                                                encoding="utf-8")
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.record = self.root / "bwrap-argv.txt"
@@ -2684,17 +3305,19 @@ class WorkerBwrapCheckTests(unittest.TestCase):
         )
         tool.chmod(0o755)
 
-    def run_item(self, worker, run_claude):
+    def run_worker(self, run_claude):
+        """Queue one session and run the worker over it, with the agent's process replaced by run_claude."""
+        worker = load("worker")
         item = {"session_id": self.SESSION, "transcript_path": str(self.root / "t.jsonl"), "cwd": str(self.root),
                 "reason": "exit", "queued_at": "2026-12-22T10:00:00+00:00"}
-        config = {"repos": [], "marketplace": str(self.root / "marketplace")}
-        worker.prepare_state(self.state)
-        with mock.patch.object(sys, "platform", "linux"), \
-                mock.patch.object(worker, "run_claude", run_claude), \
-                mock.patch.object(worker, "prepare_clones", mock.Mock(return_value=mock.Mock(clones=[]))), \
-                mock.patch.object(worker, "build_prompt", mock.Mock(return_value="prompt")), \
-                mock.patch.object(worker, "import_branches", mock.Mock()):
-            return worker.run_item(item, self.SESSION, config, self.state, None)
+        queue = self.state / "queue"
+        queue.mkdir()
+        (queue / f"{self.SESSION}.json").write_text(json.dumps(item), encoding="utf-8")
+        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(worker, "run_claude", run_claude):
+            return worker.main()
+
+    def failed_items(self):
+        return [path.name for path in (self.state / "queue").glob("failed/*.json")]
 
     def notes(self):
         path = self.state / "notes.jsonl"
@@ -2703,14 +3326,13 @@ class WorkerBwrapCheckTests(unittest.TestCase):
     def test_given_a_bwrap_that_fails_when_an_item_runs_then_it_is_refused_and_claude_never_starts(self):
         # Given
         self.stub_bwrap(1)
-        worker = load("worker")
         run_claude = mock.Mock(return_value=0)
 
         # When
-        result = self.run_item(worker, run_claude)
+        self.run_worker(run_claude)
 
         # Then
-        self.assertFalse(result)
+        self.assertEqual(self.failed_items(), [f"{self.SESSION}.json"])
         run_claude.assert_not_called()
         self.assertEqual(self.record.read_text(encoding="utf-8").splitlines(), ["--ro-bind", "/", "/", "true"])
         causes = [note.get("cause") for note in self.notes() if note.get("session") == self.SESSION]
@@ -2719,15 +3341,15 @@ class WorkerBwrapCheckTests(unittest.TestCase):
     def test_given_a_bwrap_that_works_when_an_item_runs_then_the_worker_proceeds_to_claude(self):
         # Given
         self.stub_bwrap(0)
-        worker = load("worker")
         run_claude = mock.Mock(return_value=0)
 
         # When
-        self.run_item(worker, run_claude)
+        self.run_worker(run_claude)
 
         # Then
         self.assertEqual(self.record.read_text(encoding="utf-8").splitlines(), ["--ro-bind", "/", "/", "true"])
         run_claude.assert_called_once()
+        self.assertEqual(self.failed_items(), [])
 
 
 class InstallSandboxCheckTests(unittest.TestCase):
@@ -2770,7 +3392,8 @@ class ShipInAgentSessionTests(unittest.TestCase):
         self.root = make_temp_dir(self)
         self.state = self.root / "xdg" / "improvement-loop"
         self.state.mkdir(parents=True)
-        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"), CLAUDECODE="1")
+        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"), CLAUDECODE="1",
+                             IMPROVEMENT_LOOP_ALLOW_TEMP_STATE="1")
         (self.state / "config.toml").write_text(f'repos = []\nmarketplace = "{self.root / "marketplace"}"\n',
                                                 encoding="utf-8")
 
@@ -2798,7 +3421,7 @@ class ShipInAgentSessionTests(unittest.TestCase):
 
         # Then
         self.assertEqual(code, 0)
-        self.assertIn("no improvements ready", stdout)
+        self.assertEqual(stdout, "No items.\n")
 
 
 if __name__ == "__main__":

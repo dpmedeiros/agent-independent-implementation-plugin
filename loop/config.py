@@ -1,0 +1,152 @@
+"""config.toml: the writer for the one schema the loop uses, and the reader that names a file it can't parse.
+
+The standard library reads TOML but can't write it. dump() writes top-level strings, integers, booleans and arrays of
+strings, then one level of [repo."<path>"] tables holding the same value types. A value of any other type stops the
+write with a ConfigError that names its key, so a rewrite never drops what it can't represent. Comments are not kept.
+Callers hold the state lock (loop.state) around a load, a change and a dump.
+"""
+
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import re
+import tomllib
+from typing import NamedTuple
+
+BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
+REPO_TABLE = "repo"
+DEFAULT_SHIP = "prepare"
+REFUSAL = "config.toml has a value improve can't rewrite: "
+
+
+class ConfigError(Exception):
+    """config.toml can't be read or written as it is; its message names the file or the key and is fit to print."""
+
+
+def quote(text: str) -> str:
+    """Quote a TOML basic string. JSON's escapes are TOML's, except that json.dumps leaves U+007F raw."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ConfigError(f"{REFUSAL}{text!r}") from None
+    return json.dumps(text, ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
+def key_text(name: str) -> str:
+    return name if BARE_KEY.fullmatch(name) else quote(name)
+
+
+def value_text(name: str, value: object) -> str:
+    """Return the TOML text of a supported value, or raise ConfigError naming the key."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str):
+        return quote(value)
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return "[" + ", ".join(quote(item) for item in value) + "]"
+    raise ConfigError(REFUSAL + name)
+
+
+def lines_of(values: dict) -> list[str]:
+    return [f"{key_text(name)} = {value_text(name, value)}" for name, value in values.items()]
+
+
+def table_lines(tables: object) -> list[str]:
+    """Return the lines of every [repo."<path>"] table, a blank line before each."""
+    if not isinstance(tables, dict) or not all(isinstance(values, dict) for values in tables.values()):
+        raise ConfigError(REFUSAL + REPO_TABLE)
+    lines = []
+    for path, values in tables.items():
+        lines += ["", f"[{REPO_TABLE}.{quote(path)}]", *lines_of(values)]
+    return lines
+
+
+def dump(document: dict) -> str:
+    """Return the TOML text of a document in the loop's schema, or raise ConfigError naming the key it can't write."""
+    top_level = {name: value for name, value in document.items() if name != REPO_TABLE}
+    lines = lines_of(top_level)
+    if REPO_TABLE in document:
+        lines += table_lines(document[REPO_TABLE])
+    text = "\n".join(lines).lstrip("\n")
+    return text + "\n" if text else ""
+
+
+def load(state: Path) -> dict | None:
+    """Return the parsed config.toml in the state directory, None when it doesn't exist, or raise ConfigError when it
+    doesn't parse. A missing file means the loop is off; an empty one is an empty document."""
+    path = state / "config.toml"
+    if not path.is_file():
+        return None
+    try:
+        return tomllib.loads(path.read_bytes().decode("utf-8"))
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        raise ConfigError(f"{path} does not parse as TOML ({error}); fix or move it away") from error
+
+
+# The repos, as every writer fills in what 0.2.81's configuration lacks
+
+
+def repo_paths(document: dict) -> list[str]:
+    repos = document.get("repos")
+    return [repo for repo in repos if isinstance(repo, str)] if isinstance(repos, list) else []
+
+
+def repo_tables(document: dict) -> dict:
+    tables = document.get(REPO_TABLE)
+    return tables if isinstance(tables, dict) else {}
+
+
+def repo_key(document: dict, path: str) -> str:
+    """Return the key of a configured repo: its table's `key`, or its directory name."""
+    table = repo_tables(document).get(path)
+    key = table.get("key") if isinstance(table, dict) else None
+    return key if isinstance(key, str) and key else Path(path).name
+
+
+class Repo(NamedTuple):
+    """A configured repo: the key items and refs know it by, and the path of the user's checkout."""
+
+    key: str
+    path: Path
+
+
+def repos(document: dict) -> list[Repo]:
+    return [Repo(repo_key(document, path), Path(path)) for path in repo_paths(document)]
+
+
+def now_text() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def with_defaults(document: dict) -> dict:
+    """Return a copy of the document with `installed_at` and, for each repo without one, a [repo] table whose key is
+    the directory name and whose ship setting is `prepare`. Everything else is kept. A `repo` that isn't a table of
+    tables, such as `repo = "x"` or `[[repo]]`, raises ConfigError, as the writer would refuse it."""
+    if REPO_TABLE in document and not isinstance(document[REPO_TABLE], dict):
+        raise ConfigError(REFUSAL + REPO_TABLE)
+    merged = {**document}
+    merged.setdefault("installed_at", now_text())
+    tables = dict(repo_tables(document))
+    for path in repo_paths(document):
+        tables.setdefault(path, {"key": Path(path).name, "ship": DEFAULT_SHIP})
+    if tables or REPO_TABLE in document:
+        merged[REPO_TABLE] = tables
+    return merged
+
+
+def with_install(document: dict, repos: list[str], marketplace: str) -> dict:
+    """Return the document with the given repos added to `repos` (those already there stay where they are, and a path
+    spelled differently counts as the one already there) and the marketplace set, and the defaults of with_defaults for
+    everything. A `repos` value that isn't a list of strings raises ConfigError, never loses an entry."""
+    known = document.get("repos", [])
+    if not isinstance(known, list) or not all(isinstance(repo, str) for repo in known):
+        raise ConfigError(REFUSAL + "repos")
+    listed = {Path(repo) for repo in known}
+    added = []
+    for repo in repos:
+        if Path(repo) not in listed:
+            listed.add(Path(repo))
+            added.append(repo)
+    return with_defaults({**document, "repos": [*known, *added], "marketplace": marketplace})

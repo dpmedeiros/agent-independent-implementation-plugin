@@ -29,7 +29,7 @@ if sys.version_info < (3, 11):
     print("improvement loop needs Python 3.11+", file=sys.stderr)
     sys.exit(1)
 
-from loop import common, privacy  # noqa: E402
+from loop import common, config as loop_config, privacy, state as loop_state  # noqa: E402
 
 REQUIRED_TOOLS = ("git", "jq", "claude", "gh")
 MARKETPLACE_FILE = Path(".claude-plugin") / "marketplace.json"
@@ -125,9 +125,10 @@ def origin_repo(path: Path) -> str | None:
 def marketplace_repos(marketplace: Path) -> set[str]:
     try:
         document = json.loads((marketplace / MARKETPLACE_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, *common.JSON_ERRORS):
         return set()
-    urls = [entry_url(entry) for entry in document.get("plugins", [])]
+    plugins = document.get("plugins") if isinstance(document, dict) else None
+    urls = [entry_url(entry) for entry in plugins] if isinstance(plugins, list) else []
     return {repo for url in urls if url and (repo := common.normalize_repo_url(url))}
 
 
@@ -173,8 +174,10 @@ def colliding_names(repos: list[Path]) -> list[str]:
     return [name for index, name in enumerate(names) if names.count(name) > 1 and name not in names[:index]]
 
 
-def validate(repos: list[Path], marketplace: Path) -> None:
-    collisions = colliding_names(repos)
+def validate(repos: list[Path], marketplace: Path, configured: list[Path]) -> None:
+    """Refuse a directory name that collides with another repo, configured ones included, and check the new repos and
+    the marketplace. A configured repo isn't checked again: it was valid when it was installed."""
+    collisions = colliding_names([*configured, *(repo for repo in repos if repo not in configured)])
     if collisions:
         raise InstallError(f"configured repos share a directory name: {', '.join(collisions)}; rename one checkout")
     invalid = [path for path in [*repos, marketplace] if origin_repo(path) is None]
@@ -204,14 +207,31 @@ def private_identity_fields(checkouts: list[Path]) -> list[tuple[Path, str]]:
     ]
 
 
-def toml_string(value: str) -> str:
-    """Quote a TOML basic string. JSON escapes are valid TOML escapes; non-ASCII stays literal, which TOML allows."""
-    return json.dumps(value, ensure_ascii=False)
+def existing_config() -> dict:
+    """Return config.toml as it is, {} when there is none, or raise InstallError naming why it can't be kept."""
+    try:
+        return loop_config.load(common.state_dir()) or {}
+    except loop_config.ConfigError as error:
+        raise InstallError(str(error)) from error
 
 
-def config_text(repos: list[Path], marketplace: Path) -> str:
-    listing = ", ".join(toml_string(str(path)) for path in repos)
-    return f"repos = [{listing}]\nmarketplace = {toml_string(str(marketplace))}\n"
+def merged_config(existing: dict, repos: list[Path], marketplace: Path) -> dict:
+    """Return the config with the repos added, the marketplace set and the defaults filled in; the rest is kept."""
+    return loop_config.with_install(existing, [str(repo) for repo in repos], str(marketplace))
+
+
+def config_text(existing: dict, repos: list[Path], marketplace: Path) -> str:
+    """Return the text of the merged config, or raise InstallError when it holds a value the writer can't keep."""
+    try:
+        return loop_config.dump(merged_config(existing, repos, marketplace))
+    except loop_config.ConfigError as error:
+        raise InstallError(str(error)) from error
+
+
+def all_repos(existing: dict, repos: list[Path]) -> list[Path]:
+    """Return every repo the loop will be able to change: the configured ones first, then the new ones."""
+    configured = [Path(path) for path in loop_config.repo_paths(existing)]
+    return [*configured, *(repo for repo in repos if repo not in configured)]
 
 
 def shell_double_quoted(text: str) -> str:
@@ -228,7 +248,7 @@ def shim_text(state: Path) -> str:
 
 def write_if_changed(path: Path, content: str, mode: int | None = None) -> bool:
     """Write the file atomically, only when its content or mode differs. Return whether anything changed."""
-    changed = not path.is_file() or path.read_text(encoding="utf-8") != content
+    changed = not path.is_file() or path.read_bytes() != content.encode("utf-8")
     if changed:
         path.parent.mkdir(parents=True, exist_ok=True)
         common.write_atomically(path, content)
@@ -262,22 +282,36 @@ def confirm() -> bool:
     return answer == "y"
 
 
-def state_file_contents(repos: list[Path], marketplace: Path) -> dict[str, str]:
-    """Return the text of each file in the state directory, keyed by the names in STATE_FILE_PURPOSES."""
-    return {
-        "config.toml": config_text(repos, marketplace),
-        "plugin_root": f"{PLUGIN_ROOT}\n",
-        "python": f"{sys.executable}\n",
-    }
+def state_file_contents() -> dict[str, str]:
+    """Return the text of each file in the state directory that doesn't depend on what is already there."""
+    return {"plugin_root": f"{PLUGIN_ROOT}\n", "python": f"{sys.executable}\n"}
+
+
+def check_shim_path() -> None:
+    """Raise InstallError when the shim's path holds something the install can't replace, before anything is written."""
+    path = shim_path()
+    if path.is_dir() and not path.is_symlink():
+        raise InstallError(f"{path} is a directory; move it away so the installer can write the `improve` command")
 
 
 def write_install(repos: list[Path], marketplace: Path) -> None:
+    """Write the state files and the shim. config.toml is read, merged and written in one hold of the state lock,
+    after its text is made, so a config the writer can't keep, or a shim path that can't take the shim, stops the
+    install before anything is written."""
+    check_shim_path()
     state = common.make_private_directory(common.state_dir())
-    contents = state_file_contents(repos, marketplace)
-    files = [(state / name, contents[name], None) for name in INSTALLED_FILES]
-    files.append((shim_path(), shim_text(state), SHIM_MODE))
-    for path, content, mode in files:
-        print(f"{'written' if write_if_changed(path, content, mode) else 'unchanged'}: {path.absolute()}")
+    with loop_state.state_lock(state):
+        existing = existing_config()
+        config = config_text(existing, repos, marketplace)
+        changed = merged_config(existing, repos, marketplace) != existing
+        contents = state_file_contents()
+        files = [(state / "config.toml", config, None)] if changed else []
+        files += [(state / name, contents[name], None) for name in INSTALLED_FILES if name in contents]
+        files.append((shim_path(), shim_text(state), SHIM_MODE))
+        for path, content, mode in files:
+            print(f"{'written' if write_if_changed(path, content, mode) else 'unchanged'}: {path.absolute()}")
+        if not changed:
+            print(f"unchanged: {(state / 'config.toml').absolute()}")
 
 
 def print_next_commands() -> None:
@@ -295,8 +329,11 @@ def warn_if_shim_unreachable() -> None:
 
 def install(options: argparse.Namespace) -> int:
     repos, marketplace = resolve_targets(options)
-    validate(repos, marketplace)
-    describe_install(repos, marketplace)
+    existing = existing_config()
+    validate(repos, marketplace, [Path(path) for path in loop_config.repo_paths(existing)])
+    config_text(existing, repos, marketplace)
+    listed = all_repos(existing, repos)
+    describe_install(listed, marketplace)
     if not options.yes and not confirm():
         print("Cancelled; nothing was written.")
         return 1
@@ -306,12 +343,35 @@ def install(options: argparse.Namespace) -> int:
     return 0
 
 
+def remove_state(state: Path) -> bool:
+    """Remove the state directory and return whether nothing is left. A link to a directory is emptied at what it leads
+    to and then removed, since removing the link alone would leave every file at the target (R1-76). Raises
+    common.UnsafeDirectory, before anything is removed, when the link leads to `/`, the home directory or a parent."""
+    if not (state.is_symlink() and state.is_dir()):
+        return common.remove_tree(state)
+    if not common.empty_linked_directory(state):
+        return False
+    try:
+        state.unlink()
+    except OSError:
+        return False
+    return True
+
+
 def uninstall(purge: bool) -> int:
-    """Remove the shim, config.toml, plugin_root and python, keeping history unless purge is set."""
+    """Remove the shim, config.toml, plugin_root and python, keeping history unless purge is set. A purge that is
+    refused removes nothing."""
     state = common.state_dir()
+    try:
+        purged = remove_state(state) if purge else True
+    except common.UnsafeDirectory as refusal:
+        print(f"error: {refusal}", file=sys.stderr)
+        return 1
     shim_path().unlink(missing_ok=True)
     if purge:
-        shutil.rmtree(state, ignore_errors=True)
+        if not purged:
+            print(f"could not remove everything in {state}; remove what is left yourself", file=sys.stderr)
+            return 1
         print(f"removed {state}")
         return 0
     for name in INSTALLED_FILES:

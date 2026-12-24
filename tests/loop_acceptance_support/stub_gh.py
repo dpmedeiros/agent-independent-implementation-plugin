@@ -17,6 +17,9 @@ Pull requests live in `<STUB_GH_LOG without suffix>.prs.json` as a list of
   successful merge.
 - `pr view`/`pr merge` accept a PR URL in place of the branch; it stands for that PR's head.
 - STUB_GH_FAIL_ON: a command such as "pr list" that exits 1 without doing anything.
+- STUB_GH_HOOK: a JSON object {"on": <command>, "argv": [...]}. The first call of that command runs argv to the end
+  before it does anything itself, and writes {"returncode", "stdout", "stderr"} to `<STUB_GH_LOG without
+  suffix>.hook.json`, so a caller can act at a known point of a ship.
 """
 
 import json
@@ -25,6 +28,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+HOOK_SECONDS = 20
 VALUED_FLAGS = {
     "--json", "-q", "--jq", "--head", "--base", "--title", "--body", "--state", "--limit", "-L",
     "-t", "-b", "-H", "-B", "-R", "-s", "--repo",
@@ -159,6 +163,19 @@ def log_call(argv, head_on_origin):
         log.write(json.dumps(entry) + "\n")
 
 
+def run_hook_once(command):
+    hook = json.loads(os.environ.get("STUB_GH_HOOK", "null"))
+    output = Path(os.environ["STUB_GH_LOG"]).with_suffix(".hook.json")
+    if not hook or hook["on"] != command or output.exists():
+        return
+    try:
+        result = subprocess.run(hook["argv"], capture_output=True, text=True, timeout=HOOK_SECONDS, check=False)
+        document = {"returncode": result.returncode, "stdout": result.stdout, "stderr": result.stderr}
+    except subprocess.TimeoutExpired:
+        document = {"returncode": None, "stdout": "", "stderr": f"no exit within {HOOK_SECONDS} seconds"}
+    output.write_text(json.dumps(document))
+
+
 def respond(command, arguments, bare, head):
     if command == os.environ.get("STUB_GH_FAIL_ON"):
         print(f"{command} failed for the test", file=sys.stderr)
@@ -182,4 +199,5 @@ bare_repository = origin_bare(arguments)
 head = option(arguments, "--head", "-H") if command in ("pr create", "pr list") else positional_branch(arguments)
 head = next((pr["head"] for pr in load_prs() if pr["url"] == head), head)
 log_call(arguments, origin_branch_commit(bare_repository, head) is not None if command == "pr create" else None)
+run_hook_once(command)
 sys.exit(respond(command, arguments, bare_repository, head))

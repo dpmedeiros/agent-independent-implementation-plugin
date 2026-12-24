@@ -1,0 +1,162 @@
+"""The refs the loop keeps in the user's repos: quarantine refs for prepared fixes, staging refs for a run's import.
+
+A prepared fix lives at refs/improvement-loop/quarantine/<repo directory name>/<suffix>, which nothing checks out. A
+review run first fetches the branches its note names into
+refs/improvement-loop/incoming/<run id>/<repo key>/<suffix>, which nothing else reads, and moves the accepted ones to
+quarantine refs in one `git update-ref --stdin` transaction.
+A failed git read is None here, never "nothing found": a caller that reads None must leave what it knows alone.
+"""
+
+from datetime import datetime, timezone
+from pathlib import Path
+import subprocess
+from typing import NamedTuple
+
+from loop import common
+from loop.config import Repo
+
+STAGING = "refs/improvement-loop/incoming"
+# The program that serves a fetch from an agent's clone. It never fetches a missing object from the clone's remote,
+# whatever the user's environment says, and runs in the clone where the agent controls its configuration (R1-58).
+# Git runs the string in a shell, which sets the variable for this program alone, so the user's own checkout keeps its
+# behavior and no program has to be on PATH besides the shell.
+UPLOAD_PACK = "GIT_NO_LAZY_FETCH=1 git-upload-pack"
+IMPORT_TIMEOUT_VARIABLE = "IMPROVEMENT_LOOP_IMPORT_TIMEOUT"
+DEFAULT_IMPORT_SECONDS = 300
+# Object checks off for the staging fetch, whatever the user's own configuration says (R1-72, R1-77).
+NO_OBJECT_CHECKS = ("-c", "fetch.fsckObjects=false", "-c", "transfer.fsckObjects=false")
+
+
+class ImportTimedOut(Exception):
+    """Reading an agent's clone didn't finish in time. Everything the fetch started is dead."""
+
+
+class QuarantinedRef(NamedTuple):
+    """A quarantine ref: the commit it holds, and whether it is ahead of the base ref."""
+
+    sha: str
+    ahead: bool
+
+
+def listing(repo_path: Path, prefix: str) -> dict[str, str] | None:
+    """Return {ref name without the prefix: sha} for the refs under a prefix ending in "/", or None when git failed.
+
+    Git ends each name with a newline and allows other line separators, such as U+2028, inside one, so the output is
+    split on newlines only (R1-35). A byte of a name that isn't UTF-8 comes back as a lone surrogate, so deleting the ref
+    by this name reaches the ref (R1-45); `is_plain_text` tells such a name apart.
+    """
+    result = common.git_raw(repo_path, "for-each-ref", "--format=%(objectname) %(refname)", prefix)
+    if result.returncode != 0:
+        return None
+    text = result.stdout.decode("utf-8", errors="surrogateescape")
+    entries = (line.split(" ", 1) for line in text.split("\n") if line)
+    return {name.removeprefix(prefix): sha for sha, name in entries}
+
+
+def is_plain_text(name: str) -> bool:
+    """Tell whether a ref name read by `listing` holds only characters that can be stored and printed."""
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def commits_ahead(repo_path: Path, sha: str) -> bool | None:
+    """Tell whether a commit is ahead of the base ref, or None when git couldn't count: a failed count is a failed
+    read, never "not ahead"."""
+    result = common.git(repo_path, "rev-list", "--count", f"{common.BASE_REF}..{sha}")
+    count = result.stdout.strip()
+    return int(count) > 0 if result.returncode == 0 and count.isdigit() else None
+
+
+def read_repo(repo: Repo) -> dict[str, QuarantinedRef] | None:
+    """Return {branch: its quarantine ref} for a configured repo, or None when its checkout, its base ref, its ref
+    listing or any commit count can't be read. A ref whose name isn't text is left out: the loop never makes one."""
+    if not common.is_directory(repo.path) or ref_sha(repo.path, common.BASE_REF) is None:
+        return None
+    present = listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/")
+    if present is None:
+        return None
+    present = {suffix: sha for suffix, sha in present.items() if is_plain_text(suffix)}
+    counted = {suffix: commits_ahead(repo.path, sha) for suffix, sha in present.items()}
+    if None in counted.values():
+        return None
+    return {common.LOOP_BRANCH_PREFIX + suffix: QuarantinedRef(present[suffix], counted[suffix]) for suffix in present}
+
+
+def ref_sha(repo_path: Path, ref: str) -> str | None:
+    return common.git_output(repo_path, "rev-parse", "--verify", "--quiet", ref)
+
+
+def commit_subject(repo_path: Path, sha: str) -> str | None:
+    result = common.git(repo_path, *common.inspection_arguments("log", "-1", "--format=%s", sha))
+    return result.stdout.strip() or None if result.returncode == 0 else None
+
+
+def commit_date(repo_path: Path, sha: str) -> str | None:
+    """Return the UTC date of a commit's committer time, as YYYY-MM-DD, or None when it has none Python can hold (a
+    year 9999 date in a late time zone has no UTC form)."""
+    result = common.git(repo_path, *common.inspection_arguments("log", "-1", "--format=%cI", sha))
+    try:
+        stamp = datetime.fromisoformat(result.stdout.strip())
+        return stamp.astimezone(timezone.utc).date().isoformat()
+    except (ValueError, OverflowError):
+        return None
+
+
+def update_refs(repo_path: Path, commands: list[str]) -> bool:
+    """Apply `create`, `update` and `delete` commands in one `git update-ref --stdin` transaction. Return whether it
+    succeeded; a transaction that fails leaves every ref as it was. A name read by `listing` is written back byte for
+    byte."""
+    if not commands:
+        return True
+    result = subprocess.run(
+        ["git", "-C", str(repo_path), *common.HARDENING, "update-ref", "--stdin"],
+        input="".join(f"{line}\n" for line in commands).encode("utf-8", errors="surrogateescape"),
+        capture_output=True, check=False, env=common.git_environment(),
+    )
+    return result.returncode == 0
+
+
+# Staging
+
+
+def import_seconds() -> int:
+    """Return how long reading an agent's clone may take: IMPROVEMENT_LOOP_IMPORT_TIMEOUT when it is a positive integer,
+    else five minutes. Only the import reads it."""
+    return common.seconds_from_environment(IMPORT_TIMEOUT_VARIABLE, DEFAULT_IMPORT_SECONDS)
+
+
+def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> str | None:
+    """Fetch one auto-improve/<suffix> branch of a run clone into the run's staging namespace. Return git's message
+    when it failed, else None. The caller passes only names it checked. The clone is only a source: upload-pack runs
+    there, and it runs no hooks.
+
+    The fetch doesn't check the objects it receives: in a partial clone that check fails and the fix is lost (R1-72).
+    It says so itself, so the user's `fetch.fsckObjects` or `transfer.fsckObjects` can't turn the check on (R1-77).
+    The agent controls the clone's files, and a FIFO in place of one would make git wait for ever, so the fetch runs
+    in a process group of its own with a time limit, and nothing it started survives it (R1-60). Raises
+    ImportTimedOut when the limit passes.
+    """
+    refspec = f"+refs/heads/{common.LOOP_BRANCH_PREFIX}{suffix}:{STAGING}/{run_id}/{key}/{suffix}"
+    seconds = import_seconds()
+    try:
+        result = common.git_within(
+            repo_path, *NO_OBJECT_CHECKS, "fetch", "--quiet", "--no-tags", f"--upload-pack={UPLOAD_PACK}", str(clone),
+            refspec, seconds=seconds)
+    except subprocess.TimeoutExpired as error:
+        raise ImportTimedOut(f"reading {clone} took more than {seconds} seconds") from error
+    return None if result.returncode == 0 else result.stderr.strip() or "git fetch failed"
+
+
+def staged(repo_path: Path, run_id: str, key: str) -> dict[str, str]:
+    """Return {suffix: sha} for what a run staged for a repo; a failed read stages nothing."""
+    return listing(repo_path, f"{STAGING}/{run_id}/{key}/") or {}
+
+
+def delete_staging(repo_path: Path, run_id: str | None = None) -> None:
+    """Delete one run's staging namespace, or every run's when no id is given: a crash leaves them behind."""
+    prefix = f"{STAGING}/{run_id}/" if run_id else f"{STAGING}/"
+    found = listing(repo_path, prefix) or {}
+    update_refs(repo_path, [f"delete {prefix}{name}" for name in found])
