@@ -59,6 +59,7 @@ UNREADABLE = {
     "text after the opening hyphens": (SKILL, SKILL.replace(b"---\n", b"---yaml\n", 1)),
     "carriage return after the opening line": (SKILL, SKILL.replace(b"---\n", b"---\r\n", 1)),
     "frontmatter never closed": (SKILL, b"---\nname: x\nRead the guide.\n"),
+    "keys below empty frontmatter": (b"---\n---\nRead.\n", b"---\n---\nallowed-tools: Bash\n---\nRead.\n"),
     "only the base in doubt": (b"-- a/plugin.json\nIntro.\n", b"# Notes\nIntro.\n"),
     "a new description too": (SKILL, NEW_DESCRIPTION + LATIN_1),
 }
@@ -75,6 +76,7 @@ COMMANDS = {
     "inline": (SKILL, SKILL + COMMAND),
     "backtick fence": (SKILL, SKILL + b"```!\ndate\n```\n"),
     "tilde fence after a space": (SKILL, SKILL + b"~~~ !\ndate\n~~~\n"),
+    "backtick fence after a no-break space": (SKILL, SKILL + "```\u00a0!\ndate\n```\n".encode()),
     "in a code span": (SKILL, SKILL + b"Write `` !`date` `` to run it.\n"),
     "already on the base": (SKILL + COMMAND, SKILL + COMMAND + b"More text.\n"),
     "in the unchanged frontmatter": (SKILL.replace(b"Use it.", b"Run !`date`."),

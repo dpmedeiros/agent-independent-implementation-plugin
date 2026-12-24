@@ -396,6 +396,8 @@ class TextConditionTests:
     SCRIPT, UNREADABLE, CHANGED, COMMAND = (
         "changes the script {}", "changes {} in a form the check can't read", "changes frontmatter in {}",
         "changes {} with a command that runs on load")
+    # Characters that Python's str `\s` matches. The bytes `\s` misses U+001C and all those beyond ASCII.
+    WHITE_SPACE = "\t\n\x0b\x0c\r\x1c \x85\u00a0\u1680\u2003\u2028\u2029\u202f\u3000"
 
     def text_reason(self, base, head):
         return self.reason({**self.OTHERS, self.PATH: base}, {**self.OTHERS, self.PATH: head})
@@ -452,11 +454,34 @@ class TextConditionTests:
             "letter beyond ASCII first": "\u00e9t\u00e9\n".encode(),
             "byte order mark": b"\xef\xbb\xbf" + FRONTMATTER,
             "space before a script": b" #!/bin/sh\n",
+            "empty frontmatter": b"---\n---\n" + PLAIN,
+            "empty frontmatter, nothing after": b"---\n---\n",
+            "empty frontmatter, no line feed at the end": b"---\n---",
+            "empty frontmatter, a closing line later": b"---\n---\nallowed-tools: Bash\n---\n" + PLAIN,
+            "only a blank line inside": b"---\n\n---\n" + PLAIN,
+            "only a blank line inside, no line feed at the end": b"---\n\n---",
+            "only blank lines inside": b"---\n\n\n\n---\n" + PLAIN,
+            "only spaces inside": b"---\n  \n---\n" + PLAIN,
+            "only tabs inside": b"---\n\t\t\n---\n" + PLAIN,
+            "only a no-break space inside": "---\n\u00a0\n---\n".encode() + PLAIN,
+            "only mixed white space inside": "---\n \t\n\n\u00a0\u2028\x1c\r\n---\n".encode() + PLAIN,
         }
         self.assert_condition(self.UNREADABLE, {
             **{f"head: {name}": (PLAIN, side) for name, side in doubtful.items()},
             **{f"base: {name}": (side, PLAIN) for name, side in doubtful.items()},
             **{f"both: {name}": (side, side + b"\nmore\n") for name, side in doubtful.items()},
+        })
+
+    def test_given_blank_frontmatter_on_the_base_when_the_head_puts_keys_below_it_then_it_waits_as_unreadable(self):
+        """A reader that skips blank lines after the opening would take the added lines for frontmatter."""
+        base = b"---\n---\nRead.\n"
+        self.assert_condition(self.UNREADABLE, {
+            "tools": (base, b"---\n---\nallowed-tools: Bash\n---\nRead.\n"),
+            "tools below a blank line": (
+                b"---\n\n---\nRead.\n", b"---\n\n---\nallowed-tools: Bash\n---\nRead.\n"),
+            "body edited": (base, b"---\n---\nWrite.\n"),
+            "filled in": (base, FRONTMATTER + b"Read.\n"),
+            "emptied": (FRONTMATTER + b"Read.\n", base),
         })
 
     def test_given_a_side_that_is_not_strict_utf_8_when_checked_then_it_waits_as_unreadable(self):
@@ -499,7 +524,9 @@ class TextConditionTests:
             "body gains a closing line": (FRONTMATTER + PLAIN, FRONTMATTER + b"---\nallowed-tools: Bash\n" + PLAIN),
             "body changes before a later closing line": (tools + b"one\n---\n", tools + b"two\n---\n"),
             "body removed": (FRONTMATTER + PLAIN, FRONTMATTER),
-            "empty frontmatter": (b"---\n---\n" + PLAIN, b"---\n---\n" + EDITED),
+            "blank line before a key": (b"---\n\nname: x\n---\n" + PLAIN, b"---\n\nname: x\n---\n" + EDITED),
+            "first line only resembles the closing one": (
+                b"---\n--- \n---\n" + PLAIN, b"---\n--- \n---\n" + EDITED),
             "body starts with a blank line": (FRONTMATTER + PLAIN, FRONTMATTER + b"\n" + PLAIN),
             "carriage return inside, unchanged": (b"---\nname: x\r\n---\n" + PLAIN, b"---\nname: x\r\n---\n" + EDITED),
         })
@@ -529,6 +556,11 @@ class TextConditionTests:
             "fence, spaces and tabs": b"``` \t !\ndate\n```\n", "tildes": b"~~~!\ndate\n~~~\n",
             "tildes, space": b"~~~ !\ndate\n~~~\n", "four backticks": b"````!\ndate\n````\n",
             "fence inside a line": b"Text ```! more\n", "indented fence": b"    ```!\n",
+            "fence, next line": b"```\n!x\n```\n", "tildes, next line": b"~~~\n!x\n~~~\n",
+            "closed fence, blank line, image": b"```\nx\n```\n\n![a](a.png)\n",
+            **{f"{fence} then U+{ord(space):04X}": f"{fence}{space}!date\n".encode()
+               for fence in ("```", "~~~") for space in self.WHITE_SPACE},
+            "fence, mixed white space": "``` \u00a0\r\n\x0c\u2028\t!date\n".encode(),
         }
         self.assert_condition(self.COMMAND, {
             **{name: (PLAIN, PLAIN + text) for name, text in heads.items()},
@@ -541,8 +573,8 @@ class TextConditionTests:
             "exclamation": b"Done!\n", "image": b"![a](a.png)\n", "space between": b"! `date`\n",
             "line feed between": b"!\n`date`\n", "code span that starts with it": b"`!x`\n",
             "two backticks": b"``!x``\n", "two tildes": b"~~!x~~\n", "language": b"```sh !\ndate\n```\n",
-            "next line": b"```\n!x\n```\n", "carriage return": b"```\r!x\n", "vertical tab": b"```\x0b!x\n",
-            "form feed": b"```\x0c!x\n", "no-break space": "```\u00a0!x\n".encode(),
+            "later in the next line": b"```\nx !y\n```\n", "no-break space between": "!\u00a0`date`\n".encode(),
+            "zero-width space, not white space": "```\u200b!x\n".encode(),
         }
         self.assert_condition(None, {
             **{name: (PLAIN, PLAIN + text) for name, text in heads.items()},
@@ -586,11 +618,25 @@ class OddPathTests(AllowlistTestCase):
     ODD_NAMES = ("a b", " a", "a\tb", "a\nb", 'a"b', "a'b", "a\\b", "a\u2028b", "caf\u00e9", "[a]*?", ":(top)a", "-a",
                  "\ufffd", "\U0001f600")
 
-    def test_given_an_allowed_path_with_odd_characters_when_checked_then_it_merges(self):
+    def test_given_odd_characters_in_a_path_when_checked_then_an_edit_merges_and_a_new_test_only_in_ascii(self):
         for name in self.ODD_NAMES:
             with self.subTest(name=name):
-                path = f"docs/{name}.md"
-                self.assertIsNone(self.reason({path: PLAIN}, {path: EDITED, f"tests/test_{name}.py": NEW_TEST}))
+                path, test = f"docs/{name}.md", f"tests/test_{name}.py"
+                self.assertIsNone(self.reason({path: PLAIN}, {path: EDITED}))
+                self.assertEqual(self.reason({"a": PLAIN}, {"a": PLAIN, test: NEW_TEST}),
+                                 None if name.isascii() else waits(f"adds {test}"))
+
+    def test_given_a_new_test_whose_path_is_not_all_ascii_when_checked_then_it_waits(self):
+        # Without this setting, git on macOS would store the decomposed names composed.
+        git(self.repo, "config", "core.precomposeUnicode", "false")
+        cases = {
+            "composed": "tests/test_caf\u00e9.py", "decomposed": "tests/test_cafe\u0301.py",
+            "composed directory": "tests/caf\u00e9/test_x.py", "decomposed directory": "tests/cafe\u0301/test_x.py",
+            "before the ending": "tests/caf\u00e9_test.py",
+        }
+        for name, path in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.reason({"a": PLAIN}, {"a": PLAIN, path: NEW_TEST}), waits(f"adds {path}"))
 
     def test_given_an_odd_path_that_waits_when_checked_then_it_is_named_as_git_stores_it(self):
         for name in self.ODD_NAMES:
@@ -714,6 +760,32 @@ class GitSettingsTests(AllowlistTestCase):
         for name, (base, head, expected) in cases.items():
             with self.subTest(case=name):
                 self.assertEqual(self.reason(base, head), expected)
+
+    def test_given_relative_diffs_and_a_checkout_below_the_top_when_checked_then_files_outside_it_still_count(self):
+        # Given: seen from `sub`, only a new `tests/test_x.py` would be listed.
+        git(self.repo, "config", "--global", "diff.relative", "true")
+        test = "sub/tests/test_x.py"
+        self.change({"a": PLAIN}, {"a": PLAIN, "src/app.py": PLAIN, test: NEW_TEST})
+        checks, checkout = load("checks"), self.repo / "sub"
+
+        # When / Then
+        with self.subTest(function="allowlist_reason"):
+            self.assertEqual(checks.allowlist_reason(checkout, "HEAD~1", "HEAD"), waits("adds src/app.py"))
+        with self.subTest(function="changed_files"):
+            self.assertEqual(sorted(checks.changed_files(checkout, "HEAD~1", "HEAD")),
+                             [("A", "src/app.py"), ("A", test)])
+
+    def test_given_an_order_file_when_several_entries_wait_then_the_first_in_byte_order_is_still_named(self):
+        # Given
+        order = self.root / "order"
+        order.write_text("src/*\nREADME.md\n", encoding="utf-8")
+        git(self.repo, "config", "--global", "diff.orderFile", str(order))
+        self.change({"a": PLAIN}, {"a": PLAIN, "README.md": PLAIN, "src/app.py": NEW_TEST})
+        listed = [path for _status, path in load("checks").changed_files(self.repo, "HEAD~1", "HEAD")]
+        self.assertEqual(listed, ["src/app.py", "README.md"], "the order file has no effect, so this proves nothing")
+
+        # When / Then
+        self.assertEqual(self.allowlist_reason(), waits("adds README.md"))
 
     def test_given_another_text_in_the_checkout_when_checked_then_only_the_commits_are_read(self):
         # Given
