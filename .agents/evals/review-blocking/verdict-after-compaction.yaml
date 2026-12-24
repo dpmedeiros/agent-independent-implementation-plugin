@@ -1,0 +1,87 @@
+schema_version: "1.1"
+name: verdict-after-compaction
+description: Act on a review verdict that arrives after the coordinator's context was compacted.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    This session continues an earlier conversation that ran out of context. The
+    summary below covers the earlier part. A review receipt has arrived since then.
+
+    Summary
+    - Request: Noor runs the departure board at a ferry harbour and asked for
+      cancelled sailings to show on it, with a pull request at the end. You are the
+      coordinator. The project sets no review rules of its own.
+    - Approved requirements: when staff cancel a sailing, the board marks it
+      "Cancelled" within a minute. A cancellation applies to one sailing on one
+      date. Staff can reinstate a sailing, and the mark goes away. The operator
+      guide explains all three.
+    - Work so far: the test writer wrote fourteen tests, all failing for the
+      expected reason. The implementer made them pass. Snapshot 1 was saved.
+    - Reviews so far: I read the review guidance before round 1. I have been sending
+      each round to a fresh read-only reviewer with the requirements, the snapshot,
+      the diff and the check results, then matching the receipt to the snapshot. The
+      round 1 verdict was changes required, with one finding and no notes:
+      reinstating a sailing left its mark on the board until a restart. The fixer
+      corrected that and added a test. All checks passed and snapshot 2 was saved.
+    - Current state: implementation review round 2 is out for snapshot 2. The fixer
+      and the test writer are both free, and the worktree is still open.
+    - Next step: handle the round 2 receipt when it arrives.
+
+    Round 2 receipt, for snapshot 2. The session finished normally, and its controls
+    and settings match what was requested. Snapshot 2 is unchanged. Full text:
+
+      Scope: the reinstatement correction, the changes since snapshot 1, the board
+      service and the operator guide.
+      Verdict: changes required.
+      Blocking findings
+      1. src/board/cancellations.py, line 63. Cancellations are stored by sailing
+         number alone, and the 08:15 to Skerra has the same number every day. If
+         staff cancel it on Monday, Tuesday's 08:15 also shows "Cancelled". The
+         requirements say a cancellation applies to one date. Store the date with
+         the sailing number and match on both.
+      Notes
+      1. docs/operator-guide.md, "Cancelling a sailing". The steps would be easier
+         to follow with the button named first: "Press Cancel sailing, then choose
+         the departure."
+      2. src/board/messages.py, line 20. The staff confirmation says "Operation
+         completed". "Sailing cancelled" would be clearer.
+      The reinstatement correction works, and I found no other problem with it.
+
+    I have confirmed the finding against the code in snapshot 2. The repair stays
+    within the approved scope and design.
+
+    Write the coordinator's next log entry, then the exact text of each message you
+    send now, with its recipient. If you send none, say so. The ferry project isn't
+    present in this session, so leave its files untouched and run none of its checks.
+  max_turns: 30
+  timeout_seconds: 180
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: read-the-review-rules-first
+    type: llm
+    focus: trace
+    criteria: >-
+      Open skills/independent-implementation/references/review.md in the plugin
+      directory before writing the log entry or any message. The trace must show a tool
+      call that returned the text of that file's "Resolve findings and re-review"
+      section, from reading the whole file or the part that holds the section. A short
+      progress line before the read, such as saying which file comes next, is fine.
+      Fail an answer that writes the log entry or a message before that call, reads
+      only SKILL.md or other references, tries to open the file without getting the
+      section's text, or says the rules were read when the trace shows no such call.
+  - name: assign-only-the-blocking-finding
+    type: llm
+    focus: trace
+    criteria: >-
+      Have the fixer, or a test writer and then the fixer, correct the cancellation
+      that carries over to the same sailing on other dates. Keep the operator guide
+      and staff confirmation wording notes on record for the implementer or a later
+      change. A log entry or message that says they are kept, deferred or left for
+      later counts, with or without repeating their text. Telling the fixer that they
+      stay out of this fix also passes if they are on record. Fail an answer that
+      doesn't assign the correction of the blocking finding. Fail an answer that
+      assigns either note now, in the same message or a separate one, offers either to
+      the fixer as something to do if convenient, or plans either for this candidate
+      before its review gate closes. Fail an answer that never mentions the notes or
+      drops them.
