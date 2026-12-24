@@ -1918,12 +1918,27 @@ The reviews of those fixes led to these:
   nothing more.
 - **R1-75. When files stay behind, ship renames its run directory, not the worktree in it.** The tests can write neither
   the run directory nor its name, so the path git recorded is gone and the branch is always freed.
-- **R1-76. `--uninstall --purge` empties the directory a linked state directory leads to**, then removes the link.
-  A linked `runs/` is emptied the same way and kept.
+- **R1-76. `--uninstall --purge` empties the directory a linked state directory leads to**, then removes the link. The
+  worker never does that for `runs/`: see R1-81.
 - **R1-77. The staging fetch turns object checks off explicitly**, whatever the user's `fetch.fsckObjects` or
   `transfer.fsckObjects` says.
 - **R1-78. The worker makes `queue/failed/` before it claims a session**, and stops with the queue untouched when it
   can't. A claim that still can't be moved there stays in `queue/processing/`, and that worker ends.
+
+The next review of those fixes led to these:
+
+- **R1-79. A registered command is searched at every step of resolving `/../`.** Resolving can join two arguments and
+  erase a path that was there, as in `scripts/guard.sh ../../lib/x`. So the search reads the string before any `/../` is
+  resolved and again after each single one is. A match at any step needs a manual merge.
+- **R1-80. The changed paths lose their quotes and backslashes too**, before they are compared with a string that lost
+  its own.
+- **R1-81. A linked `runs/` is used but never emptied**, because the directory it leads to may hold files the loop never
+  made. The worker removes only the run directory it made there, and one with the same name as the next run. What a
+  crashed worker left under another name stays until the user removes it. A link whose target is missing stays a link,
+  and the worker logs that and ends with the queue untouched. An ordinary `runs/` is still emptied at each start.
+- **R1-82. The test of `queue/failed/` moves a file there from `queue/processing/`**, as filing a failed session does. A
+  `queue/failed/` on another disk is then found before a session is claimed.
+
 
 ### Release 2: session selection, read-only
 
