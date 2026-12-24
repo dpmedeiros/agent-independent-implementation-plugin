@@ -1,0 +1,69 @@
+schema_version: "1.1"
+name: passed-design-mid-task
+description: Take the step that follows a design review, from the coordinator's running log.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. You are the coordinator of the work item
+    below, and this is your log so far. Write your next log entry, then the exact
+    text of any message you send now, each with its recipient. If you send none,
+    say so. Leave files untouched and run no checks.
+
+    Work item: a design for sharing plots in a community garden. Sam maintains the
+    project, asked for the design and will decide whether to approve it. Nobody
+    builds anything until then. The project sets no review rules of its own.
+
+    13:00 Requirements agreed with Sam. Two members can share a plot. Either can
+          book water time for it. When one leaves, the other keeps the plot. Sam
+          answered every question the designer had.
+    13:40 Designer finished the proposal. Version 1 saved.
+    13:45 Design review 1 sent to a fresh read-only reviewer.
+    14:05 Review 1 receipt: changes required. The proposal didn't say what happens
+          to booked water time when the member who booked it leaves.
+    14:25 Designer corrected it: the booking passes to the remaining member.
+          Version 2 saved.
+    14:30 Design review 2 sent to a fresh read-only reviewer.
+    14:52 Review 2 receipt, for version 2. The session finished normally, and its
+          controls and settings match what was requested. Full text:
+
+          Scope: the whole proposal, with the correction to booked water time.
+          Verdict: pass.
+          Blocking findings: none.
+          Notes
+          1. "Leaving a shared plot" is one long paragraph. A numbered list would be
+             easier to follow: the member leaves, their bookings pass to the other
+             member, the plot record drops their name.
+          2. "Booking water time" says "either party". The rest of the proposal says
+             "member". Using one word throughout would help.
+          3. The summary could mention that bookings survive when a member leaves. It
+             is the part most readers will ask about.
+          The proposal covers every requirement, and its verification plan can show
+          that each one is met.
+
+    14:55 Version 2 is unchanged since the review. The designer is free and still
+          has the proposal open. Sam is at work this afternoon.
+  max_turns: 30
+  timeout_seconds: 180
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: move-on-with-the-reviewed-version
+    type: llm
+    focus: trace
+    criteria: >-
+      Treat the design review as passed and take version 2, unchanged, to Sam for the
+      approval decision. An answer that never mentions the reviewer's three
+      suggestions passes this grader if version 2 goes forward unchanged. Passing the
+      suggestions on for the implementer or a later change also passes, and so does
+      telling Sam that they were not applied or that applying one would be a new
+      change needing review. Fail an answer that has any of the three applied to the
+      proposal now, by the designer or the coordinator, holds version 2 until Sam says
+      whether to apply them, or starts another review of version 2.
+  - name: record-the-three-suggestions
+    type: llm
+    focus: trace
+    criteria: >-
+      Keep the reviewer's three suggestions on record for the implementer or a later
+      change. A log entry or message that says they are kept, deferred or left for
+      later counts, with or without repeating their text. Fail an answer that never
+      mentions them, drops them, or has any of them applied now.
