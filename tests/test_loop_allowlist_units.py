@@ -81,7 +81,7 @@ def commit_tree(repo, files):
 def git_raw_answering(matches, returncode, stdout=b""):
     """Stand in for git in the commands `matches` picks, and run every other one.
 
-    The checks run git through common.git_within (R3-39); common.git_raw is what they used before."""
+    The checks run git through common.git_within (R3-20); common.git_raw is what they used before."""
     message = b"fatal: sample failure\n"
 
     def standing_in_for(name):

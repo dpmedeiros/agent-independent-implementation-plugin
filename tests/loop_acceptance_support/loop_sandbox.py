@@ -47,13 +47,15 @@ root, patches, script, *arguments = sys.argv[1:]
 sys.path.insert(0, root)
 for module, name, kind, value in json.loads(patches):
     setattr(importlib.import_module(module), name, pathlib.Path(value) if kind == "path" else value)
-from loop import improve, worker
-sys.exit(worker.main() if script.endswith("worker.py") else improve.main(arguments))
+name = pathlib.Path(script).stem
+if name not in ("improve", "install"):
+    sys.exit(f"patched_command runs improve.py or install.py, not {script}")
+sys.exit(importlib.import_module(f"loop.{name}").main(arguments))
 """
 
 
 def patched_command(patches, script, *arguments):
-    """The command that runs improve.py or worker.py with some module attributes replaced: {"loop.checks.NAME": value},
+    """The command that runs improve.py or install.py with some module attributes replaced: {"loop.checks.NAME": value},
     where a value is a number or a Path."""
     entries = [(*name.rsplit(".", 1), "path" if isinstance(value, Path) else "number",
                 str(value) if isinstance(value, Path) else value) for name, value in patches.items()]
@@ -64,7 +66,7 @@ def install_git_call_logger(sandbox):
     """Replace the sandbox git with one that records each call's arguments, cwd and environment.
 
     Return the environment it needs and the log. The variable's name doesn't start with GIT_, because a loop process
-    drops the GIT_* variables it doesn't know (R3-21's rule 1)."""
+    drops the GIT_* variables it doesn't know (R3-15)."""
     logger = sandbox.root / "git_call_logger.py"
     logger.write_text(GIT_CALL_LOGGER, encoding="utf-8")
     log = sandbox.root / "git-calls.jsonl"
@@ -89,6 +91,7 @@ class Sandbox:
         self.remotes = self.root / "remotes"
         self.gh_log = self.root / "gh-calls.jsonl"
         self.claude_record = self.root / "claude-runs.jsonl"
+        self.systemctl_log = self.root / "systemctl-calls.jsonl"
         for directory in (self.home, self.state_home, self.bin, self.remotes, self.root / "xdg-config"):
             directory.mkdir(parents=True)
         self.write_git_identity()
@@ -149,6 +152,9 @@ class Sandbox:
             "STUB_SANDBOX_LOG": str(self.root / "sandbox-calls.jsonl"),
             # Nothing here may reach the real github.com: an https URL that no insteadOf rule rewrites fails at once.
             "HTTPS_PROXY": UNREACHABLE_PROXY,
+            # Nor may anything here reach the computer's own service manager.
+            "IMPROVEMENT_LOOP_SYSTEMCTL": shlex.join([sys.executable, str(SUPPORT / "stub_systemctl.py")]),
+            "STUB_SYSTEMCTL_LOG": str(self.systemctl_log),
             "IMPROVEMENT_LOOP_SPAWN": "0",
             # A59's test-only permission: the sandbox state lives under $TMPDIR, which real installs refuse.
             "IMPROVEMENT_LOOP_ALLOW_TEMP_STATE": "1",
@@ -191,6 +197,10 @@ class Sandbox:
 
     def claude_runs(self):
         return read_json_lines(self.claude_record)
+
+    def systemctl_calls(self):
+        """Each systemctl call: its `argv`, and the unit `files` that were there when it began (stub_systemctl.py)."""
+        return read_json_lines(self.systemctl_log)
 
     def snapshot(self, directory):
         """Return every file under a directory with its bytes, for comparing before and after."""

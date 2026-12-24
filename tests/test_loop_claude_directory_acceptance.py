@@ -1,7 +1,7 @@
-"""Tests for the Claude directory the loop trusts, and for the login its review agent may not read (Release 3a).
+"""Tests for the Claude directory the loop trusts, and for the login its review agent may not read (Release 3).
 
-Most run `improve`, the worker, `install.py` or the SessionStart hook as subprocesses; the unit tests call only
-functions whose signatures R3-33 gives. The requirements are section 14's Release 3 choices in
+Most run `improve`, `install.py` or the SessionStart hook as subprocesses; the unit tests call only functions that
+"Interfaces for Release 3" gives. The requirements are section 14's Release 3 choices in
 docs/design/improvement-loop-redesign.md; R3-n names one of them, and A-n a row of its acceptance table.
 """
 
@@ -27,12 +27,13 @@ from test_loop_sessions_acceptance import WOULD_REVIEW  # noqa: E402
 from test_loop_shared_repo_acceptance import ReviewedSessionsTestCase  # noqa: E402
 from test_loop_units import isolated_environment, load, make_temp_dir, values_after  # noqa: E402
 
-MISMATCH_CODE = "claude-dir-mismatch"
 HOOK_MISMATCH = ("the loop reads sessions from another Claude Code directory than this one - to have this one's "
-                 "reviewed, rerun install.py with this session's CLAUDE_CONFIG_DIR")
-CONSENT = ("After a Claude Code session with at least two user turns ends, a background Claude session reviews it, and "
-           "improve review reviews your other sessions when you run it. Reviews use your tokens. Nothing is pushed "
-           "until you run improve ship in your own terminal.")
+                 "reviewed, ask Claude in a new session that uses this CLAUDE_CONFIG_DIR to set up the improvement "
+                 "loop again")
+CONSENT = ("If you install the timer, every 15 minutes it starts a background Claude session to review each Claude "
+           "Code session you have left for two hours whose repos got commits, at most 2 each time and 10 a day. "
+           "Without the timer, reviews run only when you run improve review. Reviews use your tokens. Nothing is "
+           "pushed until you run improve ship.")
 SETUP_SKILL = PLUGIN_ROOT / "claude" / "skills" / "improvement-loop-setup" / "SKILL.md"
 
 
@@ -46,9 +47,9 @@ def hook_start():
 
 
 class ReviewDirectoryTests(ReviewedSessionsTestCase):
-    """A15: every review path reads sessions from, and starts claude with, the directory the installer recorded."""
+    """A22: every review path reads sessions from, and starts claude with, the directory the installer recorded."""
 
-    PATHS = ("review", "review <session>", "queue")
+    PATHS = ("review", "review <session>")
 
     def setUp(self):
         super().setUp()
@@ -60,7 +61,7 @@ class ReviewDirectoryTests(ReviewedSessionsTestCase):
         self.sessions = {name: self.saved_session(self.api, claude_dir=folder) for name, folder in {
             "recorded": self.recorded, "seen": self.seen, "inherited": self.inherited, "home": self.claude_dir,
         }.items()}
-        # A repo's settings might set both of these (R3-6), so neither may decide anything.
+        # A repo's settings might set both of these (R3-1), so neither may decide anything.
         (self.sandbox.state / "claude_config_dir").write_text(f"{self.seen}\n", encoding="utf-8")
         self.variables = {"CLAUDE_CONFIG_DIR": str(self.inherited)}
 
@@ -71,13 +72,10 @@ class ReviewDirectoryTests(ReviewedSessionsTestCase):
             path.write_text(content, encoding="utf-8")
 
     def run_path(self, path, session):
-        """Start a review of the session in one of the three ways, and return the claude run it made."""
+        """Start a review of the session in one of the two ways, and return the claude run it made."""
         before = len(self.sandbox.claude_runs())
-        if path == "queue":
-            self.drain(session, **self.variables)
-        else:
-            arguments = [session.session_id] if path == "review <session>" else []
-            self.assertSucceeded(self.review(*arguments, sessions=self.sessions.values(), **self.variables))
+        arguments = [session.session_id] if path == "review <session>" else []
+        self.assertSucceeded(self.review(*arguments, sessions=self.sessions.values(), **self.variables))
         runs = self.sandbox.claude_runs()[before:]
         self.assertEqual([entry["session"] for entry in runs], [session.session_id])
         return runs[0]
@@ -114,7 +112,7 @@ class ReviewDirectoryTests(ReviewedSessionsTestCase):
 
 
 class ClaudeDirectoryUnitTests(unittest.TestCase):
-    """A15: sessions.claude_directory(state) -> Path and common.claude_environment(state, base) -> dict."""
+    """A22: sessions.claude_directory(state) -> Path and common.claude_environment(state, base) -> dict."""
 
     def setUp(self):
         self.root = make_temp_dir(self)
@@ -145,82 +143,6 @@ class ClaudeDirectoryUnitTests(unittest.TestCase):
                 self.assertEqual(environment.get("CLAUDE_CONFIG_DIR"), str(chosen) if expected == chosen else None)
 
 
-class ListedMismatchTests(LoopCommandTestCase):
-    """A16: `status.json` and `improve` report a directory a session used that isn't the loop's (R3-7)."""
-
-    def setUp(self):
-        super().setUp()
-        self.enable_loop()
-        self.ours, self.other = self.sandbox.root / "claude-ours", self.sandbox.root / "claude-other"
-        self.home = self.sandbox.home / ".claude"
-        for directory in (self.ours, self.other, self.home):
-            directory.mkdir()
-        self.link = self.sandbox.root / "claude-link"
-        self.link.symlink_to(self.ours, target_is_directory=True)
-
-    def write(self, name, value):
-        path = self.sandbox.state / name
-        path.unlink(missing_ok=True)
-        if value is not None:
-            path.write_text(f"{value}\n", encoding="utf-8")
-
-    def listed(self):
-        """What `improve` prints, and status.json's text."""
-        result = self.run_command("loop/improve.py")
-        self.assertSucceeded(result)
-        return plain(result.stdout), (self.sandbox.state / "status.json").read_text(encoding="utf-8")
-
-    @staticmethod
-    def message(seen, directory):
-        return (f"A Claude Code session used {seen}, but the loop reads sessions from {directory}. If {seen} is where "
-                "your sessions are, rerun install.py with CLAUDE_CONFIG_DIR set to it.")
-
-    def test_given_the_directory_a_session_used_when_listed_then_only_another_one_is_reported(self):
-        cases = {
-            "another": (self.ours, self.other, (self.other, self.ours)),
-            "the same": (self.ours, self.ours, None),
-            "a link to the same": (self.ours, self.link, None),
-            "both links": (self.link, self.ours, None),
-            "no session yet": (self.ours, None, None),
-            "home, where another is recorded": (self.ours, "", (self.home, self.ours)),
-            "another, where home is recorded": ("", self.other, (self.other, self.home)),
-            "home for both": ("", "", None),
-            "home by its path": ("", self.home, None),
-            "another, before install.py ran again": (None, self.other, (self.other, self.home)),
-        }
-        for name, (recorded, seen, reported) in cases.items():
-            with self.subTest(case=name):
-                # Given
-                self.write("claude_dir", recorded)
-                self.write("claude_config_dir", seen)
-
-                # When
-                output, status = self.listed()
-
-                # Then
-                codes = json.loads(status)["warnings"]["messages"]
-                self.assertEqual(MISMATCH_CODE in codes, reported is not None)
-                if reported:
-                    self.assertIn(self.message(*reported), output)
-                    self.assertNotIn(str(seen or self.home), status)
-                else:
-                    self.assertNotIn("A Claude Code session used", output)
-
-    def test_given_a_directory_named_with_control_characters_when_listed_then_none_of_them_is_printed(self):
-        # Given
-        self.write("claude_dir", self.ours)
-        self.write("claude_config_dir", f"{self.sandbox.root}/odd\x1b[31m\u202ename")
-
-        # When
-        output, status = self.listed()
-
-        # Then
-        self.assertIn("A Claude Code session used", output)
-        for character in ("\x1b", "\u202e"):
-            self.assertNotIn(character, output)
-        self.assertNotIn("odd", status)
-
-
 class HookTestCase(LoopCommandTestCase):
     def setUp(self):
         super().setUp()
@@ -244,7 +166,7 @@ class HookTestCase(LoopCommandTestCase):
 
 
 class HookMismatchTests(HookTestCase):
-    """A16: the hook compares this session's directory with the loop's itself (R3-7)."""
+    """A23: the hook compares this session's directory with the loop's itself (R3-1)."""
 
     def setUp(self):
         super().setUp()
@@ -288,6 +210,7 @@ class HookMismatchTests(HookTestCase):
                 self.assertIn(counts, message)
                 self.assertEqual(HOOK_MISMATCH in message, differs, message)
                 self.assertNotIn(str(self.sandbox.root), message)
+                self.assertFalse((self.sandbox.state / "claude_config_dir").exists(), "the directory was recorded")
 
     def test_given_no_status_or_an_older_recorded_plugin_when_a_session_starts_then_the_text_still_shows(self):
         # Given
@@ -328,7 +251,7 @@ class HookMismatchTests(HookTestCase):
 
 
 class HookRootTests(HookTestCase):
-    """A17: the hook records the root of the copy that runs, under the directory the installer recorded (R3-8)."""
+    """A23: the hook records the root of the copy that runs, under the directory the installer recorded (R3-1)."""
 
     def setUp(self):
         super().setUp()
@@ -406,7 +329,7 @@ class HookRootTests(HookTestCase):
 
 
 class InstallDirectoryTests(InstallTestCase):
-    """A18: install.py records its own Claude directory and shows it, with 3a's consent text."""
+    """A22: install.py records its own Claude directory and shows it, with Release 3's consent text."""
 
     def setUp(self):
         super().setUp()
@@ -466,13 +389,12 @@ class InstallDirectoryTests(InstallTestCase):
         step = SETUP_SKILL.read_text(encoding="utf-8").split("\n2. ")[1].split("\n3. ")[0]
 
         # Then
-        self.assertIn(f"Installing turns this on: {CONSENT}", shown)
+        self.assertIn(CONSENT, shown)
         self.assertIn(CONSENT, plain(step))
 
-
 class LoginRulesTests(unittest.TestCase):
-    """A19: worker.claude_arguments(prompt, run_dir, model, marketplace_name, claude_directory, home) -> list[str]
-    keeps the review agent from Claude Code's own login (R3-25)."""
+    """A24: worker.claude_arguments(prompt, run_dir, model, marketplace_name, claude_directory, home) -> list[str]
+    keeps the review agent from Claude Code's own login (R3-14)."""
 
     def setUp(self):
         self.root = make_temp_dir(self).resolve()
@@ -492,7 +414,7 @@ class LoginRulesTests(unittest.TestCase):
 
     @staticmethod
     def default_login(home):
-        """R3-25: the files of a login under the default directory, denied whatever the Claude directory is."""
+        """R3-14: the files of a login under the default directory, denied whatever the Claude directory is."""
         return home / ".claude" / ".credentials.json", home / ".claude.json"
 
     @staticmethod
@@ -539,7 +461,7 @@ class LoginRulesTests(unittest.TestCase):
         return [f"Read(//{str(path).lstrip('/')})" for path in paths]
 
     def test_given_linked_credential_folders_when_arguments_are_built_then_each_is_denied_as_written_and_resolved(self):
-        """A42."""
+        """R3-14."""
         # Given
         keys, settings = self.root / "disk" / "keys", self.root / "disk" / "settings"
         for target, link in ((keys, ".ssh"), (settings, ".config")):
@@ -554,7 +476,7 @@ class LoginRulesTests(unittest.TestCase):
             self.claude / ".credentials.json", self.claude / ".claude.json", *self.default_login(self.home)))
 
     def test_given_a_linked_folder_or_file_below_a_linked_one_when_arguments_are_built_then_its_end_is_denied(self):
-        """A42: `.config/gh` itself, `.aws` and the plain credential files."""
+        """`.config/gh` itself, `.aws` and the plain credential files."""
         # Given
         disk = self.root / "disk"
         (disk / "gh").mkdir(parents=True)
@@ -573,7 +495,7 @@ class LoginRulesTests(unittest.TestCase):
             self.claude / ".credentials.json", self.claude / ".claude.json", *self.default_login(self.home)))
 
     def test_given_the_default_directory_when_arguments_are_built_then_no_rule_appears_twice(self):
-        """A42, also with the default directory a link, whose target `<claude dir>` then names."""
+        """Also with the default directory a link, whose target `<claude dir>` then names."""
         for name, linked in (("ordinary", False), ("linked", True)):
             with self.subTest(directory=name):
                 # Given

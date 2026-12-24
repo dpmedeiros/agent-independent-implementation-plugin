@@ -1,7 +1,7 @@
 """Black-box regressions for the improvement loop when something goes wrong part way: a note that can't be applied, refs
 git refuses to change, a dismissal in the middle of a ship, one bad repo or ref, and state files nobody can use.
 
-They run the loop's commands and its worker as subprocesses, like tests/test_loop_items_acceptance.py. R1-n names a
+They run the loop's commands as subprocesses, like tests/test_loop_items_acceptance.py. R1-n names a
 choice in section 14 of docs/design/improvement-loop-redesign.md.
 """
 
@@ -20,11 +20,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import PLUGIN_ROOT, REAL_GIT, read_json_lines, write_executable  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    BRANCH, HOOK_START, IMPROVE, PLUGIN, WORKER, calls_named, item_document, lock_is_free, loop_branch, process_alive,
-    session_id, status_document, status_items, stop_process, wait_until, write_state, write_status,
+    BRANCH, HOOK_START, IMPROVE, PLUGIN, calls_named, item_document, lock_is_free, loop_branch, session_id,
+    status_document, status_items, stop_process, wait_until, write_state, write_status,
 )
 from test_loop_items_acceptance import (  # noqa: E402
-    AGENT_CHANGE, FOUND_OUTSIDE, OTHER_PLUGIN, S1, S2, SPAWN_LOG_HOOK, ReviewTestCase, commit, finding,
+    AGENT_CHANGE, FOUND_OUTSIDE, OTHER_PLUGIN, S1, S2, ReviewTestCase, commit, finding,
 )
 
 UNREACHABLE_PATH_HOOK = Path(__file__).resolve().parent / "loop_acceptance_support" / "unreachable_path"
@@ -38,20 +38,6 @@ DROP_ITEM_STATE = (
     "import json, sys; path = sys.argv[1]; document = json.load(open(path)); del document['items']['1']['state']; "
     "json.dump(document, open(path, 'w'))"
 )
-# Loaded by Python at its start: a rename from queue/processing/ to queue/failed/ fails as between two disks.
-RENAMES_TO_FAILED_CROSS_DISKS = """
-import errno, os
-from pathlib import Path
-
-def between_disks(rename):
-    def renamed(source, target, **options):
-        if (Path(source).parent.name, Path(target).parent.name) == ("processing", "failed"):
-            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), str(source), None, str(target))
-        return rename(source, target, **options)
-    return renamed
-
-os.rename, os.replace = between_disks(os.rename), between_disks(os.replace)
-"""
 # Dismisses item 1 at the last moment ship holds the run lock, after its last sweep.
 SHIP_DISMISSED_BEFORE_THE_LOCK_IS_FREE = """
 import subprocess, sys
@@ -72,16 +58,19 @@ sys.exit(improve.main(["ship"]))
 
 
 class RecoveryTestCase(ReviewTestCase):
-    def queue_files(self):
-        """Every queued session file, by its path under queue/."""
-        queue = self.sandbox.state / "queue"
-        return {str(path.relative_to(queue)) for path in queue.rglob("*.json")}
 
     def sessions_run(self):
         return [entry["session"] for entry in self.sandbox.claude_runs()]
 
     def noted_sessions(self):
         return [note["session"] for note in read_json_lines(self.sandbox.state / "notes.jsonl")]
+
+    def assertReviewRefused(self, result, message, ran=(), code=2):
+        """`improve review` said this and exited, and no session but these had an agent or a note."""
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        self.assertIn(message, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual((self.sessions_run(), self.noted_sessions()), (list(ran), list(ran)))
 
     def ref(self, branch, name=PLUGIN):
         return fixtures.quarantine_ref(name, branch)
@@ -136,19 +125,19 @@ class FailedApplicationTests(RecoveryTestCase):
         self.status()
 
     def review_while_broken(self, note, commits, break_state, repair):
-        """Review session s1, with the state broken from the end of the agent's work until the worker ends."""
-        worker, release = self.start_gated_review(S1, note, commits)
+        """Review session s1, with the state broken from the end of the agent's work until the review ends."""
+        review, release = self.start_gated_review(S1, note, commits)
         break_state()
         try:
             release()
-            self.finish(worker)
+            result = self.finish(review)
         finally:
             repair()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
     def assertFailedOnceAndFixKept(self):
-        """The next worker doesn't run s1 again, and the fix it prepared is listed."""
+        """Session s1 has its note, the next session is reviewed, and the fix s1 prepared is listed."""
         self.assertEqual(self.noted_sessions(), [S1])
-        self.assertEqual(self.queue_files(), {f"failed/{S1}.json"})
         self.review(S2, CLEAN)
         self.assertEqual(self.sessions_run(), [S1, S2])
         self.assertEqual(self.noted_sessions(), [S1, S2])
@@ -215,7 +204,6 @@ class FailedApplicationTests(RecoveryTestCase):
 
         # Then
         self.assertEqual(self.noted_sessions(), [S1])
-        self.assertEqual(self.queue_files(), {f"failed/{S1}.json"})
         self.assertEqual(self.quarantined(), {self.ref(BRANCH): existing})
         self.status()
         self.assertEqual(self.items(), {"1": before})
@@ -233,30 +221,26 @@ class FailedApplicationTests(RecoveryTestCase):
         # Then
         self.assertEqual(self.sessions_run(), [S1, S2])
         self.assertEqual(self.noted_sessions(), [S1, S2])
-        self.assertEqual(self.queue_files(), set())
         self.assertEqual(self.quarantined(), {self.ref(BRANCH): self.committed(BRANCH)})
         self.assertItem(self.only_listed_item(), label="approval", state="waiting", sessions=[S1])
         self.assertIn("The cause to keep.", self.item(1)["summary"])
 
-    def test_given_published_json_that_does_not_parse_when_first_loaded_then_the_worker_runs_no_claude(self):
+    def test_given_published_json_that_does_not_parse_when_first_loaded_then_no_review_starts(self):
         """R1-34: a first load would number items without knowing which fixes were published."""
         # Given
         for name in ("state.json", "status.json"):
             self.state_file(name).unlink()
         published = fixtures.published_file(self.sandbox)
         published.write_text("{broken", encoding="utf-8")
-        self.queue_session(S1)
-        environment = self.review_environment(S1, self.fix("The cause to keep."), [commit(BRANCH)])
+        self.add_session(S1, self.repo)
 
         # When
-        self.assertSucceeded(self.run_command(WORKER, env=self.sandbox.env(**environment)))
+        result = self.review_command(S1)
 
         # Then
-        self.assertEqual(self.sessions_run(), [])
-        self.assertEqual(self.queue_files(), {f"{S1}.json"})
-        self.assertIn("published.json", self.state_file("logs/worker.log").read_text(encoding="utf-8"))
+        self.assertReviewRefused(result, "published.json does not parse; fix or move it away")
         published.unlink()
-        self.assertSucceeded(self.run_command(WORKER, env=self.sandbox.env(**environment)))
+        self.review(S1, self.fix("The cause to keep."), [commit(BRANCH)])
         self.assertEqual(self.sessions_run(), [S1])
         self.assertIn("The cause to keep.", self.item(1)["summary"])
 
@@ -271,11 +255,11 @@ class DismissedFixTests(RecoveryTestCase):
 
     def review_during_dismissal(self, note, commits=(), lock=False):
         """Dismiss item 1 while s1 is reviewed, so no sweep has deleted its ref when the note is applied."""
-        worker, release = self.start_gated_review(S1, note, commits)
+        review, release = self.start_gated_review(S1, note, commits)
         self.dismiss(1, "wrong fix")
         ref_lock = self.lock_ref(BRANCH) if lock else None
         release()
-        self.assertSucceeded(self.finish(worker))
+        self.assertSucceeded(self.finish(review))
         return ref_lock
 
     def assertStaysDismissed(self, ref_lock):
@@ -389,7 +373,7 @@ class DismissedFixTests(RecoveryTestCase):
         """R1-38: a ref that can't be read isn't a ref that is gone."""
         # Given
         main, pin = fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"), self.pinned_sha()
-        worker, release = self.start_gated_review(
+        review, release = self.start_gated_review(
             S1, self.noted(finding("It came back.", target=str(self.repo), same_as=1)))
         self.dismiss(1, "wrong fix")
         away = self.repo.with_name("away")
@@ -398,7 +382,7 @@ class DismissedFixTests(RecoveryTestCase):
         self.repo.rename(away)
         try:
             release()
-            self.assertSucceeded(self.finish(worker))
+            self.assertSucceeded(self.finish(review))
         finally:
             away.rename(self.repo)
 
@@ -413,7 +397,7 @@ class DismissedFixTests(RecoveryTestCase):
 
 
 class UnparseablePublishedTests(RecoveryTestCase):
-    """R1-39: while published.json doesn't parse, the worker runs nothing and ship neither ships nor replaces it."""
+    """R1-39: while published.json doesn't parse, no review starts and ship neither ships nor replaces it."""
 
     BROKEN = '{"other-plugin/auto-improve/x": {"branch": "auto-improve/x"},}'
 
@@ -427,56 +411,39 @@ class UnparseablePublishedTests(RecoveryTestCase):
     def assertBrokenFileKept(self):
         self.assertEqual(self.published.read_text(encoding="utf-8"), self.BROKEN)
 
-    def queue_two_sessions(self):
-        """Queue s1 and s2. Return the environment in which each one's agent reports a finding."""
-        self.queue_session(S1)
-        self.queue_session(S2, queued_at="2026-01-03T03:04:05+00:00")
-        notes = {session: [{"session": session, **self.noted(finding(f"Cause {session}.", target=str(self.repo)))}]
-                 for session in (S1, S2)}
-        return self.review_environment(S1, None, STUB_CLAUDE_NOTE=json.dumps(notes))
-
-    def run_worker(self, environment):
-        self.assertSucceeded(self.run_command(WORKER, env=self.sandbox.env(**environment)))
-
-    def test_given_items_and_a_broken_file_when_the_worker_runs_then_the_queue_waits_until_it_is_repaired(self):
+    def test_given_items_and_a_broken_file_when_reviewed_then_no_review_starts_until_it_is_repaired(self):
         # Given
         self.prepared_branch()
         self.status()
         items = self.items()
-        environment = self.queue_two_sessions()
+        self.add_session(S1, self.repo)
         self.break_published()
 
         # When
-        self.run_worker(environment)
+        result = self.review_command(S1)
 
         # Then
-        self.assertEqual(self.sessions_run(), [])
-        self.assertEqual(self.queue_files(), {f"{S1}.json", f"{S2}.json"})
+        self.assertReviewRefused(result, "published.json does not parse; fix or move it away")
         self.assertEqual(self.items(), items)
         self.assertBrokenFileKept()
-        self.assertIn("published.json", self.state_file("logs/worker.log").read_text(encoding="utf-8"))
         self.published.unlink()
-        self.run_worker(environment)
-        self.assertEqual(self.sessions_run(), [S1, S2])
-        self.assertEqual(self.queue_files(), set())
+        self.assertSucceeded(self.review_command(S1))
 
-    def test_given_a_file_that_breaks_during_a_session_when_it_ends_then_the_next_session_waits(self):
+    def test_given_a_file_that_breaks_during_a_review_when_it_ends_then_no_other_review_starts(self):
         # Given
         self.status()
-        environment = self.queue_two_sessions()
-        gate = {name: str(self.sandbox.root / f"gate.{name}") for name in ("ready", "release")}
-        worker = self.start(WORKER, **environment, STUB_CLAUDE_GATE=json.dumps({**gate, "on": S1}))
-        self.addCleanup(self.stop_agent_of, worker)
-        self.assertTrue(wait_until(Path(gate["ready"]).exists, 20), "the agent did not start")
+        review, release = self.start_gated_review(S1, self.noted(finding(target=str(self.repo))))
+        self.add_session(S2, self.repo)
 
         # When
         self.break_published()
-        Path(gate["release"]).touch()
-        self.assertSucceeded(self.finish(worker))
+        release()
+        first = self.finish(review)
+        second = self.review_command(S2)
 
         # Then
-        self.assertEqual(self.sessions_run(), [S1])
-        self.assertEqual(self.queue_files(), {f"failed/{S1}.json", f"{S2}.json"})
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
+        self.assertReviewRefused(second, "published.json does not parse; fix or move it away", ran=[S1])
         self.assertBrokenFileKept()
 
     def assertCannotShip(self, result):
@@ -580,7 +547,6 @@ class DismissedPublishedFixTests(RecoveryTestCase):
         self.assertEqual(self.sandbox.prs(), [])
         self.assertEqual(self.item(1)["state"], "dismissed")
 
-
     def test_given_a_dismissed_fix_whose_push_never_arrived_when_shipped_then_it_is_skipped(self):
         """R1-30: the dismissal is the outcome, not a failed read of the ref it deleted."""
         # Given what a ship that was stopped before its push left.
@@ -645,18 +611,17 @@ class ReusedBranchNameTests(RecoveryTestCase):
         # Given
         path = self.state_file("config.toml")
         config = path.read_text(encoding="utf-8")
-        worker, release = self.start_gated_review(S1, self.other_fix(), [commit(BRANCH, self.OTHER_FILES)])
+        review, release = self.start_gated_review(S1, self.other_fix(), [commit(BRANCH, self.OTHER_FILES)])
 
         # When
         path.write_text(config + "\nmodel = \n", encoding="utf-8")
         try:
             release()
-            self.finish(worker)
+            self.finish(review)
         finally:
             path.write_text(config, encoding="utf-8")
 
         # Then
-        self.assertEqual(self.queue_files(), {f"failed/{S1}.json"})
         self.assertEqual(self.quarantined(), {})
         self.assertNoStagingRefs()
         self.assertDismissedFixNeverShips()
@@ -745,7 +710,7 @@ class DismissedNameTests(RecoveryTestCase):
 
 
 class BlockedImportTests(RecoveryTestCase):
-    """R1-60: a file in the agent's clone that never ends can't stop the worker."""
+    """R1-60: a file in the agent's clone that never ends can't stop the loop."""
 
     HUNG_SECONDS = 10
 
@@ -761,56 +726,49 @@ class BlockedImportTests(RecoveryTestCase):
             stop_process(pid)
 
     def assertImportGivesUp(self, relative):
-        """Review s1, whose clone holds a FIFO in place of a file git reads, with s2 queued behind it."""
+        """Review s1, whose clone holds a FIFO in place of a file git reads, then s2."""
         # Given
         self.status()
-        self.queue_session(S1)
-        self.queue_session(S2, queued_at="2026-01-03T03:04:05+00:00")
-        note = {"session": S1, **self.changed(finding("The cause to keep.", target=str(self.repo), branch=BRANCH))}
-        notes = {S1: [note], S2: [{"session": S2, **CLEAN}]}
-        gate = {name: str(self.sandbox.root / f"gate.{name}") for name in ("ready", "release")}
         self.addCleanup(self.stop_git)
-        worker = self.start(WORKER, **self.review_environment(
-            S1, None, [commit(BRANCH, session=S1)], STUB_CLAUDE_NOTE=json.dumps(notes),
-            STUB_CLAUDE_GATE=json.dumps({**gate, "on": S1}), IMPROVEMENT_LOOP_IMPORT_TIMEOUT="1"))
-        self.addCleanup(self.stop_agent_of, worker)
-        self.assertTrue(wait_until(Path(gate["ready"]).exists, 20), "the agent did not start")
+        review, release = self.start_gated_review(
+            S1, self.changed(finding("The cause to keep.", target=str(self.repo), branch=BRANCH)), [commit(BRANCH)],
+            IMPROVEMENT_LOOP_IMPORT_TIMEOUT="1")
         (clone,) = self.sandbox.claude_runs()[0]["clones"]
         path = Path(clone) / ".git" / relative
         path.unlink(missing_ok=True)
         os.mkfifo(path)
 
         # When
-        Path(gate["release"]).touch()
+        release()
         try:
-            worker.communicate(timeout=self.HUNG_SECONDS)
+            _, errors = review.communicate(timeout=self.HUNG_SECONDS)
         except subprocess.TimeoutExpired:
-            self.fail(f"the worker still waits for the import after {self.HUNG_SECONDS} seconds")
+            self.fail(f"the review still waits for the import after {self.HUNG_SECONDS} seconds")
 
         # Then
-        self.assertEqual(worker.returncode, 0)
+        self.assertIn(review.returncode, (0, 1), errors)
+        self.assertNotIn("Traceback", errors)
         self.assertTrue(wait_until(lambda: not self.git_processes(), 5), "a git process was left running")
-        self.assertEqual(self.sessions_run(), [S1, S2])
+        self.review(S2, CLEAN)
         self.assertEqual(self.noted_sessions(), [S1, S2])
-        self.assertEqual(self.queue_files() - {f"failed/{S1}.json"}, set())
         self.assertEqual(self.quarantined(), {})
         self.assertNoStagingRefs()
 
-    def test_given_a_head_file_that_never_ends_when_reviewed_then_the_import_fails_and_the_queue_moves_on(self):
+    def test_given_a_head_file_that_never_ends_when_reviewed_then_the_import_gives_up(self):
         self.assertImportGivesUp("HEAD")
 
-    def test_given_a_config_file_that_never_ends_when_reviewed_then_the_import_fails_and_the_queue_moves_on(self):
+    def test_given_a_config_file_that_never_ends_when_reviewed_then_the_import_gives_up(self):
         self.assertImportGivesUp("config")
 
-    def test_given_packed_refs_that_never_end_when_reviewed_then_the_import_fails_and_the_queue_moves_on(self):
+    def test_given_packed_refs_that_never_end_when_reviewed_then_the_import_gives_up(self):
         self.assertImportGivesUp("packed-refs")
 
-    def test_given_a_branch_file_that_never_ends_when_reviewed_then_the_import_fails_and_the_queue_moves_on(self):
+    def test_given_a_branch_file_that_never_ends_when_reviewed_then_the_import_gives_up(self):
         self.assertImportGivesUp(f"refs/heads/{BRANCH}")
 
 
 class FailedSessionTests(RecoveryTestCase):
-    """R1-66: one session never holds up the queue."""
+    """R1-66: one session never holds up the others."""
 
     def setUp(self):
         super().setUp()
@@ -821,48 +779,38 @@ class FailedSessionTests(RecoveryTestCase):
         for command in (["chmod", "-R", "u+rwX"], ["rm", "-rf"]):
             subprocess.run([*command, str(self.runs)], capture_output=True, timeout=60)
 
-    def run_worker(self, **env):
-        notes = {name: [{"session": name, **CLEAN}] for name in (S1, S2)}
-        environment = self.review_environment(S1, None, STUB_CLAUDE_NOTE=json.dumps(notes), **env)
-        self.assertSucceeded(self.run_command(WORKER, env=self.sandbox.env(**environment)))
-
-    def assertSettled(self, *files):
-        """The queue holds only these files, and a later worker finds nothing to run or move."""
-        self.assertEqual(self.queue_files(), set(files))
-        ran = self.sessions_run()
-        self.run_worker()
-        self.assertEqual((self.queue_files(), self.sessions_run()), (set(files), ran))
-
-    def test_given_a_read_only_run_directory_when_its_session_is_queued_again_then_both_sessions_are_settled(self):
+    def test_given_a_read_only_run_directory_when_its_session_goes_on_then_every_later_review_ends(self):
         # Given an agent that deletes its clones and makes its run directory read-only.
-        worker, release = self.start_gated_review(S1, CLEAN)
+        review, release = self.start_gated_review(S1, CLEAN)
         shutil.rmtree(self.runs / S1 / "clones")
         (self.runs / S1).chmod(0o500)
         release()
-        self.assertEqual(self.finish(worker).returncode, 0)
+        self.assertEqual(self.finish(review).returncode, 0)
         self.assertEqual(self.noted_sessions(), [S1])
-        self.queue_session(S1, queued_at="2098-01-02T03:04:05+00:00")
-        self.queue_session(S2, queued_at="2099-01-02T03:04:05+00:00")
+        self.add_session(S1, self.repo)
 
         # When
-        self.run_worker()
+        again = self.review_command(S1)
+        self.review(S2, CLEAN)
 
         # Then
+        self.assertIn(again.returncode, (0, 1), again.stderr)
+        self.assertNotIn("Traceback", again.stderr)
         self.assertEqual(self.sessions_run()[-1], S2)
-        self.assertSettled(*self.queue_files() & {f"failed/{S1}.json"})
 
-    def test_given_an_unexpected_error_in_one_session_when_the_worker_runs_then_it_fails_and_the_next_one_runs(self):
+    def test_given_a_session_whose_log_cannot_be_made_when_reviewed_then_it_fails_and_the_next_one_runs(self):
         # Given a directory where the session's log belongs.
         (self.sandbox.state / "logs" / f"{S1}.log").mkdir(parents=True)
-        self.queue_session(S1)
-        self.queue_session(S2, queued_at="2026-01-03T03:04:05+00:00")
+        self.add_session(S1, self.repo)
 
         # When
-        self.run_worker()
+        failed = self.review_command(S1)
+        self.review(S2, CLEAN)
 
         # Then
+        self.assertEqual(failed.returncode, 1, failed.stdout + failed.stderr)
+        self.assertNotIn("Traceback", failed.stderr)
         self.assertEqual(self.sessions_run(), [S2])
-        self.assertSettled(f"failed/{S1}.json")
 
     def link_runs(self):
         """Make runs/ a link to a directory on another disk, which isn't there yet. Return that directory."""
@@ -878,18 +826,14 @@ class FailedSessionTests(RecoveryTestCase):
         fixtures.write_files(target, {"notes.txt": "mine\n", "photos/one.txt": "1\n", "photos/two/two.txt": "2\n",
                                       "0a1b2c3d-0000-4000-8000-000000000000/clones/x.txt": "left\n"})
         before = self.sandbox.snapshot(target)
-        self.queue_session(S1)
 
         # When
-        self.run_worker()
+        self.review(S1, CLEAN)
 
         # Then
-        self.assertEqual(self.sessions_run(), [S1])
         self.assertTrue(self.runs.is_symlink(), "the link was replaced")
         self.assertEqual(self.sandbox.snapshot(target), before)
         self.assertFalse((target / S1).exists(), "the run directory was left")
-        self.assertSettled()
-        self.assertEqual(self.sandbox.snapshot(target), before)
 
     def test_given_a_linked_runs_directory_with_a_leftover_of_the_session_when_it_runs_then_nothing_is_reused(self):
         """R1-81."""
@@ -897,125 +841,43 @@ class FailedSessionTests(RecoveryTestCase):
         target = self.link_runs()
         stale = json.dumps({"session": S1, "verdict": "note-only", "cause": "stale"}) + "\n"
         fixtures.write_files(target, {"notes.txt": "mine\n", f"{S1}/note.jsonl": stale, f"{S1}/clones/x.txt": "left\n"})
-        self.queue_session(S1)
 
         # When
-        self.run_worker()
+        self.review(S1, CLEAN)
 
         # Then
         notes = read_json_lines(self.sandbox.state / "notes.jsonl")
         self.assertEqual([(note["session"], note["verdict"]) for note in notes], [(S1, "clean")])
         self.assertTrue((target / "notes.txt").is_file(), "a file the loop never made was deleted")
-        self.assertSettled()
 
-    def test_given_an_ordinary_runs_directory_when_the_worker_starts_then_it_is_emptied(self):
+    def test_given_an_ordinary_runs_directory_when_a_session_is_reviewed_then_it_is_emptied(self):
         # Given
         fixtures.write_files(self.runs, {"old/clones/x.txt": "left\n", "notes.txt": "left\n"})
 
         # When
-        self.run_worker()
+        self.review(S1, CLEAN)
 
         # Then
         self.assertEqual(list(self.runs.iterdir()), [])
 
-    def test_given_a_runs_link_without_its_target_when_the_worker_starts_then_it_says_so_and_leaves_the_queue(self):
+    def test_given_a_runs_link_without_its_target_when_reviewed_then_it_says_so_and_no_review_starts(self):
         """R1-81: the other disk may only be unplugged."""
         # Given
         target = self.link_runs()
-        self.queue_session(S1)
-        self.queue_session(S2, queued_at="2026-01-03T03:04:05+00:00")
+        self.add_session(S1, self.repo)
 
         # When
-        self.run_worker()
+        result = self.review_command(S1)
 
         # Then
+        self.assertReviewRefused(result, str(self.runs), code=1)
         self.assertTrue(self.runs.is_symlink(), "the link was replaced")
         self.assertFalse(target.exists(), "the target was made")
-        self.assertEqual((self.queue_files(), self.sessions_run()), ({f"{S1}.json", f"{S2}.json"}, []))
-        self.assertIn(str(self.runs), (self.sandbox.state / "logs" / "worker.log").read_text(encoding="utf-8"))
         target.mkdir()
-        self.run_worker()
-        self.assertEqual(self.sessions_run(), [S1, S2])
+        self.review(S1, CLEAN)
         self.assertTrue(self.runs.is_symlink(), "the link was replaced")
-        self.assertSettled()
 
-    def queue_a_failing_session(self):
-        """Queue s1, which fails before its agent starts, and s2 behind it. Return the path of queue/failed."""
-        (self.sandbox.state / "logs" / f"{S1}.log").mkdir(parents=True)
-        self.queue_session(S1)
-        self.queue_session(S2, queued_at="2026-01-03T03:04:05+00:00")
-        return self.sandbox.state / "queue" / "failed"
-
-    def assertRepaired(self):
-        """With queue/failed usable again, a later worker settles both sessions."""
-        self.run_worker()
-        self.assertEqual(self.sessions_run(), [S2])
-        self.assertSettled(f"failed/{S1}.json")
-
-    def test_given_a_file_where_failed_sessions_go_when_the_worker_runs_then_the_queue_is_untouched(self):
-        """R1-78."""
-        # Given
-        failed = self.queue_a_failing_session()
-        failed.write_text("", encoding="utf-8")
-
-        # When
-        self.run_worker()
-
-        # Then
-        self.assertEqual((self.queue_files(), self.sessions_run()), ({f"{S1}.json", f"{S2}.json"}, []))
-        failed.unlink()
-        self.assertRepaired()
-
-    def test_given_failed_sessions_cannot_be_written_when_the_worker_runs_then_no_session_is_lost(self):
-        """R1-78."""
-        # Given
-        failed = self.queue_a_failing_session()
-        failed.mkdir(mode=0o500)
-        self.addCleanup(failed.chmod, 0o700)
-
-        # When
-        self.run_worker()
-
-        # Then
-        self.assertEqual({Path(name).name for name in self.queue_files()}, {f"{S1}.json", f"{S2}.json"})
-        self.assertEqual(self.sessions_run(), [])
-        failed.chmod(0o700)
-        self.assertRepaired()
-
-    def test_given_failed_sessions_go_to_another_disk_when_the_worker_runs_then_the_queue_is_untouched(self):
-        """R1-82: a file can be made there, but none can be renamed to it."""
-        # Given
-        failed = self.queue_a_failing_session()
-        failed.mkdir()
-        hook = self.sandbox.root / "other-disk-hook"
-        hook.mkdir()
-        (hook / "sitecustomize.py").write_text(RENAMES_TO_FAILED_CROSS_DISKS, encoding="utf-8")
-
-        # When
-        self.run_worker(PYTHONPATH=str(hook))
-
-        # Then
-        self.assertEqual((self.queue_files(), self.sessions_run()), ({f"{S1}.json", f"{S2}.json"}, []))
-        processing = failed.with_name("processing")
-        self.assertEqual([*failed.iterdir(), *(processing.iterdir() if processing.exists() else ())], [])
-        self.assertRepaired()
-
-    def test_given_a_claim_that_cannot_be_moved_when_the_worker_runs_then_it_stays_and_the_worker_ends(self):
-        """R1-78."""
-        # Given a directory in the claim's place, which shows only when the claim is moved.
-        blocker = self.queue_a_failing_session() / f"{S1}.json"
-        (blocker / "inner").mkdir(parents=True)
-
-        # When
-        self.run_worker()
-
-        # Then
-        self.assertEqual(self.queue_files() - {f"failed/{S1}.json"}, {f"processing/{S1}.json", f"{S2}.json"})
-        self.assertEqual(self.sessions_run(), [])
-        shutil.rmtree(blocker)
-        self.assertRepaired()
-
-    def test_given_a_very_deep_run_directory_when_the_worker_runs_then_the_sessions_still_run(self):
+    def test_given_a_very_deep_run_directory_when_reviewed_then_the_session_still_runs(self):
         """R1-67: deeper than Python's recursion limit, which some versions' own removal reaches."""
         # Given
         here = self.runs / S1
@@ -1027,15 +889,12 @@ class FailedSessionTests(RecoveryTestCase):
             os.close(descriptor)
             descriptor = below
         os.close(descriptor)
-        self.queue_session(S1)
-        self.queue_session(S2, queued_at="2026-01-03T03:04:05+00:00")
 
         # When
-        self.run_worker()
+        self.review(S1, CLEAN)
 
         # Then
-        self.assertEqual(self.sessions_run(), [S1, S2])
-        self.assertSettled()
+        self.assertEqual(self.noted_sessions(), [S1])
 
 
 class HelpAndMistypedOptionTests(RecoveryTestCase):
@@ -1207,55 +1066,16 @@ class DismissalDuringShipTests(RecoveryTestCase):
 class RunLockTests(RecoveryTestCase):
     """R1-33."""
 
-    def setUp(self):
-        super().setUp()
-        self.spawns = self.sandbox.root / "spawns.jsonl"
-
-    def spawn_environment(self):
-        """Let commands start the worker, and log what they start."""
-        return {"IMPROVEMENT_LOOP_SPAWN": "1", "IMPROVEMENT_LOOP_CLAUDE": self.sandbox.stub_claude_command(),
-                "PYTHONPATH": str(SPAWN_LOG_HOOK), "STUB_SPAWN_LOG": str(self.spawns)}
-
-    def started_workers(self):
-        return [command for command in read_json_lines(self.spawns) if any(word.endswith(WORKER) for word in command)]
-
-    def wait_for_detached_worker(self):
-        if not self.started_workers():
-            return
-        wait_until(lambda: self.sandbox.claude_runs() and lock_is_free(self.sandbox.state / "worker.lock"), 20)
-        for entry in self.sandbox.claude_runs():
-            wait_until(lambda pid=entry["ppid"]: not process_alive(pid), 10)
-
-    def test_given_a_queued_session_when_a_dismissal_sweeps_then_it_starts_the_worker(self):
-        # Given
-        self.prepared_branch()
-        self.status()
-        self.queue_session(S1)
-        self.addCleanup(self.wait_for_detached_worker)
-
-        # When
-        self.dismiss(1, **self.spawn_environment())
-
-        # Then
-        self.assertEqual(self.quarantined(), {})
-        self.assertEqual(len(self.started_workers()), 1)
-        self.assertTrue(wait_until(self.sandbox.claude_runs, 20), "the started worker ran no session")
-        self.assertEqual(self.sessions_run(), [S1])
-
-    def test_given_no_dismissed_ref_when_dismissed_then_neither_the_run_lock_nor_a_worker_is_taken(self):
+    def test_given_no_dismissed_ref_when_dismissed_then_the_run_lock_is_not_taken(self):
         # Given
         write_state(self.sandbox, item_document(1))
-        self.queue_session(S1)
-        self.addCleanup(self.wait_for_detached_worker)
 
         # When
-        self.dismiss(1, **self.spawn_environment())
+        self.dismiss(1)
 
         # Then
         self.assertEqual(self.item(1)["state"], "dismissed")
         self.assertFalse((self.sandbox.state / "worker.lock").exists(), "dismiss took the run lock")
-        self.assertTrue(read_json_lines(self.spawns), "the spawn log recorded nothing")
-        self.assertEqual(self.started_workers(), [])
 
     def test_given_a_dismissal_after_the_last_sweep_when_ship_ends_then_it_deletes_the_ref(self):
         # Given
@@ -1275,7 +1095,7 @@ class RunLockTests(RecoveryTestCase):
         self.assertTrue(lock_is_free(self.sandbox.state / "worker.lock"))
 
     def test_given_a_dismissed_ref_git_will_not_delete_when_shipped_then_ship_still_ends(self):
-        """The recheck runs once, as R1-18 says for the worker."""
+        """The recheck runs once, as R1-18 says for a review."""
         # Given
         head = self.prepared_branch()
         self.status()
@@ -1320,12 +1140,11 @@ class UnreachableRepoTests(RecoveryTestCase):
         self.assertState(self.numbers[PLUGIN], "done", "shipped")
         self.assertOtherKept()
 
-    def test_given_an_unreachable_checkout_when_the_worker_runs_then_the_other_repo_is_reviewed(self):
+    def test_given_an_unreachable_checkout_when_reviewed_then_the_other_repo_is_reviewed(self):
         # When
         self.review(S1, self.noted(finding("The cause to keep.", target=str(self.repo))), **self.unreachable)
 
         # Then
-        self.assertEqual(self.queue_files(), set())
         self.assertItem(self.item(3), repo=PLUGIN, state="open")
         self.assertIn("The cause to keep.", self.item(3)["summary"])
         self.assertOtherKept()
@@ -1335,10 +1154,9 @@ class UnusualRefTests(RecoveryTestCase):
     """R1-35: one ref the loop can't fully read never stops the others."""
 
     def assertLaterReviewWorks(self, other):
-        """A second worker run handles its session for another repo, and nothing is left in staging."""
+        """A second review handles its session for another repo, and nothing is left in staging."""
         self.review(S2, self.noted(finding("A later cause.", target=str(other))))
         self.assertEqual(self.sessions_run(), [S1, S2])
-        self.assertEqual(self.queue_files(), set())
         self.assertNoStagingRefs()
         self.assertTrue([item for item in self.items().values()
                          if item["repo"] == OTHER_PLUGIN and "A later cause." in item["summary"]])
@@ -1419,7 +1237,6 @@ class UnusualRefTests(RecoveryTestCase):
         self.improve("ship")
 
         # Then
-        self.assertEqual(self.queue_files(), set())
         self.assertIn(BRANCH, self.pull_request_heads())
         shipped = next(item for item in self.items().values() if (item["change"] or {}).get("branch") == BRANCH)
         self.assertItem(shipped, state="done", reason="shipped")
@@ -1561,19 +1378,13 @@ class HandEditedStateTests(RecoveryTestCase):
                     self.assertEqual(self.state_file("state.json").read_bytes(), before)
         self.assertNotShipped()
 
-    def test_given_an_item_of_the_wrong_shape_when_the_worker_runs_then_it_runs_no_claude(self):
+    def test_given_an_item_of_the_wrong_shape_when_reviewed_then_no_review_starts(self):
         # Given
         write_state(self.sandbox, item_document(1, reason=["odd"]))
-        self.queue_session(S1)
+        self.add_session(S1, self.repo)
 
-        # When
-        result = self.run_command(WORKER, env=self.sandbox.env(**self.review_environment(S1, CLEAN)))
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(self.sessions_run(), [])
-        self.assertEqual(self.queue_files(), {f"{S1}.json"})
-        self.assertIn("state.json", self.state_file("logs/worker.log").read_text(encoding="utf-8"))
+        # When / Then
+        self.assertReviewRefused(self.review_command(S1), "state.json")
 
     def test_given_a_next_id_already_used_when_an_item_is_added_then_no_item_is_replaced(self):
         # Given

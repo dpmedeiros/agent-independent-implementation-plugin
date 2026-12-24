@@ -714,7 +714,7 @@ def deferred_import_names(node):
 
 
 class HookSourceTests(unittest.TestCase):
-    HOOKS = ("hooks/hook_end.py", "hooks/hook_start.py")
+    HOOKS = ("hooks/hook_start.py",)
 
     def test_given_each_hook_when_parsed_with_python_3_8_grammar_then_it_parses(self):
         for relative in self.HOOKS:
@@ -1247,7 +1247,7 @@ def parse_utc(text):
 
 class ClaudeArgumentsTests(unittest.TestCase):
     """A49/A65/A67: worker.claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: str,
-    claude_directory: Path, home: Path) -> list[str], with R3-33's last two parameters."""
+    claude_directory: Path, home: Path) -> list[str], with Release 3's last two parameters."""
 
     DENIED_COMMANDS = ("git push", "gh pr", "gh api", "gh issue", "gh release", "gh repo")
     BACKGROUND_TOOLS = ("ScheduleWakeup", "CronCreate", "CronDelete", "Monitor", "RemoteTrigger", "PushNotification")
@@ -1288,7 +1288,7 @@ class ClaudeArgumentsTests(unittest.TestCase):
         self.assertCountEqual(deny or [], [
             f"Read(//{home}/.ssh/**)", f"Read(//{home}/.config/gh/**)", f"Read(//{home}/.git-credentials)",
             f"Read(//{home}/.netrc)", f"Read(//{home}/.config/git/credentials)", f"Read(//{home}/.aws/**)",
-            # R3-25: Claude Code's own login.
+            # R3-14: Claude Code's own login.
             f"Read(//{home}/claude/.credentials.json)", f"Read(//{home}/claude/.claude.json)",
             f"Read(//{home}/.claude/.credentials.json)", f"Read(//{home}/.claude.json)",
         ])
@@ -1319,7 +1319,7 @@ class ClaudeArgumentsTests(unittest.TestCase):
         # Then
         self.assertEqual(values_after(result, "--setting-sources"), [""])
         self.assertEqual(values_after(result, "--model"), [self.MODEL])
-        self.assertIn("--strict-mcp-config", result)  # R3-15.
+        self.assertIn("--strict-mcp-config", result)  # R3-14.
 
     def test_given_a_run_dir_when_arguments_are_built_then_publishing_and_background_tools_are_disallowed(self):
         # Given A7's patterns, then A16's rtk-prefixed copies, then A62's deferred and background tools.
@@ -1672,55 +1672,6 @@ class QuarantineReadyBranchesTests(unittest.TestCase):
 
         # Then
         self.assertEqual(set(result), {f"auto-improve/{name}" for name in names})
-
-
-class AlreadyNotedTests(unittest.TestCase):
-    """A54: worker.already_noted(notes_history: Path, session_id: str, queued_at: str) -> bool, using run_started."""
-
-    SESSION = "session-9"
-    QUEUED_AT = "2026-12-17T10:00:00.500000+00:00"
-
-    def setUp(self):
-        self.root = make_temp_dir(self)
-        isolated_environment(self, self.root)
-        self.history = self.root / "notes.jsonl"
-
-    def check(self):
-        return load("worker").already_noted(self.history, self.SESSION, self.QUEUED_AT)
-
-    def note(self, session=SESSION, **fields):
-        return json.dumps({"session": session, "verdict": "clean", **fields})
-
-    def test_given_a_note_for_the_session_whose_run_started_after_queueing_when_checked_then_it_is_a_duplicate(self):
-        # Given the note was written before queueing, but its run started after.
-        write_lines(self.history, [
-            "not json",
-            self.note(run_started="2026-12-17T10:00:01Z", at="2026-12-17T09:00:00Z"),
-        ])
-
-        # When / Then
-        self.assertTrue(self.check())
-
-    def test_given_no_note_whose_run_started_after_queueing_when_checked_then_the_item_is_not_a_duplicate(self):
-        cases = {
-            "earlier run, later as text": [self.note(run_started="2026-12-17T10:00:00Z")],
-            "same instant": [self.note(run_started=self.QUEUED_AT)],
-            "later at, earlier run": [self.note(run_started="2026-12-17T09:00:00Z", at="2026-12-17T11:00:00Z")],
-            "missing run_started": [self.note(at="2026-12-17T11:00:00Z")],
-            "unparseable run_started": [self.note(run_started="yesterday", at="2026-12-17T11:00:00Z")],
-            "other session later": [self.note("other-session", run_started="2026-12-18T00:00:00Z")],
-            "garbage only": ["not json", "[]"],
-            "missing file": None,
-        }
-        for name, lines in cases.items():
-            with self.subTest(case=name):
-                # Given
-                self.history.unlink(missing_ok=True)
-                if lines is not None:
-                    write_lines(self.history, lines)
-
-                # When / Then
-                self.assertFalse(self.check())
 
 
 class AwaitingManualMergeMessageTests(unittest.TestCase):
@@ -2975,22 +2926,19 @@ def deepest_control_nesting(node, depth=0):
 
 
 class ControlNestingTests(unittest.TestCase):
-    """A72: temp_state_reason and already_noted follow the one-level nesting rule; their behavior is pinned by
-    TempStateReasonTests and AlreadyNotedTests."""
+    """A72: temp_state_reason follows the one-level nesting rule; TempStateReasonTests pins its behavior."""
 
-    def test_given_the_refactored_functions_when_their_nesting_is_measured_then_it_is_at_most_one_level(self):
-        for relative, name in (("loop/common.py", "temp_state_reason"), ("loop/worker.py", "already_noted")):
-            with self.subTest(function=name):
-                # Given
-                tree = ast.parse((PLUGIN_ROOT / relative).read_text(encoding="utf-8"))
-                function = next(node for node in ast.walk(tree)
-                                if isinstance(node, ast.FunctionDef) and node.name == name)
+    def test_given_the_refactored_function_when_its_nesting_is_measured_then_it_is_at_most_one_level(self):
+        # Given
+        tree = ast.parse((PLUGIN_ROOT / "loop" / "common.py").read_text(encoding="utf-8"))
+        function = next(node for node in ast.walk(tree)
+                        if isinstance(node, ast.FunctionDef) and node.name == "temp_state_reason")
 
-                # When
-                depth = deepest_control_nesting(function)
+        # When
+        depth = deepest_control_nesting(function)
 
-                # Then
-                self.assertLessEqual(depth, 2)
+        # Then
+        self.assertLessEqual(depth, 2)
 
 
 CI_BLOCK_PREFIX = "blocked: changes CI configuration under .github/"
@@ -3254,9 +3202,9 @@ class GitCommonDirTests(unittest.TestCase):
                 self.assertEqual(str(result), str(expected))
 
 
-class WorkerBwrapCheckTests(unittest.TestCase):
-    """A82: on Linux, before running an item, the worker runs `bwrap --ro-bind / / true`. After a failure it never
-    starts claude, logs why, and leaves the item queued without a note (R3-14)."""
+class BwrapCheckTests(unittest.TestCase):
+    """A82: on Linux, before a review, `improve review` runs `bwrap --ro-bind / / true`. After a failure it never
+    starts claude, says why, exits 2 and writes no note (R3-5)."""
 
     SESSION = "0b6c2f1e-0000-4000-8000-000000000082"
 
@@ -3290,7 +3238,7 @@ class WorkerBwrapCheckTests(unittest.TestCase):
         tool.chmod(0o755)
 
     def stub_claude(self):
-        """Have the worker start a claude that writes no note. Return the file it adds a line to each time."""
+        """Have the review start a claude that writes no note. Return the file it adds a line to each time."""
         starts = self.root / "claude-starts.txt"
         claude = self.bin / "claude"
         claude.write_text(f"#!/bin/sh\necho started >> '{starts}'\n", encoding="utf-8")
@@ -3299,7 +3247,7 @@ class WorkerBwrapCheckTests(unittest.TestCase):
         return starts
 
     def write_transcript(self):
-        """The session's transcript, with work done just now, under the directory reviews read (R3-6)."""
+        """The session's transcript, with work done just now, under the directory reviews read (R3-1)."""
         path = Path(os.environ["HOME"]) / ".claude" / "projects" / "-work" / f"{self.SESSION}.jsonl"
         path.parent.mkdir(parents=True)
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
@@ -3308,48 +3256,48 @@ class WorkerBwrapCheckTests(unittest.TestCase):
         path.write_text(json.dumps(line) + "\n", encoding="utf-8")
         return path
 
-    def run_worker(self):
-        """Queue one session and run the worker over it, as on Linux."""
-        item = {"session_id": self.SESSION, "transcript_path": str(self.write_transcript()), "cwd": str(self.root),
-                "reason": "exit", "queued_at": "2026-12-22T10:00:00+00:00"}
-        queue = self.state / "queue"
-        queue.mkdir()
-        (queue / f"{self.SESSION}.json").write_text(json.dumps(item), encoding="utf-8")
-        with mock.patch.object(sys, "platform", "linux"):
-            return load("worker").main()
+    def review(self):
+        """Run `improve review <session>`, as on Linux. Return its exit code and what it printed to stderr."""
+        self.write_transcript()
+        errors = io.StringIO()
+        with mock.patch.object(sys, "platform", "linux"), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(errors):
+            code = load("improve").main(["review", self.SESSION])
+        return code, errors.getvalue()
 
-    def queued_files(self):
-        queue = self.state / "queue"
-        return [str(path.relative_to(queue)) for path in queue.rglob("*.json")]
+    def verdicts(self):
+        lines = (self.state / "notes.jsonl").read_text(encoding="utf-8").splitlines()
+        return [json.loads(line)["verdict"] for line in lines]
 
-    def test_given_a_bwrap_that_fails_when_an_item_runs_then_it_stays_queued_and_claude_never_starts(self):
+    def test_given_a_bwrap_that_fails_when_a_session_is_reviewed_then_claude_never_starts(self):
         # Given
         self.stub_bwrap(1)
         starts = self.stub_claude()
 
         # When
-        self.run_worker()
+        code, errors = self.review()
 
         # Then
-        self.assertEqual(self.queued_files(), [f"{self.SESSION}.json"])
+        self.assertEqual(code, 2, errors)
         self.assertFalse(starts.exists(), "claude was started")
         self.assertEqual(self.record.read_text(encoding="utf-8").splitlines(), ["--ro-bind", "/", "/", "true"])
-        self.assertEqual((self.state / "notes.jsonl").read_text(encoding="utf-8"), "")
-        self.assertRegex((self.state / "logs" / "worker.log").read_text(encoding="utf-8"),
-                         r"the review sandbox can't start: .*bwrap: setting up uid map: Permission denied")
+        self.assertEqual(self.verdicts(), [])
+        self.assertRegex(errors, r"(?m)^improve: the review sandbox can't start: .*"
+                                 r"bwrap: setting up uid map: Permission denied")
 
-    def test_given_a_bwrap_that_works_when_an_item_runs_then_the_worker_proceeds_to_claude(self):
+    def test_given_a_bwrap_that_works_when_a_session_is_reviewed_then_claude_starts(self):
         # Given
         self.stub_bwrap(0)
         starts = self.stub_claude()
 
         # When
-        self.run_worker()
+        code, errors = self.review()
 
-        # Then claude ran once, and its run failed only because it left no note (R3-15).
+        # Then claude ran once, and its review failed only because it left no note (R3-6).
+        self.assertEqual(code, 1, errors)
         self.assertEqual(self.record.read_text(encoding="utf-8").splitlines(), ["--ro-bind", "/", "/", "true"])
         self.assertEqual(starts.read_text(encoding="utf-8"), "started\n")
-        self.assertEqual(self.queued_files(), [f"failed/{self.SESSION}.json"])
+        self.assertEqual(self.verdicts(), ["failed"])
 
 
 class InstallSandboxCheckTests(unittest.TestCase):

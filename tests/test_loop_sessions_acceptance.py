@@ -22,21 +22,24 @@ import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import REAL_GIT, read_json_lines  # noqa: E402
 from session_fixtures import Transcript, set_mtime, transcript_time, typed_command  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    HOOK_START, IMPROVE, LoopCommandTestCase, directory_entries, status_document,
-    status_items, write_status,
+    HOOK_START, IMPROVE, LoopCommandTestCase, directory_entries, record_claude_directory,
 )
-
-SPAWN_LOG_HOOK = Path(__file__).resolve().parent / "loop_acceptance_support" / "spawn_log"
+SPAWN_LOG = Path(__file__).resolve().parent / "loop_acceptance_support" / "spawn_log"
 USER = "tester@example.com"  # What Sandbox.write_git_identity configures.
 OTHER = "pat@example.com"
-HEADER = ("Dry run: nothing is reviewed. Run improve review to review these now; a session is also reviewed when it "
-          "ends.")
+HEADER = "Dry run: nothing is reviewed. Run improve review to review these now."
+# The four forms of a dry run's last line, in the design's order of precedence.
+AUTOMATIC = re.compile(
+    r"Automatic reviews(?: need the timer: run improve timer on\."
+    r"| are paused: run improve resume to start them again\."
+    r"| are paused after 2 failed reviews until \S.*\."
+    r"|: \d+ of today's 10 have started, and at most 2 start each time the timer runs\.)")
 NOTHING_LISTED = "No sessions were active in the last seven days."
 WOULD_REVIEW = "would review"
 FOLLOW_UP = "would review: follow-up"
 ACTIVE = " (active in the last two hours)"
 BEFORE_INSTALL = "skipped: last active before the loop was installed"
-TWICE_FAILED = "skipped: its last two reviews failed"
+TWICE_FAILED = "skipped: its last two reviews failed or were stopped"
 NOTHING_NEW = "skipped: nothing new since its review"
 NO_REPO = "skipped: no git repo found in its folders"
 NO_COMMITS = "skipped: no commits by you or the model since it started"
@@ -70,6 +73,9 @@ class Listing:
         lines = text.splitlines()
         if lines[:2] != [HEADER, ""]:
             raise AssertionError(f"the listing doesn't start with its header:\n{text}")
+        self.automatic = lines.pop()
+        if not AUTOMATIC.fullmatch(self.automatic):
+            raise AssertionError(f"the listing doesn't end by saying when reviews start:\n{text}")
         section = self.read_session_line
         for line in lines[2:]:
             if line == "Can't read:":
@@ -161,6 +167,7 @@ class SessionsTestCase(LoopCommandTestCase):
             f"installed_at = {json.dumps((installed or self.ago(days=30)).isoformat())}\n"
             f"repos = {json.dumps([str(repo) for repo in repos])}\n"
             f"marketplace = {json.dumps(str(self.sandbox.root / 'marketplace'))}\n{tables}", encoding="utf-8")
+        record_claude_directory(self.sandbox)
 
     # Sessions
 
@@ -521,15 +528,15 @@ class AttributionTests(SessionsTestCase):
         # When / Then
         self.assertCases()
 
-    def test_given_trailers_when_listed_then_claude_and_this_session_mark_the_model(self):
+    def test_given_trailers_when_listed_then_only_claudes_mark_the_model(self):
         # Given
         self.add_case("claude", "model", f"A change\n\n{CLAUDE_TRAILER}")
         self.add_case("claude-by-name", "model", "A change\n\nCo-Authored-By: Claude Opus <bot@example.com>")
         self.add_case("claude-by-address", "model", "A change\n\nCo-Authored-By: Helper <noreply@anthropic.com>")
         self.add_case("claude-for-pat", "model", f"A change\n\n{CLAUDE_TRAILER}", email=OTHER)
-        self.add_case("this-session", "model", "A change\n\nClaude-Session: {session}")
+        self.add_case("this-session", "user", "A change\n\nClaude-Session: {session}")
         self.add_case("github-squash", "model", "A change\n\nCo-authored-by: Claude <noreply@anthropic.com>")
-        self.add_case("lower-case-session", "model", "A change\n\nclaude-session: {session}")
+        self.add_case("lower-case-session", "user", "A change\n\nclaude-session: {session}")
         self.add_case("another-session", "user",
                       "A change\n\nClaude-Session: 11111111-2222-4333-8444-555555555555")
         self.add_case("human-pair", "user", f"A change\n\nCo-Authored-By: Pat <{OTHER}>")
@@ -590,7 +597,6 @@ class AttributionTests(SessionsTestCase):
         # When / Then
         self.assertVerdicts(self.dry_run(), {name: (sessions[name], WOULD_REVIEW if counted else NO_COMMITS)
                                              for name, (_, _, counted) in cases.items()})
-
 
     def test_given_sessions_that_share_a_repo_when_listed_then_each_gets_its_own_full_window(self):
         # Given a wide and a narrow window on each repo. Which one is listed, found and named first varies.
@@ -1156,7 +1162,6 @@ class MarkerTests(SessionsTestCase):
                              [self.counts, f"left out: lines {first}-{last} (discussion of an item)"])
         self.assertEqual(self.details(listing, mentioned), [self.counts])
 
-
     def test_given_two_discussions_in_one_session_when_listed_then_their_ranges_share_a_line(self):
         """R2-17."""
         # Given
@@ -1495,22 +1500,17 @@ class DryRunEffectTests(SessionsTestCase):
         self.assertRefusedWith(self.improve("review", "--dry-run"), message)
         self.assertEqual(directory_entries(self.sandbox.state_home), before)
 
-    def test_given_a_used_loop_with_a_queued_session_when_listed_then_only_scan_json_is_new(self):
-        # Given state the loop wrote, a queued session, a loop ref, and an index that git would like to refresh.
+    def test_given_a_used_loop_when_listed_then_only_scan_json_is_new(self):
+        # Given state the loop wrote, a loop ref, and an index that git would like to refresh.
         self.commit_at_ref(self.api, "refs/improvement-loop/quarantine/api/api-20261217120000", "A fix", self.end)
         self.assertSucceeded(self.improve("--json"))
-        queue = self.sandbox.state / "queue"
-        queue.mkdir(exist_ok=True)
-        queued = {"session_id": self.session_in_api.session_id, "cwd": str(self.api), "reason": "exit",
-                  "transcript_path": str(self.session_in_api.path), "queued_at": self.now.isoformat()}
-        (queue / f"{self.session_in_api.session_id}.json").write_text(json.dumps(queued), encoding="utf-8")
         set_mtime(self.api / "README.md", self.ago(minutes=1))
         roots = (self.sandbox.state, self.api, self.claude_dir)
         before = [tree_state(root) for root in roots]
         spawns = self.sandbox.root / "spawns.jsonl"
 
-        # When the environment allows the worker to start, and logs what the command starts.
-        listing = self.dry_run(IMPROVEMENT_LOOP_SPAWN="1", PYTHONPATH=str(SPAWN_LOG_HOOK), STUB_SPAWN_LOG=str(spawns),
+        # When what the command starts is logged.
+        listing = self.dry_run(PYTHONPATH=str(SPAWN_LOG), STUB_SPAWN_LOG=str(spawns),
                                IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command())
 
         # Then
@@ -1584,15 +1584,13 @@ class DryRunEffectTests(SessionsTestCase):
 
 class UsageTests(SessionsTestCase):
     def test_given_review_without_dry_run_when_not_allowed_then_it_says_why_and_reviews_nothing(self):
-        """Release 3's arguments and agent-session refusal, which replace R2-16's (R3-1)."""
         session = self.saved_session(self.api)
         in_agent = ("run improve review in your own terminal; it spends tokens, and agent sessions only preview it "
                     "with --dry-run")
         cases = [((), {"CLAUDECODE": "1"}, in_agent), ((session.session_id,), {"CLAUDECODE": "1"}, in_agent),
                  ((session.short_id,), {"CLAUDECODE": "1"}, in_agent)]
-        for argument in ("--auto", "--bogus"):
-            unknown = f"improve: unknown argument: {argument}; run `improve --help` for usage"
-            cases += [((argument,), variables, unknown) for variables in ({}, {"CLAUDECODE": "1"})]
+        unknown = "improve: unknown argument: --bogus; run `improve --help` for usage"
+        cases += [(("--bogus",), variables, unknown) for variables in ({}, {"CLAUDECODE": "1"})]
         for arguments, variables, expected in cases:
             with self.subTest(arguments=arguments, environment=variables):
                 # When / Then
@@ -1610,7 +1608,7 @@ class UsageTests(SessionsTestCase):
 
 
 class ClaudeDirectoryTests(SessionsTestCase):
-    """R2-4: the hook records the Claude directory a session saw. R3-6: the selector uses only the installer's."""
+    """R3-1: only the installer says where sessions are. The hook records no directory, and an old record is unused."""
 
     def setUp(self):
         super().setUp()
@@ -1623,63 +1621,22 @@ class ClaudeDirectoryTests(SessionsTestCase):
         self.assertSucceeded(result)
         return result
 
-    def recorded(self):
-        return self.record.read_text(encoding="utf-8").removesuffix("\n") if self.record.is_file() else None
-
-    def test_given_each_claude_directory_when_a_session_starts_then_only_an_absolute_one_line_path_is_recorded(self):
-        chosen, other = str(self.sandbox.root / "claude é"), str(self.sandbox.root / "other")
-        steps = (
-            ("relative, with no record", {"CLAUDE_CONFIG_DIR": "claude"}, None),
-            ("line break, with no record", {"CLAUDE_CONFIG_DIR": f"{chosen}\n/x"}, None),
-            ("absolute", {"CLAUDE_CONFIG_DIR": chosen}, chosen),
-            ("relative", {"CLAUDE_CONFIG_DIR": "claude"}, chosen),
-            ("line break", {"CLAUDE_CONFIG_DIR": f"{other}\n/x"}, chosen),
-            ("ends in a line break", {"CLAUDE_CONFIG_DIR": f"{other}\n"}, chosen),
-            ("another absolute one", {"CLAUDE_CONFIG_DIR": other}, other),
-            ("unset", {}, ""),
-        )
-        for label, variables, expected in steps:
-            with self.subTest(claude_config_dir=label):
+    def test_given_a_claude_directory_when_a_session_starts_then_the_hook_records_none(self):
+        """A23."""
+        installed = self.sandbox.state / "claude_dir"
+        before = installed.read_bytes()
+        for variables in ({}, {"CLAUDE_CONFIG_DIR": str(self.sandbox.root / "other")}):
+            with self.subTest(environment=variables):
                 # When
                 self.start_session(**variables)
 
                 # Then
-                self.assertEqual(self.recorded(), expected)
-                if expected is not None:
-                    self.assertEqual(self.record.stat().st_mode & 0o777, 0o600)
-
-    def test_given_a_worker_session_or_no_configuration_when_a_session_starts_then_nothing_is_recorded(self):
-        # Given
-        variables = {"CLAUDE_CONFIG_DIR": str(self.claude_dir)}
-
-        # When / Then
-        self.start_session(IMPROVEMENT_LOOP_WORKER="1", **variables)
-        self.assertIsNone(self.recorded())
-        self.config.unlink()
-        self.start_session(**variables)
-        self.assertIsNone(self.recorded())
-        self.enable_loop()
-        self.start_session(**variables)
-        self.assertEqual(self.recorded(), str(self.claude_dir))
-
-    def test_given_a_record_that_cannot_be_written_when_a_session_starts_then_the_message_is_still_printed(self):
-        # Given a folder where the file belongs, and a control that can be written.
-        write_status(self.sandbox, status_document(status_items(finding=1)))
-        message = {"systemMessage": "Improvement loop: 1 finding - run `improve` to see them"}
-        self.start_session()
-        self.assertEqual(self.recorded(), "")
-        self.record.unlink()
-        (self.record / "in-the-way").mkdir(parents=True)
-
-        # When
-        result = self.start_session(CLAUDE_CONFIG_DIR=str(self.claude_dir))
-
-        # Then
-        self.assertEqual(json.loads(result.stdout or "null"), message)
+                self.assertFalse(self.record.exists(), "the hook recorded a directory")
+                self.assertEqual(installed.read_bytes(), before)
 
     def test_given_each_record_and_environment_when_listed_then_only_the_installers_record_counts(self):
-        """R3-6."""
-        # Given one session in each directory, and a hook's record and an environment that each name one.
+        """A23."""
+        # Given one session in each directory, and 0.4.1's record and an environment that each name one.
         directories = {name: self.sandbox.root / name for name in ("installed", "recorded", "environment")}
         directories["home"] = self.claude_dir
         sessions = {name: self.saved_session(self.api, claude_dir=path) for name, path in directories.items()}
@@ -1701,18 +1658,6 @@ class ClaudeDirectoryTests(SessionsTestCase):
 
                         # When / Then
                         self.assertVerdicts(self.dry_run(**variables), {expected: (sessions[expected], WOULD_REVIEW)})
-
-    def test_given_the_hook_recorded_a_directory_when_listed_then_it_is_not_used(self):
-        """R3-6: a repo's settings may be able to set the hook's value."""
-        # Given
-        directory = self.sandbox.root / "claude-work"
-        self.saved_session(self.api, claude_dir=directory)
-        session = self.saved_session(self.api)
-        self.start_session(CLAUDE_CONFIG_DIR=str(directory))
-        self.assertEqual(self.recorded(), str(directory))
-
-        # When / Then
-        self.assertVerdicts(self.dry_run(), {"in ~/.claude": (session, WOULD_REVIEW)})
 
 
 if __name__ == "__main__":

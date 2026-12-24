@@ -117,7 +117,7 @@ def create_origin(sandbox, name):
 def serve_github_from(sandbox, checkout, base=None):
     """Make this checkout's own configuration send https://github.com/ to the local bare repositories.
 
-    A review's refresh ignores the global configuration, so the global rule doesn't reach it (R3-21)."""
+    The global configuration has the same rule, but a git command that ignores that file doesn't see it."""
     git(sandbox, checkout, "config", f"url.{base or sandbox.remotes.as_uri() + '/'}.insteadOf", "https://github.com/")
 
 

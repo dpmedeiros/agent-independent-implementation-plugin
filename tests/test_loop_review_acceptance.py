@@ -1,13 +1,13 @@
-"""Acceptance tests for reviews by hand (Release 3a of the improvement-loop redesign): what `improve review` does and
-prints, the run lock, notes, signals and the queue drain.
+"""Acceptance tests for reviews by hand (Release 3 of the improvement-loop redesign): what `improve review` does and
+prints, the run lock, notes, starts and signals.
 
-Most cases run loop/improve.py or loop/worker.py as a process, with `claude` stubbed and GitHub served by local bare
-repositories. The others call the functions that R3-33 names. The requirements are "Release 3a", "Choices made for
-Release 3" and "Acceptance for Release 3a" in docs/design/improvement-loop-redesign.md; A-n names a case there. The
-fetches, clones and git variables are in tests/test_loop_review_git_acceptance.py.
+Most cases run loop/improve.py as a process, with `claude` stubbed and GitHub served by local bare repositories. The
+others call the functions that "Interfaces for Release 3" names. The requirements are "Release 3" and its rules in
+docs/design/improvement-loop-redesign.md; A-n names a row of its acceptance table. The clones and git variables are in
+tests/test_loop_review_git_acceptance.py, and what only the timer's runs do is tested apart from these.
 """
 
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import importlib
 import itertools
@@ -18,36 +18,33 @@ import re
 import signal
 import subprocess
 import sys
-import tempfile
 import textwrap
 import unittest
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import (  # noqa: E402
-    PLUGIN_ROOT, REAL_GIT, SUPPORT, install_git_call_logger, install_stub_git, patched_command, read_json_lines, run,
+    PLUGIN_ROOT, REAL_GIT, install_git_call_logger, install_stub_git, patched_command, read_json_lines, run,
 )
 from session_fixtures import Transcript  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    IMPROVE, WORKER, held_worker_lock, item_document, lock_content, lock_is_free, process_alive, stop_process,
+    IMPROVE, held_worker_lock, item_document, lock_content, lock_is_free, process_alive, stop_process,
     wait_until, write_state,
 )
 from test_loop_sessions_acceptance import OTHER, SessionsTestCase  # noqa: E402
 
-PROMPT_BLOCK = re.compile(r"```json\s*\n(.*?)\n\s*```", re.DOTALL)
 CONTROL_TEXT = re.compile("[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
-REVIEW, REVIEW_SESSION, DRAIN = "review", "review <session>", "queue drain"
-EVERY_PATH = (REVIEW, REVIEW_SESSION, DRAIN)
+REVIEW, REVIEW_SESSION, AUTO = "review", "review <session>", "review --auto"
+BY_HAND = (REVIEW, REVIEW_SESSION)
+TWICE_FAILED = "skipped: its last two reviews failed or were stopped"
 NOTHING_TO_REVIEW = "Nothing to review. improve review --dry-run says why for each session."
 AGENT_REFUSAL = ("run improve review in your own terminal; it spends tokens, and agent sessions only preview it with "
                  "--dry-run")
 LOW_DISK = re.compile(r"only \d+\.\d GiB are free in (\S+); a review needs 2 GiB")
 MORE_THAN_ANY_DISK = str(10 ** 18)
-CAPS = {"commits": (100, 25000), "open_items": (50, 25000), "reasons": (50, 15000)}
+CLONE_REFSPEC = "+refs/remotes/origin/*:refs/remotes/origin/*"
 PROCESS_SECONDS = 60
-LINUX_ONLY = ("a missing tool", "a sandbox that can't start")
 CLEAN = {"verdict": "clean", "findings": []}
 
 
@@ -72,19 +69,6 @@ def seconds_of(text):
     return datetime.fromisoformat(text).timestamp()
 
 
-def json_bytes(entries):
-    return len(json.dumps(entries, ensure_ascii=False).encode("utf-8"))
-
-
-def fitting(name, entries):
-    """How many of the entries, taken in order, stay within a list's caps (R3-22)."""
-    most, limit = CAPS[name]
-    count = 0
-    while count < min(most, len(entries)) and json_bytes(entries[:count + 1]) <= limit:
-        count += 1
-    return count
-
-
 def heed_stop_signals():
     """Undo, in a new child, the ignored SIGINT or SIGHUP that a background shell or nohup passes on."""
     signal.signal(signal.SIGINT, signal.SIG_DFL)
@@ -92,7 +76,7 @@ def heed_stop_signals():
 
 
 class ManualReviewTestCase(SessionsTestCase):
-    """The configured repo `api`, now a checkout of a stub GitHub repo, and runs of every path that reviews."""
+    """The configured repo `api`, now a checkout of a stub GitHub repo, and runs of each command that reviews."""
 
     def setUp(self):
         super().setUp()
@@ -165,28 +149,17 @@ class ManualReviewTestCase(SessionsTestCase):
         self.assertNotIn("Traceback", result.stdout + result.stderr)
         return result
 
-    def queue(self, transcript, at=None):
-        """Queue a session as the SessionEnd hook does."""
-        document = {"session_id": transcript.session_id, "transcript_path": str(transcript.path),
-                    "cwd": str(getattr(transcript, "folder_used", self.api)), "reason": "exit",
-                    "queued_at": (at or self.ago(minutes=5)).isoformat()}
-        return self.queue_text(f"{transcript.session_id}.json", json.dumps(document))
-
-    def queue_text(self, name, text):
-        queue = self.sandbox.state / "queue"
-        queue.mkdir(mode=0o700, exist_ok=True)
-        (queue / name).write_text(text, encoding="utf-8")
-        return name
-
-    def drain(self, **env):
-        return self.run_command(WORKER, env=self.sandbox.env(**self.agent_environment(**env)))
-
     def run_path(self, path, transcript, **env):
-        """Review one session on one of the paths that review. For the queue drain, the session ends now."""
-        if path == DRAIN:
-            self.queue(transcript, datetime.now(timezone.utc))
-            return self.drain(**env)
-        return self.review(*([transcript.short_id] if path == REVIEW_SESSION else []), **env)
+        """Review the session with one of the commands. `--auto` needs turn_timer_on()."""
+        arguments = {REVIEW: (), REVIEW_SESSION: (transcript.short_id,), AUTO: ("--auto",)}[path]
+        return self.review(*arguments, **env)
+
+    def turn_timer_on(self):
+        """Make the file that says the timer is on (R3-23)."""
+        service = self.sandbox.home / ".config" / "systemd" / "user" / "improvement-loop.service"
+        service.parent.mkdir(parents=True, exist_ok=True)
+        service.touch()
+        return service
 
     def launch(self, relative, *arguments, **env):
         """Start a command in the background. The cleanup kills it, and the agents it left, if they still run."""
@@ -216,6 +189,8 @@ class ManualReviewTestCase(SessionsTestCase):
         gate = {name: str(self.sandbox.root / f"{on.short_id}.{name}") for name in ("ready", "release")}
         # An agent whose loop process died without killing it ends once its gate opens.
         self.addCleanup(lambda path: path.parent.is_dir() and path.touch(), Path(gate["release"]))
+        for path in gate.values():
+            Path(path).unlink(missing_ok=True)
         process = self.launch(relative, *arguments, STUB_CLAUDE_GATE=json.dumps({**gate, "on": on.session_id}), **env)
         wait_until(lambda: Path(gate["ready"]).exists() or process.poll() is not None, 20)
         if not Path(gate["ready"]).exists():
@@ -240,28 +215,25 @@ class ManualReviewTestCase(SessionsTestCase):
 
     def inputs(self):
         """The JSON input of each run, in order."""
-        prompts = [run["argv"][run["argv"].index("-p") + 1] for run in self.sandbox.claude_runs()]
-        return [json.loads(PROMPT_BLOCK.findall(prompt)[-1]) for prompt in prompts]
+        return [run["input"] for run in self.sandbox.claude_runs()]
 
     def worker_log(self):
         path = self.sandbox.state / "logs" / "worker.log"
         return path.read_text(encoding="utf-8") if path.exists() else ""
 
-    def queue_files(self):
-        """Every queued session file, by its path under queue/."""
-        queue = self.sandbox.state / "queue"
-        return {str(path.relative_to(queue)) for path in queue.rglob("*.json")}
-
     @property
-    def active_run(self):
-        return self.sandbox.state / "active_run.json"
+    def starts_file(self):
+        return self.sandbox.state / "starts.jsonl"
 
-    def leave_active_run(self, transcript, started=None):
-        """What a killed review leaves."""
-        started = (started or self.ago(minutes=20)).isoformat()
-        self.active_run.write_text(json.dumps({"session": transcript.session_id, "run": "review",
-                                               "run_started": started, "pid": 4242}), encoding="utf-8")
-        return started
+    def starts(self):
+        """Every recorded start, in order."""
+        return read_json_lines(self.starts_file) if self.starts_file.is_file() else []
+
+    def write_starts(self, transcript, *moments):
+        """Record a start of the session at each of these times, as runs that left no note would have."""
+        self.starts_file.write_text("".join("\n" + json.dumps(
+            {"session": transcript.session_id, "run_started": moment.isoformat(timespec="microseconds"),
+             "at": moment.isoformat(timespec="microseconds")}) for moment in moments), encoding="utf-8")
 
     def replace_notes_with_a_directory(self):
         """Make every append to notes.jsonl fail."""
@@ -291,13 +263,10 @@ class ManualReviewTestCase(SessionsTestCase):
                          f"stderr:\n{result.stderr}\nworker.log:\n{self.worker_log()}")
 
     def assertNothingReviewed(self):
-        self.assertEqual(self.runs(), [])
-        self.assertEqual(self.notes(), [])
-        self.assertFalse(self.active_run.exists(), "active_run.json was left behind")
+        self.assertEqual((self.runs(), self.notes(), self.starts()), ([], [], []))
 
     def assertCleanedUp(self):
-        """No review is recorded as running, and no run directory or held lock is left."""
-        self.assertFalse(self.active_run.exists(), "active_run.json was left behind")
+        """No run directory and no held lock is left."""
         runs = self.sandbox.state / "runs"
         self.assertEqual(list(runs.iterdir()) if runs.exists() else [], [])
         self.assertTrue(lock_is_free(self.sandbox.state / "worker.lock"))
@@ -330,7 +299,7 @@ class ReviewEverySessionTests(ManualReviewTestCase):
         self.assertCleanedUp()
 
     def test_given_several_sessions_when_reviewed_then_expiring_ones_go_first_and_each_outcome_has_its_line(self):
-        """Also R3-11's order, and the exit code when one review fails."""
+        """Also R3-3's order, and the exit code when one review fails."""
         # Given two sessions that leave the seven-day window within a day, and two newer ones.
         ends = [self.ago(days=6, hours=2), self.ago(hours=5), self.ago(days=6, hours=12), self.ago(hours=3)]
         soon, older, sooner, newest = [self.saved_session(self.api, start=end - timedelta(hours=1), end=end)
@@ -356,8 +325,8 @@ class ReviewEverySessionTests(ManualReviewTestCase):
         self.assertItemCauses("First.", "Second.", "Third.")
 
     def test_given_a_review_by_hand_when_it_adds_an_item_then_the_item_has_the_utc_date_the_run_started(self):
-        """R3-15: such a session was never queued. Its last activity is on an earlier date."""
-        for path in (REVIEW, REVIEW_SESSION):
+        """R3-6. Its last activity is on an earlier date."""
+        for path in BY_HAND:
             with self.in_new_world(path):
                 # Given
                 transcript = self.saved_session(self.api, start=self.ago(days=2, hours=1), end=self.ago(days=2))
@@ -439,7 +408,7 @@ class ReviewOneSessionTests(ManualReviewTestCase):
         return self.agent_writes(transcript)
 
     def test_given_a_follow_up_that_is_due_when_reviewed_then_it_runs_once_and_is_marked(self):
-        for path in (REVIEW, REVIEW_SESSION):
+        for path in BY_HAND:
             with self.in_new_world(path):
                 # Given
                 transcript = self.follow_up_due()
@@ -556,7 +525,7 @@ class RunLockTests(ManualReviewTestCase):
         holders = {
             "the timer's review": ("review", "timer", started, self.held_message("review", "the timer", today)),
             "the user's ship": ("ship", "user", started, self.held_message("ship", "you", today)),
-            "the worker": ("review", "session-end", started,
+            "a 0.4.1 worker": ("review", "session-end", started,
                            self.held_message("review", "a session that ended", today)),
             "a run from yesterday": ("review", "timer", yesterday, self.held_message(
                 "review", "the timer", f"{self.here(yesterday):%Y-%m-%d %H:%M}")),
@@ -570,34 +539,37 @@ class RunLockTests(ManualReviewTestCase):
                     self.assertEqual(lock.read_text(encoding="utf-8"), held)
 
     def test_given_a_killed_holder_whose_stray_process_keeps_the_lock_when_another_starts_then_it_says_so(self):
-        for command, starter in ((IMPROVE, "you"), (WORKER, "a session that ended")):
-            with self.in_new_world(command):
-                # Given a run whose agent left a process outside its group, which outlives the run and the agent.
-                self.transcript = self.agent_writes(self.session_with_work())
-                stray = self.sandbox.root / "stray.pid"
-                if command == WORKER:
-                    self.queue(self.transcript, datetime.now(timezone.utc))
-                holder, _ = self.start_gated(command, *(["review"] if command == IMPROVE else []), on=self.transcript,
-                                             STUB_CLAUDE_ESCAPED_CHILD_PID_FILE=str(stray))
-                self.addCleanup(stop_process, int(stray.read_text(encoding="utf-8")))
-                holder.kill()
-                (agent,) = self.sandbox.claude_runs()
-                stop_process(agent["pid"])
-                holder.communicate(timeout=PROCESS_SECONDS)
-                self.assertTrue(wait_until(lambda: not process_alive(agent["pid"]), 5), "the agent still runs")
-                lock = self.sandbox.state / "worker.lock"
-                self.assertFalse(lock_is_free(lock), "the stray process did not keep the lock")
-                held = json.loads(lock.read_text(encoding="utf-8"))
-                self.assertEqual(held["pid"], holder.pid)
-                started = datetime.fromisoformat(held["started_at"]).astimezone(timezone.utc)
-                message = (self.held_message("review", starter, f"{self.here(started):%H:%M}")
-                           + " A process started by the agent may still hold the lock.")
+        # Given a run whose agent left a process outside its group, which outlives the run and the agent.
+        stray = self.sandbox.root / "stray.pid"
+        holder, _ = self.start_gated(IMPROVE, "review", on=self.transcript,
+                                     STUB_CLAUDE_ESCAPED_CHILD_PID_FILE=str(stray))
+        self.addCleanup(stop_process, int(stray.read_text(encoding="utf-8")))
+        holder.kill()
+        (agent,) = self.sandbox.claude_runs()
+        stop_process(agent["pid"])
+        holder.communicate(timeout=PROCESS_SECONDS)
+        self.assertTrue(wait_until(lambda: not process_alive(agent["pid"]), 5), "the agent still runs")
+        lock = self.sandbox.state / "worker.lock"
+        self.assertFalse(lock_is_free(lock), "the stray process did not keep the lock")
+        held = json.loads(lock.read_text(encoding="utf-8"))
+        self.assertEqual(held["pid"], holder.pid)
+        started = datetime.fromisoformat(held["started_at"]).astimezone(timezone.utc)
+        message = (self.held_message("review", "you", f"{self.here(started):%H:%M}")
+                   + " A process started by the agent may still hold the lock.")
 
-                # When / Then
-                for arguments in (("review",), ("review", self.transcript.short_id), ("ship",)):
-                    with self.subTest(command=arguments):
-                        self.refusal(arguments, message)
-                self.assertEqual((self.runs(), self.notes()), ([self.transcript.session_id], []))
+        # When / Then
+        for arguments in (("review",), ("review", self.transcript.short_id), ("ship",)):
+            with self.subTest(command=arguments):
+                self.refusal(arguments, message)
+        self.assertEqual((self.runs(), self.notes()), ([self.transcript.session_id], []))
+
+    def test_given_a_held_lock_that_names_no_run_when_another_starts_then_it_says_so(self):
+        """R3-4: the file of an agent's process that outlived a finished run."""
+        message = "A process started by an earlier run still holds the run lock. Try again when it ends."
+        for content in ("", "{"):
+            with self.subTest(content=content), held_worker_lock(self.sandbox, content):
+                self.assertNotIn("is running", self.refusal(("review",), message))
+        self.assertNothingReviewed()
 
     def test_given_a_cleanup_that_ends_when_reviewing_then_the_review_waits_for_it(self):
         # Given
@@ -614,283 +586,335 @@ class RunLockTests(ManualReviewTestCase):
         self.assertEqual(self.runs(), [self.transcript.session_id])
 
     def test_given_a_cleanup_that_does_not_end_when_reviewing_then_it_gives_up_after_five_seconds(self):
-        """Takes over five seconds, which is the wait R3-14 sets."""
+        """Takes over five seconds, which is the wait R3-5 sets."""
         started = datetime.now(timezone.utc)
         with held_worker_lock(self.sandbox, lock_content("cleanup", "user", started.isoformat())):
             self.assertTurnedAway(("review",), self.held_message("cleanup", "you", f"{self.here(started):%H:%M}"))
 
-    def test_given_each_path_when_it_reviews_then_the_lock_names_who_started_it(self):
-        """R3-13."""
-        for path in EVERY_PATH:
+    def test_given_each_command_when_it_reviews_then_the_lock_names_who_started_it(self):
+        """R3-4."""
+        for path, starter in ((REVIEW, "user"), (REVIEW_SESSION, "user"), (AUTO, "timer")):
             with self.in_new_world(path):
                 # Given
                 transcript = self.agent_writes(self.session_with_work())
+                self.turn_timer_on()
 
                 # When
                 result = self.run_path(path, transcript)
 
                 # Then
                 self.assertSucceeded(result)
-                (run,) = [run for run in self.sandbox.claude_runs() if run["session"] == transcript.session_id]
+                (run,) = self.sandbox.claude_runs()
                 self.assertEqual((run["lock"]["what"], run["lock"]["started_by"], run["lock"]["pid"]),
-                                 ("review", "session-end" if path == DRAIN else "user", run["ppid"]))
+                                 ("review", starter, run["ppid"]))
 
 
 class AgentSessionTests(ManualReviewTestCase):
     """A4."""
 
-    def test_given_an_agent_session_when_reviewing_then_it_is_refused_and_only_the_dry_run_works(self):
+    def files(self):
+        """What the loop keeps under HOME and in its state directory, without its logs."""
+        kept = {name: content for name, content in self.sandbox.snapshot(self.sandbox.state).items()
+                if not name.startswith("logs/")}
+        return kept, self.sandbox.snapshot(self.sandbox.home)
+
+    def test_given_an_agent_session_when_a_command_would_act_then_it_is_refused_and_nothing_changes(self):
+        # Given
+        transcript = self.agent_writes(self.session_with_work())
+        service = self.turn_timer_on()
+        paused = self.sandbox.state / "paused"
+        reads_only = "in your own terminal; agent sessions only read the loop's state"
+        timer = "run improve timer in your own terminal; it installs or removes a background service"
+        cases = {("review",): AGENT_REFUSAL, ("review", transcript.short_id): AGENT_REFUSAL,
+                 ("review", "--auto"): AGENT_REFUSAL, ("pause",): f"run improve pause {reads_only}",
+                 ("resume",): f"run improve resume {reads_only}", ("timer", "on"): timer, ("timer", "off"): timer}
+        for arguments, refusal in cases.items():
+            with self.subTest(arguments=arguments):
+                # Given what the command would change: a pause to end, and a timer to install or remove.
+                paused.unlink(missing_ok=True)
+                service.unlink(missing_ok=True)
+                if arguments == ("resume",):
+                    paused.write_text('{"at": "2026-12-24T10:00:00+00:00", "via": "terminal"}', encoding="utf-8")
+                if arguments != ("timer", "on"):
+                    service.touch()
+                before = self.files()
+
+                # When
+                result = self.improve(*arguments, **self.agent_environment(CLAUDECODE="1"))
+
+                # Then
+                self.assertRefusedWith(result, refusal)
+                self.assertNothingReviewed()
+                self.assertEqual(self.files(), before)
+                self.assertEqual(self.sandbox.systemctl_calls(), [])
+
+    def test_given_an_agent_session_when_a_review_is_previewed_then_it_works(self):
         # Given
         transcript = self.agent_writes(self.session_with_work())
 
-        # When / Then
-        for arguments in ((), (transcript.short_id,)):
-            with self.subTest(arguments=arguments):
-                self.assertRefusedWith(self.review(*arguments, CLAUDECODE="1"), AGENT_REFUSAL)
-                self.assertNothingReviewed()
+        # When
         preview = self.review("--dry-run", CLAUDECODE="1")
+
+        # Then
         self.assertSucceeded(preview)
         self.assertIn(f"{transcript.short_id}  api", preview.stdout)
         self.assertNothingReviewed()
 
 
 class RepeatedFailureTests(ManualReviewTestCase):
-    """A9."""
+    """A6: 6.5's rule 1, with the starts that left no note (R3-7)."""
 
     def setUp(self):
         super().setUp()
         self.transcript = self.agent_writes(self.session_with_work())
-        failures = [self.note(self.transcript, self.ago(hours=hours), "failed") for hours in (2, 1)]
-        self.write_notes(*failures)
 
-    def test_given_two_failed_reviews_when_reviewed_by_hand_then_only_naming_the_session_runs_it(self):
-        # When
-        every = self.review()
-        named = self.review(self.transcript.short_id)
+    def verdict(self):
+        """What the dry run says of the session."""
+        lines = self.review("--dry-run").stdout.splitlines()
+        (line,) = [line for line in lines if line.startswith(self.transcript.short_id)]
+        return line.split("  ")[-1]
 
-        # Then
-        self.assertPrinted(every, NOTHING_TO_REVIEW)
-        self.assertSucceeded(named)
-        self.assertIn(f"{self.transcript.short_id}  done: nothing found", named.stdout.splitlines())
-        self.assertEqual([note["verdict"] for note in self.notes()], ["failed", "failed", "clean"])
+    def failed(self, **distance):
+        return self.note(self.transcript, self.ago(**distance), "failed")
 
-    def test_given_two_failed_reviews_when_the_queue_drains_then_the_session_is_skipped(self):
-        # Given
-        name = self.queue(self.transcript)
+    def test_given_two_failed_tries_of_any_kind_when_reviewed_by_hand_then_only_naming_the_session_runs_it(self):
+        kinds = {"two failed notes": ([self.failed(hours=2), self.failed(hours=1)], []),
+                 "two starts": ([], [self.ago(hours=2), self.ago(hours=1)]),
+                 "one of each": ([self.failed(hours=2)], [self.ago(hours=1)])}
+        for kind, (notes, starts) in kinds.items():
+            with self.subTest(kind=kind):
+                # Given
+                self.write_notes(*notes)
+                self.write_starts(self.transcript, *starts)
+                runs = len(self.runs())
+                self.assertEqual((self.verdict(), self.failed_runs()), (TWICE_FAILED, 2))
 
-        # When
-        self.assertSucceeded(self.drain())
+                # When
+                every = self.review()
+                named = self.review(self.transcript.short_id)
 
-        # Then
-        self.assertEqual((self.runs(), len(self.notes())), ([], 2))
-        self.assertEqual(self.queue_files(), {f"failed/{name}"})
-        self.assertIn(f"skipping {self.transcript.short_id}: its last two reviews failed", self.worker_log())
+                # Then
+                self.assertPrinted(every, NOTHING_TO_REVIEW)
+                self.assertSucceeded(named)
+                self.assertIn(f"{self.transcript.short_id}  done: nothing found", named.stdout.splitlines())
+                self.assertEqual(self.runs()[runs:], [self.transcript.session_id])
+
+                # And that review ends the skip.
+                self.assertEqual(self.verdict(), "skipped: nothing new since its review")
+
+    def test_given_fewer_than_two_failed_tries_when_listed_then_the_session_would_be_reviewed(self):
+        # Given an earlier review that covered none of the work that qualifies the session.
+        good = self.note(self.transcript, self.ago(hours=4), reviewed_through=self.ago(hours=4).isoformat())
+        unapplied = {**good, "verdict": "changed", "unapplied": "ValueError: bad"}
+        cases = {
+            "one start": ([], [self.ago(hours=1)]),
+            "a failed note and its own start": ([self.failed(hours=1)], [self.ago(hours=1)]),
+            "one start before the last good note": ([good], [self.ago(hours=5), self.ago(hours=1)]),
+            "a failed note before the last good note": ([self.failed(hours=5), good], [self.ago(hours=1)]),
+            "two starts before a note that wasn't applied": ([unapplied], [self.ago(hours=6), self.ago(hours=5)]),
+        }
+        for name, (notes, starts) in cases.items():
+            with self.subTest(case=name):
+                self.write_notes(*notes)
+                self.write_starts(self.transcript, *starts)
+
+                # When / Then
+                self.assertEqual(self.verdict(), "would review")
+
+    def test_given_starts_around_the_time_the_lock_was_taken_when_listed_then_only_earlier_ones_are_failed(self):
+        # Given a run that holds the lock, and a start of an earlier run.
+        taken, earlier = self.ago(hours=1), self.ago(hours=2)
+        cases = {"a millisecond before": (timedelta(milliseconds=-1), TWICE_FAILED),
+                 "at the same time": (timedelta(0), "would review"),
+                 "a millisecond after": (timedelta(milliseconds=1), "would review")}
+        for name, (distance, verdict) in cases.items():
+            with self.subTest(start=name):
+                self.write_starts(self.transcript, earlier, taken + distance)
+                with held_worker_lock(self.sandbox, lock_content(
+                        "review", "timer", taken.isoformat(timespec="microseconds"))):
+                    # When / Then
+                    self.assertEqual(self.verdict(), verdict)
+
+    def test_given_starts_and_notes_when_counted_then_each_session_has_its_own_failed_tries(self):
+        """selection.failed_tries(starts, notes, lock_started) -> dict[str, int]."""
+        # Given a time zone of its own for the lock, so that only times, and not their texts, compare rightly.
+        failed_tries = loop_function(self, "loop.selection", "failed_tries")
+        other = Transcript(self.claude_dir)
+        taken = self.ago(hours=1)
+        lock_started = taken.astimezone(timezone(timedelta(hours=-8))).isoformat(timespec="microseconds")
+
+        def start(transcript, at):
+            text = at.isoformat(timespec="microseconds")
+            return {"session": transcript.session_id, "run_started": text, "at": text}
+
+        starts = [start(self.transcript, self.ago(hours=3)), start(other, self.ago(hours=2)),
+                  start(self.transcript, taken - timedelta(milliseconds=1)), start(self.transcript, taken)]
+        notes = [self.note(other, self.ago(hours=2))]
+
+        # When / Then
+        for given, expected in ((lock_started, 2), (None, 3)):
+            with self.subTest(lock_started=given):
+                counts = failed_tries(starts, notes, given)
+                self.assertEqual((counts.get(self.transcript.session_id, 0), counts.get(other.session_id, 0)),
+                                 (expected, 0))
+
+
+class StartRecordTests(ManualReviewTestCase):
+    """A7."""
+
+    MICROSECONDS = r"T\d\d:\d\d:\d\d\.\d{6}[+-]\d\d:\d\d$"
+
+    def test_given_a_line_cut_short_when_an_agent_starts_then_its_start_is_already_on_a_line_of_its_own(self):
+        for path in BY_HAND:
+            with self.in_new_world(path):
+                # Given what a power loss left.
+                cut_short = '{"session": "0b6c2f1e-0000-4000'
+                self.starts_file.write_text(cut_short, encoding="utf-8")
+                transcript = self.agent_writes(self.session_with_work())
+                before = datetime.now(timezone.utc)
+
+                # When
+                self.assertSucceeded(self.run_path(path, transcript))
+
+                # Then the agent found the start there.
+                (run,) = self.sandbox.claude_runs()
+                first, *rest = [line for line in run["starts"] if line]
+                self.assertEqual((first, len(rest)), (cut_short, 1), run["starts"])
+                start = json.loads(rest[0])
+                self.assertEqual({name: start[name] for name in start if name != "at"},
+                                 {"session": transcript.session_id, "run_started": self.only_note()["run_started"]})
+                self.assertLessEqual(before.timestamp(), seconds_of(start["at"]))
+                self.assertLessEqual(seconds_of(start["at"]), datetime.now(timezone.utc).timestamp())
+                for text in (start["at"], start["run_started"], run["lock"]["started_at"]):
+                    self.assertRegex(text, self.MICROSECONDS)
+
+                # And a review that was noted isn't a failed try.
+                self.assertEqual(self.failed_runs(), 0)
+
+    def test_given_a_start_that_cannot_be_recorded_when_reviewed_then_no_agent_starts_and_the_run_ends(self):
+        for path in BY_HAND:
+            with self.in_new_world(path):
+                # Given
+                first = self.agent_writes(self.session_with_work())
+                self.agent_writes(self.saved_session(self.api, end=self.ago(hours=4)))
+                self.starts_file.mkdir()
+
+                # When
+                result = self.run_path(path, first)
+
+                # Then
+                count = "2 sessions" if path == REVIEW else "1 session"
+                self.assertPrinted(result, f"Reviewing {count}; Ctrl+C stops.", self.start_line(first), code=1)
+                self.assertRegex(result.stderr.splitlines()[-1],
+                                 rf"^improve: couldn't record the start in {re.escape(str(self.starts_file))}: \S")
+                self.assertNothingReviewed()
+                self.assertCleanedUp()
 
 
 class KilledRunTests(ManualReviewTestCase):
-    """A10."""
+    """A9."""
 
-    def setUp(self):
-        super().setUp()
-        self.transcript = self.agent_writes(self.session_with_work())
+    def kill_a_review(self, transcript):
+        """SIGKILL `improve` while its agent runs, and end the agent, which would hold the lock."""
+        process, _ = self.start_gated(IMPROVE, "review", on=transcript)
+        process.kill()
+        process.wait(timeout=PROCESS_SECONDS)
+        stop_process(self.sandbox.claude_runs()[-1]["pid"])
+        lock = self.sandbox.state / "worker.lock"
+        self.assertTrue(wait_until(lambda: lock_is_free(lock), 5), "the agent still holds the lock")
 
-    def interrupted(self, started):
-        return {"session": self.transcript.session_id, "verdict": "failed", "cause": "interrupted", "run": "review",
-                "run_started": started}
+    def test_given_a_killed_review_when_the_next_runs_start_then_it_counts_as_a_try_and_a_start_of_the_day(self):
+        # Given a time zone in which it is about noon, so that the day can't change while the test runs.
+        noon = {"TZ": f"LOC{datetime.now(timezone.utc).hour - 12}"}
+        self.turn_timer_on()
+        transcript = self.agent_writes(self.session_with_work())
 
-    def without_time(self, note):
-        self.assertLess(abs(seconds_of(note["at"]) - datetime.now(timezone.utc).timestamp()), 120)
-        return {name: value for name, value in note.items() if name != "at"}
+        # When
+        self.kill_a_review(transcript)
 
-    def recover(self):
-        loop_function(self, "loop.runner", "recover_interrupted")(self.sandbox.state)
+        # Then nothing but its start says it ran, and what it left is still there.
+        self.assertEqual((self.notes(), len(self.starts()), self.failed_runs()), ([], 1, 1))
+        self.assertNotEqual(list((self.sandbox.state / "runs").iterdir()), [])
+        preview = self.improve("review", "--dry-run", **noon).stdout
+        self.assertNotIn(TWICE_FAILED, preview)
+        self.assertEqual(preview.splitlines()[-1], "Automatic reviews: 1 of today's 10 have started, and at most 2 "
+                                                   "start each time the timer runs.")
 
-    def test_given_a_review_when_its_agent_runs_then_active_run_names_it_until_the_note_is_kept(self):
-        for path in EVERY_PATH:
-            with self.in_new_world(path):
-                # Given
-                self.transcript = self.agent_writes(self.session_with_work())
+        # And after a second one the session is skipped, by a run that writes no note for either and cleans up.
+        self.kill_a_review(transcript)
+        self.assertIn(TWICE_FAILED, self.improve("review", "--dry-run", **noon).stdout)
+        self.assertPrinted(self.review(), NOTHING_TO_REVIEW)
+        self.assertEqual((self.notes(), self.failed_runs()), ([], 2))
+        self.assertCleanedUp()
 
-                # When
-                self.assertSucceeded(self.run_path(path, self.transcript))
-
-                # Then
-                (run,), note = self.sandbox.claude_runs(), self.only_note()
-                self.assertEqual(run["active_run"], {"session": self.transcript.session_id, "run": "review",
-                                                     "run_started": note["run_started"], "pid": run["ppid"]})
-                self.assertCleanedUp()
-
-    def test_given_a_killed_run_when_the_next_one_starts_then_one_failure_is_recorded(self):
-        for path in EVERY_PATH:
-            with self.in_new_world(path):
-                # Given
-                self.transcript = self.agent_writes(self.session_with_work())
-                started = self.leave_active_run(self.transcript)
-
-                # When
-                self.assertSucceeded(self.run_path(path, self.transcript))
-
-                # Then: the killed run counts as a failure, not as a review, so the session is reviewed now.
-                self.assertEqual([note["session"] for note in self.notes()], [self.transcript.session_id] * 2)
-                interrupted, reviewed = self.notes()
-                self.assertEqual(self.without_time(interrupted), self.interrupted(started))
-                self.assertEqual(reviewed["verdict"], "clean")
-                self.assertCleanedUp()
-
-    def test_given_a_run_killed_after_its_note_was_kept_when_recovered_then_no_second_note_is_written(self):
-        # Given a note of the same run, and one of another run of the same session.
-        started = self.ago(minutes=20)
-        noted = self.note(self.transcript, started)
-        for notes, added in (([noted], 0), ([self.note(self.transcript, self.ago(hours=1))], 1)):
-            with self.subTest(added=added):
-                self.write_notes(*notes)
-                text = self.leave_active_run(self.transcript, started)
-
-                # When
-                self.recover()
-
-                # Then
-                self.assertEqual(self.notes()[:1], notes)
-                self.assertEqual([self.without_time(note) for note in self.notes()[1:]],
-                                 [self.interrupted(text)] * added)
-                self.assertFalse(self.active_run.exists())
-
-    def test_given_an_active_run_nobody_can_use_when_the_next_run_starts_then_it_is_removed_without_a_note(self):
-        valid = {"session": self.transcript.session_id, "run": "review", "run_started": self.end.isoformat(), "pid": 1}
-        for text in ('{"session": ', "[]", json.dumps({**valid, "session": "../../notes"}),
-                     json.dumps({**valid, "session": 7})):
-            with self.subTest(text=text):
-                # Given
-                self.write_notes()
-                self.active_run.write_text(text, encoding="utf-8")
-                (self.sandbox.state / "logs").mkdir(exist_ok=True)
-
-                # When
-                self.recover()
-
-                # Then
-                self.assertEqual(self.notes(), [])
-                self.assertFalse(self.active_run.exists())
-                self.assertIn("active_run.json couldn't be read; removed", self.worker_log())
-
-    def test_given_an_unusable_active_run_when_reviewed_then_the_review_goes_on(self):
-        # Given
-        self.active_run.write_text("{broken", encoding="utf-8")
-
-        # When / Then
-        self.assertSucceeded(self.review())
+        # And naming it still reviews it.
+        self.assertSucceeded(self.review(transcript.short_id))
         self.assertEqual(self.only_note()["verdict"], "clean")
-        self.assertIn("active_run.json couldn't be read; removed", self.worker_log())
-
-    def test_given_notes_that_cannot_be_written_when_recovering_then_the_error_is_raised_and_the_file_stays(self):
-        # Given
-        self.leave_active_run(self.transcript)
-        before = self.active_run.read_bytes()
-        self.replace_notes_with_a_directory()
-
-        # When / Then
-        recover = loop_function(self, "loop.runner", "recover_interrupted")
-        with self.assertRaises(OSError):
-            recover(self.sandbox.state)
-        self.assertEqual(self.active_run.read_bytes(), before)
-
-    def test_given_notes_that_cannot_be_written_when_reviewed_then_it_stops_before_any_review(self):
-        for arguments in ((), (self.transcript.short_id,)):
-            with self.subTest(arguments=arguments):
-                # Given
-                self.leave_active_run(self.transcript)
-                before = self.active_run.read_bytes()
-                notes = self.replace_notes_with_a_directory()
-
-                # When
-                result = self.review(*arguments)
-
-                # Then
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertRegex(result.stderr, "improve: couldn't record the interrupted review of "
-                                                rf"{self.transcript.short_id}: \S")
-                self.assertEqual((self.runs(), self.active_run.read_bytes()), ([], before))
-                notes.rmdir()
-
-
-USER_STOPS = ((signal.SIGINT, REVIEW), (signal.SIGINT, REVIEW_SESSION), (signal.SIGHUP, REVIEW))
+        self.assertEqual([start["session"] for start in self.starts()], [transcript.session_id] * 3)
 
 
 class SignalTests(ManualReviewTestCase):
-    """A11."""
+    """A8."""
 
-    def signal_a_review(self, number, path=REVIEW, **env):
-        """Signal the loop while its agent, which has written a note and has a child, still runs."""
-        self.transcript = self.agent_writes(self.session_with_work(), self.noted())
-        self.child = self.sandbox.root / "agent-child.pid"
-        self.spawned = self.sandbox.root / "spawned.jsonl"
-        if path == DRAIN:
-            self.queue(self.transcript)
-        arguments = {REVIEW: (IMPROVE, "review"), REVIEW_SESSION: (IMPROVE, "review", self.transcript.short_id),
-                     DRAIN: (WORKER,)}[path]
-        process, _ = self.start_gated(
-            *arguments, on=self.transcript, STUB_CLAUDE_CHILD_PID_FILE=str(self.child), IMPROVEMENT_LOOP_SPAWN="1",
-            PYTHONPATH=str(SUPPORT / "spawn_log"), STUB_SPAWN_LOG=str(self.spawned), **env)
-        self.addCleanup(stop_process, int(self.child.read_text(encoding="utf-8")))
-        if path != DRAIN:
-            self.waiting = self.agent_writes(self.saved_session(self.api))
-            self.queue(self.waiting, datetime.now(timezone.utc))
+    STOPS = ((signal.SIGTERM, REVIEW), (signal.SIGTERM, REVIEW_SESSION), (signal.SIGINT, REVIEW),
+             (signal.SIGINT, REVIEW_SESSION), (signal.SIGHUP, REVIEW))
+
+    def stop_a_review(self, transcript, number=signal.SIGTERM, path=REVIEW_SESSION, **env):
+        """Signal the loop while its agent, which has written its note, still runs."""
+        arguments = [transcript.short_id] if path == REVIEW_SESSION else []
+        process, _ = self.start_gated(IMPROVE, "review", *arguments, on=transcript, **env)
         process.send_signal(number)
         return self.finish(process)
 
-    def assertStopped(self, result):
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn(f"stopped; {self.transcript.short_id} wasn't reviewed", result.stdout)
-
-    def assertAgentKilled(self):
-        pids = [self.sandbox.claude_runs()[0]["pid"], int(self.child.read_text(encoding="utf-8"))]
-        self.assertTrue(wait_until(lambda: not any(map(process_alive, pids)), 5), "the agent's group still runs")
-
-    def assertNoWorkerStarted(self):
-        started = [words for words in read_json_lines(self.spawned) if any("worker.py" in word for word in words)]
-        self.assertEqual(started, [])
-        self.assertEqual(self.queue_files(), {f"{self.waiting.session_id}.json"})
-
-    def test_given_a_running_review_when_terminated_then_a_failed_note_is_kept_and_nothing_else_starts(self):
-        for path in (REVIEW, REVIEW_SESSION):
-            with self.in_new_world(path):
-                # When
-                result = self.signal_a_review(signal.SIGTERM, path)
-
-                # Then
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertAgentKilled()
-                note = self.only_note()
-                self.assertEqual((note["session"], note["verdict"], note["cause"], note["run"]),
-                                 (self.transcript.session_id, "failed", "stopped by SIGTERM", "review"))
-                self.assertItemCauses()
-                self.assertFalse(self.active_run.exists())
-                self.assertNoWorkerStarted()
-
-    def test_given_a_running_review_when_the_user_stops_it_then_no_note_is_kept_and_it_is_reviewed_later(self):
-        for number, path in USER_STOPS:
+    def test_given_a_running_review_when_stopped_then_its_agent_is_killed_and_no_note_is_kept(self):
+        for number, path in self.STOPS:
             with self.in_new_world(number, path):
+                # Given an agent with a child, and an older session that waits for its review.
+                transcript = self.agent_writes(self.session_with_work(), self.noted())
+                self.agent_writes(self.saved_session(self.api, end=self.ago(hours=4)))
+                child = self.sandbox.root / "agent-child.pid"
+
                 # When
-                result = self.signal_a_review(number, path)
+                result = self.stop_a_review(transcript, number, path, STUB_CLAUDE_CHILD_PID_FILE=str(child))
 
                 # Then
-                self.assertStopped(result)
-                self.assertAgentKilled()
-                self.assertEqual(self.notes(), [])
+                pids = [self.sandbox.claude_runs()[0]["pid"], int(child.read_text(encoding="utf-8"))]
+                self.addCleanup(stop_process, pids[1])
+                self.assertPrinted(
+                    result, f"Reviewing {'2 sessions' if path == REVIEW else '1 session'}; Ctrl+C stops.",
+                    self.start_line(transcript), f"stopped; {transcript.short_id} wasn't reviewed", code=1)
+                self.assertTrue(wait_until(lambda: not any(map(process_alive, pids)), 5),
+                                "the agent's group still runs")
+                self.assertEqual((self.runs(), self.notes()), ([transcript.session_id], []))
                 self.assertItemCauses()
-                self.assertFalse(self.active_run.exists())
-                self.assertNoWorkerStarted()
+                self.assertCleanedUp()
 
-                # And a later review covers it.
-                self.assertSucceeded(self.review(self.transcript.short_id))
-                self.assertEqual(self.only_note()["session"], self.transcript.session_id)
+    def test_given_stopped_reviews_when_counted_then_each_is_a_try_and_automatic_reviews_go_on(self):
+        # Given the last two reviews, of two sessions, were stopped.
+        self.turn_timer_on()
+        twice = self.agent_writes(self.session_with_work())
+        once = self.agent_writes(self.saved_session(self.api, end=self.ago(hours=4)))
+        for transcript in (twice, twice, once):
+            self.assertEqual(self.stop_a_review(transcript).returncode, 1)
+        self.assertEqual((self.notes(), self.failed_runs()), ([], 3))
 
-    def test_given_a_note_being_applied_when_interrupted_then_the_next_run_records_it_and_reviews_again(self):
-        """R3-17: Ctrl+C after the agent ended."""
+        # When
+        preview = self.dry_run_result().stdout
+        automatic = self.review("--auto")
+
+        # Then
+        self.assertRegex(preview, rf"(?m)^{twice.short_id}  .*  {TWICE_FAILED}$")
+        self.assertRegex(preview, rf"(?m)^{once.short_id}  .*  would review$")
+        self.assertSucceeded(automatic)
+        self.assertEqual(self.runs()[3:], [once.session_id])
+        self.assertEqual(self.only_note()["session"], once.session_id)
+
+    def test_given_a_note_being_applied_when_interrupted_then_no_note_is_kept_and_the_session_is_reviewed_again(self):
+        """R3-8: Ctrl+C after the agent ended."""
         # Given a staging fetch that waits for a FIFO.
-        self.transcript = self.session_with_work()
+        transcript = self.session_with_work()
         settings, log = install_git_call_logger(self.sandbox)
-        blocked = {**self.block_the_import_of(self.transcript), "IMPROVEMENT_LOOP_IMPORT_TIMEOUT": "30"}
+        blocked = {**self.block_the_import_of(transcript), "IMPROVEMENT_LOOP_IMPORT_TIMEOUT": "30"}
         self.addCleanup(self.stop_git)
         process = self.launch(IMPROVE, "review", **settings, **blocked)
         reading = wait_until(lambda: process.poll() is not None or any(
@@ -903,14 +927,13 @@ class SignalTests(ManualReviewTestCase):
         result = self.finish(process)
 
         # Then
-        self.assertStopped(result)
-        self.assertEqual(self.notes(), [])
-        self.assertTrue(self.active_run.exists(), "active_run.json is gone, so nothing would record the run")
+        self.assertPrinted(result, "Reviewing 1 session; Ctrl+C stops.", self.start_line(transcript),
+                           f"stopped; {transcript.short_id} wasn't reviewed", code=1)
+        self.assertEqual((self.notes(), self.failed_runs()), ([], 1))
         self.agent_commits.clear()
-        self.agent_writes(self.transcript)
+        self.agent_writes(transcript)
         self.assertSucceeded(self.review(**settings))
-        self.assertEqual([(note["verdict"], note["cause"] if note["verdict"] == "failed" else None)
-                          for note in self.notes()], [("failed", "interrupted"), ("clean", None)])
+        self.assertEqual(self.only_note()["verdict"], "clean")
 
     def stop_git(self):
         listing = subprocess.run(["ps", "-axww", "-o", "pid=,args="], capture_output=True, text=True, timeout=30,
@@ -922,14 +945,13 @@ class SignalTests(ManualReviewTestCase):
 
 
 class FinishReviewTests(ManualReviewTestCase):
-    """A12, the unit half: `worker.finish_review`."""
+    """A10, the unit half: `worker.finish_review`."""
 
     def setUp(self):
         super().setUp()
         self.transcript = self.session_with_work()
         (self.sandbox.state / "logs").mkdir()
-        self.started = self.leave_active_run(self.transcript)
-        self.given = {**self.note(self.transcript, self.ago(minutes=20)), "run_started": self.started}
+        self.given = self.note(self.transcript, self.ago(minutes=20))
 
     def finish_with(self, error=None):
         applied = []
@@ -947,7 +969,6 @@ class FinishReviewTests(ManualReviewTestCase):
     def test_given_a_note_that_applies_when_finished_then_it_is_kept_as_it_is(self):
         self.assertEqual(self.finish_with(), self.given)
         self.assertEqual(self.notes(), [self.given])
-        self.assertFalse(self.active_run.exists())
 
     def test_given_an_apply_that_fails_when_finished_then_the_note_says_so_and_the_traceback_is_logged(self):
         long = "x" * 400
@@ -956,7 +977,6 @@ class FinishReviewTests(ManualReviewTestCase):
             with self.subTest(unapplied=unapplied[:20]):
                 # Given
                 self.write_notes()
-                self.leave_active_run(self.transcript)
 
                 # When
                 returned = self.finish_with(error)
@@ -964,34 +984,21 @@ class FinishReviewTests(ManualReviewTestCase):
                 # Then
                 self.assertEqual(self.notes(), [{**self.given, "unapplied": unapplied}])
                 self.assertEqual(returned, self.notes()[0])
-                self.assertFalse(self.active_run.exists())
                 self.assertRegex(self.worker_log(), rf"(?s)Traceback .*{type(error).__name__}")
 
-    def test_given_an_apply_the_user_stops_when_finished_then_only_the_next_run_records_it(self):
-        # When
+    def test_given_an_apply_the_user_stops_when_finished_then_nothing_is_kept_and_the_stop_goes_on(self):
         with self.assertRaises(KeyboardInterrupt):
             self.finish_with(KeyboardInterrupt())
-
-        # Then
         self.assertEqual(self.notes(), [])
-        self.assertTrue(self.active_run.exists())
-        loop_function(self, "loop.runner", "recover_interrupted")(self.sandbox.state)
-        note = self.only_note()
-        self.assertEqual((note["verdict"], note["cause"], note["run_started"]), ("failed", "interrupted", self.started))
 
-    def test_given_notes_that_cannot_be_written_when_finished_then_the_error_is_raised_and_the_run_stays(self):
-        # Given
+    def test_given_notes_that_cannot_be_written_when_finished_then_the_error_is_raised(self):
         self.replace_notes_with_a_directory()
-
-        # When / Then
-        finish = loop_function(self, "loop.worker", "finish_review")
         with self.assertRaises(OSError):
-            finish(self.sandbox.state, self.given, lambda note: None)
-        self.assertTrue(self.active_run.exists())
+            self.finish_with()
 
 
 class UnappliedNoteTests(ManualReviewTestCase):
-    """A12, the command half, and the write failures of R3-16 and R3-18."""
+    """A10, the command half, and A11's write failures."""
 
     def test_given_a_note_that_cannot_be_applied_when_reviewed_then_it_is_kept_and_not_reviewed_again(self):
         # Given
@@ -1037,7 +1044,7 @@ class UnappliedNoteTests(ManualReviewTestCase):
                 self.assertEqual(line, expected)
 
     def test_given_a_run_log_that_cannot_be_opened_when_reviewed_then_only_that_session_fails(self):
-        for path in (REVIEW, REVIEW_SESSION):
+        for path in BY_HAND:
             with self.in_new_world(path):
                 # Given a folder where the first session's log belongs.
                 first, second = self.two_sessions()
@@ -1058,7 +1065,8 @@ class UnappliedNoteTests(ManualReviewTestCase):
                     self.assertFailedWith(result, ["Reviewing 1 session; Ctrl+C stops.", *failure,
                                                    "Reviewed 1 session; 1 failed."])
                 reviewed = [second.session_id] if path == REVIEW else []
-                self.assertEqual((self.runs(), [note["session"] for note in self.notes()]), (reviewed, reviewed))
+                self.assertEqual([self.runs(), *([entry["session"] for entry in entries]
+                                                 for entries in (self.notes(), self.starts()))], [reviewed] * 3)
                 self.assertCleanedUp()
 
                 # And once its log can be opened, the session is reviewed.
@@ -1066,7 +1074,7 @@ class UnappliedNoteTests(ManualReviewTestCase):
                 self.assertSucceeded(self.review(first.short_id))
                 self.assertEqual(self.runs(), [*reviewed, first.session_id])
 
-    def test_given_a_note_that_cannot_be_kept_when_reviewed_then_the_run_ends_and_the_next_records_it(self):
+    def test_given_a_note_that_cannot_be_kept_when_reviewed_then_the_run_ends_and_the_next_writes_none_for_it(self):
         # Given
         first, second = self.two_sessions()
         process, release = self.start_gated(IMPROVE, "review", on=first)
@@ -1081,32 +1089,43 @@ class UnappliedNoteTests(ManualReviewTestCase):
             "Reviewing 2 sessions; Ctrl+C stops.", self.start_line(first, end=self.ends[0]),
             f"{first.short_id}  failed: couldn't record the note: ", "Reviewed 1 session; 1 failed."])
         self.assertEqual(self.runs(), [first.session_id])
-        self.assertTrue(self.active_run.exists())
         notes.rmdir()
         self.assertSucceeded(self.review(second.short_id))
-        self.assertEqual([(note["session"], note["verdict"]) for note in self.notes()],
-                         [(first.session_id, "failed"), (second.session_id, "clean")])
-        self.assertEqual(self.notes()[0]["cause"], "interrupted")
+        self.assertEqual(self.only_note()["session"], second.session_id)
+        self.assertEqual(self.failed_runs(), 1)
 
-    def test_given_an_active_run_that_cannot_be_written_when_reviewed_then_no_agent_starts(self):
-        for path in (REVIEW, REVIEW_SESSION):
+class InputFileTests(ManualReviewTestCase):
+    """A16."""
+
+    FIELDS = {"session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "notes_history", "repos",
+              "user_repos", "marketplace", "plugin_root", "post_mortem", "exclude", "commits", "open_items", "reasons",
+              "left_out"}
+
+    def test_given_a_review_when_its_agent_starts_then_the_input_is_a_file_that_the_prompt_names(self):
+        for path in BY_HAND:
             with self.in_new_world(path):
                 # Given
-                first, _ = self.two_sessions()
+                transcript = self.agent_writes(self.session_with_work())
 
                 # When
-                result = self.run_path(path, first, PYTHONPATH=str(SUPPORT / "refused_rename"),
-                                       STUB_REFUSED_FILE=str(self.active_run))
+                self.assertSucceeded(self.run_path(path, transcript))
 
                 # Then
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertRegex(result.stderr, "improve: couldn't record the run in "
-                                                rf"{re.escape(str(self.active_run))}: \S")
-                self.assertNothingReviewed()
+                (run,) = self.sandbox.claude_runs()
+                self.assertTrue(run["input_file"], "there was no input.json in the run directory")
+                self.assertEqual(set(run["input"]), self.FIELDS)
+                self.assertEqual([run["input"][name] for name in ("session_id", "transcript_path", "cwd", "mode")],
+                                 [transcript.session_id, str(transcript.path), str(self.api), "review"])
+                instructions = (PLUGIN_ROOT / "loop" / "prompt.md").read_text(encoding="utf-8").rstrip("\n")
+                named = re.fullmatch(r"\n\nThe review's input is the JSON file (.+/input\.json)\.\n?",
+                                     run["prompt"].removeprefix(instructions))
+                self.assertTrue(named, run["prompt"][-300:])
+                self.assertEqual(os.path.realpath(named.group(1)), os.path.realpath(f"{run['cwd']}/input.json"))
+                self.assertCleanedUp()
 
 
 class InputLimitTests(ManualReviewTestCase):
-    """A20."""
+    """A17."""
 
     def add_history(self, name, count, first, step, subject):
         """A plain repo with this many commits by the user, `step` seconds apart from `first` on, made in one import."""
@@ -1134,11 +1153,6 @@ class InputLimitTests(ManualReviewTestCase):
                 found.append((int(when), {"sha": sha, "repo": str(repo), "by": "user", "subject": subject[:100]}))
         return [entry for _, entry in sorted(found, key=lambda pair: -pair[0])]
 
-    def assertWithinCaps(self, data):
-        for name, (entries, size) in CAPS.items():
-            self.assertLessEqual(len(data[name]), entries, name)
-            self.assertLessEqual(json_bytes(data[name]), size, name)
-
     def test_given_5000_commits_and_300_items_when_reviewed_then_the_input_keeps_the_newest_and_says_so(self):
         # Given five repos with 1,000 commits each, 300 listed items and 60 dismissed ones with reasons.
         first = self.start + timedelta(minutes=1)
@@ -1160,7 +1174,6 @@ class InputLimitTests(ManualReviewTestCase):
         # Then
         self.assertSucceeded(result)
         (data,) = self.inputs()
-        self.assertWithinCaps(data)
         self.assertEqual(data["commits"], self.commits_of(*repos)[:100])
         self.assertEqual([entry["id"] for entry in data["open_items"]], list(range(300, 250, -1)))
         self.assertEqual(data["open_items"][0], {"id": 300, "repo": "api", "source": "skills/x/SKILL.md",
@@ -1170,27 +1183,8 @@ class InputLimitTests(ManualReviewTestCase):
         self.assertEqual(data["left_out"], {"commits": 4900, "open_items": 250, "reasons": 10})
         self.assertRegex(result.stdout, rf"(?m)^{transcript.short_id}  note: 4,?900 commits, 250 items and 10 reasons "
                                         "were left out of the review's input$")
-        argv = self.sandbox.claude_runs()[0]["argv"]
-        self.assertLessEqual(len(argv[argv.index("-p") + 1].encode("utf-8")), 100000)
         self.assertEqual(self.only_note()["commits"],
                          [{name: entry[name] for name in ("sha", "repo", "by")} for entry in data["commits"]])
-
-    def test_given_subjects_of_four_byte_characters_when_reviewed_then_the_byte_cap_decides(self):
-        # Given
-        repo = self.add_history("wide", 120, self.start + timedelta(minutes=1), 5, "{number} " + "\U0001f600" * 150)
-        transcript = self.agent_writes(self.saved_session(self.api, repo))
-        expected = self.commits_of(repo)
-        count = fitting("commits", expected)
-        self.assertLess(count, 100)
-
-        # When
-        self.assertSucceeded(self.review(transcript.short_id))
-
-        # Then
-        (data,) = self.inputs()
-        self.assertEqual(data["commits"], expected[:count])
-        self.assertEqual(data["left_out"], {"commits": 120 - count, "open_items": 0, "reasons": 0})
-        self.assertEqual(len(self.only_note()["commits"]), count)
 
     def build(self, *items, keys=("api",)):
         document = {"schema": 1, "next_id": 1000, "items": {str(item["id"]): item for item in items}, "repos": {}}
@@ -1199,27 +1193,7 @@ class InputLimitTests(ManualReviewTestCase):
     def fixed_input(self, **fields):
         return {"session_id": "s", "transcript_path": "/t", "cwd": "/w", "mode": "review", "notes_path": "/n",
                 "notes_history": "/h", "repos": [], "user_repos": [], "marketplace": "/m", "plugin_root": "/p",
-                "stale_refs": [], "post_mortem": [], "exclude": [], **fields}
-
-    def test_given_long_wide_texts_when_the_input_is_built_then_each_is_cut_and_the_byte_caps_hold(self):
-        # Given
-        wide = "\U0001f600" * 400
-        items = [item_document(number, repo="api", source=wide, summary=f"{wide}\nSecond line.", replies=[
-            {"at": f"2026-12-20T10:{number:02d}:00+00:00", "via": "terminal", "text": wide}],
-            updated="2026-12-20T10:00:00+00:00") for number in range(1, 41)]
-
-        # When
-        data = self.build(*items)
-
-        # Then: equal times go by the higher id.
-        listed = [{"id": number, "repo": "api", "source": wide[:200], "cause": wide[:200]}
-                  for number in range(40, 0, -1)]
-        reasons = [{"id": number, "via": "terminal", "text": wide[:300]} for number in range(40, 0, -1)]
-        kept = {"open_items": fitting("open_items", listed), "reasons": fitting("reasons", reasons)}
-        self.assertEqual(data["open_items"], listed[:kept["open_items"]])
-        self.assertEqual(data["reasons"], reasons[:kept["reasons"]])
-        self.assertEqual(data["left_out"], {"commits": 0, **{name: 40 - count for name, count in kept.items()}})
-        self.assertEqual((data["since"], data["commits"]), (None, []))
+                "post_mortem": [], "exclude": [], **fields}
 
     def test_given_items_of_every_kind_when_the_input_is_built_then_only_those_of_the_configured_repos_are_in_it(self):
         # Given
@@ -1237,23 +1211,30 @@ class InputLimitTests(ManualReviewTestCase):
                                                "cause": "First line."}])
         self.assertEqual(data["reasons"], [{"id": 2, "via": "dismiss", "text": "No."}])
 
-    def test_given_a_prompt_around_its_limit_when_built_then_only_one_over_it_is_refused(self):
+    def test_given_every_text_long_and_wide_when_reviewed_then_each_is_cut_and_claude_starts(self):
+        """The whole input passes Linux's limit for one argument, 131,072 bytes (R3-12)."""
         # Given
-        worker = loop_module(self, "loop.worker")
-        build = loop_function(self, "loop.worker", "build_prompt")
-        too_large = loop_function(self, "loop.worker", "InputTooLarge")
-        base = {**self.fixed_input(), "since": None, "commits": [], "open_items": [], "reasons": [],
-                "left_out": {"commits": 0, "open_items": 0, "reasons": 0}}
-        room = 100000 - len(build(base).encode("utf-8"))
+        wide = "\U0001f600" * 400
+        updated = self.ago(days=1).isoformat()
+        write_state(self.sandbox, *(item_document(
+            number, repo="api", source=wide, summary=f"{wide}\nSecond line.", updated=updated,
+            replies=[{"at": updated, "via": "terminal", "text": wide}]) for number in range(1, 51)))
+        transcript = self.agent_writes(self.session_with_work(cause=wide))
 
-        # When / Then
-        self.assertEqual(worker.PROMPT_BYTES, 100000)
-        self.assertEqual(len(build({**base, "cwd": base["cwd"] + "x" * room}).encode("utf-8")), 100000)
-        with self.assertRaises(too_large):
-            build({**base, "cwd": base["cwd"] + "x" * (room + 1)})
+        # When
+        self.assertSucceeded(self.review(transcript.short_id))
+
+        # Then: equal times go by the higher id.
+        (data,) = self.inputs()
+        numbers = range(50, 0, -1)
+        self.assertEqual(data["open_items"], [{"id": number, "repo": "api", "source": wide[:200], "cause": wide[:200]}
+                                              for number in numbers])
+        self.assertEqual(data["reasons"], [{"id": number, "via": "terminal", "text": wide[:300]} for number in numbers])
+        self.assertEqual([commit["subject"] for commit in data["commits"]], [wide[:100]])
+        self.assertEqual(data["left_out"], {"commits": 0, "open_items": 0, "reasons": 0})
+        self.assertGreater(len(json.dumps(data, indent=2)), 131072)
 
     def test_given_one_entry_of_a_list_left_out_when_reviewed_then_the_note_counts_it_in_the_singular(self):
-        """A48."""
         # Given
         repo = self.add_history("r1", 101, self.start + timedelta(minutes=1), 5, "Change {number}")
         transcript = self.agent_writes(self.saved_session(self.api, repo))
@@ -1269,71 +1250,25 @@ class InputLimitTests(ManualReviewTestCase):
         self.assertIn(f"{transcript.short_id}  note: 1 commit, 0 items and 1 reason were left out of the review's "
                       "input", result.stdout.splitlines())
 
-    def test_given_a_configuration_too_large_for_the_prompt_when_reviewed_then_the_review_fails_without_claude(self):
-        for path in EVERY_PATH:
-            with self.in_new_world(path):
-                # Given
-                transcript = self.agent_writes(self.session_with_work())
-                config = self.config.read_text(encoding="utf-8")
-                marketplace = json.dumps(str(self.sandbox.root / "marketplace"))
-                self.config.write_text(config.replace(marketplace, json.dumps("/m" * 50000)), encoding="utf-8")
-
-                # When
-                result = self.run_path(path, transcript)
-
-                # Then
-                self.assertEqual(self.runs(), [])
-                note = self.only_note()
-                self.assertEqual((note["verdict"], note["cause"]), ("failed", "input too large"))
-                self.assertCleanedUp()
-                if path == DRAIN:
-                    self.assertEqual(self.queue_files(), {f"failed/{transcript.session_id}.json"})
-                    self.assertIn(f"{transcript.short_id}: review failed: input too large", self.worker_log())
-                else:
-                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                    self.assertIn(f"{transcript.short_id}  failed: input too large; see ", result.stdout)
-
-    def test_given_lone_surrogates_when_the_input_is_built_then_each_is_one_replacement_character(self):
-        # Given: a byte cap would count a surrogate as something else than U+FFFD's three bytes.
-        items = [item_document(number, repo="api", source="\ud800" * 200, summary="\udfff" * 200,
-                               updated="2026-12-20T10:00:00+00:00") for number in range(1, 41)]
+    def test_given_lone_surrogates_in_the_state_when_reviewed_then_claude_starts_and_reads_them(self):
+        """Only the escape \\ud800 in input.json gives the agent the same text back."""
+        # Given
+        transcript = self.agent_writes(self.session_with_work())
+        reply = {"at": "2026-12-20T10:00:00+00:00", "via": "dismiss", "text": "Not \ud800 now"}
+        write_state(self.sandbox, item_document(1, repo="api", summary="Bad \ud800 text"),
+                    item_document(2, "dismissed", repo="api", replies=[reply]))
 
         # When
-        data = self.build(*items)
+        self.assertSucceeded(self.review(transcript.short_id))
 
         # Then
-        listed = [{"id": number, "repo": "api", "source": "\ufffd" * 200, "cause": "\ufffd" * 200}
-                  for number in range(40, 0, -1)]
-        self.assertEqual(data["open_items"], listed[:fitting("open_items", listed)])
-        self.assertLess(len(data["open_items"]), 40)
-
-    def test_given_nested_values_when_surrogates_are_replaced_then_every_string_is_and_nothing_else_changes(self):
-        replace = loop_function(self, "loop.common", "replace_surrogates")
-        kept = {"c": 7, "d": None, "e": True, "f": "\U0001f600\u00e9"}
-        self.assertEqual(replace({"a": ["x\ud800y", {"b": "\udc00"}], **kept}),
-                         {"a": ["x\ufffdy", {"b": "\ufffd"}], **kept})
-
-    def test_given_lone_surrogates_in_the_state_when_reviewed_then_claude_starts_and_reads_replacements(self):
-        for path in EVERY_PATH:
-            with self.in_new_world(path):
-                # Given
-                transcript = self.agent_writes(self.session_with_work())
-                reply = {"at": "2026-12-20T10:00:00+00:00", "via": "dismiss", "text": "Not \ud800 now"}
-                write_state(self.sandbox, item_document(1, repo="api", summary="Bad \ud800 text"),
-                            item_document(2, "dismissed", repo="api", replies=[reply]))
-
-                # When
-                self.assertSucceeded(self.run_path(path, transcript))
-
-                # Then
-                (data,) = self.inputs()
-                self.assertLessEqual({"open_items", "reasons"}, set(data))
-                self.assertEqual(data["open_items"][0]["cause"], "Bad \ufffd text")
-                self.assertEqual(data["reasons"][0]["text"], "Not \ufffd now")
+        (data,) = self.inputs()
+        self.assertEqual(data["open_items"][0]["cause"], "Bad \ud800 text")
+        self.assertEqual(data["reasons"][0]["text"], "Not \ud800 now")
 
 
 class NewWorkTests(ManualReviewTestCase):
-    """A21."""
+    """A13."""
 
     def commit_entry(self, short_sha):
         return {"sha": self.git(self.api, "rev-parse", short_sha), "repo": "api", "by": "user"}
@@ -1373,7 +1308,7 @@ class NewWorkTests(ManualReviewTestCase):
         self.assertEqual(self.notes()[1]["commits"], [second])
 
     def test_given_a_failed_review_when_retried_then_it_gets_the_same_start_and_commits(self):
-        for path in EVERY_PATH:
+        for path in BY_HAND:
             with self.in_new_world(path):
                 # Given a review that covered part of the session, then new work, and an agent that leaves no note.
                 covered = self.commit_entry(self.commit(self.api, "Covered", self.ago(hours=4)))
@@ -1396,10 +1331,10 @@ class NewWorkTests(ManualReviewTestCase):
 
 
 class OwnTranscriptTests(ManualReviewTestCase):
-    """A22."""
+    """A21."""
 
     def test_given_the_transcript_a_review_leaves_when_reviewing_again_then_it_is_never_selected(self):
-        for path in EVERY_PATH:
+        for path in BY_HAND:
             with self.in_new_world(path):
                 # Given
                 transcript = self.agent_writes(self.session_with_work())
@@ -1420,7 +1355,7 @@ class OwnTranscriptTests(ManualReviewTestCase):
 
 
 class LowDiskTests(ManualReviewTestCase):
-    """A24."""
+    """A14."""
 
     def test_given_too_little_free_disk_when_reviewed_then_no_review_starts(self):
         # Given
@@ -1442,319 +1377,8 @@ class LowDiskTests(ManualReviewTestCase):
         self.assertSucceeded(self.review(IMPROVEMENT_LOOP_MIN_FREE="1"))
 
 
-class QueueDrainTests(ManualReviewTestCase):
-    """A27: each row of R3-14's outcome table."""
-
-    def drain_queue(self, **env):
-        result = self.drain(**env)
-        self.assertNotIn("Traceback", result.stdout + result.stderr)
-        return result
-
-    def two_queued(self):
-        """Two sessions that would be reviewed, the first queued first."""
-        first, second = (self.agent_writes(self.saved_session(self.api)) for _ in range(2))
-        self.queue(first, self.ago(minutes=9))
-        self.queue(second, self.ago(minutes=8))
-        return first, second
-
-    def file_of(self, transcript):
-        return f"{transcript.session_id}.json"
-
-    def assertLogged(self, text):
-        self.assertIn(text, self.worker_log())
-
-    def test_given_a_queued_session_without_commits_when_drained_then_it_gets_the_input_a_named_review_gets(self):
-        # Given a review by hand whose agent left no note, so that the drain covers the same work.
-        transcript = self.saved_session(self.api)
-        write_state(self.sandbox, item_document(1, repo="api"))
-        self.assertEqual(self.review(transcript.short_id).returncode, 1)
-        self.agent_writes(transcript)
-        self.queue(transcript, datetime.now(timezone.utc))
-
-        # When
-        self.assertSucceeded(self.drain_queue())
-
-        # Then
-        self.assertEqual(self.runs(), [transcript.session_id] * 2)
-        by_hand, drained = self.inputs()
-        own = {"notes_path", "repos"}  # Paths in the run's own directory.
-        self.assertEqual({name: value for name, value in drained.items() if name not in own},
-                         {name: value for name, value in by_hand.items() if name not in own})
-        self.assertEqual([Path(repo).name for repo in drained["repos"]], ["api"])
-        self.assertEqual(set(drained), {
-            "session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "notes_history", "repos",
-            "user_repos", "marketplace", "plugin_root", "stale_refs", "post_mortem", "exclude", "commits",
-            "open_items", "reasons", "left_out"})
-        self.assertEqual((drained["transcript_path"], drained["cwd"]), (str(transcript.path), str(self.api)))
-        self.assertEqual(self.queue_files(), set())
-        self.assertLogged(f"{transcript.short_id}: reviewed")
-
-    def test_given_a_review_that_fails_when_drained_then_its_file_is_kept_and_the_next_session_runs(self):
-        # Given
-        first, second = self.two_queued()
-        del self.agent_notes[first.session_id]
-
-        # When
-        self.assertSucceeded(self.drain_queue())
-
-        # Then
-        self.assertEqual(self.runs(), [first.session_id, second.session_id])
-        self.assertEqual(self.queue_files(), {f"failed/{self.file_of(first)}"})
-        self.assertLogged(f"{first.short_id}: review failed: no valid note")
-        self.assertLogged(f"{second.short_id}: reviewed")
-
-    def test_given_a_run_log_that_cannot_be_opened_when_drained_then_its_file_is_kept_without_a_note(self):
-        # Given a folder where the first session's log belongs, and work that a later review by hand selects.
-        first, second = self.two_queued()
-        self.commit(self.api, "By hand", self.ago(minutes=40))
-        log = self.sandbox.state / "logs" / f"{first.session_id}.log"
-        log.mkdir(parents=True)
-
-        # When
-        self.assertSucceeded(self.drain_queue())
-
-        # Then
-        self.assertEqual((self.runs(), self.only_note()["session"]), ([second.session_id], second.session_id))
-        self.assertEqual(self.queue_files(), {f"failed/{self.file_of(first)}"})
-        self.assertRegex(self.worker_log(), rf"{first.short_id}: couldn't open its log {re.escape(str(log))}: \S")
-        log.rmdir()
-        self.assertSucceeded(self.review())
-        self.assertEqual(self.runs(), [second.session_id, first.session_id])
-
-    def test_given_a_note_that_cannot_be_applied_when_drained_then_its_file_is_kept_and_the_next_session_runs(self):
-        # Given
-        first, second = self.two_queued()
-        blocked = self.block_the_import_of(first)
-
-        # When
-        self.assertSucceeded(self.drain_queue(**blocked))
-
-        # Then
-        self.assertEqual(self.runs(), [first.session_id, second.session_id])
-        self.assertEqual(self.queue_files(), {f"failed/{self.file_of(first)}"})
-        unapplied = self.notes()[0].get("unapplied")
-        self.assertTrue(unapplied, self.notes())
-        line = (f"{first.short_id}: its note couldn't be applied: {unapplied}; it is kept in "
-                f"{self.sandbox.state}/notes.jsonl")
-        log = self.worker_log()
-        self.assertIn(line, log)
-        self.assertIn("Traceback", log[:log.index(line)])
-
-    def test_given_a_session_reviewed_since_it_was_queued_when_drained_then_its_file_just_goes(self):
-        # Given a later run's note, and work that is newer than it.
-        transcript = self.agent_writes(self.saved_session(self.api, end=self.ago(minutes=1)))
-        self.queue(transcript, self.ago(minutes=9))
-        self.write_notes(self.note(transcript, self.ago(minutes=8), reviewed_through=self.ago(hours=1).isoformat()))
-
-        # When
-        self.assertSucceeded(self.drain_queue())
-
-        # Then
-        self.assertEqual((self.runs(), self.queue_files()), ([], set()))
-        self.assertNotIn(transcript.short_id, self.worker_log())
-
-    def test_given_a_session_with_nothing_new_when_drained_then_its_file_goes_and_the_log_says_why(self):
-        # Given
-        transcript = self.agent_writes(self.saved_session(self.api))
-        self.write_notes(self.note(transcript, self.ago(hours=1)))
-        self.queue(transcript)
-
-        # When
-        self.assertSucceeded(self.drain_queue())
-
-        # Then
-        self.assertEqual((self.runs(), self.queue_files()), ([], set()))
-        self.assertLogged(f"{transcript.short_id}: nothing new to review")
-
-    def test_given_sessions_the_loop_will_not_review_when_drained_then_each_is_kept_with_its_reason(self):
-        # Given
-        self.configure(self.api, installed=self.ago(days=2))
-        missing = Transcript(self.claude_dir)
-        own = self.saved_session(self.sandbox.state / "runs" / "r1")
-        early = self.saved_session(self.api, start=self.ago(days=3, hours=1), end=self.ago(days=3))
-        damaged = Transcript(self.claude_dir)
-        damaged.raw(b"not json")
-        damaged.write(self.end)
-        reasons = {
-            missing: f"no session {missing.session_id} was active in the last seven days",
-            own: f"session {own.short_id} is one of the loop's own runs",
-            early: f"session {early.short_id} was last active before the loop was installed",
-            damaged: f"can't read session {damaged.short_id}: no line with a time and a folder"}
-        for transcript in reasons:
-            self.agent_writes(transcript)
-            self.queue(transcript)
-
-        # When
-        self.assertSucceeded(self.drain_queue())
-
-        # Then
-        self.assertNothingReviewed()
-        self.assertEqual(self.queue_files(), {f"failed/{self.file_of(transcript)}" for transcript in reasons})
-        for transcript, reason in reasons.items():
-            self.assertRegex(self.worker_log(), rf"(?m)\bskipping {transcript.short_id}: {reason}$")
-
-    def test_given_files_that_name_no_session_when_drained_then_they_are_kept_and_the_next_session_runs(self):
-        # Given
-        self.queue_text("broken.json", "{broken")
-        self.queue_text("unsafe.json", json.dumps({"session_id": "../../notes", "transcript_path": "/t", "cwd": "/",
-                                                   "queued_at": self.ago(minutes=9).isoformat()}))
-        transcript = self.agent_writes(self.saved_session(self.api))
-        self.queue(transcript)
-
-        # When
-        self.assertSucceeded(self.drain_queue())
-
-        # Then
-        self.assertEqual(self.runs(), [transcript.session_id])
-        self.assertEqual(self.queue_files(), {"failed/broken.json", "failed/unsafe.json"})
-        for name in ("broken.json", "unsafe.json"):
-            self.assertLogged(f"skipping {name}: it names no session")
-
-    def assertDrainEndedWithTheQueueKept(self, sessions, pattern):
-        """No session ran, every file is still queued, and the line is there once, or twice with the one recheck."""
-        self.assertNothingReviewed()
-        self.assertEqual(self.queue_files(), {self.file_of(transcript) for transcript in sessions})
-        self.assertIn(len(re.findall(pattern, self.worker_log())), (1, 2), self.worker_log())
-        self.assertTrue(lock_is_free(self.sandbox.state / "worker.lock"))
-
-    def test_given_a_failure_every_session_would_meet_when_drained_then_it_ends_with_the_queue_as_it_was(self):
-        refused = {"PYTHONPATH": str(SUPPORT / "refused_rename"), "STUB_REFUSED_FILE": None}
-        cases = {
-            "a missing tool": ({}, r"missing required tools: bwrap\b"),
-            "a sandbox that can't start": ({"STUB_SANDBOX_FAIL": "1"}, r"the review sandbox can't start: \S"),
-            "low disk": ({"IMPROVEMENT_LOOP_MIN_FREE": MORE_THAN_ANY_DISK}, LOW_DISK.pattern),
-            "an active run that can't be written": (refused, r"couldn't record the run in \S+/active_run\.json: \S"),
-        }
-        for name in cases:
-            with self.in_new_world(name):
-                if name in LINUX_ONLY and not sys.platform.startswith("linux"):
-                    self.skipTest("Claude Code's sandbox needs bwrap and socat on Linux only")
-                # Given
-                sessions = self.two_queued()
-                env, pattern = cases[name]
-                if name == "a missing tool":
-                    (self.sandbox.bin / "bwrap").unlink()
-                if "STUB_REFUSED_FILE" in env:
-                    env = {**env, "STUB_REFUSED_FILE": str(self.active_run)}
-
-                # When
-                self.drain_queue(**env)
-
-                # Then
-                self.assertDrainEndedWithTheQueueKept(sessions, pattern)
-
-    def test_given_a_killed_run_that_cannot_be_recorded_when_drained_then_it_ends_with_the_queue_as_it_was(self):
-        # Given
-        sessions = self.two_queued()
-        self.leave_active_run(sessions[0])
-        before = self.active_run.read_bytes()
-        self.replace_notes_with_a_directory()
-
-        # When
-        self.drain_queue()
-
-        # Then
-        self.assertEqual((self.runs(), self.active_run.read_bytes()), ([], before))
-        self.assertEqual(self.queue_files(), {self.file_of(transcript) for transcript in sessions})
-        self.assertRegex(self.worker_log(),
-                         rf"couldn't record the interrupted review of {sessions[0].short_id}: \S")
-
-    def test_given_a_note_that_cannot_be_kept_when_drained_then_the_next_run_records_it_and_goes_on(self):
-        # Given
-        first, second = self.two_queued()
-        process, release = self.start_gated(WORKER, on=first)
-        notes = self.replace_notes_with_a_directory()
-
-        # When
-        release()
-        self.finish(process)
-
-        # Then
-        self.assertEqual(self.runs(), [first.session_id])
-        self.assertEqual(self.queue_files(), {self.file_of(first), self.file_of(second)})
-        self.assertRegex(self.worker_log(), rf"{first.short_id}: couldn't record the note: \S")
-        self.assertTrue(self.active_run.exists())
-
-        # And once notes can be written, the failure is recorded and counts as this file's review.
-        notes.rmdir()
-        self.assertSucceeded(self.drain_queue())
-        self.assertEqual(self.runs(), [first.session_id, second.session_id])
-        self.assertEqual([(note["session"], note.get("cause")) for note in self.notes()][0],
-                         (first.session_id, "interrupted"))
-        self.assertEqual(self.queue_files(), set())
-
-    def test_given_a_running_drain_when_signalled_then_the_session_is_kept_as_failed(self):
-        lines = {signal.SIGINT: "stopped; not reviewed", signal.SIGHUP: "stopped; not reviewed",
-                 signal.SIGTERM: "review failed: stopped by SIGTERM"}
-        for number in lines:
-            with self.in_new_world(number):
-                # Given
-                transcript = self.agent_writes(self.session_with_work())
-                self.queue(transcript)
-                process, _ = self.start_gated(WORKER, on=transcript)
-
-                # When
-                process.send_signal(number)
-                process.communicate(timeout=PROCESS_SECONDS)
-
-                # Then
-                self.assertEqual(process.returncode, 1)  # R3-43
-                agent = self.sandbox.claude_runs()[0]["pid"]
-                self.assertTrue(wait_until(lambda: not process_alive(agent), 5), "the agent still runs")
-                self.assertEqual(self.queue_files(), {f"failed/{self.file_of(transcript)}"})
-                self.assertLogged(f"{transcript.short_id}: {lines[number]}")
-                self.assertEqual([note["cause"] for note in self.notes()],
-                                 ["stopped by SIGTERM"] if number == signal.SIGTERM else [])
-                self.assertFalse(self.active_run.exists())
-                if number != signal.SIGTERM:
-                    self.assertSucceeded(self.review())
-                    self.assertEqual(self.only_note()["session"], transcript.session_id)
-
-    def test_given_state_a_newer_version_wrote_when_drained_then_nothing_runs_and_the_queue_waits(self):
-        # Given
-        sessions = self.two_queued()
-        write_state(self.sandbox, schema=99)
-
-        # When
-        self.drain_queue()
-
-        # Then
-        self.assertDrainEndedWithTheQueueKept(sessions, "the loop was updated by a newer plugin version")
-
-    def test_given_state_that_breaks_during_a_review_when_drained_then_the_next_session_waits(self):
-        # Given
-        first, second = self.two_queued()
-        self.agent_writes(first, self.noted())
-        process, release = self.start_gated(WORKER, on=first)
-        (self.sandbox.state / "state.json").write_text("{broken", encoding="utf-8")
-
-        # When
-        release()
-        self.finish(process)
-
-        # Then
-        self.assertEqual(self.runs(), [first.session_id])
-        self.assertTrue(self.only_note().get("unapplied"), self.notes())
-        self.assertEqual(self.queue_files(), {f"failed/{self.file_of(first)}", self.file_of(second)})
-        self.assertLogged("state.json")
-
-    def test_given_a_held_run_lock_when_drained_then_the_worker_leaves_quietly(self):
-        # Given
-        sessions = self.two_queued()
-
-        # When
-        with held_worker_lock(self.sandbox, lock_content("review", "user")):
-            result = self.drain_queue()
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(self.queue_files(), {self.file_of(transcript) for transcript in sessions})
-        self.assertNothingReviewed()
-        self.assertEqual(self.worker_log(), "")
-
-
 class PrintedTextTests(ManualReviewTestCase):
-    """A30."""
+    """A2: control and bidirectional characters."""
 
     ODD = "od\x1b[31md\u202ename\u2066x\x07"
     PLAIN = "od[31mdnamex"
@@ -1763,7 +1387,7 @@ class PrintedTextTests(ManualReviewTestCase):
         self.assertIsNone(CONTROL_TEXT.search(result.stdout + result.stderr), ascii(result.stdout + result.stderr))
 
     def test_given_a_folder_name_with_control_characters_when_reviewed_then_its_line_is_plain(self):
-        for path in (REVIEW, REVIEW_SESSION):
+        for path in BY_HAND:
             with self.in_new_world(path):
                 # Given
                 self.configure(self.api, self.new_repo("widget", {"plugin.json": "{}\n"}))
@@ -1791,7 +1415,7 @@ class PrintedTextTests(ManualReviewTestCase):
 
 
 class MissingToolTests(ManualReviewTestCase):
-    """A31."""
+    """A14."""
 
     def test_given_a_missing_tool_when_reviewed_then_it_is_named_and_no_note_is_written(self):
         for tool in ("bwrap", "socat", "claude"):
@@ -1815,7 +1439,7 @@ class MissingToolTests(ManualReviewTestCase):
                     self.assertNothingReviewed()
 
     def test_given_a_command_to_run_when_claude_is_not_on_path_then_the_review_runs(self):
-        for path in EVERY_PATH:
+        for path in BY_HAND:
             with self.in_new_world(path):
                 # Given IMPROVEMENT_LOOP_CLAUDE, which every review here sets.
                 transcript = self.agent_writes(self.session_with_work())
@@ -1840,7 +1464,7 @@ class MissingToolTests(ManualReviewTestCase):
 
 
 class AgentExitTests(ManualReviewTestCase):
-    """A34."""
+    """A12."""
 
     CASES = {"exit 3": "claude exited with status 3; its note was applied",
              "no time left": "claude ran out of time; its note was applied"}
@@ -1851,7 +1475,7 @@ class AgentExitTests(ManualReviewTestCase):
         return {"IMPROVEMENT_LOOP_TIMEOUT": "2", "STUB_CLAUDE_SLEEP": "30"}
 
     def test_given_a_valid_note_from_an_agent_that_ends_badly_when_reviewed_then_the_note_is_applied(self):
-        for case, path in itertools.product(self.CASES, EVERY_PATH):
+        for case, path in itertools.product(self.CASES, BY_HAND):
             with self.in_new_world(case, path):
                 # Given
                 transcript = self.agent_writes(self.session_with_work(), self.noted())
@@ -1863,90 +1487,17 @@ class AgentExitTests(ManualReviewTestCase):
                 self.assertItemCauses("The guide repeats a step.")
                 self.assertEqual(self.only_note()["verdict"], "note-only")
                 self.assertCleanedUp()
-                if path == DRAIN:
-                    self.assertSucceeded(result)
-                    self.assertEqual(self.queue_files(), set())
-                    self.assertIn(f"{transcript.short_id}: reviewed", self.worker_log())
-                else:
-                    self.assertPrinted(
-                        result, "Reviewing 1 session; Ctrl+C stops.", self.start_line(transcript),
-                        f"{transcript.short_id}  note: {self.CASES[case]}", f"{transcript.short_id}  done: item #1",
-                        "Reviewed 1 session.")
-
-
-class QueuedMeanwhileTests(ManualReviewTestCase):
-    """A35."""
-
-    def test_given_sessions_queued_during_a_review_when_it_ends_then_the_worker_reviews_only_what_is_left(self):
-        # Given a review by hand, during which its own session and another one end.
-        reviewed = self.agent_writes(self.session_with_work())
-        waiting = self.agent_writes(self.saved_session(self.new_repo("quiet")))
-        spawned = self.sandbox.root / "spawned.jsonl"
-        process, release = self.start_gated(
-            IMPROVE, "review", on=reviewed, IMPROVEMENT_LOOP_SPAWN="1", PYTHONPATH=str(SUPPORT / "spawn_log"),
-            STUB_SPAWN_LOG=str(spawned))
-        now = datetime.now(timezone.utc)
-        self.queue(reviewed, now)
-        self.queue(waiting, now + timedelta(seconds=1))
-        turned_away = self.drain()
-
-        # When
-        release()
-        result = self.finish(process)
-
-        # Then
-        self.assertSucceeded(turned_away)
-        self.assertSucceeded(result)
-        started = [words for words in read_json_lines(spawned) if any("worker.py" in word for word in words)]
-        self.assertEqual(len(started), 1, started)
-        lock = self.sandbox.state / "worker.lock"
-        self.assertTrue(wait_until(lambda: not self.queue_files() and lock_is_free(lock), 20), self.worker_log())
-        self.assertEqual(self.runs(), [reviewed.session_id, waiting.session_id])
-        self.assertEqual([run["lock"]["started_by"] for run in self.sandbox.claude_runs()], ["user", "session-end"])
-        self.assertIn(f"{reviewed.short_id}: nothing new to review", self.worker_log())
-
-
-class ClaimTests(unittest.TestCase):
-    """A44, the unit half: runner.put_back(claimed, queue) -> None (R3-40)."""
-
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.queue = Path(directory.name) / "queue"
-        (self.queue / "processing").mkdir(parents=True)
-        self.claimed = self.queue / "processing" / "s1.json"
-        self.claimed.write_text("claimed", encoding="utf-8")
-
-    def left(self):
-        return {str(path.relative_to(self.queue)): path.read_text(encoding="utf-8")
-                for path in self.queue.rglob("*") if path.is_file()}
-
-    def test_given_a_claim_when_put_back_then_the_newer_file_of_the_session_wins(self):
-        put_back = loop_function(self, "loop.runner", "put_back")
-        no_links = {"with hard links": None, "refused": PermissionError(1, "Operation not permitted"),
-                    "not supported": OSError(95, "Operation not supported")}
-        for name, error in no_links.items():
-            for newer, expected in ((None, "claimed"), ("newer", "newer")):
-                with self.subTest(links=name, newer=newer):
-                    # Given
-                    (self.queue / "s1.json").unlink(missing_ok=True)
-                    self.claimed.write_text("claimed", encoding="utf-8")
-                    if newer:
-                        (self.queue / "s1.json").write_text(newer, encoding="utf-8")
-
-                    # When
-                    with mock.patch("os.link", side_effect=error) if error else nullcontext():
-                        self.assertIsNone(put_back(self.claimed, self.queue))
-
-                    # Then
-                    self.assertEqual(self.left(), {"s1.json": expected})
+                self.assertPrinted(
+                    result, "Reviewing 1 session; Ctrl+C stops.", self.start_line(transcript),
+                    f"{transcript.short_id}  note: {self.CASES[case]}", f"{transcript.short_id}  done: item #1",
+                    "Reviewed 1 session.")
 
 
 class CloneStepTests(ManualReviewTestCase):
     """What happens to a session after the selection and before its agent starts, while the clones are made."""
 
     def in_the_clone_step(self, program, **values):
-        """Run a Python program, with these values as `given`, when the first repo is refreshed."""
+        """Run a Python program, with these values as `given`, when the first repo is cloned."""
         script = self.sandbox.root / "clone_step.py"
         script.write_text("import json, os, pathlib, subprocess, time\n"
                           "from datetime import datetime, timezone\n"
@@ -1955,50 +1506,38 @@ class CloneStepTests(ManualReviewTestCase):
                           encoding="utf-8")
         self.step_ended = Path(f"{script}.done")
         install_stub_git(self.sandbox.bin, self.sandbox.root, {
-            "words": ["+refs/heads/*:refs/remotes/origin/*"], "once": str(self.sandbox.root / "clone-step-began"),
+            "words": [CLONE_REFSPEC], "once": str(self.sandbox.root / "clone-step-began"),
             "run": [sys.executable, str(script)]})
 
     def step_time(self):
-        self.assertTrue(self.step_ended.exists(), "no repo was refreshed")
+        self.assertTrue(self.step_ended.exists(), "no repo was cloned")
         return float(self.step_ended.read_text(encoding="utf-8"))
 
-    QUEUE_AGAIN = """
-        document = {**given["item"], "queued_at": datetime.now(timezone.utc).isoformat()}
-        target = pathlib.Path(given["queue"])
-        target.mkdir(exist_ok=True)
-        (target / ".new.tmp").write_text(json.dumps(document))
-        os.replace(target / ".new.tmp", target / (given["item"]["session_id"] + ".json"))
-    """
     GO_ON = """
         with open(given["transcript"], "a") as transcript:
             transcript.write(given["lines"])
         os.utime(given["transcript"], (given["at"], given["at"]))
-        # The user's own commit, so with their configuration, which the refresh leaves out.
+        # The user's own commit, so with their configuration, which the clone step leaves out.
         environment = {key: value for key, value in os.environ.items() if key != "GIT_CONFIG_GLOBAL"}
         subprocess.run([given["git"], "-C", given["repo"], "commit", "-q", "--allow-empty", "-m", "Late"], check=True,
                        env=environment)
     """
 
-    def queued_item(self, transcript, reason="exit"):
-        return {"session_id": transcript.session_id, "transcript_path": str(transcript.path), "cwd": str(self.api),
-                "reason": reason}
-
-    def test_given_a_session_that_goes_on_and_ends_in_the_clone_step_when_drained_then_only_the_rest_is_reviewed(self):
-        """A44."""
-        for path in EVERY_PATH:
+    def test_given_a_session_that_goes_on_in_the_clone_step_when_reviewed_again_then_only_the_rest_is_passed(self):
+        """A13."""
+        for path in BY_HAND:
             with self.in_new_world(path):
                 # Given
                 transcript = self.agent_writes(self.session_with_work("Early"))
                 later = self.ago(minutes=3)
                 count = transcript.user("One more thing.", later, self.api)
                 self.in_the_clone_step(
-                    self.GO_ON + self.QUEUE_AGAIN, item=self.queued_item(transcript), git=REAL_GIT,
-                    queue=str(self.sandbox.state / "queue"), transcript=str(transcript.path), repo=str(self.api),
+                    self.GO_ON, git=REAL_GIT, transcript=str(transcript.path), repo=str(self.api),
                     lines=transcript.lines[count - 1].decode("utf-8") + "\n", at=later.timestamp())
 
                 # When
-                self.assertSucceeded(self.run_path(path, transcript))
-                self.assertSucceeded(self.drain())
+                for _ in range(2):
+                    self.assertSucceeded(self.run_path(path, transcript))
 
                 # Then the first note covers what its selection read.
                 self.assertEqual(self.runs(), [transcript.session_id] * 2, self.worker_log())
@@ -2007,83 +1546,29 @@ class CloneStepTests(ManualReviewTestCase):
                 self.assertLess(seconds_of(first["run_started"]), self.step_time())
                 self.assertEqual(seconds_of(first["reviewed_through"]), self.end.timestamp())
                 self.assertEqual([entry["sha"] for entry in first["commits"]], [early])
-                self.assertEqual(self.sandbox.claude_runs()[0]["active_run"]["run_started"], first["run_started"])
 
                 # And the second starts there.
                 self.assertEqual(self.inputs()[1]["since"], first["reviewed_through"])
                 self.assertEqual([entry["sha"] for entry in second["commits"]], [late])
                 self.assertEqual(seconds_of(second["reviewed_through"]), later.timestamp())
-                self.assertEqual(self.queue_files(), set())
 
     def test_given_a_review_that_fails_when_it_is_noted_then_its_start_is_the_selections_time(self):
-        """A44: a `failed` note of every kind."""
-        for case, path in itertools.product(("no valid note", "input too large", "stopped by SIGTERM"), EVERY_PATH):
-            with self.in_new_world(case, path):
-                # Given
-                transcript = self.session_with_work()
-                if case == "input too large":
-                    marketplace = json.dumps(str(self.sandbox.root / "marketplace"))
-                    self.config.write_text(self.config.read_text(encoding="utf-8").replace(
-                        marketplace, json.dumps("/m" * 50000)), encoding="utf-8")
-                self.in_the_clone_step("")
-
-                # When
-                if case == "stopped by SIGTERM":
-                    if path == DRAIN:
-                        self.queue(transcript)
-                    process, _ = self.start_gated(*{
-                        REVIEW: (IMPROVE, "review"), REVIEW_SESSION: (IMPROVE, "review", transcript.short_id),
-                        DRAIN: (WORKER,)}[path], on=transcript)
-                    process.send_signal(signal.SIGTERM)
-                    process.communicate(timeout=PROCESS_SECONDS)
-                else:
-                    self.run_path(path, transcript)
-
-                # Then
-                note = self.only_note()
-                self.assertEqual((note["verdict"], note["cause"]), ("failed", case))
-                self.assertLess(seconds_of(note["run_started"]), self.step_time())
-
-    def test_given_a_claim_left_queued_when_the_session_was_queued_again_then_the_newer_file_stays(self):
-        """A44: here the drain ends because active_run.json can't be written."""
-        # Given
-        transcript = self.agent_writes(self.session_with_work())
-        name = self.queue(transcript)
-        self.in_the_clone_step(self.QUEUE_AGAIN, item=self.queued_item(transcript, "newer"),
-                               queue=str(self.sandbox.state / "queue"))
+        """A13."""
+        # Given an agent that leaves no note.
+        transcript = self.session_with_work()
+        self.in_the_clone_step("")
 
         # When
-        self.assertSucceeded(self.drain(PYTHONPATH=str(SUPPORT / "refused_rename"),
-                                        STUB_REFUSED_FILE=str(self.active_run)))
+        self.review(transcript.short_id)
 
         # Then
-        self.assertNothingReviewed()
-        self.assertGreater(self.step_time(), 0)
-        self.assertEqual(self.queue_files(), {name})
-        kept = json.loads((self.sandbox.state / "queue" / name).read_text(encoding="utf-8"))
-        self.assertEqual(kept["reason"], "newer")
-
-    def test_given_an_abandoned_claim_when_the_session_was_queued_again_then_the_newer_file_stays(self):
-        """A44: here the drain ends because the disk is low."""
-        # Given
-        transcript = self.agent_writes(self.session_with_work())
-        processing = self.sandbox.state / "queue" / "processing"
-        processing.mkdir(parents=True)
-        name = f"{transcript.session_id}.json"
-        for folder, reason in ((processing, "older"), (processing.parent, "newer")):
-            (folder / name).write_text(json.dumps({**self.queued_item(transcript, reason),
-                                                   "queued_at": self.ago(minutes=5).isoformat()}), encoding="utf-8")
-
-        # When
-        self.assertSucceeded(self.drain(IMPROVEMENT_LOOP_MIN_FREE=MORE_THAN_ANY_DISK))
-
-        # Then
-        self.assertEqual(self.queue_files(), {name})
-        self.assertEqual(json.loads((processing.parent / name).read_text(encoding="utf-8"))["reason"], "newer")
+        note = self.only_note()
+        self.assertEqual((note["verdict"], note["cause"]), ("failed", "no valid note"))
+        self.assertLess(seconds_of(note["run_started"]), self.step_time())
 
     def test_given_state_that_breaks_in_a_review_when_it_is_read_then_the_run_ends_without_a_note(self):
-        """A45: a StateFileError."""
-        for path in EVERY_PATH:
+        """A11: a StateFileError."""
+        for path in BY_HAND:
             with self.in_new_world(path):
                 # Given
                 transcript = self.agent_writes(self.session_with_work())
@@ -2097,50 +1582,35 @@ class CloneStepTests(ManualReviewTestCase):
                 # Then
                 self.assertGreater(self.step_time(), 0)
                 self.assertNothingReviewed()
-                if path == DRAIN:
-                    self.assertEqual(self.queue_files(), {f"{transcript.session_id}.json"}, self.worker_log())
-                    self.assertIn("state.json", self.worker_log())
-                    self.assertNotIn("review failed", self.worker_log())
-                else:
-                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                    self.assertIn("state.json", result.stderr)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("state.json", result.stderr)
 
 
 class FailingRunTests(ManualReviewTestCase):
-    """A45: an OSError in a review (R3-41)."""
+    """A11: an OSError in a review (R3-6)."""
 
     def two_failing(self, path, **env):
-        """Review two sessions, the first queued or active last. Return them and the result."""
+        """Review two sessions, the first active last. Return them and the result."""
         ends = [self.ago(hours=2), self.ago(hours=3)]
         sessions = [self.agent_writes(self.saved_session(self.api, end=end)) for end in ends]
         self.commit(self.api, "By hand", self.ago(minutes=40))
-        if path == DRAIN:
-            for minutes, transcript in zip((9, 8), sessions):
-                self.queue(transcript, self.ago(minutes=minutes))
-        words = {REVIEW: (IMPROVE, "review"), REVIEW_SESSION: (IMPROVE, "review", sessions[0].short_id),
-                 DRAIN: (WORKER,)}[path]
-        result = run(patched_command(self.patches, *words), env=self.sandbox.env(**self.agent_environment(**env)),
+        words = [sessions[0].short_id] if path == REVIEW_SESSION else []
+        environment = self.sandbox.env(**self.agent_environment(**env))
+        result = run(patched_command(self.patches, IMPROVE, "review", *words), env=environment,
                      cwd=self.sandbox.root)
         self.assertNotIn("Traceback", result.stdout + result.stderr)
         return (sessions if path != REVIEW_SESSION else sessions[:1]), ends, result
 
-    def assertEachFailed(self, path, sessions, ends, result, errors):
+    def assertEachFailed(self, sessions, ends, result, errors):
         causes = [f"couldn't run the review: {error}" for error in errors]
         self.assertEqual([(note["session"], note["verdict"], note["cause"]) for note in self.notes()],
                          [(transcript.session_id, "failed", cause) for transcript, cause in zip(sessions, causes)],
                          result.stdout + result.stderr + self.worker_log())
         self.assertEqual(self.runs(), [])
-        self.assertFalse(self.active_run.exists())
         self.assertTrue(lock_is_free(self.sandbox.state / "worker.lock"))
         logs = [self.sandbox.state / "logs" / f"{transcript.session_id}.log" for transcript in sessions]
         for log in logs:
             self.assertIn("Traceback", log.read_text(encoding="utf-8"))
-        if path == DRAIN:
-            self.assertSucceeded(result)
-            self.assertEqual(self.queue_files(), {f"failed/{transcript.session_id}.json" for transcript in sessions})
-            for transcript, cause in zip(sessions, causes):
-                self.assertIn(f"{transcript.short_id}: review failed: {cause}", self.worker_log())
-            return
         lines = [line for transcript, end, cause, log in zip(sessions, ends, causes, logs) for line in (
             self.start_line(transcript, end=end), f"{transcript.short_id}  failed: {cause}; see {log}")]
         count = "2 sessions" if len(sessions) == 2 else "1 session"
@@ -2148,7 +1618,7 @@ class FailingRunTests(ManualReviewTestCase):
                            f"Reviewed {count}; {len(sessions)} failed.", code=1)
 
     def test_given_a_prompt_that_is_gone_when_reviewed_then_each_session_fails_and_the_run_goes_on(self):
-        for path in EVERY_PATH:
+        for path in BY_HAND:
             with self.in_new_world(path):
                 # Given
                 gone = self.sandbox.root / "gone" / "prompt.md"
@@ -2158,12 +1628,12 @@ class FailingRunTests(ManualReviewTestCase):
                 sessions, ends, result = self.two_failing(path)
 
                 # Then
-                self.assertEachFailed(path, sessions, ends, result,
+                self.assertEachFailed(sessions, ends, result,
                                       [f"[Errno 2] No such file or directory: '{gone}'"] * len(sessions))
 
     @unittest.skipIf(os.geteuid() == 0, "root can write in a read-only folder")
     def test_given_a_run_directory_that_cannot_be_made_when_reviewed_then_each_session_fails_and_the_run_goes_on(self):
-        for path in EVERY_PATH:
+        for path in BY_HAND:
             with self.in_new_world(path):
                 # Given runs/ on a disk that is mounted read-only.
                 disk = self.sandbox.root.resolve() / "read-only"
@@ -2176,12 +1646,12 @@ class FailingRunTests(ManualReviewTestCase):
                 sessions, ends, result = self.two_failing(path)
 
                 # Then
-                self.assertEachFailed(path, sessions, ends, result, [
+                self.assertEachFailed(sessions, ends, result, [
                     f"[Errno 13] Permission denied: '{disk / transcript.session_id}'" for transcript in sessions])
 
 
 class ConfigurationReadAgainTests(ManualReviewTestCase):
-    """A46 (R3-42)."""
+    """A15."""
 
     NOT_CONFIGURED = "improvement loop not configured; run install.py (see the guide)"
 
@@ -2197,7 +1667,7 @@ class ConfigurationReadAgainTests(ManualReviewTestCase):
             lock.write_text("", encoding="utf-8")
 
     def test_given_a_repo_added_while_a_review_waits_when_it_goes_on_then_it_selects_and_clones_with_it(self):
-        for path in (REVIEW, REVIEW_SESSION):
+        for path in BY_HAND:
             with self.in_new_world(path):
                 # Given a session that qualifies only when its repo is configured.
                 docs = self.new_repo("docs")
@@ -2232,121 +1702,14 @@ class ConfigurationReadAgainTests(ManualReviewTestCase):
                 self.assertNothingReviewed()
                 self.assertTrue(lock_is_free(self.sandbox.state / "worker.lock"))
 
-    def test_given_a_configuration_lost_between_two_files_when_drained_then_the_second_stays_queued(self):
-        for name, content in (("removed", None), ("broken", "repos = [")):
-            with self.in_new_world(name):
-                # Given a first session with nothing new, in a folder where only the selection runs git. The
-                # configuration is lost while it is selected, after it was read for this file.
-                elsewhere = self.new_repo("elsewhere")
-                first = self.saved_session(elsewhere)
-                self.write_notes(self.note(first, self.ago(hours=1)))
-                second = self.agent_writes(self.saved_session(self.api))
-                self.queue(first, self.ago(minutes=9))
-                self.queue(second, self.ago(minutes=8))
-                program = ("import pathlib, sys\nconfig = pathlib.Path(sys.argv[1])\n"
-                           + ("config.unlink()" if content is None else f"config.write_text({content!r})"))
-                install_stub_git(self.sandbox.bin, self.sandbox.root, {
-                    "words": [], "folder": str(elsewhere), "once": str(self.sandbox.root / "lost"),
-                    "run": [sys.executable, "-c", program, str(self.config)]})
-
-                # When
-                result = self.drain()
-
-                # Then
-                self.assertSucceeded(result)
-                self.assertTrue((self.sandbox.root / "lost").exists(), "the first session was never selected")
-                self.assertIn(f"{first.short_id}: nothing new to review", self.worker_log())
-                self.assertNothingRun()
-                self.assertEqual(self.queue_files(), {f"{second.session_id}.json"})
-                self.assertIn(self.NOT_CONFIGURED if name == "removed" else "config.toml", self.worker_log())
-
-    def assertNothingRun(self):
-        self.assertEqual(self.runs(), [])
-        self.assertFalse(self.active_run.exists())
-
-    def test_given_a_repo_added_between_two_files_when_drained_then_the_second_review_has_it(self):
-        # Given
-        docs = self.new_repo("docs")
-        first, second = (self.agent_writes(self.saved_session(self.api)) for _ in range(2))
-        self.queue(first, self.ago(minutes=9))
-        self.queue(second, self.ago(minutes=8))
-        process, release = self.start_gated(WORKER, on=first)
-        self.configure(self.api, docs)
-
-        # When
-        release()
-        self.assertSucceeded(self.finish(process))
-
-        # Then
-        self.assertEqual([sorted(Path(clone).name for clone in each["repos"]) for each in self.inputs()],
-                         [["api"], ["api", "docs"]])
-
-
 class LastLineTests(ManualReviewTestCase):
-    """A47 (R3-43)."""
-
-    STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+    """A11 and A14: the closing line of a run that ends early."""
 
     def two_sessions(self):
         first, second = (self.agent_writes(self.saved_session(self.api, end=self.ago(hours=hours)))
                          for hours in (2, 3))
         self.commit(self.api, "By hand", self.ago(minutes=40))
         return first, second
-
-    def test_given_a_running_drain_when_stopped_then_it_exits_1_and_leaves_the_rest_queued(self):
-        for number in self.STOPS:
-            with self.in_new_world(number):
-                # Given
-                first, second = self.two_sessions()
-                self.queue(first, self.ago(minutes=9))
-                self.queue(second, self.ago(minutes=8))
-                process, _ = self.start_gated(WORKER, on=first)
-
-                # When
-                process.send_signal(number)
-                result = self.finish(process)
-
-                # Then
-                self.assertEqual(result.returncode, 1, self.worker_log())
-                self.assertEqual(self.runs(), [first.session_id])
-                self.assertEqual(self.queue_files(), {f"failed/{first.session_id}.json", f"{second.session_id}.json"})
-
-                # And a drain that nothing stops exits 0.
-                self.assertSucceeded(self.drain())
-                self.assertEqual(self.runs(), [first.session_id, second.session_id])
-
-    def test_given_a_running_review_when_stopped_then_its_last_line_says_so(self):
-        for number, path in itertools.product(self.STOPS, (REVIEW, REVIEW_SESSION)):
-            with self.in_new_world(number, path):
-                # Given
-                first, _ = self.two_sessions()
-                process, _ = self.start_gated(IMPROVE, "review", *([first.short_id] if path == REVIEW_SESSION else []),
-                                              on=first)
-
-                # When
-                process.send_signal(number)
-                result = self.finish(process)
-
-                # Then
-                log = self.sandbox.state / "logs" / f"{first.session_id}.log"
-                last = (f"{first.short_id}  failed: stopped by SIGTERM; see {log}" if number == signal.SIGTERM
-                        else f"stopped; {first.short_id} wasn't reviewed")
-                self.assertPrinted(
-                    result, f"Reviewing {'2 sessions' if path == REVIEW else '1 session'}; Ctrl+C stops.",
-                    self.start_line(first, end=self.ago(hours=2)), last, code=1)
-
-    def test_given_an_active_run_that_cannot_be_written_when_reviewed_then_there_is_no_last_line(self):
-        # Given
-        first, _ = self.two_sessions()
-
-        # When
-        result = self.review(PYTHONPATH=str(SUPPORT / "refused_rename"), STUB_REFUSED_FILE=str(self.active_run))
-
-        # Then
-        self.assertPrinted(result, "Reviewing 2 sessions; Ctrl+C stops.",
-                           self.start_line(first, end=self.ago(hours=2)), code=1)
-        self.assertRegex(result.stderr.splitlines()[-1],
-                         rf"^improve: couldn't record the run in {re.escape(str(self.active_run))}: \S")
 
     def test_given_low_disk_before_the_first_review_when_reviewed_then_the_last_line_counts_none(self):
         # Given
@@ -2376,7 +1739,7 @@ class LastLineTests(ManualReviewTestCase):
 
 
 class LockFileTests(ManualReviewTestCase):
-    """A48: a worker.lock that can't be opened (R2-17)."""
+    """A3: a worker.lock that can't be opened."""
 
     def test_given_a_directory_for_the_lock_when_reviewed_then_it_says_so_and_exits_1(self):
         # Given

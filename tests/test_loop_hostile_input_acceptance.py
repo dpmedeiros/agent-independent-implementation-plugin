@@ -1,7 +1,7 @@
 """Black-box regressions for the improvement loop when what it reads was written to mislead it: a prepared change, a
 review's note, a branch name, a very long line, or a file the installer meets.
 
-They run the loop's commands and its worker as subprocesses, like tests/test_loop_recovery_acceptance.py. Every payload
+They run the loop's commands as subprocesses, like tests/test_loop_recovery_acceptance.py. Every payload
 is harmless and stays inside the test's sandbox. R1-n names a choice in section 14 of
 docs/design/improvement-loop-redesign.md.
 """
@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import REAL_GIT, install_git_call_logger, read_json_lines  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    BRANCH, IMPROVE, INSTALL, PLATFORM_FAKE, PLUGIN, WORKER, InstallTestCase, git_calls_naming, is_test_run,
+    BRANCH, IMPROVE, INSTALL, PLATFORM_FAKE, PLUGIN, InstallTestCase, git_calls_naming, is_test_run,
     jira_style_key, loop_branch,
 )
 from test_loop_items_acceptance import AGENT_CHANGE, S1, S2, SKILL_CHANGE, commit, finding  # noqa: E402
@@ -926,7 +926,7 @@ class UserCheckoutTests(ManualMergeTestCase):
         fixtures.serve_github_from(self.sandbox, self.repo)
 
     def fetch_every_object(self):
-        """Give the partial checkout what its origin/* refs reach, without which no run clone of it is made (R3-21)."""
+        """Give the partial checkout what its origin/* refs reach, without which no run clone of it is made (R3-11)."""
         fixtures.git(self.sandbox, self.repo, "fetch", "-q", "--refetch", "--no-filter", "origin")
         listed = fixtures.git(self.sandbox, self.repo, "rev-list", "--objects", "--missing=print", "--remotes=origin")
         self.assertEqual([line for line in listed.splitlines() if line.startswith("?")], [])
@@ -949,7 +949,7 @@ class UserCheckoutTests(ManualMergeTestCase):
         self.assertShips()
 
     def test_given_a_partial_checkout_that_lacks_a_newer_mains_files_when_reviewed_then_it_is_left_out(self):
-        """R3-21: the run clone comes from the checkout, which fetches no missing object for it."""
+        """R3-11: the run clone comes from the checkout, which fetches no missing object for it."""
         # Given
         self.use_partial_checkout()
         self.add_to_main({"README.md": "# Widget\n\nNew first line.\n", **fixtures.manifests(PLUGIN, "1.2.4")})
@@ -1212,45 +1212,38 @@ class MovedSandboxPathTests(HostileInputTestCase):
 class UnreadableNoteTests(HostileInputTestCase):
     """R1-44: a note that can't be read is a failed note, so its session never runs again."""
 
-    def run_worker_twice(self, first_note):
-        """Queue s1, whose agent writes the given note line, and s2 behind it, then run the worker twice."""
-        self.queue_session(S1)
-        self.queue_session(S2, queued_at="2026-01-03T03:04:05+00:00")
-        notes = {S1: [first_note], S2: [{"session": S2, **CLEAN}]}
-        environment = self.review_environment(S1, None, STUB_CLAUDE_NOTE=json.dumps(notes))
-        for _ in range(2):
-            self.assertSucceeded(self.run_command(WORKER, env=self.sandbox.env(**environment)))
+    def review_both(self, first_note):
+        """Review s1, whose agent writes the given note line, then s2."""
+        self.add_session(S1, self.repo)
+        first = self.review_command(S1, STUB_CLAUDE_NOTE=json.dumps({S1: [first_note]}))
+        self.assertNotIn("Traceback", first.stderr)
+        self.review(S2, CLEAN)
+        return first
 
-    def assertFirstFailedOnce(self):
+    def assertFirstFailed(self, first_note):
+        # When
+        first = self.review_both(first_note)
+
+        # Then
+        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
         self.assertEqual(self.sessions_run(), [S1, S2])
         notes = read_json_lines(self.sandbox.state / "notes.jsonl")
         self.assertEqual([(note["session"], note["verdict"]) for note in notes], [(S1, "failed"), (S2, "clean")])
-        self.assertEqual(self.queue_files() - {f"failed/{S1}.json"}, set())
         self.assertEqual([entry["session"] for entry in self.status()["finished"]], [S2])
 
-    def test_given_a_note_nested_too_deeply_when_the_worker_runs_twice_then_the_queue_moves_on(self):
+    def test_given_a_note_nested_too_deeply_when_reviewed_then_it_fails_and_the_next_session_runs(self):
+        self.assertFirstFailed(UNREADABLE)
+
+    def test_given_a_known_field_nested_too_deeply_when_reviewed_then_it_fails_and_the_next_session_runs(self):
+        self.assertFirstFailed(f'{{"session": "{S1}", "verdict": "changed", "findings": ' + UNREADABLE)
+
+    def test_given_a_known_field_only_some_versions_can_read_when_reviewed_then_the_next_session_runs(self):
         # When
-        self.run_worker_twice(UNREADABLE)
-
-        # Then
-        self.assertFirstFailedOnce()
-
-    def test_given_a_known_field_nested_too_deeply_when_the_worker_runs_twice_then_the_queue_moves_on(self):
-        # When
-        self.run_worker_twice(f'{{"session": "{S1}", "verdict": "changed", "findings": ' + UNREADABLE)
-
-        # Then
-        self.assertFirstFailedOnce()
-
-    def test_given_a_known_field_only_some_versions_can_read_when_the_worker_runs_twice_then_the_queue_moves_on(self):
-        # When
-        self.run_worker_twice(
-            f'{{"session": "{S1}", "verdict": "changed", "findings": {nested(DEEP_FOR_SOME_VERSIONS)}}}')
+        self.review_both(f'{{"session": "{S1}", "verdict": "changed", "findings": {nested(DEEP_FOR_SOME_VERSIONS)}}}')
 
         # Then
         self.assertEqual(self.sessions_run(), [S1, S2])
         self.assertEqual(self.noted_sessions(), [S1, S2])
-        self.assertEqual(self.queue_files() - {f"failed/{S1}.json"}, set())
         self.assertSucceeded(self.improve())
 
     def test_given_a_field_no_note_may_have_when_recorded_then_only_the_known_fields_are_stored(self):

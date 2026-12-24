@@ -61,17 +61,17 @@ FORGED_ROW = f"\n{FORGED_ID}  control  2026-12-23 13:05  would review\n"
 UNSAFE = "\x1b[31m\r\x07\x7f\x9b\u202e\u2066\u200b\u200d\ufeff\U000e0041"
 
 VERDICT = (r"would review(?:: follow-up)?(?: \(active in the last two hours\))?"
-           r"|skipped: (?:last active before the loop was installed|its last two reviews failed"
+           r"|skipped: (?:last active before the loop was installed|its last two reviews failed or were stopped"
            r"|nothing new since its review|no git repo found in its folders"
            r"|no commits by you or the model since it started|no configured repo involved)")
 ROW = re.compile(rf"(\S+)  (?:(.*)  )?\d{{4}}-\d\d-\d\d \d\d:\d\d  ({VERDICT})")
 DETAIL = re.compile(r"    (?:.+: \d+ by the model, \d+ by you, \d+ by others"
-                    r"(?:, 1 by another session|, \d+ by other sessions)?|post-mortem: lines? [\d, ]+"
+                    r"|post-mortem: lines? [\d, ]+"
                     r"|left out: lines? [\d, -]+ \(discussion of an item\)|note: .+)")
 COUNT = re.compile(r"\d+ (?:sessions? idle|of the loop's own) .+ listed\.")
 UNREADABLE_HEADING = "Can't read:"
-FIXED_LINES = ("", "Dry run: nothing is reviewed. Run improve review to review these now; a session is also reviewed "
-               "when it ends.", UNREADABLE_HEADING)
+FIXED_LINES = ("", "Dry run: nothing is reviewed. Run improve review to review these now.", UNREADABLE_HEADING,
+               "Automatic reviews need the timer: run improve timer on.")
 
 
 @dataclass
@@ -261,7 +261,7 @@ class HostileSessionsTestCase(LoopCommandTestCase):
         (self.state / "config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def use_claude_directory(self, directory):
-        """Record where sessions are, as install.py does; the environment no longer decides it (R3-6)."""
+        """Record where sessions are, as install.py does; the environment no longer decides it (R3-1)."""
         (self.state / "claude_dir").write_text(f"{directory}\n", encoding="utf-8")
 
     def git_environment(self):
@@ -696,15 +696,9 @@ class RepoProgramTests(HostileSessionsTestCase):
         self.git(repo, "status")
         self.assertNotEqual(tree_state(repo), before, "git status had nothing to write")
 
-    def test_a_dry_run_never_starts_the_worker_or_claude(self):
-        # Given a queued session and the variable that lets a command start the worker; `dry_run` sees any change.
-        queue = self.state / "queue"
-        queue.mkdir()
-        entry = {"session_id": self.control.session_id, "transcript_path": str(self.control.path)}
-        (queue / f"{self.control.session_id}.json").write_text(json.dumps(entry), encoding="utf-8")
-
-        # When / Then
-        self.dry_run(IMPROVEMENT_LOOP_SPAWN=None)
+    def test_a_dry_run_starts_no_review(self):
+        # When / Then: `dry_run` sees any change.
+        self.dry_run()
         self.assertFalse((self.state / "worker.lock").exists())
 
 
@@ -1636,7 +1630,7 @@ class HostileValueTests(HostileSessionsTestCase):
                    "[a 0000000] " * 20000, "\n[" * (many // 2)]
         typed = ["<command-name>" * 20000, "<command-name>/" + "a" * many, "<command-name>/" + "a:" * (many // 2),
                  "<command-name>" + " " * many, "<command-message>x</command-message>" * 8000]
-        trailer = b"Change\n\n" + b"Co-Authored-By: " * 15000 + b"\n" + b" " * many + b"\nClaude-Session:" + b"a" * many
+        trailer = b"Change\n\n" + b"Co-Authored-By: " * 15000 + b"\n" + b" " * many + b"\nCo-Authored-By:" + b"a" * many
         repo = self.make_repo("api", [Commit(self.ago(4)), Commit(self.ago(4), OTHER, message=trailer)])
 
         def fill(transcript):

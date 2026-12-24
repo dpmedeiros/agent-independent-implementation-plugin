@@ -459,7 +459,7 @@ class ReasonTextTests(unittest.TestCase):
         "held": "held by the repo's hold window",
         "privacy": "contains private text",
         "ci-config": "changes `.github/`",
-        "too-large": "too large to check",  # R3-39
+        "too-large": "too large to check",  # R3-20
         "no-github-repo": "no GitHub repo: apply it yourself",
         "marketplace-not-updated": "merged; marketplace not updated",
         "marketplace-protected": "merged; the marketplace branch is protected",
@@ -700,14 +700,14 @@ class WorkerLockContentTests(unittest.TestCase):
         isolated_environment(self, self.state)
         self.path = self.state / "worker.lock"
 
-    def acquire(self, what="review", started_by="session-end"):
+    def acquire(self, what="review", started_by="user"):
         lock = load("common").acquire_worker_lock(self.state, what, started_by)
         if lock is not None:
             self.addCleanup(lock.close)
         return lock
 
     def test_given_a_free_lock_when_taken_then_the_file_names_its_holder(self):
-        for what, started_by in (("review", "session-end"), ("ship", "user"), ("cleanup", "user")):
+        for what, started_by in (("review", "timer"), ("ship", "user"), ("cleanup", "user")):
             with self.subTest(what=what):
                 # Given
                 before = datetime.now(timezone.utc)
@@ -730,7 +730,7 @@ class WorkerLockContentTests(unittest.TestCase):
 
     def test_given_a_held_lock_when_a_second_caller_tries_then_it_gets_none_and_the_content_is_unchanged(self):
         # Given
-        self.assertIsNotNone(self.acquire("review", "session-end"))
+        self.assertIsNotNone(self.acquire("review", "timer"))
         content = self.path.read_bytes()
 
         # When
@@ -802,7 +802,6 @@ class WorkerLockContentTests(unittest.TestCase):
 
                 # When / Then
                 self.assertIsNone(load("common").read_lock_holder(self.state))
-
 
     def test_given_a_cleanup_that_ends_before_its_name_is_read_when_ship_takes_the_lock_then_it_gets_it(self):
         """The cleanup empties the file and lets go between the failed attempt and the read of who holds the lock."""
