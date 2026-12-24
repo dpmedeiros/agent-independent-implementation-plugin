@@ -2119,7 +2119,8 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
   passes a limit is stopped and counts as failed. macOS doesn't enforce the memory limit, so only the output and time
   limits hold there.
 - **R2-22. Any git command that fails or is stopped leaves a `note:`** on each session whose verdict or counts needed its
-  answer. That includes a configured repo git can't identify, for a session with a repo shown as not configured. `git config --get` finding no `user.email` is an answer, not a failure. When git fails to say which repo
+  answer. That includes a configured repo git can't identify, for a session with any repo that isn't known to be configured,
+  whether or not that repo has commits. `git config --get` finding no `user.email` is an answer, not a failure. When git fails to say which repo
   a folder is in, the folder gives no repo (R2-10) and the verdict says so.
 - **R2-23. Whatever can't be read is listed.** That includes `projects/` itself, shown as `projects`, and a transcript whose
   folder can be listed but not entered. Only something that doesn't exist is passed over silently.
@@ -2129,19 +2130,24 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
 - **R2-25. A typed command** is a user prompt that starts with the `<command-name>` or `<command-message>` tag Claude Code
   writes. A prompt that quotes the tag further on only mentions it.
 
-**What the second review round settled**
+**What the second and third review rounds settled**
 
 - **R2-26. What is kept from a repo is small, whatever the repo holds.** The limits of R2-21 cover one command, so what is
   kept from many repos could still add up to all the memory there is. Of each commit the selector keeps its sha, its
   times, whether a trailer names Claude, up to 10 `Claude-Session` values of at most 100 characters, and its author
-  address, or no address when that is over 1,000 bytes. The lists of changed files are used for one session's verdict and
+  address, or no address when that is over 1,000 bytes. The same limit holds for the repo's `user.email`; a longer one
+  counts as unset. The lists of changed files are used for one session's verdict and
   then dropped. A repo whose list couldn't be read isn't asked for it again.
 - **R2-27. No window starts before 3 March 1973** (`@100000000`). Git reads a smaller number as something else, often as
   now, so one old timestamp would hide the commits of every session that used the repo.
 - **R2-28. A linked project folder isn't followed**, and is listed under `Can't read:` by its name, as `a link to a folder`.
+  A link whose target can't be examined is listed by its name with the system's reason, and hides nothing else.
   Subagent transcripts that can't be examined are ignored: they count only for the last activity.
-- **R2-29. A `cwd` that goes through a link** is resolved first, so its repo is the one the folder is really in. A project
+- **R2-29. A `cwd` that goes through a link** is resolved first, so its repo is the one the folder is really in. A path the
+  system itself refuses to follow, such as a chain of more than 40 links, is a folder that is gone (R2-10). A project
   name is cut at 80 characters. An `installed_at` that isn't a usable time counts as missing.
+- **R2-31. The note about the newest 1,000 commits** is also shown when git can't read the oldest one's committer date, since
+  the window may then reach past them.
 - **R2-30. Known gap until Release 5.** `improve ship` doesn't yet write `Improvement-Loop-Item:` into a squash merge
   ([8.4](#84-ship-steps)), so a merged fix from the loop counts as the user's commit in that repo.
 
