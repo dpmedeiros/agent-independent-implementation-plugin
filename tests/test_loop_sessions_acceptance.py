@@ -271,7 +271,7 @@ class QualificationTests(SessionsTestCase):
     def test_given_a_subagent_that_wrote_last_when_listed_then_its_time_is_the_last_activity(self):
         # Given
         old = {"start": self.ago(days=8, hours=1), "end": self.ago(days=8)}
-        self.commit(self.api, "By hand", self.ago(days=1))
+        self.commit(self.api, "By hand", self.end)
         worked_on, recent = self.saved_session(self.api, **old), self.saved_session(self.api)
         worked_on.subagent("a1", self.ago(days=7, hours=20))
         worked_on.subagent("b2", self.ago(days=2))
@@ -489,7 +489,7 @@ class AttributionTests(SessionsTestCase):
                       "A change\n\nClaude-Session: 11111111-2222-4333-8444-555555555555")
         self.add_case("human-pair", "user", f"A change\n\nCo-Authored-By: Pat <{OTHER}>")
         self.add_case("mentioned", "user", f"A change\n\nDrop the {CLAUDE_TRAILER} line\nfrom the template.")
-        self.add_case("by-pat", "other")
+        self.add_case("by-pat", "other", email=OTHER)
 
         # When / Then
         self.assertCases()
@@ -793,6 +793,15 @@ class FollowUpTests(SessionsTestCase):
         with_new_work = self.add_case("with-new-work", WOULD_REVIEW, rework)
         with_new_work.user("One more thing.", self.ago(days=1), self.repos[-1])
         with_new_work.write(self.ago(days=1))
+
+        # When / Then
+        self.assertCases()
+
+    def test_given_rework_by_claude_in_another_session_when_listed_then_it_is_followed_up_too(self):
+        """7.6 counts a later commit by anyone. The two cases differ only in the later commit's trailer."""
+        # Given
+        self.add_case("by-pat", FOLLOW_UP, ("shared.py", "Rework it"))
+        self.add_case("by-claude", FOLLOW_UP, ("shared.py", f"Rework it\n\n{CLAUDE_TRAILER}"))
 
         # When / Then
         self.assertCases()

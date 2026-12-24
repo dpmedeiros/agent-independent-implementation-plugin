@@ -175,7 +175,7 @@ class HostileSessionsTestCase(LoopCommandTestCase):
         shutil.copy(self.program("claude"), self.sandbox.bin / "claude")
 
         self.control_repo = self.make_repo("control", [
-            Commit(self.ago(4), files={"plugin.json": b'{"name": "control", "version": "1.0.0"}\n'})])
+            Commit(self.ago(4), files={"plugin.json": b'{"name": "control", "version": "1.0.0"}\n'})], checkout=True)
         self.git(self.control_repo, "config", "user.email", USER)
         self.configure(self.control_repo)
         self.control = self.session(self.control_repo, session_id=CONTROL_ID)
