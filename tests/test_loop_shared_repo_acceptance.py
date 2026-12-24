@@ -418,10 +418,12 @@ class SelectionTimeTests(ReviewedSessionsTestCase):
             self.commit(repo, "By hand", self.start + timedelta(hours=1))
             self.sessions[name] = self.saved_session(repo)
         self.configure(*self.repos.values())
-        # Only the selector's own git waits: it is the one that may use no protocol. One command outlasts the budget.
+        # Only the selector's own git waits, when it asks which repo a folder is in. The other reads of a checkout may
+        # use no protocol either (R3-44). One command outlasts the budget.
         sleep = shlex.quote(shutil.which("sleep"))
         write_executable(self.sandbox.bin / "git", "#!/bin/sh\n"
-                         f'[ "$GIT_ALLOW_PROTOCOL" = none ] && {sleep} 1.5\nexec {shlex.quote(REAL_GIT)} "$@"\n')
+                         f'case "$GIT_ALLOW_PROTOCOL $*" in "none "*--git-common-dir*) {sleep} 1.5;; esac\n'
+                         f'exec {shlex.quote(REAL_GIT)} "$@"\n')
 
     @staticmethod
     def note_for(name):

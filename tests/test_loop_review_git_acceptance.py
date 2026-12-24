@@ -27,6 +27,8 @@ from test_loop_review_acceptance import (  # noqa: E402
 
 ORIGIN_REFS = "refs/remotes/origin/"
 HELPER = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
+# R3-38: git's own askpass setting is emptied right after the helpers.
+SIGN_IN = (*HELPER, "-c", "core.askPass=")
 NETWORK_COMMANDS = ("fetch", "pull", "push", "clone", "ls-remote", "remote-https")
 SCRATCH_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG", "GIT_TEMPLATE_DIR")
 KEPT_VARIABLES = {
@@ -122,7 +124,7 @@ class CloneFromCheckoutTests(ReviewGitTestCase):
                 self.assertReviewed(result, transcript)
                 (refresh,) = self.refreshes()
                 argv = refresh["argv"]
-                self.assertEqual(argv[:6], ["-C", str(self.api), *HELPER])
+                self.assertEqual(argv[:8], ["-C", str(self.api), *SIGN_IN])
                 self.assertEqual(argv[argv.index("fetch.bundleURI=") - 1:], [
                     "-c", "fetch.bundleURI=", "fetch", "--quiet", "--no-tags", "--no-prune-tags",
                     "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", "--no-prune", github_url("api"),

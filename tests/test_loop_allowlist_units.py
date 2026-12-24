@@ -79,15 +79,25 @@ def commit_tree(repo, files):
 
 
 def git_raw_answering(matches, returncode, stdout=b""):
-    """Return a stand-in for common.git_raw that answers the commands `matches` picks and runs every other one."""
-    run = load("common").git_raw
+    """Stand in for git in the commands `matches` picks, and run every other one.
 
-    def answer(repo, *arguments, **options):
-        if matches(arguments):
-            return subprocess.CompletedProcess(arguments, returncode, stdout, b"fatal: sample failure\n")
-        return run(repo, *arguments, **options)
+    The checks run git through common.git_within (R3-39); common.git_raw is what they used before."""
+    message = b"fatal: sample failure\n"
 
-    return mock.patch.object(load("common"), "git_raw", answer)
+    def standing_in_for(name):
+        run = getattr(load("common"), name)
+
+        def answer(repo, *arguments, **options):
+            if not matches(arguments):
+                return run(repo, *arguments, **options)
+            as_text = name == "git_within" and options.get("text", True)
+            output = [part.decode("utf-8") if as_text else part for part in (stdout, message)]
+            return subprocess.CompletedProcess(arguments, returncode, *output)
+
+        return answer
+
+    names = ("git_raw", "git_within")
+    return mock.patch.multiple(load("common"), **{name: standing_in_for(name) for name in names})
 
 
 def is_listing(arguments):

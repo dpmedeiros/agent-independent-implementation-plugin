@@ -6,6 +6,7 @@ Pull requests live in `<STUB_GH_LOG without suffix>.prs.json` as a list of
 {"number", "head", "state", "mergeCommit", "url", "headRefOid", "isCrossRepository"}.
 - `--repo`/`-R <owner>/<name>` picks the bare origin; without it, the origin of the current directory is used.
 - `auth status` exits with STUB_GH_AUTH_EXIT (default 0).
+- `auth git-credential get` prints STUB_GH_CREDENTIAL, the lines git's credential protocol asks for, when it is set.
 - `pr list --head <branch> --state all --json ...` prints a JSON list of that head's PRs, newest first.
 - `pr view <branch> --json ...` prints the newest PR for the head, or the field selected with `-q`/`--jq`
   (`.state`, `.mergeCommit.oid`); it exits 1 when the head has no PR.
@@ -182,6 +183,9 @@ def respond(command, arguments, bare, head):
         return 1
     if command == "auth status":
         return int(os.environ.get("STUB_GH_AUTH_EXIT", "0"))
+    if command == "auth git-credential":
+        print(os.environ.get("STUB_GH_CREDENTIAL", "") if arguments[2:3] == ["get"] else "")
+        return 0
     if command == "pr list":
         return list_prs(head)
     if command == "pr view":

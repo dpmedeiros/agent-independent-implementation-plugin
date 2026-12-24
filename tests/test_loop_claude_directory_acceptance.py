@@ -491,16 +491,21 @@ class LoginRulesTests(unittest.TestCase):
         return {rule for rule in deny if rule.endswith(("/.credentials.json)", "/.claude.json)", "/login.json)"))}
 
     @staticmethod
+    def default_login(home):
+        """R3-25: the files of a login under the default directory, denied whatever the Claude directory is."""
+        return home / ".claude" / ".credentials.json", home / ".claude.json"
+
+    @staticmethod
     def rules(*paths):
         return {f"Read(//{str(path).lstrip('/')})" for path in paths}
 
     def test_given_any_run_when_arguments_are_built_then_no_mcp_server_but_those_named_is_used(self):
         self.assertIn("--strict-mcp-config", self.arguments(self.claude, self.home))
 
-    def test_given_plain_directories_when_arguments_are_built_then_the_three_login_files_are_denied(self):
+    def test_given_plain_directories_when_arguments_are_built_then_the_four_login_files_are_denied(self):
         self.assertEqual(self.login_rules(self.claude, self.home),
                          self.rules(self.claude / ".credentials.json", self.claude / ".claude.json",
-                                    self.home / ".claude.json"))
+                                    *self.default_login(self.home)))
 
     def test_given_linked_directories_when_arguments_are_built_then_both_names_of_each_file_are_denied(self):
         # Given
@@ -511,7 +516,7 @@ class LoginRulesTests(unittest.TestCase):
         # When / Then
         self.assertEqual(self.login_rules(claude, home), self.rules(
             *(folder / name for folder in (claude, self.claude) for name in (".credentials.json", ".claude.json")),
-            home / ".claude.json", self.home / ".claude.json"))
+            *self.default_login(home), *self.default_login(self.home)))
 
     def test_given_a_linked_login_file_when_arguments_are_built_then_its_target_is_denied_too(self):
         # Given
@@ -523,7 +528,71 @@ class LoginRulesTests(unittest.TestCase):
 
         # When / Then
         self.assertEqual(self.login_rules(self.claude, self.home), self.rules(
-            self.claude / ".credentials.json", self.claude / ".claude.json", self.home / ".claude.json", target))
+            self.claude / ".credentials.json", self.claude / ".claude.json", *self.default_login(self.home), target))
+
+    def denied(self, claude, home):
+        """Every Read deny rule, in order."""
+        deny = json.loads(values_after(self.arguments(claude, home), "--settings")[0])["permissions"]["deny"]
+        return [rule for rule in deny if rule.startswith("Read(")]
+
+    def ordered(self, *paths):
+        return [f"Read(//{str(path).lstrip('/')})" for path in paths]
+
+    def test_given_linked_credential_folders_when_arguments_are_built_then_each_is_denied_as_written_and_resolved(self):
+        """A42."""
+        # Given
+        keys, settings = self.root / "disk" / "keys", self.root / "disk" / "settings"
+        for target, link in ((keys, ".ssh"), (settings, ".config")):
+            target.mkdir(parents=True)
+            (self.home / link).symlink_to(target, target_is_directory=True)
+
+        # When / Then
+        self.assertEqual(self.denied(self.claude, self.home), self.ordered(
+            self.home / ".ssh/**", keys / "**", self.home / ".config/gh/**", settings / "gh/**",
+            self.home / ".git-credentials", self.home / ".netrc",
+            self.home / ".config/git/credentials", settings / "git/credentials", self.home / ".aws/**",
+            self.claude / ".credentials.json", self.claude / ".claude.json", *self.default_login(self.home)))
+
+    def test_given_a_linked_folder_or_file_below_a_linked_one_when_arguments_are_built_then_its_end_is_denied(self):
+        """A42: `.config/gh` itself, `.aws` and the plain credential files."""
+        # Given
+        disk = self.root / "disk"
+        (disk / "gh").mkdir(parents=True)
+        (self.home / ".config").mkdir()
+        (self.home / ".config" / "gh").symlink_to(disk / "gh", target_is_directory=True)
+        for name in (".netrc", ".git-credentials"):
+            (disk / f"file{name}").touch()
+            (self.home / name).symlink_to(disk / f"file{name}")
+        (self.home / ".aws").symlink_to(disk / "not-there-yet", target_is_directory=True)
+
+        # When / Then
+        self.assertEqual(self.denied(self.claude, self.home), self.ordered(
+            self.home / ".ssh/**", self.home / ".config/gh/**", disk / "gh/**",
+            self.home / ".git-credentials", disk / "file.git-credentials", self.home / ".netrc", disk / "file.netrc",
+            self.home / ".config/git/credentials", self.home / ".aws/**", disk / "not-there-yet/**",
+            self.claude / ".credentials.json", self.claude / ".claude.json", *self.default_login(self.home)))
+
+    def test_given_the_default_directory_when_arguments_are_built_then_no_rule_appears_twice(self):
+        """A42, also with the default directory a link, whose target `<claude dir>` then names."""
+        for name, linked in (("ordinary", False), ("linked", True)):
+            with self.subTest(directory=name):
+                # Given
+                home = self.root / f"home-{name}"
+                home.mkdir()
+                default, target = home / ".claude", self.root / f"target-{name}"
+                target.mkdir()
+                if linked:
+                    default.symlink_to(target, target_is_directory=True)
+                else:
+                    default.mkdir()
+
+                for claude in (default, default.resolve()):
+                    # When
+                    denied = self.denied(claude, home)
+
+                    # Then
+                    self.assertEqual(len(denied), len(set(denied)), denied)
+                    self.assertLessEqual(set(self.ordered(*self.default_login(home))), set(denied))
 
 
 if __name__ == "__main__":

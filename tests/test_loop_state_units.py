@@ -459,6 +459,7 @@ class ReasonTextTests(unittest.TestCase):
         "held": "held by the repo's hold window",
         "privacy": "contains private text",
         "ci-config": "changes `.github/`",
+        "too-large": "too large to check",  # R3-39
         "no-github-repo": "no GitHub repo: apply it yourself",
         "marketplace-not-updated": "merged; marketplace not updated",
         "marketplace-protected": "merged; the marketplace branch is protected",
@@ -503,7 +504,8 @@ HEAD = "a" * 40
 MERGE_CODES = ("protected-path", "outside-allowlist")
 CHECK_DETAILS = {"ready": None, "protected-path": "changes guard hook hooks/read_gate.py",
                  "outside-allowlist": "changes src/app.py, which doesn't merge by itself",
-                 "privacy": "a private word", "ci-config": ".github/workflows/ci.yml"}
+                 "privacy": "a private word", "ci-config": ".github/workflows/ci.yml",
+                 "too-large": "git printed more than 64 MiB"}
 
 
 def make_check(status, **changes):
@@ -535,7 +537,7 @@ class ApplyCheckTests(unittest.TestCase):
                                          (state, expected, CHECK_DETAILS[status]))
 
     def test_given_a_blocked_item_when_a_check_no_longer_blocks_then_it_waits_for_what_the_check_says(self):
-        for reason in ("privacy", "ci-config"):
+        for reason in ("privacy", "ci-config", "too-large"):
             for status in ("ready", *MERGE_CODES):
                 with self.subTest(before=reason, check=status):
                     expected = "ready-to-ship" if status == "ready" else status
@@ -557,7 +559,7 @@ class ApplyCheckTests(unittest.TestCase):
 
     def test_given_an_item_held_back_when_a_check_blocks_it_then_only_an_unpublished_one_is_blocked(self):
         for reason in MERGE_CODES:
-            for status in ("privacy", "ci-config"):
+            for status in ("privacy", "ci-config", "too-large"):
                 with self.subTest(before=reason, check=status):
                     self.assertEqual(self.after("waiting", reason, status),
                                      ("blocked", status, CHECK_DETAILS[status]))
@@ -627,7 +629,7 @@ class CurrentCheckTests(unittest.TestCase):
 
     def test_given_each_check_status_when_flagged_then_both_merge_codes_are_protected(self):
         expected = {"ready": False, "protected-path": True, "outside-allowlist": True, "privacy": None,
-                    "ci-config": None}
+                    "ci-config": None, "too-large": None}
         for status, flag in expected.items():
             with self.subTest(status=status):
                 self.assertIs(load("state").protected_flag(make_check(status)), flag)

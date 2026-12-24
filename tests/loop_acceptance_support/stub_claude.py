@@ -194,7 +194,9 @@ def commit_branch(clone, request):
     git(clone, "add", "-A")
     for path, sha in request.get("gitlinks", {}).items():
         git(clone, "update-index", "--cacheinfo", f"160000,{sha},{path}")
-    git(clone, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Agent change")
+    message = clone / ".git" / "agent-message"
+    message.write_bytes(b"Agent change\n" + (b"m" * 63 + b"\n") * (request.get("message_mib", 0) * 16384))
+    git(clone, "-c", "commit.gpgsign=false", "commit", "-q", "-F", str(message))
     with open(os.environ["STUB_CLAUDE_RECORD"] + ".commits", "a", encoding="utf-8") as record:
         record.write(json.dumps({"branch": request["branch"], "sha": git(clone, "rev-parse", "HEAD")}) + "\n")
 

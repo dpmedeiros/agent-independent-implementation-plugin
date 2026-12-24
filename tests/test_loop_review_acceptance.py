@@ -7,22 +7,28 @@ Release 3" and "Acceptance for Release 3a" in docs/design/improvement-loop-redes
 fetches, clones and git variables are in tests/test_loop_review_git_acceptance.py.
 """
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 import importlib
 import itertools
 import json
+import os
 from pathlib import Path
 import re
 import signal
 import subprocess
 import sys
+import tempfile
+import textwrap
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import PLUGIN_ROOT, REAL_GIT, SUPPORT, install_git_call_logger, read_json_lines  # noqa: E402
+from loop_sandbox import (  # noqa: E402
+    PLUGIN_ROOT, REAL_GIT, SUPPORT, install_git_call_logger, install_stub_git, patched_command, read_json_lines, run,
+)
 from session_fixtures import Transcript  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
     IMPROVE, WORKER, held_worker_lock, item_document, lock_content, lock_is_free, process_alive, stop_process,
@@ -1246,6 +1252,23 @@ class InputLimitTests(ManualReviewTestCase):
         with self.assertRaises(too_large):
             build({**base, "cwd": base["cwd"] + "x" * (room + 1)})
 
+    def test_given_one_entry_of_a_list_left_out_when_reviewed_then_the_note_counts_it_in_the_singular(self):
+        """A48."""
+        # Given
+        repo = self.add_history("r1", 101, self.start + timedelta(minutes=1), 5, "Change {number}")
+        transcript = self.agent_writes(self.saved_session(self.api, repo))
+        reply = {"at": self.ago(days=2).isoformat(), "via": "dismiss", "text": "No."}
+        write_state(self.sandbox, *(item_document(number, "dismissed", repo="api", replies=[reply])
+                                    for number in range(1, 52)))
+
+        # When
+        result = self.review(transcript.short_id)
+
+        # Then
+        self.assertEqual(self.inputs()[0]["left_out"], {"commits": 1, "open_items": 0, "reasons": 1})
+        self.assertIn(f"{transcript.short_id}  note: 1 commit, 0 items and 1 reason were left out of the review's "
+                      "input", result.stdout.splitlines())
+
     def test_given_a_configuration_too_large_for_the_prompt_when_reviewed_then_the_review_fails_without_claude(self):
         for path in EVERY_PATH:
             with self.in_new_world(path):
@@ -1552,9 +1575,8 @@ class QueueDrainTests(ManualReviewTestCase):
         damaged = Transcript(self.claude_dir)
         damaged.raw(b"not json")
         damaged.write(self.end)
-        # Whether the first names the session by its whole id or by <id8> isn't settled.
         reasons = {
-            missing: rf"no session {missing.short_id}({missing.session_id[8:]})? was active in the last seven days",
+            missing: f"no session {missing.session_id} was active in the last seven days",
             own: f"session {own.short_id} is one of the loop's own runs",
             early: f"session {early.short_id} was last active before the loop was installed",
             damaged: f"can't read session {damaged.short_id}: no line with a time and a folder"}
@@ -1676,6 +1698,7 @@ class QueueDrainTests(ManualReviewTestCase):
                 process.communicate(timeout=PROCESS_SECONDS)
 
                 # Then
+                self.assertEqual(process.returncode, 1)  # R3-43
                 agent = self.sandbox.claude_runs()[0]["pid"]
                 self.assertTrue(wait_until(lambda: not process_alive(agent), 5), "the agent still runs")
                 self.assertEqual(self.queue_files(), {f"failed/{self.file_of(transcript)}"})
@@ -1881,6 +1904,495 @@ class QueuedMeanwhileTests(ManualReviewTestCase):
         self.assertEqual(self.runs(), [reviewed.session_id, waiting.session_id])
         self.assertEqual([run["lock"]["started_by"] for run in self.sandbox.claude_runs()], ["user", "session-end"])
         self.assertIn(f"{reviewed.short_id}: nothing new to review", self.worker_log())
+
+
+class ClaimTests(unittest.TestCase):
+    """A44, the unit half: runner.put_back(claimed, queue) -> None (R3-40)."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.queue = Path(directory.name) / "queue"
+        (self.queue / "processing").mkdir(parents=True)
+        self.claimed = self.queue / "processing" / "s1.json"
+        self.claimed.write_text("claimed", encoding="utf-8")
+
+    def left(self):
+        return {str(path.relative_to(self.queue)): path.read_text(encoding="utf-8")
+                for path in self.queue.rglob("*") if path.is_file()}
+
+    def test_given_a_claim_when_put_back_then_the_newer_file_of_the_session_wins(self):
+        put_back = loop_function(self, "loop.runner", "put_back")
+        no_links = {"with hard links": None, "refused": PermissionError(1, "Operation not permitted"),
+                    "not supported": OSError(95, "Operation not supported")}
+        for name, error in no_links.items():
+            for newer, expected in ((None, "claimed"), ("newer", "newer")):
+                with self.subTest(links=name, newer=newer):
+                    # Given
+                    (self.queue / "s1.json").unlink(missing_ok=True)
+                    self.claimed.write_text("claimed", encoding="utf-8")
+                    if newer:
+                        (self.queue / "s1.json").write_text(newer, encoding="utf-8")
+
+                    # When
+                    with mock.patch("os.link", side_effect=error) if error else nullcontext():
+                        self.assertIsNone(put_back(self.claimed, self.queue))
+
+                    # Then
+                    self.assertEqual(self.left(), {"s1.json": expected})
+
+
+class CloneStepTests(ManualReviewTestCase):
+    """What happens to a session after the selection and before its agent starts, while the clones are made."""
+
+    def in_the_clone_step(self, program, **values):
+        """Run a Python program, with these values as `given`, when the first repo is refreshed."""
+        script = self.sandbox.root / "clone_step.py"
+        script.write_text("import json, os, pathlib, subprocess, time\n"
+                          "from datetime import datetime, timezone\n"
+                          f"given = json.loads({json.dumps(json.dumps(values))})\n{textwrap.dedent(program)}"
+                          "pathlib.Path(__file__ + '.done').write_text(str(time.time()))\n",
+                          encoding="utf-8")
+        self.step_ended = Path(f"{script}.done")
+        install_stub_git(self.sandbox.bin, self.sandbox.root, {
+            "words": ["+refs/heads/*:refs/remotes/origin/*"], "once": str(self.sandbox.root / "clone-step-began"),
+            "run": [sys.executable, str(script)]})
+
+    def step_time(self):
+        self.assertTrue(self.step_ended.exists(), "no repo was refreshed")
+        return float(self.step_ended.read_text(encoding="utf-8"))
+
+    QUEUE_AGAIN = """
+        document = {**given["item"], "queued_at": datetime.now(timezone.utc).isoformat()}
+        target = pathlib.Path(given["queue"])
+        target.mkdir(exist_ok=True)
+        (target / ".new.tmp").write_text(json.dumps(document))
+        os.replace(target / ".new.tmp", target / (given["item"]["session_id"] + ".json"))
+    """
+    GO_ON = """
+        with open(given["transcript"], "a") as transcript:
+            transcript.write(given["lines"])
+        os.utime(given["transcript"], (given["at"], given["at"]))
+        # The user's own commit, so with their configuration, which the refresh leaves out.
+        environment = {key: value for key, value in os.environ.items() if key != "GIT_CONFIG_GLOBAL"}
+        subprocess.run([given["git"], "-C", given["repo"], "commit", "-q", "--allow-empty", "-m", "Late"], check=True,
+                       env=environment)
+    """
+
+    def queued_item(self, transcript, reason="exit"):
+        return {"session_id": transcript.session_id, "transcript_path": str(transcript.path), "cwd": str(self.api),
+                "reason": reason}
+
+    def test_given_a_session_that_goes_on_and_ends_in_the_clone_step_when_drained_then_only_the_rest_is_reviewed(self):
+        """A44."""
+        for path in EVERY_PATH:
+            with self.in_new_world(path):
+                # Given
+                transcript = self.agent_writes(self.session_with_work("Early"))
+                later = self.ago(minutes=3)
+                count = transcript.user("One more thing.", later, self.api)
+                self.in_the_clone_step(
+                    self.GO_ON + self.QUEUE_AGAIN, item=self.queued_item(transcript), git=REAL_GIT,
+                    queue=str(self.sandbox.state / "queue"), transcript=str(transcript.path), repo=str(self.api),
+                    lines=transcript.lines[count - 1].decode("utf-8") + "\n", at=later.timestamp())
+
+                # When
+                self.assertSucceeded(self.run_path(path, transcript))
+                self.assertSucceeded(self.drain())
+
+                # Then the first note covers what its selection read.
+                self.assertEqual(self.runs(), [transcript.session_id] * 2, self.worker_log())
+                early, late = (self.git(self.api, "rev-parse", ref) for ref in ("HEAD~1", "HEAD"))
+                first, second = self.notes()
+                self.assertLess(seconds_of(first["run_started"]), self.step_time())
+                self.assertEqual(seconds_of(first["reviewed_through"]), self.end.timestamp())
+                self.assertEqual([entry["sha"] for entry in first["commits"]], [early])
+                self.assertEqual(self.sandbox.claude_runs()[0]["active_run"]["run_started"], first["run_started"])
+
+                # And the second starts there.
+                self.assertEqual(self.inputs()[1]["since"], first["reviewed_through"])
+                self.assertEqual([entry["sha"] for entry in second["commits"]], [late])
+                self.assertEqual(seconds_of(second["reviewed_through"]), later.timestamp())
+                self.assertEqual(self.queue_files(), set())
+
+    def test_given_a_review_that_fails_when_it_is_noted_then_its_start_is_the_selections_time(self):
+        """A44: a `failed` note of every kind."""
+        for case, path in itertools.product(("no valid note", "input too large", "stopped by SIGTERM"), EVERY_PATH):
+            with self.in_new_world(case, path):
+                # Given
+                transcript = self.session_with_work()
+                if case == "input too large":
+                    marketplace = json.dumps(str(self.sandbox.root / "marketplace"))
+                    self.config.write_text(self.config.read_text(encoding="utf-8").replace(
+                        marketplace, json.dumps("/m" * 50000)), encoding="utf-8")
+                self.in_the_clone_step("")
+
+                # When
+                if case == "stopped by SIGTERM":
+                    if path == DRAIN:
+                        self.queue(transcript)
+                    process, _ = self.start_gated(*{
+                        REVIEW: (IMPROVE, "review"), REVIEW_SESSION: (IMPROVE, "review", transcript.short_id),
+                        DRAIN: (WORKER,)}[path], on=transcript)
+                    process.send_signal(signal.SIGTERM)
+                    process.communicate(timeout=PROCESS_SECONDS)
+                else:
+                    self.run_path(path, transcript)
+
+                # Then
+                note = self.only_note()
+                self.assertEqual((note["verdict"], note["cause"]), ("failed", case))
+                self.assertLess(seconds_of(note["run_started"]), self.step_time())
+
+    def test_given_a_claim_left_queued_when_the_session_was_queued_again_then_the_newer_file_stays(self):
+        """A44: here the drain ends because active_run.json can't be written."""
+        # Given
+        transcript = self.agent_writes(self.session_with_work())
+        name = self.queue(transcript)
+        self.in_the_clone_step(self.QUEUE_AGAIN, item=self.queued_item(transcript, "newer"),
+                               queue=str(self.sandbox.state / "queue"))
+
+        # When
+        self.assertSucceeded(self.drain(PYTHONPATH=str(SUPPORT / "refused_rename"),
+                                        STUB_REFUSED_FILE=str(self.active_run)))
+
+        # Then
+        self.assertNothingReviewed()
+        self.assertGreater(self.step_time(), 0)
+        self.assertEqual(self.queue_files(), {name})
+        kept = json.loads((self.sandbox.state / "queue" / name).read_text(encoding="utf-8"))
+        self.assertEqual(kept["reason"], "newer")
+
+    def test_given_an_abandoned_claim_when_the_session_was_queued_again_then_the_newer_file_stays(self):
+        """A44: here the drain ends because the disk is low."""
+        # Given
+        transcript = self.agent_writes(self.session_with_work())
+        processing = self.sandbox.state / "queue" / "processing"
+        processing.mkdir(parents=True)
+        name = f"{transcript.session_id}.json"
+        for folder, reason in ((processing, "older"), (processing.parent, "newer")):
+            (folder / name).write_text(json.dumps({**self.queued_item(transcript, reason),
+                                                   "queued_at": self.ago(minutes=5).isoformat()}), encoding="utf-8")
+
+        # When
+        self.assertSucceeded(self.drain(IMPROVEMENT_LOOP_MIN_FREE=MORE_THAN_ANY_DISK))
+
+        # Then
+        self.assertEqual(self.queue_files(), {name})
+        self.assertEqual(json.loads((processing.parent / name).read_text(encoding="utf-8"))["reason"], "newer")
+
+    def test_given_state_that_breaks_in_a_review_when_it_is_read_then_the_run_ends_without_a_note(self):
+        """A45: a StateFileError."""
+        for path in EVERY_PATH:
+            with self.in_new_world(path):
+                # Given
+                transcript = self.agent_writes(self.session_with_work())
+                self.in_the_clone_step("""
+                    pathlib.Path(given["state"]).write_text("{broken")
+                """, state=str(self.sandbox.state / "state.json"))
+
+                # When
+                result = self.run_path(path, transcript)
+
+                # Then
+                self.assertGreater(self.step_time(), 0)
+                self.assertNothingReviewed()
+                if path == DRAIN:
+                    self.assertEqual(self.queue_files(), {f"{transcript.session_id}.json"}, self.worker_log())
+                    self.assertIn("state.json", self.worker_log())
+                    self.assertNotIn("review failed", self.worker_log())
+                else:
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn("state.json", result.stderr)
+
+
+class FailingRunTests(ManualReviewTestCase):
+    """A45: an OSError in a review (R3-41)."""
+
+    def two_failing(self, path, **env):
+        """Review two sessions, the first queued or active last. Return them and the result."""
+        ends = [self.ago(hours=2), self.ago(hours=3)]
+        sessions = [self.agent_writes(self.saved_session(self.api, end=end)) for end in ends]
+        self.commit(self.api, "By hand", self.ago(minutes=40))
+        if path == DRAIN:
+            for minutes, transcript in zip((9, 8), sessions):
+                self.queue(transcript, self.ago(minutes=minutes))
+        words = {REVIEW: (IMPROVE, "review"), REVIEW_SESSION: (IMPROVE, "review", sessions[0].short_id),
+                 DRAIN: (WORKER,)}[path]
+        result = run(patched_command(self.patches, *words), env=self.sandbox.env(**self.agent_environment(**env)),
+                     cwd=self.sandbox.root)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        return (sessions if path != REVIEW_SESSION else sessions[:1]), ends, result
+
+    def assertEachFailed(self, path, sessions, ends, result, errors):
+        causes = [f"couldn't run the review: {error}" for error in errors]
+        self.assertEqual([(note["session"], note["verdict"], note["cause"]) for note in self.notes()],
+                         [(transcript.session_id, "failed", cause) for transcript, cause in zip(sessions, causes)],
+                         result.stdout + result.stderr + self.worker_log())
+        self.assertEqual(self.runs(), [])
+        self.assertFalse(self.active_run.exists())
+        self.assertTrue(lock_is_free(self.sandbox.state / "worker.lock"))
+        logs = [self.sandbox.state / "logs" / f"{transcript.session_id}.log" for transcript in sessions]
+        for log in logs:
+            self.assertIn("Traceback", log.read_text(encoding="utf-8"))
+        if path == DRAIN:
+            self.assertSucceeded(result)
+            self.assertEqual(self.queue_files(), {f"failed/{transcript.session_id}.json" for transcript in sessions})
+            for transcript, cause in zip(sessions, causes):
+                self.assertIn(f"{transcript.short_id}: review failed: {cause}", self.worker_log())
+            return
+        lines = [line for transcript, end, cause, log in zip(sessions, ends, causes, logs) for line in (
+            self.start_line(transcript, end=end), f"{transcript.short_id}  failed: {cause}; see {log}")]
+        count = "2 sessions" if len(sessions) == 2 else "1 session"
+        self.assertPrinted(result, f"Reviewing {count}; Ctrl+C stops.", *lines,
+                           f"Reviewed {count}; {len(sessions)} failed.", code=1)
+
+    def test_given_a_prompt_that_is_gone_when_reviewed_then_each_session_fails_and_the_run_goes_on(self):
+        for path in EVERY_PATH:
+            with self.in_new_world(path):
+                # Given
+                gone = self.sandbox.root / "gone" / "prompt.md"
+                self.patches = {"loop.worker.PROMPT_FILE": gone}
+
+                # When
+                sessions, ends, result = self.two_failing(path)
+
+                # Then
+                self.assertEachFailed(path, sessions, ends, result,
+                                      [f"[Errno 2] No such file or directory: '{gone}'"] * len(sessions))
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write in a read-only folder")
+    def test_given_a_run_directory_that_cannot_be_made_when_reviewed_then_each_session_fails_and_the_run_goes_on(self):
+        for path in EVERY_PATH:
+            with self.in_new_world(path):
+                # Given runs/ on a disk that is mounted read-only.
+                disk = self.sandbox.root.resolve() / "read-only"
+                disk.mkdir(mode=0o500)
+                self.addCleanup(disk.chmod, 0o700)
+                (self.sandbox.state / "runs").symlink_to(disk, target_is_directory=True)
+                self.patches = {}
+
+                # When
+                sessions, ends, result = self.two_failing(path)
+
+                # Then
+                self.assertEachFailed(path, sessions, ends, result, [
+                    f"[Errno 13] Permission denied: '{disk / transcript.session_id}'" for transcript in sessions])
+
+
+class ConfigurationReadAgainTests(ManualReviewTestCase):
+    """A46 (R3-42)."""
+
+    NOT_CONFIGURED = "improvement loop not configured; run install.py (see the guide)"
+
+    @contextmanager
+    def waiting_for_a_cleanup(self, *arguments):
+        """A review that has read its configuration and waits for the run lock. The lock is let go afterwards."""
+        with held_worker_lock(self.sandbox, lock_content("cleanup", "user")) as lock:
+            process = self.launch(IMPROVE, "review", *arguments)
+            # Outliving this wait shows that review waits for the lock; it gives up after five seconds.
+            with self.assertRaises(subprocess.TimeoutExpired, msg="review did not wait for the cleanup"):
+                process.wait(timeout=1)
+            yield process
+            lock.write_text("", encoding="utf-8")
+
+    def test_given_a_repo_added_while_a_review_waits_when_it_goes_on_then_it_selects_and_clones_with_it(self):
+        for path in (REVIEW, REVIEW_SESSION):
+            with self.in_new_world(path):
+                # Given a session that qualifies only when its repo is configured.
+                docs = self.new_repo("docs")
+                transcript = self.agent_writes(self.session_with_work(repo=docs))
+
+                # When
+                with self.waiting_for_a_cleanup(*([transcript.short_id] if path == REVIEW_SESSION else [])) as process:
+                    self.configure(self.api, docs)
+
+                # Then
+                self.assertSucceeded(self.finish(process))
+                self.assertEqual(self.runs(), [transcript.session_id])
+                (data,) = self.inputs()
+                self.assertEqual(sorted(Path(clone).name for clone in data["repos"]), ["api", "docs"])
+                self.assertIn(str(docs), data["user_repos"])
+
+    def test_given_a_configuration_lost_while_a_review_waits_when_it_goes_on_then_it_exits_2(self):
+        cases = {"removed": lambda: self.config.unlink(),
+                 "broken": lambda: self.config.write_text("repos = [", encoding="utf-8")}
+        for (name, lose), path in itertools.product(cases.items(), (REVIEW, REVIEW_SESSION)):
+            with self.in_new_world(name, path):
+                # Given
+                transcript = self.agent_writes(self.session_with_work())
+
+                # When
+                with self.waiting_for_a_cleanup(*([transcript.short_id] if path == REVIEW_SESSION else [])) as process:
+                    lose()
+
+                # Then
+                result = self.finish(process)
+                self.assertRefusedWith(result, self.NOT_CONFIGURED if name == "removed" else "config.toml")
+                self.assertNothingReviewed()
+                self.assertTrue(lock_is_free(self.sandbox.state / "worker.lock"))
+
+    def test_given_a_configuration_lost_between_two_files_when_drained_then_the_second_stays_queued(self):
+        for name, content in (("removed", None), ("broken", "repos = [")):
+            with self.in_new_world(name):
+                # Given a first session with nothing new, in a folder where only the selection runs git. The
+                # configuration is lost while it is selected, after it was read for this file.
+                elsewhere = self.new_repo("elsewhere")
+                first = self.saved_session(elsewhere)
+                self.write_notes(self.note(first, self.ago(hours=1)))
+                second = self.agent_writes(self.saved_session(self.api))
+                self.queue(first, self.ago(minutes=9))
+                self.queue(second, self.ago(minutes=8))
+                program = ("import pathlib, sys\nconfig = pathlib.Path(sys.argv[1])\n"
+                           + ("config.unlink()" if content is None else f"config.write_text({content!r})"))
+                install_stub_git(self.sandbox.bin, self.sandbox.root, {
+                    "words": [], "folder": str(elsewhere), "once": str(self.sandbox.root / "lost"),
+                    "run": [sys.executable, "-c", program, str(self.config)]})
+
+                # When
+                result = self.drain()
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertTrue((self.sandbox.root / "lost").exists(), "the first session was never selected")
+                self.assertIn(f"{first.short_id}: nothing new to review", self.worker_log())
+                self.assertNothingRun()
+                self.assertEqual(self.queue_files(), {f"{second.session_id}.json"})
+                self.assertIn(self.NOT_CONFIGURED if name == "removed" else "config.toml", self.worker_log())
+
+    def assertNothingRun(self):
+        self.assertEqual(self.runs(), [])
+        self.assertFalse(self.active_run.exists())
+
+    def test_given_a_repo_added_between_two_files_when_drained_then_the_second_review_has_it(self):
+        # Given
+        docs = self.new_repo("docs")
+        first, second = (self.agent_writes(self.saved_session(self.api)) for _ in range(2))
+        self.queue(first, self.ago(minutes=9))
+        self.queue(second, self.ago(minutes=8))
+        process, release = self.start_gated(WORKER, on=first)
+        self.configure(self.api, docs)
+
+        # When
+        release()
+        self.assertSucceeded(self.finish(process))
+
+        # Then
+        self.assertEqual([sorted(Path(clone).name for clone in each["repos"]) for each in self.inputs()],
+                         [["api"], ["api", "docs"]])
+
+
+class LastLineTests(ManualReviewTestCase):
+    """A47 (R3-43)."""
+
+    STOPS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+    def two_sessions(self):
+        first, second = (self.agent_writes(self.saved_session(self.api, end=self.ago(hours=hours)))
+                         for hours in (2, 3))
+        self.commit(self.api, "By hand", self.ago(minutes=40))
+        return first, second
+
+    def test_given_a_running_drain_when_stopped_then_it_exits_1_and_leaves_the_rest_queued(self):
+        for number in self.STOPS:
+            with self.in_new_world(number):
+                # Given
+                first, second = self.two_sessions()
+                self.queue(first, self.ago(minutes=9))
+                self.queue(second, self.ago(minutes=8))
+                process, _ = self.start_gated(WORKER, on=first)
+
+                # When
+                process.send_signal(number)
+                result = self.finish(process)
+
+                # Then
+                self.assertEqual(result.returncode, 1, self.worker_log())
+                self.assertEqual(self.runs(), [first.session_id])
+                self.assertEqual(self.queue_files(), {f"failed/{first.session_id}.json", f"{second.session_id}.json"})
+
+                # And a drain that nothing stops exits 0.
+                self.assertSucceeded(self.drain())
+                self.assertEqual(self.runs(), [first.session_id, second.session_id])
+
+    def test_given_a_running_review_when_stopped_then_its_last_line_says_so(self):
+        for number, path in itertools.product(self.STOPS, (REVIEW, REVIEW_SESSION)):
+            with self.in_new_world(number, path):
+                # Given
+                first, _ = self.two_sessions()
+                process, _ = self.start_gated(IMPROVE, "review", *([first.short_id] if path == REVIEW_SESSION else []),
+                                              on=first)
+
+                # When
+                process.send_signal(number)
+                result = self.finish(process)
+
+                # Then
+                log = self.sandbox.state / "logs" / f"{first.session_id}.log"
+                last = (f"{first.short_id}  failed: stopped by SIGTERM; see {log}" if number == signal.SIGTERM
+                        else f"stopped; {first.short_id} wasn't reviewed")
+                self.assertPrinted(
+                    result, f"Reviewing {'2 sessions' if path == REVIEW else '1 session'}; Ctrl+C stops.",
+                    self.start_line(first, end=self.ago(hours=2)), last, code=1)
+
+    def test_given_an_active_run_that_cannot_be_written_when_reviewed_then_there_is_no_last_line(self):
+        # Given
+        first, _ = self.two_sessions()
+
+        # When
+        result = self.review(PYTHONPATH=str(SUPPORT / "refused_rename"), STUB_REFUSED_FILE=str(self.active_run))
+
+        # Then
+        self.assertPrinted(result, "Reviewing 2 sessions; Ctrl+C stops.",
+                           self.start_line(first, end=self.ago(hours=2)), code=1)
+        self.assertRegex(result.stderr.splitlines()[-1],
+                         rf"^improve: couldn't record the run in {re.escape(str(self.active_run))}: \S")
+
+    def test_given_low_disk_before_the_first_review_when_reviewed_then_the_last_line_counts_none(self):
+        # Given
+        self.two_sessions()
+
+        # When
+        result = self.review(IMPROVEMENT_LOOP_MIN_FREE=MORE_THAN_ANY_DISK)
+
+        # Then
+        self.assertPrinted(result, "Reviewing 2 sessions; Ctrl+C stops.", "Reviewed 0 sessions.", code=1)
+
+    def test_given_state_that_breaks_during_a_review_when_it_ends_then_the_last_line_is_printed(self):
+        # Given
+        first, _ = self.two_sessions()
+        process, release = self.start_gated(IMPROVE, "review", on=first)
+        (self.sandbox.state / "state.json").write_text("{broken", encoding="utf-8")
+
+        # When
+        release()
+        result = self.finish(process)
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex(result.stdout.splitlines()[-1], r"^Reviewed 1 session(; 1 failed)?\.$")
+        self.assertIn("state.json", result.stderr)
+        self.assertEqual(self.runs(), [first.session_id])
+
+
+class LockFileTests(ManualReviewTestCase):
+    """A48: a worker.lock that can't be opened (R2-17)."""
+
+    def test_given_a_directory_for_the_lock_when_reviewed_then_it_says_so_and_exits_1(self):
+        # Given
+        transcript = self.agent_writes(self.session_with_work())
+        lock = self.sandbox.state / "worker.lock"
+        lock.unlink(missing_ok=True)
+        lock.mkdir()
+
+        for arguments in ((), (transcript.short_id,)):
+            with self.subTest(arguments=arguments):
+                # When
+                result = self.improve("review", *arguments, **self.agent_environment())
+
+                # Then
+                self.assertRefusedWith(result, f"improve: can't open {lock}: [Errno 21] Is a directory: '{lock}'", 1)
+                self.assertNothingReviewed()
 
 
 if __name__ == "__main__":

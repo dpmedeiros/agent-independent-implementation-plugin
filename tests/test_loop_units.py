@@ -1290,7 +1290,7 @@ class ClaudeArgumentsTests(unittest.TestCase):
             f"Read(//{home}/.netrc)", f"Read(//{home}/.config/git/credentials)", f"Read(//{home}/.aws/**)",
             # R3-25: Claude Code's own login.
             f"Read(//{home}/claude/.credentials.json)", f"Read(//{home}/claude/.claude.json)",
-            f"Read(//{home}/.claude.json)",
+            f"Read(//{home}/.claude/.credentials.json)", f"Read(//{home}/.claude.json)",
         ])
         expected = {
             "sandbox": {

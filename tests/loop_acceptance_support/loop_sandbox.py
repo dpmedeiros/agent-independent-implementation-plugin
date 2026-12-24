@@ -30,6 +30,36 @@ GIT_CALL_LOGGER = (
 )
 
 
+def install_stub_git(directory, work, *rules):
+    """Put a git in the directory that logs its calls and follows these rules (stub_git.py). Return the log's path. It
+    needs nothing in the environment."""
+    settings, log = work / "stub-git.json", work / "stub-git-calls.jsonl"
+    settings.write_text(json.dumps({"git": REAL_GIT, "log": str(log), "rules": rules}), encoding="utf-8")
+    command = shlex.join([sys.executable, str(SUPPORT / "stub_git.py"), str(settings)])
+    write_executable(directory / "git", f'#!/bin/sh\nexec {command} "$@"\n')
+    return log
+
+
+PATCHED_COMMAND = """
+import importlib, json, pathlib, sys
+sys.dont_write_bytecode = True
+root, patches, script, *arguments = sys.argv[1:]
+sys.path.insert(0, root)
+for module, name, kind, value in json.loads(patches):
+    setattr(importlib.import_module(module), name, pathlib.Path(value) if kind == "path" else value)
+from loop import improve, worker
+sys.exit(worker.main() if script.endswith("worker.py") else improve.main(arguments))
+"""
+
+
+def patched_command(patches, script, *arguments):
+    """The command that runs improve.py or worker.py with some module attributes replaced: {"loop.checks.NAME": value},
+    where a value is a number or a Path."""
+    entries = [(*name.rsplit(".", 1), "path" if isinstance(value, Path) else "number",
+                str(value) if isinstance(value, Path) else value) for name, value in patches.items()]
+    return [sys.executable, "-c", PATCHED_COMMAND, str(PLUGIN_ROOT), json.dumps(entries), script, *arguments]
+
+
 def install_git_call_logger(sandbox):
     """Replace the sandbox git with one that records each call's arguments, cwd and environment.
 
