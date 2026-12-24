@@ -15,6 +15,7 @@ from loop.sessiongit import COMMIT_LIMIT, Failed, Git, Hung, Repo
 
 DEFAULT_SCAN_SECONDS = 20
 TWO_HOURS = 2 * 3600
+MAX_PROJECT_CHARACTERS = 80
 NO_INSTALL_TIME = "the loop hasn't recorded when it was installed; run improve once, then try again"
 WOULD_REVIEW, FOLLOW_UP = "would review", "would review: follow-up"
 ACTIVE = " (active in the last two hours)"
@@ -124,7 +125,10 @@ def reviewed_at(note: dict) -> float | None:
 def installed_at(settings: dict) -> float:
     """Return when the loop was installed. Raises ConfigError when the configuration doesn't say (R2-2)."""
     value = settings.get("installed_at")
-    moment = value.timestamp() if isinstance(value, datetime) else transcripts.parse_time(value)
+    try:
+        moment = value.timestamp() if isinstance(value, datetime) else transcripts.parse_time(value)
+    except (ValueError, OverflowError, OSError):  # A time Python can't convert, such as year 1, counts as missing.
+        moment = None
     if moment is None:
         raise loop_config.ConfigError(NO_INSTALL_TIME)
     return moment
@@ -175,7 +179,7 @@ class Selector:
         self.git = Git(common.seconds_from_environment("IMPROVEMENT_LOOP_SCAN_TIMEOUT", DEFAULT_SCAN_SECONDS))
         self.notes = read_notes(state)
         self.own_directories = [str(each) for each in common.both_forms(state)]
-        self.keys, self.plugin = None, None
+        self.keys, self.plugin, self.unidentified = None, None, []
 
     # Reading transcripts
 
@@ -223,6 +227,8 @@ class Selector:
                 found = self.git.repo_at(str(each.path)) if transcripts.is_folder(str(each.path)) else None
                 if isinstance(found, Repo):
                     self.keys.setdefault(found, each.key)
+                elif isinstance(found, (Hung, Failed)):
+                    self.unidentified.append((each.key, found))
         return self.keys
 
     def key_of(self, repo: Repo) -> str | None:
@@ -316,9 +322,18 @@ class Selector:
 
     def project_of(self, session: Session) -> str:
         if session.repos:
-            return self.key_of(session.repos[0]) or session.repos[0].name
+            return (self.key_of(session.repos[0]) or session.repos[0].name)[:MAX_PROJECT_CHARACTERS]
         folders = session.seen.scan.folders
-        return os.path.basename(folders[0].rstrip("/")) or "/" if folders else "unknown"
+        name = os.path.basename(folders[0].rstrip("/")) or "/" if folders else "unknown"
+        return name[:MAX_PROJECT_CHARACTERS]
+
+    def unidentified_note(self, key: str, found: Hung | Failed) -> str:
+        """Say that a configured repo wasn't identified, so a repo shown as not configured may be one of its checkouts
+        (R2-22)."""
+        tail = ", so a repo shown as not configured may be it"
+        if isinstance(found, Hung):
+            return f"git didn't answer in {self.git.seconds} seconds in the configured repo {key}{tail}"
+        return f"git couldn't say which repo the configured repo {key} is in{tail}"
 
     def notes_of(self, session: Session, labelled: dict, checked: list) -> list:
         """Say what a limit or git left out of this session (R2-14, R2-22). `labelled` holds its commits by repo, and
@@ -328,6 +343,8 @@ class Selector:
         notes += [f"git didn't answer in {seconds} seconds in {name}; its commits weren't read"
                   for name in session.hung]
         notes += [f"git couldn't say which repo {name} is in; its commits weren't read" for name in session.failed]
+        if any(self.key_of(repo) is None and labelled[repo] for repo in session.repos):
+            notes += [self.unidentified_note(key, found) for key, found in self.unidentified]
         for repo in session.repos:
             history = repo.history()
             if history.problem:

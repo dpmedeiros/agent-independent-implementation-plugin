@@ -105,7 +105,8 @@ def load_cache(state: Path) -> dict:
         document = json.loads(content.decode("utf-8"))
     except (ValueError, RecursionError):
         return {}
-    entries = document.get("transcripts") if isinstance(document, dict) and document.get("schema") == CACHE_SCHEMA else None
+    schema = document.get("schema") if isinstance(document, dict) else None
+    entries = document.get("transcripts") if schema == CACHE_SCHEMA else None
     return entries if isinstance(entries, dict) else {}
 
 
@@ -204,17 +205,24 @@ class Finder:
 
 def discover(claude: Path, now: float) -> Discovery:
     """List the transcripts under `<claude>/projects/<folder>/` that were active in the last seven days, and count the
-    older ones. A file with an unexpected name, `projects` and a project folder that can't be listed, and a file that
-    can't be examined come back with a reason; only something that doesn't exist is passed over. A link or FIFO named
-    like a session is a candidate, and `read_transcript` says why it can't be read."""
+    older ones. A file with an unexpected name, `projects` and a project folder that can't be listed, a file that
+    can't be examined and a link to a folder, which isn't followed, come back with a reason; only something that
+    doesn't exist is passed over. A link or FIFO named like a session is a candidate, and `read_transcript` says why it
+    can't be read."""
     finder, projects = Finder(now), os.path.join(claude, "projects")
+    folders, links = [], []
     try:
-        folders = sorted(entry.name for entry in os.scandir(projects) if entry.is_dir(follow_symlinks=False))
+        with os.scandir(projects) as entries:
+            for entry in entries:
+                if entry.is_dir(follow_symlinks=False):
+                    folders.append(entry.name)
+                elif entry.is_symlink() and entry.is_dir():
+                    links.append(entry.name)
     except FileNotFoundError:
-        folders = []
+        pass
     except OSError as error:
-        folders = []
         finder.unreadable.append(("projects", reason_of(error)))
-    for folder in folders:
+    finder.unreadable += [(name, "a link to a folder") for name in sorted(links)]
+    for folder in sorted(folders):
         finder.visit_project(projects, folder)
     return Discovery(finder.candidates, finder.unreadable, finder.idle)

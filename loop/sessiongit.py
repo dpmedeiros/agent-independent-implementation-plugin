@@ -32,9 +32,15 @@ LOCATING_VARIABLES = (
 )
 # A plugin or skill has one of these at the top of its checkout (R2-8).
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", "SKILL.md")
-# `--exclude` applies to the `--glob` after it. The loop's own refs, stashes and git notes are never the user's work.
-EXCLUDED_REFS = ("--exclude=refs/improvement-loop/*", "--exclude=refs/heads/auto-improve/*",
-                 "--exclude=refs/remotes/*/auto-improve/*", "--exclude=refs/stash", "--exclude=refs/notes/*")
+# Only branches, tags and remote branches are searched, so the loop's own refs, stashes, git notes and the copies that
+# `git maintenance` prefetches are left out without being named, and no `HEAD` is followed (R2-20). Each `--exclude`
+# applies to the `--branches` or `--remotes` after it.
+SEARCHED_REFS = ("--exclude=auto-improve/*", "--branches", "--tags", "--exclude=*/auto-improve/*", "--remotes")
+# Git reads a smaller `--since=@<seconds>` as something else, often as now (R2-27).
+EARLIEST_SINCE = 100000000
+# What is kept of one commit is bounded (R2-26): at most 10 Claude-Session values of 100 characters, and no address of
+# over 1,000 bytes. A character takes at most four bytes.
+MAX_SESSION_VALUES, MAX_SESSION_CHARACTERS, MAX_ADDRESS_BYTES = 10, 100, 1000
 # A commit the loop made has a trailer line of its own. -G and -i fix the pattern's meaning whatever grep.* says.
 LOOP_COMMITS = ("--basic-regexp", "--regexp-ignore-case", "--grep=^Improvement-Loop:", "--grep=^Improvement-Loop-Item:",
                 "--invert-grep")
@@ -42,8 +48,8 @@ COMMIT_FORMAT = ("--format=%H%x00%ae%x00%at%x00%ct%x00"
                  "%(trailers:key=Co-authored-by,key=Claude-Session,unfold)%x00")
 FOLLOW_UP_FORMAT = "--format=%H%x00%at%x00"
 SHA = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{64}")
-CLAUDE_NAME = re.compile(r"\bclaude\b", re.IGNORECASE)
-CLAUDE_ADDRESS = "noreply@anthropic.com"
+# Searched in the bytes of a trailer line, so that a line of any length is never copied or decoded.
+CLAUDE_TRAILER = re.compile(rb"\bclaude\b|noreply@anthropic\.com", re.IGNORECASE)
 
 
 class Slow(Exception):
@@ -96,14 +102,19 @@ def whole_number(text: bytes) -> int:
 def parse_commit(fields: list) -> Commit:
     sha, email, authored, committed, trailers = fields
     claude, sessions = False, []
-    for line in trailers.decode("utf-8", "replace").split("\n"):
-        key, _, value = line.partition(":")
-        if key.strip().lower() == "co-authored-by":
-            claude = claude or CLAUDE_NAME.search(value) is not None or CLAUDE_ADDRESS in value.lower()
-        elif key.strip().lower() == "claude-session":
-            sessions.append(value.strip().lower())
-    return Commit(sha.lstrip(b"\n").decode("ascii", "replace"), email.decode("utf-8", "replace"),
-                  whole_number(authored), whole_number(committed), claude, tuple(sessions))
+    for line in trailers.split(b"\n"):
+        colon = line.find(b":", 0, 40)
+        key = line[:colon].strip().lower() if colon >= 0 else b""
+        if key == b"co-authored-by":
+            claude = claude or CLAUDE_TRAILER.search(line, colon + 1) is not None
+        elif key == b"claude-session" and len(sessions) < MAX_SESSION_VALUES:
+            value = line[colon + 1:].strip() if len(line) <= 4 * MAX_SESSION_CHARACTERS + 50 else b""
+            text = value.decode("utf-8", "replace").lower()
+            if 0 < len(text) <= MAX_SESSION_CHARACTERS:
+                sessions.append(text)
+    address = email.decode("utf-8", "replace") if len(email) <= MAX_ADDRESS_BYTES else ""
+    return Commit(sha.lstrip(b"\n").decode("ascii", "replace"), address, whole_number(authored),
+                  whole_number(committed), claude, tuple(sessions))
 
 
 def parse_history(output: bytes) -> History | None:
@@ -150,7 +161,7 @@ class Repo:
         self.since = None
         self.problem = ""
         self.email, self.email_read, self.email_problem = None, False, ""
-        self.history_read, self.changes, self.changes_problem = None, None, ""
+        self.history_read, self.changes_problem = None, ""
 
     def ask(self, *arguments: str, accepted: tuple = (0,)) -> bytes | None:
         """Run a command in the repo's checkout and return its output, or None when it failed, ran out of time or
@@ -174,7 +185,8 @@ class Repo:
         return self.email or None
 
     def log_arguments(self, *format_and_more: str) -> list:
-        return [*common.inspection_arguments("log", *EXCLUDED_REFS, "--glob=refs/*", f"--since=@{max(int(self.since or 0), 1)}",
+        return [*common.inspection_arguments("log", *SEARCHED_REFS,
+                                             f"--since=@{max(int(self.since or 0), EARLIEST_SINCE)}",
                                              f"--max-count={COMMIT_LIMIT + 1}", *LOOP_COMMITS, *format_and_more)]
 
     def history(self) -> History:
@@ -188,14 +200,17 @@ class Repo:
 
     def changed_files(self) -> dict:
         """Return {sha: (authored time, paths)} for the same commits, or {} when git can't tell, as in a partial clone
-        that lacks the trees: a missing object is never fetched."""
-        if self.changes is None:
-            output = self.ask(*self.log_arguments("--raw", "-z", "--no-renames", FOLLOW_UP_FORMAT))
-            parsed = parse_changes(output) if output is not None else None
-            if parsed is None:
-                self.changes_problem = self.problem or "git couldn't read the files its commits changed"
-            self.changes = parsed or {}
-        return self.changes
+        that lacks the trees: a missing object is never fetched. The answer is not kept, since a repo's lists add up
+        across repos (R2-26): each session that needs one asks again. A repo whose list couldn't be read is not asked
+        again, and `changes_problem` says why."""
+        if self.changes_problem:
+            return {}
+        output = self.ask(*self.log_arguments("--raw", "-z", "--no-renames", FOLLOW_UP_FORMAT))
+        parsed = parse_changes(output) if output is not None else None
+        if parsed is None:
+            self.changes_problem = self.problem or "git couldn't read the files its commits changed"
+            return {}
+        return parsed
 
 
 class Git:
@@ -221,9 +236,10 @@ class Git:
 
     def top_of(self, folder: str) -> str | None:
         """Return the nearest folder, the given one included, that holds a `.git`, or None when the folder is gone or in
-        no checkout. Git is not asked: a repo whose configuration hangs it must be recognised without it."""
+        no checkout. Git is not asked: a repo whose configuration hangs it must be recognised without it. Links in the
+        folder are resolved first, so the repo is the one the folder is really in (R2-29)."""
         if folder not in self.tops:
-            path = os.path.normpath(folder)
+            path = os.path.realpath(folder)
             self.tops[folder] = next(
                 (each for each in with_parents(path) if os.path.lexists(os.path.join(each, ".git"))), None
             ) if os.path.isdir(path) else None
