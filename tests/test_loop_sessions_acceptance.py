@@ -22,7 +22,7 @@ import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import REAL_GIT, read_json_lines  # noqa: E402
 from session_fixtures import Transcript, set_mtime, transcript_time, typed_command  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    HOOK_START, IMPROVE, LoopCommandTestCase, directory_entries, plain_message, status_document,
+    HOOK_START, IMPROVE, LoopCommandTestCase, directory_entries, status_document,
     status_items, write_status,
 )
 
@@ -1591,33 +1591,22 @@ class UsageTests(SessionsTestCase):
         cases = [((), {"CLAUDECODE": "1"}, in_agent), ((session.session_id,), {"CLAUDECODE": "1"}, in_agent),
                  ((session.short_id,), {"CLAUDECODE": "1"}, in_agent)]
         for argument in ("--auto", "--bogus"):
-            unknown = f"improve: unknown argument: {argument}; run improve --help for usage"
+            unknown = f"improve: unknown argument: {argument}; run `improve --help` for usage"
             cases += [((argument,), variables, unknown) for variables in ({}, {"CLAUDECODE": "1"})]
         for arguments, variables, expected in cases:
             with self.subTest(arguments=arguments, environment=variables):
-                # When
-                result = self.improve("review", *arguments, **variables)
-
-                # Then
-                self.assertEqual((result.returncode, result.stdout), (2, ""))
-                self.assertIn(expected, plain_message(result))
+                # When / Then
+                self.assertRefusedWith(self.improve("review", *arguments, **variables), expected)
         self.assertEqual(self.sandbox.claude_runs(), [])
 
     def test_given_an_unknown_argument_with_dry_run_when_run_then_it_is_named(self):
-        cases = {("--dry-run", "x"): "x", ("--dry-run", "--auto"): "--auto",
+        cases = {("--dry-run", "x"): "x", ("x", "--dry-run"): "x", ("--dry-run", "--auto"): "--auto",
                  ("--dry-run", "--json"): "--json", ("--dry-run", "--bogus"): "--bogus"}
         for arguments, unknown in cases.items():
             with self.subTest(arguments=arguments):
                 # When / Then
                 self.assertRefusedWith(self.improve("review", *arguments),
                                        f"improve: unknown argument: {unknown}; run `improve --help` for usage")
-
-    def test_given_a_session_before_dry_run_when_run_then_the_pair_is_refused(self):
-        """R3-1 allows one argument. The design doesn't settle which of the two the message names."""
-        result = self.improve("review", "x", "--dry-run")
-        self.assertEqual((result.returncode, result.stdout), (2, ""))
-        self.assertRegex(plain_message(result),
-                         r"^improve: unknown argument: (x|--dry-run); run improve --help for usage$")
 
 
 class ClaudeDirectoryTests(SessionsTestCase):

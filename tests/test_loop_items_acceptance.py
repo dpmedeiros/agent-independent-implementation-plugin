@@ -22,7 +22,7 @@ import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import PLUGIN_ROOT, read_json_lines, run  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
     BRANCH, IMPROVE, PLUGIN, WORKER, ImproveTestCase, add_session_work, calls_named, jira_style_key, lock_is_free,
-    loop_branch, plain_message, process_alive, record_install_time, session_id, stop_process, wait_until,
+    loop_branch, process_alive, record_install_time, session_id, stop_process, wait_until,
 )
 
 OTHER_PLUGIN = "gadget-plugin"
@@ -1375,8 +1375,8 @@ class ShipLockTests(ItemsTestCase):
 
         # Then
         self.assertEqual(result.returncode, 3, result.stderr)
-        self.assertRegex(plain_message(result), r"\bA review started at \d\d:\d\d by a session that ended is running\. "
-                                               r"Try again when it ends; run improve to see it\.")
+        self.assertRegex(result.stderr, r"\bA review started at \d\d:\d\d by a session that ended is running\. "
+                                        r"Try again when it ends; run improve to see it\.(?! A process)")
 
 
 class StateVersionTests(ReviewTestCase):

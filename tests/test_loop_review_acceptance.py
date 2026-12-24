@@ -278,11 +278,6 @@ class ManualReviewTestCase(SessionsTestCase):
         self.assertEqual((result.stdout.splitlines(), result.returncode), (list(lines), code),
                          f"stderr:\n{result.stderr}\nworker.log:\n{self.worker_log()}")
 
-    def assertSaid(self, result, text, code):
-        """The command exited with the code and said the text, on whichever stream."""
-        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
-        self.assertIn(text, result.stdout + result.stderr)
-
     def assertNothingReviewed(self):
         self.assertEqual(self.runs(), [])
         self.assertEqual(self.notes(), [])
@@ -347,6 +342,24 @@ class ReviewEverySessionTests(ManualReviewTestCase):
             "Reviewed 4 sessions; 1 failed.", code=1)
         self.assertTrue(log.is_file(), "the run's log isn't where the line says")
         self.assertItemCauses("First.", "Second.", "Third.")
+
+    def test_given_a_review_by_hand_when_it_adds_an_item_then_the_item_has_the_utc_date_the_run_started(self):
+        """R3-15: such a session was never queued. Its last activity is on an earlier date."""
+        for path in (REVIEW, REVIEW_SESSION):
+            with self.in_new_world(path):
+                # Given
+                transcript = self.saved_session(self.api, start=self.ago(days=2, hours=1), end=self.ago(days=2))
+                self.commit(self.api, "By hand", self.ago(minutes=40))
+                self.agent_writes(transcript, self.noted())
+
+                # When: 14 hours from UTC, so that the local date differs for most of the day.
+                self.assertSucceeded(self.run_path(path, transcript, TZ="FAR-14"))
+
+                # Then
+                started = datetime.fromisoformat(self.only_note()["run_started"]).astimezone(timezone.utc)
+                (item,) = json.loads((self.sandbox.state / "state.json").read_text(encoding="utf-8"))["items"].values()
+                self.assertEqual([(each["id"], each["date"]) for each in item["sessions"]],
+                                 [(transcript.session_id, f"{started:%Y-%m-%d}")])
 
     def test_given_no_session_that_qualifies_when_reviewed_then_it_says_so_and_needs_no_sandbox(self):
         # Given a session without commits, and no bwrap: the tools are checked only when there is a session to review.
@@ -450,7 +463,8 @@ class ReviewOneSessionTests(ManualReviewTestCase):
 
     def test_given_an_argument_that_is_no_session_id_when_reviewed_then_it_is_refused(self):
         self.session_with_work()
-        for argument in ("abc", "0b6c2f1", "0b6c2f1e0", "../../../etc/passwd"):
+        for argument in ("abc", "0b6c2f1", "0b6c2f1e0", "0b6c2f1g", "0b6c2f1e-0000-4000-8000-00000000000g",
+                         "0b6c2f1e000040008000000000000001", "../../../etc/passwd"):
             with self.subTest(argument=argument):
                 self.assertRefused(argument, f"improve: {argument} isn't a session id; give the whole id or its first "
                                              "8 characters")
@@ -514,10 +528,14 @@ class RunLockTests(ManualReviewTestCase):
     def held_message(self, what, starter, time):
         return f"A {what} started at {time} by {starter} is running. Try again when it ends; run improve to see it."
 
-    def assertTurnedAway(self, arguments, message):
+    def refusal(self, arguments, message):
+        """Run the command, check that it exits 3 with the message on stderr, and return that."""
         result = self.improve(*arguments, **self.agent_environment(TZ=f"LOC{self.west}"))
-        self.assertSaid(result, message, 3)
-        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.assertRefusedWith(result, message, 3)
+        return result.stderr
+
+    def assertTurnedAway(self, arguments, message):
+        self.assertNotIn("may still hold the lock", self.refusal(arguments, message))
         self.assertNothingReviewed()
 
     def test_given_a_run_that_holds_the_lock_when_another_starts_then_it_names_the_holder_and_exits_3(self):
@@ -538,6 +556,36 @@ class RunLockTests(ManualReviewTestCase):
                     held = lock.read_text(encoding="utf-8")
                     self.assertTurnedAway(arguments, message)
                     self.assertEqual(lock.read_text(encoding="utf-8"), held)
+
+    def test_given_a_killed_holder_whose_stray_process_keeps_the_lock_when_another_starts_then_it_says_so(self):
+        for command, starter in ((IMPROVE, "you"), (WORKER, "a session that ended")):
+            with self.in_new_world(command):
+                # Given a run whose agent left a process outside its group, which outlives the run and the agent.
+                self.transcript = self.agent_writes(self.session_with_work())
+                stray = self.sandbox.root / "stray.pid"
+                if command == WORKER:
+                    self.queue(self.transcript, datetime.now(timezone.utc))
+                holder, _ = self.start_gated(command, *(["review"] if command == IMPROVE else []), on=self.transcript,
+                                             STUB_CLAUDE_ESCAPED_CHILD_PID_FILE=str(stray))
+                self.addCleanup(stop_process, int(stray.read_text(encoding="utf-8")))
+                holder.kill()
+                (agent,) = self.sandbox.claude_runs()
+                stop_process(agent["pid"])
+                holder.communicate(timeout=PROCESS_SECONDS)
+                self.assertTrue(wait_until(lambda: not process_alive(agent["pid"]), 5), "the agent still runs")
+                lock = self.sandbox.state / "worker.lock"
+                self.assertFalse(lock_is_free(lock), "the stray process did not keep the lock")
+                held = json.loads(lock.read_text(encoding="utf-8"))
+                self.assertEqual(held["pid"], holder.pid)
+                started = datetime.fromisoformat(held["started_at"]).astimezone(timezone.utc)
+                message = (self.held_message("review", starter, f"{self.here(started):%H:%M}")
+                           + " A process started by the agent may still hold the lock.")
+
+                # When / Then
+                for arguments in (("review",), ("review", self.transcript.short_id), ("ship",)):
+                    with self.subTest(command=arguments):
+                        self.refusal(arguments, message)
+                self.assertEqual((self.runs(), self.notes()), ([self.transcript.session_id], []))
 
     def test_given_a_cleanup_that_ends_when_reviewing_then_the_review_waits_for_it(self):
         # Given
@@ -778,6 +826,10 @@ class SignalTests(ManualReviewTestCase):
         process.send_signal(number)
         return self.finish(process)
 
+    def assertStopped(self, result):
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"stopped; {self.transcript.short_id} wasn't reviewed", result.stdout)
+
     def assertAgentKilled(self):
         pids = [self.sandbox.claude_runs()[0]["pid"], int(self.child.read_text(encoding="utf-8"))]
         self.assertTrue(wait_until(lambda: not any(map(process_alive, pids)), 5), "the agent's group still runs")
@@ -810,7 +862,7 @@ class SignalTests(ManualReviewTestCase):
                 result = self.signal_a_review(number, path)
 
                 # Then
-                self.assertSaid(result, f"stopped; {self.transcript.short_id} wasn't reviewed", 1)
+                self.assertStopped(result)
                 self.assertAgentKilled()
                 self.assertEqual(self.notes(), [])
                 self.assertItemCauses()
@@ -839,7 +891,7 @@ class SignalTests(ManualReviewTestCase):
         result = self.finish(process)
 
         # Then
-        self.assertSaid(result, f"stopped; {self.transcript.short_id} wasn't reviewed", 1)
+        self.assertStopped(result)
         self.assertEqual(self.notes(), [])
         self.assertTrue(self.active_run.exists(), "active_run.json is gone, so nothing would record the run")
         self.agent_commits.clear()
@@ -956,10 +1008,51 @@ class UnappliedNoteTests(ManualReviewTestCase):
         self.assertEqual(self.runs(), [transcript.session_id])
 
     def two_sessions(self):
-        first, second = (self.agent_writes(self.saved_session(self.api, end=self.ago(hours=hours)))
-                         for hours in (2, 3))
+        self.ends = [self.ago(hours=2), self.ago(hours=3)]
+        first, second = (self.agent_writes(self.saved_session(self.api, end=end)) for end in self.ends)
         self.commit(self.api, "By hand", self.ago(minutes=40))
         return first, second
+
+    def assertFailedWith(self, result, lines):
+        """The command exited 1 and printed exactly these lines, the one that ends in ": " followed by an error."""
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        printed = result.stdout.splitlines()
+        self.assertEqual(len(printed), len(lines), result.stdout)
+        for line, expected in zip(printed, lines):
+            if expected.endswith(": "):
+                self.assertRegex(line, rf"^{re.escape(expected)}\S")
+            else:
+                self.assertEqual(line, expected)
+
+    def test_given_a_run_log_that_cannot_be_opened_when_reviewed_then_only_that_session_fails(self):
+        for path in (REVIEW, REVIEW_SESSION):
+            with self.in_new_world(path):
+                # Given a folder where the first session's log belongs.
+                first, second = self.two_sessions()
+                log = self.sandbox.state / "logs" / f"{first.session_id}.log"
+                log.mkdir(parents=True)
+                failure = [self.start_line(first, end=self.ends[0]),
+                           f"{first.short_id}  failed: couldn't open its log {log}: "]
+
+                # When
+                result = self.run_path(path, first)
+
+                # Then it has no note, and the run goes on.
+                if path == REVIEW:
+                    self.assertFailedWith(result, [
+                        "Reviewing 2 sessions; Ctrl+C stops.", *failure, self.start_line(second, end=self.ends[1]),
+                        f"{second.short_id}  done: nothing found", "Reviewed 2 sessions; 1 failed."])
+                else:
+                    self.assertFailedWith(result, ["Reviewing 1 session; Ctrl+C stops.", *failure,
+                                                   "Reviewed 1 session; 1 failed."])
+                reviewed = [second.session_id] if path == REVIEW else []
+                self.assertEqual((self.runs(), [note["session"] for note in self.notes()]), (reviewed, reviewed))
+                self.assertCleanedUp()
+
+                # And once its log can be opened, the session is reviewed.
+                log.rmdir()
+                self.assertSucceeded(self.review(first.short_id))
+                self.assertEqual(self.runs(), [*reviewed, first.session_id])
 
     def test_given_a_note_that_cannot_be_kept_when_reviewed_then_the_run_ends_and_the_next_records_it(self):
         # Given
@@ -972,8 +1065,9 @@ class UnappliedNoteTests(ManualReviewTestCase):
         result = self.finish(process)
 
         # Then
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertRegex(result.stdout, rf"(?m)^{first.short_id}  failed: couldn't record the note: \S")
+        self.assertFailedWith(result, [
+            "Reviewing 2 sessions; Ctrl+C stops.", self.start_line(first, end=self.ends[0]),
+            f"{first.short_id}  failed: couldn't record the note: ", "Reviewed 1 session; 1 failed."])
         self.assertEqual(self.runs(), [first.session_id])
         self.assertTrue(self.active_run.exists())
         notes.rmdir()
@@ -1380,6 +1474,24 @@ class QueueDrainTests(ManualReviewTestCase):
         self.assertLogged(f"{first.short_id}: review failed: no valid note")
         self.assertLogged(f"{second.short_id}: reviewed")
 
+    def test_given_a_run_log_that_cannot_be_opened_when_drained_then_its_file_is_kept_without_a_note(self):
+        # Given a folder where the first session's log belongs, and work that a later review by hand selects.
+        first, second = self.two_queued()
+        self.commit(self.api, "By hand", self.ago(minutes=40))
+        log = self.sandbox.state / "logs" / f"{first.session_id}.log"
+        log.mkdir(parents=True)
+
+        # When
+        self.assertSucceeded(self.drain_queue())
+
+        # Then
+        self.assertEqual((self.runs(), self.only_note()["session"]), ([second.session_id], second.session_id))
+        self.assertEqual(self.queue_files(), {f"failed/{self.file_of(first)}"})
+        self.assertRegex(self.worker_log(), rf"{first.short_id}: couldn't open its log {re.escape(str(log))}: \S")
+        log.rmdir()
+        self.assertSucceeded(self.review())
+        self.assertEqual(self.runs(), [second.session_id, first.session_id])
+
     def test_given_a_note_that_cannot_be_applied_when_drained_then_its_file_is_kept_and_the_next_session_runs(self):
         # Given
         first, second = self.two_queued()
@@ -1434,8 +1546,12 @@ class QueueDrainTests(ManualReviewTestCase):
         damaged = Transcript(self.claude_dir)
         damaged.raw(b"not json")
         damaged.write(self.end)
-        reasons = {missing: "was active in the last seven days", own: "one of the loop's own runs",
-                   early: "last active before the loop was installed", damaged: "no line with a time and a folder"}
+        # Whether the first names the session by its whole id or by <id8> isn't settled.
+        reasons = {
+            missing: rf"no session {missing.short_id}({missing.session_id[8:]})? was active in the last seven days",
+            own: f"session {own.short_id} is one of the loop's own runs",
+            early: f"session {early.short_id} was last active before the loop was installed",
+            damaged: f"can't read session {damaged.short_id}: no line with a time and a folder"}
         for transcript in reasons:
             self.agent_writes(transcript)
             self.queue(transcript)
@@ -1447,7 +1563,7 @@ class QueueDrainTests(ManualReviewTestCase):
         self.assertNothingReviewed()
         self.assertEqual(self.queue_files(), {f"failed/{self.file_of(transcript)}" for transcript in reasons})
         for transcript, reason in reasons.items():
-            self.assertRegex(self.worker_log(), rf"skipping {transcript.short_id}: .*{re.escape(reason)}")
+            self.assertRegex(self.worker_log(), rf"(?m)\bskipping {transcript.short_id}: {reason}$")
 
     def test_given_files_that_name_no_session_when_drained_then_they_are_kept_and_the_next_session_runs(self):
         # Given
@@ -1665,8 +1781,20 @@ class MissingToolTests(ManualReviewTestCase):
                     result = self.improve(*arguments, **environment)
 
                     # Then
-                    self.assertSaid(result, f"missing required tools: {tool}", 2)
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn(f"missing required tools: {tool}", result.stderr)
                     self.assertNothingReviewed()
+
+    def test_given_a_command_to_run_when_claude_is_not_on_path_then_the_review_runs(self):
+        for path in EVERY_PATH:
+            with self.in_new_world(path):
+                # Given IMPROVEMENT_LOOP_CLAUDE, which every review here sets.
+                transcript = self.agent_writes(self.session_with_work())
+                (self.sandbox.bin / "claude").unlink()
+
+                # When / Then
+                self.assertSucceeded(self.run_path(path, transcript))
+                self.assertEqual(self.runs(), [transcript.session_id])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "bwrap is checked on Linux only")
     def test_given_a_sandbox_that_cannot_start_when_reviewed_then_it_says_why_and_writes_no_note(self):

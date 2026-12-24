@@ -6,6 +6,7 @@ configuration. The requirements are R3-21 and "Acceptance for Release 3a" in doc
 A-n names a case there. What a review prints otherwise is in tests/test_loop_review_acceptance.py.
 """
 
+import itertools
 import os
 from pathlib import Path
 import re
@@ -295,7 +296,8 @@ class StaleRefsTests(ReviewGitTestCase):
         self.assertEqual([data["stale_refs"] for data in self.inputs()], [["api"], ["api"]])
 
     def test_given_an_origin_that_is_not_on_github_when_reviewed_then_it_is_not_fetched(self):
-        for origin in ("a local path", "another host"):
+        """What `origin` is configured as decides, so an alias that insteadOf turns into a GitHub URL isn't GitHub."""
+        for origin in ("a local path", "another host", "an alias of GitHub"):
             for path in EVERY_PATH:
                 with self.in_new_world(origin, path):
                     # Given
@@ -303,7 +305,11 @@ class StaleRefsTests(ReviewGitTestCase):
                     time = self.fetched_a_day_ago()
                     self.git(self.api, "remote", "set-url", "origin", {
                         "a local path": str(fixtures.bare_path(self.sandbox, "api")),
-                        "another host": "https://gitlab.example.com/acme/api.git"}[origin])
+                        "another host": "https://gitlab.example.com/acme/api.git",
+                        "an alias of GitHub": f"gh:{fixtures.OWNER}/api.git"}[origin])
+                    if origin == "an alias of GitHub":
+                        self.git(self.api, "config", "url.https://github.com/.insteadOf", "gh:")
+                        self.assertEqual(self.git(self.api, "remote", "get-url", "origin"), github_url("api"))
 
                     # When
                     result = self.run_path(path, transcript, **self.logged())
@@ -336,6 +342,29 @@ class GlobalRewriteTests(ReviewGitTestCase):
                 # Then
                 self.assertReviewed(result, transcript)
                 self.assertEqual(self.the_clone()["refs"], {f"{ORIGIN_REFS}main": newest})
+
+
+class RewrittenOriginTests(ReviewGitTestCase):
+    """R3-21: the checkout's origin is its configured URL, before any insteadOf rule rewrites it."""
+
+    def test_given_a_github_origin_that_a_rule_rewrites_when_reviewed_then_it_is_refreshed_from_github(self):
+        for scope, path in itertools.product(("--local", "--global"), EVERY_PATH):
+            with self.in_new_world(scope, path):
+                # Given a rule that sends the origin's own URL elsewhere, as for a mirror.
+                transcript = self.session_to_review()
+                newest = fixtures.push_upstream_commit(self.sandbox, "api", {"NEW.md": "new\n"})
+                self.git(self.api, "config", scope, "url.https://mirror.example.com/.insteadOf", "git@github.com:")
+                self.assertEqual(self.git(self.api, "remote", "get-url", "origin"),
+                                 f"https://mirror.example.com/{fixtures.OWNER}/api.git")
+
+                # When
+                result = self.run_path(path, transcript, **self.logged())
+
+                # Then
+                self.assertReviewed(result, transcript)
+                self.assertEqual(len(self.refreshes()), 1, self.worker_log())
+                self.assertEqual(self.inputs()[0]["stale_refs"], [])
+                self.assertEqual(self.the_clone()["refs"][f"{ORIGIN_REFS}main"], newest)
 
 
 class FailedCloneTests(ReviewGitTestCase):

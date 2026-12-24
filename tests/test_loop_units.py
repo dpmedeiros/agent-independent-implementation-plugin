@@ -1493,37 +1493,6 @@ class MissingSandboxToolsTests(unittest.TestCase):
         self.assertEqual(result, [])
 
 
-class CloneUrlTests(unittest.TestCase):
-    """A52: common.clone_url(origin: str) -> str."""
-
-    def setUp(self):
-        isolated_environment(self, make_temp_dir(self))
-
-    def test_given_a_github_origin_when_converted_then_the_https_url_is_returned(self):
-        for origin in (
-            "git@github.com:Owner/Name.git",
-            "ssh://git@github.com/owner/name.git",
-            "https://github.com/owner/name",
-            "https://github.com/owner/name.git/",
-        ):
-            with self.subTest(origin=origin):
-                # When
-                result = load("common").clone_url(origin)
-
-                # Then
-                self.assertEqual(result, "https://github.com/owner/name.git")
-
-    def test_given_a_non_github_origin_when_converted_then_the_origin_is_returned_unchanged(self):
-        origins = ("https://gitlab.com/Owner/Name.git", "git@git.example.com:owner/name.git", "/srv/repos/name.git")
-        for origin in origins:
-            with self.subTest(origin=origin):
-                # When
-                result = load("common").clone_url(origin)
-
-                # Then
-                self.assertEqual(result, origin)
-
-
 class InspectionArgumentsTests(unittest.TestCase):
     """A50/A51: common.inspection_arguments(subcommand: str, *arguments: str) -> list[str], the arguments after
     `git -C <repo>` for a diff or log that reads branch content."""

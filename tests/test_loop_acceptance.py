@@ -179,11 +179,6 @@ def session_id(name):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
 
 
-def plain_message(result):
-    """What a command printed, on one line and without the backticks around its commands."""
-    return " ".join((result.stdout + result.stderr).replace("`", "").split())
-
-
 def transcript_path(sandbox, session):
     """Where Claude Code keeps this session's transcript, in the only directory reviews read (R3-6)."""
     return sandbox.home / ".claude" / "projects" / "-home-user-src" / f"{session}.jsonl"
@@ -312,7 +307,8 @@ def held_worker_lock(sandbox, content, modified=None):
 
 
 def lock_content(what, started_by, started_at="2026-12-23T13:05:00-08:00"):
-    return json.dumps({"pid": 4242, "agent_pid": None, "what": what, "started_at": started_at,
+    """What a running holder writes, this process being the holder."""
+    return json.dumps({"pid": os.getpid(), "agent_pid": None, "what": what, "started_at": started_at,
                        "started_by": started_by}) + "\n"
 
 
@@ -1429,11 +1425,12 @@ class WorkerReviewFiveTests(WorkerTestCase):
                        for path in (self.sandbox.state / "logs").rglob("*") if path.is_file())
         self.assertIn("lock still held after the agent exited", logs)
 
-        # And ship says that a run holds it, in R3-13's words.
+        # And ship says so in R3-13's words for a lock file that its last holder emptied.
         shipped = self.run_command(IMPROVE, ["ship"], env=self.sandbox.env(), timeout=60)
-        self.assertEqual(shipped.returncode, 3, shipped.stdout + shipped.stderr)
-        self.assertRegex(plain_message(shipped),
-                         r"\bis running\. Try again when it ends; run improve to see it\.")
+        self.assertEqual((self.sandbox.state / "worker.lock").read_text(encoding="utf-8"), "")
+        self.assertRefusedWith(
+            shipped, "A process started by an earlier run still holds the run lock. Try again when it ends.", code=3)
+        self.assertNotIn("is running", shipped.stderr)
 
     def test_given_an_ssh_agent_when_the_worker_runs_then_no_clone_step_and_no_agent_sees_the_socket(self):
         # Given
@@ -1943,9 +1940,9 @@ class InstallTestCase(LoopCommandTestCase):
         return ["--repos", str(repo), "--marketplace", str(marketplace), *extra]
 
     def installed_paths(self, state=None):
-        """The six paths an install adds, in the order the installer lists them. R3-6 gives claude_dir no place."""
+        """The six paths an install adds, in the order the installer lists them."""
         state = state or self.sandbox.state
-        return [state, state / "config.toml", state / "plugin_root", state / "python", state / "claude_dir", self.shim]
+        return [state, state / "config.toml", state / "plugin_root", state / "claude_dir", state / "python", self.shim]
 
     def user_files(self):
         """Every entry under HOME and XDG_STATE_HOME, where the loop writes."""
@@ -2846,10 +2843,7 @@ class InstallDiscoveryTests(InstallTestCase):
                 installs = found.get("installs", [])
                 listed = [entry.get("path") for entry in installs]
                 paths = [str(path) for path in self.installed_paths(state)]
-                self.assertCountEqual(listed, paths)
-                claude_dir = str(state / "claude_dir")
-                self.assertEqual([path for path in listed if path != claude_dir],
-                                 [path for path in paths if path != claude_dir])
+                self.assertEqual(listed, paths)
                 for entry in installs:
                     self.assertIsInstance(entry.get("purpose"), str)
                     self.assertTrue(entry["purpose"].strip(), entry)
@@ -3012,8 +3006,8 @@ class ImproveListingTests(ImproveTestCase):
 
         # Then
         self.assertEqual(shipped.returncode, 3, shipped.stdout + shipped.stderr)
-        self.assertRegex(plain_message(shipped), r"\bA review started at \d\d:\d\d by a session that ended is running\."
-                                                r" Try again when it ends; run improve to see it\.")
+        self.assertRegex(shipped.stderr, r"\bA review started at \d\d:\d\d by a session that ended is running\."
+                                         r" Try again when it ends; run improve to see it\.")
         self.assertEqual(self.sandbox.gh_calls(), [])
         self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
         self.assertSucceeded(listed)

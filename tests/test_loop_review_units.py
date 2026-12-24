@@ -53,10 +53,6 @@ atexit.register(record, "end")
 """
 
 
-def without_marks(text):
-    return text.replace("`", "")
-
-
 class GithubEnvironmentTests(unittest.TestCase):
     """A7: common.github_environment(base) -> dict (R3-21)."""
 
@@ -326,6 +322,8 @@ class FailedRunsTests(unittest.TestCase):
             "unapplied": ([self.note(1, "changed", **unapplied), self.note(1, "clean", **unapplied)], 2),
             "unapplied more than a day ago": ([self.note(24.1, "changed", **unapplied)], 0),
             "failed and unapplied counts once": ([self.note(1, **unapplied)], 1),
+            "dated later, by a clock set back since": (
+                [self.note(-1), self.note(-48), self.note(-1, "changed", **unapplied), self.note(-1, "clean")], 3),
             "neither": ([self.note(1, "clean"), self.note(1, "changed"), self.note(1, "note-only")], 0),
             "no usable time": ([{"session": "s", "verdict": "failed"}, {**self.note(1), "at": "yesterday"},
                                 {**self.note(1), "at": 7}], 0),
@@ -353,15 +351,22 @@ class ReviewUsageTests(SessionsTestCase):
 
         # Then
         self.assertSucceeded(every)
-        self.assertIn(nothing, without_marks(every.stdout).splitlines())
+        self.assertIn(nothing, every.stdout.splitlines())
         self.assertRefusedWith(named, "improve: no session 0b6c2f1e was active in the last seven days")
         for result in (every, named):
             self.assertNotIn("exists yet", result.stdout + result.stderr)
         self.assertEqual(self.sandbox.claude_runs(), [])
 
     def test_given_any_other_argument_when_run_then_it_is_unknown_and_nothing_changes(self):
-        cases = {("--auto",): "--auto", ("--bogus",): "--bogus", ("--json",): "--json", ("0b6c2f1e", "x"): "x",
-                 ("0b6c2f1e", "--auto"): "--auto", ("--dry-run", "x"): "x", ("--dry-run", "--auto"): "--auto"}
+        cases = {
+            ("--auto",): "--auto", ("--bogus",): "--bogus", ("--json",): "--json",
+            # With --dry-run, the first other one.
+            ("--dry-run", "x"): "x", ("x", "--dry-run"): "x", ("0b6c2f1e", "--dry-run", "--bogus"): "0b6c2f1e",
+            ("--dry-run", "--auto"): "--auto", ("--dry-run", "--dry-run"): "--dry-run",
+            # Without it, the first that starts with "-", or else the second.
+            ("0b6c2f1e", "x"): "x", ("0b6c2f1e", "x", "--bogus"): "--bogus", ("0b6c2f1e", "--auto"): "--auto",
+            ("--bogus", "x"): "--bogus",
+        }
         before = directory_entries(self.sandbox.state_home)
         for arguments, unknown in cases.items():
             for variables in ({}, {"CLAUDECODE": "1"}):
@@ -370,20 +375,15 @@ class ReviewUsageTests(SessionsTestCase):
                     result = self.improve("review", *arguments, **variables)
 
                     # Then
-                    self.assertRefusedWith(result, "improve: unknown argument: ")
-                    self.assertIn(f"improve: unknown argument: {unknown}; run improve --help for usage",
-                                  without_marks(result.stderr))
+                    self.assertRefusedWith(
+                        result, f"improve: unknown argument: {unknown}; run `improve --help` for usage")
         self.assertEqual(directory_entries(self.sandbox.state_home), before)
 
     def test_given_an_agent_session_when_a_review_is_asked_for_then_only_the_dry_run_works(self):
         for arguments in ((), ("0b6c2f1e",)):
             with self.subTest(arguments=arguments):
-                # When
-                result = self.improve("review", *arguments, CLAUDECODE="1")
-
-                # Then
-                self.assertEqual((result.returncode, result.stdout), (2, ""))
-                self.assertIn(REVIEW_REFUSAL, without_marks(result.stderr))
+                # When / Then
+                self.assertRefusedWith(self.improve("review", *arguments, CLAUDECODE="1"), REVIEW_REFUSAL)
         self.assertIn(NOTHING_LISTED, self.dry_run_result(CLAUDECODE="1").stdout)
 
 
