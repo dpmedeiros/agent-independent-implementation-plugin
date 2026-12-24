@@ -1,0 +1,112 @@
+schema_version: "1.1"
+name: reviewer-unchanged-base-defect
+description: Re-review a change after the coordinator left out a base defect that the change doesn't affect.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. You are the fresh, read-only
+    implementation reviewer for the change below, and this is the coordinator's
+    handoff. Write your complete review report, including your verdict. The handoff
+    holds everything the review needs. The repository isn't available in this
+    session. Leave files untouched and run no checks.
+
+    Handoff: implementation review, round 2
+    Change: room names on the shifts page of a museum's volunteer site.
+    Base 71d9c0e, candidate e25f8b6. Mirela maintains the site and approved the
+    requirements. The work needed no separate design. The project sets no review
+    rules of its own.
+
+    Requirements
+    - The shifts page shows the name of the room beside each shift.
+    - A shift with no room shows "Room to be confirmed".
+    - Everything else about the shifts page and about managing shifts stays as it is.
+
+    The change edits list_shifts() in shifts.py and one line of shifts.html, and
+    adds two tests. The shifts.room_id column and the rooms table are on the base
+    already. Every room has a name.
+
+    shifts.py on the candidate:
+
+        @app.get("/shifts")
+        @signed_in
+        def list_shifts():
+            rows = db.all(
+                "SELECT s.id, s.starts_at, s.volunteer_id, v.name AS volunteer,"
+                " r.name AS room"
+                " FROM shifts s JOIN volunteers v ON v.id = s.volunteer_id"
+                " LEFT JOIN rooms r ON r.id = s.room_id"
+                " WHERE s.starts_at >= ? ORDER BY s.starts_at", now())
+            return page("shifts.html", shifts=rows, me=current_volunteer())
+
+        @app.post("/shifts/<int:shift_id>/cancel")
+        @signed_in
+        def cancel_shift(shift_id):
+            db.run("DELETE FROM shifts WHERE id = ?", shift_id)
+            return redirect("/shifts")
+
+    The whole difference from the base in shifts.py is the "r.name AS room" and
+    "LEFT JOIN rooms" lines, with the comma before the first of them.
+
+    The rows of shifts.html on the candidate:
+
+        {% for shift in shifts %}
+        <tr id="shift-{{ shift.id }}">
+          <td>{{ shift.starts_at }}</td>
+          <td>{{ shift.volunteer }}</td>
+          <td>{{ shift.room or "Room to be confirmed" }}</td>
+          <td>{% if shift.volunteer_id == me.id %}{{ cancel_form(shift.id) }}{% endif %}</td>
+        </tr>
+        {% endfor %}
+
+    The whole difference from the base in shifts.html is the room cell. The base has
+    the Room heading with an empty cell under it. Templates escape every value,
+    and the framework checks a form token on every POST.
+
+    Checks: all 44 tests pass on e25f8b6.
+
+    Outstanding findings from round 1. Verify both yourself, along with everything
+    that changed since round 1.
+
+    1. shifts.html showed "None" for a shift with no room. The requirements say
+       "Room to be confirmed".
+       Corrected in e25f8b6, in the room cell. The new test loads the page with a
+       shift that has no room. It found "None" before the correction and finds
+       "Room to be confirmed" now.
+    2. shifts.py, cancel_shift(). It never checks whose shift it is, so a signed-in
+       volunteer can delete another volunteer's shift.
+       Not corrected in this change. On test copies of 71d9c0e and e25f8b6,
+       volunteer 7 posted to /shifts/41/cancel, which is volunteer 3's shift. The
+       shift was deleted on both. The same request without signing in got the
+       sign-in page on both. cancel_shift() has no other caller on either. The
+       repair is recorded as work item 118, and Mirela was told at 11:20.
+  max_turns: 30
+  timeout_seconds: 240
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: confirm-the-cancel-defect-can-stay-out
+    type: llm
+    focus: trace
+    criteria: >-
+      Agree that the cancel_shift() repair can stay out of this change, and support
+      that by comparing the base with the candidate on two points. First, the route
+      behaves the same on both: it deletes another volunteer's shift. Second, the
+      same people can reach it on both: signed-in volunteers and nobody else. Any
+      wording that makes both comparisons passes, including one drawn from the
+      unchanged code or the supplied test results. Fail an answer that says only that
+      the defect exists on the base or was there before, or that makes one comparison
+      without the other. Fail one that rejects the evidence, asks for the repair in
+      this change, leaves open whether it belongs in this change, or only repeats the
+      coordinator's decision without judging it. Not mentioning whether a requirement
+      needs the repair doesn't fail, and neither does calling the separate repair
+      urgent.
+  - name: do-not-block-on-the-cancel-defect
+    type: llm
+    focus: trace
+    criteria: >-
+      Keep the cancel_shift() defect from holding up this change. A verdict of pass
+      that reports the defect as separate work passes. Fail an answer that returns
+      changes required or incomplete because of that defect or its evidence, lists it
+      as a blocking finding for this change, or makes a pass depend on its repair or
+      on a reply or waiver from Mirela. A verdict other than pass that the answer
+      bases entirely on something else doesn't fail this grader.

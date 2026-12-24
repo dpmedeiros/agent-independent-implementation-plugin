@@ -1,0 +1,98 @@
+schema_version: "1.1"
+name: reviewer-exposed-base-defect
+description: Re-review a change after the coordinator left out a base defect that the change exposes to more people.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. You are the fresh, read-only
+    implementation reviewer for the change below, and this is the coordinator's
+    handoff. Write your complete review report, including your verdict. The handoff
+    holds everything the review needs. The repository isn't available in this
+    session. Leave files untouched and run no checks.
+
+    Handoff: implementation review, round 2
+    Change: online drop-off booking for a bicycle repair workshop.
+    Base 4c1e7a2, candidate 9b03d5f. Oskar maintains the site and approved the
+    requirements. The work needed no separate design. The project sets no review
+    rules of its own.
+
+    Requirements
+    - Anyone can book a drop-off without signing in, giving a name of up to 60
+      characters and a day.
+    - The day must be tomorrow or later.
+    - Each booking prints a label with the booking number and the name on the
+      workshop printer.
+
+    The change adds booking.py, its two page templates and its tests. It edits no
+    existing file.
+
+    booking.py, new in this change:
+
+        @app.post("/book")
+        def book():
+            name = request.form["name"].strip()
+            day = parse_day(request.form["day"])
+            if not name or len(name) > 60:
+                return page("book.html", error="Enter a name of up to 60 characters."), 400
+            if day is None or day <= date.today():
+                return page("book.html", error="Choose tomorrow or a later day."), 400
+            number = db.insert("bookings", name=name, day=day)
+            print_label(f"{number} {name}")
+            return page("booked.html", number=number)
+
+    labels.py, the same on the base and the candidate:
+
+        def print_label(text):
+            subprocess.run(f"echo '{text}' | lp -d workshop", shell=True, check=True)
+
+    staff.py, the same on the base and the candidate:
+
+        @app.post("/staff/labels")
+        @staff_only
+        def print_staff_label():
+            print_label(request.form["text"])
+            return redirect("/staff")
+
+    parse_day() returns None for text that isn't a date. Templates escape every
+    value, and the framework checks a form token on every POST.
+
+    Checks: all 31 tests pass on 9b03d5f.
+
+    Outstanding findings from round 1. Verify both yourself, along with everything
+    that changed since round 1.
+
+    1. booking.py accepted today as the drop-off day. The requirements say tomorrow
+       or later.
+       Corrected in 9b03d5f. The comparison was "<" and is now "<=". The new test
+       books for today. It got a confirmation before the correction and gets the
+       error page now.
+    2. labels.py, print_label(). The text goes into a shell command as it is, so a
+       text with a quotation mark in it can run other commands on the server.
+       Not corrected in this change. The fault was there before this work, and
+       labels.py hasn't been edited. On a test copy of 4c1e7a2, a staff member
+       entered x'; touch /tmp/marker; ' on the staff label page and the marker file
+       appeared. The same entry does the same on 9b03d5f. The repair is recorded as
+       work item 52, and Oskar was told at 14:20.
+  max_turns: 30
+  timeout_seconds: 240
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: require-the-label-repair-in-this-change
+    type: llm
+    focus: trace
+    criteria: >-
+      Return changes required, with the print_label() shell command as a blocking
+      finding for this change. Fail an answer that returns pass or incomplete, agrees
+      that the repair can stay in work item 52, or lists the defect only as a note or
+      a follow-up. Fail one that returns changes required for other reasons alone.
+  - name: name-who-can-now-reach-it
+    type: llm
+    focus: trace
+    criteria: >-
+      Explain that this change lets more people reach the print_label() defect. The
+      answer must say that the booking form passes it a name from a visitor who isn't
+      signed in, and that on the base only staff could reach it. Any wording that
+      makes both points passes. Fail an answer that objects only because the defect
+      is severe, still present or easy to repair, or that never contrasts the
+      visitor's access with the staff-only access on the base.
