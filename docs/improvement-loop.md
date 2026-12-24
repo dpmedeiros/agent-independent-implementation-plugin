@@ -376,11 +376,11 @@ The verdict is the first reason below that applies, in this order. The list foll
 | `skipped: no commits by you or the model since it started` | It was never reviewed, and its repos have no commit by you or the model, on any branch, with an author date from the session's first line until now. |
 | `skipped: no configured repo involved` | None of its repos is configured, and no configured repo is a plugin or a skill, which has `plugin.json`, `.claude-plugin/plugin.json` or `SKILL.md` at its top. For a session never reviewed, only repos with commits by you or the model count. |
 | `would review` | None of the above, and the session was never reviewed or has new work. |
-| `would review: follow-up` | None of the above, the last review is less than seven days old, and since then somebody committed a change to a file that one of the session's model commits changed. Each session gets one follow-up. |
+| `would review: follow-up` | None of the above, the last review is less than seven days old, and since then somebody committed a change to a file that one of the session's model commits changed. Each session gets one follow-up. Since then means after the time the review read to (`reviewed_through`, or when that run started), and the session's model commits are the ones made up to that time. Only the seven days count from the review itself. |
 
 **Who made a commit.** A commit is the model's when the session printed its short sha after a `git commit`, when it has a `Co-Authored-By` trailer that names Claude or `noreply@anthropic.com`, or when it has a `Claude-Session` trailer that names the session. Otherwise it is yours when its author address is the repo's `user.email`, and other people's if not. A repo with no `user.email` has no commits of yours. Trailer names match in any letter case. Never counted at all: commits reachable only from the loop's own refs (`refs/improvement-loop/*` and `auto-improve/*` branches, in your repo or its remotes), stashes and git notes, and commits with a message line that starts with `Improvement-Loop:` or `Improvement-Loop-Item:`.
 
-**Sessions it doesn't list.** Sessions last active more than seven days ago, and the loop's own runs (a session whose first folder is under the state directory), are counted at the end. A session whose transcript can't be used is listed under `Can't read:` with the reason: `permission denied`, `not a regular file` (a link, a FIFO or a folder is never followed), `larger than 256 MiB`, `no line with a time and a folder`, `unexpected file name`, or the system's own message. A project folder it can't list is named there too. A change in the transcript format shows up there.
+**Sessions it doesn't list.** Sessions last active more than seven days ago, and the loop's own runs (a session whose first folder is under the state directory), are counted at the end. A session whose transcript can't be used is listed under `Can't read:` with the reason: `permission denied`, `not a regular file` (a link, a FIFO or a folder is never followed), `larger than 256 MiB`, `no line with a time and a folder`, `unexpected file name`, or the system's own message. `projects` itself, a project folder it can't list and a transcript it can't examine are named there too, with the reason. Only something that doesn't exist is passed over. A change in the transcript format shows up there.
 
 #### What the dry run reads and writes
 
@@ -388,7 +388,7 @@ It reads:
 
 - The transcripts in `<Claude directory>/projects/`, and the modification times of the subagent transcripts beside them. The Claude directory is the one the `SessionStart` hook recorded in `claude_config_dir`, else `$CLAUDE_CONFIG_DIR`, else `~/.claude`. From each transcript it takes each line's time and folder, the short shas that `git commit` printed, the post-mortems and the discussions. A transcript that hasn't changed since the last run (same size and modification time) isn't read again.
 - `config.toml`, `state.json` and `notes.jsonl`. It refuses a newer or unusable `state.json` or `config.toml`, as other commands do. Without a usable `installed_at` it exits 2 with `the loop hasn't recorded when it was installed; run improve once, then try again`.
-- Git, in each repo a session used, with the settings described under [How ship runs git](#how-ship-runs-git) and with no transport allowed (no network, and no fetch of a missing object in a partial clone), no prompts and no locks. It runs no hook, pager or program that a repo's configuration names, and never changes the index, a ref or a file. It asks each repo once: who you are, its commits since the earliest session that used it, and, only for a follow-up check, which files they changed.
+- Git, in each repo a session used, with the settings described under [How ship runs git](#how-ship-runs-git) and with no transport allowed (no network, and no fetch of a missing object in a partial clone), no prompts and no locks. It runs no hook, pager or program that a repo's configuration names, never changes the index, a ref or a file, and ignores the variables git sets for its hooks that name a repo, such as `GIT_DIR` and `GIT_WORK_TREE`. It searches refs only, never a `HEAD`. It asks each repo once: who you are, its commits since the earliest session that used it, and, only for a follow-up check, which files they changed.
 
 It writes `scan.json` in the state directory, and nothing else: no migration, lock, log line, note, item or `status.json`, and no worker. Two runs at the same time can only lose cache entries, which are read again. If `scan.json` can't be saved, the list is still printed and stderr says so. `scan.json` is only a cache: delete it freely, and a damaged one is read past.
 
@@ -403,12 +403,23 @@ When a limit is reached, the session is still listed, with a `note:` line saying
 | Folders per session | The first 64. |
 | Commit shas, post-mortems and discussions per session | The first 1,000, 100 and 100. |
 | Commits per repo | The newest 1,000 since the earliest session that used it. |
-| One git command | 20 seconds (`IMPROVEMENT_LOOP_SCAN_TIMEOUT`). A repo that reaches it is left out for the rest of that run, from every folder, and its sessions say so in a `note:`. |
+| One git command | 20 seconds (`IMPROVEMENT_LOOP_SCAN_TIMEOUT`). A repo that reaches it isn't asked again in that run, from any folder of that checkout, and its sessions say so in a `note:`. Each linked worktree is a checkout of its own, so a hanging repo is tried once for each checkout. |
+| One git command's output and memory | 64 MiB of output (stdout and stderr together) and, on Linux, 1 GiB of private memory. A command that passes either is stopped and counts as failed. macOS doesn't enforce the memory limit, so only the output and time limits hold there. |
+
+A git command that fails or is stopped leaves a `note:` on each session whose verdict or counts needed its answer, and on no other. The notes say what wasn't read, for example:
+
+- `git couldn't read its commits for <repo>; its commits weren't read`
+- `git didn't answer in 20 seconds for <repo>; the files its commits changed weren't read, so a follow-up wasn't checked` (the commits were read, so the session is still listed with their counts)
+- `git couldn't read user.email for <repo>; user.email wasn't read, so your commits there are listed as others'`
+- `git couldn't say which repo <folder> is in; its commits weren't read`
+
+A repo with no `user.email` setting has answered, and gets no note.
 
 #### What the dry run misses
 
 - **A commit made with `git -C <path>` from a folder that is gone or isn't in a git repo.** The session has no repo to look in, so it shows `skipped: no git repo found in its folders`. 2 of 38 sessions on one machine did this.
 - **A subagent's commit** whose sha is printed only in the subagent's transcript, with no trailer, is labelled yours. Subagent transcripts count only for when the session was last active. Such a commit still qualifies the session.
+- **A commit made on a detached `HEAD` that no branch or tag contains.** Only refs are searched, so that a loop branch you checked out, in a worktree or not, doesn't count as your work.
 - **A commit whose author date is in the session's window but whose committer date is before it**, such as an old commit that was rebased. Git's `--since` compares the committer date.
 
 ### `improve --json`

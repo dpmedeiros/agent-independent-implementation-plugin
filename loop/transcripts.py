@@ -26,6 +26,7 @@ TEXT_LIMIT = 20000
 CHUNK = MIB
 SHA_TEXT = re.compile(r"[0-9a-f]{7,64}")
 GIT_COMMIT_OUTPUT = re.compile(r"^\[[^\]\n]* ([0-9a-f]{7,64})\] ", re.MULTILINE)
+COMMAND_TAGS = ("<command-name>", "<command-message>")
 TYPED_COMMAND = re.compile(r"<command-name>/([A-Za-z0-9:._-]{1,100})</command-name>")
 DISCUSSION_START = "Improvement loop discussion of item "
 ITEM_NUMBER = re.compile(r"\d{1,12}(?!\d)")
@@ -266,7 +267,7 @@ class Reader:
                 self.read_result(result_texts(block.get("content")))
 
     def read_typed_command(self, number: int, text: str) -> None:
-        typed = TYPED_COMMAND.search(text) if "<command-name>" in text else None
+        typed = TYPED_COMMAND.search(text) if text.startswith(COMMAND_TAGS) else None  # A tag further on is a quote.
         if typed and names(typed.group(1), POST_MORTEM):
             self.add_post_mortem(number)
 

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from loop import common, config as loop_config, sessions, sessiongit, state as loop_state, transcripts
-from loop.sessiongit import COMMIT_LIMIT, Git, Hung, Repo
+from loop.sessiongit import COMMIT_LIMIT, Failed, Git, Hung, Repo
 
 DEFAULT_SCAN_SECONDS = 20
 TWO_HOURS = 2 * 3600
@@ -62,11 +62,13 @@ class Seen(NamedTuple):
 
 
 class Session(NamedTuple):
-    """A transcript that was read, with the repos its folders are in and the folders git didn't answer for."""
+    """A transcript that was read, with the repos its folders are in, the folders git didn't answer for in time and the
+    ones it failed on."""
 
     seen: Seen
     repos: list
     hung: list
+    failed: list
     start: float
 
 
@@ -200,16 +202,18 @@ class Selector:
         """Find the repos a session's folders are in, in the order they first appear, and widen each repo's window to
         this session's start. A folder that is gone or in no repo gives none (R2-10)."""
         start = max(transcripts.parse_time(seen.scan.first), 0.0)
-        repos, hung = [], []
+        repos, hung, failed = [], [], []
         for folder in seen.scan.folders:
             found = self.git.repo_at(folder)
             if isinstance(found, Hung) and found.name not in hung:
                 hung.append(found.name)
+            elif isinstance(found, Failed) and found.name not in failed:
+                failed.append(found.name)
             elif isinstance(found, Repo) and found not in repos:
                 repos.append(found)
         for repo in repos:
             repo.since = start if repo.since is None else min(repo.since, start)
-        return Session(seen, repos, hung, start)
+        return Session(seen, repos, hung, failed, start)
 
     def configured_repos(self) -> dict:
         """Return {repo: key} for the configured repos git could identify, the first key when two paths are one repo."""
@@ -238,9 +242,10 @@ class Selector:
         labelled = {repo: self.labelled(repo, session, printed) for repo in session.repos}
         review = review_of(self.notes.get(seen.candidate.session_id, []))
         lines = [(self.label_of(repo), *counts(pairs)) for repo, pairs in labelled.items() if pairs]
-        verdict = self.verdict(session, review, labelled)
+        checked = []  # The repos whose changed files the verdict asked for.
+        verdict = self.verdict(session, review, labelled, checked)
         return Row(seen.candidate.session_id[:8], self.project_of(session), seen.candidate.activity, verdict, lines,
-                   seen.scan.post_mortems, seen.scan.discussions, self.notes_of(session))
+                   seen.scan.post_mortems, seen.scan.discussions, self.notes_of(session, labelled, checked))
 
     def labelled(self, repo: Repo, session: Session, printed: dict) -> list:
         """Return [(commit, by)] for the commits whose author date is from the session's start until now (R2-12)."""
@@ -250,7 +255,7 @@ class Selector:
         return [(commit, attribute(commit, session_id, printed, email)) for commit in history.commits
                 if session.start <= commit.authored <= self.now]
 
-    def verdict(self, session: Session, review: Review, labelled: dict) -> str:
+    def verdict(self, session: Session, review: Review, labelled: dict, checked: list) -> str:
         candidate = session.seen.candidate
         if candidate.activity < self.installed:
             return BEFORE_INSTALL
@@ -258,7 +263,7 @@ class Selector:
             return TWICE_FAILED
         never_reviewed = review.last is None
         new_work = never_reviewed or self.has_new_work(session.seen.scan, review.last)
-        follow_up = not new_work and self.follow_up_due(review, labelled)
+        follow_up = not new_work and self.follow_up_due(review, labelled, checked)
         if not new_work and not follow_up:
             return NOTHING_NEW
         if not session.repos:
@@ -281,23 +286,27 @@ class Selector:
         """Rule 4 of 7.2: one of the repos is configured, or a configured repo is a plugin or skill (R2-8)."""
         return any(self.key_of(repo) is not None for repo in repos) or self.has_configured_plugin()
 
-    def follow_up_due(self, review: Review, labelled: dict) -> bool:
+    def follow_up_due(self, review: Review, labelled: dict, checked: list) -> bool:
         """Tell whether, within seven days of the review, a later commit by anyone changed a file that one of the
-        session's model commits changed, and no follow-up was done yet (7.6)."""
+        session's model commits changed, and no follow-up was done yet (7.6). The seven days count from the review;
+        later is measured from the time it read to. The repos whose changed files were asked for are added to
+        `checked`."""
         reviewed = reviewed_at(review.last) if review.last else None
-        if review.followed_up or reviewed is None or self.now - reviewed > sessions.RECENT_SECONDS:
+        through = reviewed_through(review.last) if review.last else None
+        if review.followed_up or reviewed is None or through is None or self.now - reviewed > sessions.RECENT_SECONDS:
             return False
-        return any(self.is_reworked(repo, pairs, reviewed) for repo, pairs in labelled.items())
+        return any(self.is_reworked(repo, pairs, through, checked) for repo, pairs in labelled.items())
 
-    def is_reworked(self, repo: Repo, pairs: list, reviewed: float) -> bool:
-        """The session's own model commits are those authored up to the review; any commit authored after it counts,
-        whoever made it. The loop's own commits are not in the log (`LOOP_COMMITS`)."""
-        model = {commit.sha for commit, by in pairs if by == "model" and commit.authored <= reviewed}
+    def is_reworked(self, repo: Repo, pairs: list, through: float, checked: list) -> bool:
+        """The session's own model commits are those authored up to the time the review read to; any commit authored
+        after it counts, whoever made it. The loop's own commits are not in the log (`LOOP_COMMITS`)."""
+        model = {commit.sha for commit, by in pairs if by == "model" and commit.authored <= through}
         if not model:
             return False
+        checked.append(repo)
         changes = repo.changed_files()
         files = set().union(*(changes[sha][1] for sha in model if sha in changes))
-        return any(authored > reviewed and paths & files for authored, paths in changes.values())
+        return any(authored > through and paths & files for authored, paths in changes.values())
 
     # Naming
 
@@ -311,18 +320,26 @@ class Selector:
         folders = session.seen.scan.folders
         return os.path.basename(folders[0].rstrip("/")) or "/" if folders else "unknown"
 
-    def notes_of(self, session: Session) -> list:
-        """Say what a limit or git left out of this session (R2-14)."""
+    def notes_of(self, session: Session, labelled: dict, checked: list) -> list:
+        """Say what a limit or git left out of this session (R2-14, R2-22). `labelled` holds its commits by repo, and
+        `checked` the repos whose changed files its verdict asked for."""
         scan, seconds = session.seen.scan, self.git.seconds
         notes = [text for name, text in SCAN_NOTES if getattr(scan, name)]
         notes += [f"git didn't answer in {seconds} seconds in {name}; its commits weren't read"
                   for name in session.hung]
+        notes += [f"git couldn't say which repo {name} is in; its commits weren't read" for name in session.failed]
         for repo in session.repos:
             history = repo.history()
             if history.problem:
                 notes.append(f"{history.problem} for {repo.name}; its commits weren't read")
             elif history.more and history.oldest > session.start:
                 notes.append(f"only the newest {COMMIT_LIMIT:,} commits of {repo.name} were read")
+            if repo.email_problem and any(by != "model" for _, by in labelled[repo]):
+                notes.append(f"{repo.email_problem} for {repo.name}; user.email wasn't read, so your commits there "
+                             "are listed as others'")
+            if repo in checked and repo.changes_problem:
+                notes.append(f"{repo.changes_problem} for {repo.name}; the files its commits changed weren't read, "
+                             "so a follow-up wasn't checked")
         return notes
 
 

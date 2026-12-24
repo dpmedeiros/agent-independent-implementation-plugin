@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shlex
 import shutil
 import signal
@@ -219,10 +220,12 @@ def git_raw(repo: Path, *arguments: str, env: dict | None = None, inherit: bool 
     )
 
 
-def git_environment(env: dict | None = None, inherit: bool = True) -> dict:
-    """Return the environment of one loop git command: the current one (unless inherit is False) with `env` over it,
-    and GIT_OBJECT_VARIABLES over both. The loop's own process and the user's programs keep theirs."""
-    return {**(os.environ if inherit else {}), **(env or {}), **GIT_OBJECT_VARIABLES}
+def git_environment(env: dict | None = None, inherit: bool = True, drop: tuple = ()) -> dict:
+    """Return the environment of one loop git command: the current one (unless inherit is False) without the variables
+    named in `drop`, with `env` over it, and GIT_OBJECT_VARIABLES over both. The loop's own process and the user's
+    programs keep theirs."""
+    inherited = {name: value for name, value in os.environ.items() if name not in drop} if inherit else {}
+    return {**inherited, **(env or {}), **GIT_OBJECT_VARIABLES}
 
 
 def git(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = True) -> subprocess.CompletedProcess:
@@ -236,21 +239,71 @@ def as_text(raw: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
                                        raw.stderr.decode("utf-8", errors="replace"))
 
 
-def git_within(repo: Path, *arguments: str, seconds: float, env: dict | None = None,
-               text: bool = True) -> subprocess.CompletedProcess:
+class OutputTooLarge(Exception):
+    """A command printed more than the limit it was given. The process group is dead by then."""
+
+
+def limit_data_memory(size: int):
+    """Return a function for `preexec_fn` that limits a process's private writable memory to `size` bytes. Where the
+    system refuses or doesn't enforce it, as macOS doesn't, the command runs unlimited: it must never fail to start."""
+    def apply() -> None:
+        try:
+            import resource
+            resource.setrlimit(resource.RLIMIT_DATA, (size, size))
+        except (ImportError, ValueError, OSError):
+            pass
+    return apply
+
+
+def read_limited(process: subprocess.Popen, seconds: float, limit: int) -> tuple[bytes, bytes]:
+    """Return a started process's stdout and stderr once it has ended. Raises subprocess.TimeoutExpired when it hasn't
+    within `seconds` of this call, and OutputTooLarge when the two together pass `limit` bytes; the caller kills it."""
+    deadline = time.monotonic() + seconds
+    pieces, total = {process.stdout.fileno(): [], process.stderr.fileno(): []}, 0
+    with selectors.DefaultSelector() as pipes:
+        for pipe in (process.stdout, process.stderr):
+            pipes.register(pipe, selectors.EVENT_READ)
+        while pipes.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(process.args, seconds)
+            for key, _ in pipes.select(remaining):
+                data = os.read(key.fd, 65536)
+                if not data:
+                    pipes.unregister(key.fileobj)
+                    continue
+                total += len(data)
+                if total > limit:
+                    raise OutputTooLarge(f"more than {limit} bytes of output")
+                pieces[key.fd].append(data)
+    process.wait(timeout=max(deadline - time.monotonic(), 0))
+    return b"".join(pieces[process.stdout.fileno()]), b"".join(pieces[process.stderr.fileno()])
+
+
+def git_within(repo: Path, *arguments: str, seconds: float, env: dict | None = None, text: bool = True,
+               max_output: int | None = None, memory: int | None = None,
+               drop: tuple = ()) -> subprocess.CompletedProcess:
     """Run git like `git`, in a process group of its own and for at most `seconds`, and return its output as text.
 
     Whatever the command started, such as the upload-pack of a local fetch, is killed when it ends, however it ends.
     This is for a command that opens a file an agent controls, which can be a FIFO that never ends. Raises
     subprocess.TimeoutExpired when the limit passes; the group is dead by then. `env` adds variables for this one
     command, as in git_raw. With text=False the output stays bytes, for a path or a message that may not be UTF-8.
+
+    The rest is for a command on a repo nobody vouches for, and is off by default. `max_output` is the most bytes
+    stdout and stderr may hold together; past it the group is killed and OutputTooLarge is raised. `memory` limits the
+    command's private writable memory in bytes, on Linux only. `drop` names inherited variables to leave out.
     """
     process = subprocess.Popen(
         ["git", "-C", str(repo), *HARDENING, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, env=git_environment(env), start_new_session=True,
+        stderr=subprocess.PIPE, env=git_environment(env, drop=drop), start_new_session=True,
+        preexec_fn=limit_data_memory(memory) if memory and sys.platform.startswith("linux") else None,
     )
     try:
-        stdout, stderr = process.communicate(timeout=seconds)
+        if max_output is None:
+            stdout, stderr = process.communicate(timeout=seconds)
+        else:
+            stdout, stderr = read_limited(process, seconds, max_output)
     finally:
         kill_process_group(process)
     result = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)

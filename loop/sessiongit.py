@@ -20,9 +20,19 @@ GIT_ENVIRONMENT = {
     "GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
 }
 COMMIT_LIMIT = 1000
+MIB = 1024 * 1024
+# One command may print 64 MiB and, on Linux, hold 1 GiB of private memory (R2-21).
+OUTPUT_LIMIT, MEMORY_LIMIT = 64 * MIB, 1024 * MIB
+# Variables that locate a repo, from `git rev-parse --local-env-vars`. Git sets them for its hooks, and an inherited
+# one would make every folder the same repo (R2-24).
+LOCATING_VARIABLES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE",
+    "GIT_REPLACE_REF_BASE",
+)
 # A plugin or skill has one of these at the top of its checkout (R2-8).
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", "SKILL.md")
-# `--exclude` applies to the `--all` after it. The loop's own refs, stashes and git notes are never the user's work.
+# `--exclude` applies to the `--glob` after it. The loop's own refs, stashes and git notes are never the user's work.
 EXCLUDED_REFS = ("--exclude=refs/improvement-loop/*", "--exclude=refs/heads/auto-improve/*",
                  "--exclude=refs/remotes/*/auto-improve/*", "--exclude=refs/stash", "--exclude=refs/notes/*")
 # A commit the loop made has a trailer line of its own. -G and -i fix the pattern's meaning whatever grep.* says.
@@ -64,6 +74,13 @@ class History(NamedTuple):
 
 class Hung(NamedTuple):
     """A folder whose repo ran out of time before it could be identified; `name` is the folder the repo is in."""
+
+    name: str
+
+
+class Failed(NamedTuple):
+    """A folder whose repo git failed to identify, or stopped for printing or holding too much; `name` is the folder
+    the repo is in."""
 
     name: str
 
@@ -132,15 +149,16 @@ class Repo:
             else os.path.basename(top)
         self.since = None
         self.problem = ""
-        self.email, self.email_read = None, False
-        self.history_read, self.changes = None, None
+        self.email, self.email_read, self.email_problem = None, False, ""
+        self.history_read, self.changes, self.changes_problem = None, None, ""
 
-    def ask(self, *arguments: str) -> bytes | None:
-        """Run a command in the repo's checkout and return its output, or None when it failed or ran out of time."""
+    def ask(self, *arguments: str, accepted: tuple = (0,)) -> bytes | None:
+        """Run a command in the repo's checkout and return its output, or None when it failed, ran out of time or
+        printed too much. An exit status in `accepted` is an answer."""
         if self.problem:
             return None
         try:
-            return self.git.run(self.top, *arguments)
+            return self.git.run(self.top, *arguments, accepted=accepted)
         except Slow:
             self.problem = f"git didn't answer in {self.git.seconds} seconds"
             return None
@@ -148,13 +166,15 @@ class Repo:
     def user_email(self) -> str | None:
         """Return `git config user.email`, or None when it is unset or empty: no author address is then the user's."""
         if not self.email_read:
-            output = self.ask("config", "--get", "user.email")
+            output = self.ask("config", "--get", "user.email", accepted=(0, 1))  # 1: the setting doesn't exist
+            if output is None:
+                self.email_problem = self.problem or "git couldn't read user.email"
             self.email = output.decode("utf-8", "replace").removesuffix("\n") if output else None
             self.email_read = True
         return self.email or None
 
     def log_arguments(self, *format_and_more: str) -> list:
-        return [*common.inspection_arguments("log", *EXCLUDED_REFS, "--all", f"--since=@{max(int(self.since or 0), 1)}",
+        return [*common.inspection_arguments("log", *EXCLUDED_REFS, "--glob=refs/*", f"--since=@{max(int(self.since or 0), 1)}",
                                              f"--max-count={COMMIT_LIMIT + 1}", *LOOP_COMMITS, *format_and_more)]
 
     def history(self) -> History:
@@ -171,7 +191,10 @@ class Repo:
         that lacks the trees: a missing object is never fetched."""
         if self.changes is None:
             output = self.ask(*self.log_arguments("--raw", "-z", "--no-renames", FOLLOW_UP_FORMAT))
-            self.changes = (parse_changes(output) if output is not None else None) or {}
+            parsed = parse_changes(output) if output is not None else None
+            if parsed is None:
+                self.changes_problem = self.problem or "git couldn't read the files its commits changed"
+            self.changes = parsed or {}
         return self.changes
 
 
@@ -181,16 +204,20 @@ class Git:
     def __init__(self, seconds: int):
         self.seconds = seconds
         self.tops = {}  # folder -> the nearest folder holding `.git`, or None
-        self.found = {}  # top -> Repo, Hung or None
+        self.found = {}  # top -> Repo, Hung, Failed or None
         self.repos = {}  # (device, inode) of the common git directory -> Repo
 
-    def run(self, top: str, *arguments: str) -> bytes | None:
-        """Return a command's output, or None when it failed. Raises Slow when it ran out of time."""
+    def run(self, top: str, *arguments: str, accepted: tuple = (0,)) -> bytes | None:
+        """Return a command's output, or None when it failed, exited with a status not in `accepted`, or printed more
+        than OUTPUT_LIMIT. Raises Slow when it ran out of time."""
         try:
-            result = common.git_within(top, *arguments, seconds=self.seconds, env=GIT_ENVIRONMENT, text=False)
+            result = common.git_within(top, *arguments, seconds=self.seconds, env=GIT_ENVIRONMENT, text=False,
+                                       max_output=OUTPUT_LIMIT, memory=MEMORY_LIMIT, drop=LOCATING_VARIABLES)
         except subprocess.TimeoutExpired:
             raise Slow() from None
-        return result.stdout if result.returncode == 0 else None
+        except common.OutputTooLarge:
+            return None
+        return result.stdout if result.returncode in accepted else None
 
     def top_of(self, folder: str) -> str | None:
         """Return the nearest folder, the given one included, that holds a `.git`, or None when the folder is gone or in
@@ -202,8 +229,9 @@ class Git:
             ) if os.path.isdir(path) else None
         return self.tops[folder]
 
-    def repo_at(self, folder: str) -> "Repo | Hung | None":
-        """Return the repo a folder is in, Hung when asking git ran out of time, or None for a folder in no repo."""
+    def repo_at(self, folder: str) -> "Repo | Hung | Failed | None":
+        """Return the repo a folder is in, Hung when asking git ran out of time, Failed when git couldn't say, or None
+        for a folder in no repo."""
         top = self.top_of(folder)
         if top is None:
             return None
@@ -211,11 +239,13 @@ class Git:
             self.found[top] = self.identify(top)
         return self.found[top]
 
-    def identify(self, top: str) -> "Repo | Hung | None":
+    def identify(self, top: str) -> "Repo | Hung | Failed | None":
         try:
             output = self.run(top, "rev-parse", "--git-common-dir")
         except Slow:
             return Hung(os.path.basename(top))
+        if output is None:
+            return Failed(os.path.basename(top))
         if not output:
             return None
         common_dir = os.path.join(top, os.fsdecode(output.removesuffix(b"\n")))
