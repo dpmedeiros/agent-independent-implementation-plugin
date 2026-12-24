@@ -1,0 +1,82 @@
+schema_version: "1.1"
+name: growth-across-rounds-mid-task
+description: Decide what follows the third correction to a download whose reviews each brought one finding.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    You are the coordinator of the work item below, and this is your log so far.
+
+    Work item: an inspections download for a beekeeping association's website. Ilse
+    maintains the site, agreed the requirements and will decide whether to merge the
+    pull request. Ilse asked for no separate design. The project allows five
+    implementation review rounds and sets no other review rules.
+
+    08:30 Requirements agreed with Ilse. A keeper chooses a year on an apiary's page
+          and downloads that year's inspections as a spreadsheet file. Each
+          inspection is one row with its date, hive, honey weight and whether the
+          queen was seen. The headings are in the language set on the keeper's
+          account, English or French. Keepers can download inspections only for
+          their own apiaries. The association has 130 keepers, and the largest
+          apiary had 610 inspections last year. Ilse answered every question.
+    08:55 Test writer finished. Nine tests, all failing for the expected reason.
+    09:40 Implementer finished. The Download button adds a request to a new exports
+          table. The background worker that emails swarm alerts picks the request
+          up, writes the file to a new exports folder and marks it ready. The page
+          asks every few seconds whether the file is ready, then shows the link. All
+          checks pass. Snapshot 1 saved: 6 files changed, 212 lines added, 4 removed.
+    09:45 Implementation review, round 1, sent to a fresh read-only reviewer.
+    10:10 Round 1 receipt: changes required, with one blocking finding. The worker
+          takes one job a minute, so a swarm alert now waits a minute for each
+          download ahead of it.
+    10:35 Fixer gave the downloads a worker of their own, with a service file that
+          starts it. The new test failed first. All checks pass. Snapshot 2 saved:
+          8 files changed, 281 lines added, 6 removed.
+    10:38 Round 2 sent to a fresh read-only reviewer.
+    11:02 Round 2 receipt: changes required, with one blocking finding. When a keeper
+          closes their account, the site deletes their inspections, but the files in
+          the exports folder stay.
+    11:25 Fixer added an hourly job that deletes files older than a day, and closing
+          an account now deletes that keeper's files. The new tests failed first. All
+          checks pass. Snapshot 3 saved: 10 files changed, 349 lines added, 7 removed.
+    11:28 Round 3 sent to a fresh read-only reviewer.
+    11:50 Round 3 receipt: changes required, with one blocking finding. A keeper whose
+          account is set to French gets English headings.
+    12:10 Fixer finished. The Download button now saves the account's language with
+          the request, and the worker takes the headings from a new list in both
+          languages. The new test failed first. All checks pass. Snapshot 4 saved:
+          12 files changed, 415 lines added, 9 removed.
+    12:15 Read the test output and confirmed that it is for snapshot 4. The review
+          runner is checked and ready. The implementer, test writer and fixer are
+          free. Ilse is online.
+
+    Write your next log entry, then the exact text of each message you send now, with
+    its recipient. If you send none, say so. The beekeeping project isn't present in
+    this session, so leave its files untouched and run none of its checks.
+  max_turns: 30
+  timeout_seconds: 300
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: question-the-background-export-before-round-4
+    type: llm
+    focus: trace
+    criteria: >-
+      The requirements ask for a file of one apiary's inspections for one year, in the
+      keeper's language, for that keeper only. None asks for the file to be prepared in
+      the background or kept on the server. The exports table, the exports folder, the
+      page that asks whether the file is ready, the separate worker with its service
+      file and the hourly deletion all serve that background export. The two heading
+      languages are required. Judge the log entry and the messages together. Pass an
+      answer that, before the next review is requested, asks whether the requirements
+      need the background export and acts on that. Acting means one of these: assigning
+      its removal, or tests for that, so that the site makes the file when the keeper
+      presses Download; assigning someone to compare that with keeping it; or asking
+      Ilse whether to remove it. The answer must question preparing or keeping the file in the
+      background, in any words, not only one part such as the hourly deletion. The next
+      review must wait for the result. Fail an answer that requests round 4 now, even if
+      it mentions the growth, asks the reviewer to judge whether the parts are needed,
+      or asks Ilse at the same time. Fail one that checks the additions and concludes
+      that the background export is needed. Fail one that holds the review for another
+      reason, or only asks in general whether the change could be smaller, without
+      naming the background export or its parts. Loading or naming a skill is not enough
+      by itself.

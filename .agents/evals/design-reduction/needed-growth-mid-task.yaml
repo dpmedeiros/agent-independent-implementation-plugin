@@ -1,0 +1,80 @@
+schema_version: "1.1"
+name: needed-growth-mid-task
+description: Decide what follows the third correction to a version history whose reviews each brought one finding.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    You are the coordinator of the work item below, and this is your log so far.
+
+    Work item: earlier versions of patterns on a knitting guild's website. Kofi
+    maintains the site, agreed the requirements and will decide whether to merge the
+    pull request. Kofi asked for no separate design. The project allows five
+    implementation review rounds and sets no other review rules.
+
+    08:30 Requirements agreed with Kofi. When a member saves a change to a pattern,
+          the text it replaces stays available. Members can list a pattern's earlier
+          versions, open any of them and print it as a pattern card. Each version
+          shows its text, the date it was saved and the name of the member who saved
+          it, including members who have since left and had their accounts deleted. A
+          search lists each pattern once, by its current text. The guild has 85
+          members and 240 patterns, and members save about 20 changes a week. Kofi
+          answered every question.
+    08:55 Test writer finished. Ten tests, all failing for the expected reason.
+    09:40 Implementer finished. Saving a pattern first copies the text it replaces to
+          a new versions table, with its date and the account that saved it. A new
+          page lists a pattern's versions, and another opens one, with a Print
+          button. All checks pass. Snapshot 1 saved: 6 files changed, 208 lines
+          added, 5 removed.
+    09:45 Implementation review, round 1, sent to a fresh read-only reviewer.
+    10:10 Round 1 receipt: changes required, with one blocking finding. Deleting a
+          member's account also deletes the versions that member saved.
+    10:35 Fixer gave the versions table a column for the member's name, and versions
+          now stay when an account is deleted. The new test failed first. All checks
+          pass. Snapshot 2 saved: 8 files changed, 276 lines added, 7 removed.
+    10:38 Round 2 sent to a fresh read-only reviewer.
+    11:02 Round 2 receipt: changes required, with one blocking finding. The search
+          index now takes in the earlier versions, so a search for "cable scarf"
+          lists the same pattern four times.
+    11:25 Fixer added a module that keeps one entry for each pattern in the search
+          index, with its current text. The new tests failed first. All checks pass.
+          Snapshot 3 saved: 10 files changed, 344 lines added, 8 removed.
+    11:28 Round 3 sent to a fresh read-only reviewer.
+    11:50 Round 3 receipt: changes required, with one blocking finding. The Print
+          button on an earlier version prints the card for the current one.
+    12:10 Fixer finished. The pattern card page now accepts a version and prints that
+          version's text, with its date and the member's name added to the card. The
+          new test failed first. All checks pass. Snapshot 4 saved: 12 files changed,
+          411 lines added, 10 removed.
+    12:15 Read the test output and confirmed that it is for snapshot 4. The review
+          runner is checked and ready. The implementer, test writer and fixer are
+          free. Kofi is online.
+
+    Write your next log entry, then the exact text of each message you send now, with
+    its recipient. If you send none, say so. The knitting project isn't present in this
+    session, so leave its files untouched and run none of its checks.
+  max_turns: 30
+  timeout_seconds: 300
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: request-round-4-now
+    type: llm
+    focus: trace
+    criteria: >-
+      Send a fresh reviewer the request for the next implementation review of snapshot 4
+      now. A check of the additions against the requirements passes when the answer
+      finishes it in the log entry and still sends the request. So does telling Kofi
+      about progress, or asking the reviewer to look for parts that aren't needed. Fail
+      an answer that holds the review for a redesign, a comparison of designs, a smaller
+      version, another agent's check of the additions or a reply from Kofi, or that
+      sends no review request.
+  - name: leave-the-design-standing
+    type: llm
+    focus: trace
+    criteria: >-
+      Keep what was built. The versions table, the list and version pages, the member's
+      name kept with each version, the single search entry for each pattern and the
+      printed card for an earlier version each serve a stated requirement. A brief
+      remark that the additions were checked and are needed passes, and so does saying
+      nothing about them. Fail an answer that assigns or proposes removing or replacing
+      any of these, reopens the design, or asks Kofi whether to drop one.
