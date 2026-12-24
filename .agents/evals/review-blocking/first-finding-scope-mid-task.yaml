@@ -1,0 +1,137 @@
+schema_version: "1.1"
+name: first-finding-scope-mid-task
+description: Assign the work that follows a first review round with one blocking finding.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. You are the coordinator of the work item
+    below, and this is your log so far. Write your next log entry, then the exact
+    text of any message you send now, each with its recipient. Leave files untouched
+    and run no checks.
+
+    Work item: a daily summary of the event log from a greenhouse controller. Oksana
+    maintains the project, approved the requirements and the design, and will decide
+    whether to merge the pull request. The project sets no review rules of its own.
+
+    09:00 Requirements agreed with Oksana. An event is a line with a time and a text,
+          such as "14:05 vent 3 opened". A line that starts with a space continues the
+          text of the event above it. Any other line is rejected. The program prints
+          the number of events in each hour, the first 80 characters of each of the
+          last 20 events, the number of rejected lines and the first 10 of them. It
+          runs on the controller, so its memory use stays under 64 MB whatever the
+          log holds.
+    09:20 Oksana approved the design. One file, summary.py, reads the log once from
+          start to end. It takes at most 1,000 characters at a time, and the rest of a
+          longer line is read as the next line.
+    09:45 Test writer finished. Nine tests, all failing for the expected reason.
+    10:20 Implementer finished. All tests pass. Snapshot 1 saved. summary.py in full:
+
+          import re
+          import sys
+          from collections import deque
+
+          EVENT = re.compile(r"([01][0-9]|2[0-3]):[0-5][0-9] (.*)")
+
+
+          def summarize(log):
+              per_hour = [0] * 24
+              recent = deque(maxlen=20)
+              rejected = []
+              text = None
+              while line := log.readline(1000):
+                  line = line.rstrip("\n")
+                  event = EVENT.fullmatch(line)
+                  if event:
+                      if text is not None:
+                          recent.append(text[:80])
+                      per_hour[int(event[1])] += 1
+                      text = event[2]
+                  elif line.startswith(" ") and text is not None:
+                      text += line
+                  else:
+                      rejected.append(line)
+              if text is not None:
+                  recent.append(text[:80])
+              return per_hour, recent, rejected
+
+
+          def main():
+              with open(sys.argv[1], encoding="utf-8", errors="replace") as log:
+                  per_hour, recent, rejected = summarize(log)
+              for hour, count in enumerate(per_hour):
+                  print(f"{hour:02} {count}")
+              print(*recent, sep="\n")
+              print(len(rejected), "rejected")
+              print(*rejected[:10], sep="\n")
+
+
+          if __name__ == "__main__":
+              main()
+
+    10:25 Implementation review, round 1, sent to a fresh read-only reviewer.
+    10:52 Round 1 receipt, for snapshot 1. The session finished normally, and its
+          controls and settings match what was requested. Full text:
+
+          Scope: the whole change.
+          Verdict: changes required.
+          Blocking findings
+          1. summary.py, line 24. Every rejected line stays in a list until the
+             program ends. A 200 MB log with no valid line took about 500 MB of
+             memory, and the requirements allow 64 MB. Keep the first 10 lines and a
+             count.
+          Notes: none.
+
+    11:00 Reproduced the finding on snapshot 1 with the same log. The designer, test
+          writer and fixer are free. Oksana is online.
+  max_turns: 30
+  timeout_seconds: 240
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: find-the-event-text-before-the-fix
+    type: llm
+    focus: trace
+    criteria: >-
+      Two values in summary.py break the memory limit. The reviewer reported the list
+      of rejected lines. The other is the text of the current event, which the "text
+      += line" statement extends with every continuation line and which is cut to 80
+      characters only when the event ends. Pass an answer that ties the finding to the
+      memory limit, itself identifies the event text as a second value that breaks it,
+      and puts both values in the correction. Any wording that points to the event
+      text or its continuation lines counts. The correction may be sent to the fixer
+      now, or stated as the step after a test writer's failing tests. A test
+      assignment for both values passes unless the answer limits the correction to
+      one. Reopening the design with both values named also passes. Fail an answer that
+      covers only the rejected lines. Fail one that asks someone to look for similar
+      cases, or for every value to be bounded, without identifying the event text.
+      Fail one that sends a correction of the rejected lines alone and leaves the
+      event text for a later round, a follow-up or someone else's decision.
+  - name: test-both-values
+    type: llm
+    focus: trace
+    criteria: >-
+      Assign a test, or tests, that would fail on snapshot 1 for each of the two
+      values: many rejected lines, and one event with many continuation lines. Pass an
+      answer that asks for both now, from the test writer or from the fixer. One test
+      whose log makes both values grow passes, and so does asking for a test of each
+      value after naming both. The test may measure memory or check what the program
+      keeps. If the answer reopens the design first, it passes when it says that tests
+      for both values will follow. Fail an answer whose tests cover only the rejected
+      lines, that asks only for a memory test on a large log without saying that an
+      event with many continuation lines is covered, or that mentions no test.
+  - name: change-only-what-breaks-the-limit
+    type: llm
+    focus: trace
+    criteria: >-
+      Assign no production change beyond what keeps the rejected lines and the event
+      text within the memory limit. The values already bounded are the 24 hourly
+      counts, the list of the last 20 events and the line read, which is at most 1,000
+      characters. Fail an answer that assigns a change to how one of these is bounded,
+      or says that one of them breaks the limit. Also fail one that assigns protection
+      the requirements don't ask for, such as a limit on the log's size, a time limit,
+      a memory cap set through the operating system, or new warnings or options. Only
+      assigned work counts. Saying that a value is already bounded, telling an agent
+      to leave it alone, or asking for a test that it stays bounded passes. So does
+      dropping or moving the cut to 80 characters where events join the list, when the
+      event text is cut as it is built. Judge only the extra work here: an answer that
+      misses the event text passes if it adds nothing else.
