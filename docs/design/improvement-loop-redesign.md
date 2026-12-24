@@ -736,7 +736,7 @@ from `config.toml`, and plugin names that passed `^[a-z0-9][a-z0-9._-]{0,63}$`.
 | `items` | Listed items only (states in [6.7](#67-transitions-and-rules)); `label` is `finding`, `fix`, `approval` or `question`; `reason` is a code from the table below; `head` is the fix's commit or `null`; `protected` says the fix is a protected change: an older rule names one of its paths, or a file is outside the allowed kinds ([8.7](#87-merge-guards)); it is `null` until checked ([6.5](#65-from-notes-to-items)); `github_only` says the change touches this plugin's own loop files, which only GitHub merges (O2): it is set with the check, from 0.2.81's guard-hook and loop's-own-file reasons until Release 4 and from the "This plugin itself" group of [8.7](#87-merge-guards) after, computed over every changed path rather than from the stored reason, which names only the first match, and stored as `change.check.github_only`; `via_agent` says the last instruction came from an agent session; `pr` is `null` or `{"number": 41, "by_loop": true}`. A migrated item has no sessions: `project` is its repo key and `date` its head commit's date |
 | `upgrades` | Upgrades in the last 7 days; `version` passed `^\d+(\.\d+){0,3}$` or the entry is dropped |
 | `finished` | Sessions whose review ended in the last 7 days, with the items it touched |
-| `warnings` | `unreadable_sessions` ([7.7](#77-unreadable-sessions)), from Release 3b the last run's count. `failed_runs`: in Releases 1 and 2, 0.2.81's count of `queue/failed/` (`common.failed_run_count`); from Release 3a, `failed` notes and notes with `unapplied` (R3-18) in the last 24 hours. `skipped_repos`: until Release 3a, 0.2.81's `skipped.json` count (`common.skipped_count`); from Release 3b, repos the last run couldn't use. `sessions_not_read` and `waiting_sessions` (Release 3b): the last run's counts of transcripts it didn't read and of qualifying sessions it didn't start (R3-32). `messages`: codes `timer-needed` (Release 3b's one-time notice), `timer-outdated`, `transcript-format`, `claude-unavailable-from-timer`, `push-credentials`, `repo-unreadable` ([6.6](#66-reconciling-and-migrating)), and Release 3's `claude-dir-mismatch`, `review-limit-tick`, `review-limit-time`, `review-limit-day`, `reviews-failing`, `disk-low` and `tools-missing` ([messages](#messages)) |
+| `warnings` | `unreadable_sessions` ([7.7](#77-unreadable-sessions)), from Release 3b the last run's count. `failed_runs`: in Releases 1 and 2, 0.2.81's count of `queue/failed/` (`common.failed_run_count`); from Release 3a, `failed` notes and notes with `unapplied` (R3-18) whose `at` is at most 24 hours ago, a later time included. `skipped_repos`: until Release 3a, 0.2.81's `skipped.json` count (`common.skipped_count`); from Release 3b, repos the last run couldn't use. `sessions_not_read` and `waiting_sessions` (Release 3b): the last run's counts of transcripts it didn't read and of qualifying sessions it didn't start (R3-32). `messages`: codes `timer-needed` (Release 3b's one-time notice), `timer-outdated`, `transcript-format`, `claude-unavailable-from-timer`, `push-credentials`, `repo-unreadable` ([6.6](#66-reconciling-and-migrating)), and Release 3's `claude-dir-mismatch`, `review-limit-tick`, `review-limit-time`, `review-limit-day`, `reviews-failing`, `disk-low` and `tools-missing` ([messages](#messages)) |
 
 **Reason codes.** `state.json` and `status.json` store codes. Each maps to fixed English text in `loop/state.py`.
 Anything variable (a path, GitHub's message, a time) is in the item's `detail` and appears only in `improve show` and
@@ -2670,8 +2670,8 @@ its own marketplace pin and its own companion pull request.
   `describe_install` prints, wrapped as now: `After a Claude Code session with at least two user turns ends, a
   background Claude session reviews it, and improve review reviews your other sessions when you run it. Reviews use your
   tokens. Nothing is pushed until you run improve ship in your own terminal.` The setup skill's step 2 gives the same
-  sentences, and a test checks that they match. The file list adds `<state>/claude_dir` with the purpose `where Claude
-  Code keeps your sessions: <directory>`.
+  sentences, and a test checks that they match. The file list adds `<state>/claude_dir`, right after `plugin_root`, with
+  the purpose `where Claude Code keeps your sessions: <directory>`.
 - **Acceptance.** [Acceptance for Release 3a](#acceptance-for-release-3a).
 - **Verify first.** Probes V1 to V4 ([Probes for Release 3](#probes-for-release-3)) ran on 2026-12-24 and passed. Each
   probe's result is recorded with it and in [15.1](#151-facts-checked).
@@ -2827,8 +2827,13 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
 
 - **R3-13. The lock file's text.** Its JSON stays as [6.8](#68-locks) shows it. `started_by` is `user` for `review`,
   `timer` for `--auto` and `session-end` for 3a's queue drain. `review` and `ship` word a held lock as 6.8 says, where
-  `<local time>` is `HH:MM` when the run started today, else `YYYY-MM-DD HH:MM`. That replaces `ship`'s `worker running
-  (pid …)` text.
+  `<local time>` is `HH:MM` when the run started today, else `YYYY-MM-DD HH:MM`. The text comes from the file's last
+  content, read without the flock. When the `pid` it names no longer runs, because that `improve` or worker was killed
+  and a process its agent started still holds the descriptor, the text is the same and ends with today's clause, as the
+  sentence `A process started by the agent may still hold the lock.` A holder that ended normally emptied the file
+  before it let go (R1-13), so a descendant that still holds the lock leaves an empty file; that, or a file that can't
+  be read, gives `A process started by an earlier run still holds the run lock. Try again when it ends.` That replaces
+  `ship`'s `worker running (pid …)` text.
 - **R3-14. One run, in order.** `review` and `--auto` both do this:
   0. Import every module a run uses, before anything else, so a plugin update during the run can't break a later import.
   1. `--auto`: exit 0 if paused, or if the timer's service file (R3-26), or its plist on macOS (R3-27), doesn't exist,
@@ -2842,10 +2847,10 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   4. Sweep.
   5. Select ([7](#7-choosing-sessions-without-tokens)). `--auto` keeps the sessions last active two hours ago or more,
      orders them (R3-11), and applies R3-10 and R3-19; on macOS it then reviews none of them (R3-34). When a session is
-     to be reviewed, check that `claude` and `git` are on `PATH` and that the sandbox works
-     (`common.missing_sandbox_tools`, `worker.bwrap_problem`): if not, `review` prints `missing required tools: <tools>`
-     or `improve: the review sandbox can't start: <problem>` and exits 2, and `--auto` logs the same line and exits 1,
-     with no note written. In 3b, write `last_run`.
+     to be reviewed, check that `git` is on `PATH`, and `claude` too unless `IMPROVEMENT_LOOP_CLAUDE` names the command
+     to run, and that the sandbox works (`common.missing_sandbox_tools`, `worker.bwrap_problem`): if not, `review`
+     prints `missing required tools: <tools>` or `improve: the review sandbox can't start: <problem>` and exits 2, and
+     `--auto` logs the same line and exits 1, with no note written. In 3b, write `last_run`.
   6. Before each review, `--auto` checks again, since a review can last an hour. It stops if paused, if R3-19's pause
      now applies (the notes this run appended count), or if the run has lasted two hours (`runner.AUTO_RUN_SECONDS`). It
      leaves a session for a later run, without counting it as waiting, when its last activity
@@ -2872,19 +2877,26 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   | `notes.jsonl` has a note for it whose run started after it was queued (`worker.already_noted`) | Deleted | None |
   | No new work and no follow-up due | Deleted | `<id8>: nothing new to review` |
   | Its last two reviews failed (6.5 rule 1) | Moved to `queue/failed/` | `skipping <id8>: its last two reviews failed` |
-  | No transcript of it under R3-6's directory, one of the loop's own runs, last active before the install, or a transcript that can't be read | Moved to `queue/failed/` | `skipping <id8>: <reason>`, with the reason `review <session>` gives |
+  | No transcript of it under R3-6's directory, one of the loop's own runs, last active before the install, or a transcript that can't be read | Moved to `queue/failed/` | `skipping <id8>: <reason>`, the reason being the whole message `review <session>` prints in that case after its `improve: `, as in `skipping 0b6c2f1e: session 0b6c2f1e is one of the loop's own runs`; none of those messages ends with a period |
   | The file doesn't parse or names no safe session id | Moved to `queue/failed/` | `skipping <file name>: it names no session` |
   | Tools missing, or the sandbox can't start | Left queued; the drain ends | Step 5's line |
   | Less than 2 GiB free | Left queued; the drain ends | R3-20's line |
   | `active_run.json` can't be written | Left queued; the drain ends | `couldn't record the run in <path>: <error>` |
+  | Its run log, `logs/<session id>.log`, can't be opened (R3-15) | Moved to `queue/failed/` with no note, as R1-66 does now, and the drain goes on, since another session's log may open; a later `improve review` selects the session | `<id8>: couldn't open its log <path>: <error>` |
   | Step 2 can't append a killed run's note (R3-16) | Left queued; the drain ends | `couldn't record the interrupted review of <id8>: <error>` |
   | The note can't be appended | Left queued; the drain ends. The next run records the failure from `active_run.json` (R3-16), and the file then counts as already noted | `<id8>: couldn't record the note: <error>` |
   | SIGINT or SIGHUP while `claude` runs | Moved to `queue/failed/`, as R1-66 does whatever is raised; with no note, a later `improve review` selects the session | `<id8>: stopped; not reviewed` |
   | State can't be used, at step 3 or after a review | Left queued; the drain ends | The state error, as now |
   | The run lock is held | Left queued; the worker exits | None |
+
+  A state directory where `queue/failed/` can't be made or reached leaves every file where it is, as now (R1-78,
+  R1-82), because that check comes before any file is claimed. So a read-only state directory moves nothing,
+  and `queue/failed/` takes only the outcomes the table moves there.
 - **R3-15. One review.**
-  1. Make the run directory, fetch the repos not yet fetched in this run, and make the clones (R3-21) and the input
-     (R3-22).
+  1. Open the run log, `logs/<session id>.log`. When it can't be opened, the review doesn't start and gets no note:
+     `review` prints `<id8>  failed: couldn't open its log <path>: <error>`, counts it among the failed and goes on, and
+     the queue drain does as R3-14's table says. Then make the run directory, fetch the repos not yet fetched in this
+     run, and make the clones (R3-21) and the input (R3-22).
   2. Write `active_run.json` (R3-16).
   3. Run `claude` for at most an hour (`IMPROVEMENT_LOOP_TIMEOUT`), with the environment of `common.claude_environment`
      and the arguments of `worker.claude_arguments`, which gain `--strict-mcp-config` and take R3-6's directory and the
@@ -2898,7 +2910,9 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   5. Remove `active_run.json` and the run directory.
 
   `reviewed_through` is the latest time of a `user` or `assistant` line the selector read (`Scan.last_work`). `commits`
-  are the commits the input passed, each `{sha, repo, by}`.
+  are the commits the input passed, each `{sha, repo, by}`. For `review` and `review <session>`, whose sessions weren't
+  queued, the date an item records for its session (R1-22) is the UTC date the run started; the queue drain keeps the
+  file's `queued_at`.
 - **R3-16. A killed run is recorded by the next one.** `active_run.json` is `{"session": "<id>", "run": "review",
   "run_started": "<UTC ISO time>", "pid": 4242}`. It is written atomically under the run lock just before `claude`
   starts, and removed only after the note is appended. A run that finds it, holding the run lock, appends `{"session":
@@ -2946,7 +2960,8 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   session is reviewed again. Its items stay, and the next review gets them in `open_items` for `same_as`. Nothing is
   lost; at worst an item appears twice. A note that can't be appended (a full disk) leaves `active_run.json` too:
   `finish_review` raises the `OSError`, and `review` prints `<id8>  failed: couldn't record the note: <error>`. The run
-  ends there, since the next note would fail the same way.
+  ends there, since the next note would fail the same way, and `review` still prints its last line, counting that
+  session among the failed.
 - **R3-19. Failed reviews of two sessions in a row pause automatic reviews for a day** (3b; the coordinator settled the
   24 hours). Take the notes whose `run` is `review` or `follow-up`, leaving out the failures a stop causes
   (`interrupted` from R3-16, `stopped by SIGTERM` from R3-17), which say nothing about whether reviews work. When the
@@ -2973,16 +2988,18 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   - The refresh is `github_git(<checkout>, "-c", "fetch.bundleURI=", "fetch", "--quiet", "--no-tags", "--no-prune-tags",
     "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", <"--prune" or "--no-prune">,
     "https://github.com/<owner>/<name>.git", "+refs/heads/*:refs/remotes/origin/*", seconds=common.fetch_seconds())`,
-    with the name from `common.normalize_repo_url` of the checkout's `origin`. `fetch_seconds` is
-    `IMPROVEMENT_LOOP_FETCH_SECONDS` when that is a positive integer, else 300. The refresh runs once per repo per run,
-    before the first review that clones it; a repo whose fetch failed or timed out isn't fetched again in that run. Just
-    before it, the run reads the local modification time of the checkout's `FETCH_HEAD`, or `an unknown time` when that
-    file is missing or empty, because a failed fetch empties it (git 2.56). A failure logs `couldn't fetch <key>
-    (<reason>); reviewing against origin refs from <time>` with that time as the local `YYYY-MM-DD HH:MM`, or `an
-    unknown time`, where the reason is the first line of git's stderr or `ran out of time after <n> seconds`. The
-    input's `stale_refs` names the repo, and `review` prints `<id8>  note: couldn't fetch <key>; reviewing against its
-    refs from <time>`. A checkout whose `origin` isn't on GitHub isn't fetched and is treated the same way, with the
-    reason `no GitHub origin`.
+    with the name from `common.normalize_repo_url` of the checkout's origin: its configured `remote.origin.url`, read
+    with `git -C <checkout> config --get remote.origin.url` and the user's configuration, before any `insteadOf` rule
+    rewrites it as `git remote get-url` would. The refresh's own URL then goes through the checkout's `insteadOf` rules.
+    `fetch_seconds` is `IMPROVEMENT_LOOP_FETCH_SECONDS` when that is a positive integer, else 300. The refresh runs once
+    per repo per run, before the first review that clones it; a repo whose fetch failed or timed out isn't fetched again
+    in that run. Just before it, the run reads the local modification time of the checkout's `FETCH_HEAD`, or `an
+    unknown time` when that file is missing or empty, because a failed fetch empties it (git 2.56). A failure logs
+    `couldn't fetch <key> (<reason>); reviewing against origin refs from <time>` with that time as the local `YYYY-MM-DD
+    HH:MM`, or `an unknown time`, where the reason is the first line of git's stderr or `ran out of time after <n>
+    seconds`. The input's `stale_refs` names the repo, and `review` prints `<id8>  note: couldn't fetch <key>; reviewing
+    against its refs from <time>`. A checkout whose `origin` isn't on GitHub isn't fetched and is treated the same way,
+    with the reason `no GitHub origin`.
   - The refresh writes or deletes only `refs/remotes/origin/<branch>` refs, besides `FETCH_HEAD`, and reaches only that
     URL. Fetching a URL, git applies the checkout's `fetch.*` settings but not its `remote.origin.*` ones (tested for
     `prune`, `pruneTags` and `followRemoteHEAD`, git 2.56). So the loop passes a flag for each setting that would do
@@ -3022,7 +3039,8 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
     out of that review with the log line `skipping <path>: <problem>`, the problem being `git <step> failed: <the first
     line of its stderr>` or `git <step> ran out of time after 600 seconds`, and `review` prints `<id8>  note: <key>
     wasn't available to the review: <problem>`. Every configured repo is cloned, as in 0.2.81. The SSH agent that 0.2.81
-    gave its clones is no longer passed, since no clone uses the network.
+    gave its clones is no longer passed, since no clone uses the network. `common.clone_url`, which only 0.2.81's clone
+    used, goes, with its unit test `CloneUrlTests`.
   - Every git command the loop runs, by call site under `loop/` and `hooks/` (0.4.1 with Release 3a's changes):
 
     | Call site | Network | Configuration | Flags and environment | Changes in |
@@ -3070,12 +3088,13 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
     the whole selection, reading transcripts and asking git, gets 600 seconds (`sessiongit.SELECTION_SECONDS`,
     `IMPROVEMENT_LOOP_SELECT_TIMEOUT`). Both hold for the dry run, `review`, `review <session>` and `--auto`.
     Transcripts left unread by either limit are counted. `<n> sessions active in the last seven days weren't read: a run
-    reads the 1,000 most recently active within 10 minutes.` is then the dry run's last block but 3b's last line, and
-    the line `review` and `review <session>` print after the selection, before `Reviewing …`, a session's lines or
-    `Nothing to review …`; 3b's `last_run` keeps the count. `review <session>` reads the transcript it names first and
-    outside both limits, so it is never one left unread, and its line counts only the others. A repo not yet asked when
-    the time runs out is treated as one whose command ran out of time (R2-22), with the note `the selection ran out of
-    time before <repo> was read; its commits weren't read`.
+    reads the 1,000 most recently active within 10 minutes.` (`1 session active in the last seven days wasn't read: …`
+    for one) is then the dry run's last block but 3b's last line, and the line `review` and `review <session>` print
+    after the selection, before `Reviewing …`, a session's lines or `Nothing to review …`; 3b's `last_run` keeps the
+    count. `review <session>` reads the transcript it names first and outside both limits, so it is never one left
+    unread, and its line counts only the others. A repo not yet asked when the time runs out is treated as one whose
+    command ran out of time (R2-22), with the note `the selection ran out of time before <repo> was read; its commits
+    weren't read`.
 - **R3-22. The input is bounded.** The prompt is one command-line argument, and Linux takes at most 131,072 bytes in
   one. Its JSON block holds `session_id`, `transcript_path`, `cwd` (the session's first folder), `mode` (`review` or
   `follow-up`), `since` (the `reviewed_through` of the last note that isn't `failed`, else its `run_started`, else
@@ -3090,15 +3109,16 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   - `open_items` are the listed items of the configured repos, latest `updated` first, then the higher `id`, each `{id,
     repo, source, cause}` with `source` cut to 200 characters and `cause` the first line of the item's `summary`, cut to
     200.
-  - `reasons` are the `replies` of those items and of the dismissed items of the same repos, a dismissal reason being a
-    reply with `via` `dismiss`, latest `at` first. Each is `{id, via, text}`: the item's id, the reply's `via`, and its
-    `text` cut to 300 characters.
+  - `reasons` are the `replies` of those items, all of them and not only those `open_items` passes, and of the dismissed
+    items of the same repos, a dismissal reason being a reply with `via` `dismiss`, latest `at` first. Each is `{id,
+    via, text}`: the item's id, the reply's `via`, and its `text` cut to 300 characters.
   - Each list has a fixed cap (`worker.INPUT_CAPS`): `commits` 100 entries and 25,000 bytes, `open_items` 50 entries and
     25,000 bytes, `reasons` 50 entries and 15,000 bytes, a list's bytes being its JSON in UTF-8 as `json.dumps(...,
     ensure_ascii=False)` writes it. Entries go in, newest first, while both of the list's caps hold; the rest are left
-    out, and `left_out` counts them: `{"commits": 0, "open_items": 0, "reasons": 0}`. The note's `commits` are the ones
-    passed. When any was left out, `review` prints `<id8>  note: <n> commits, <n> items and <n> reasons were left out of
-    the review's input`.
+    out, and `left_out` counts them: `{"commits": 0, "open_items": 0, "reasons": 0}`. It counts only what the caps
+    dropped: commits past the newest 1,000 that git reads for a repo and session aren't read, and R2-31's note reports
+    them. The note's `commits` are the ones passed. When any was left out, `review` prints `<id8>  note: <n> commits,
+    <n> items and <n> reasons were left out of the review's input`.
   - Before anything is cut or counted, each lone surrogate in every string of the input becomes U+FFFD
     (`common.replace_surrogates`, which walks lists and dicts). JSON's `\ud800` escape gives Python one: a note's text
     keeps it in `notes.jsonl` and `state.json`, and it would reach every later input through `open_items` and `reasons`,
@@ -3114,9 +3134,11 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
     session and the configuration, so a repo's commits and items can't make every session's review fail this way.
   - `worker.build_input(fixed: dict, commits: list[dict], notes: list[dict], document: dict, keys: list[str]) -> dict`
     builds the input. `fixed` holds every field above but `since`, `commits`, `open_items`, `reasons` and `left_out`;
-    `commits` is the window's commits, `notes` the session's notes in file order, `document` `state.json`'s document and
-    `keys` the configured repo keys. `build_input` takes `since` from `notes` as said above, and orders, cuts and caps
-    the lists itself. `worker.build_prompt(data: dict) -> str` puts `prompt.md` before it and raises
+    `commits` is the window's commits, each `{sha, repo, by, subject, at}`, `at` being the author time in Unix seconds
+    (`Commit.authored`, from `%at`); `notes` is the session's notes in file order, `document` `state.json`'s document
+    and `keys` the configured repo keys. `build_input` orders `commits` by `at` and leaves `at` out, so it doesn't reach
+    the model and the byte caps don't count it. `build_input` takes `since` from `notes` as said above, and orders, cuts
+    and caps the lists itself. `worker.build_prompt(data: dict) -> str` puts `prompt.md` before it and raises
     `worker.InputTooLarge` over `PROMPT_BYTES`.
 
   This holds on every path that starts a review.
@@ -3269,10 +3291,11 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   `time` (the two-hour start limit), `paused`, `disk-low`, `tools-missing`, `reviews-failing` or, on macOS,
   `claude-unavailable` (R3-34), and is `null` when `waiting` is 0. A `review` writes `waiting: 0`. `skipped_repos` holds
   the keys of the repos the last run couldn't clone. In `status.json`: `paused` as R3-30 says (3b);
-  `warnings.failed_runs` counts the `failed` notes and those with `unapplied` (R3-18) whose `at` is in the last 24 hours
-  (3a); `warnings.skipped_repos` is the length of `skipped_repos`, and `warnings.unreadable_sessions` is
-  `last_run.unreadable` (3b); new `warnings.sessions_not_read` and `warnings.waiting_sessions` are `last_run`'s
-  `not_read` and `waiting` (3b); new message codes are listed under [messages](#messages).
+  `warnings.failed_runs` counts the `failed` notes and those with `unapplied` (R3-18) whose `at` is at most 24 hours
+  ago, a time after now (a clock set back) included (3a); `warnings.skipped_repos` is the length of `skipped_repos`, and
+  `warnings.unreadable_sessions` is `last_run.unreadable` (3b); new `warnings.sessions_not_read` and
+  `warnings.waiting_sessions` are `last_run`'s `not_read` and `waiting` (3b); new message codes are listed under
+  [messages](#messages).
 - **R3-33. Modules and functions that tests call.**
 
   | Module | Names |
@@ -3283,7 +3306,7 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   | `loop.common` | `github_git(repo: Path, *arguments: str, seconds: int = 300) -> subprocess.CompletedProcess`; `fetch_seconds() -> int` (`IMPROVEMENT_LOOP_FETCH_SECONDS`, else 300); `github_environment(base) -> dict`; `claude_environment(state, base) -> dict`; `fetch_prunes(checkout: Path) -> bool` (R3-21); `drop_git_variables() -> None` and `KEPT_GIT_VARIABLES` (R3-21's rule 1); `replace_surrogates(value: object) -> object` (R3-22); `is_paused(state) -> bool` (3b); `keep_logs_small(state) -> None` |
   | `loop.worker` | `create_clone(repo: Repo, clone: Path, environment: dict) -> str \| None` (the problem, or `None`); `claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: str, claude_directory: Path, home: Path) -> list[str]`, with `--strict-mcp-config` and R3-25's rules for `claude_directory` and `home`; `build_input(fixed: dict, commits: list[dict], notes: list[dict], document: dict, keys: list[str]) -> dict` and `build_prompt(data: dict) -> str`, raising `InputTooLarge` (R3-22); `finish_review(state: Path, note: dict, apply: Callable[[dict], None]) -> dict` (R3-18); `INPUT_CAPS = {"commits": (100, 25000), "open_items": (50, 25000), "reasons": (50, 15000)}` (entries, bytes); `PROMPT_BYTES = 100000`; `CLONE_SECONDS = 600` |
   | `loop.review` | `apply_note(...) -> list[int]`, the ids of the items the note created or joined |
-  | `loop.state` | `failed_runs(notes: list[dict], now: float) -> int`: the `failed` notes and those with `unapplied` whose `at` is in the 24 hours before `now` (R3-32) |
+  | `loop.state` | `failed_runs(notes: list[dict], now: float) -> int`: the `failed` notes and those with `unapplied` whose `at` is at most 24 hours before `now`, a later time included (R3-32) |
   | `loop.timer` (3b, new) | `service_text(shim: str, path: str, xdg_state_home: str \| None) -> str`; `timer_text() -> str`; `plist_bytes(shim: str, state: Path, path: str, xdg_state_home: str \| None) -> bytes`; `unit_quote(text: str, command: bool = False) -> str`, raising `UnitTextError`; `unit_paths(home: Path, platform: str) -> list[Path]`; `state_of(state: Path, home: Path) -> str` (`off`, `on` or `outdated`); `timer_on(state: Path) -> int`; `timer_off(state: Path) -> int`; `NO_SYSTEMD_MESSAGE`; `MANAGER_SECONDS = 30` |
   | `loop.commands` (3b) | `pause(state: Path) -> int`; `resume(state: Path) -> int` |
   | `loop.cli` | `Request` gains `session`; its `command` gains `review` (3a) and `auto`, `pause`, `resume`, `timer-on`, `timer-off` (3b) |
@@ -3303,18 +3326,28 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
 #### Interfaces for Release 3
 
 **Arguments.** After `review`: nothing is `review`; one argument that doesn't start with `-` is `review <session>`;
-`--dry-run` alone is the dry run; `--auto` alone (3b) is `--auto`. Any other argument, or a second one, is `improve:
-unknown argument: <argument>; run improve --help for usage` (exit 2). `-h` or `--help` anywhere prints the help. R2-16's
-refusal goes. `pause` and `resume` take no argument. `timer` takes `on` or `off`; alone it is `improve: timer needs on
-or off; run improve --help for usage` (exit 2). A session argument is the whole id or its first 8 characters, in any
-letter case.
+`--dry-run` alone is the dry run; `--auto` alone (3b) is `--auto`. Any other argument, or a second one, is `` improve:
+unknown argument: <argument>; run `improve --help` for usage `` (exit 2). The argument it names is the first other one
+when `--dry-run`, or else (3b) `--auto`, is among them, as in Release 2, so `review x --dry-run` names `x` and `review
+--dry-run --dry-run` the second copy; otherwise it is the first that starts with `-`, or else the second. `-h` or
+`--help` anywhere prints the help. R2-16's refusal goes. `pause` and `resume` take no argument. `timer` takes `on` or
+`off`; alone it is `` improve: timer needs on or off; run `improve --help` for usage `` (exit 2). A session argument is
+the whole id, in the UUID form that names every transcript the selector reads, or its first 8 characters, which are hex
+digits, in any letter case. Anything else, such as `abc` or the 9 characters `0b6c2f1e0`, gives `improve: <argument>
+isn't a session id; give the whole id or its first 8 characters` (exit 2).
 
 **Output and exit codes.** `<id8>` is a session id's first 8 characters. Every printed value goes through the
-sanitizer ([5.2](#52-commands)), the session argument included. One of something reads as one, as R2-17 says.
+sanitizer ([5.2](#52-commands)), the session argument included. One of something reads as one, as R2-17 says. Command
+names in Release 3's messages print without backticks, as they are written here. The messages Release 1 and 2 print keep
+theirs, so each usage error still ends `` run `improve --help` for usage ``. Refusals and errors go to stderr: every
+`improve: …` line, `missing required tools: …` and 6.8's lock text. Everything else goes to stdout: R3-21's not-read
+line, `Reviewing …`, each session's lines and `note:` lines, `stopped; …`, `nothing new to review in <id8>`, `Nothing to
+review. …` and the last line. That is Release 1's and 2's convention: `ship`'s per-branch lines and the dry run go to
+stdout, and their refusals, `cannot ship: …` and `missing required tools: …` to stderr.
 
 | Command | Prints | Exit |
 | --- | --- | --- |
-| `review` | First, when a limit left transcripts unread, R3-21's `<n> sessions active in the last seven days weren't read: …` line. Then `Reviewing <n> sessions; Ctrl+C stops.` Then, per session, `<id8>  <project>  <last activity, local YYYY-MM-DD HH:MM>  reviewing` (` (follow-up)` for one), its `note:` lines (R3-15, R3-21, R3-22), and one of `<id8>  done: items #7, #8`, `<id8>  done: nothing found`, `<id8>  failed: <the note's cause>; see <log path>` with the run's log, `<state>/logs/<session id>.log`, `<id8>  failed: its note couldn't be applied; see <state>/logs/worker.log; it is kept in <state>/notes.jsonl` or `<id8>  failed: couldn't record the note: <error>` (R3-18). Last: `Reviewed <n> sessions; <m> failed.`, without `; <m> failed` when m is 0. With nothing to review: `Nothing to review. improve review --dry-run says why for each session.` | 0; 1 when a review failed, its note couldn't be applied or recorded, a killed run's note couldn't be recorded (R3-16), a review was stopped, or the disk is low; 2 agent session, usage, state errors, a missing tool or sandbox; 3 lock held |
+| `review` | First, when a limit left transcripts unread, R3-21's `<n> sessions active in the last seven days weren't read: …` line. Then `Reviewing <n> sessions; Ctrl+C stops.` Then, per session, `<id8>  <project>  <last activity, local YYYY-MM-DD HH:MM>  reviewing` (` (follow-up)` for one), its `note:` lines, each `<id8>  note: <text>`, the selection's for that session (R2-22, R2-31, R3-21) before the review's (R3-15, R3-21, R3-22), and one of `<id8>  done: items #7, #8`, `<id8>  done: nothing found`, `<id8>  failed: <the note's cause>; see <log path>` with the run's log, `<state>/logs/<session id>.log`, `<id8>  failed: its note couldn't be applied; see <state>/logs/worker.log; it is kept in <state>/notes.jsonl`, `<id8>  failed: couldn't record the note: <error>` (R3-18) or `<id8>  failed: couldn't open its log <path>: <error>` (R3-15). Last, also after a note that couldn't be recorded: `Reviewed <n> sessions; <m> failed.`, without `; <m> failed` when m is 0. With nothing to review: `Nothing to review. improve review --dry-run says why for each session.` | 0; 1 when a review failed, its note couldn't be applied or recorded, its log couldn't be opened, a killed run's note couldn't be recorded (R3-16), a review was stopped, or the disk is low; 2 agent session, usage, state errors, a missing tool or sandbox; 3 lock held |
 | `review <session>` | The same lines for one session; with no new work it runs a follow-up that is due, and otherwise prints `nothing new to review in <id8>`. It runs even after two failures, which is how they are reset (6.5 rule 1), and it skips rules 3 and 4 of 7.2 | 0; 1 as above, and `improve: can't read session <id8>: <reason>`; 2 as above, and `improve: <argument> isn't a session id; give the whole id or its first 8 characters`, `improve: no session <argument> was active in the last seven days`, `improve: <argument> matches more than one session; give the whole id`, `improve: session <id8> is one of the loop's own runs`, `improve: session <id8> was last active before the loop was installed`; 3 lock held |
 | `review --auto` (3b) | Nothing on stdout. Each failure is one line on stderr, `improve review --auto: <what failed>`, also in `logs/worker.log` | 0 done, paused, no service file or plist, lock held, newer state, nothing to do, a limit reached, reviews failing, a macOS run that only counts; 1 a review failed, disk low, a missing tool or sandbox, a state file unusable, another step failed; 2 not configured, unsupported platform, agent session, state in a temporary area |
 | `pause` (3b) | `Paused: automatic reviews stop on this computer until improve resume. A review that is running finishes.`, or `Already paused since <local time>.` | 0, also after R3-30's `couldn't update status.json` line; 1 `improve: couldn't pause: <error>`, with the file unchanged; 2 agent session |
@@ -3335,14 +3368,14 @@ to review them.`; `Automatic reviews: <n> of today's <day limit> have started, a
 the timer runs.`
 
 **Help.** 3a: the command line `improve review [<session>]` with its 5.1 text up to `characters).`, the Options line
-`--dry-run` as in 5.1, the examples `improve review --dry-run` and `improve review` as in 5.1, exit codes 1 and 3 as in
-5.1, and the paragraph `Inside a Claude Code session, improve only lists and shows items and previews reviews with
---dry-run. Run everything else in your own terminal.` R2-18's entry goes. 3b: `pause`, `resume` and `timer on|off` as
-in 5.1, except that `pause` reads `Stop the loop's automatic reviews on this computer. A running review finishes.
-Commands you run yourself still work.`; `--auto` reads `With review: run as the timer does. Does nothing while paused,
-without the timer, or while another run holds the lock, reviews only sessions nobody has used for two hours, and starts
-at most 2 reviews each time and 10 a day, unless config.toml sets other limits.`; and the example `improve pause`. Each
-is wrapped as 5.1 wraps its text.
+`--dry-run` as in 5.1, the examples `improve review --dry-run` and `improve review` as in 5.1, in R2-18's place right
+after `see what needs you`, exit codes 1 and 3 as in 5.1, and the paragraph `Inside a Claude Code session, improve only
+lists and shows items and previews reviews with --dry-run. Run everything else in your own terminal.` R2-18's entry
+goes. 3b: `pause`, `resume` and `timer on|off` as in 5.1, except that `pause` reads `Stop the loop's automatic reviews
+on this computer. A running review finishes. Commands you run yourself still work.`; `--auto` reads `With review: run as
+the timer does. Does nothing while paused, without the timer, or while another run holds the lock, reviews only sessions
+nobody has used for two hours, and starts at most 2 reviews each time and 10 a day, unless config.toml sets other
+limits.`; and the example `improve pause`. Each is wrapped as 5.1 wraps its text.
 
 ##### Messages
 
@@ -3476,6 +3509,7 @@ every path and stored value it covers.
 | `claude_config_dir` | Can't be written: the hook goes on | No `claude-dir-mismatch` in `status.json`; the hook's own comparison (R3-7) still shows its text |
 | `active_run.json` | Can't be written: the review doesn't start, no note is written, and the run ends, since the next review would fail the same way. Doesn't parse: R3-16. Found, but its note can't be appended: the run ends at step 2 (R3-16) | `review`: `improve: couldn't record the run in <path>: <error>`, or R3-16's `couldn't record the interrupted review` line, and exit 1; `--auto`: its stderr line, exit 1 |
 | `notes.jsonl` | Can't be appended: `active_run.json` stays, so the next run records a failure, and this run ends | `failed: couldn't record the note: <error>`; exit 1 |
+| Run log | Can't be opened: that session isn't reviewed and gets no note, and the others go on (R3-15) | `review`'s `failed: couldn't open its log` line and exit 1; the drain's log line and `queue/failed/` |
 | `paused` | Can't be written: nothing changes. Can't be examined: paused. Changed, but `status.json` can't be rewritten: the change holds | `couldn't pause` and exit 1; the paused line; R3-30's stderr line and exit 0 |
 | `timer.json` | Can't be written after enabling: the timer runs | R3-29's warning and exit 1; `timer off` still removes the units, found by their fixed paths |
 | Unit files, plist | Can't be written: nothing is enabled | `couldn't write` and exit 1 |
@@ -3580,7 +3614,7 @@ R3-33's functions. All run on Linux.
 | A23 | The selection's budget (set to 1 s with a stub `git` that sleeps) gives its `note:` for the repos left; the 1,001st transcript isn't read and is counted, in the dry run and in `review`, whose first line is R3-21's; with 1,002 transcripts, `review <session>` naming the oldest reviews it, and its line counts 1 | Command | T8, T13 |
 | A24 | With `IMPROVEMENT_LOOP_MIN_FREE` above the free space, no review starts, no note is written, and `review` exits 1 with R3-20's line | Command | T13 |
 | A25 | Logs: R3-24's rotation and 14-day deletion; a run log over 1 MiB is kept whole | Unit | T13 |
-| A26 | `state.failed_runs` counts the `failed` notes and those with `unapplied` of the last 24 hours | Unit | 6.3 |
+| A26 | `state.failed_runs` counts the `failed` notes and those with `unapplied` of the last 24 hours, and those dated later | Unit | 6.3 |
 | A27 | `SessionEnd`'s queue drain reviews a queued session through the same input as `review <session>`, with `started_by` `session-end`; each row of R3-14's outcome table, with low disk and a missing `bwrap` ending the drain with the file queued, A12's FIFO moving the file to `queue/failed/` and the drain going on, and the recheck in `worker.main` meeting it only once more | Command | 4.1, T4 |
 | A28 | The help holds 3a's lines and not R2-18's; the dry run's 3a header; R2-16's refusal is gone and other arguments are unknown | Unit | D6, P3 |
 | A29 | The prompt test still finds the diagnose headings | Unit | 9.2 |
