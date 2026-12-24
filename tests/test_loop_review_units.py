@@ -392,6 +392,75 @@ class HardeningTests(unittest.TestCase):
                                           *(f"hook.{event}.enabled=false" for event in self.EVENTS)}, given)
 
 
+class StagingCommandTests(unittest.TestCase):
+    """A25, the unit half: the command and environment of `refs.stage` (R3-11)."""
+
+    # Besides R1-77's and R3-16's settings, which stay.
+    KEPT_SETTINGS = {"fetch.fsckObjects=false", "transfer.fsckObjects=false", "fetch.bundleURI="}
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.log = install_stub_git(self.bin, self.root)
+        self.user, self.clone = self.root / "user", self.root / "clone"
+        self.git(self.root, "init", "-q", "-b", "main", str(self.user))
+        self.git(self.user, "commit", "-q", "--allow-empty", "-m", "Start")
+        self.git(self.root, "clone", "-q", str(self.user), str(self.clone))
+        self.git(self.clone, "switch", "-q", "-c", "auto-improve/widget-1")
+        self.git(self.clone, "commit", "-q", "--allow-empty", "-m", "Fix")
+
+    def git(self, folder, *arguments):
+        identity = ("-c", "user.name=Tester", "-c", "user.email=tester@example.com", "-c", "commit.gpgsign=false")
+        subprocess.run([REAL_GIT, "-C", str(folder), *identity, *arguments], check=True, capture_output=True,
+                       timeout=30)
+
+    def staging_fetch(self, **environment):
+        """Stage the clone's branch with the stub git, and return the fetch's call as the stub logged it."""
+        with mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", **environment}):
+            problem = load("refs").stage(self.user, self.clone, "run1", "widget", "widget-1")
+        self.assertIsNone(problem)
+        (call,) = [each for each in read_json_lines(self.log) if "fetch" in each["argv"]]
+        return call
+
+    def test_given_the_staging_environment_when_read_then_it_allows_local_paths_and_no_lazy_fetch(self):
+        self.assertEqual(needed(self, "refs", "STAGING_ENVIRONMENT"), {
+            "GIT_ALLOW_PROTOCOL": "file", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0",
+            "GIT_OPTIONAL_LOCKS": "0"})
+
+    def test_given_the_upload_pack_program_when_the_module_is_read_then_it_is_gone(self):
+        self.assertFalse(hasattr(load("refs"), "UPLOAD_PACK"))
+
+    def test_given_a_staging_fetch_when_it_runs_then_it_turns_off_maintenance_and_alternate_refs(self):
+        # When
+        argv = self.staging_fetch()["argv"]
+
+        # Then
+        configured = {argv[index + 1] for index, word in enumerate(argv[:-1]) if word == "-c"}
+        self.assertIn("core.alternateRefsCommand=true", configured)
+        self.assertLessEqual(self.KEPT_SETTINGS, configured)
+        fetch = argv.index("fetch")
+        self.assertIn("--no-auto-maintenance", argv[fetch:])
+        self.assertLessEqual({"--no-tags", "--no-recurse-submodules"}, set(argv[fetch:]))
+
+    def test_given_a_staging_fetch_when_it_runs_then_no_upload_pack_program_is_named(self):
+        argv = self.staging_fetch()["argv"]
+        self.assertEqual([word for word in argv if "upload-pack" in word or "upload_pack" in word], [])
+
+    def test_given_a_staging_fetch_when_it_runs_then_git_has_the_staging_environment_whatever_the_user_set(self):
+        # Given an environment that allows other transports and lazy fetches
+        user = {"GIT_ALLOW_PROTOCOL": "file:ssh:ext", "GIT_NO_LAZY_FETCH": "0", "GIT_TERMINAL_PROMPT": "1",
+                "GIT_OPTIONAL_LOCKS": "1"}
+
+        # When
+        environment = self.staging_fetch(**user)["env"]
+
+        # Then
+        given = {name: environment.get(name) for name in user}
+        self.assertEqual(given, needed(self, "refs", "STAGING_ENVIRONMENT"))
+
+
 class CheckLimitTests(unittest.TestCase):
     """A30, the unit half: checks.inspect_git(checkout, *arguments, stdin=None), checks.budget() and evaluate
     (R3-20). A stub git stands in for one that is slow, prints too much or runs out of memory."""

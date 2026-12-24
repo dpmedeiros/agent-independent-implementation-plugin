@@ -24,8 +24,9 @@ It prints a marker to stdout and to stderr. Optional behavior, all from the envi
   clone of `repos`, the stub commits the files on that new branch off origin/main, as the agent would. "repo" picks
   the clone with that directory name instead, "gitlinks" ({path: sha}) also points submodules at commits,
   "absent_blobs" ({path: sha}) adds files whose blob the clone only seems to have, so that whoever fetches the branch
-  gets a tree that names a blob it was never given, "session"
-  limits the commit to that session's run, and empty "files" leave the new branch at origin/main.
+  gets a tree that names a blob it was never given, "shallow_tip" (true) lists the new commit in the clone's
+  `.git/shallow`, as an agent that wrote its own tip there would, "session" limits the commit to that session's run,
+  and empty "files" leave the new branch at origin/main.
 - STUB_CLAUDE_GATE: a JSON object {"ready": <file>, "release": <file>}, with an optional "on": <session id>. After
   its other work the stub creates the ready file, then waits until the release file exists, for at most
   GATE_SECONDS, so a caller can act at a known point of the run.
@@ -221,6 +222,9 @@ def commit_branch(clone, request):
     git(clone, "-c", "commit.gpgsign=false", "commit", "-q", "-F", str(message))
     with open(os.environ["STUB_CLAUDE_RECORD"] + ".commits", "a", encoding="utf-8") as record:
         record.write(json.dumps({"branch": request["branch"], "sha": git(clone, "rev-parse", "HEAD")}) + "\n")
+    if request.get("shallow_tip"):
+        with open(clone / ".git" / "shallow", "a", encoding="utf-8") as shallow:
+            shallow.write(git(clone, "rev-parse", "HEAD") + "\n")
 
 
 def block_file_if_requested(data):

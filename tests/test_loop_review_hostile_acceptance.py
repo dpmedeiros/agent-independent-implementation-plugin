@@ -171,16 +171,33 @@ class SessionShareTests(HungRepoTestCase):
     ELSEWHERE = "note: git didn't answer in 1 seconds in {}; its commits weren't read"
     UNREAD = "note: git didn't answer in 1 seconds for {}; its commits weren't read"
 
-    def hung_repos(self, count):
-        """Repos without commits in which every git command hangs."""
-        first = self.sandbox.root / "src" / "hung-00"
+    def plain_repos(self, prefix, count):
+        """Repos, each with one old commit, that git answers in."""
+        first = self.sandbox.root / "src" / f"{prefix}-00"
         self.git(self.sandbox.root, "init", "-q", "-b", "main", str(first))
-        repos = [first, *(first.with_name(f"hung-{number:02d}") for number in range(1, count))]
+        self.commit(first, "Start", self.ago(days=60))
+        repos = [first, *(first.with_name(f"{prefix}-{number:02d}") for number in range(1, count))]
         for repo in repos[1:]:
             shutil.copytree(first, repo)
+        return repos
+
+    def hung_repos(self, count):
+        """Repos in which every git command hangs."""
+        repos = self.plain_repos("hung", count)
         for repo in repos:
             self.addCleanup(self.open_the_fifo, self.hang(repo))
         return repos
+
+    def worktrees_of_a_repo_whose_log_hangs(self, count):
+        """A repo in which only `git log` hangs, and a worktree of it for each of `count` sessions."""
+        repo, = self.plain_repos("shared", 1)
+        worktrees = [self.sandbox.root / "src" / f"shared-tree-{number:02d}" for number in range(count)]
+        for worktree in worktrees:
+            self.git(repo, "worktree", "add", "-q", "--detach", str(worktree))
+        packed_refs = repo / ".git" / "packed-refs"
+        os.mkfifo(packed_refs)
+        self.addCleanup(self.open_the_fifo, packed_refs)
+        return repo, worktrees
 
     def user_commit(self, repo):
         self.commit(repo, "By hand", self.ago(minutes=40))
@@ -230,7 +247,7 @@ class SessionShareTests(HungRepoTestCase):
         state = json.loads((self.sandbox.state / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(state["last_run"]["not_read"], 0)
 
-    def test_given_repos_a_session_did_not_reach_when_another_needs_them_then_only_the_hung_one_stays_marked(self):
+    def test_given_a_hung_first_folder_when_another_session_needs_the_rest_then_the_hung_one_is_asked_once(self):
         # Given a session whose first folder hangs, before the configured repo and another one, and an older session in
         # the same three.
         hung, = self.hung_repos(1)
@@ -244,16 +261,76 @@ class SessionShareTests(HungRepoTestCase):
         # When
         listing = self.dry_run(**GIT_LIMIT)
 
-        # Then the first has a note for each: the configured repo was identified before it, but not read.
+        # Then the first has the configured repo's counts, which cost it no time, and a note for the folder that hung
+        # and the one it had no time to ask.
+        self.assertEqual(listing.sessions[first.short_id].verdict, WOULD_REVIEW)
         self.assertCountEqual(self.details(listing, first), [
-            self.ELSEWHERE.format(hung.name), self.ELSEWHERE.format("other"), self.UNREAD.format("api")])
+            self.ELSEWHERE.format(hung.name), self.ELSEWHERE.format("other"), commit_counts("api", user=1)])
 
-        # And the second has the two repos read, and the one that hung isn't asked again.
+        # And the second has the two repos read, which the first never asked, and the hung folder isn't asked again.
         self.assertEqual(listing.sessions[second.short_id].verdict, WOULD_REVIEW)
         self.assertCountEqual(self.details(listing, second), [
             commit_counts("api", user=1), commit_counts("other (not configured)", user=1),
             self.ELSEWHERE.format(hung.name)])
         self.assertEqual(len(self.asked_in(log, [hung])), 1)
+
+    def test_given_a_hung_first_folder_then_the_configured_repo_when_listed_then_the_session_is_still_reviewed(self):
+        # Given
+        hung, = self.hung_repos(1)
+        self.user_commit(self.api)
+        session = self.saved_session(hung, self.api)
+        log = self.git_log()
+
+        # When
+        listing = self.dry_run(**self.LIMITS)
+
+        # Then the configured repo's counts are there, and only the hung folder has a note.
+        self.assertEqual(listing.sessions[session.short_id].verdict, WOULD_REVIEW)
+        self.assertCountEqual(self.details(listing, session),
+                              [self.ELSEWHERE.format(hung.name), commit_counts("api", user=1)])
+        self.assertEqual(len(self.asked_in(log, [hung])), 1)
+
+    def test_given_one_hung_folder_in_40_sessions_when_listed_then_it_is_asked_once_and_an_older_one_is_judged(self):
+        # Given 40 sessions that each first ask git in a repo of their own and then name the folder, and an older one
+        # in the configured repo, which the 10 seconds can't reach if each of the 40 waits for the folder.
+        hung, = self.hung_repos(1)
+        sessions = [self.saved_session(own, hung) for own in self.plain_repos("own", 40)]
+        self.user_commit(self.api)
+        healthy = self.saved_session(self.api, end=self.ago(hours=4))
+        log = self.git_log()
+
+        # When
+        listing = self.dry_run(**self.LIMITS)
+
+        # Then the folder was asked once, and the older session was judged.
+        self.assertEqual(len(self.asked_in(log, [hung])), 1)
+        self.assertEqual(listing.sessions[healthy.short_id].verdict, WOULD_REVIEW)
+        self.assertEqual(self.details(listing, healthy), [commit_counts("api", user=1)])
+        self.assertEqual(listing.closing, [])
+
+        # And every session that names the folder says it didn't answer.
+        for session in sessions:
+            self.assertIn(self.ELSEWHERE.format(hung.name), self.details(listing, session))
+
+    def test_given_a_hung_log_in_40_worktrees_when_listed_then_the_repo_is_asked_once_and_an_older_one_is_judged(self):
+        # Given 40 sessions that each work in a worktree of their own of one repo, and an older one in the configured
+        # repo.
+        repo, worktrees = self.worktrees_of_a_repo_whose_log_hangs(40)
+        for worktree in worktrees:
+            self.saved_session(worktree)
+        self.user_commit(self.api)
+        healthy = self.saved_session(self.api, end=self.ago(hours=4))
+        log = self.git_log()
+
+        # When
+        listing = self.dry_run(**self.LIMITS)
+
+        # Then the hanging command ran once, whichever worktree asked.
+        asked = self.asked_in(log, [repo, *worktrees])
+        self.assertEqual(len([argv for argv in asked if "log" in argv]), 1)
+        self.assertEqual(listing.sessions[healthy.short_id].verdict, WOULD_REVIEW)
+        self.assertEqual(self.details(listing, healthy), [commit_counts("api", user=1)])
+        self.assertEqual(listing.closing, [])
 
     def test_given_a_repo_already_read_when_a_session_has_used_up_its_time_then_it_still_has_the_answer(self):
         # Given

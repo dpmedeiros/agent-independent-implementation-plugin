@@ -6,6 +6,7 @@ and "Acceptance for Release 3" in docs/design/improvement-loop-redesign.md; A-n 
 otherwise is in tests/test_loop_review_acceptance.py.
 """
 
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -241,6 +242,12 @@ class UnusualCheckoutBase(ReviewGitTestCase):
         self.git(checkout, "remote", "set-url", "origin", fixtures.ssh_url(name))
         return checkout
 
+    def without_ssh_command(self):
+        """The environment of a run, in which the checkout's core.sshCommand decides."""
+        environment = self.sandbox.env(**self.agent_environment())
+        del environment["GIT_SSH_COMMAND"]
+        return environment
+
 
 class UnusualCheckoutTests(UnusualCheckoutBase):
     """A26: shallow and partial checkouts."""
@@ -311,6 +318,123 @@ class UnusualCheckoutTests(UnusualCheckoutBase):
                 self.assertTrue(contacts.exists())
 
 
+class StagingFetchTests(UnusualCheckoutBase):
+    """A25: the staging fetch runs in the checkout, so nothing its `.git/config` names runs or reaches a remote
+    (R3-11, T1, T14)."""
+
+    # What a setting of the checkout would do to the fetch of the clone's path. A rewrite sends it to another transport.
+    REWRITES = ("ext:: rewrite", "ssh:// rewrite")
+    SETTINGS = (*REWRITES, "alternate refs command", "recent objects hook")
+
+    def make_recorder(self):
+        """A program that adds a line to `self.recorded` when anything runs it, and then fails."""
+        self.recorded = self.sandbox.root / "recorded"
+        self.recorder = self.sandbox.root / "recorder"
+        write_executable(self.recorder, f'#!/bin/sh\necho "$0 $*" >> {shlex.quote(str(self.recorded))}\nexit 1\n')
+
+    def configure_ext_rewrite(self, checkout):
+        self.git(checkout, "config", "protocol.ext.allow", "always")
+        self.git(checkout, "config", f"url.ext::{self.recorder} .insteadOf", "/")
+
+    def configure_ssh_rewrite(self, checkout):
+        self.git(checkout, "config", "core.sshCommand", shlex.quote(str(self.recorder)))
+        self.git(checkout, "config", "url.ssh://git@example.invalid/.insteadOf", "/")
+
+    def configure_alternate_refs(self, checkout):
+        alternate = self.sandbox.root / "alternate"
+        self.git(self.sandbox.root, "init", "-q", "-b", "main", str(alternate))
+        self.commit(alternate, "Elsewhere", self.ago(days=60))
+        (checkout / ".git" / "objects" / "info").mkdir(exist_ok=True)
+        (checkout / ".git" / "objects" / "info" / "alternates").write_text(f"{alternate}/.git/objects\n")
+        self.git(checkout, "config", "core.alternateRefsCommand", str(self.recorder))
+
+    def configure_recent_objects_hook(self, checkout):
+        """Automatic gc is due, so the fetch's maintenance runs it, and gc asks the hook which of the unreachable
+        objects are recent, which it does only when they are old enough to prune (`gc.pruneExpire`)."""
+        for name, value in (("gc.auto", "1"), ("gc.autoDetach", "false"), ("maintenance.autoDetach", "false"),
+                            ("gc.recentObjectsHook", str(self.recorder)), ("gc.cruftPacks", "true"),
+                            ("gc.pruneExpire", "now"), ("maintenance.strategy", "gc")):
+            self.git(checkout, "config", name, value)
+        for number in range(6):
+            self.write_loose_object_under_17(checkout, f"loose {number}")
+
+    def write_loose_object_under_17(self, checkout, text):
+        """Git counts the loose objects under objects/17/ to tell whether gc is due, so find a blob that lands there."""
+        for salt in range(100000):
+            body = f"{text} {salt}\n".encode()
+            if hashlib.sha1(b"blob %d\0" % len(body) + body).hexdigest().startswith("17"):
+                subprocess.run([REAL_GIT, "-C", str(checkout), "hash-object", "-w", "--stdin"], input=body,
+                               capture_output=True, timeout=30, check=True)
+                return
+        self.fail("no blob lands under objects/17/")
+
+    def apply_setting(self, setting, checkout):
+        {"ext:: rewrite": self.configure_ext_rewrite, "ssh:// rewrite": self.configure_ssh_rewrite,
+         "alternate refs command": self.configure_alternate_refs,
+         "recent objects hook": self.configure_recent_objects_hook}[setting](checkout)
+
+    def two_sessions_the_first_with_a_fix(self):
+        """Two sessions that qualify, the first reviewed first. Return the first's branch and both sessions."""
+        first, second = (self.agent_writes(self.saved_session(self.api, end=self.ago(hours=hours)))
+                         for hours in (3, 4))
+        self.commit(self.api, "By hand", self.ago(minutes=40))
+        return self.agent_makes_a_fix(first), [first, second]
+
+    def review_everything(self):
+        return self.run_command(IMPROVE, ["review"], env=self.without_ssh_command())
+
+    def assertNothingRecorded(self, what):
+        ran = self.recorded.read_text() if self.recorded.exists() else ""
+        self.assertEqual(ran, "", f"{what} ran a program or reached a remote that the checkout's settings name")
+
+    def test_given_a_setting_that_names_a_program_when_a_fix_is_staged_then_nothing_runs_and_a_rewrite_loses_it(self):
+        for setting in self.SETTINGS:
+            with self.in_new_world(setting):
+                # Given
+                self.make_recorder()
+                branch, sessions = self.two_sessions_the_first_with_a_fix()
+                self.apply_setting(setting, self.api)
+
+                # When
+                result = self.review_everything()
+
+                # Then nothing ran, though two clones were made and the staging was swept.
+                self.assertSucceeded(result)
+                self.assertEqual(self.runs(), [each.session_id for each in sessions], self.worker_log())
+                self.assertNothingRecorded("the review")
+
+                # And without a rewrite the fix was staged, and with one it was lost and the log says so.
+                kept = self.ref(self.api, fixtures.quarantine_ref("api", branch))
+                if setting in self.REWRITES:
+                    self.assertIsNone(kept)
+                    self.assertIn(f"could not import {branch} into {self.api}", self.worker_log())
+                else:
+                    self.assertIsNotNone(kept, self.worker_log())
+
+                # And the next listing, which sweeps, runs nothing either.
+                self.assertSucceeded(self.run_command(IMPROVE, [], env=self.without_ssh_command()))
+                self.assertNothingRecorded("the listing")
+
+    def test_given_a_partial_checkout_and_a_shallow_tip_in_the_clone_when_staged_then_no_remote_is_asked(self):
+        # Given the user's blob:none checkout, whose origin is an SSH URL whose command records each use.
+        self.make_recorder()
+        self.api = self.clone_with("api", "--filter=blob:none")
+        self.configure(self.api)
+        self.git(self.api, "config", "core.sshCommand", shlex.quote(str(self.recorder)))
+        transcript = self.session_with_work(repo=self.api)
+        branch = self.agent_makes_a_fix(transcript)
+        self.agent_commits[-1]["shallow_tip"] = True
+
+        # When
+        result = self.run_command(IMPROVE, ["review"], env=self.without_ssh_command())
+
+        # Then the fetch asked no remote for what the shallow file left out, and the fix wasn't staged.
+        self.assertSucceeded(result)
+        self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
+        self.assertNothingRecorded("the review")
+        self.assertIsNone(self.ref(self.api, fixtures.quarantine_ref("api", branch)))
+
+
 class MissingBlobTests(UnusualCheckoutBase):
     """A30: the checks fetch no object that a partial checkout lacks (R3-20)."""
 
@@ -336,12 +460,6 @@ class MissingBlobTests(UnusualCheckoutBase):
 
     def lacks_the_blob(self):
         return f"?{self.blob}" in self.git(self.api, "rev-list", "--objects", "--all", "--missing=print").splitlines()
-
-    def without_ssh_command(self):
-        """The environment of a run, in which the checkout's core.sshCommand decides."""
-        environment = self.sandbox.env(**self.agent_environment())
-        del environment["GIT_SSH_COMMAND"]
-        return environment
 
     def assertUncheckedAndUnfetched(self, branch):
         self.assertFalse(self.contacts.exists(), "a check asked the remote for the missing blob")
