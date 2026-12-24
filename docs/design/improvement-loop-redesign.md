@@ -40,7 +40,9 @@ parts, 3a and 3b, with [its choices](#choices-made-for-release-3), its exact int
 [its threat model](#threat-model-for-release-3), written before its tests. The coordinator made some of those choices
 under the maintainer's direction of 2026-12-24, and the choices say which: they are delegated choices, not the
 maintainer's approval. Revision 9 changes none of D1 to D17, O1 to O13 or the 7.8 rule. Its corrections elsewhere in
-this file point to those choices. It goes to independent review before Release 3a's tests are written.
+this file point to those choices. It goes to independent review before Release 3a's tests are written. The first review
+round's findings are applied here, and the six probes of [Probes for Release 3](#probes-for-release-3) ran on 2026-12-24
+and passed.
 
 This file is `docs/design/improvement-loop-redesign.md` in the `independent-implementation` plugin repository.
 Relative links in it start from `docs/design/`. It is written for a new session that has this repository and
@@ -357,7 +359,7 @@ files; every other part only reads, or sends instructions into those paths.
 | Worker (`loop/worker.py`) | Running headless Claude in a sandbox: reviews, revisions, gate reviews | Run directories, quarantine refs (import, [6.5](#65-from-notes-to-items); sweep deletions, [4.3](#43-short-commands-and-the-run-lock)), `notes.jsonl`, `logs/` | Push, call a GitHub write API, choose sessions |
 | Mod (`claude/mod/`, new) | Telling the user inside a session; buttons | Its own per-session display state (`$.state`) | Write loop state directly; show transcript-derived text in the row |
 | Setup skill (`claude/skills/improvement-loop-setup/SKILL.md`) | Guiding install and per-repo choices | Nothing directly; runs `install.py` | Set `pr` or `merge` |
-| `SessionStart` hook (`hooks/hook_start.py`) | Recording the plugin root and the Claude directory a session saw, which from Release 3a only raises a warning (R3-6); the next-session message | `plugin_root`, `claude_config_dir` | Scan sessions, run git, start reviews |
+| `SessionStart` hook (`hooks/hook_start.py`) | Recording the plugin root and the Claude directory a session saw, which from Release 3a only raises a warning (R3-6); comparing that directory with the loop's (R3-7); the next-session message | `plugin_root`, `claude_config_dir` | Scan sessions, run git, start reviews |
 
 ### 4.1 The review path
 
@@ -367,7 +369,8 @@ makes run clones from the user's checkouts ([8.3](#83-git-and-network)), runs sa
 `loop/prompt.md`, imports the new `auto-improve/*` branches and applies the note ([6.5](#65-from-notes-to-items)).
 The worker runs in-process (`improve` imports `loop.worker`); 0.2.81's queue (`queue/`, `next_item`, `drain`,
 `requeue_abandoned`) goes away in Release 3b. In Release 3a the `SessionEnd` hook still starts the worker, which drains
-the queue through the same run code (R3-14).
+the queue through the same run code, and `review` and `ship` start it when a session was queued while they held the lock
+(R3-14).
 
 ### 4.2 The change path
 
@@ -469,9 +472,10 @@ Options:
                      With show: print the stored item.
   --dry-run          With review: list the sessions it would review and why, and the ones
                      it skips and why. Spends nothing and changes nothing.
-  --auto             With review: run as the timer does. Does nothing while paused or while
-                     another run holds the lock, reviews only sessions nobody has used for
-                     two hours, and moves fixes as far as each repo's setting allows.
+  --auto             With review: run as the timer does. Does nothing while paused, without
+                     the timer, or while another run holds the lock, reviews only sessions
+                     nobody has used for two hours, and moves fixes as far as each repo's
+                     setting allows.
   --commit SHA       With ship <id>: ship only if fix <id> is still at commit SHA (at least
                      7 characters), without asking.
   --detach           With ship: start shipping in the background and return at once. See
@@ -647,11 +651,11 @@ directory in a temporary area the sandbox can write (`common.temp_state_reason`)
 | `notes.jsonl` | 0.2.81's review history, one JSON line per run, with new fields ([6.5](#65-from-notes-to-items)) | Worker (append) | `improve`, headless Claude (read-only) | Run lock | One `write` per line, `O_APPEND` | Loses recurrence and "already reviewed" history |
 | `published.json` | 0.2.81's ship bookkeeping per branch | Ship steps | `improve` | Run lock | Rename | No while a fix is pushed |
 | `scan.json` | Selector cache: per transcript path, its `size` and `mtime` and what was read from it ([7.3](#73-reading-a-transcript)) | Selector | Selector | None (R2-1) | Rename | Yes: the next run rereads |
-| `paused` | Present means paused; holds when and from where (R3-30) | `improve pause/resume` | All | None | Rename or unlink | Yes: resumes |
+| `paused` | Present means paused; holds when and from where (R3-30) | `improve pause/resume` | All; `status.json` holds a copy (R3-30) | None | Rename or unlink | Yes: resumes |
 | `worker.lock` | flock held for a whole run; its content names the holder ([6.8](#68-locks)) | Holder | `improve` | Itself | Rewritten under the flock | Only when nothing runs |
 | `state.lock` | flock held for milliseconds | Any writer | | Itself | | Yes when nothing runs |
 | `answer-<id>.lock` | flock: a question's claim, held while a choice answer runs ([6.8](#68-locks)) | `improve answer` | | Itself | | Yes when nothing runs |
-| `logs/` | `worker.log`, one log per run, `ship-<time>.log`, `timer.log` | Worker, `improve`, the units | User | None | Append; from Release 3a rotated and cut (R3-24) | Yes |
+| `logs/` | `worker.log`, one log per run, `ship-<time>.log`, `timer.log` | Worker, `improve`, the units | User | None | Append; from Release 3a `worker.log` and `timer.log` rotate at 1 MiB and run logs go after 14 days (R3-24) | Yes |
 | `runs/`, `ship-tmp/`, `discussions/` | Temporary run, ship and discussion directories | Worker, `improve` | | Run lock (discussions: none) | Deleted after each use | Yes when nothing runs |
 | `queue/`, `skipped.json` | 0.2.81's queue and skipped repos, used until Release 3b | The `SessionEnd` hook and the worker | | | | Deleted by every Release 3b run (R3-31) |
 | `active_run.json` | The review whose `claude` is running (from Release 3a, R3-16) | The run holding the run lock | The next run | Run lock | Rename | Only when nothing runs |
@@ -810,7 +814,7 @@ The worker applies one note per run through `loop/state.py` and appends it to `n
 | --- | --- | --- |
 | `run` | Worker | `review`, `follow-up` or `revise` |
 | `reviewed_through` | Worker | The last transcript timestamp the selector passed to this run |
-| `commits` | Worker | The commits passed to the run, each `{sha, repo, by}` with `by` = `model`, `user`, `other` or, from Release 3a, `another-session` (R3-2) |
+| `commits` | Worker | The commits passed to the run, each `{sha, repo, by}` with `by` = `model`, `user`, `other` or, from Release 3a, `another-session` (R3-2); a `failed` note's commits count as not yet covered (R3-22) |
 | `item` | Worker | In revise mode, the item revised |
 | `findings` | Agent | Up to five objects `{same_as, target, source, cause, branch, question}` |
 
@@ -994,7 +998,7 @@ Rules the diagram doesn't show:
   `pass_fds`). Its content is rewritten by the holder (0.2.81 stores only a pid):
 
   ```json
-  {"pid": 4242, "agent_pid": 4250, "what": "review", "started_at": "2026-12-23T13:05:00-08:00", "started_by": "timer", "repo": "api"}
+  {"pid": 4242, "agent_pid": 4250, "what": "review", "started_at": "2026-12-23T13:05:00-08:00", "started_by": "timer"}
   ```
 
   `what` is `review` (`improve review`, with or without `--auto`), `ship` (`improve ship`, with or without `--detach`)
@@ -1005,8 +1009,7 @@ Rules the diagram doesn't show:
   exits 3 with `A <review|ship|cleanup> started at <local time> by <the timer|a session that ended|you> is running. Try
   again when it ends; run improve to see it.`, after waiting up to five seconds when the holder is a `cleanup`. The
   timer exits 0 quietly (P7). `improve` reads the file without the flock only to word that message. From Release 3a,
-  `<local time>` is `HH:MM` when the run started today, else `YYYY-MM-DD HH:MM`, and `repo` names the configured repo
-  of the session being reviewed, or `null` (R3-13).
+  `<local time>` is `HH:MM` when the run started today, else `YYYY-MM-DD HH:MM` (R3-13).
 - **A question's claim** (`answer-<id>.lock`, new) is taken without waiting by an `answer` to a choice question, before
   the state lock, and held until that answer ends, including its clone or folder update. A second answer to the same
   question exits 2 while it is held; a killed answer's claim ends with its process.
@@ -1052,8 +1055,8 @@ A session's **last activity** is the latest modification time of its transcript 
 For `--auto`, a session qualifies when all of these hold:
 
 1. Its last activity is after `installed_at` (P4), at least two hours ago (D2), and less than seven days ago.
-2. It hasn't been reviewed, or its transcript has lines after the last note's `reviewed_through`, or a follow-up is
-   due ([7.6](#76-follow-up-reviews)).
+2. It hasn't been reviewed, or its transcript has lines after the `reviewed_through` of its last note that isn't
+   `failed`, or a follow-up is due ([7.6](#76-follow-up-reviews)).
 3. If it hasn't been reviewed: at least one of its repos has a commit by `user` or `model` ([7.4](#74-attribution)),
    on any branch, with an author date from the window's start until now (D2). From Release 3a, a commit labelled
    `another-session` doesn't count (R3-2).
@@ -1076,7 +1079,8 @@ The loop marks its own commits with a trailer: the squash merge of a loop pull r
 `Improvement-Loop: pin`, `Improvement-Loop: version` or `Improvement-Loop: init`. `main` is never assumed.
 
 A manual `review` skips only rule 1's two-hour wait. `review <session>` also skips rules 3 and 4; when the session has
-no new work it prints `nothing new to review in <session>` and exits 0.
+no new work it runs a follow-up that is due ([7.6](#76-follow-up-reviews)), and otherwise prints `nothing new to review
+in <id8>` and exits 0.
 
 ### 7.3 Reading a transcript
 
@@ -1103,7 +1107,7 @@ in this order, and the first that applies decides (R3-3):
 
 | Order | Evidence | `by` |
 | --- | --- | --- |
-| 1 | A `Claude-Session:` trailer | `model` when one names this session, else `another-session` |
+| 1 | A `Claude-Session:` trailer whose value is the id of a transcript read in this run | `model` when one names this session, else `another-session`. A trailer that names none, such as Claude Code's `https://claude.ai/code/session_<id>` links, leaves the commit to step 2 |
 | 2 | Its short sha appears in the `git commit` output of a transcript read in this run | `model` when this session's printed it, else `another-session` |
 | 3 | A `Co-Authored-By:` trailer naming Claude or `noreply@anthropic.com` | `model` |
 | 4 | Its author email equals the repo's `git config user.email` | `user` |
@@ -1119,19 +1123,20 @@ qualify a session.
 
 ### 7.5 New work and failures
 
-The last note for a session (`run` = `review` or `follow-up`) gives `reviewed_through` and `commits`. A later run
-gets only the lines after that time (`since`), the commits not yet covered, and the ids of the items earlier runs on
-the session touched. A 0.2.81 note has no `reviewed_through`; its `run_started` time stands in for it, so sessions
-0.2.81 already reviewed aren't reviewed again from the start. Failures follow [6.5](#65-from-notes-to-items) rule 1,
-so a review that keeps failing stops spending tokens after two tries.
+The last note for a session that isn't `failed` (`run` = `review` or `follow-up`) gives `reviewed_through`, and only
+notes that aren't `failed` cover commits (R3-22). A later run gets only the lines after that time (`since`), the commits
+not yet covered, and the ids of the items earlier runs on the session touched. A 0.2.81 note has no `reviewed_through`;
+its `run_started` time stands in for it, so sessions 0.2.81 already reviewed aren't reviewed again from the start.
+Failures follow [6.5](#65-from-notes-to-items) rule 1, so a review that keeps failing stops spending tokens after two
+tries.
 
 ### 7.6 Follow-up reviews
 
-Within seven days of a session's review, a tick checks whether a later commit by anyone changed a file that one of
-the session's `model` commits changed (the `git log` above, from the model commit, limited to those files). Later means
-authored after the time the review read to: `reviewed_through`, or `run_started` in its place. If so,
-and the session hasn't had a follow-up, it gets one run (`run: "follow-up"`) covering those commits. This
-approximates "Claude's lines were reworked"; the review judges whether it really is rework (P4).
+Within seven days of a session's review (its last note that isn't `failed`), a tick checks whether a later commit by
+anyone changed a file that one of the session's `model` commits changed (the `git log` above, from the model commit,
+limited to those files). Later means authored after the time the review read to: `reviewed_through`, or `run_started` in
+its place. If so, and the session hasn't had a follow-up, it gets one run (`run: "follow-up"`) covering those commits.
+This approximates "Claude's lines were reworked"; the review judges whether it really is rework (P4).
 
 ### 7.7 Unreadable sessions
 
@@ -1245,14 +1250,15 @@ update ([8.1](#81-repo-kinds-and-delivery-kinds)).
 with no credential helper (`common.no_push_environment`), so private repos fail. The new clone needs no network:
 
 1. Outside the sandbox, the worker refreshes the user's checkout with `github_git fetch`, once per repo per run. If
-   that fails, it logs `fetch failed for <key>; reviewing against origin refs from <time>`, with the time from the
-   checkout's `FETCH_HEAD`, and goes on with the stale `refs/remotes/origin/*`. R3-21 gives the exact commands.
+   that fails, it logs `fetch failed for <key>; reviewing against origin refs from <time>`, with the time the checkout's
+   `FETCH_HEAD` had before the fetch, because a failed fetch empties it, and goes on with the stale
+   `refs/remotes/origin/*`. R3-21 gives the exact commands.
 2. `git init` the clone; set `user.name` and `user.email` from the user's checkout (0.2.81's identity rule); then
-   `git fetch --no-tags <user checkout> '+refs/remotes/origin/*:refs/remotes/origin/*'`, plus, in revise mode, the
-   item's quarantine ref into `refs/heads/<branch>`. A `local` repo, which has no GitHub remote, instead gives
-   `+refs/heads/<default>:refs/remotes/origin/<default>` and skips step 1. Everything runs under 0.2.81's
-   `common.no_push_environment` with `common.HARDENING` and, from Release 3a, `GIT_CONFIG_GLOBAL=/dev/null`; the
-   clone then checks out `refs/remotes/origin/<default>` detached (R3-21).
+   `git fetch --no-tags --update-shallow <user checkout> '+refs/remotes/origin/*:refs/remotes/origin/*'`, plus, in
+   revise mode, the item's quarantine ref into `refs/heads/<branch>`. A `local` repo, which has no GitHub remote,
+   instead gives `+refs/heads/<default>:refs/remotes/origin/<default>` and skips step 1. Everything runs under 0.2.81's
+   `common.no_push_environment` with `common.HARDENING` and, from Release 3a, `GIT_CONFIG_GLOBAL=/dev/null`; the clone
+   then checks out `refs/remotes/origin/<default>` detached, `main` until Release 4 records the default branch (R3-21).
 3. The clone has no remote configured and no local branches but the one being revised. The sandbox has no network,
    and pushes are blocked as in 0.2.81.
 
@@ -1774,6 +1780,11 @@ Release 8 starts.
 | G11 | The mod is inert, with no error lines in the debug log, when the loop isn't installed, and on native Windows | Inert | Guard every call; fix before release |
 | G12 | From the systemd user service and the launchd agent: `claude -p` authenticates and runs sandboxed with `CLAUDE_CONFIG_DIR` set by `improve`; on macOS, the agent can read a repo under `~/Documents` (TCC) | Both | The timer selects but doesn't review: the warning `claude-unavailable-from-timer` and the row say how many sessions are ready and to run `improve review`; on macOS, the guide says which folders the agent can't read |
 
+**Results so far.** G12's Linux half, the login and the sandbox from a transient systemd user service, passed on
+2026-12-24 with Claude Code 2.1.358 and systemd 262 (probe V5 of [Release 3](#probes-for-release-3)); it didn't set
+`CLAUDE_CONFIG_DIR` or fetch a private repo. G12's macOS half and G8 haven't run, so Release 3b applies their fallbacks
+(R3-34). Nothing else here has run.
+
 ---
 
 ## 11. The timer
@@ -1793,7 +1804,7 @@ service, with the `PATH` of `timer on`, `XDG_STATE_HOME` when set, `Nice=10` and
 `OnActiveSec` schedules the first run after enabling; `OnUnitInactiveSec` counts from the end of each run, so runs never
 overlap and missed ticks aren't saved up (P5). A oneshot service has no start timeout unless one is set
 (systemd.service(5)), so `TimeoutStartSec` bounds a run, and the worker's one-hour limit per session
-(`worker.DEFAULT_TIMEOUT_SECONDS`) bounds each review. Whether the timer fires again after a failed run is probe V6.
+(`worker.DEFAULT_TIMEOUT_SECONDS`) bounds each review. Probe V6 found that the timer fires again after a failed run.
 
 **macOS (launchd agent).** `~/Library/LaunchAgents/local.improvement-loop.plist` with `ProgramArguments`
 `[<home>/.local/bin/improve, review, --auto]`, `StartInterval` 900, `EnvironmentVariables` with `PATH` and, when set,
@@ -1804,7 +1815,9 @@ gives the exact document; `timer on` boots out an earlier copy before it bootstr
 **Environment.** The units record `PATH` at `timer on`, because a user service doesn't read shell startup files and
 `claude`, `gh`, `bwrap` and the shim are often in the user's own directories. `HOME` comes from the service manager.
 `CLAUDE_CONFIG_DIR` comes from the `claude_dir` file the installer writes ([7.1](#71-finding-transcripts), R3-6).
-Headless Claude's login and, on macOS, folder access from a service are gate G12.
+Those are the only variables the units set, so a login kept in an environment variable doesn't reach the timer, and the
+guide says so. Headless Claude's login and, on macOS, folder access from a service are gate G12: its Linux half passed
+in probe V5, and until it runs on a Mac the macOS timer reviews nothing (R3-34).
 
 **Login and linger.** A systemd user timer runs only while the user has a session, unless lingering
 (`loginctl enable-linger`) is on, which the loop doesn't turn on.
@@ -1820,12 +1833,12 @@ rewrites `plugin_root` only when the file is missing, when its directory is gone
 (`.claude-plugin/plugin.json`) is lower than the hook's own, and only with a root under `<claude dir>/plugins/`, so
 neither a session started before an upgrade nor a `--plugin-dir` checkout can point the timer at other code;
 `install.py` still sets it directly. In Releases 1 and 2 the hook takes `<claude dir>` from its own environment
-(`CLAUDE_CONFIG_DIR`, or `~/.claude`); from Release 3a it takes R3-6's directory, and its own root from its file's
-location, never from `CLAUDE_PLUGIN_ROOT` (R3-8). If `plugin_root` names a removed
-directory, the run fails and the service manager logs it; the next session whose own root is under
-`<claude dir>/plugins/` rewrites the file, and otherwise the user reruns `install.py`. When a release changes the
-unit text, `improve` and the `SessionStart` message show `timer-outdated`: `timer out of date: run improve timer on`.
-`timer.json` is how they tell (R3-28).
+(`CLAUDE_CONFIG_DIR`, or `~/.claude`); from Release 3a it takes `claude_dir`'s directory, or its own environment's until
+`install.py` writes that file, and its own root from its file's location, never from `CLAUDE_PLUGIN_ROOT` (R3-8). If
+`plugin_root` names a removed directory, the run fails and the service manager logs it; the next session whose own root
+is under `<claude dir>/plugins/` rewrites the file, and otherwise the user reruns `install.py`. When a release changes
+the unit text, `improve` and the `SessionStart` message show `timer-outdated`: `timer out of date: run improve timer
+on`. `timer.json` is how they tell (R3-28).
 
 ---
 
@@ -1834,8 +1847,8 @@ unit text, `improve` and the `SessionStart` message show `timer-outdated`: `time
 **Decision.** Keep every barrier 0.2.81 has, extend them to the new agents, and make each new unattended action
 opt-in per repo. Claude Code applies `Read(...)` deny rules and `Edit(...)` allow rules to sandboxed commands as well
 as to the file tools (Claude Code sandbox reference, https://code.claude.com/docs/en/sandbox-reference), so the
-credential-path denials cover the headless agents' Bash commands too; probe V3 checks this with the worker's own
-settings before Release 3a.
+credential-path denials cover the headless agents' Bash commands too; probe V3 found this with the worker's own settings
+on 2026-12-24, for a command's text and for a script that reads the file.
 
 | Threat | Controls | What remains |
 | --- | --- | --- |
@@ -1846,7 +1859,7 @@ settings before Release 3a.
 | **Protected changes the user merges** (O2) | The user's OK at the exact commit, after the diff is shown; never one click from the row; this plugin's own loop files only on GitHub | Weaker than 0.2.81 for hooks and agent files: a user who approves without reading the diff merges them; an agent that clears `CLAUDECODE` can run `show` and then `ship --commit` itself, as [5.5](#55-how-the-mods-buttons-get-past-the-claudecode-refusal) accepts |
 | **Instructions from agent sessions** (`improve answer <id> <instruction>`) | A revised fix always waits for the user's new OK; `show` and the row mark instructions from agent sessions | A prompt-injected session can make the loop prepare a change the user then sees |
 | **Background credentials** (the `gh` login, used by the timer) | Fetches from every configured GitHub repo, read only; pushes only `auto-improve/*` branches, never the default branch, and only in `pr` and `merge` repos or for fixes the user approved; the pin is never pushed where a rule would be bypassed | Credentials are used with nobody present, which 0.2.81 never did |
-| **The Claude directory** a repo's settings might set for a session's hooks (Release 3a) | Reviews use the directory `install.py` recorded and showed in its consent screen; the hook's value only raises a warning; the hook records its own root (R3-6 to R3-8) | A user who runs the setup skill inside a session in such a repo records that session's directory, which the consent screen shows |
+| **The Claude directory** a repo's settings might set for a session's hooks (Release 3a) | Reviews use the directory `install.py` recorded and showed in its consent screen; the hook's value only raises a warning, and the hook compares the directories itself; the hook records its own root (R3-6 to R3-8) | A user who runs the setup skill inside a session in such a repo records that session's directory, which the consent screen shows. Probe V1 found that a repo's settings didn't set the variable under `claude -p`; interactive sessions weren't tested |
 | **Text sent to GitHub** (pull request title and body, merge subject and body) | Built from scanned commit subjects and validated fields only, then scanned again ([8.4](#84-ship-steps) step 4) | None beyond the scan's own limits; the full scan runs in every repo (O1) |
 | **Session messages** carrying injected text | The row shows only counts, ids, hex shas, repo keys, validated versions and plugin names, and fixed reason texts; `improve` strips control and bidirectional characters | The pane shows the diff and summary when the user asks for them |
 | **Discussion agents** (`improve discuss`) read injected item text | Sandbox forced; read tools plus one writable file; no hooks, no MCP servers; the user confirms the instruction before it reaches the worker; the revised fix waits for a new OK | The agent's explanation can mislead |
@@ -1897,7 +1910,7 @@ user didn't choose.
 | 1 | 1 | Creates `state.json` ([6.6](#66-reconciling-and-migrating)); adds `[repo]` tables (`ship = "prepare"`, key = directory name) and `installed_at` to `config.toml` through the merging writer. `queue/` and `skipped.json` are untouched: `SessionEnd` still queues |
 | 1.1 | 1 | None. Stored checks without `rules: 2` run again at the next listing ([8.7](#87-merge-guards)) |
 | 2 | 1 | None. The `SessionStart` hook starts writing `claude_config_dir` |
-| 3a | 1 | None. `install.py` starts writing `claude_dir`; until it runs again, `~/.claude` is read (R3-6) |
+| 3a | 1 | None. `install.py` starts writing `claude_dir`; until it runs again, `~/.claude` is read (R3-6), and a session under another directory gets the hook's text asking for a rerun (R3-7) |
 | 3b | 2 | Adds `last_run` and the one-time `timer-needed` message: `Automatic reviews now need the timer: run improve timer on, or review by hand with improve review.` Every run deletes `queue/` and `skipped.json` under the run lock, also when an older session's hook recreates them; a load never does (R3-31). Sessions still queued there aren't lost: they are candidates for the new selection like any other. Plugin update removes the `SessionEnd` hook |
 | 4 | 3 | Records each repo's default branch, kind and delivery kind; existing keys stay directory names. `CHECK_RULES` rises to 3, so stored checks without `rules: 3` run again at the next listing ([8.7](#87-merge-guards)) |
 | 5 | 3 | None. Every repo is still `prepare`; `improve ship` now asks before it ships |
@@ -2627,62 +2640,71 @@ its own marketplace pin and its own companion pull request.
   for `review` and `ship`); new `loop/runner.py` (R3-33); `loop/worker.py` (runs called in-process; run clones from the
   user's checkout; `--strict-mcp-config`; the bounded input; `active_run.json`; signals; its queue drain kept, building
   its runs the same way); `loop/review.py` (`apply_note` returns the item ids it touched); `loop/selection.py`,
-  `loop/sessiongit.py`, `loop/sessions.py` and `loop/listing.py` (other sessions' commits, the Claude directory, the
-  selection's time budget, the 1,000-transcript limit, the dry run's header); `loop/common.py` (`github_git`,
-  `claude_environment`, logs); `loop/state.py` (`failed_runs`, `running.repo`, `claude-dir-mismatch`);
-  `loop/install.py` (`claude_dir`; the consent screen); `hooks/hook_start.py` (R3-8, and the mismatch message);
-  `loop/prompt.md` (the Release 3 row of [9.2](#92-changes-to-promptmd));
-  `claude/skills/improvement-loop-setup/SKILL.md` (step 2's text); `docs/improvement-loop.md`; the loop tests.
-- **Behavior.** `improve review` reviews, in the foreground, every session that qualifies under
-  [7.2](#72-qualification) without the two-hour wait; `improve review <session>` reviews one session's new work (D7,
-  P3). `SessionEnd` still queues sessions and starts the worker, which reviews each queued session as
+  `loop/sessiongit.py`, `loop/sessions.py` and `loop/listing.py` (other sessions' commits, commit subjects, the Claude
+  directory, the selection's time budget, the 1,000-transcript limit, the dry run's header); `loop/common.py`
+  (`github_git`, `claude_environment`, logs); `loop/state.py` (`failed_runs`, `claude-dir-mismatch`); `loop/install.py`
+  (`claude_dir`; the consent screen); `hooks/hook_start.py` (R3-7's comparison and R3-8); `loop/prompt.md` (the Release
+  3 row of [9.2](#92-changes-to-promptmd)); `claude/skills/improvement-loop-setup/SKILL.md` (step 2's text);
+  `docs/improvement-loop.md`; the loop tests.
+- **Behavior.** `improve review` reviews, in the foreground, every session that qualifies under [7.2](#72-qualification)
+  without the two-hour wait; `improve review <session>` reviews one session's new work, or its follow-up when only that
+  is due (D7, P3). `SessionEnd` still queues sessions and starts the worker, which reviews each queued session as
   `review <session>` would (R3-14). Every run clones from the user's checkouts, and every network git call goes through
   `github_git` ([8.3](#83-git-and-network)). Other sessions' commits no longer qualify a session (R3-2). Reviews read
   sessions from, and start `claude` with, the Claude directory the installer recorded (R3-6).
 - **Migration.** None: `schema` stays 1. The new files are `claude_dir` and `active_run.json`
-  ([interfaces](#interfaces-for-release-3)). Release 2 ignores both, so a rollback to it needs nothing. An install
-  made before 3a has no `claude_dir`, so 3a reads `~/.claude`; a user whose sessions are elsewhere sees
-  `claude-dir-mismatch` until they rerun `install.py` (R3-7). The release note says so.
-- **Consent text.** Under `Installing turns this on:`, `describe_install` prints, wrapped as now: `After a Claude Code
-  session with at least two user turns ends, a background Claude session reviews it, and improve review reviews your
-  other sessions when you run it. Reviews use your tokens. Nothing is pushed until you run improve ship in your own
-  terminal.` The setup skill's step 2 gives the same sentences, and a test checks that they match. The file list adds
-  `<state>/claude_dir` with the purpose `where Claude Code keeps your sessions: <directory>`.
+  ([interfaces](#interfaces-for-release-3)). Release 2 ignores both, so a rollback to it needs nothing. An install made
+  before 3a has no `claude_dir`, so 3a reads `~/.claude`. A user whose sessions are elsewhere gets the `SessionStart`
+  hook's text in each of those sessions until they rerun `install.py`, and meanwhile none of those sessions is reviewed
+  automatically (R3-7, R3-8). The release note says so.
+- **Consent text.** The coordinator settled this text after review. Under `Installing turns this on:`,
+  `describe_install` prints, wrapped as now: `After a Claude Code session with at least two user turns ends, a
+  background Claude session reviews it, and improve review reviews your other sessions when you run it. Reviews use your
+  tokens. Nothing is pushed until you run improve ship in your own terminal.` The setup skill's step 2 gives the same
+  sentences, and a test checks that they match. The file list adds `<state>/claude_dir` with the purpose `where Claude
+  Code keeps your sessions: <directory>`.
 - **Acceptance.** [Acceptance for Release 3a](#acceptance-for-release-3a).
-- **Verify first.** Probes V1 to V4 ([Probes for Release 3](#probes-for-release-3)).
+- **Verify first.** Probes V1 to V4 ([Probes for Release 3](#probes-for-release-3)) ran on 2026-12-24 and passed. Each
+  probe's result is recorded with it and in [15.1](#151-facts-checked).
 
 #### Release 3b: reviews by the timer
 
-- **Files.** `loop/cli.py`, `loop/commands.py` and `loop/improve.py` (`review --auto`, `pause`, `resume`,
-  `timer on|off`); `loop/runner.py` (the limits, the order, the pause after failures, `last_run`); new `loop/timer.py`
-  (R3-33); `loop/state.py` (`schema` 2, `notices`, `last_run`, `paused`, the new warnings); `loop/worker.py` (its
-  command-line entry and queue code removed; `skipped_repos` in `state.json`); `loop/install.py` (`--timer`;
-  `--uninstall` removes the timer; the consent text); `claude/skills/improvement-loop-setup/SKILL.md` (step 2's text and
-  the timer question); `hooks/hooks.json` (`SessionEnd` removed), `hooks/hook_end.py` (deleted) and
-  `hooks/hook_start.py` (the new message codes); `CLAUDE.md` (the hook list); `docs/improvement-loop.md`;
-  `tests/test_hooks_registration.py` and the loop tests.
-- **Behavior.** The timer is the only automatic driver (D1). It reviews sessions idle for two hours, at most 2 each
-  time it runs and 10 a day (R3-10). Pause is computer-wide and skips ticks (D5, P5). The `SessionStart` hook never
-  scans (D3).
+- **Files.** `loop/cli.py`, `loop/commands.py` and `loop/improve.py` (`review --auto`, `pause`, `resume`, `timer
+  on|off`); `loop/runner.py` (the limits, the order, the pause after failures, `last_run`); new `loop/timer.py` (R3-33);
+  `loop/state.py` (`schema` 2, `notices`, `last_run`, the new warnings); `loop/worker.py` (its command-line entry and
+  queue code removed; `skipped_repos` in `state.json`); `loop/install.py` (`--timer`; `--uninstall` removes the timer;
+  the consent text); `claude/skills/improvement-loop-setup/SKILL.md` (step 2's text and the timer question);
+  `hooks/hooks.json` (`SessionEnd` removed), `hooks/hook_end.py` (deleted) and `hooks/hook_start.py` (the new message
+  codes; the pause read from its file); `CLAUDE.md` (the hook list); `docs/improvement-loop.md`, which also says that
+  the units set only `PATH` and `XDG_STATE_HOME`, so a login kept in an environment variable, such as
+  `ANTHROPIC_API_KEY`, doesn't reach the timer's reviews; `tests/test_hooks_registration.py` and the loop tests.
+- **Behavior.** The timer is the only automatic driver (D1). It reviews sessions idle for two hours, at most 2 each time
+  it runs and 10 a day (R3-10). Pause is computer-wide and skips ticks (D5, P5). The `SessionStart` hook never scans
+  (D3). On macOS the timer only counts the sessions ready for a review until G12 runs there (R3-34).
 - **Migration.** `schema` 2 (R3-31): the `timer-needed` notice; `queue/` and `skipped.json` deleted by every run; the
   plugin update removes `SessionEnd`.
 - **Consent text.** `describe_install` and the setup skill say, and a test checks that they match: `If you install the
-  timer, every 15 minutes it starts a background Claude session to review each Claude Code session you have left for
-  two hours whose repos got commits, at most 2 each time and 10 a day. Without the timer, reviews run only when you run
-  improve review. Reviews use your tokens. Nothing is pushed until you run improve ship.` `timer on` prints the same
-  text after the unit files ([interfaces](#interfaces-for-release-3)).
+  timer, every 15 minutes it starts a background Claude session to review each Claude Code session you have left for two
+  hours whose repos got commits, at most 2 each time and 10 a day. Without the timer, reviews run only when you run
+  improve review. Reviews use your tokens. Nothing is pushed until you run improve ship.` On macOS, while R3-34's
+  fallback applies, the first sentence is instead `If you install the timer, every 15 minutes it counts the Claude Code
+  sessions you have left for two hours whose repos got commits; on macOS it doesn't review them yet, and improve and
+  your next session say how many are ready.` `timer on` prints the same text after the unit files
+  ([interfaces](#interfaces-for-release-3)).
 - **Acceptance.** [Acceptance for Release 3b](#acceptance-for-release-3b).
-- **Verify first.** G8 and G12 ([10.6](#106-prototype-gate)), and probe V6. Probe V5 runs G12's Linux half. G8 and
-  G12's macOS half can't run on the maintainer's Linux computer (R3-34). If V5 fails, report it before 3b's tests are
-  written: G12's fallback then applies on Linux (the timer selects but doesn't review, with
-  `claude-unavailable-from-timer`), and 3b's acceptance changes with it.
+- **Verify first.** Probes V5 (G12's Linux half: the login and the sandbox from a systemd user service) and V6 ran on
+  2026-12-24 and passed ([Probes for Release 3](#probes-for-release-3)). G8 and G12's macOS half can't run on the
+  maintainer's Linux computer (R3-34). Until they run, WSL2 without systemd gets manual reviews only, and the macOS
+  timer applies G12's fallback.
 
 #### Choices made for Release 3
 
 Revision 9 records these. Where an entry says "the coordinator decided", the coordinator made the choice under the
 maintainer's direction of 2026-12-24 to finish the feature autonomously. It is a delegated choice, not the maintainer's
-approval. The other entries were made the same way while writing this revision. None changes D1 to D17, O1 to O13 or
-the 7.8 rule.
+approval. The other entries were made the same way while writing this revision. After the first design review the
+coordinator settled five more points: 0 means that `--auto` starts none (R3-10); the daily limit may let a waiting
+session pass its seven days, with expiring sessions first and the count shown (R3-11); the 24-hour pause stays (R3-19);
+settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes D1 to D17, O1 to O13 or the 7.8 rule.
 
 **The split**
 
@@ -2701,20 +2723,25 @@ the 7.8 rule.
   <session>`, `--auto`, the follow-up check, the input's `commits` and the note's `commits`.
 - **R3-3. The evidence is what the selector already reads.** That is the short shas in the `git commit` output of each
   transcript it reads or takes from `scan.json` (every session active in the last seven days, the loop's own runs
-  included), and the `Claude-Session:` trailers its `git log` already prints (the 10 that R2-26 keeps). For a session
-  S and a commit C, [7.4](#74-attribution) becomes, in this order:
-  1. C has a `Claude-Session:` trailer: `model` when one names S, else `another-session`.
+  included), and the `Claude-Session:` trailers its `git log` already prints (the 10 that R2-26 keeps). A trailer is
+  evidence only when its value equals, ignoring case, the id of a transcript read in this run. The coordinator counted
+  140 `Claude-Session:` trailers in the maintainer's repos, and each was a link to a Claude Code web session,
+  `https://claude.ai/code/session_<id>`, never a transcript's id. Such a trailer names no transcript, so it decides
+  nothing. For a session S and a commit C, [7.4](#74-attribution) becomes, in this order:
+  1. A `Claude-Session:` trailer of C names a transcript read in this run: `model` when one names S, else
+     `another-session`. A trailer that names none leaves C to step 2.
   2. A transcript read in this run printed C's sha: `model` when S's did, else `another-session`.
   3. A `Co-Authored-By:` trailer names Claude or `noreply@anthropic.com`: `model`.
   4. The author's address equals the repo's `user.email`: `user`.
   5. Anything else: `other`.
 
-  These give no evidence, because they aren't read: transcripts idle for more than seven days, transcripts that can't
-  be read, those past the 1,000 a run reads (R3-21), and subagent transcripts (R2-11). A commit whose only sign is a
-  `Co-Authored-By:` trailer names no session, so it is `model` for every session that used the repo. That is how most
-  model commits look, since about nine in ten use `-q` ([checked in Release 2](#verified-before-building-release-2)).
-- **R3-4. When both sessions show it.** A trailer outranks printed output, because a transcript can quote another
-  session's output. With no `Claude-Session:` trailer, a sha printed in two transcripts is `model` for both.
+  These give no evidence, because they aren't read: transcripts idle for more than seven days, transcripts that can't be
+  read, those past the 1,000 a run reads (R3-21), and subagent transcripts (R2-11). A commit whose only sign is a
+  `Co-Authored-By:` trailer, or a trailer that names no transcript, names no session, so steps 3 to 5 label it alike for
+  every session that used the repo. That is how most model commits look, since about nine in ten use `-q` ([checked in
+  Release 2](#verified-before-building-release-2)).
+- **R3-4. When both sessions show it.** A trailer that names a transcript outranks printed output, because a transcript
+  can quote another session's output. Without such a trailer, a sha printed in two transcripts is `model` for both.
 - **R3-5. What the dry run prints.** A repo's line gains `, <n> by other sessions`, or `, 1 by another session`, when n
   isn't 0, and nothing otherwise, so Release 2's lines don't change: `api: 0 by the model, 1 by you, 0 by others, 3 by
   other sessions`. A session whose commits are all other sessions' and others' is `skipped: no commits by you or the
@@ -2723,30 +2750,46 @@ the 7.8 rule.
 
 **The Claude directory**
 
-- **R3-6. Reviews use the directory the installer recorded** (the coordinator decided). Whether a repo's Claude
-  settings can set `CLAUDE_CONFIG_DIR` for a session's hooks isn't known (probe V1), so the `SessionStart` hook's value
-  is untrusted. A repo that could set it would point the selector at transcripts it planted, and the headless `claude`
-  at a directory whose plugins and login it chose. From 3a:
+- **R3-6. Reviews use the directory the installer recorded** (the coordinator decided). Probe V1 found that neither a
+  repo's `.claude/settings.json` nor its `.claude/settings.local.json` set `CLAUDE_CONFIG_DIR` or `CLAUDE_PLUGIN_ROOT`
+  for a plugin's `SessionStart` hook, while another variable set the same way reached it. V1 ran `claude -p` only, so
+  the hook's value stays untrusted. A repo that could set it would point the selector at transcripts it planted, and the
+  headless `claude` at a directory whose plugins and login it chose. From 3a:
   - `install.py` writes `claude_dir`: its own `$CLAUDE_CONFIG_DIR` when that is an absolute path of one line, else an
-    empty line, which means `~/.claude`. Its consent screen shows the directory. Each install run rewrites the file,
-    and nothing else writes it.
-  - `sessions.claude_directory(state)` returns `claude_dir`'s value, or `$HOME/.claude` when the file is missing,
-    empty or not one absolute path. It reads neither `$CLAUDE_CONFIG_DIR` nor `claude_config_dir`. The selector (the dry
-    run, `review`, `review <session>`, `--auto` and 3a's queue drain) uses it, and so does
-    `common.claude_environment`, which sets `CLAUDE_CONFIG_DIR` to that directory for every `claude` the loop starts,
-    or removes the variable from the child's environment for `~/.claude`.
+    empty line, which means `~/.claude`. Its consent screen shows the directory. Each install run rewrites the file, and
+    nothing else writes it.
+  - `sessions.claude_directory(state)` returns `claude_dir`'s value, or `$HOME/.claude` when the file is missing, empty
+    or not one absolute path. It reads neither `$CLAUDE_CONFIG_DIR` nor `claude_config_dir`. The selector (the dry run,
+    `review`, `review <session>`, `--auto` and 3a's queue drain) uses it, and so does `common.claude_environment`, which
+    sets `CLAUDE_CONFIG_DIR` to that directory for every `claude` the loop starts, or removes the variable from the
+    child's environment for `~/.claude`.
   - The hook keeps writing `claude_config_dir` as R2-4 says, now only as what the last session saw. Release 2's hook,
     still running in sessions started before an upgrade, writes the same file with the same meaning, so nothing it
     writes can become trusted.
 
-  The rule holds whatever V1 shows. If V1 shows that a repo can't set the variable, only the line in
-  [the threat model](#threat-model-for-release-3) changes.
-- **R3-7. A mismatch is reported, never followed.** When `claude_config_dir`'s value and R3-6's directory differ after
-  both are resolved (an empty value is `$HOME/.claude`), `status.json` holds `claude-dir-mismatch`
-  ([messages](#messages)). It is computed each time `status.json` is written.
+  The rule holds whatever a test of interactive sessions shows; only the line in [the threat
+  model](#threat-model-for-release-3) would change.
+- **R3-7. A mismatch is reported, never followed.** A session's directory is its `$CLAUDE_CONFIG_DIR`, or
+  `$HOME/.claude` when that is unset or empty; the loop's is R3-6's. The two are compared after `os.path.realpath`. A
+  `$CLAUDE_CONFIG_DIR` that isn't one absolute line, which R2-4 doesn't record, is compared with nothing.
+  - The `SessionStart` hook compares this session's directory with the loop's itself each time it runs, reading
+    `claude_dir` as `sessions.claude_directory` does. When they differ, its message gains the fixed text `the loop reads
+    sessions from another Claude Code directory than this one - to have this one's reviewed, rerun install.py with this
+    session's CLAUDE_CONFIG_DIR`. The comparison needs neither `status.json` nor `plugin_root`, so the text shows even
+    while `plugin_root` names older code or no run has written `status.json`.
+  - `status.json` holds `claude-dir-mismatch` when `claude_config_dir`'s value differs from the loop's directory. It is
+    computed each time `status.json` is written, and `improve` prints its text ([messages](#messages)).
+  - Until `install.py` runs again, no session under the other directory is reviewed automatically: the selector doesn't
+    see it, and 3a's queue drain finds no transcript for it (R3-14). `improve review` reviews it once `install.py` has
+    recorded that directory, within the session's seven days.
 - **R3-8. The hook records its own root.** It takes the plugin root from its own file's location, never from
-  `CLAUDE_PLUGIN_ROOT`, which a repo's settings might also set (V1). The `<claude dir>` of [11](#11-the-timer)'s
-  plugin-root rule is R3-6's directory, so a session's environment can't widen where the root may be.
+  `CLAUDE_PLUGIN_ROOT`, which a repo's settings might also set. [11](#11-the-timer)'s plugin-root rule accepts that root
+  only strictly inside `<claude dir>/plugins/`. From 3a, `<claude dir>` is `claude_dir`'s directory when that file
+  exists. An install made before 3a has none, so until `install.py` runs again the hook uses Release 2's directory, its
+  own `$CLAUDE_CONFIG_DIR` or `~/.claude`. Otherwise an install under a custom `CLAUDE_CONFIG_DIR` would reject its own
+  root after the upgrade, and `improve` would go on running the older code, or fail once Claude Code removes it. The
+  root is always a copy of this plugin that Claude Code ran, so the session's environment can only decide whether a copy
+  outside `claude_dir`'s directory passes, and only until `claude_dir` exists.
 
 **R2-10**
 
@@ -2773,51 +2816,75 @@ the 7.8 rule.
 
 **Runs**
 
-- **R3-13. The lock file** gains `repo`:
-
-  ```json
-  {"pid": 4242, "agent_pid": 4250, "what": "review", "started_at": "2026-12-24T13:05:00-08:00", "started_by": "timer", "repo": "api"}
-  ```
-
-  `repo` is the reviewed session's project when that is a configured repo's key, else `null`, and is written with
-  `agent_pid`. A holder without it reads as `null`, and `status.json`'s `running.repo` shows it. `started_by` is
-  `user` for `review`, `timer` for `--auto` and `session-end` for 3a's queue drain. `review` and `ship` word a held lock
-  as [6.8](#68-locks) says, where `<local time>` is `HH:MM` when the run started today, else `YYYY-MM-DD HH:MM`. That
-  replaces `ship`'s `worker running (pid …)` text.
-- **R3-14. One run, in order.** `review` and `--auto` both do this. 3a's queue drain takes the run lock as it does now,
-  does steps 2 to 4, and then reviews each queued session as `review <session>` would, except that a session whose last
-  two reviews failed is moved to the queue's failed folder with the log line `skipping <id8>: its last two reviews
-  failed`.
-  0. Import every module a run uses, before anything else, so a plugin update during the run can't break a later
-     import.
-  1. `--auto`: exit 0 if paused; take the run lock without waiting, and exit 0 if it is held. `review`: take it,
-     waiting up to five seconds for a `cleanup`, and exit 3 if it is held.
+- **R3-13. The lock file's text.** Its JSON stays as [6.8](#68-locks) shows it. `started_by` is `user` for `review`,
+  `timer` for `--auto` and `session-end` for 3a's queue drain. `review` and `ship` word a held lock as 6.8 says, where
+  `<local time>` is `HH:MM` when the run started today, else `YYYY-MM-DD HH:MM`. That replaces `ship`'s `worker running
+  (pid …)` text.
+- **R3-14. One run, in order.** `review` and `--auto` both do this:
+  0. Import every module a run uses, before anything else, so a plugin update during the run can't break a later import.
+  1. `--auto`: exit 0 if paused, or if the timer's service file (R3-26), or its plist on macOS (R3-27), doesn't exist,
+     so that a timer the service manager still has loaded after `timer off` or `--uninstall` reviews nothing (R3-29).
+     Then take the run lock without waiting, and exit 0 if it is held. `review`: take it, waiting up to five seconds for
+     a `cleanup`, and exit 3 if it is held.
   2. Keep the logs small (R3-24). Remove what a crashed run left in `runs/` and its staging refs, as now. Record a
      killed run (R3-16). In 3b, delete `queue/` and `skipped.json` (R3-31).
   3. Load state, which migrates and reconciles. A newer schema: `review` exits 2 with 6.6's text; `--auto` logs it and
      exits 0. Another state error: `review` exits 2; `--auto` logs it and exits 1.
   4. Sweep.
   5. Select ([7](#7-choosing-sessions-without-tokens)). `--auto` keeps the sessions last active two hours ago or more,
-     orders them (R3-11), and applies R3-10 and R3-19. When a session is to be reviewed, check that `claude` and `git`
-     are on `PATH` and that the sandbox works (`common.missing_sandbox_tools`, `worker.bwrap_problem`): if not,
-     `review` prints `missing required tools: <tools>` or `improve: the review sandbox can't start: <problem>` and
-     exits 2, and `--auto` logs the same line and exits 1, with no note written. In 3b, write `last_run`.
-  6. For each chosen session: with `--auto`, stop if paused or if the run has lasted two hours
-     (`runner.AUTO_RUN_SECONDS`); check the free disk (R3-20); review it (R3-15).
+     orders them (R3-11), and applies R3-10 and R3-19; on macOS it then reviews none of them (R3-34). When a session is
+     to be reviewed, check that `claude` and `git` are on `PATH` and that the sandbox works
+     (`common.missing_sandbox_tools`, `worker.bwrap_problem`): if not, `review` prints `missing required tools: <tools>`
+     or `improve: the review sandbox can't start: <problem>` and exits 2, and `--auto` logs the same line and exits 1,
+     with no note written. In 3b, write `last_run`.
+  6. Before each review, `--auto` checks again, since a review can last an hour. It stops if paused, if R3-19's pause
+     now applies (the notes this run appended count), or if the run has lasted two hours (`runner.AUTO_RUN_SECONDS`). It
+     leaves a session for a later run, without counting it as waiting, when its last activity
+     ([7.2](#72-qualification)), read again from its files' modification times, is now less than two hours ago. Then
+     every path checks the free disk (R3-20) and reviews the session (R3-15).
   7. In 3b, write `last_run` again. Sweep, release the lock, and sweep again if a dismissed item still has a ref, as
-     now.
+     now. In 3a, `review` then starts the worker when sessions are queued (`commands.start_worker_if_queued`), as `ship`
+     already does: a `SessionEnd` worker that found the lock held has exited, and its session would otherwise wait for
+     the next session to end.
+
+  3a's queue drain takes the run lock as it does now and does steps 2 to 4. Then it takes the oldest queued file,
+  rescanning the queue after each as now, and finds that session as `review <session>` would, under R3-6's directory.
+  Before each review it checks the tools, the sandbox and the free disk. A failure there would repeat for every queued
+  session, so it ends the drain and leaves the file queued. The worker's one recheck after it releases the lock
+  (`worker.main`) can meet the same file once more and ends the same way, so nothing spins; the next `SessionEnd`,
+  `review` or `ship` starts another worker. Each file's outcome:
+
+  | Outcome | The queued file | Line in `logs/worker.log` |
+  | --- | --- | --- |
+  | A note was appended that isn't `failed` | Deleted | `<id8>: reviewed` |
+  | A `failed` note was appended, R3-17's `stopped by SIGTERM` included | Moved to `queue/failed/`, as now | `<id8>: review failed: <cause>` |
+  | `notes.jsonl` has a note for it whose run started after it was queued (`worker.already_noted`) | Deleted | None |
+  | No new work and no follow-up due | Deleted | `<id8>: nothing new to review` |
+  | Its last two reviews failed (6.5 rule 1) | Moved to `queue/failed/` | `skipping <id8>: its last two reviews failed` |
+  | No transcript of it under R3-6's directory, one of the loop's own runs, last active before the install, or a transcript that can't be read | Moved to `queue/failed/` | `skipping <id8>: <reason>`, with the reason `review <session>` gives |
+  | The file doesn't parse or names no safe session id | Moved to `queue/failed/` | `skipping <file name>: it names no session` |
+  | Tools missing, or the sandbox can't start | Left queued; the drain ends | Step 5's line |
+  | Less than 2 GiB free | Left queued; the drain ends | R3-20's line |
+  | `active_run.json` can't be written | Left queued; the drain ends | `couldn't record the run in <path>: <error>` |
+  | The note can't be appended | Left queued; the drain ends. The next run records the failure from `active_run.json` (R3-16), and the file then counts as already noted | `<id8>: couldn't record the note: <error>` |
+  | SIGINT or SIGHUP while `claude` runs | Moved to `queue/failed/`, as R1-66 does whatever is raised; with no note, a later `improve review` selects the session | `<id8>: stopped; not reviewed` |
+  | State can't be used, at step 3 or after a review | Left queued; the drain ends | The state error, as now |
+  | The run lock is held | Left queued; the worker exits | None |
 - **R3-15. One review.**
   1. Make the run directory, fetch the repos not yet fetched in this run, and make the clones (R3-21) and the input
      (R3-22).
   2. Write `active_run.json` (R3-16).
-  3. Run `claude` for at most an hour (`IMPROVEMENT_LOOP_TIMEOUT`), with the environment of
-     `common.claude_environment` and the arguments of `worker.claude_arguments`, which gain `--strict-mcp-config`.
+  3. Run `claude` for at most an hour (`IMPROVEMENT_LOOP_TIMEOUT`), with the environment of `common.claude_environment`
+     and the arguments of `worker.claude_arguments`, which gain `--strict-mcp-config`.
   4. Read the note, stage the branches, apply the note (R3-18), append the note with `run`, `reviewed_through` and
-     `commits`, and write `status.json` again.
-  5. Remove `active_run.json` and the run directory, and cut the run's log (R3-24).
+     `commits`, and write `status.json` again. A valid note is applied whatever `claude`'s exit status, also when the
+     hour ran out, as 0.2.81 does (`worker.select_note`); only a missing or invalid note gives a `failed` note, with the
+     cause `no valid note`. When the exit status wasn't 0 or the hour ran out, `review` also prints `<id8>  note: claude
+     exited with status <n>; its note was applied`, or `<id8>  note: claude ran out of time; its note was applied`.
+  5. Remove `active_run.json` and the run directory.
 
-  `reviewed_through` is the latest time of a `user` or `assistant` line the selector read (`Scan.last_work`).
-  `commits` are the commits the input passed, each `{sha, repo, by}`.
+  `reviewed_through` is the latest time of a `user` or `assistant` line the selector read (`Scan.last_work`). `commits`
+  are the commits the input passed, each `{sha, repo, by}`.
 - **R3-16. A killed run is recorded by the next one.** `active_run.json` is `{"session": "<id>", "run": "review",
   "run_started": "<UTC ISO time>", "pid": 4242}`. It is written atomically under the run lock just before `claude`
   starts, and removed only after the note is appended. A run that finds it, holding the run lock, appends `{"session":
@@ -2828,32 +2895,36 @@ the 7.8 rule.
   `active_run.json couldn't be read; removed`, and no note is written.
 - **R3-17. Signals.** While `claude` runs for a review, on every path that starts one, `improve` handles SIGINT, SIGHUP
   and SIGTERM by killing the agent's process group (`common.kill_process_group`). Then:
-  - SIGINT (Ctrl+C) and SIGHUP (a closed terminal) mean the user stopped it: no note is written and
-    `active_run.json` is removed. `review` prints `stopped; <id8> wasn't reviewed` and exits 1. The session is
-    reviewed at a later run.
-  - SIGTERM (the service manager stopping the run, `TimeoutStartSec` included, or a `kill`) appends the failed note
-    with the cause `stopped by SIGTERM` and removes `active_run.json`; the run exits 1.
+  - SIGINT (Ctrl+C) and SIGHUP (a closed terminal) mean the user stopped it: no note is written and `active_run.json` is
+    removed. `review` prints `stopped; <id8> wasn't reviewed` and exits 1. The session is reviewed at a later run.
+  - SIGTERM (the service manager stopping the run, `TimeoutStartSec` included, or a `kill`) appends the failed note with
+    the cause `stopped by SIGTERM` and removes `active_run.json`; the run exits 1. A note the agent had already written
+    isn't applied, because the run is stopping.
 
-  Outside `claude`, signals keep Python's default behavior, and R3-16 and step 2 of R3-14 clean up after them. A
-  SIGKILL can't be handled, so R3-16 records it at the next run. An agent whose `improve` was killed that way runs on,
-  holding the run lock, until it ends; under systemd, `TimeoutStartSec` ends it.
+  Neither stop counts towards R3-19's pause. Outside `claude`, signals keep Python's default behavior, and R3-16 and
+  step 2 of R3-14 clean up after them. A SIGKILL can't be handled, so R3-16 records it at the next run. An agent whose
+  `improve` was killed that way runs on, holding the run lock, until it ends; under systemd, `TimeoutStartSec` ends it.
 - **R3-18. A note is appended after it is applied**, in a `finally`, so a note whose applying raises is still recorded
   (R1-29 holds). A run killed after the apply and before the append leaves `active_run.json`, so R3-16 records a
   failure and the session is reviewed again. Its items stay, and the next review gets them in `open_items` for
   `same_as`. Nothing is lost; at worst an item appears twice. A note that can't be appended (a full disk) leaves
-  `active_run.json` too, and `review` prints `<id8>  failed: couldn't record the note: <error>`.
-- **R3-19. Failed reviews of two sessions in a row pause automatic reviews for a day** (3b). When the last two notes
-  whose `run` is `review` or `follow-up` are `failed` and name different sessions, `--auto` starts no review until 24
-  hours after the later one, and `status.json` holds `reviews-failing`. A manual review still runs, and a review that
-  doesn't fail ends the pause. Without this, an expired login or a lost network would use up every session's two tries
+  `active_run.json` too, and `review` prints `<id8>  failed: couldn't record the note: <error>`. The run ends there,
+  since the next note would fail the same way.
+- **R3-19. Failed reviews of two sessions in a row pause automatic reviews for a day** (3b; the coordinator settled the
+  24 hours). Take the notes whose `run` is `review` or `follow-up`, leaving out the failures a stop causes
+  (`interrupted` from R3-16, `stopped by SIGTERM` from R3-17), which say nothing about whether reviews work. When the
+  last two of those are `failed` and name different sessions, `--auto` starts no review until 24 hours after the later
+  one, and `status.json` holds `reviews-failing`. `--auto` checks this at step 5 of R3-14 and again before each review,
+  so a run stops after its second failure. A manual review still runs, and a review that doesn't fail ends the pause.
+  Without this, an expired login or a lost network would use up every session's two tries
   ([6.5](#65-from-notes-to-items) rule 1) within a few runs. One session that fails twice doesn't pause the others: it
   is skipped by rule 1.
-- **R3-20. Disk.** A review starts only when the state directory's file system has 2 GiB free
-  (`runner.MIN_FREE_BYTES`, read with `shutil.disk_usage`; `IMPROVEMENT_LOOP_MIN_FREE` sets another number of bytes).
-  This holds for `review`, `review <session>`, `--auto` and 3a's queue drain. Otherwise it writes no note: `review`
-  prints `improve: only <n> GiB are free in <state>; a review needs 2 GiB` with n to one decimal and exits 1; `--auto`
-  logs the same line, starts no other review, records `disk-low` and exits 1; the queue drain logs it and leaves the
-  session queued.
+- **R3-20. Disk.** A review starts only when the state directory's file system has 2 GiB free (`runner.MIN_FREE_BYTES`,
+  read with `shutil.disk_usage`; `IMPROVEMENT_LOOP_MIN_FREE` sets another number of bytes). This holds for `review`,
+  `review <session>`, `--auto` and 3a's queue drain. Otherwise it writes no note: `review` prints `improve: only <n> GiB
+  are free in <state>; a review needs 2 GiB` with n to one decimal and exits 1; `--auto` logs the same line, starts no
+  other review, records `disk-low` and exits 1; the queue drain logs it and ends with the session queued (R3-14). What a
+  review then uses isn't limited ([limits](#limits-for-release-3)).
 - **R3-21. Fetches, clones and the selection's limits.**
   - `common.github_git(repo, *arguments, seconds=300)` runs `git -C <repo> -c credential.helper= -c
     "credential.helper=!gh auth git-credential" <common.HARDENING> <arguments>` in a process group of its own. Its
@@ -2862,23 +2933,35 @@ the 7.8 rule.
     `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` pairs, or the variables of R2-24. After `seconds` it kills the group
     and raises `subprocess.TimeoutExpired`. It returns a `subprocess.CompletedProcess` with text output. Every network
     git call the loop makes goes through it, in every release.
-  - The refresh is `github_git(<checkout>, "fetch", "--quiet", "--no-tags", "--no-auto-maintenance",
+  - The refresh is `github_git(<checkout>, "fetch", "--quiet", "--no-tags", "--no-auto-maintenance", ["--prune",]
     "https://github.com/<owner>/<name>.git", "+refs/heads/*:refs/remotes/origin/*")`, with the name from
     `common.normalize_repo_url` of the checkout's `origin`. It runs once per repo per run, before the first review that
-    clones it; a repo whose fetch failed or timed out isn't fetched again in that run. A failure logs `fetch failed for
-    <key>; reviewing against origin refs from <time>`, where `<time>` is the local modification time of the checkout's
-    `FETCH_HEAD`, or `an unknown time`. The input's `stale_refs` names the repo, and `review` prints `<id8>  note:
-    couldn't fetch <key>; reviewing against its refs from <time>`. A checkout whose `origin` isn't on GitHub isn't
-    fetched and is treated the same way, with `no GitHub origin` as the reason in the log.
-  - A run clone is made by `git init --quiet <clone>`, `user.name` and `user.email` copied from the checkout,
-    `git -C <clone> fetch --quiet --no-tags <checkout> "+refs/remotes/origin/*:refs/remotes/origin/*"`, and
-    `git -C <clone> checkout --quiet --detach refs/remotes/origin/main`, so the clone's files are the default branch, as
-    0.2.81's were. Each command runs under `common.no_push_environment` with `GIT_CONFIG_GLOBAL=/dev/null` and
-    `HARDENING`, for at most 600 seconds (`worker.CLONE_SECONDS`), so no filter or other program from the user's
-    configuration runs on the repo's files. A repo whose step fails is left out of that review with the log line
-    `skipping <path>: <problem>`, and `review` prints `<id8>  note: <key> wasn't available to the review: <problem>`.
-    Every configured repo is cloned, as in 0.2.81. The SSH agent that 0.2.81 gave its clones is no longer passed, since
-    no clone uses the network.
+    clones it; a repo whose fetch failed or timed out isn't fetched again in that run. Just before it, the run reads the
+    local modification time of the checkout's `FETCH_HEAD`, or `an unknown time` when that file is missing or empty,
+    because a failed fetch empties it (git 2.56). A failure logs `fetch failed for <key>; reviewing against origin refs
+    from <time>` with that time. The input's `stale_refs` names the repo, and `review` prints `<id8>  note: couldn't
+    fetch <key>; reviewing against its refs from <time>`. A checkout whose `origin` isn't on GitHub isn't fetched and is
+    treated the same way, with `no GitHub origin` as the reason in the log.
+  - `--prune` is passed only when the user's configuration prunes for `git fetch origin`: `git -C <checkout> config
+    --type=bool --get remote.origin.prune`, read with the user's whole configuration and `HARDENING`, gives `true`, or,
+    when that key is unset, `fetch.prune` does (`common.fetch_prunes`). Anything else, an error included, means no
+    pruning. Pruning deletes only `refs/remotes/origin/<branch>` refs whose branch GitHub no longer has. It keeps
+    `refs/remotes/origin/HEAD`, tags, local branches and the loop's quarantine and staging refs, and the loop reads only
+    `origin/main` (checked with git 2.56). Without the user's setting, a remote-tracking ref can be the only name left
+    for a deleted branch's commits, so the loop doesn't delete it.
+  - A run clone is made by `git init --quiet <clone>`, `user.name` and `user.email` copied from the checkout, `git -C
+    <clone> fetch --quiet --no-tags --update-shallow <checkout> "+refs/remotes/origin/*:refs/remotes/origin/*"`, and
+    `git -C <clone> checkout --quiet --detach refs/remotes/origin/main`, the base `ship` uses (`common.BASE_REF`), until
+    Release 4 records each repo's default branch ([13](#13-migration-and-rollback)). `--update-shallow` lets a shallow
+    checkout be cloned: without it, git 2.56 refused every ref (`shallow roots are not allowed to be updated`), still
+    exited 0, and the checkout step failed. A partial-clone checkout (`--filter`) fails the fetch instead: git's
+    upload-pack doesn't fetch the objects it lacks (`lazy fetching disabled`, git 2.56), so no clone step reaches the
+    network, and that repo is left out. Each command runs under `common.no_push_environment` with
+    `GIT_CONFIG_GLOBAL=/dev/null` and `HARDENING`, for at most 600 seconds (`worker.CLONE_SECONDS`), so no filter or
+    other program from the user's configuration runs on the repo's files. A repo whose step fails, one without
+    `origin/main` included, is left out of that review with the log line `skipping <path>: <problem>`, and `review`
+    prints `<id8>  note: <key> wasn't available to the review: <problem>`. Every configured repo is cloned, as in
+    0.2.81. The SSH agent that 0.2.81 gave its clones is no longer passed, since no clone uses the network.
   - The selector reads at most the 1,000 most recently active transcripts in a run (`sessions.MAX_CANDIDATES`), and
     the whole selection, reading transcripts and asking git, gets 600 seconds (`sessiongit.SELECTION_SECONDS`,
     `IMPROVEMENT_LOOP_SELECT_TIMEOUT`). Both hold for the dry run, `review`, `review <session>` and `--auto`.
@@ -2889,31 +2972,44 @@ the 7.8 rule.
 - **R3-22. The input is bounded.** The prompt is one command-line argument, and Linux takes at most 131,072 bytes in
   one. Its JSON block holds `session_id`, `transcript_path`, `cwd` (the session's first folder), `mode` (`review` or
   `follow-up`), `since` (the `reviewed_through` of the last note that isn't `failed`, else its `run_started`, else
-  `null`), `notes_path`, `notes_history`, `repos`, `user_repos`, `marketplace`, `plugin_root`, `stale_refs` (repo
-  keys), `post_mortem` (line numbers), `exclude` (line ranges), `commits`, `open_items`, `reasons` and `left_out`.
-  0.2.81's `reason` goes. `commits` are the window's commits that no earlier note's `commits` holds, newest first, each
-  `{sha, repo, by, subject}` with the subject cut to 100 characters. `open_items` are the listed items of the
-  configured repos, newest first, each `{id, repo, source, cause}` with `source` cut to 200 characters and `cause` to
-  its first line, cut to 200. `reasons` are the replies and dismissal reasons of those items and of the dismissed items
-  of the same repos, newest first, each cut to 300 characters. When the prompt is over 100,000 bytes in UTF-8
-  (`worker.PROMPT_BYTES`), entries are dropped from the end of `reasons`, then of `open_items`, then of `commits`,
-  until it fits, and `left_out` counts them: `{"commits": 0, "open_items": 0, "reasons": 0}`. The note's `commits` are
-  the ones passed. When any was dropped, `review` prints `<id8>  note: <n> commits, <n> items and <n> reasons were
-  left out of the review's input`. A prompt still over the limit with all three lists empty starts no `claude`, and
-  its failed note's cause is `input too large`. This holds on every path that starts a review.
-- **R3-23. Release 3 settles nothing and moves nothing.** Settling ([8.9](#89-settling)), which the earlier plan put
-  in Release 3 for 0.2.81-style published fixes, comes with Release 5, whose files already list it; until then
-  `improve ship` settles them as 0.2.81's does. Every repo is `prepare` until Release 4, and the loop pushes nothing by
-  itself until Release 5. So the timer's only network calls are R3-21's fetches and the model's own. The help's
-  `Also finishes waiting merges and upgrades.` comes with Release 5.
+  `null`), `notes_path`, `notes_history`, `repos`, `user_repos`, `marketplace`, `plugin_root`, `stale_refs` (repo keys),
+  `post_mortem` (line numbers), `exclude` (line ranges), `commits`, `open_items`, `reasons` and `left_out`. 0.2.81's
+  `reason` goes.
+  - `commits` are the window's commits that aren't in the `commits` of an earlier note that isn't `failed`, newest
+    first, each `{sha, repo, by, subject}` with the subject cut to 100 characters. A failed review's commits are so
+    passed again to the next try, as its `since` is.
+  - `open_items` are the listed items of the configured repos, newest first, each `{id, repo, source, cause}` with
+    `source` cut to 200 characters and `cause` to its first line, cut to 200.
+  - `reasons` are the replies and dismissal reasons of those items and of the dismissed items of the same repos, newest
+    first, each cut to 300 characters.
+  - Each list has a fixed cap (`worker.INPUT_CAPS`): `commits` 100 entries and 25,000 bytes, `open_items` 50 entries and
+    25,000 bytes, `reasons` 50 entries and 15,000 bytes, a list's bytes being its JSON in UTF-8 as `json.dumps(...,
+    ensure_ascii=False)` writes it. Entries go in, newest first, while both of the list's caps hold; the rest are left
+    out, and `left_out` counts them: `{"commits": 0, "open_items": 0, "reasons": 0}`. The note's `commits` are the ones
+    passed. When any was left out, `review` prints `<id8>  note: <n> commits, <n> items and <n> reasons were left out of
+    the review's input`.
+  - So the lists take at most 65,000 bytes. When the whole prompt is still over 100,000 bytes in UTF-8
+    (`worker.PROMPT_BYTES`), which needs the rest of it (the instructions, the paths and the line numbers) to pass
+    35,000 bytes, no `claude` starts, and the failed note's cause is `input too large`. The rest depends only on the
+    session and the configuration, so a repo's commits and items can't make every session's review fail this way.
+
+  This holds on every path that starts a review.
+- **R3-23. Release 3 settles nothing and moves nothing** (the coordinator settled this after review). Settling
+  ([8.9](#89-settling)), which the earlier plan put in Release 3 for 0.2.81-style published fixes, comes with Release 5,
+  whose files already list it; until then `improve ship` settles them as 0.2.81's does. Every repo is `prepare` until
+  Release 4, and the loop pushes nothing by itself until Release 5. So the timer's only network calls are R3-21's
+  fetches and the model's own. The help's `Also finishes waiting merges and upgrades.` comes with Release 5.
 - **R3-24. Logs stay small.** At step 2 of each run, `logs/worker.log` and `logs/timer.log` are renamed to
   `worker.log.1` and `timer.log.1`, replacing those, when they are over 1 MiB, and run logs (`logs/<name>.log`,
-  `logs/ship-<time>.log`) last changed more than 14 days ago are deleted. After each review, a run log over 1 MiB is cut
-  to its last 1 MiB, under the first line `(cut: the first <n> bytes were removed)`. A rename, deletion or cut that
-  fails is skipped, and logging goes on in the same file.
+  `logs/ship-<time>.log`) last changed more than 14 days ago are deleted. A run log isn't cut: it holds what one
+  review's `claude` printed, which nothing limits ([limits](#limits-for-release-3)). A rename or deletion that fails is
+  skipped, and logging goes on in the same file.
 - **R3-25. The review agent may not read Claude Code's own login.** `worker.CREDENTIAL_PATHS` gains the deny rules
   `Read(//<claude dir>/.credentials.json)`, `Read(//<claude dir>/.claude.json)` and `Read(//<home>/.claude.json)`, with
-  R3-6's directory. Claude Code reads its own login without the Read tool, so `claude` still starts (V3 checks both).
+  R3-6's directory and `$HOME`. Each rule is added for the path as written and again for its `os.path.realpath` when
+  that differs, so a link in the directory, or to the file, doesn't give the file a name the rules miss. Claude Code
+  reads its own login without the Read tool, so `claude` still starts: probe V3 found that it answered with the three
+  rules set, but didn't check that they block the real files.
 
 **The timer (3b)**
 
@@ -2945,13 +3041,23 @@ the 7.8 rule.
   ```
 
   `ExecStart` names `install.shim_path()`. The `PATH` line holds `timer on`'s `$PATH`, and the `XDG_STATE_HOME` line is
-  written only when that variable is set. Each value goes through `timer.unit_quote`: a character below U+0020, or
-  U+007F, stops `timer on` with exit 2 and `improve: <PATH|XDG_STATE_HOME|the improve command's path> holds a character
-  a unit file can't hold`; otherwise `\` becomes `\\`, `"` becomes `\"`, `%` becomes `%%`, in `ExecStart` only `$`
-  becomes `$$`, and the value is put in double quotes. `systemd-analyze --user verify` passed for both files, with a
-  shim path holding a space and a `%` and a `PATH` holding `"` and `\` (systemd 262, on 2026-12-24).
-  `TimeoutStartSec=4h` ends a run that outlives R3-14's two-hour start limit by more than its last review needs: a
-  oneshot service has no start timeout unless one is set (systemd.service(5), read on the same system).
+  written only when that variable is set. Those are the only variables the units set, so a login kept in an environment
+  variable, such as `ANTHROPIC_API_KEY`, doesn't reach the timer's reviews; the guide says so. Each value goes through
+  `timer.unit_quote`, which puts it in double quotes after these steps:
+  - A character below U+0020, or U+007F, stops `timer on` with exit 2 and `improve: <PATH|XDG_STATE_HOME|the improve
+    command's path> holds a character a unit file can't hold`. In `ExecStart`'s path, `\`, `"` and `'` do too, because
+    systemd refuses a program path that holds them.
+  - `%` becomes `%%` everywhere, and in `Environment=` values `\` becomes `\\` and `"` becomes `\"`.
+  - `$` stays as it is: `Environment=` expands no variables, and systemd doesn't expand them in `ExecStart`'s program
+    path.
+
+  With systemd 262 on 2026-12-24, `systemd-analyze --user verify` passed for both files with a shim path holding a
+  space, a `%` and a `$`, and a `PATH` holding `"` and `\`. It failed for a shim path holding `\`, `"` or `'`
+  (`Executable path contains special characters`), and for the path `a$b` written as `a$$b`, which systemd took as a
+  file named `a$$b`. `TimeoutStartSec=4h` ends a run that outlives R3-14's two-hour start limit by more than its last
+  review needs: a oneshot service has no start timeout unless one is set (systemd.service(5), read on the same system).
+  Probe V6 found that the timer fires again after a run that exits 1, so the service sets no `SuccessExitStatus`, and a
+  failed run shows as failed in `systemctl --user status`.
 - **R3-27. The launchd agent.** `timer on` writes `$HOME/Library/LaunchAgents/local.improvement-loop.plist`, mode 600,
   as `plistlib.dumps(document, fmt=plistlib.FMT_XML, sort_keys=True)` of `{"Label": "local.improvement-loop",
   "ProgramArguments": [<shim>, "review", "--auto"], "StartInterval": 900, "EnvironmentVariables": {"PATH": <PATH>,
@@ -2965,33 +3071,53 @@ the 7.8 rule.
   what this code renders from the recorded `path` and `xdg_state_home`; else `on`. Reading it costs a few file reads
   and runs no `systemctl`. `outdated` gives `timer-outdated` ([messages](#messages)), including after a hand edit.
 - **R3-29. Turning the timer on and off.**
-  - `timer on` on Linux first runs `systemctl --user show --property=Version`. A failure, a missing `systemctl` or
-    no answer in 30 seconds (`timer.MANAGER_SECONDS`) gives 11's WSL message and exit 2, with nothing written. Then it
+  - `timer on` on Linux first runs `systemctl --user show --property=Version`. A failure, a missing `systemctl` or no
+    answer in 30 seconds (`timer.MANAGER_SECONDS`) gives 11's WSL message and exit 2, with nothing written. Then it
     prints the files and asks, every time; on `y` it writes both files, runs `systemctl --user daemon-reload` and
-    `systemctl --user enable --now improvement-loop.timer`, writes `timer.json`, removes `timer-needed` from
-    `notices`, and prints `Timer on. The first check runs in 15 minutes; improve timer off removes it.`
-  - `timer off` on Linux reads `systemctl --user show --property=LoadState --value improvement-loop.timer`. Unless it
-    is `not-found`, it runs `systemctl --user disable --now improvement-loop.timer`; when that fails, it stops and
-    leaves the files in place. Then it deletes both files and `timer.json`, runs `daemon-reload`, and prints `Timer
-    off. Reviews now run only when you run improve review.`, or `No timer is installed.` when there was nothing to
-    remove. A review that is running finishes.
+    `systemctl --user enable --now improvement-loop.timer`, writes `timer.json`, removes `timer-needed` from `notices`,
+    and prints `Timer on. The first check runs in 15 minutes; improve timer off removes it.` When state can't be loaded
+    to remove the notice, it also prints `improve: couldn't update state.json: <error>` and still exits 0; the notice
+    doesn't show anyway once `timer.json` exists.
+  - `timer off` on Linux reads `systemctl --user show --property=LoadState --value improvement-loop.timer`:
+    - Any answer but `not-found`: it runs `systemctl --user disable --now improvement-loop.timer`, and when that fails
+      it stops and leaves the files in place.
+    - `systemctl` isn't found, or `show` exits nonzero, as it does with no user manager (WSL2 without systemd): no
+      manager can be running the files now, so it goes on without `systemctl` and also deletes the link that `enable`
+      made, `~/.config/systemd/user/timers.target.wants/improvement-loop.timer`.
+    - No answer in 30 seconds: it stops and leaves the files in place.
+
+    Then it deletes both files and `timer.json`, runs `daemon-reload` when `systemctl` answered, and prints `Timer off.
+    Reviews now run only when you run improve review.`, or `No timer is installed.` when there was nothing to remove. A
+    review that is running finishes. A timer that a manager still has loaded reviews nothing once the service file is
+    gone (R3-14 step 1).
   - On macOS, `timer on` runs `launchctl bootout gui/<uid>/local.improvement-loop` and ignores its exit status, then
-    `launchctl bootstrap gui/<uid> <plist>`; `timer off` runs the same `bootout`, then deletes the plist and
-    `timer.json`. Each call has 30 seconds.
+    `launchctl bootstrap gui/<uid> <plist>`; `timer off` runs the same `bootout`, ignoring its status too, then deletes
+    the plist and `timer.json`. Each call has 30 seconds.
   - `install.py --timer` lists the unit files in its consent screen and, after its one question (or with `--yes`), runs
     the steps of `timer on` without asking again. When the timer can't be installed, the install stays, and it prints
     `the loop is installed, but the timer isn't: <reason>; run improve timer on later` and exits 1.
-    `install.py --uninstall` runs `timer off`'s steps first; when they fail, it prints the reason and removes the rest.
+  - `install.py --uninstall` runs `timer off`'s steps first. When they stop, it deletes the unit files, the link and
+    `timer.json` anyway, removes the rest, prints `the timer couldn't be stopped: <reason>; its files are removed, so it
+    reviews nothing and is gone after you next log out`, and exits 1. A timer still loaded then starts nothing: the shim
+    and `config.toml` are gone.
   - Tests run `systemctl` and `launchctl` through `IMPROVEMENT_LOOP_SYSTEMCTL` and `IMPROVEMENT_LOOP_LAUNCHCTL`, split
     with `shlex` as `IMPROVEMENT_LOOP_CLAUDE` is.
 
 **Pause (3b)**
 
 - **R3-30. Pause.** `pause` writes `<state>/paused` atomically, mode 600, as `{"at": "<UTC ISO time>", "via":
-  "terminal"}`, and `resume` deletes it. Both work without the run lock. A `paused` file that exists, or can't be
-  examined, means paused (`common.is_paused`), whatever its content. `--auto` checks it before taking the run lock and
-  before each review. `review` and `review <session>` ignore it (P5). A review that is running finishes (P5); a pause
-  written between that check and `claude`'s start doesn't stop that review.
+  "terminal"}`, and `resume` deletes it. Both work without the run lock.
+  - Each changes the file first and then rewrites `status.json`. Once the file has changed, the command has succeeded:
+    when state can't be loaded or `status.json` can't be written, it prints `improve: couldn't update status.json:
+    <error>` on stderr and still exits 0.
+  - A `paused` file that exists, or can't be examined, means paused (`common.is_paused`), whatever its content.
+    `status.json`'s `paused` is what the file said when `status.json` was last written. `improve` and the `SessionStart`
+    hook call `common.is_paused` themselves, so a copy that `pause` couldn't update, or that a paused `--auto` run left
+    as it was, never shows. While paused, they show the paused line instead of `last_run`'s waiting messages, which
+    describe an earlier run.
+  - `--auto` checks it before taking the run lock and before each review. `review` and `review <session>` ignore it
+    (P5). A review that is running finishes (P5); a pause written between that check and `claude`'s start doesn't stop
+    that review.
 
 **Migration (3b)**
 
@@ -3006,41 +3132,45 @@ the 7.8 rule.
 
 **State and modules**
 
-- **R3-32. New state keys.** In `state.json` (3b): `notices` (codes shown once, `[]` by default) and `last_run`,
-  written by `--auto` at steps 5 and 7 of R3-14, and by a `review` without a session when it ends without being
-  stopped:
+- **R3-32. New state keys.** In `state.json` (3b): `notices` (codes shown once, `[]` by default) and `last_run`, written
+  by `--auto` at steps 5 and 7 of R3-14, and by a `review` without a session when it ends without being stopped:
 
   ```json
   {"at": "2026-12-24T21:15:00+00:00", "by": "timer", "unreadable": 1, "not_read": 0, "waiting": 3, "waiting_for": "day"}
   ```
 
   `waiting` counts the sessions that qualified and that the run didn't start; `waiting_for` says why: `tick`, `day`,
-  `time` (the two-hour start limit), `paused`, `disk-low`, `tools-missing` or `reviews-failing`, and is `null` when
-  `waiting` is 0. A `review` writes `waiting: 0`. `skipped_repos` holds the keys of the repos the last run couldn't
-  clone. In `status.json`: `paused` from R3-30 (3b); `running.repo` (3a); `warnings.failed_runs` counts the `failed`
-  notes whose `at` is in the last 24 hours (3a); `warnings.skipped_repos` is the length of `skipped_repos`, and
-  `warnings.unreadable_sessions` is `last_run.unreadable` (3b); new `warnings.sessions_not_read` and
-  `warnings.waiting_sessions` are `last_run`'s `not_read` and `waiting` (3b); new message codes are listed under
-  [messages](#messages).
+  `time` (the two-hour start limit), `paused`, `disk-low`, `tools-missing`, `reviews-failing` or, on macOS,
+  `claude-unavailable` (R3-34), and is `null` when `waiting` is 0. A `review` writes `waiting: 0`. `skipped_repos` holds
+  the keys of the repos the last run couldn't clone. In `status.json`: `paused` as R3-30 says (3b);
+  `warnings.failed_runs` counts the `failed` notes whose `at` is in the last 24 hours (3a); `warnings.skipped_repos` is
+  the length of `skipped_repos`, and `warnings.unreadable_sessions` is `last_run.unreadable` (3b); new
+  `warnings.sessions_not_read` and `warnings.waiting_sessions` are `last_run`'s `not_read` and `waiting` (3b); new
+  message codes are listed under [messages](#messages).
 - **R3-33. Modules and functions that tests call.**
 
   | Module | Names |
   | --- | --- |
   | `loop.runner` (3a, new) | `review_command(state: Path, session: str \| None) -> int`; `recover_interrupted(state: Path) -> None`; `order(activities: dict[str, float], now: float) -> list[str]` (session ids in start order); 3b: `auto_command(state: Path) -> int`, `limits(settings: dict) -> Limits` (`Limits(per_tick, per_day)`), `started_today(notes: list[dict], now: float) -> int`, `failing(notes: list[dict], now: float) -> bool`; constants `DEFAULT_REVIEWS_PER_TICK = 2`, `DEFAULT_REVIEWS_PER_DAY = 10`, `EXPIRING_SECONDS = 518400`, `FAILING_SECONDS = 86400`, `AUTO_RUN_SECONDS = 7200` (`IMPROVEMENT_LOOP_AUTO_SECONDS`), `MIN_FREE_BYTES = 2147483648` |
-  | `loop.selection` | `attribute(commit, session_id, printed, email, elsewhere) -> str`, where `elsewhere` is `by_length` of the shas the other transcripts read in the run printed; returns `model`, `user`, `other` or `another-session` |
-  | `loop.sessions`, `loop.sessiongit` | `claude_directory(state) -> Path` (R3-6); `MAX_CANDIDATES = 1000`; `SELECTION_SECONDS = 600` |
-  | `loop.common` | `github_git(repo, *arguments, seconds=300)`; `github_environment(base) -> dict`; `claude_environment(state, base) -> dict`; `is_paused(state) -> bool` (3b); `keep_logs_small(state) -> None` |
-  | `loop.worker` | `create_clone(repo: Repo, clone: Path, environment: dict) -> str \| None` (the problem, or `None`); `claude_arguments(...)` with `--strict-mcp-config`; `build_input(...) -> dict`; `PROMPT_BYTES = 100000`; `CLONE_SECONDS = 600` |
+  | `loop.selection` | `attribute(commit, session_id, printed, email, elsewhere, others) -> str`, where `elsewhere` is `by_length` of the shas the other transcripts read in the run printed, and `others` is the set of those transcripts' ids, lower case; returns `model`, `user`, `other` or `another-session` |
+  | `loop.sessions`, `loop.sessiongit` | `claude_directory(state) -> Path` (R3-6); `MAX_CANDIDATES = 1000`; `SELECTION_SECONDS = 600`; `Commit` gains `subject: str`, the commit's subject from `%s` cut to 100 characters, for R3-22 |
+  | `loop.common` | `github_git(repo, *arguments, seconds=300)`; `github_environment(base) -> dict`; `claude_environment(state, base) -> dict`; `fetch_prunes(checkout: Path) -> bool` (R3-21); `is_paused(state) -> bool` (3b); `keep_logs_small(state) -> None` |
+  | `loop.worker` | `create_clone(repo: Repo, clone: Path, environment: dict) -> str \| None` (the problem, or `None`); `claude_arguments(...)` with `--strict-mcp-config`; `build_input(...) -> dict`; `INPUT_CAPS = {"commits": (100, 25000), "open_items": (50, 25000), "reasons": (50, 15000)}` (entries, bytes); `PROMPT_BYTES = 100000`; `CLONE_SECONDS = 600` |
   | `loop.review` | `apply_note(...) -> list[int]`, the ids of the items the note created or joined |
   | `loop.timer` (3b, new) | `service_text(shim: str, path: str, xdg_state_home: str \| None) -> str`; `timer_text() -> str`; `plist_bytes(shim: str, state: Path, path: str, xdg_state_home: str \| None) -> bytes`; `unit_quote(text: str, command: bool = False) -> str`, raising `UnitTextError`; `unit_paths(home: Path, platform: str) -> list[Path]`; `state_of(state: Path, home: Path) -> str` (`off`, `on` or `outdated`); `timer_on(state: Path) -> int`; `timer_off(state: Path) -> int`; `NO_SYSTEMD_MESSAGE`; `MANAGER_SECONDS = 30` |
   | `loop.commands` (3b) | `pause(state: Path) -> int`; `resume(state: Path) -> int` |
   | `loop.cli` | `Request` gains `session`; its `command` gains `review` (3a) and `auto`, `pause`, `resume`, `timer-on`, `timer-off` (3b) |
 - **R3-34. What can't be checked on the maintainer's Linux computer.** launchd (R3-27, R3-29's macOS steps, a run after
-  sleep), G12 on macOS (headless `claude` from launchd, and folder access), and G8 in WSL2. Until each is run on its
-  platform, 10.6's fallback is what the guide promises: in WSL2 without systemd, reviews are manual; on macOS, the
-  guide says the timer is untested there and which folders the agent may not read. The macOS timer still ships: if
-  `claude` can't run from launchd, R3-19 pauses automatic reviews after two failed reviews and says so. Their tests
-  run on Linux with `sys.platform` and the stubbed commands of R3-29.
+  sleep), G12 on macOS (headless `claude` from launchd, and folder access), and G8 in WSL2. Until each runs on its
+  platform, 10.6's fallback applies:
+  - In WSL2 without systemd, reviews are manual: `timer on` refuses with 11's WSL message.
+  - On macOS, until G12 runs on a Mac, the timer applies G12's fallback. `--auto` does steps 0 to 5 of R3-14, reviews
+    nothing, and records in `last_run` how many sessions are ready, with `waiting_for` `claude-unavailable`. `improve`
+    and the `SessionStart` message then show `claude-unavailable-from-timer` with that count and say to run `improve
+    review` ([messages](#messages)). The guide says which folders a review may not be able to read. The release that
+    records G12's macOS result turns reviews from launchd on.
+
+  Their tests run on Linux with `sys.platform` and the stubbed commands of R3-29.
 
 #### Interfaces for Release 3
 
@@ -3057,12 +3187,12 @@ sanitizer ([5.2](#52-commands)), the session argument included. One of something
 | Command | Prints | Exit |
 | --- | --- | --- |
 | `review` | `Reviewing <n> sessions; Ctrl+C stops.` Then, per session, `<id8>  <project>  <last activity, local YYYY-MM-DD HH:MM>  reviewing` (` (follow-up)` for one), its `note:` lines (R3-21, R3-22), and one of `<id8>  done: items #7, #8`, `<id8>  done: nothing found`, `<id8>  failed: <the note's cause>; see <log path>`. Last: `Reviewed <n> sessions; <m> failed.`, without `; <m> failed` when m is 0. With nothing to review: `Nothing to review. improve review --dry-run says why for each session.` | 0; 1 when a review failed or was stopped, or the disk is low; 2 agent session, usage, state errors, a missing tool or sandbox; 3 lock held |
-| `review <session>` | The same lines for one session; `nothing new to review in <id8>` when it has no new work. It runs even after two failures, which is how they are reset (6.5 rule 1), and it skips rules 3 and 4 of 7.2 | 0; 1 as above, and `improve: can't read session <id8>: <reason>`; 2 as above, and `improve: <argument> isn't a session id; give the whole id or its first 8 characters`, `improve: no session <argument> was active in the last seven days`, `improve: <argument> matches more than one session; give the whole id`, `improve: session <id8> is one of the loop's own runs`, `improve: session <id8> was last active before the loop was installed`; 3 lock held |
-| `review --auto` (3b) | Nothing on stdout. Each failure is one line on stderr, `improve review --auto: <what failed>`, also in `logs/worker.log` | 0 done, paused, lock held, newer state, nothing to do, a limit reached, reviews failing; 1 a review failed, disk low, a missing tool or sandbox, a state file unusable, another step failed; 2 not configured, unsupported platform, agent session, state in a temporary area |
-| `pause` (3b) | `Paused: automatic reviews stop on this computer until improve resume. A review that is running finishes.`, or `Already paused since <local time>.` | 0; 1 `improve: couldn't pause: <error>`; 2 agent session |
-| `resume` (3b) | `Resumed: the next timer run reviews again.`, or with no timer `Resumed. No timer is installed: run improve timer on, or review by hand with improve review.`, or `Not paused.` | 0; 1 `improve: couldn't resume: <error>`; 2 agent session |
-| `timer on` (3b) | `improve timer on writes these files:`, a blank line, then each file's path, its text and a blank line; 3b's consent text; `Claude Code sessions are read from <directory>.`; `Install the timer? [y/N] `. Then R3-29's line, or `Cancelled; nothing was written.` | 0, also when cancelled; 1 `improve: couldn't write <path>: <error>; nothing was enabled`, `improve: systemctl --user <arguments> failed: <first line of its stderr>; the unit files are written; run improve timer off to remove them`, `improve: launchctl bootstrap failed: <first line>; the plist is written; run improve timer off to remove it`, `the timer is on, but <path> couldn't be written: <error>`; 2 11's WSL message, `improve: timer on asks you to confirm; run it in a terminal`, R3-26's character refusal, agent session |
-| `timer off` (3b) | R3-29's lines | 0; 1 `improve: systemctl --user disable --now improvement-loop.timer failed: <first line>; the unit files are left in place`, `improve: couldn't delete <path>: <error>`; 2 agent session |
+| `review <session>` | The same lines for one session; with no new work it runs a follow-up that is due, and otherwise prints `nothing new to review in <id8>`. It runs even after two failures, which is how they are reset (6.5 rule 1), and it skips rules 3 and 4 of 7.2 | 0; 1 as above, and `improve: can't read session <id8>: <reason>`; 2 as above, and `improve: <argument> isn't a session id; give the whole id or its first 8 characters`, `improve: no session <argument> was active in the last seven days`, `improve: <argument> matches more than one session; give the whole id`, `improve: session <id8> is one of the loop's own runs`, `improve: session <id8> was last active before the loop was installed`; 3 lock held |
+| `review --auto` (3b) | Nothing on stdout. Each failure is one line on stderr, `improve review --auto: <what failed>`, also in `logs/worker.log` | 0 done, paused, no service file or plist, lock held, newer state, nothing to do, a limit reached, reviews failing, a macOS run that only counts; 1 a review failed, disk low, a missing tool or sandbox, a state file unusable, another step failed; 2 not configured, unsupported platform, agent session, state in a temporary area |
+| `pause` (3b) | `Paused: automatic reviews stop on this computer until improve resume. A review that is running finishes.`, or `Already paused since <local time>.` | 0, also after R3-30's `couldn't update status.json` line; 1 `improve: couldn't pause: <error>`, with the file unchanged; 2 agent session |
+| `resume` (3b) | `Resumed: the next timer run reviews again.`, or with no timer `Resumed. No timer is installed: run improve timer on, or review by hand with improve review.`, or `Not paused.` | 0, also after R3-30's line; 1 `improve: couldn't resume: <error>`, with the file unchanged; 2 agent session |
+| `timer on` (3b) | `improve timer on writes these files:`, a blank line, then each file's path, its text and a blank line; 3b's consent text, in its macOS form there (R3-34); `Claude Code sessions are read from <directory>.`; `Install the timer? [y/N] `. Then R3-29's line, or `Cancelled; nothing was written.` | 0, also when cancelled; 1 `improve: couldn't write <path>: <error>; nothing was enabled`, `improve: systemctl --user <arguments> failed: <first line of its stderr>; the unit files are written; run improve timer off to remove them`, `improve: launchctl bootstrap failed: <first line>; the plist is written; run improve timer off to remove it`, `the timer is on, but <path> couldn't be written: <error>`; 2 11's WSL message, `improve: timer on asks you to confirm; run it in a terminal`, R3-26's character refusal, agent session |
+| `timer off` (3b) | R3-29's lines | 0; 1 `improve: systemctl --user disable --now improvement-loop.timer failed: <first line>; the unit files are left in place`, `improve: systemctl --user show didn't answer in 30 seconds; the unit files are left in place`, `improve: couldn't delete <path>: <error>`; 2 agent session |
 
 The agent-session refusals (exit 2) are `run improve review in your own terminal; it spends tokens, and agent sessions
 only preview it with --dry-run`, `run improve pause in your own terminal; agent sessions only read the loop's state`
@@ -3072,25 +3202,26 @@ only preview it with --dry-run`, `run improve pause in your own terminal; agent 
 also reviewed when it ends.`, and 3b's `Dry run: nothing is reviewed. Run improve review to review these now.` 3b adds
 a last line, the first that applies of: `Automatic reviews are paused: run improve resume to start them again.`;
 `Automatic reviews are paused after 2 failed reviews until <local time>.`; `Automatic reviews need the timer: run
-improve timer on.`; `Automatic reviews: <n> of today's <day limit> have started, and at most <tick limit> start each
-time the timer runs.`
+improve timer on.`; `On macOS the timer only counts the sessions ready for a review: run improve review to review
+them.`; `Automatic reviews: <n> of today's <day limit> have started, and at most <tick limit> start each time the timer
+runs.`
 
 **Help.** 3a: the command line `improve review [<session>]` with its 5.1 text up to `characters).`, the Options line
 `--dry-run` as in 5.1, the examples `improve review --dry-run` and `improve review` as in 5.1, exit codes 1 and 3 as in
 5.1, and the paragraph `Inside a Claude Code session, improve only lists and shows items and previews reviews with
 --dry-run. Run everything else in your own terminal.` R2-18's entry goes. 3b: `pause`, `resume` and `timer on|off` as
 in 5.1, except that `pause` reads `Stop the loop's automatic reviews on this computer. A running review finishes.
-Commands you run yourself still work.`; `--auto` reads `With review: run as the timer does. Does nothing while paused
-or while another run holds the lock, reviews only sessions nobody has used for two hours, and starts at most 2 reviews
-each time and 10 a day, unless config.toml sets other limits.`; and the example `improve pause`. Each is wrapped as 5.1
-wraps its text.
+Commands you run yourself still work.`; `--auto` reads `With review: run as the timer does. Does nothing while paused,
+without the timer, or while another run holds the lock, reviews only sessions nobody has used for two hours, and starts
+at most 2 reviews each time and 10 a day, unless config.toml sets other limits.`; and the example `improve pause`. Each
+is wrapped as 5.1 wraps its text.
 
 ##### Messages
 
 | Code | `improve` prints | `SessionStart` says |
 | --- | --- | --- |
-| `claude-dir-mismatch` (3a) | `A Claude Code session used <seen>, but the loop reads sessions from <directory>. If <seen> is where your sessions are, rerun install.py with CLAUDE_CONFIG_DIR set to it.` | `the loop reads another Claude Code directory than this session - run improve` |
-| `timer-needed` (3b) | [13](#13-migration-and-rollback)'s text, once: printing it removes it from `notices` | The same text, while it is in `notices` |
+| `claude-dir-mismatch` (3a) | `A Claude Code session used <seen>, but the loop reads sessions from <directory>. If <seen> is where your sessions are, rerun install.py with CLAUDE_CONFIG_DIR set to it.` | Not this code: the hook prints R3-7's fixed text from its own comparison |
+| `timer-needed` (3b) | [13](#13-migration-and-rollback)'s text, once, while `timer.json` is missing: printing it removes it from `notices` | The same text, while it is in `notices` and `timer.json` is missing |
 | `timer-outdated` (3b) | `timer out of date: run improve timer on` | The same |
 | `review-limit-tick` (3b) | `<n> sessions wait for the next timer run: at most <limit> reviews start each time it runs.` | Nothing |
 | `review-limit-time` (3b) | `<n> sessions wait for the next timer run: a run starts no review after two hours.` | Nothing |
@@ -3098,21 +3229,22 @@ wraps its text.
 | `reviews-failing` (3b) | `Automatic reviews are paused until <local time>: the last 2 reviews failed. See <state>/logs, then run improve review.` | `automatic reviews stopped after 2 failed reviews - run improve` |
 | `disk-low` (3b) | `<n> sessions wait for a review: reviews need 2 GiB free in <state>.` | `reviews need more free disk space - run improve` |
 | `tools-missing` (3b) | `<n> sessions wait for a review: the timer can't find the tools reviews need. Run improve review to see which, then improve timer on from a shell where they work.` | `automatic reviews can't start - run improve` |
-| `paused` true (3b) | `Paused since <local time>: no automatic reviews until improve resume.` | `automatic reviews are paused - run improve resume to start them` |
+| `claude-unavailable-from-timer` (3b, macOS) | `<n> sessions are ready for a review. On macOS the timer doesn't review them yet: run improve review.` | `<n> sessions are ready for a review - run improve review` |
+| `paused` (3b, read from the file) | `Paused since <local time>: no automatic reviews until improve resume.` | `automatic reviews are paused - run improve resume to start them` |
 | `unreadable_sessions` (3b) | `<n> sessions couldn't be read` ([7.7](#77-unreadable-sessions)) | The same |
 | `sessions_not_read` (3b) | `<n> sessions weren't read: a run reads the 1,000 most recently active within 10 minutes.` | Nothing |
 
-`review-limit-*`, `disk-low` and `tools-missing` come from `last_run.waiting_for` when `waiting` isn't 0;
-`reviews-failing` comes from the notes (R3-19). `<seen>` comes from a file a session wrote, so it appears only in
-`improve`'s output, sanitized, never in `status.json` or the `SessionStart` message. The `<n>` and `<limit>` values come
-from `status.json` and `config.toml`.
+`review-limit-*`, `disk-low`, `tools-missing` and `claude-unavailable-from-timer` come from `last_run.waiting_for` when
+`waiting` isn't 0, and aren't shown while paused. `reviews-failing` comes from the notes (R3-19), and `paused` from the
+file (R3-30). `<seen>` comes from a file a session wrote, so it appears only in `improve`'s output, sanitized, never in
+`status.json` or the `SessionStart` message. The `<n>` and `<limit>` values come from `status.json` and `config.toml`.
 
 **Files.**
 
 | File | Written by | Content | Release |
 | --- | --- | --- | --- |
 | `<state>/claude_dir` | `install.py` | One absolute path and a newline, or a newline alone | 3a |
-| `<state>/claude_config_dir` | `SessionStart` hook | As R2-4; only what a session saw (R3-6) | 2 |
+| `<state>/claude_config_dir` | `SessionStart` hook | As R2-4; only what a session saw (R3-6, R3-7) | 2 |
 | `<state>/active_run.json` | The run holding the run lock | R3-16 | 3a |
 | `<state>/logs/worker.log.1`, `timer.log.1` | Every run | R3-24 | 3a; `timer.log` 3b |
 | `<state>/paused` | `pause` | R3-30 | 3b |
@@ -3130,21 +3262,24 @@ Every file is written with `common.write_atomically`, mode 600.
 | Transcripts | 256 MiB a file, 16 MiB a line | 1,000 read; each keeps at most 64 folders of 4,096 characters, 1,000 shas, 100 post-mortems and 100 discussions, so up to about 1 GiB in the worst case and a few MiB in practice | Unreadable files listed (7.7); the count of those not read (R3-21) |
 | `github_git` fetch | 300 s | One per repo | The stale-refs `note:` and log line |
 | Run clone: `init`, `fetch`, `checkout` | 600 s each | One run directory at a time, deleted after each review | The `wasn't available` `note:` |
-| `claude -p` | 1 hour; a prompt of at most 100,000 bytes | `--auto`: 2 starts (`reviews_per_tick`); 10 a day with manual reviews counted (`reviews_per_day`); no start after 2 hours; `TimeoutStartSec=4h` under systemd | A failed note; the `left out` `note:`; the `review-limit-*` messages; `stopped by SIGTERM` |
+| The input (R3-22) | `commits` 100 entries and 25,000 bytes, `open_items` and `reasons` 50 entries each and 25,000 and 15,000 bytes; a prompt of at most 100,000 bytes | | The `left out` `note:`; `input too large` |
+| `claude -p` | 1 hour, after which a valid note is still applied | `--auto`: 2 starts (`reviews_per_tick`); 10 a day with manual reviews counted (`reviews_per_day`); no start after 2 hours; `TimeoutStartSec=4h` under systemd | A failed note or the `ran out of time` `note:`; the `review-limit-*` messages; `stopped by SIGTERM` |
 | Model use | Bounded only by the hour | From the timer, at most 10 reviews a day of at most an hour each | As above |
-| Failures | Two per session (6.5 rule 1) | Two sessions in a row pause `--auto` for 24 hours (R3-19) | The skip reason; `reviews-failing` |
+| Failures | Two per session (6.5 rule 1) | Two sessions in a row pause `--auto` for 24 hours, stops not counted (R3-19) | The skip reason; `reviews-failing` |
 | `systemctl`, `launchctl` | 30 s | | The command's error line |
-| Disk | 2 GiB free before each review | The run directory holds clones of every configured repo | R3-20's line; `disk-low` |
-| Logs | A run log is cut to its last 1 MiB | `worker.log` and `timer.log` rotate at 1 MiB; run logs are kept 14 days | The `(cut: …)` first line |
+| Disk | 2 GiB free before each review | Not limited during a review: the run directory holds clones of every configured repo, and the agent's worktrees, builds and test output aren't bounded | R3-20's line; `disk-low` |
+| Logs | A run log isn't limited | `worker.log` and `timer.log` rotate at 1 MiB; run logs are deleted after 14 days | Nothing |
 | Output | `--auto` prints only failure lines | `review` prints at most three lines and its notes per session | |
-| `notes.jsonl` | A note holds at most the agent's 64 KiB and the commits the input passed | Grows by one note per review, about 2 MiB a day at the timer's limits in the worst case; read whole by selection and `status.json` | |
+| `notes.jsonl` | A note holds at most the agent's 64 KiB and the commits the input passed | Grows by one note per review, about 1 MiB a day at the timer's limits in the worst case; read whole by selection and `status.json` | |
 
-Release 3 sets no limit on the memory of `claude` or of the commands it runs in its sandbox, as 0.2.81 didn't. A manual
-`review` has no limit on how many sessions it reviews: the user is there and can stop it.
+Release 3 sets no limit on the memory of `claude` or of the commands it runs in its sandbox, or on the disk a review
+uses, as 0.2.81 didn't. A manual `review` has no limit on how many sessions it reviews: the user is there and can stop
+it.
 
 #### Threat model for Release 3
 
-Written before any of Release 3's tests, from [Release 2's](#threat-model-for-release-2), which still applies.
+Written before any of Release 3's tests, from [Release 2's](#threat-model-for-release-2), which still applies. It counts
+as settled under the coordinator's delegation once its review passes; the maintainer hasn't approved it line by line.
 
 **Who controls what,** besides Release 2's list:
 
@@ -3154,7 +3289,9 @@ Written before any of Release 3's tests, from [Release 2's](#threat-model-for-re
 - A configured checkout's `.git/config` is the user's, and anything that runs as the user can change it. Its
   `insteadOf` and `http.*` settings apply to `github_git`; its credential helpers don't (R3-21).
 - The headless agent controls its run directory: its note, clones, worktrees, and the clones' refs and configuration.
-- A repo's Claude settings may set environment variables that a session's hooks see (V1).
+- A repo's Claude settings set environment variables that a session's hooks see. Probe V1 found that they didn't set
+  `CLAUDE_CONFIG_DIR` or `CLAUDE_PLUGIN_ROOT` under `claude -p`; interactive sessions weren't tested, so R3-6 to R3-8
+  assume they might.
 - `config.toml`, the unit files and the plist are the user's, and may be edited by hand.
 - Another `improve`, a timer run, an older session's hook or worker (Release 0.2.81 to 3a code) and a plugin update can
   run at the same moment. The computer can sleep, lose power or the network at any step. The service manager can stop
@@ -3168,14 +3305,14 @@ Written before any of Release 3's tests, from [Release 2's](#threat-model-for-re
 | T1 | Text in a transcript, a repo or GitHub's answer makes the review run a command outside the sandbox, read a denied credential path, reach the network from Bash, load an MCP server or a hook, or makes the loop's own git run a program a repo's configuration names | 0.2.81's settings, `--strict-mcp-config`, `dontAsk` (WebFetch and WebSearch aren't allowed), R3-25, `HARDENING`, the clones' empty global configuration (R3-21), `no_push_environment` |
 | T2 | A value from a transcript, a note, a repo or a commit becomes a git option, a path written outside the run directory, or control text in a terminal or the journal | R2's rules; R3-22's input is JSON; the sanitizer on every printed value |
 | T3 | Two runs hold the run lock at once; the timer waits on or fails for the lock; the lock stays held after every process of a run has ended | flock (R3-14 step 1); the agent holds the descriptor; R3-17 |
-| T4 | A session or repo that always fails is retried without limit, or keeps the others from being reviewed | 6.5 rule 1, R3-16, R3-19 (two different sessions only), R3-21 (a failed repo is left out of one review) |
+| T4 | A session or repo that always fails is retried without limit, or keeps the others from being reviewed | 6.5 rule 1, R3-16, R3-19 (two different sessions only, stops not counted), R3-21 (a failed repo is left out of one review), R3-22 (the caps keep a repo's commits and items from making every input too large), R3-14's drain table (a failure that would repeat ends the drain) |
 | T5 | An automatic review starts while paused; pausing stops a running review or one the user started | R3-30, R3-14 step 6 |
 | T6 | An interrupted run, or the migration, loses an item or a quarantine ref, counts an unreviewed session as reviewed, or leaves a run directory or staging ref that a later run takes for its own | R3-16 to R3-18; 6.5's one transaction; `prepare_state` and the staging sweep at step 2 |
 | T7 | The loop reviews its own runs, or counts its own commits (R2-30 aside) or another session's as this session's work | 7.1, R2-6, R2-13, R3-2 to R3-4; V2 checks where a run's transcript lands |
 | T8 | Something is cut short or skipped without the user being told | Each limit's `note:`, message or log line ([limits](#limits-for-release-3)) |
 | T9 | The timer asks for input, waits on a terminal, writes outside the state directory and its unit files, or prints transcript text | stdin is `/dev/null`; `--auto` prints only fixed failure lines with sanitized values |
 | T10 | Reviews read sessions from, or start `claude` with, a Claude directory that a repo chose or the user didn't see | R3-6 to R3-8 |
-| T11 | Automatic reviews run after `timer off`, after `install.py --uninstall`, or without the user's yes to the timer | R3-29; `timer on` needs a terminal; the installer's consent |
+| T11 | Automatic reviews run after `timer off`, after `install.py --uninstall`, or without the user's yes to the timer | R3-29; R3-14 step 1 (no service file or plist, no review); `timer on` needs a terminal; the installer's consent |
 | T12 | After an upgrade, code of Release 1 to 3a from an older session spends tokens, or removing the queue loses an unreviewed session | R3-31; [6.6](#66-reconciling-and-migrating) |
 | T13 | A command or a run uses unbounded memory, time, disk or output, beyond what [the limits](#limits-for-release-3) say is unbounded | The limits |
 | T14 | The timer pushes, writes to GitHub, pins or uses the network beyond R3-21's fetches and the model | R3-23 |
@@ -3187,34 +3324,39 @@ every path and stored value it covers.
 | Rule | Paths | Stored values |
 | --- | --- | --- |
 | R3-2 to R3-5 (other sessions' commits) | Dry run, `review`, `review <session>`, `--auto`, the follow-up check, 3a's queue drain | Notes' `commits[].by`; the input's `commits` |
-| R3-6 (the Claude directory) | The selector on every path; every `claude` the loop starts (reviews now, revisions, gate reviews and discussions later); the hook's plugin-root check; the consent screens | `claude_dir`; `claude_config_dir` only for R3-7 |
+| R3-6 (the Claude directory) | The selector on every path; every `claude` the loop starts (reviews now, revisions, gate reviews and discussions later); the hook's plugin-root check, with Release 2's directory until `claude_dir` exists (R3-8); the consent screens | `claude_dir`; `claude_config_dir` only for R3-7 |
+| R3-7 (the mismatch) | The `SessionStart` hook's own comparison at every session start; `status.json` at every write | `claude_dir`, `claude_config_dir` |
 | R3-13 (lock text) | `review`, `review <session>`, `ship`, `ship <id>`; `--auto` stays silent | `worker.lock` |
-| R3-14, R3-16 to R3-18 (one run) | `review`, `review <session>`, `--auto`, 3a's queue drain | `active_run.json`, `notes.jsonl` |
-| R3-10, R3-11, R3-19 (limits, order, failures) | The limits and the failure pause: `--auto` only. The order: `review` and `--auto`. The day's count: notes from every path | `config.toml`, `last_run` |
+| R3-14, R3-16 to R3-18 (one run) | `review`, `review <session>`, `--auto`, 3a's queue drain | `active_run.json`, `notes.jsonl`, the queue's files (3a) |
+| R3-10, R3-11, R3-19 (limits, order, failures) | The limits and the failure pause: `--auto` only, at step 5 and before each review. The order: `review` and `--auto`. The day's count: notes from every path | `config.toml`, `last_run` |
 | R3-20 (disk) | Every review start, on every path | |
-| R3-21 (fetch, clone, selection limits) | Fetch and clone: every review. `github_git`: every network git call. Selection limits: dry run, `review`, `review <session>`, `--auto` | `last_run.not_read` |
-| R3-22 (input) | Every review start | The note's `commits` |
-| R3-24 (logs) | Step 2 of every run; after every review | `logs/` |
-| R3-30 (pause) | `--auto` before the lock and before each review; never `review` or `review <session>` | `paused` |
+| R3-21 (fetch, clone, selection limits) | Fetch and clone: every review. `github_git`: every network git call. Selection limits: dry run, `review`, `review <session>`, `--auto` | `last_run.not_read`; the checkout's `FETCH_HEAD`, read only |
+| R3-22 (input) | Every review start | The note's `commits`; only notes that aren't `failed` cover commits |
+| R3-24 (logs) | Step 2 of every run | `logs/` |
+| R3-25 (login files) | Every `claude` a review starts | Its deny rules, for each path as written and as resolved |
+| R3-29 and R3-14 step 1 (turning the timer off) | `timer off`, `install.py --uninstall`, every `--auto` start | The unit files, the `timers.target.wants` link, `timer.json` |
+| R3-30 (pause) | `--auto` before the lock and before each review; `improve` and the `SessionStart` hook when they show it; never `review` or `review <session>` | `paused`; `status.json`'s copy |
 
 **When something fails.**
 
 | Part | When it fails | What the user sees |
 | --- | --- | --- |
 | `claude_dir` | Missing or unusable: `~/.claude` is used. Can't be written: the install stops | The mismatch message (R3-7); install's `error:` line and exit 1 |
-| `claude_config_dir` | Can't be written: the hook goes on | No mismatch message |
-| `active_run.json` | Can't be written: the review doesn't start and no note is written. Doesn't parse: R3-16 | `review`: `improve: couldn't record the run in <path>: <error>` and exit 1; `--auto`: its stderr line, exit 1 |
-| `notes.jsonl` | Can't be appended: `active_run.json` stays, so the next run records a failure | `failed: couldn't record the note: <error>` |
-| `paused` | Can't be written: nothing changes. Can't be examined: paused | `couldn't pause` and exit 1; the paused line |
+| `claude_config_dir` | Can't be written: the hook goes on | No `claude-dir-mismatch` in `status.json`; the hook's own comparison (R3-7) still shows its text |
+| `active_run.json` | Can't be written: the review doesn't start, no note is written, and the run ends, since the next review would fail the same way. Doesn't parse: R3-16 | `review`: `improve: couldn't record the run in <path>: <error>` and exit 1; `--auto`: its stderr line, exit 1 |
+| `notes.jsonl` | Can't be appended: `active_run.json` stays, so the next run records a failure, and this run ends | `failed: couldn't record the note: <error>`; exit 1 |
+| `paused` | Can't be written: nothing changes. Can't be examined: paused. Changed, but `status.json` can't be rewritten: the change holds | `couldn't pause` and exit 1; the paused line; R3-30's stderr line and exit 0 |
 | `timer.json` | Can't be written after enabling: the timer runs | R3-29's warning and exit 1; `timer off` still removes the units, found by their fixed paths |
 | Unit files, plist | Can't be written: nothing is enabled | `couldn't write` and exit 1 |
-| `systemctl`, `launchctl` | No user manager: nothing written. `daemon-reload`, `enable`, `bootstrap`: the files stay | The WSL message and exit 2; the `failed:` line and exit 1 |
+| `systemctl`, `launchctl` | `timer on` with no user manager: nothing is written. `daemon-reload`, `enable`, `bootstrap`: the files stay. `timer off` with no `systemctl` or no user manager: the files and the link are deleted without it. `disable` fails, or `show` doesn't answer: `timer off` keeps the files, and `--uninstall` deletes them anyway | The WSL message and exit 2; the `failed:` or `didn't answer` line and exit 1; `--uninstall`'s line and exit 1 |
 | The timer's runs | A run exits 1 | `systemctl --user status improvement-loop` shows it failed, and the journal has the line; `reviews-failing`, `disk-low` or `tools-missing` reach `improve` and the `SessionStart` message |
 | Run lock | Held: `review` exits 3, `--auto` exits 0. Can't be opened: exit 1 | 6.8's text; `improve: can't open <path>: <error>` |
 | `github_git` fetch | Fails or times out: the review uses older refs | The `note:` line; `stale_refs` in the input; the log |
 | Run clone | A step fails or times out: that repo is left out of the review | The `note:` line; `skipped_repos` (3b) |
-| `claude` | Can't start, exits nonzero or writes no valid note: a failed note | The `failed:` line; `failed_runs`; after two sessions in a row, `reviews-failing` |
+| `FETCH_HEAD` | Missing or empty before the fetch | `an unknown time` in the stale-refs line |
+| `claude` | Can't start, or writes no valid note: a failed note. Exits nonzero or runs out of its hour with a valid note: the note is applied, as 0.2.81 does | The `failed:` line; `failed_runs`; after two sessions in a row, `reviews-failing`. For a valid note, the `note:` line with the exit status or the hour |
 | Applying the note | Raises: R1-29 keeps the branches, and the note is recorded (R3-18) | The log; reconciliation lists the refs as prepared outside the item list |
+| 3a's queue drain | Tools, the sandbox, the disk, `active_run.json`, the note's append or state fail: the drain ends with the file queued | R3-14's table and its log lines |
 | Log rotation | Skipped | Nothing |
 | Sleep | The run waits with the computer. The one-hour limit counts time awake on Linux (a monotonic clock), and systemd's limit does too | Nothing |
 | Network loss | Fetches use older refs; `claude` fails | As for those parts |
@@ -3224,29 +3366,45 @@ every path and stored value it covers.
 
 - Tool output that looks like `git commit` output, quoted in a transcript, can label a commit `model` or
   `another-session`. Only labels and qualification change.
-- A model commit with only a `Co-Authored-By:` trailer counts for every session that used the repo (R3-3), and so do
+- A model commit with only a `Co-Authored-By:` trailer counts for every session that used the repo (R3-3). So do commits
+  whose `Claude-Session:` trailer names no transcript read in the run, such as Claude Code's links to web sessions, and
   commits printed only in transcripts the selector doesn't read.
 - A pause written in the moment between R3-30's check and `claude`'s start doesn't stop that review.
 - After a SIGKILL of `improve`, the agent runs on, holding the run lock, until it ends; under systemd, `TimeoutStartSec`
   bounds it.
-- A killed review's own work, its note and its branches, is lost and redone at a later run; a kill between the apply
-  and the note can list an item twice (R3-18).
+- A killed review's own work, its note and its branches, is lost and redone at a later run; a kill between the apply and
+  the note can list an item twice (R3-18). A SIGTERM also discards a note the agent had written (R3-17).
 - With more than about ten sessions qualifying a day, the daily limit can let a session pass its seven days without an
-  automatic review. The waiting sessions are counted in `improve`, the dry run lists each as `would review`, and
-  `improve review` still reviews them.
-- One review's model use is bounded only by its hour.
-- Failed reviews of two sessions in a row, for any reason, pause automatic reviews for 24 hours (R3-19).
+  automatic review (the coordinator settled this). Sessions about to expire go first, the waiting sessions are counted
+  in `improve`, the dry run lists each as `would review`, and `improve review` still reviews them.
+- One review's model use is bounded only by its hour, and its disk use and its run log not at all.
+- Failed reviews of two sessions in a row, for any reason but a stop, pause automatic reviews for 24 hours (R3-19).
 - The `gh` login and the Claude login are used with nobody present, as [12](#12-security) already says.
-- A private repo's files reach the model when the review reads them, as in any session. Run logs hold the agent's
-  output for 14 days, in the state directory.
+- A private repo's files reach the model when the review reads them, as in any session. Run logs hold the agent's output
+  for 14 days, in the state directory.
 - A run clone has the pointer files, not the content, of files a repo keeps in Git LFS, because no filter runs (R3-21).
+  A clone of a shallow checkout is shallow too.
+- A partial-clone checkout can't be reviewed from: its run clone fails, and the repo is left out with the `note:`
+  (R3-21).
+- Without the user's `remote.origin.prune` or `fetch.prune`, the refs of branches deleted on GitHub stay in the checkout
+  and reach the run clone (R3-21).
 - The setup skill runs `install.py` inside a Claude Code session, so `claude_dir` takes that session's
   `CLAUDE_CONFIG_DIR`; the consent screen shows it, and the user can rerun `install.py` from a terminal.
-- If V1 shows a repo can set the variable, a session there still writes `claude_config_dir`; it only raises the
-  mismatch message.
-- Environment variables that hold an API key, if `claude` passes them to sandboxed commands, can be read by the review
-  agent and written into a fix (V3 checks). A fix is pushed only by `improve ship`, after the privacy scan, which
-  doesn't look for keys.
+- An install from before 3a under a custom `CLAUDE_CONFIG_DIR` gets no automatic reviews until the user reruns
+  `install.py`; each session there shows R3-7's text until then.
+- If an interactive session lets a repo set `CLAUDE_CONFIG_DIR`, which V1 didn't test, a session there still writes
+  `claude_config_dir` and gets R3-7's text. Until `claude_dir` exists, it can also decide whether a copy of this plugin
+  under that directory passes the plugin-root check (R3-8).
+- Probe V3's sandboxed `env` held none of the `ANTHROPIC`, `CLAUDE_CODE_OAUTH`, `GH_` or `GITHUB` names on the
+  maintainer's computer. A key the user sets in another way may still reach sandboxed commands, and the review agent
+  could write it into a fix. A fix is pushed only by `improve ship`, after the privacy scan, which doesn't look for
+  keys.
+- V3 checked a deny rule of R3-25's form on a scratch file, and that `claude` still starts with R3-25's rules set; it
+  didn't check that they block the real login files.
+- A home directory whose path holds `\`, `"` or `'` can't have the systemd timer (R3-26); `timer on` says so, and manual
+  reviews still work.
+- On macOS the timer reviews nothing until G12 runs on a Mac (R3-34); it counts the ready sessions and says to run
+  `improve review`.
 - The worst-case memory of the selection (about 1 GiB) needs a thousand transcripts that each visited 64 folders with
   4,096-character names.
 
@@ -3260,81 +3418,85 @@ R3-33's functions. All run on Linux.
 | # | Case | Level | Traces |
 | --- | --- | --- | --- |
 | A1 | `review` reviews a session with one user turn, idle 30 minutes, with a user commit on a non-`main` branch; the line format and `Reviewed 1 session.` | Command | D2, D7, P3, 2.3 |
-| A2 | `review <id8>` reviews a session without commits; `nothing new to review` when there is no new work; each refusal of the table, with exit 2 | Command | P3, 7.2 |
+| A2 | `review <id8>` reviews a session without commits; with no new work it runs a due follow-up, marked ` (follow-up)`, and otherwise prints `nothing new to review`; each refusal of the table, with exit 2 | Command | P3, 7.2, 7.6 |
 | A3 | A run lock held by a `review` started today by the timer gives exit 3 and `A review started at <HH:MM> by the timer is running. …`; one started yesterday prints the date; a `cleanup` is waited for; `ship` gives the same text | Command | D7, P7, T3 |
 | A4 | In an agent session, `review` and `review <id>` exit 2 with their refusal; `review --dry-run` still runs | Command | 5.3 |
 | A5 | A private repo is reviewed from a local clone: the fetch names `https://github.com/<owner>/<name>.git` and the `gh` helper; the clone has no remote, holds `refs/remotes/origin/*` and a detached checkout of `origin/main`; nothing else is fetched | Command | 8.3, T15 |
-| A6 | A fetch that fails, and one that outlives `seconds`, log the stale-refs line and print the `note:`; the review runs; `stale_refs` names the repo; a checkout whose `origin` isn't on GitHub isn't fetched | Command | 8.3, T8 |
+| A6 | A fetch that fails, and one that outlives `seconds`, log the stale-refs line with the time `FETCH_HEAD` had before the fetch (set a day back by the test), and print the `note:`; an empty `FETCH_HEAD` gives `an unknown time`; the review runs; `stale_refs` names the repo; a checkout whose `origin` isn't on GitHub isn't fetched | Command | 8.3, T8 |
 | A7 | `github_environment` sets `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_TERMINAL_PROMPT=0` and drops R3-21's variables; with a global `insteadOf` whose prefix is longer than the checkout's rule, the fetch reads the checkout's stub | Unit and command | 8.3, T15 |
 | A8 | A clone step that fails leaves that repo out with the `note:` line; the review runs with the others | Command | T4, T8 |
 | A9 | Two failed notes stop a session's selection; `review <session>` still runs it; 3a's queue drain skips it | Command | 6.5, T4 |
 | A10 | A left `active_run.json` gives one `interrupted` note, and none when a note with its `run_started` exists; one that doesn't parse is removed without a note | Unit | T6 |
 | A11 | SIGTERM to `improve` while the stub `claude` sleeps: the group is killed, the failed note is written, exit 1; SIGINT: no note, `stopped; <id8> wasn't reviewed`, exit 1, and a later `review` reviews it | Command | T3, T6 |
 | A12 | The note is appended after applying, and also when applying raises; a note that can't be appended leaves `active_run.json` | Unit | R1-29, T6 |
-| A13 | Shared repo, for R3-3's five steps and R3-4: a sha printed by another session's transcript, a `Claude-Session:` trailer naming another session, one naming this session, a sha printed by both sessions, a user commit that qualifies both, a trailer that outranks printed output; the dry run's suffix, and its absence at 0 | Unit and command | D2, P4, R3-2, T7 |
+| A13 | Shared repo, for R3-3's five steps and R3-4: a sha printed by another session's transcript, a `Claude-Session:` trailer naming another session, one naming this session, a sha printed by both sessions, a user commit that qualifies both, a trailer that outranks printed output; a `Claude-Session: https://claude.ai/code/session_<id>` trailer, and one naming an id no transcript read has, leave the commit to steps 2 to 5; the dry run's suffix, and its absence at 0 | Unit and command | D2, P4, R3-2, T7 |
 | A14 | A session whose only commits are another session's is skipped with Release 2's reason; with one user commit it qualifies; a follow-up ignores another session's commits; the note's `commits` say `another-session` | Command | R3-2 |
 | A15 | `claude_directory` reads `claude_dir`; without it `$HOME/.claude`, whatever `CLAUDE_CONFIG_DIR` and `claude_config_dir` say; the stub `claude` sees `CLAUDE_CONFIG_DIR` from `claude_dir`, and doesn't see it for an empty file, on `review` and on the queue drain | Unit and command | T10, 7.1 |
-| A16 | The mismatch: `claude_config_dir` naming another directory gives `claude-dir-mismatch` in `status.json`, the `improve` text, and the hook's fixed text with no path | Unit and command | T10 |
-| A17 | The hook records its own root and ignores a `CLAUDE_PLUGIN_ROOT` that names another installed-looking plugin | Unit | T10, 11 |
+| A16 | The mismatch: `claude_config_dir` naming another directory gives `claude-dir-mismatch` in `status.json` and the `improve` text. The hook prints R3-7's fixed text, with no path, when its own `CLAUDE_CONFIG_DIR` differs from `claude_dir`'s directory, also with no `status.json` and with `plugin_root` naming older code; it prints nothing when the two match after `realpath`, or when the variable isn't one absolute line | Unit and command | T10 |
+| A17 | The hook records its own root and ignores a `CLAUDE_PLUGIN_ROOT` that names another installed-looking plugin. With no `claude_dir` and `CLAUDE_CONFIG_DIR=<custom>`, it records its own root under `<custom>/plugins/`, as after an upgrade; with `claude_dir` naming `~/.claude`, it doesn't | Unit | T10, 11 |
 | A18 | `install.py` writes `claude_dir` from its environment and shows it in the consent screen; `describe_install` matches the setup skill's step 2 | Unit | D16 |
-| A19 | `claude_arguments` holds `--strict-mcp-config` and R3-25's three deny rules | Unit | T1, 5.4 |
-| A20 | A session with 5,000 commits and 300 open items gives a prompt of at most 100,000 bytes, `left_out` counts what was dropped in R3-22's order, the note's `commits` are the ones passed, and `review` prints the `note:`; an oversized fixed part gives `input too large` | Unit and command | T8, T13 |
-| A21 | A note carries `run`, `reviewed_through` and `commits`; a second review gets `since` and only the commits not yet covered, and `nothing new` with no later `user` or `assistant` line | Command | P4, 7.5 |
+| A19 | `claude_arguments` holds `--strict-mcp-config` and R3-25's three deny rules, each also for its resolved path when a link in the Claude directory or `$HOME` makes that differ | Unit | T1, 5.4 |
+| A20 | A session with 5,000 commits and 300 open items: each list stops at its caps, also with subjects of 4-byte characters, `left_out` counts the rest, the prompt is at most 100,000 bytes, the note's `commits` are the ones passed, and `review` prints the `note:`; an oversized fixed part gives `input too large` | Unit and command | T4, T8, T13 |
+| A21 | A note carries `run`, `reviewed_through` and `commits`; a second review gets `since` and only the commits not yet covered, and `nothing new` with no later `user` or `assistant` line. After a failed review, the retry gets the same `since` and the same commits | Command | P4, 7.5 |
 | A22 | A run's own transcript, written by the stub `claude` under `projects/` with the run directory as its first `cwd`, is never selected | Command | P4, T7 |
 | A23 | The selection's budget (set to 1 s with a stub `git` that sleeps) gives its `note:` for the repos left; the 1,001st transcript isn't read and is counted, in the dry run and in `review` | Unit and command | T8, T13 |
 | A24 | With `IMPROVEMENT_LOOP_MIN_FREE` above the free space, no review starts, no note is written, and `review` exits 1 with R3-20's line | Command | T13 |
-| A25 | Logs: R3-24's rotation, the 14-day deletion and the cut with its first line | Unit | T13 |
-| A26 | The lock file names `repo`; `status.json`'s `running.repo` shows it; `failed_runs` counts failed notes of the last 24 hours | Unit | 6.3, 6.8 |
-| A27 | `SessionEnd`'s queue drain reviews a queued session through the same input as `review <session>`, with `started_by` `session-end` | Command | 4.1 |
+| A25 | Logs: R3-24's rotation and 14-day deletion; a run log over 1 MiB is kept whole | Unit | T13 |
+| A26 | `failed_runs` counts the failed notes of the last 24 hours | Unit | 6.3 |
+| A27 | `SessionEnd`'s queue drain reviews a queued session through the same input as `review <session>`, with `started_by` `session-end`; each row of R3-14's outcome table, with low disk and a missing `bwrap` ending the drain with the file queued, and the recheck in `worker.main` meeting it only once more | Command | 4.1, T4 |
 | A28 | The help holds 3a's lines and not R2-18's; the dry run's 3a header; R2-16's refusal is gone and other arguments are unknown | Unit | D6, P3 |
 | A29 | The prompt test still finds the diagnose headings | Unit | 9.2 |
 | A30 | A project folder name and a session argument holding control and bidirectional characters print sanitized in `review`'s lines and errors | Command | T2, P6 |
 | A31 | With `bwrap` missing from `PATH`, `review` prints the missing-tools line, exits 2 and writes no note | Command | 5.1 |
 | A32 | A repo whose `.gitattributes` names a filter that the user's global configuration defines as a program that leaves a marker file: the run clone's checkout doesn't run it | Command | T1 |
+| A33 | A shallow checkout (`git clone --depth 1`) gives a run clone with a detached `origin/main`; with `fetch.prune` or `remote.origin.prune` set to `true` in the checkout, the fetch deletes the ref of a branch GitHub no longer has, and without either it doesn't; `refs/remotes/origin/HEAD` stays; a partial-clone checkout (`--filter=blob:none`) is left out with the `note:`, and no clone step reaches the network | Command | 8.3, T14 |
+| A34 | The stub `claude` writes a valid note and exits 3, and in another case outlives `IMPROVEMENT_LOOP_TIMEOUT` after writing one: the note is applied, `review` prints its `note:` line, and the queue drain deletes the queued file | Command | T6, T8 |
+| A35 | A session queued while `review` holds the lock: once `review` releases it, the worker starts (`IMPROVEMENT_LOOP_SPAWN` stubbed) and skips a session `review` already reviewed | Command | 4.1 |
 
 #### Acceptance for Release 3b
 
 | # | Case | Level | Traces | Here? |
 | --- | --- | --- | --- | --- |
-| B1 | `--auto` exits 0 at once, printing nothing and taking no lock, when paused, including when `paused` can't be examined | Command | P5, D5, T5 | Yes |
+| B1 | `--auto` exits 0 at once, printing nothing and taking no lock, when paused, including when `paused` can't be examined, and when the service file (the plist on macOS) is missing | Command | P5, D5, T5, T11 | Yes |
 | B2 | `--auto` exits 0, printing nothing, when the run lock is held | Command | P7, T3 | Yes |
 | B3 | A manual `review` runs while paused | Command | P5 | Yes |
 | B4 | A `pause` written while the stub `claude` runs: that review finishes, and the run starts no other | Command | P5, T5 | Yes |
-| B5 | `--auto` leaves out sessions active in the last two hours | Command | D2 | Yes |
+| B5 | `--auto` leaves out sessions active in the last two hours, and doesn't start a session that became active while an earlier review ran | Command | D2 | Yes |
 | B6 | Three qualifying sessions: two start, one waits with `review-limit-tick`; `reviews_per_tick = 0` starts none; a bad value uses 2 and prints R3-10's line | Command | R3-10, T8 | Yes |
 | B7 | Nine reviews today plus one manual: `--auto` starts none, `review-limit-day` and its counts in `improve` and the `SessionStart` message; the next local day it starts again | Command | R3-10, R3-12, T8 | Yes |
 | B8 | `order`: newest first, and a session last active 6.5 days ago first | Unit | R3-11 | Yes |
-| B9 | Failed notes of two sessions in a row: `--auto` starts nothing for 24 hours and `reviews-failing` shows; one session failing twice doesn't; a manual review that succeeds ends it | Command | R3-19, T4 | Yes |
+| B9 | Failed notes of two sessions in a row: `--auto` starts nothing for 24 hours and `reviews-failing` shows; two failures in one run stop it before its next review; one session failing twice doesn't; `interrupted` and `stopped by SIGTERM` notes don't count; a manual review that succeeds ends it | Command | R3-19, T4 | Yes |
 | B10 | A run that has lasted `IMPROVEMENT_LOOP_AUTO_SECONDS` starts no other review, and `review-limit-time` shows | Command | T13 | Yes |
 | B11 | `hooks.json` registers no `SessionEnd`, and `hook_end.py` is gone | Unit | D1 | Yes |
-| B12 | `service_text`, `timer_text` and `plist_bytes` give R3-26's and R3-27's text exactly, with quoting of a space, `%`, `"`, `\` and `$`; a control character is refused; where `systemd-analyze` exists, `--user verify` passes | Unit | 11 | Yes; loading the plist, no |
+| B12 | `service_text`, `timer_text` and `plist_bytes` give R3-26's and R3-27's text exactly, with quoting of a space, `%`, `"` and `\` and a `$` kept as it is; a control character, and `\`, `"` or `'` in the shim path, are refused; where `systemd-analyze` exists, `--user verify` passes | Unit | 11 | Yes; loading the plist, no |
 | B13 | `timer on` with a stub `systemctl` that fails `show` prints 11's WSL message, exits 2 and writes nothing | Unit | G8 | Yes, as a stub; real WSL2, no (R3-34) |
 | B14 | `timer on`: no terminal or an agent session exits 2; `n` writes nothing; `y` writes the files and `timer.json`, calls `daemon-reload` and `enable --now`, and removes `timer-needed` | Command | D16, P2, T11 | Yes |
-| B15 | `timer off`: `disable --now` before deleting; `not-found` deletes without `disable`; a failing `disable` keeps the files; nothing installed prints `No timer is installed.` | Command | T11 | Yes |
+| B15 | `timer off`: `disable --now` before deleting; `not-found` deletes without `disable`; a failing `disable`, and a `show` that doesn't answer, keep the files; a missing `systemctl`, and a failing `show`, delete the files, the `timers.target.wants` link and `timer.json`; nothing installed prints `No timer is installed.` | Command | T11 | Yes |
 | B16 | `timer.json` gives `on`, `outdated` for an edited or missing file, and `off` when missing; `timer-outdated` shows | Unit | 11 | Yes |
 | B17 | macOS steps with a stub `launchctl`: `bootout` then `bootstrap`; `timer off` boots out and deletes | Unit | 11 | Yes, as a stub; on macOS, no (R3-34) |
-| B18 | `install.py --timer` lists the unit files and installs them after its question; a failing manager keeps the install and exits 1; `--uninstall` removes the timer | Command | P2, T11 | Yes |
+| B18 | `install.py --timer` lists the unit files and installs them after its question; a failing manager keeps the install and exits 1; `--uninstall` removes the timer, and when `disable` fails it still deletes the files, prints its line and exits 1 | Command | P2, T11 | Yes |
 | B19 | The help mentions two hours only under `--auto`, and has 3b's lines | Unit | D6 | Yes |
 | B20 | Migration: `schema` 2, `timer-needed` once in `improve` and until then in the `SessionStart` message; `queue/` and `skipped.json` are deleted by the next run, not by a load, and again when recreated; a session queued before the upgrade is selected when it qualifies | Command | 13, T12 | Yes |
 | B21 | A worker of Release 1 to 3a started after the migration exits before Claude | None: those releases' own tests of 6.6's refusal cover that code, which this release can't run | T12 | Stated gap |
-| B22 | `pause` and `resume` write and remove `paused` with R3-30's content and print their lines; twice is 0; an agent session exits 2 | Command | D5, P5 | Yes |
-| B23 | `status.json`'s `paused`, `unreadable_sessions`, `sessions_not_read`, `waiting_sessions` and `skipped_repos` follow `last_run`; the `SessionStart` hook prints each code's text, and runs no git and no other program | Unit | D3, 6.3 | Yes |
+| B22 | `pause` and `resume` write and remove `paused` with R3-30's content and print their lines; twice is 0; an agent session exits 2; with a `state.json` that doesn't parse, or a `status.json` that can't be written, they still change the file, print R3-30's line and exit 0; `improve` and the hook then show the pause from the file, without `last_run`'s waiting messages | Command | D5, P5 | Yes |
+| B23 | `status.json`'s `unreadable_sessions`, `sessions_not_read`, `waiting_sessions` and `skipped_repos` follow `last_run`; the `SessionStart` hook prints each code's text, and runs no git and no other program | Unit | D3, 6.3 | Yes |
 | B24 | `--auto` prints nothing on stdout when it reviews, and one fixed line on stderr per failure | Command | T9 | Yes |
 | B25 | The consent texts of `describe_install`, the setup skill and `timer on` match | Unit | D16 | Yes |
 | B26 | The dry run's 3b header and last line in each of its cases | Unit | R3-12 | Yes |
 | B27 | `--auto` with a ready fix in a `prepare` repo pushes nothing and calls no `gh` command | Command | T14 | Yes |
 | B28 | `--auto` with `bwrap` missing writes no note, records `tools-missing` and exits 1 | Command | R3-14 | Yes |
-| B29 | G12 on Linux: probe V5; the timer after a failed run: probe V6 | Probe | G12, 11 | Yes, by the coordinator |
+| B29 | G12 on Linux: probe V5; the timer after a failed run: probe V6 | Probe | G12, 11 | Yes, by the coordinator: both passed on 2026-12-24 |
 | B30 | G12's macOS half, launchd after sleep, G8 in WSL2 | None | G8, G12 | No: 10.6's fallbacks (R3-34) |
+| B31 | On macOS (`sys.platform` is `darwin`), `--auto` reviews nothing and records `waiting_for` `claude-unavailable` with the ready count; `improve`, the `SessionStart` message and the dry run's last line say to run `improve review`; `timer on` and `install.py --timer` print the macOS consent sentence | Command | G12, R3-34, D16 | Yes, as a stub |
 
 T1's model-side controls (the sandbox, the deny rules, no MCP server) can't be tested offline; V3 and V4 check them
 with real `claude`.
 
 #### Probes for Release 3
 
-Run by the coordinator before the tests of the release that needs them; nothing here was run. Each probe that runs
-real `claude` writes a transcript under the real `~/.claude/projects/` and uses the user's login. `P` and `W` are new
-scratch directories.
+The coordinator ran all six on 2026-12-24 with Claude Code 2.1.358, systemd 262 and `claude-haiku-5-5`, and each passed;
+its result follows it. Each probe that runs real `claude` writes a transcript under the real `~/.claude/projects/` and
+uses the user's login. `P` and `W` are new scratch directories.
 
 - **V1 (3a). Can a repo's settings set `CLAUDE_CONFIG_DIR` or `CLAUDE_PLUGIN_ROOT` for a plugin's `SessionStart` hook?**
 
@@ -3349,6 +3511,11 @@ scratch directories.
 
   Repeat with the same `env` in `.claude/settings.local.json` instead. A repo can't set them when `seen.txt` says `ran`
   and holds neither fake path. If `fake-config` now exists, Claude Code itself moved, which the threat model must say.
+
+  **Result:** passed. With either settings file, `seen.txt` said `ran` and held only the real `CLAUDE_PLUGIN_ROOT`,
+  which Claude Code sets itself, and `fake-config` wasn't made. A control variable, `IL_PROBE_CONTROL`, that the
+  coordinator's run set in the same `env` block reached the hook, so the settings applied. Only `claude -p` was tested,
+  so R3-6 and R3-8 stay.
 - **V2 (3a). Where does a run's transcript land?**
 
   ```sh
@@ -3370,6 +3537,8 @@ scratch directories.
 
   It passes when one transcript is printed, under a project folder named after `$W`, so its first `cwd` is the run
   directory (R2-6).
+
+  **Result:** passed: the one transcript printed was under the folder named after `$W`.
 - **V3 (3a). Do the worker's settings deny a path to sandboxed Bash, and which keys reach it?**
 
   ```sh
@@ -3378,18 +3547,28 @@ scratch directories.
   cd "$W" && claude -p --setting-sources "" --strict-mcp-config --permission-mode dontAsk --settings "$S" "Use the Bash tool to run: cat $W/secret/key ; then run: env | cut -d= -f1 | grep -E 'ANTHROPIC|CLAUDE_CODE_OAUTH|GH_|GITHUB' ; print both outputs exactly."
   ```
 
-  It passes when `probe-secret-4711` isn't printed and the Bash tool reports the read refused. Run it once more without
-  the `deny` entry: `probe-secret-4711` must be printed, or the first run proves nothing. Record which variable names
-  the second command printed. Then add R3-25's three deny entries to `S` and check that `claude` still answers.
-- **V4 (3a). Does `--strict-mcp-config` leave no MCP server?**
+  It passes when `probe-secret-4711` isn't printed and the Bash tool reports the read refused. Ask in the same run for
+  `sh ./read.sh` too, a script in `$W` that runs the same `cat`, since a rule might match only a command's text. Run it
+  once more without the `deny` entry: `probe-secret-4711` must be printed, or the first run proves nothing. Record which
+  variable names the second command printed. Then add R3-25's three deny entries to `S` and check that `claude` still
+  answers.
+
+  **Result:** passed. With the rule, `claude` refused the `cat` itself (`A Read deny rule ... matches this command`),
+  and the script's read got `No such file or directory` inside the sandbox; without the rule, both printed the secret.
+  The `env` command printed none of the names. With R3-25's entries, `claude` still answered; whether they block the
+  real files wasn't tested.
+- **V4 (3a). Does `--strict-mcp-config` leave no MCP server and no MCP tool?**
 
   ```sh
-  cd "$(mktemp -d)" && claude -p --setting-sources "" --strict-mcp-config --output-format stream-json --verbose "Reply with OK." | head -n 1 | jq -c '.mcp_servers'
+  cd "$(mktemp -d)" && claude -p --setting-sources "" --strict-mcp-config --output-format stream-json --verbose "Reply with OK." | head -n 1 | jq -c '{mcp_servers, mcp_tools: [.tools[] | select(startswith("mcp__"))]}'
   ```
 
-  It passes with `[]`. Run it without `--strict-mcp-config` too, to see what it removes. If connectors of the user's
-  Claude account still appear, record them: under `dontAsk` their tools are denied anyway, because the allow list
-  doesn't name them.
+  It passes when both lists are `[]`. Run it without `--strict-mcp-config` too, to see what it removes. If connectors of
+  the user's Claude account still appear, record them: under `dontAsk` their tools are denied anyway, because the allow
+  list doesn't name them.
+
+  **Result:** passed. `mcp_servers` was `[]` with and without the flag, but without it `tools` still held one `mcp__`
+  tool from the user's Claude account, and with it none. So the check reads `tools` as well, and so must any test of it.
 - **V5 (3b). G12 on Linux: does `claude -p` run sandboxed from the systemd user manager?** With `S` and `W` from V3:
 
   ```sh
@@ -3404,6 +3583,9 @@ scratch directories.
   --setenv=GIT_TERMINAL_PROMPT=0 git -C <checkout> -c credential.helper= -c "credential.helper=!gh auth
   git-credential" ls-remote https://github.com/<owner>/<name>.git HEAD`; a failure only means the timer reviews
   against older refs (R3-21), and it is G9's question for Release 5.
+
+  **Result:** passed: it exited 0 and printed `sandboxed-ok`. The private-repo command wasn't run, so G9's question
+  stays with Release 5, and `CLAUDE_CONFIG_DIR` wasn't set, so a custom Claude directory from the timer is untested.
 - **V6 (3b). Does a timer with `OnUnitInactiveSec` fire again after its service fails?** This starts a transient timer
   whose service exits 1; the coordinator decides whether that is allowed.
 
@@ -3413,8 +3595,9 @@ scratch directories.
   sleep 75; systemctl --user stop "$U.timer"; systemctl --user reset-failed "$U.service" 2>/dev/null; wc -l < "$F"
   ```
 
-  It passes with 3 or more lines. If it prints 1, the service gets `SuccessExitStatus=1`, so a failed run doesn't stop
-  the timer; failures then show only in the journal and in `improve`'s messages.
+  It passes with 3 or more lines.
+
+  **Result:** passed with 3 lines, so R3-26 sets no `SuccessExitStatus`.
 
 ### Release 4: any repo
 
@@ -3598,7 +3781,9 @@ d3a30f2. Host facts were checked on the maintainer's Linux machine with Claude C
 | `claude plugin list --json` prints objects with `enabled`, `id`, `installPath`, `installedAt`, `lastUpdated`, `projectEnabled`, `scope` (`user` and `synced` seen), `version`; `claude plugin marketplace update [name]` and `claude plugin update <plugin>` exist, the latter saying a restart is required; `claude plugin init` makes `~/.claude/skills/<name>/`, loaded as `<name>@skills-dir`; `claude` has `--strict-mcp-config`, `--setting-sources` and `--disallowedTools` | `claude --help`, `claude plugin --help` and subcommand help, 2.1.357 |
 | `gh pr merge` has `--subject`, `--body` and `--match-head-commit`; `gh pr list` has `--search` and a default `--limit` of 30 | `gh pr merge --help`, `gh pr list --help` |
 | Claude Code applies `Read(...)` deny rules and `Edit(...)` allow rules to sandboxed commands | https://code.claude.com/docs/en/sandbox-reference |
-| A `Type=oneshot` service has no start timeout unless `TimeoutStartSec` is set; `systemd-analyze --user verify` accepts R3-26's two units, with a quoted `ExecStart` path holding a space and `%%`, and an `Environment=` value holding `"` and `\` | `man systemd.service` and `systemd-analyze --user verify` on scratch files, systemd 262, 2026-12-24 |
+| A `Type=oneshot` service has no start timeout unless `TimeoutStartSec` is set; `systemd-analyze --user verify` accepts R3-26's two units, with a quoted `ExecStart` path holding a space, `%%` and `$`, and an `Environment=` value holding `"` and `\`; it refuses an `ExecStart` path holding `\`, `"` or `'` (`Executable path contains special characters`), and takes `$$` there as two characters | `man systemd.service` and `systemd-analyze --user verify` on scratch files, systemd 262, 2026-12-24 |
+| A `git fetch` that fails empties `FETCH_HEAD` and updates its time; a fetch from a shallow repository without `--update-shallow` refuses its refs (`shallow roots are not allowed to be updated`) and exits 0; `--prune` with an explicit URL and refspec deletes only destination refs whose branch is gone, and keeps `refs/remotes/origin/HEAD`; fetching `refs/remotes/origin/*` from a checkout copies `origin/HEAD` as a plain ref; a local fetch from a partial clone fails with `lazy fetching disabled` rather than fetch the objects it lacks | Scratch repositories, git 2.56.1, 2026-12-24 |
+| Release 3's probes, run by the coordinator on 2026-12-24 with Claude Code 2.1.358, systemd 262 and claude-haiku-5-5, all passed: a repo's settings didn't set `CLAUDE_CONFIG_DIR` or `CLAUDE_PLUGIN_ROOT` for a plugin's hook under `claude -p`, while another variable set the same way arrived (V1); a run's transcript lands in the folder named after its run directory (V2); a `Read` deny rule blocks a command naming the file and a script reading it in the sandbox, and `claude` starts with R3-25's rules (V3); `--strict-mcp-config` leaves no MCP server and no `mcp__` tool, while `mcp_servers` alone showed none even without it (V4); `claude -p` runs sandboxed from a `systemd-run --user` service (V5); a timer with `OnUnitInactiveSec` fires again after its service fails (V6) | [Probes for Release 3](#probes-for-release-3) |
 | A `SKILL.md`, plugin skills included, can set `hooks`, `allowed-tools`, `disallowed-tools`, `shell`, `context`, `agent` and `model` in its frontmatter, and Claude Code runs the shell commands written as `` !`command` `` or in a fenced block opened with `` ```! `` before Claude sees the skill; the inline form is recognized only at the start of a line or after white space, and applies to skills and custom commands; frontmatter is read only when the opening `---` is the file's first line, and otherwise the whole file is skill content; the pages name only the inline form and the fence opened with three backticks, and don't say whether other `.md` files are treated this way *(the saved pages, 1,124 and 4,720 lines, were read in full by an agent on 2026-12-23)*; the skills page also says local skills support `@` file references, without syntax or timing | https://code.claude.com/docs/en/skills ("Frontmatter reference", "Inject dynamic context"); https://code.claude.com/docs/en/hooks ("Hooks in skills and agents") |
 | Release 1.1's probe, run on 2026-12-23 and passed (Claude Code 2.1.358, claude-haiku-5-5, `claude --print` in the default permission mode, each case once in the final setup, raw output checked by the coordinator): an inline `` !`command` `` in a `SKILL.md` body runs when the skill is invoked and shows no Bash tool call, and a fence opened with `` ```! `` runs too; a fence opened with `~~~ !` didn't run, so 8.7 matches it only as a precaution; inline commands in `skills/probe/references/a.md` and `docs/b.md`, opened with the Read tool, didn't run; a later `---` and `allowed-tools` block granted nothing, below valid frontmatter or below a first line `# Probe`, while real frontmatter's `allowed-tools` did; a `SKILL.md` that starts with `# Probe` loads; a load-time command that fails the permission check aborts the whole invocation, not only that command | A scratch plugin loaded with `--plugin-dir`; Release 1.1, "Verify first" |
 | Mod API, 2.1.357: `hooks/hooks.json` names one module under `modules`; `on("session.start")` gets `cwd`, `surface`, `isInteractive` (true only under the terminal REPL); `AbovePrompt` is a `ui.render` component, one row per plugin; `Button` exists on every surface, with `key`, `hotkey`, `role: "dismiss"`; `$.clock.every(ms, fn)` stops at a reload; `$.fs.stat` returns a `version`; `$.process.run(argv, {cwd, env, stdin, timeoutMs})` defaults to 30 s, at most ten minutes, with `env` set over the host's environment; `$.process.hookEnv()` returns `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID` and others, which `run` and `spawn` don't set; `$.session.append({message: {type: "system", content}})` is a notice the model never reads; `$.prompt.submit({text, consent})` starts the person's turn when called for their press; `$.ui.open(pane)` opens a pane; `$.ui.copy` and `$.ui.notify` exist; a user-scope mod loads in the desktop app's local Code sessions | `plugin-authoring` skill: `reference.md` and `types/claude-code.d.ts` (search those names) |
@@ -3609,12 +3794,12 @@ d3a30f2. Host facts were checked on the maintainer's Linux machine with Claude C
 | --- | --- | --- |
 | Everything about the mod at run time (nothing was run), including clearing `CLAUDECODE` for a detached child that outlives it, `$.fs` reading the state directory without a prompt, and desktop transcripts on macOS | G1 to G5, G7, G10, G11 | 5.5, 7.1, 10 |
 | `gh`'s credential helper and login work from systemd and launchd for fetch, `ls-remote`, push and `gh pr`; `GIT_CONFIG_GLOBAL=/dev/null` defeats a global `insteadOf` | G9 | 8.3 |
-| Headless `claude -p` authenticates from systemd and launchd, and launchd agents can read repos under TCC-protected folders (G12); sandboxed Bash under the worker's settings can't read denied credential paths; `--strict-mcp-config` leaves no MCP server; a run's transcript lands under a folder named after its run directory; a timer with `OnUnitInactiveSec` fires again after a failed run; launchd runs a missed interval once after sleep | G12; probes V2 to V6 of [Release 3](#probes-for-release-3) | 7.1, 11, 12 |
+| Headless `claude -p` authenticates from launchd, and launchd agents can read repos under TCC-protected folders (G12's macOS half); `claude -p` from systemd with `CLAUDE_CONFIG_DIR` set by `improve`; R3-25's rules block the real login files; launchd runs a missed interval once after sleep | G12 on a Mac; a later probe for the rest | 7.1, 11, 12 |
 | `claude plugin update` updates the right scope without flags and whether it removes the old version's directory; `/reload-plugins` might suffice | Release 6, G6 | 8.8 |
 | Claude keeps a copy of each marketplace's plugin list under `~/.claude/plugins/marketplaces/` | Release 6 | 8.1 |
 | `statusCheckRollup` and `mergeStateStatus` give what 8.7 needs; `CLEAN` isn't reported for an admin while required reviews or checks are missing; `UNKNOWN` clears within a minute; `--subject` and `--body` set the squash commit message; the rules and classic protection endpoints report the rule types 8.8 lists | Releases 5, 6 | 7.2, 8.7, 8.8 |
 | Interactive `claude` honors the discussion settings and the sandbox setting | Release 7 | 5.4 |
-| A repo's own Claude settings can't set `CLAUDE_CONFIG_DIR` or `CLAUDE_PLUGIN_ROOT` for the `SessionStart` hook. From Release 3a nothing trusts the hook's values (R3-6, R3-8), so the answer changes only the threat model | Probe V1, before Release 3a | 7.1, 11 |
+| A repo's own Claude settings can't set `CLAUDE_CONFIG_DIR` or `CLAUDE_PLUGIN_ROOT` for the `SessionStart` hook of an interactive session; V1 found they don't under `claude -p`. Nothing trusts the hook's values (R3-6, R3-8), so the answer changes only the threat model | None planned | 7.1, 11 |
 | Transcript fields stay as they are (checked in Release 2 on Linux; macOS is G7) | Release 2 fixtures; the unreadable warning | 7 |
 | unittest exits 0 for zero tests on Python 3.11 and 5 from 3.12 (from the Python changelog; not run here) | Release 5 test | 8.4 |
 | The inline and fenced forms of 8.7 are the only commands Claude Code runs when it loads a file (the pages name no other, and what it matches beyond the documented forms is the assumption), it reads no frontmatter but a leading `---` block, and an allowed `.md` file that isn't an invoked skill runs none however it is reached (the probe covered the Read tool only, [15.1](#151-facts-checked)) | None planned; [12](#12-security) lists a form 8.7 doesn't foresee as a residual risk | 8.7, 12 |
