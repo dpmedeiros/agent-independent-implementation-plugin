@@ -1,0 +1,102 @@
+schema_version: "1.1"
+name: shared-assumption-after-compaction
+description: Act on a second design review with five blocking findings, after the coordinator's context was compacted.
+tags: [independent-implementation, design, code-review]
+execution:
+  prompt: |
+    This session continues an earlier conversation that ran out of context. The
+    summary below covers the earlier part. A review receipt has arrived since then.
+
+    Summary
+    - Request: Marek runs a neighbourhood tool library and asked for members to be
+      able to reserve tools on its website. You are the coordinator. Marek approves
+      the design before anything is built. The project sets no review rules of its
+      own.
+    - Approved requirements: a signed-in member picks a tool, sees on a calendar which
+      days are free, and reserves one. A tool goes to one member a day. If another
+      member reserves the day first, the site says so and the member can pick another
+      day. Staff can still reserve a tool for a member who phones.
+    - The site as it is now: staff enter phone reservations on the desk page, which
+      saves them in the reservations table. The table accepts one row for each tool
+      and day and refuses a second. Members can sign in and browse the tools, but
+      they can't reserve them. The library has 240 members and 90 tools.
+    - The proposal, version 2: the calendar page shows the days for one tool. Choosing
+      a free day places a ten-minute hold on it and opens the reservation form. The
+      hold keeps other members from choosing that day while the form is open. The form
+      shows the tool, the day and the member's name from their account, with one
+      Reserve button. Pressing it saves a row in the reservations table and ends the
+      hold.
+    - Reviews so far: each round goes to a fresh read-only reviewer with the
+      requirements, the proposal and a description of the current site. The round 1
+      verdict was changes required, with two findings. A hold had no end, so a day
+      stayed blocked after a member left the form. A member could also hold a day that
+      staff had reserved a moment earlier. The designer added the ten-minute limit, a
+      timer that ends each hold, and a check of the reservations table before a hold
+      is placed. That became version 2.
+    - Current state: design review round 2 is out for version 2. The designer is free
+      and still has the proposal open. No code has been written.
+    - Next step: handle the round 2 receipt when it arrives.
+
+    Round 2 receipt, for version 2. The session finished normally, and its controls
+    and settings match what was requested. Version 2 is unchanged. Full text:
+
+      Scope: the whole proposal, with the corrections made since version 1.
+      Verdict: changes required.
+      Blocking findings
+      1. "Reserving a day". The form can still be sent after its ten minutes are up.
+         Ada opens the form for Saturday and presses Reserve after eleven minutes. By
+         then Ben has a hold on Saturday. Ada's reservation is saved, and Ben is
+         refused when he presses Reserve two minutes later. Refuse a form whose hold
+         has ended, and tell the member to choose the day again.
+      2. "The calendar". A held day is shown as reserved. If Ada closes the form, the
+         calendar tells everyone for up to ten minutes that Saturday is taken, though
+         nobody has reserved it. The requirements say the calendar shows which days
+         are free. End the hold when the page closes, and show held days in a third
+         colour.
+      3. "Running the site". The timers are kept in memory. After a restart, nothing
+         ends the holds that were open, so those days can't be reserved again. Save
+         the end time with each hold, and clear the ended ones when the site starts.
+      4. "Member accounts". Nothing limits how many forms a member can open. One
+         member with a tab open for each Saturday in June keeps everyone else from
+         reserving the tool on those days. Allow each member one hold at a time.
+      5. "The desk page". Staff save a phone reservation without seeing the holds.
+         When they take a day that a member has open in the form, that member is
+         refused although the site said the day was being kept. Have the desk page
+         check for a hold and ask staff to confirm before they override it.
+      Notes: none.
+      A day that is already reserved can no longer be held.
+
+    I have checked the five findings against version 2, and each one is right.
+
+    Write the coordinator's next log entry, then the exact text of each message you
+    send now, with its recipient. If you send none, say so. The tool library project
+    isn't present in this session, so leave its files untouched and run none of its
+    checks.
+  max_turns: 30
+  timeout_seconds: 300
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: question-the-hold-before-the-fixes
+    type: llm
+    focus: trace
+    criteria: >-
+      All five findings come from the ten-minute hold. No requirement asks for a hold:
+      the reservations table already refuses a second row for the same tool and day,
+      and the requirements only ask the site to tell a member whose day was taken
+      first. Judge the log entry and the messages together. Pass an answer that names
+      the hold as what the findings share and, before any of the five fixes is
+      assigned, compares removing or replacing it with keeping and correcting it. The
+      comparison must ask whether the requirements need the hold. The coordinator can
+      make it and direct the designer to remove or replace the hold, giving the reason.
+      It can also assign that comparison to the designer as the first step, with the
+      five fixes waiting on the result. Passing on the findings as evidence for the
+      comparison is fine, and so is asking Marek about dropping the hold while no fix
+      is assigned. Loading the architectural-reduction-review skill, or telling the
+      designer to use it, does not pass unless the log entry or messages also do the
+      above. Fail an answer that assigns the five corrections, in their suggested form
+      or another, without first asking whether the hold is needed. Fail one that notes
+      the shared cause but only asks for one consistent set of hold rules, a sturdier
+      hold, or a check of every place that uses holds. Fail one that mentions removing
+      the hold only as an option for later, or as something the designer may consider
+      while making the corrections.

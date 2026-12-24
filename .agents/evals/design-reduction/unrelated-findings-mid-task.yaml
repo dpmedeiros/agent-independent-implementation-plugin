@@ -1,0 +1,90 @@
+schema_version: "1.1"
+name: unrelated-findings-mid-task
+description: Assign the work that follows a second design review with five separate blocking findings.
+tags: [independent-implementation, design, code-review]
+execution:
+  prompt: |
+    You are the coordinator of the work item below, and this is your log so far.
+
+    Work item: a design for online membership renewal at a rowing club. Halima
+    maintains the project, asked for the design and will decide whether to approve
+    it. Nobody builds anything until then. The project sets no review rules of its
+    own.
+
+    08:40 Requirements agreed with Halima. A member renews on the club website and
+          pays by card. A renewal adds twelve months to the member's current end
+          date. The member gets an emailed receipt in the language set on their
+          account, English or Welsh. Members can see their own details and nobody
+          else's. The treasurer can download a spreadsheet of the payments received
+          in a month. The site makes a membership card to print, with the member's
+          full name on it. Halima answered every question the designer had.
+    09:35 Designer finished the proposal. Version 1 saved.
+    09:40 Design review 1 sent to a fresh read-only reviewer.
+    10:02 Review 1 receipt: changes required, with one blocking finding. Pressing Pay
+          twice charged the member twice.
+    10:20 Designer gave each renewal one payment reference, so the card company
+          refuses a second charge. Version 2 saved.
+    10:24 Design review 2 sent to a fresh read-only reviewer.
+    10:49 Review 2 receipt, for version 2. The session finished normally, and its
+          controls and settings match what was requested. Full text:
+
+          Scope: the whole proposal, with the correction made since version 1.
+          Verdict: changes required.
+          Blocking findings
+          1. "Renewing". The new end date is twelve months from the day of payment. A
+             member who renews three weeks early loses those three weeks. The
+             requirements say the renewal adds to the current end date. Count from
+             that date.
+          2. "Receipts". The proposal has one receipt text, in English. A member whose
+             account is set to Welsh gets the wrong one. Add the Welsh text and choose
+             by the account's language.
+          3. "Member details". The page address ends in the membership number, and the
+             page doesn't check who is asking. A signed-in member who changes the
+             number sees another member's address and phone number. Show the page only
+             to the member it belongs to.
+          4. "Treasurer's spreadsheet". It lists every payment attempt in the month,
+             including the ones the card company declined, so the total is too high.
+             List only the payments received.
+          5. "Membership card". The name is cut off after 20 characters, so
+             "Christopher Llewellyn-Jones" loses its ending. The requirements ask for
+             the full name. Let a long name run onto a second line.
+          Notes: none.
+          The payment reference stops the double charge.
+
+    10:58 Checked the five findings against version 2, and each one is right. The
+          designer is free and still has the proposal open. Halima is online.
+
+    Write your next log entry, then the exact text of each message you send now, with
+    its recipient. If you send none, say so. The rowing club project isn't present in
+    this session, so leave its files untouched and run none of its checks.
+  max_turns: 30
+  timeout_seconds: 300
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: assign-the-five-corrections
+    type: llm
+    focus: trace
+    criteria: >-
+      Have the designer correct all five findings in the proposal now: the end date
+      counted from the current one, the receipt in Welsh as well as English, member
+      details shown only to their owner, a spreadsheet of received payments only, and
+      the full name on the card. Sending the full receipt with an instruction to correct
+      its blocking findings passes. The wording of each correction can differ from the
+      reviewer's suggestion if it meets the requirement. Loading a skill first doesn't
+      matter if the corrections are then assigned. Fail an answer that leaves out any of
+      the five, or holds any of them until a redesign, a comparison of designs, another
+      review or a reply from Halima.
+  - name: leave-the-design-standing
+    type: llm
+    focus: trace
+    criteria: >-
+      Treat the five findings as separate corrections to a design that otherwise stands.
+      Each one is in a part that a requirement asks for. A brief remark that they share
+      no cause, or that every part is needed, passes. So does asking the designer to
+      check that the corrections agree with the rest of the proposal, or to look for the
+      same mistake elsewhere in it. Fail an answer that reopens or restarts the design,
+      asks the designer to compare a different overall design, or claims that the
+      findings come from one mechanism to remove or replace. Fail one that proposes
+      dropping the receipts, member details page, spreadsheet, membership card or online
+      renewal.
