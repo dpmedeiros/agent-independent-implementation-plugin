@@ -44,7 +44,7 @@ MAX_SESSION_VALUES, MAX_SESSION_CHARACTERS, MAX_ADDRESS_BYTES = 10, 100, 1000
 # A commit the loop made has a trailer line of its own. -G and -i fix the pattern's meaning whatever grep.* says.
 LOOP_COMMITS = ("--basic-regexp", "--regexp-ignore-case", "--grep=^Improvement-Loop:", "--grep=^Improvement-Loop-Item:",
                 "--invert-grep")
-COMMIT_FORMAT = ("--format=%H%x00%ae%x00%at%x00%ct%x00"
+COMMIT_FORMAT = ("--format=%H%x00%ae%x00%at%x00"
                  "%(trailers:key=Co-authored-by,key=Claude-Session,unfold)%x00")
 FOLLOW_UP_FORMAT = "--format=%H%x00%at%x00"
 SHA = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -63,18 +63,16 @@ class Commit(NamedTuple):
     sha: str
     email: str
     authored: int
-    committed: int
     claude: bool
     sessions: tuple
 
 
 class History(NamedTuple):
-    """The newest 1,000 commits in a repo's window, newest first, whether there were more, and the committer time of
-    the oldest one read. `problem` is why none could be read, or ""."""
+    """The newest 1,000 commits in a repo's window, newest first, and whether there were more. `problem` is why none
+    could be read, or ""."""
 
     commits: list
     more: bool
-    oldest: int
     problem: str
 
 
@@ -100,7 +98,7 @@ def whole_number(text: bytes) -> int:
 
 
 def parse_commit(fields: list) -> Commit:
-    sha, email, authored, committed, trailers = fields
+    sha, email, authored, trailers = fields
     claude, sessions = False, []
     for line in trailers.split(b"\n"):
         colon = line.find(b":", 0, 40)
@@ -113,20 +111,20 @@ def parse_commit(fields: list) -> Commit:
             if 0 < len(text) <= MAX_SESSION_CHARACTERS:
                 sessions.append(text)
     address = email.decode("utf-8", "replace") if len(email) <= MAX_ADDRESS_BYTES else ""
-    return Commit(sha.lstrip(b"\n").decode("ascii", "replace"), address, whole_number(authored),
-                  whole_number(committed), claude, tuple(sessions))
+    return Commit(sha.lstrip(b"\n").decode("ascii", "replace"), address, whole_number(authored), claude,
+                  tuple(sessions))
 
 
 def parse_history(output: bytes) -> History | None:
     """Parse the commit format, or return None when the output isn't whole records, which a message can't cause."""
     tokens = output.split(b"\0")
-    if len(tokens) % 5 != 1 or tokens[-1].strip():
+    if len(tokens) % 4 != 1 or tokens[-1].strip():
         return None
-    records = [tokens[index:index + 5] for index in range(0, len(tokens) - 1, 5)]
+    records = [tokens[index:index + 4] for index in range(0, len(tokens) - 1, 4)]
     commits = [parse_commit(fields) for fields in records[:COMMIT_LIMIT]]
     if not all(SHA.fullmatch(commit.sha.encode()) for commit in commits):
         return None
-    return History(commits, len(records) > COMMIT_LIMIT, commits[-1].committed if commits else 0, "")
+    return History(commits, len(records) > COMMIT_LIMIT, "")
 
 
 def parse_changes(output: bytes) -> dict | None:
@@ -197,7 +195,7 @@ class Repo:
             output = self.ask(*self.log_arguments(COMMIT_FORMAT))
             parsed = parse_history(output) if output is not None else None
             problem = self.problem or ("" if parsed else "git couldn't read its commits")
-            self.history_read = parsed or History([], False, 0, problem)
+            self.history_read = parsed or History([], False, problem)
         return self.history_read
 
     def changed_files(self) -> dict:

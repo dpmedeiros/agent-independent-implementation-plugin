@@ -402,7 +402,7 @@ When a limit is reached, the session is still listed, with a `note:` line saying
 | One line | 16 MiB. A longer one is skipped without being read into memory, and keeps its line number. |
 | Folders per session | The first 64. |
 | Commit shas, post-mortems and discussions per session | The first 1,000, 100 and 100. |
-| Commits per repo | The newest 1,000 since the earliest session that used it. The `note:` is also shown when git can't read the oldest one's committer date, since the window may reach past them. |
+| Commits per repo | The newest 1,000 since the earliest session that used it. The `note:` is shown whenever the repo had more, on every session that used it, because a commit can print a date other than the one git sorts by, so no printed date can say that nothing was left out. |
 | One git command | 20 seconds (`IMPROVEMENT_LOOP_SCAN_TIMEOUT`). A repo that reaches it isn't asked again in that run, from any folder of that checkout, and its sessions say so in a `note:`. Each linked worktree is a checkout of its own, so a hanging repo is tried once for each checkout. |
 | One git command's output and memory | 64 MiB of output (stdout and stderr together) and, on Linux, 1 GiB of private memory. A command that passes either is stopped and counts as failed. macOS doesn't enforce the memory limit, so only the output and time limits hold there. |
 

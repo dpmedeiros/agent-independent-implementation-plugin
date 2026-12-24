@@ -349,7 +349,7 @@ class Selector:
             history = repo.history()
             if history.problem:
                 notes.append(f"{history.problem} for {repo.name}; its commits weren't read")
-            elif history.more and not 0 <= history.oldest <= session.start:
+            elif history.more:
                 notes.append(f"only the newest {COMMIT_LIMIT:,} commits of {repo.name} were read")
             if repo.email_problem and any(by != "model" for _, by in labelled[repo]):
                 notes.append(f"{repo.email_problem} for {repo.name}; user.email wasn't read, so your commits there "
