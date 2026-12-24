@@ -1,12 +1,29 @@
 # Improvement loop redesign
 
-**Status: approved.** Approved at revision 3, on 2026-12-23, with the answers to O1 to O7 ([16.2](#162-decisions));
-revision 4 applies those answers and the passing review's notes, and revision 5 the fixes from the review of
-revision 4. Revision 6 settles the review notes that touch Release 1 and records
-[the choices made while building it](#choices-made-while-building-release-1). 0.2.81 merged as d3a30f2 (pull request 67) and is published in the marketplace, so a new session may
-start Release 1 ([Prerequisites](#prerequisites)). Later gates still apply,
-including the prototype gate before Release 8. The approval covers the design only: each release's commits, pushes,
-merges and publishing still need the maintainer's authorization.
+**Status: approved at revision 7, on 2026-12-23.** Approved at revision 3, on 2026-12-23, with the answers to O1 to O7
+([16.2](#162-decisions)); revision 4 applies those answers and the passing review's notes, and revision 5 the fixes
+from the review of revision 4. Revision 6 settles the review notes that touch Release 1 and records
+[the choices made while building it](#choices-made-while-building-release-1). That approval stands. Release 1 merged
+as 4571632 (pull request 69), version 0.3.0.
+
+The maintainer approved revision 7 on 2026-12-23. It applies the maintainer's decisions O8 to O13 of
+2026-12-23: a fix merges without a person only when every changed file is of an allowed kind ([8.7](#87-merge-guards)),
+and [Release 1.1](#release-11-changes-that-merge-by-themselves) builds that before Release 2. O12 and O13 confirm two
+points revision 7 proposed ([16.2](#162-decisions)): every allowed `.md` file, in both repo kinds, keeps its frontmatter
+byte for byte and holds no command that runs when it loads, and a skill repo is judged as an ordinary one. The
+maintainer approved it after being told of the script reading, the version-only bump, the monorepo consequence and two
+residual risks, which [2.3](#23-how-this-design-reads-the-requirements), [12](#12-security) and
+[16.2](#162-decisions) record; the passing review's notes are applied after the approval. The maintainer also said to
+proceed autonomously, so the approval covers Release 1.1's tests and code, committed on its feature branch. Later gates
+still apply, including the prototype gate before Release 8. Commits to `main`, pushes, pull requests, merges and
+publishing still need the maintainer's word.
+
+Release 1.1's security review passed in round 1 on 7f74fd7, with notes. Under the maintainer's delegated judgement,
+the coordinator adopted changes from them that make more fixes wait, none fewer ([8.7](#87-merge-guards),
+[12](#12-security), [Release 1.1](#release-11-changes-that-merge-by-themselves)): an empty or blank frontmatter is in
+doubt, any white space may stand between a fence and `!`, a new test's path must be ASCII, and every inspection
+command sets `diff.relative=false`. The focused review of these
+changes passed on 8074664.
 
 This file is `docs/design/improvement-loop-redesign.md` in the `independent-implementation` plugin repository.
 Relative links in it start from `docs/design/`. It is written for a new session that has this repository and
@@ -58,7 +75,7 @@ Terms used throughout:
 
 | Stage | What may happen |
 | --- | --- |
-| Now (approved 2026-12-23) | Release 1 may start: 0.2.81 is merged. The prototype gate ([10.6](#106-prototype-gate)) may run in parallel; it is throwaway code and ships nothing. |
+| Now (revision 7 approved 2026-12-23) | Release 1 is merged (4571632). [Release 1.1](#release-11-changes-that-merge-by-themselves) is implemented on its feature branch as version 0.3.3 (7f74fd7). Its security review passed in round 1; the focused review of the changes made from its notes passed on 8074664. On 2026-12-24 the maintainer accepted the two risks it added to [12](#12-security) and authorized the push and the pull request. The maintainer merges it. Release 2 follows it. The prototype gate ([10.6](#106-prototype-gate)) may run in parallel; it is throwaway code and ships nothing. |
 | Before each release | Its "verify first" items pass. |
 | Release 8 (the mod) | Starts only after the prototype gate passes, or after the maintainer accepts the fallback for each failed check. |
 
@@ -128,19 +145,25 @@ Paid model calls (`claude plugin eval`, `python3 -m evals.prompts --runtime`) ne
 - **Guide.** Each release updates `docs/improvement-loop.md` for what it changes, including where state lives (D16).
 - **No literal Jira-style keys** in any file. Tests assemble them at run time (see `loop/privacy.py`).
 - **Codex stays out.** Nothing in this design is added to the root `plugin.json`, `codex/` or `hooks/codex/`.
-- **Commits, pushes, merges and releases** need the maintainer's authorization; approving this design authorized
-  none of them.
+- **Commits, pushes, pull requests, merges and releases** need the maintainer's authorization. On 2026-12-23 the
+  maintainer approved revision 7 and said to proceed autonomously, which covers Release 1.1's tests and code committed
+  on its feature branch. Commits to `main`, pushes, pull requests, merges and publishing still need the maintainer's
+  word.
 
 ### First release to build
 
-[Release 1: items and state](#release-1-items-and-state). It changes what `improve` lists and the `SessionStart`
-message, and stops the review from stacking fixes on one branch. Reviews still start from `SessionEnd`, and ship
-still behaves as in 0.2.81.
+[Release 1: items and state](#release-1-items-and-state) is merged. The next is
+[Release 1.1: changes that merge by themselves](#release-11-changes-that-merge-by-themselves), which is implemented on
+its feature branch as 0.3.3 (7f74fd7). Its security review passed in round 1, and so did the focused review of
+the changes made from its notes (8074664). It changes only which fixes `improve ship` merges and how the list labels the others.
 
 ### Decisions
 
-The maintainer answered O1 to O7 with the approval ([16.2](#162-decisions)), and the sections they affect apply the
-answers. No decision blocks a release.
+The maintainer answered O1 to O7 with the approval, and decided O8 to O13 the same day ([16.2](#162-decisions)).
+The sections they affect apply the answers, O8 to O13 in revision 7. O12 and O13 confirm two points revision 7
+proposed: the frontmatter and load-time command conditions on every allowed `.md` file of [8.7](#87-merge-guards),
+which narrow O8 and O9, and judging a skill repo as an ordinary one. No decision is open; the maintainer approved
+revision 7 on 2026-12-23.
 
 ---
 
@@ -183,7 +206,8 @@ assumes; correct an inferred reason if it is wrong, because the design leans on 
 | D16 | The guide documents all of it, including where state lives. Installing needs the user's OK. The sandbox is forced. | Background Claude reads untrusted text and spends the user's tokens. |
 | D17 | Not for Codex. Not for native Windows: the installer reports it unsupported. | *(inferred)* The hooks, sandbox and scheduler this needs exist only for Claude Code on Linux and macOS. |
 
-The answers to O1 to O7, given with the approval on 2026-12-23, are fixed in the same way ([16.2](#162-decisions)).
+The answers to O1 to O13, given on 2026-12-23, are fixed in the same way ([16.2](#162-decisions)). O9 replaces the
+ordinary-repo half of O6.
 
 ### 2.2 Proposed and kept
 
@@ -230,12 +254,27 @@ These are interpretations, settled here. Each is a place a reader could reasonab
   OK at the exact commit, given after its diff was shown: `improve ship <id>` prints the diff before asking, and the
   mod's pane shows it above Merge. The row never merges a protected change with one click. Changes to this plugin's
   own loop files merge on GitHub only.
+- **What merges without a person (O8 to O11).** A fix merges without the user's look at its diff only when every
+  changed file is of an allowed kind and no older rule names it ([8.7](#87-merge-guards)). Any other fix is a
+  protected change. "Without a person" covers `improve ship` without an id, which merges every ready fix, and from
+  Release 5 the loop's own merges. The new-test exception applies in plugin and ordinary repos alike, because O10
+  states it for every repo. A skill repo, which has no manifest, is judged as an ordinary one (O13): everything the
+  ordinary rows allow, O8 allows in a plugin repo too, and its top-level `SKILL.md` always waits. A marketplace
+  monorepo whose manifests lie only under `plugins/<x>/` is ordinary too, so from Release 4 its plugin fixes all wait;
+  the maintainer accepted this with revision 7. An allowed `.md` file must be `100644` on both sides with no `#!`
+  first line, which would make it a script (O8, O10), while a new `100644` test whose first line is `#!` still
+  merges; the maintainer accepted this reading with revision 7. It must also keep its frontmatter byte for byte and
+  hold no command that runs when it loads, because a
+  `SKILL.md` can register hooks, grant tools and run shell commands that way, which D11 says always wait. That
+  condition is this design's reading of D11, which the maintainer confirmed for every allowed `.md` file in both repo
+  kinds (O12); it narrows both O8 and O9.
+  Consequences: in ordinary repos most fixes wait, and a fix to a skill's `description` waits.
 - **Instruction text in plugin and skill repos (D10, D11, O6).** D11 doesn't name instruction text (skills, guides,
   `CLAUDE.md`, `AGENTS.md`), but a plugin's automatic upgrade, or a skill folder Claude loads directly, puts it into
-  every session the user starts. So in a `merge` plugin or skill repo it waits for the user before it merges; in an
-  ordinary `merge` repo it merges after the gate review. Consequence: nearly every plugin fix is instruction text, so
-  `merge` rarely merges a plugin fix without the user. Once the user's OK merges one, D10's pin and upgrade still run on
-  their own.
+  every session the user starts. So in a `merge` plugin or skill repo it waits for the user before it merges. In an
+  ordinary repo it is outside the allowed kinds, so it waits too (O9). Consequence: nearly every plugin fix is
+  instruction text, so `merge` rarely merges a plugin fix without the user. Once the user's OK merges one, D10's pin and
+  upgrade still run on their own.
 - **The base of a fix.** Every fix is made against the repo's default branch. A problem that exists only on an
   unmerged branch becomes a finding without a change, naming the branch.
 - **Two 0.2.81 filters go.** The "at least two user turns" filter (`hook_end.MINIMUM_USER_TURNS`) and the skip of
@@ -272,11 +311,12 @@ The user presses View changes, reads the diff in a pane, and presses Merge. `imp
 --detach` tests the fix in a sandbox, pushes, opens the pull request and merges it once GitHub's checks pass; a later
 run finishes the merge if they are still running. The row clears in every open session.
 
-**S2. A repo set to merge.** The same review finds a test gap in the user's tool repo, which is set to `merge`. In the
-same run, the loop tests the fix in the sandbox, a separate Claude review passes it, and only then does the loop push
-and open the pull request. A later tick sees GitHub's checks pass and merges. Had the fix touched `hooks/`, a test
-configuration file or a dependency, nothing would have been pushed: the row would show an approval. Had it changed a
-skill in a plugin repo set to `merge`, it would be pushed, then wait for the user's OK before merging (O6).
+**S2. A repo set to merge.** The same review finds a test gap in the user's tool repo, which is set to `merge`, and adds
+a test file. In the same run, the loop tests the fix in the sandbox, a separate Claude review passes it, and only then
+does the loop push and open the pull request. A later tick sees GitHub's checks pass and merges. Had the fix touched
+`hooks/`, a test configuration file or a dependency, nothing would have been pushed: the row would show an approval. Had
+it edited an existing test, or changed a skill in a plugin repo set to `merge`, it would be pushed, then wait for the
+user's OK before merging (O6, O10).
 
 **S3. Manual review and the lock.** The user runs `improve review` while the timer's run holds the lock. It exits 3:
 `A review started at 13:05 by the timer is running. Try again when it ends; run improve to see it.`
@@ -485,7 +525,7 @@ held by a `cleanup`, it waits up to five seconds for it instead of exiting 3.
 | `review --auto` | The timer's entry. Exits 0 at once, silently, if paused or if the run lock is held. Otherwise, in order: sweep; marketplace changes ([8.10](#810-marketplace-changes)); revisions; settling; selection and reviews of idle sessions, checking the pause flag before each; after each review, moving new fixes as far as their repo's setting allows; upgrades last ([8.8](#88-after-the-merge-pin-and-upgrade)). | 0 when done or skipped. 1 when a step failed (also logged). Never 3. |
 | `show <id>` | Prints the item: label, state, reason and detail, repo, sessions with project and date, the review's summary under `Written by the review agent (untrusted)`, any question and choices, the change (commit, check, tests, protected path, gate verdict, pull request) with `git diff <base>...<head>` (since the merge base; the base is `refs/remotes/origin/<default>`, or `refs/heads/<default>` for a `local` repo), the replies and their origin, and (from Release 5) the line `Improvement-Loop-Item: <token>` for a pull request of the user's own. From Release 5, printing a change's diff outside an agent session records `change.shown` at that head ([8.7](#87-merge-guards)); until then `show` records nothing but the results of a check that was due ([6.6](#66-reconciling-and-migrating)). `--json` prints the stored item. | 2: unknown id. Allowed in an agent session. |
 | `ship` | Sweeps and settles in-flight fixes, then lists every fix in `waiting` that can ship (not `marketplace-moved`) with its commit, marking protected ones, and asks `Ship these N fixes? [y/N]`. On `y`, records an approval for each commit shown and ships them in turn. A protected fix, whose diff this list doesn't show, gets an approval with scope `pull-request` ([8.6](#86-exact-commit-approval)): it stops once its pull request is open, as in 0.2.81, and waits as `pull-request-open` until `ship <id>` merges it (O2). | 2: no terminal (use `ship <id> --commit`), agent session, missing tools or sandbox (0.2.81's `EXIT_MISSING_TOOLS`). 3: run lock held; the approvals are saved and the holder ships them. 1: a fix failed. |
-| `ship <id>` | Shows the fix's commit, repo and any protected path, and asks `Ship #7 (api, 3f2a91c)? [y/N]`; for a protected fix it prints the diff first, recording `change.shown` (O2). With `--commit SHA` it doesn't ask, and refuses unless SHA is a prefix of the fix's current commit and, for a protected fix (its check runs first if missing, and a check that errors counts as protected), unless `change.shown` is at that commit; both are checked before any approval is recorded. A fix to this plugin's own loop files stops once its pull request is open, for the user to merge on GitHub (O2). Records the approval, then ships ([8.4](#84-ship-steps)); a hold, pending checks or GitHub's refusal leave it approved with the reason, for a later run. `--detach` records the approval, starts the ship detached (as 0.2.81's `start_worker_if_queued` does), logging to `logs/ship-<time>.log`, and returns. | 2: unknown id, not a fix, commit changed (`fix #7 changed since you looked; run improve show 7`), no terminal and no `--commit`, a protected fix whose diff wasn't shown at that commit (`fix #7 changes a protected path; run improve show 7 first`), agent session. 3: run lock held (approval saved). 1: a step failed. 0 otherwise, including "approved, held until 18:00". |
+| `ship <id>` | Shows the fix's commit, repo and any protected path, and asks `Ship #7 (api, 3f2a91c)? [y/N]`; for a protected fix it prints the diff first, recording `change.shown` (O2). With `--commit SHA` it doesn't ask, and refuses unless SHA is a prefix of the fix's current commit and, for a protected fix (its check runs first if missing, and a check that errors counts as protected), unless `change.shown` is at that commit; both are checked before any approval is recorded. A fix to this plugin's own loop files stops once its pull request is open, for the user to merge on GitHub (O2). Records the approval, then ships ([8.4](#84-ship-steps)); a hold, pending checks or GitHub's refusal leave it approved with the reason, for a later run. `--detach` records the approval, starts the ship detached (as 0.2.81's `start_worker_if_queued` does), logging to `logs/ship-<time>.log`, and returns. | 2: unknown id, not a fix, commit changed (`fix #7 changed since you looked; run improve show 7`), no terminal and no `--commit`, a protected fix whose diff wasn't shown at that commit (`fix #7 <reason>; run improve show 7 first`, with the reason's text, such as `changes files you merge yourself`), agent session. 3: run lock held (approval saved). 1: a step failed. 0 otherwise, including "approved, held until 18:00". |
 | `answer <id> <reply>` | For a question with choices, `reply` must be one of them and the choice applies at once; a `yes` that clones a repo ([8.3](#83-git-and-network)) or updates a folder does that in this command, holding the question's claim ([6.8](#68-locks)) throughout. For a finding, a fix or a review's question, `reply` is an instruction: it is saved with its origin (`terminal`, or `agent-session` when `CLAUDECODE` is set), the approval is cleared, and the item moves to `revising`. Without the timer it prints `run improve review to apply it now`. | 2: unknown id, a reply that isn't a listed choice, a choice question in an agent session, a question another answer is working on (`question #9 is already being answered`). 1: the clone or update failed (the question stays open). |
 | `answer <id>` | On a terminal, prints the item briefly and asks `Reply, or d to discuss with an agent, or Enter to leave it:`. `d` runs `discuss <id>`. | 2: no terminal, agent session. |
 | `discuss <id>` | Starts an interactive, sandboxed `claude` that can read but not change anything ([5.4](#54-discussions)). On exit, shows any instruction the agent wrote and asks `Send this to the loop? [y/N]`; `y` is the same as `answer <id> <instruction>` with origin `discussion`. | 2: unknown id, no terminal, agent session, sandbox unavailable. |
@@ -656,7 +696,7 @@ from `config.toml`, and plugin names that passed `^[a-z0-9][a-z0-9._-]{0,63}$`.
 | --- | --- |
 | `generation` | Increases with every write; the mod redraws when it changes |
 | `running` | `null`, or the run lock's holder: `what` is `review`, `ship` or `cleanup` ([6.8](#68-locks)); `started_by` is `timer`, `session-end` or `user`; `repo` is the key being worked on, or `null`. Cleared by any command that finds the run lock free |
-| `items` | Listed items only (states in [6.7](#67-transitions-and-rules)); `label` is `finding`, `fix`, `approval` or `question`; `reason` is a code from the table below; `head` is the fix's commit or `null`; `protected` says a protected path is changed, or is `null` until checked ([6.5](#65-from-notes-to-items)); `github_only` says the change touches this plugin's own loop files, which only GitHub merges (O2): it is set with the check, from 0.2.81's guard-hook and loop's-own-file reasons until Release 4 and from the "This plugin itself" group of [8.7](#87-merge-guards) after, computed over every changed path rather than from the stored reason, which names only the first match, and stored as `change.check.github_only`; `via_agent` says the last instruction came from an agent session; `pr` is `null` or `{"number": 41, "by_loop": true}`. A migrated item has no sessions: `project` is its repo key and `date` its head commit's date |
+| `items` | Listed items only (states in [6.7](#67-transitions-and-rules)); `label` is `finding`, `fix`, `approval` or `question`; `reason` is a code from the table below; `head` is the fix's commit or `null`; `protected` says the fix is a protected change: an older rule names one of its paths, or a file is outside the allowed kinds ([8.7](#87-merge-guards)); it is `null` until checked ([6.5](#65-from-notes-to-items)); `github_only` says the change touches this plugin's own loop files, which only GitHub merges (O2): it is set with the check, from 0.2.81's guard-hook and loop's-own-file reasons until Release 4 and from the "This plugin itself" group of [8.7](#87-merge-guards) after, computed over every changed path rather than from the stored reason, which names only the first match, and stored as `change.check.github_only`; `via_agent` says the last instruction came from an agent session; `pr` is `null` or `{"number": 41, "by_loop": true}`. A migrated item has no sessions: `project` is its repo key and `date` its head commit's date |
 | `upgrades` | Upgrades in the last 7 days; `version` passed `^\d+(\.\d+){0,3}$` or the entry is dropped |
 | `finished` | Sessions whose review ended in the last 7 days, with the items it touched |
 | `warnings` | `unreadable_sessions` ([7.7](#77-unreadable-sessions)). `failed_runs`: in Releases 1 and 2, 0.2.81's count of `queue/failed/` (`common.failed_run_count`); from Release 3, `failed` notes in the last 24 hours. `skipped_repos`: in Releases 1 and 2, 0.2.81's `skipped.json` count (`common.skipped_count`); from Release 3, repos the last run couldn't use. `messages`: codes `timer-needed` (Release 3's one-time notice), `timer-outdated`, `transcript-format`, `claude-unavailable-from-timer`, `push-credentials`, `repo-unreadable` ([6.6](#66-reconciling-and-migrating)) |
@@ -667,7 +707,7 @@ the mod's pane, sanitized (P6).
 
 | State | Codes and their texts |
 | --- | --- |
-| `waiting` | `ready-to-ship` ready to ship; `pull-request-open` pull request open; `protected-path` changes a protected path; `instruction-text` changes a plugin's or skill's instructions; `gate-changes-requested` the separate review asked for changes; `revised` revised; needs your OK; `commit-changed` changed since your OK; `rebase-conflict` conflicts with the default branch; `checks-failed` checks failed; `no-tests-ran` no tests ran; `github-blocked` GitHub won't merge it yet; `push-failed` push failed; `marketplace-moved` the marketplace moved this plugin |
+| `waiting` | `ready-to-ship` ready to ship; `pull-request-open` pull request open; `protected-path` changes a protected path; `outside-allowlist` changes files you merge yourself ([8.7](#87-merge-guards)); `instruction-text` changes a plugin's or skill's instructions; `gate-changes-requested` the separate review asked for changes; `revised` revised; needs your OK; `commit-changed` changed since your OK; `rebase-conflict` conflicts with the default branch; `checks-failed` checks failed; `no-tests-ran` no tests ran; `github-blocked` GitHub won't merge it yet; `push-failed` push failed; `marketplace-moved` the marketplace moved this plugin |
 | `approved` | `github-blocked`; `waiting-for-checks` waiting for checks; `held` held by the repo's hold window |
 | `shipping` | `waiting-for-checks`; `held` |
 | `blocked` | `privacy` contains private text; `ci-config` changes `.github/`; `no-github-repo` no GitHub repo: apply it yourself |
@@ -775,8 +815,9 @@ Rules, applied in this order, with rule 5's branch acceptance decided first:
    logged and dropped with the staging namespace; its finding is recorded without a change.
 6. `question` text is cut to 500 characters. The item's label is `question` until it is answered.
 7. A change's state comes from its check: a privacy failure makes it `blocked` with `privacy`, a `.github/` change
-   `blocked` with `ci-config`; a manual-merge reason sets `protected` and the reason `protected-path`, with the
-   reason in `detail`. Otherwise a new change starts in `waiting` with `ready-to-ship` in `prepare` repos, or in
+   `blocked` with `ci-config`; a reason from the older rules sets `protected` and the reason `protected-path`, and a
+   file outside the allowed kinds sets `protected` and `outside-allowlist` ([8.7](#87-merge-guards)), with the reason
+   in `detail`. Otherwise a new change starts in `waiting` with `ready-to-ship` in `prepare` repos, or in
    `shipping` in `pr` and `merge` repos. A revised change always goes to `waiting` with `revised`, unless its check
    blocks it.
 
@@ -1084,7 +1125,8 @@ once a day. Release 4 builds this detection; Release 6 builds what happens after
   bump (`improve.check_manifests`, which fails without a manifest, and `raise_version_if_needed`) and marketplace
   steps (P8). A skill repo counts as a plugin for selection ([7.2](#72-qualification) rule 4) and for what a review
   may fix ([9.1](#91-fixable-problems)), its files are instruction text ([8.7](#87-merge-guards)), and its delivery
-  kind comes from the table below like any repo's.
+  kind comes from the table below like any repo's. The merge checks never use the stored kind: before and after
+  Release 4 they work out the one they need from the commit they judge against ([8.7](#87-merge-guards)).
 - **Default branch.** `gh repo view --json defaultBranchRef`, falling back to `git symbolic-ref
   refs/remotes/origin/HEAD`; stored in `state.json`. 0.2.81 hardcodes `main` in `common.BASE_REF`,
   `improve.open_pull_request` (`--base main`) and `improve.marketplace_problem`; those use the stored branch. The
@@ -1129,7 +1171,8 @@ Every repo starts at `prepare`. For `pr` or `merge`, the skill gives the user th
 hold window keeps pushes out of the times they give. For `merge` in a plugin repo it adds that changes to skills,
 guides, `CLAUDE.md` or `AGENTS.md` still wait for them, because an upgrade puts those into every session: nearly
 every plugin fix is such text, so `merge` rarely merges a plugin fix without them, and their OK still starts the
-pin and upgrade (O6).
+pin and upgrade (O6). For `merge` in an ordinary repo it says that most fixes wait for them, and points to the guide's
+table of the changes that merge by themselves instead of repeating it (O9).
 
 ### 8.3 Git and network
 
@@ -1187,10 +1230,11 @@ network call:
    the tests in the OS sandbox. `run_tests` now returns how many tests ran, the sum of unittest's `Ran N tests`
    lines (it already captures their output); zero is reported as `0 tests`. *(unittest started exiting 5 for no
    tests only in Python 3.12, so on 3.11 an empty `tests/` exits 0; the count catches both.)*
-3. For an unattended push (the loop alone, in a `pr` or `merge` repo): stop at `waiting` with `protected-path` if a
-   protected path changed, and otherwise run the gate review ([9.3](#93-the-gate-review)) on the rebased commit;
-   anything but a pass stops at `waiting` with `gate-changes-requested`. Nothing reaches GitHub before both pass
-   (D11).
+3. For an unattended push (the loop alone, in a `pr` or `merge` repo): stop at `waiting` with `protected-path` if
+   `checks.push_reason` names a path of the protected list of [8.7](#87-merge-guards) on the rebased commit (a file
+   outside the allowed kinds doesn't stop a push, O11), and otherwise run the gate review ([9.3](#93-the-gate-review))
+   on the rebased commit; anything but a pass stops at `waiting` with `gate-changes-requested`. Nothing reaches GitHub
+   before both pass (D11).
 4. Scan and check again on the rebased branch. Build the pull request's text: the title is the fix's first commit
    subject, which step 1 scanned; the body is fixed text from validated fields only (the repo key, the `source` path
    if the diff changes it, the test count, the gate verdict) and the line `Improvement-Loop-Item: <token>`. Both
@@ -1257,7 +1301,8 @@ needs only those marked "every merge": the user's OK replaces the rest
 | Checks present | Every merge | Every check on the pull request (`gh pr view --json statusCheckRollup`) completed as success, neutral or skipped. Any still pending waits for a later run; one still pending 24 hours after the pull request opened fails | `checks-failed`; `waiting-for-checks` |
 | GitHub's verdict | Every merge | `gh pr view --json mergeStateStatus` is `CLEAN`, which a missing required review or check prevents. `UNKNOWN`, which GitHub reports while it is still computing, is polled every 5 seconds for up to a minute and then treated as pending. Then the merge command of [8.4](#84-ship-steps) step 5 succeeds | `github-blocked`; `waiting-for-checks` |
 | Moved plugin | Every merge | Its marketplace entry hasn't moved unconfirmed (P11) | `marketplace-moved` |
-| Protected changes | Loop alone | No protected path changed (D11); checked before any push ([8.4](#84-ship-steps) step 3) | `protected-path` |
+| Protected paths | Loop alone, before any push | `checks.push_reason` names no path (D11, O11); checked before any push ([8.4](#84-ship-steps) step 3) | `protected-path` |
+| Allowed kinds | Every merge, except one the user approved after its diff was shown (O2) | Every changed file is of an allowed kind and no older rule names the fix (O8 to O11, below) | `outside-allowlist`; `protected-path` |
 | Separate review | Loop alone | A gate review passed on the rebased commit (D11); also before any push | `gate-changes-requested` |
 | Plugin instruction text | Loop alone, in plugin and skill repos | No instruction text changed (below); the push may go ahead, the merge waits for the user (O6) | `instruction-text` |
 | A test signal | Loop alone | The sandboxed tests ran more than zero tests and passed, or at least one check on the pull request passed. If neither within an hour of opening the pull request, it stops | `no-tests-ran` |
@@ -1266,8 +1311,174 @@ needs only those marked "every merge": the user's OK replaces the rest
 administrator's merge through some rules even without `--admin` *(unverified)*, but a pull request that lacks a
 required review or check isn't `CLEAN` (Release 5 verifies this).
 
-**Protected paths** (0.2.81's `privacy.manual_merge_reason` and `path_reason`, extended). A change to any of these
-waits for the user in every mode and is never pushed by the loop alone:
+**Allowed kinds (O8 to O11).** A fix merges without a person only when every changed file is of a kind below.
+Today's checks still run as well: a fix of allowed kinds that an older rule names still waits. Any other fix is a
+**protected change** (`protected` in `status.json`). It merges only after the user's OK at the exact commit, given
+after its diff was shown (O2); until Release 5 adds that path, the user merges it on GitHub.
+
+| Repo kind | Status | Path | Mode, old and new | Also required |
+| --- | --- | --- | --- | --- |
+| Plugin | `M` | Under `skills/`, `guides/` or `docs/`, ending in `.md` | `100644` on both sides | The text conditions below: not a script, readable, frontmatter unchanged, no command that runs on load |
+| Plugin | `M` | `plugin.json` or `.claude-plugin/plugin.json` | `100644` or `100755`, unchanged | A version bump: both sides parse as JSON objects with the same keys, and only the value of `version` differs |
+| Ordinary | `M` | Under `docs/`, ending in `.md` | `100644` on both sides | The same text conditions |
+| Plugin or ordinary | `A` | Under `tests/`, named `test_*.py` or `*_test.py`, with a path that is all ASCII | none (`000000`), `100644` only: git calls both modes regular, but a new executable file is a script | Nothing more |
+
+- **What is read.** One listing of tree entries from the base to the head: `git diff --raw -z --no-renames` with
+  R1-51's options (`common.inspection_arguments`), which include `diff.relative=false` from Release 1.1, so a setting
+  can't hide the files outside a repo path that is a subdirectory of its worktree. It gives each entry's status, old
+  and new mode, and path. The base is the merge base the other checks use; ship rebases first, so at ship it is the
+  default branch's tip. For an `.md` entry it also reads both sides' blobs (below). Nothing is read from a checked-out
+  file.
+- **Renames.** Rename detection is off, so a rename is a deletion and an addition. Both wait, and so would a detected
+  rename, so detection can't loosen the list. So a renamed test waits too, though R1-49 and R1-57 let some merge by
+  themselves; those rules stay.
+- **Paths.** A path is compared as git stores it, byte for byte, letter case included: `Docs/a.md`, `docs/a.MD` and
+  `skills/x/README.MD` wait. Its first part must be the directory itself, so `plugins/x/skills/a.md` and
+  `.claude/skills/a.md` wait. Any depth below counts: `skills/x/references/a.md` is allowed. A path that isn't UTF-8,
+  or that has an empty, `.` or `..` part, waits. A new test's whole path must be ASCII, because two Unicode spellings
+  of one name, such as `é` as one character or as `e` and a combining accent, can be the same file on some file
+  systems *(unverified for APFS)*: a new test could then replace an existing one that R1-64's letter-case twin rule
+  doesn't match. ASCII narrows that gap and doesn't close it: [12](#12-security) records what is left. An edited `.md`
+  file may still have a non-ASCII name.
+- **Repo kind.** A repo is a plugin when the base commit holds `plugin.json` or `.claude-plugin/plugin.json` as a
+  regular file, and ordinary otherwise. A skill repo (`SKILL.md` at the top, no manifest) is ordinary here (O13,
+  [2.3](#23-how-this-design-reads-the-requirements)); its files stay instruction text when the loop ships alone (below).
+  The kind comes from the base, never the head, so a change can't choose a looser one: a fix that adds a manifest leaves
+  the repo ordinary, and the new file waits. Until Release 4 the loop stores no kind and ships every repo as a plugin:
+  `improve.check_manifests` fails a repo without a manifest, so before Release 4 the ordinary row decides only how such
+  a fix lists. Release 4's stored kind doesn't replace this one.
+- **Version bump.** Only the value of `version` may differ, so a change to `name`, `description` or any other key
+  waits. A manifest whose parsed values are all equal is allowed; `version` present on one side only waits. Both
+  sides are read with the strict reader of R1-55 (`checks.json_at`) and compared as parsed values
+  (`checks.canonical_json`), so white space and key order don't count. Ship's own bump ([8.4](#84-ship-steps) step 2)
+  is one. That the version rises stays the job of `check_manifests`. The older manifest rule lets every key of
+  `DESCRIPTIVE_KEYS` change; it stays, and this kind is narrower.
+- **Text of an `.md` file (D11).** A `SKILL.md`, plugin skills included, can register `hooks` and grant `allowed-tools`
+  in its frontmatter (also `disallowed-tools`, `shell`, `context`, `agent` and `model`), and run shell commands before
+  Claude sees it, written inline as `` !`command` `` or as a fenced block opened with `` ```! ``
+  ([15.1](#151-facts-checked)). Those are hooks, scripts and permissions, which D11 says always wait. The docs don't say
+  whether other `.md` files are read this way, so the conditions below apply to every `.md` row, in both repo kinds;
+  they narrow O8 and O9. Conditions 2 to 4 are the ones the maintainer confirmed (O12). Condition 1 is this design's
+  reading of O8 and O10, which the maintainer accepted with revision 7: a first line that starts with `#!` makes an
+  `.md` file a script, as the Scripts and build row below reads any file, and scripts wait; O10's new tests are the
+  one exception. No condition parses YAML.
+  - *Reading.* Each side is read with `common.git_raw(checkout, "cat-file", "blob", f"{ref}:{path}")`, at the base and
+    at the head, with the path as the listing gave it: the stored bytes, with no filter or `textconv`. The listing has
+    just shown the file on both sides, so a failed read (a nonzero exit) is a git failure: it raises
+    `ShipFailure("could not read <path>")`, as the listing's read does, where `json_at` would report a missing file.
+  - *White space.* In these conditions, white space is every character that `\s` matches in a Python str pattern,
+    line feeds included, plus U+FEFF, which JavaScript's `\s` matches and Python's doesn't. Compared over all code
+    points on 2026-12-23 with the installed Node and Python, U+FEFF is the only character JavaScript's set has and
+    Python's lacks.
+  - *Frontmatter.* A line is the bytes from the start or a line feed to the next line feed or the end. A side
+    **has frontmatter** when its first four bytes are `---` and a line feed, a later line is exactly `---`, and the
+    lines between the first line and the first such later line hold a character that isn't white space; its
+    frontmatter is every byte from the start through that later line, with that line's line feed if it has one. A
+    side **has none** when it is empty or its first byte is printable ASCII (`!` to `~`) other than `-`. Every other
+    side is **in doubt**: one that starts with `-` in another way (`--- ` with a trailing space, `---yaml`, `---` and
+    a carriage return, `- item`), with a space, tab, line feed or carriage return (a blank first line) or another
+    control byte, or with a byte above 127 (a byte order mark); one that starts with `---` and a line feed but has no
+    later line that is exactly `---` (unclosed); and one whose first such later line comes right after the first line,
+    or after lines that hold only white space (an empty or blank frontmatter). So a side whose first two lines are
+    `---` is in doubt, and one whose frontmatter is the lines `---`, a blank line, `name: x` and `---` isn't.
+  - *Conditions,* checked in this order. The first that fails gives the entry's whole `detail`.
+    1. Not a script: neither side's first two bytes are `#!`. `detail`: `changes the script <path>, which doesn't merge
+       by itself`.
+    2. Readable: each side decodes as strict UTF-8, holds no NUL byte (so UTF-16 waits), and isn't in doubt.
+       `detail`: `changes <path> in a form the check can't read, which doesn't merge by itself`.
+    3. Frontmatter unchanged: both sides have none, or both have frontmatter and the two are the same bytes. So an
+       added, removed or changed frontmatter waits, a change of its line ends included. `detail`: `changes frontmatter
+       in <path>, which doesn't merge by itself`. Consequence: a fix to a skill's `description` waits.
+    4. No load-time command: `re.search` with the Python str pattern `` !`|(?:```|~~~)[\s\ufeff]*! `` finds nothing in
+       the head, decoded as UTF-8, which condition 2 has shown it is. That is a `!` right before a backtick (the inline
+       form), or three backticks or three tildes followed, after any white space, by `!` (the fenced form). The inline
+       form matches only a `!` directly before a backtick, on purpose: the documented form has nothing between them,
+       and a match that allowed white space there would hold back ordinary prose such as ``Note! `x` ``. So a `!` and a
+       backtick with a space or a no-break space between them merge *(unverified whether Claude Code reads them as
+       a command)*. A no-break space, a form feed, a line feed or U+FEFF before the `!` of the fenced form waits, and
+       so does a line that starts with
+       `!` right after a fence line, such as an image below a closing fence. It reads the whole head, frontmatter
+       included, and ignores lines, code spans and fences, so a command the base already held still waits, and so does
+       a file that only describes the syntax, as this one does. `detail`: `changes <path> with a command that runs on
+       load, which doesn't merge by itself`.
+  - *Why this is conservative.* The argument covers readers that end the frontmatter sooner than the check. One that
+    ends at `...` or at `---` followed by a space or a carriage return takes as frontmatter only bytes the check
+    compared, which are the same on both sides, and one that looks past leading white space or a byte order mark meets
+    a side in doubt. Carriage returns elsewhere are compared as bytes. A reader that takes the first closing line can
+    still end later in two cases, which the in-doubt rule for an empty or blank frontmatter removes. One that needs a
+    line between the opening and the closing line, as `^---\r?\n([\s\S]*?)\r?\n---` does, passes over a closing line
+    right after the opening, and one that skips white space after the opening passes over one after blank lines.
+    Either then closes at a later `---`, so its frontmatter holds text the check never compared. A blank line followed
+    by a key stays allowed, because such readers still close at the same `---`. Three common JavaScript-style patterns
+    were tried on these inputs after the first security review; which reader Claude Code uses is unverified. The
+    argument says nothing about a reader that ends later for another reason. Release 1.1's probe found
+    Claude Code ending the frontmatter no later than the first line that is exactly `---`: the control command just
+    below that line ran as body ([15.1](#151-facts-checked)). That the two forms above are the only load-time
+    commands stays an assumption ([15.2](#152-assumptions-still-to-test)).
+- **Unknown or failed input waits.** An entry that no row matches waits, whatever its status or mode. So do an empty
+  listing, a listing that doesn't parse, and a manifest that doesn't parse on either side. A git read that fails, of
+  the listing or of an `.md` blob, raises, as the other checks' reads do: the listing leaves the check unset and
+  retries it, and ship stops that fix before the merge.
+- **Functions.** `checks.allowlist_reason(checkout, base, head) -> str | None` reads its own listing, the base's
+  manifests and the `.md` blobs, and returns a `detail` text or `None`. It relies on no older rule, so a test can run
+  it alone. Today's body of `merge_reason_over` moves, unchanged, into `checks.protected_reason(checkout, base, head,
+  changed) -> str | None`: 0.3.0's rules, which unit tests and the push guard call alone. `merge_reason_over` keeps
+  its signature and returns `protected_reason(...) or allowlist_reason(...)`, so `merge_reason` and its callers
+  `import_and_prepare`, `ship_published_without_pr` and `published_merge_reason` don't change, and ship prints either
+  layer's text as now: `awaiting manual merge: <url>; reason: <detail>`, followed by `; the change needs a manual
+  merge` for a pull request it has just opened. `evaluate` calls the two layers itself, in that order, to tell the
+  codes apart.
+- **Reason and state.** A reason from `protected_reason` gives the check status and reason `protected-path`, as now.
+  A fix that only `allowlist_reason` holds back gets the check status and reason `outside-allowlist`, text `changes
+  files you merge yourself`, in `waiting`. `protected` is true for both codes, and `github_only` is computed as
+  before, over every changed path, whichever layer named the reason. `allowlist_reason`'s `detail` is `<what
+  changed>, which doesn't merge by itself`, for the first entry, in path byte order, that fails a row or a condition.
+  The check sorts the entries itself, so no git setting changes which one is named; `.claude-plugin/plugin.json` comes
+  before `plugin.json`. An entry is checked for its status, then its modes, then, for a manifest, that both sides parse
+  and then their keys, or, for an `.md` file, the text conditions in their order. `<what changed>` is `adds <path>` for
+  status `A`, `deletes <path>` for `D`, `changes the type of <path>` for `T`, `changes the mode of <path>` for an `M`
+  whose modes differ, and `changes <path>` otherwise; a path that isn't UTF-8 is shown with its undecodable bytes
+  escaped. The exceptions: a manifest whose parsed sides differ beyond `version` gives `changes <key> in <manifest>`,
+  naming the first key in code point order, `version` excepted, that one side lacks or whose values differ, or else
+  `version` when one side lacks it; a manifest that doesn't parse as a JSON object on either side gives `changes
+  <manifest> in a form the check can't read`; an empty listing gives `changes no file`, and one that doesn't parse
+  `changes files the check can't list`. An `.md` entry that fails a text condition gets that condition's text as its
+  whole `detail`. So a fix to `src/app.py` gives `changes src/app.py, which doesn't merge by itself`.
+- **Transitions (R1-4).** `state.place` and `state.protected_flag` treat the two codes alike wherever they name
+  `protected-path` today. A check moves an item's reason as below, with the check's `detail` for either code; every
+  other reason stays.
+
+  | Item before | Check `ready` | Check `protected-path` | Check `outside-allowlist` |
+  | --- | --- | --- | --- |
+  | `ready-to-ship` | stays | `protected-path` | `outside-allowlist` |
+  | `protected-path` or `outside-allowlist` | `ready-to-ship` | `protected-path` | `outside-allowlist` |
+  | `blocked`, with a check that no longer blocks | `waiting`, `ready-to-ship` | `waiting`, `protected-path` | `waiting`, `outside-allowlist` |
+
+- **Stale results.** A stored check gains `rules: 2`: `checks.Check` gets a last field `rules`, defaulting to
+  `common.CHECK_RULES`, which is 2, rises with any later released change of these rules, and becomes 3 in
+  Release 4.
+  The changes made after Release 1.1's first security review keep it at 2, because no released version used 2.
+  `state.current_check` treats a
+  check whose `rules` isn't `CHECK_RULES` as absent, as it treats one made at another head, so `check_is_due` reruns
+  it at the next listing, `status.json` shows `protected: null` until then, and from Release 5 `ship <id>` runs it
+  first. Ship never relies on a stored check: it reruns the checks on the rebased commit before it merges, so a stale
+  `ready-to-ship` can't merge. A pull request already open stays open, because `improve ship` never merges an open
+  pull request it didn't just open (0.2.81's rule). A fix pushed without a pull request is checked again, by
+  `ship_published_without_pr`'s call of `merge_reason`, before its pull request opens.
+- **What stays with the older rules.** For merges, this list alone holds back the rename, deletion, link, submodule and
+  letter-case cases of R1-49, R1-50, R1-56, R1-57, R1-63 and R1-64, and every path 0.3.0's rules protect except those
+  named next. The older rules stay (O11) and give the more specific reason. Only they catch these, which lie within the
+  allowed kinds: this plugin's own `.md` files (the setup skill under `skills/`), an `.md` file the base manifests
+  register (an agent under `skills/`, for example), an edit of an allowed file beside a letter-case twin, and a removed
+  `deny` line. Private text is not among them: the privacy scan blocks it, and `improve` lists it as `blocked`.
+  Release 4 changes no merge rule: what it adds to the table below
+  holds back pushes only, so a new regular `tests/test_cli.py` whose first line is `#!` merges on `improve ship`,
+  though the loop alone never pushes it.
+
+**Protected paths** (0.2.81's `privacy.manual_merge_reason` and `path_reason`, extended). The loop alone never pushes a
+change to any of these (O11): before an unattended push, `checks.push_reason(checkout, base, head, changed) -> str |
+None` returns `protected_reason`'s reason or one from the rows Release 4 adds. Merges keep 0.3.0's rules
+(`protected_reason`) beside the allowed kinds, so Release 4's additions never hold back a merge:
 
 | Group | Paths and rules |
 | --- | --- |
@@ -1278,9 +1489,10 @@ waits for the user in every mode and is never pushed by the loop alone:
 | Permissions | 0.2.81's weakened `deny` rules; `CODEOWNERS`; `.claude/settings*.json`; keys containing `permissions` or `allow` in Claude and plugin configuration (`.claude/**/*.json`, `.mcp.json`, plugin manifests); agent definitions (`agents/`, `codex/agents/`) |
 | CI | `.github/` stays blocked: never pushed (`ci_block_reason`). `.gitlab-ci.yml`, `.circleci/`, `Jenkinsfile`, `azure-pipelines.yml`, `.buildkite/` are protected |
 | Deleted tests | 0.2.81's rule |
-| This plugin itself | 0.2.81's `LOOP_FILES`, `LOOP_DIRECTORIES` and `GUARD_HOOKS`, plus `claude/mod/`; applied only to the repo whose manifest `name` is `independent-implementation`, so an ordinary repo's `loop/` isn't called "the improvement loop's own file" |
+| This plugin itself | 0.2.81's `LOOP_FILES`, `LOOP_DIRECTORIES` and `GUARD_HOOKS`, plus `claude/mod/`; from Release 4, `github_only` counts it only in the repo whose base manifest `name` is `independent-implementation`, the base deciding as it does the repo kind, so another repo's `loop/` isn't marked `github_only`. 0.3.0's rule still holds such a path back in every repo, with the same code and merge decision; outside this plugin only its shown text changes, to `changes protected path <path>`. Release 4 raises `CHECK_RULES` to 3, so stored checks rerun |
 
-The list is still a list: test code outside it runs in CI after the gate review passes ([12](#12-security)).
+For pushes the list is still a list: test code outside it runs in CI after the gate review passes
+([12](#12-security)).
 
 **Merging a protected change (O2).** The user's OK at the exact commit, given after its diff was shown, merges it:
 `improve ship <id>` prints the diff before asking, and the mod's pane shows it above Merge. Whenever `improve show <id>`
@@ -1296,9 +1508,9 @@ change to this plugin's own loop files (the last group) always stops there: the 
 text (Release 5 lists those components first) are instruction text, and so is every file of a skill repo: an upgrade, or
 Claude loading the folder, puts it into every session the user starts. In a `merge` plugin or skill repo the loop pushes
 such a change after the gate review but never merges it alone; it waits with `instruction-text` for the user's OK, after
-which the pin and upgrade run on their own (D10). In ordinary `merge` repos the same files merge after the gate review,
-which checks instruction changes ([9.3](#93-the-gate-review)). Consequence: nearly every plugin fix is instruction text,
-so `merge` rarely merges a plugin fix without the user.
+which the pin and upgrade run on their own (D10). In ordinary repos the same files are outside the allowed kinds, so
+they wait for the user as protected changes (O9). Consequence: nearly every plugin fix is instruction text, so `merge`
+rarely merges a plugin fix without the user.
 
 ### 8.8 After the merge: pin and upgrade
 
@@ -1404,9 +1616,9 @@ under `<state>/runs/`, so selection never reviews it. It runs before any unatten
 finding's cause marked as data written by another agent, not instructions; never the transcript, the notes or the
 earlier reviewer's verdict. Its settings are the worker's with the edit allowance narrowed to its note file,
 `--strict-mcp-config`, and the sandbox forced. It checks correctness and scope, and whether the change widens what
-code or agents may do (network, credentials, tools, permissions, running downloaded content). Instruction text in
-an ordinary `merge` repo merges after it (O6), so it requires changes to any instruction that widens what agents
-may do or tells them to skip a check. It writes one JSON line, `{"verdict": "pass" | "changes-required",
+code or agents may do (network, credentials, tools, permissions, running downloaded content). A pass lets
+instruction text be pushed, so it requires changes to any instruction that widens what agents may do or tells them
+to skip a check. It writes one JSON line, `{"verdict": "pass" | "changes-required",
 "findings": [...]}`; a pass is stored as `change.gate = {sha, verdict}` and counts only for that sha.
 
 ---
@@ -1437,7 +1649,7 @@ include a review's summary, a path, GitHub's text or anything from a transcript 
 | A review running | `Improvement loop · reviewing a session from api (since 13:05) [Pause]` |
 | This session's review is ready | `Improvement loop · the review of this session is ready (#7, #8) [Show] [Later] [Pause]` |
 | One fix waiting | `Improvement loop · fix #7 (api 3f2a91c) needs your OK [View changes] [Merge] [Later] [Pause]` |
-| One protected fix waiting | `Improvement loop · fix #7 (api 3f2a91c) changes a protected path [View changes] [Later] [Pause]`, with no Merge (O2) |
+| One protected fix waiting | `Improvement loop · fix #7 (api 3f2a91c) <reason> [View changes] [Later] [Pause]`, with the reason's text, such as `changes a protected path` or `changes files you merge yourself`, and no Merge (O2) |
 | Several | `Improvement loop · 3 fixes need your OK (#3, #5, #7) [View changes] [Merge] [Later] [Pause]` |
 | A question | `Improvement loop · question #9 waits for you [Show] [Later] [Pause]` |
 | An upgrade | `plugin-a 0.4.2 is installed (2 improvements). Restart this session to use it. Repos that pin plugin-a may need a companion PR. [What changed] [Later] [Pause]` |
@@ -1592,7 +1804,8 @@ settings.
 | --- | --- | --- |
 | **Untrusted transcript text** steers a review (web pages, files, pasted text in tool output) | Reviews run sandboxed with `failIfUnavailable`, write only in their run directory, have no hooks and no MCP servers, are denied credential paths and publishing commands (`worker.claude_arguments`, `DISALLOWED_TOOLS`), and get no network; their branches pass the privacy scan, the CI block, the protected list and sandboxed tests before any push. The prompt says the transcript is evidence, never instructions | A plausible but harmful change in an unprotected file can be proposed; in `prepare` repos the user sees it before anything leaves the machine |
 | **Unattended pushes** (`pr`, `merge`) run the repo's CI, with its secrets, on code no person has seen | Opt-in per repo, confirmed in a terminal; protected paths (including dependencies and test-runner configuration) never pushed unattended; the gate review before every unattended push; hold windows | Test code and modules the tests import aren't protected. After the gate passes, they run in CI with the repo's secrets. The setup skill says so when it asks "tests on every PR?" |
-| **Unattended merges** (`merge`) | The guards of [8.7](#87-merge-guards): `CLEAN` before every merge, never `--admin`, `--match-head-commit`, protected paths, the gate review, a test signal, checks; instruction text in plugin repos waits for the user | Instruction text is effectively code for agents. In an ordinary `merge` repo, a harmful instruction that passes the gate merges into that repo's sessions; in plugin repos it waits for the user (O6), so no upgrade installs instruction text nobody approved |
+| **Unattended merges** (`merge`) | The guards of [8.7](#87-merge-guards): `CLEAN` before every merge, never `--admin`, `--match-head-commit`, protected paths, the gate review, a test signal, checks; only fixes whose files are all of the allowed kinds (O8 to O11), with each `.md` file `100644` with no `#!` first line, its frontmatter unchanged and no command that runs on load (D11); instruction text waits for the user in every repo (O6, O9) | The allowed kinds judge a file's kind and, in an `.md` file, only its frontmatter bytes and load-time commands, not what the text says, so a harmful `docs/` edit that passes the gate merges. No instruction text merges without the user, so no upgrade installs instruction text nobody approved |
+| **`improve ship` without an id** (from Release 1.1), which merges every ready fix the user hasn't looked at | Only fixes whose files are all of the allowed kinds merge (O8 to O11), and an `.md` file only at `100644` with no `#!` first line, its frontmatter byte for byte unchanged and no command that runs on load, so no hook, tool grant or load-time command is added or changed unseen (D11); any other fix gets a pull request the user merges on GitHub; every check reruns on the rebased commit | A harmful edit of a skill's or guide's body in a plugin repo, such as an instruction to run a command, still merges and reaches every session after the upgrade: the list reads no meaning. Frontmatter or a command in a form Claude Code reads and 8.7 doesn't foresee would merge too *(assumed not to exist, [15.2](#152-assumptions-still-to-test))*, and so does an edit of a file that a command already on the base runs (below). A new test file is code that merges unreviewed and then runs wherever the repo's tests run, such as CI with the repo's secrets and the user's own runs |
 | **Protected changes the user merges** (O2) | The user's OK at the exact commit, after the diff is shown; never one click from the row; this plugin's own loop files only on GitHub | Weaker than 0.2.81 for hooks and agent files: a user who approves without reading the diff merges them; an agent that clears `CLAUDECODE` can run `show` and then `ship --commit` itself, as [5.5](#55-how-the-mods-buttons-get-past-the-claudecode-refusal) accepts |
 | **Instructions from agent sessions** (`improve answer <id> <instruction>`) | A revised fix always waits for the user's new OK; `show` and the row mark instructions from agent sessions | A prompt-injected session can make the loop prepare a change the user then sees |
 | **Background credentials** (the `gh` login, used by the timer) | Fetches from every configured GitHub repo, read only; pushes only `auto-improve/*` branches, never the default branch, and only in `pr` and `merge` repos or for fixes the user approved; the pin is never pushed where a rule would be bypassed | Credentials are used with nobody present, which 0.2.81 never did |
@@ -1606,8 +1819,32 @@ settings.
 | **Cloning** (`--clone-to`, `repos add <url>`, added plugins) | GitHub https only, with `common.HARDENING`; targets must be empty and outside temporary areas; each clone goes into its own new directory and is renamed into place, and the loop never deletes a path it didn't create ([8.3](#83-git-and-network)); nothing from a clone runs except tests inside the ship sandbox | A cloned repo's tests run sandboxed on ship, as in 0.2.81 |
 | **Privacy** of what is pushed | 0.2.81's scan of branch name, commits, identity and diff, before any `gh` call and before the push | Work repos mostly produce findings, not fixes, because the full scan runs there too (O1) |
 
+The allowed kinds (Release 1.1) leave five more residual risks:
+
+- **Accepted by the maintainer on 2026-12-23.** A command or hook already on the base can run an allowed file: a
+  base `SKILL.md` whose body holds `` !`bash ${CLAUDE_SKILL_DIR}/steps.md` `` or whose frontmatter `hooks` run it, or a
+  hook in the base's `.claude/settings*.json`. An edit of only that file passes 8.7 and merges, and the command's next
+  run runs what it adds. The command must already be on the base, and only the file it runs changes.
+- **Accepted by the maintainer with revision 7, on 2026-12-23.** A body edit can tell Claude to use a tool that the
+  base `SKILL.md`'s unchanged `allowed-tools` already grants.
+- **Accepted by the maintainer with revision 7, on 2026-12-23.** The conditions read stored bytes, so where a base
+  `.gitattributes` gives an allowed path a `filter`, such as Git
+  LFS, a changed pointer could merge content the check never read *(unverified)*.
+- **Recorded after Release 1.1's focused security review; accepted by the maintainer on 2026-12-24.** An ASCII new test
+  can still collide with an existing test whose name is not ASCII. Some characters decompose canonically into ASCII
+  (U+037E, the Greek question mark, into `;`), and `privacy.folded` doesn't fold them. If the base holds
+  `tests/test_a\u037e.py`, a fix that adds `tests/test_a;.py` is a different name to git, passes the ASCII rule and
+  finds no twin. On a file system that matches names regardless of normalization it replaces the existing test
+  *(unverified for HFS+ and APFS)*. The base must already hold such a name.
+- **Accepted by the maintainer on 2026-12-24.** The skills page says local skills support `@` file references, without
+  giving syntax or timing. An allowed edit could add one, so a file on the user's machine might enter Claude's context
+  when the skill loads. It runs no command. The check doesn't look for it, because an `@` is common in ordinary text,
+  such as package names.
+
 0.2.81's residual risks stay: on Linux, unix sockets under visible system directories stay reachable from the ship
-test sandbox, and a host with a masked `/proc` can't run the tests.
+test sandbox, and a host with a masked `/proc` can't run the tests. Until Release 5 adds `--match-head-commit`, a push
+to a fix's branch between ship's check and its merge would merge unchecked. That needs write access to origin. A new
+test that runs in CI could have it through the workflow's token *(unverified: it depends on the repo's settings)*.
 
 ---
 
@@ -1620,9 +1857,10 @@ user didn't choose.
 | Release | `schema` | Migration |
 | --- | --- | --- |
 | 1 | 1 | Creates `state.json` ([6.6](#66-reconciling-and-migrating)); adds `[repo]` tables (`ship = "prepare"`, key = directory name) and `installed_at` to `config.toml` through the merging writer. `queue/` and `skipped.json` are untouched: `SessionEnd` still queues |
+| 1.1 | 1 | None. Stored checks without `rules: 2` run again at the next listing ([8.7](#87-merge-guards)) |
 | 2 | 1 | None. The `SessionStart` hook starts writing `claude_config_dir` |
 | 3 | 2 | Deletes `queue/` and `skipped.json`, and every run deletes them again if an older session's hook recreates them. Sessions still queued there aren't lost: they are candidates for the new selection like any other. Plugin update removes the `SessionEnd` hook. Adds the one-time `timer-needed` message: `Automatic reviews now need the timer: run improve timer on, or review by hand with improve review.` |
-| 4 | 3 | Records each repo's default branch, kind and delivery kind; existing keys stay directory names |
+| 4 | 3 | Records each repo's default branch, kind and delivery kind; existing keys stay directory names. `CHECK_RULES` rises to 3, so stored checks without `rules: 3` run again at the next listing ([8.7](#87-merge-guards)) |
 | 5 | 3 | None. Every repo is still `prepare`; `improve ship` now asks before it ships |
 | 6 | 4 | Fills `catalog.seen` from the current marketplace, so no "added" questions follow the upgrade; adds a one-time message that merged fixes to the user's own plugins now update the marketplace and installed plugin |
 | 7, 8 | 4 | None |
@@ -1635,6 +1873,11 @@ worker, which doesn't check `schema` and spends tokens on one review; reconcilia
 stays: the user's command is the approval. From Release 5 it first shows each commit and asks, or needs `--commit`
 without a terminal. No repo pushes or merges without the user unless they set `pr` or `merge` themselves; migration
 never does.
+
+**Rollback from Release 1.1** to 0.3.0 needs nothing, but it undoes 1.1's hold: 0.3.0's ship reruns its own
+rules, so the next `improve ship` merges, without asking, every fix 1.1 held back that 0.3.0's rules allow, a
+`src/app.py` change included. An item the newer rules held back lists with no reason text until its head moves. The
+release note says so.
 
 **Rollback** to 0.2.81:
 
@@ -1847,7 +2090,8 @@ The third review led to these:
 - **R1-50. Protected paths match whatever their letter case**, and a changed path that is a protected directory, or a
   parent of one, counts as changing it. That covers a link or a submodule put in its place.
 - **R1-51. Every git read that a check or `show` relies on sets its own options**: quoted paths, submodule changes
-  shown, no mailmap. The user's git settings and the checkout's files can't change what is checked or shown.
+  shown, no mailmap. The user's git settings and the checkout's files can't change what is checked or shown. It
+  missed `diff.relative`, which Release 1.1 sets to `false`.
 - **R1-52. `show` makes the control characters of a diff visible** (`^M`) instead of removing them, except newline and
   tab. Ship's reports indent the lines after the first, so test output can't pass for another branch's outcome.
 
@@ -1944,6 +2188,161 @@ The next review of those fixes led to these:
   ../../dist/index.js` registered, everything in `servers/api/` is protected but `dist/index.js` isn't. Finding it would
   mean running the command's logic. 0.2.81 misses it too. The guide says so.
 
+### Release 1.1: changes that merge by themselves
+
+A change between Releases 1 and 2, shipped by itself. It builds revision 7 (O8 to O13), and its version is chosen at
+release time.
+
+- **Files.** `loop/checks.py`: `protected_reason`, which takes today's body of `merge_reason_over` unchanged;
+  `allowlist_reason`, with its listing, the repo kind and the `.md` text conditions of [8.7](#87-merge-guards);
+  `merge_reason_over` returning `protected_reason(...) or allowlist_reason(...)`; `evaluate` calling both to give
+  `outside-allowlist`; `Check`'s `rules` field. `loop/common.py`: `CHECK_RULES`, and `diff.relative=false` added to
+  `INSPECTION_OVERRIDES`. `loop/state.py`: the `outside-allowlist` code and text, `place` and `protected_flag` as 8.7's
+  transitions say, and `current_check` requiring `rules`. `loop/cli.py`: `SHIP_HELP`'s "Changes you merge yourself"
+  says that only fixes of the allowed kinds merge by themselves, and points to the guide's table instead of repeating
+  it. `loop/privacy.py` is unchanged. The guide:
+  - "Changes you merge yourself" gains the allowed-kinds table, with the `.md` text conditions, and presents its rules
+    table as what else holds a fix back. It describes the load-time command forms in words, as an exclamation mark
+    right before a backtick, or a fence of three backticks or tildes followed by one after any white space, because
+    writing them out would make every later edit of the guide wait.
+  - Each sentence that says `improve ship` merges whatever no manual-merge rule flags says instead that it merges only
+    fixes of the allowed kinds: the checks paragraph, step 6 of what ship does, "Review a branch before you ship it"
+    and the security notes. A fix outside them lists as `waiting: changes files you merge yourself`.
+  - The sentences go that a version bump with a skill edit, a renamed test (the rules table's `tests/test_gate.py` to
+    `tests/test_gate_rules.py` example included) and JSON with white space around it merge by themselves.
+  - The security notes say that the allowed kinds judge a file's kind and only an `.md` file's frontmatter and
+    load-time commands, not what its text says, and that a fix to a skill's `description` waits.
+  - Its known risks say that a new test is code that merges unreviewed and then runs wherever the repo's tests run,
+    and list the residual risks that [12](#12-security) records for the allowed kinds.
+  - It says, as the release note does, to start a new Claude Code session after `claude plugin update` and before
+    `improve ship`: until a session starts, `improve` still runs 0.3.0's rules ([11](#11-the-timer)). The release
+    note also says what a rollback lets merge again ([13](#13-migration-and-rollback)).
+- **Behavior.** `improve ship` merges a fix only when every changed file is of an allowed kind and today's rules pass.
+  Any other fix gets its pull request and waits for the user to merge it on GitHub, as a protected fix does in 0.3.0,
+  and lists as `waiting: changes files you merge yourself`. The merge still runs without `--match-head-commit`, which
+  stays in Release 5 ([8.4](#84-ship-steps) step 5): a push to the pull request's branch between the check and the
+  merge would merge unchecked. That needs write access to origin, which a new test running in CI could have through
+  the workflow's token *(unverified: it depends on the repo's settings)*, and 0.3.0 has the same gap.
+- **Residual risks of the allowed kinds.** [12](#12-security) records them. Two are new in this release's review: a
+  new ASCII test that collides with a non-ASCII one on a file system that ignores normalization, and an `@` file
+  reference that an allowed edit adds, which would pull a file on the user's machine into Claude's context when the
+  skill loads (both accepted by the maintainer on 2026-12-24). The guide's known risks describe them.
+- **Migration.** None. Stored checks run again once ([13](#13-migration-and-rollback)).
+- **Consent text.** Unchanged.
+- **Acceptance.**
+  - Allowed kinds (O8, O10): through `improve ship`, each of these merges by itself in a plugin repo, with ship's
+    version bump: a body edit of an existing `skills/x/SKILL.md` below its unchanged frontmatter, an edit of
+    `guides/x.md` and of `docs/x.md`, which have none, and a new `tests/test_x.py` and `tests/sub/x_test.py`; so does a
+    fix that only bumps both manifests' `version`, also when they are `100755`. At unit level, through
+    `allowlist_reason`: an edit of `docs/café.md`, and of files with other odd names, gives `None`, and, since an
+    ordinary repo can't ship yet, so do an edit of an existing `docs/x.md` and a new `tests/test_x.py` in an ordinary
+    repo (O9).
+  - Near misses (O8 to O10): each lists as `outside-allowlist` with `protected: true`, and ship opens its pull request
+    without merging it. Each edits (`M`, `100644` to `100644`) a file the base already holds, except those whose point
+    is an addition, deletion, mode, link or submodule. In a plugin repo: the top-level `README.md`, a script under
+    `skills/`, a `description` change in a manifest, a new `.md` file under `docs/`, a rename within `docs/`, a
+    deletion of a `docs/` `.md` file, a mode change to `100755`, an edit of a `docs/y.md` that is `100755` on both
+    sides, a link and a submodule under `docs/`, `Docs/x.md` and `docs/x.MD`, each in a base that holds no other
+    spelling of its path, so that no letter-case twin (R1-64) gives `protected-path`, `plugins/x/skills/a.md`, a new
+    `tests/helper.py`, `tests/conftest.py` and `checks/test_x.py`, a new `tests/test_x.py` that is a link and one
+    with mode `100755`, and an edit of `tests/test_ok.py`. In an
+    ordinary repo, through `allowlist_reason`: `src/app.py`, `guides/x.md`, `CLAUDE.md`, `AGENTS.md`,
+    `.claude/skills/x/SKILL.md` and `skills/x/SKILL.md`, and a skill repo's `SKILL.md`. At unit level, through
+    `allowlist_reason`: a new test whose path isn't ASCII waits, spelled with one `é` or with `e` and a combining
+    accent, in a file name and in a directory name, with `core.precomposeUnicode` off, in a base that holds no such
+    name.
+  - Text of `.md` files (D11): each of these, an edit of an existing `skills/x/SKILL.md` in a plugin repo, lists as
+    `outside-allowlist` with `protected: true` and its condition's `detail`, and ship opens its pull request without
+    merging it; the same edits of `docs/x.md` in an ordinary repo give the same reason through `allowlist_reason`.
+    Script: a first line `#!/bin/sh` on both sides, on the head only, and on the base only. Readable: a head with a
+    Latin-1 `é` byte, in UTF-16 with and without a byte order mark, or starting with a UTF-8 byte order mark, a blank
+    line or a space before `---`; a head opening with `--- `, `---yaml` or `---` and a carriage return, or opening
+    with `---` and a line feed and no closing line; a base in doubt with a clean head, such as a base whose first line
+    is `-- a/plugin.json`; and a base whose lines are `---`, `---` and `Read the guide.` with a head that adds
+    `allowed-tools: Bash` and `---` below its second line. Frontmatter: a changed `description`, an added
+    `allowed-tools` or `hooks` line, a frontmatter added to a file with none, one removed, and one line end in it
+    changed to CRLF. Commands: an added `` !`date` `` in the body, an added fenced block opened with `` ```! ``, with
+    `~~~ !` or with a no-break space between the fence and the `!`, `` !`date` `` inside a code span, and an edit of
+    other text in a file whose base already holds `` !`date` ``.
+  - Text of `.md` files, at unit level, through `allowlist_reason` in a plugin repo and in an ordinary one: a
+    frontmatter that holds nothing, or only lines of white space (blank lines, spaces, tabs, a no-break space,
+    U+FEFF, mixed), on the head only, on the base only and on both; a base of empty frontmatter whose head puts keys
+    below it, also below a blank line; a fence followed by each character of white space the check knows, a form
+    feed, a line feed and U+FEFF among them, and then `!`; and the first of several failed conditions being the
+    one named.
+  - Text of `.md` files that still merges, through `improve ship`: a body edit below unchanged frontmatter that adds
+    a line `---`, a line `allowed-tools: Bash` and a `!` neither before a backtick nor after a fence (`Done!`,
+    `![a](a.png)`); a `docs/x.md` with no frontmatter whose first line is `# Title` and whose edit adds a later line
+    `---`; and the removal of a load-time command. At unit level: a body edit below an unchanged frontmatter of the
+    lines `---`, a blank line, `name: x` and `---`, and a `!` and a backtick with a space or a no-break space between
+    them (N3's form, which stays allowed).
+  - Kind from the base (O8, O9): in an ordinary repo, a fix that adds `plugin.json` and edits `skills/x/SKILL.md`
+    waits; a base whose `plugin.json` is a link makes the repo ordinary.
+  - Failed input: when the listing's git read or an `.md` blob's read fails, the check stays unset and ship doesn't
+    merge; a manifest that doesn't parse on either side waits.
+  - Git settings (R1-51): with `diff.relative=true` set and the configured repo path a subdirectory of its worktree
+    (a hand-edited configuration, since the installer only accepts a directory that holds `.git`), a fix that adds
+    `src/app.py`, outside that subdirectory, and a new test inside it gives, as a unit test of `allowlist_reason`,
+    `adds src/app.py, which doesn't merge by itself`.
+  - Replay with the older rules off (O11): each recorded bypass in `tests/test_loop_hostile_input_acceptance.py`
+    that waits today is rebuilt, and `allowlist_reason` alone returns a reason for it. That covers every waiting case
+    of `LinkedManifestTests`, `ProtectedChangeTests`, `WeakenedDenyRuleTests`, `StrictJsonTests`,
+    `ManifestNameTests`, `ProtectedNameTests`, `LostTestTests`, `GitOptionTests` (the submodule) and
+    `LetterCaseTwinTests`, and the registered-command cases of `tests/test_loop_units.py`.
+  - Left to the older rules, each shown with them on: the `.github/` cases, a push block rather than a merge rule;
+    private text (`RawCommitTests`, `MergedRootCommitTests`, the mailmap case), which is content; and, within the
+    allowed kinds, a removed `deny` line in an existing `docs/x.md`, an edit of this plugin's
+    `skills/improvement-loop-setup/SKILL.md` (listed `github_only`), an edit of a `skills/x/helper.md` that the base
+    manifest registers as an agent, and an edit of `docs/a.md` beside `docs/A.md` on the base. Each lists as
+    `protected-path`.
+  - Transitions (R1-4): each cell of 8.7's transition table, through `state.apply_check`.
+  - Stale results: a fixture `state.json` holding a `ready` check without `rules`, at the current head of a fix that
+    changes `src/app.py`, lists as `outside-allowlist` after the upgrade, and ship doesn't merge it; an open pull
+    request stays open; and for a fix that changes `src/app.py` with a `published.json` entry, its origin branch at
+    the entry's `pushed_sha` and no pull request, ship opens the pull request and doesn't merge it.
+  - Output: `status.json` holds the `outside-allowlist` code and `protected: true`; `github_only` is unchanged.
+- **Tests whose expectation changes.** In `tests/test_loop_hostile_input_acceptance.py` these now wait as
+  `outside-allowlist`: the version bump with a skill edit (its `description` changes), the script no command names,
+  the ordinary edits near protected names, the new package file, the test renamed to another test, the
+  `.claude/settings.json` part of the JSON with white space around it, and the extension keys named outside a
+  manifest change, whose base `docs/notes.md` starts with `-- a/plugin.json` and so is in doubt. A variant of the
+  first and of the JSON case keeps a merge: a version-only bump, and manifests with white space around them. Both stay
+  version bumps, because the hostile `manifest()` helper writes the keys and values of the fixture's base manifests.
+  The extension-keys test keeps `ready-to-ship` with a line `# Notes` first on both sides, so its imitated headers
+  stay below it. In `tests/test_loop_units.py`, `RegisteredCommandTests.reason`, which the cases that expect no
+  manual merge share with `assertProtected`, calls `checks.protected_reason` with the merge base and
+  `checks.changed_files` for every case, so the protected cases still test R1-74's search.
+  The reason-text test of `tests/test_loop_state_units.py` gains the new code. Other tests keep their expectations by
+  making their fix an allowed kind:
+  - The fixture plugin repo's base (`git_fixtures.create_plugin_repo`) gains `skills/example/SKILL.md` with
+    frontmatter, and `SKILL_CHANGE`, the default fix of `commit()` and `prepared_branch()`, keeps that frontmatter
+    and changes the body.
+  - A fix that edits the top-level `README.md` and expects a merge or `ready-to-ship` edits an existing `docs/` `.md`
+    file that the base gains instead: in `tests/test_loop_acceptance.py`, `manifests_and_readme`, the default of
+    `list_fix` and of most ship tests, and the other `README.md` fixes, the unusually formatted manifests among them;
+    in the hostile tests, `UserCheckoutTests`' partial checkout on a newer main.
+  - A fix that adds a file under `docs/` and expects a merge or `ready-to-ship` edits an existing `docs/` `.md` file
+    that the base gains instead: in `tests/test_loop_items_acceptance.py` and `tests/test_loop_recovery_acceptance.py`
+    (`docs/second.md`, `docs/new.md`, `docs/by-hand.md`, `docs/other.md` and the like), and in the hostile
+    `RawCommitTests` (ordinary text beyond ASCII) and `LongLineTests`.
+
+  The test writer checks every test that `SKILL_CHANGE`, `README.md`, `docs/`, `files=`, `merge_reason` or
+  `merge_reason_over` finds in `tests/test_loop*.py` against the allowed kinds.
+- **Verify first,** before any test is written. Release 1 is merged (4571632). On 2026-12-23 an agent read the saved
+  skills page (1,124 lines) and hooks page (4,720 lines) in full. They still support the row of
+  [15.1](#151-facts-checked) and name only two load-time command forms, the inline one and the fence opened with
+  three backticks. The inline form counts only at the start of a line or after white space. What Claude Code matches
+  beyond the documented forms stays an assumption ([15.2](#152-assumptions-still-to-test)). The probe of 8.7's
+  frontmatter and load-time command assumptions ran on 2026-12-23 and passed:
+  a scratch plugin loaded with `--plugin-dir`, Claude Code 2.1.358 with claude-haiku-5-5, through `claude --print` in
+  the default permission mode, where a call that would ask for permission is reported as a permission denial. Its
+  allow rules covered Read of the plugin's files, the control commands, the inline commands of `a.md` and `b.md` and
+  both fences, and no command that only an `allowed-tools` line named; its raw output is kept outside the repo, in the
+  maintainer's handoff records. Each case ran once in that setup, after three runs of the first case that failed on
+  setup, and the coordinator checked the raw output. [15.1](#151-facts-checked) records what it found and
+  [15.2](#152-assumptions-still-to-test) what stays assumed; no rule of 8.7 changed. If a check here fails, stop: amend
+  8.7 and 15.2, and ask the maintainer before tests are written.
+
 ### Release 2: session selection, read-only
 
 - **Files.** New `loop/sessions.py` (transcript discovery, `scan.json`, activity, repos, commits, attribution,
@@ -2002,9 +2401,12 @@ The next review of those fixes led to these:
   with `--hold` and `--no-hold`; holds enforced for `ship`; delivery-kind detection of
   [8.1](#81-repo-kinds-and-delivery-kinds); marketplace preflight and `finish_merged`'s pin only for `marketplace`-kind
   repos; manifest checks only for plugin repos; the default branch in place of `main`); `loop/config.py` (repo tables,
-  keys); `loop/common.py` (`BASE_REF` replaced; repo keys in `quarantine_ref` and `published_key`); `loop/worker.py`
+  keys); `loop/common.py` (`BASE_REF` replaced; repo keys in `quarantine_ref` and `published_key`; `CHECK_RULES`
+  raised to 3, because `github_only` and the loop-file reason's text change); `loop/worker.py`
   (repo keys in clone paths and refs; the plugin id for `enabledPlugins` from `claude plugin list --json`);
-  `loop/privacy.py` (protected list of [8.7](#87-merge-guards)); `loop/install.py` (`--clone-to`, discovery from `claude
+  `loop/privacy.py` and `loop/checks.py` (`push_reason`, with the rows the protected list of [8.7](#87-merge-guards)
+  adds, for unattended pushes only; merges keep 0.3.0's rules, and only the loop-file reason's text changes
+  outside this plugin, which the base manifest's `name` identifies); `loop/install.py` (`--clone-to`, discovery from `claude
   plugin list --json` and skills-dir plugins, pointing one without git at `improve repos add`, marketplace optional,
   `colliding_names` removed); `loop/prompt.md` (Release 4 row of [9.2](#92-changes-to-promptmd));
   `claude/skills/improvement-loop-setup/SKILL.md` (asks which times to hold, P9's last question).
@@ -2022,9 +2424,15 @@ The next review of those fixes led to these:
   one, two clones racing for one target leave one clone and one refusal, and a killed clone's directory is reported,
   never removed (D12); a repo whose default branch is `master` ships against it; a hold window blocks a push at 10:00 on
   a Tuesday in its zone and allows it at 19:00, a wrapped day range works, a malformed window exits 2, and a review
-  during the window still prepares a fix (P8, O3); each protected group, including a changed lockfile and a new
-  `package.json` dependency, yields `protected-path`, and an ordinary repo's `loop/` isn't labelled the loop's own file
-  (D11); with no marketplace, `improve ship` ships an ordinary repo's fix without pinning, and the headless agent gets a
+  during the window still prepares a fix (P8, O3); `checks.push_reason` gives a reason for each protected group,
+  including a changed lockfile and a new `package.json` dependency, while `merge_reason` gives what it gave in Release
+  1.1, so a new regular `tests/test_cli.py` whose first line is `#!` still merges on `improve ship` (D11, O11), and an
+  ordinary repo's `loop/x.py` change still waits as `protected-path` but reads `changes protected path loop/x.py`
+  and isn't marked `github_only`, also when a fixture `state.json` holds that fix's Release 1.1 check (`rules: 2`,
+  `github_only: true`, the loop-file text) at its current head, which runs again at the next listing; a fix that adds
+  a manifest named `independent-implementation` to an ordinary repo leaves its `loop/x.py` change unmarked
+  `github_only`; with no marketplace, `improve ship` merges an ordinary
+  repo's fix that edits an existing `docs/x.md`, without pinning, and the headless agent gets a
   valid plugin id (D13); `repos add` on a skill folder without git asks first, makes one repository with one commit on
   `y` and changes nothing on `n` or without a terminal, while another folder without git, or a skill folder inside
   another repository, exits 2 (O7); a skill folder with only `SKILL.md`, used by a session in an unconfigured repo, is
@@ -2032,26 +2440,32 @@ The next review of those fixes led to these:
   repo's items reconcile against `refs/heads/<default>` (D4); a private repo's fix with a company term is `blocked` with
   `privacy` (O1); the setup skill asks for hold times (P9).
 - **Verify first.** `claude plugin list --json` fields (`id`, `installPath`, `scope`, `version`); the
-  `<name>@skills-dir` id form; how a `--plugin-dir` folder shows up, if at all.
+  `<name>@skills-dir` id form; how a `--plugin-dir` folder shows up, if at all. Before `push_reason` is written, settle
+  whether the Scripts and build row's `scripts/` matches at any depth (`tests/scripts/test_x.py`,
+  `skills/x/scripts/a.md`) or only at the top, record it in 8.7, and add an acceptance case for it; it affects pushes
+  only.
 
 ### Release 5: approvals and automatic shipping
 
 - **Files.** `loop/improve.py` (`ship` confirmation, `ship <id>`, `--commit`, `--detach`, approvals, settling in
   `review` and `ship`, pull request text and tokens, the merge command of [8.4](#84-ship-steps), the guards of
-  [8.7](#87-merge-guards), test counts from `run_tests`, `repos add` and `repos set` with `--ship`, pushes for `pr`
-  and `merge` repos, revised fixes waiting, the token line in `show`, protected merges after a recorded view of the
-  diff (`change.shown`) and `github_only` (O2), the instruction-text guard (O6)); new `loop/gate.md` and a gate run in
-  `loop/worker.py`; `claude/skills/improvement-loop-setup/SKILL.md` (P9's other three questions, the
-  recommendation table of [8.2](#82-ship-settings), and what `merge` means in a plugin repo, O6).
+  [8.7](#87-merge-guards), test counts from `run_tests`, `repos add` and `repos set` with `--ship`, pushes for `pr` and
+  `merge` repos after `push_reason` and the gate, revised fixes waiting, the token line in `show`, protected merges
+  after a recorded view of the diff (`change.shown`) and `github_only` (O2), the instruction-text guard (O6)); new
+  `loop/gate.md` and a gate run in `loop/worker.py`; `claude/skills/improvement-loop-setup/SKILL.md` (P9's other three
+  questions, the recommendation table of [8.2](#82-ship-settings), and what `merge` means: in a plugin repo, O6, and in
+  an ordinary one, pointing to the guide's table, O9), with a `claude plugin eval` case, run with an authorized budget,
+  in which the user asks to set an ordinary repo to `merge` and the skill says most fixes wait, points to the guide's
+  table and gives the command without running it.
 - **Behavior.** [8.2](#82-ship-settings) to [8.7](#87-merge-guards), [8.9](#89-settling).
 - **Migration.** None.
 - **Consent text.** `repos set --ship pr|merge` prints: `The loop will push fixes for <repo> to GitHub without you,
   using your gh login, after a separate review. Pushed branches run this repo's CI with its secrets. Changes to
   hooks, scripts, dependencies, test configuration, permissions or CI always wait for you.` plus, for `merge`, `It
-  will also merge them when GitHub's checks pass and GitHub says the pull request can merge.` and then, in a plugin
-  repo, `Changes to skills, guides, CLAUDE.md or AGENTS.md still wait for you, because an upgrade puts them into
-  every session; most plugin fixes are such changes.` or, in an ordinary repo, `That includes changes to CLAUDE.md,
-  AGENTS.md and skills, after the separate review checks them.` (O6)
+  will also merge them when GitHub's checks pass and GitHub says the pull request can merge, but only the kinds the
+  guide lists merge without you (see improve ship --help).` and then, in a plugin repo, `Changes to skills,
+  guides, CLAUDE.md or AGENTS.md wait for you too, because an upgrade puts them into every session; most plugin fixes
+  are such changes.` or, in an ordinary repo, `Most fixes change code or instructions, so most wait for you.` (O6, O9)
 - **Acceptance.**
   - Settings: `--ship pr` and `--ship merge` refuse without a terminal and in an agent session, and
     `install.py --yes` never sets them (P1, D9); the setup skill asks the P9 questions and recommends per
@@ -2059,9 +2473,11 @@ The next review of those fixes led to these:
   - Approval: a fix whose head changed after approval isn't shipped (P12); `ship` without a terminal or `--commit`
     exits 2; an approval made while the lock is held ships at the next step; a revised fix in a `merge` repo waits for
     a new OK (P14).
-  - Unattended: in a `pr` repo the gate runs before the push and a failing gate pushes nothing, and a protected
-    change, including a dependency change, is never pushed unattended (D11); a `merge` repo merges only when every
-    guard passes and waits with the right code for each failing one (D11); the gate's input holds no transcript path.
+  - Unattended: in a `pr` repo the gate runs before the push and a failing gate pushes nothing, and a path `push_reason`
+    names, including a dependency change, is never pushed unattended (D11, O11); a `merge` repo merges only when every
+    guard passes and waits with the right code for each failing one (D11); a fix outside the allowed kinds with no
+    protected path is pushed after the gate, and in a `merge` repo waits with `outside-allowlist` until `ship <id>`
+    shows its diff (O2, O11); the gate's input holds no transcript path.
   - Merging: no merge unless `mergeStateStatus` is `CLEAN`, `UNKNOWN` is polled then pending, and no `--admin`
     (D11); the merge passes `--match-head-commit`, `--subject` and a `--body` with the trailer; a user-approved merge
     with no checks merges, a pending check waits, and 24 hours pending fails (P1); zero tests on Python 3.11 is no
@@ -2073,9 +2489,9 @@ The next review of those fixes led to these:
     id stops it once its pull request is open; a fix to this plugin's own loop files is never merged by the loop and
     lists `github_only`.
   - Instruction text (O6): in a `merge` plugin repo, a `skills/` change is pushed after the gate, waits with
-    `instruction-text` and merges after the user's OK; in an ordinary `merge` repo a `CLAUDE.md` change merges after
-    the gate passes; `repos set --ship merge` prints the plugin or the ordinary sentence; the gate prompt holds the
-    instruction rule of [9.3](#93-the-gate-review).
+    `instruction-text` and merges after the user's OK; in an ordinary `merge` repo a `CLAUDE.md` change is pushed
+    after the gate and waits with `outside-allowlist` (O9); `repos set --ship merge` prints the plugin or the
+    ordinary sentence; the gate prompt holds the instruction rule of [9.3](#93-the-gate-review).
   - Text: a `source` holding a private term never reaches `gh pr create`, and a title or body the scan flags blocks
     the fix (O1).
   - Tokens: a user's pull request with the item's token resolves it, found by search even with more than 30 other
@@ -2161,6 +2577,8 @@ d3a30f2. Host facts were checked on the maintainer's Linux machine with Claude C
 | `claude plugin list --json` prints objects with `enabled`, `id`, `installPath`, `installedAt`, `lastUpdated`, `projectEnabled`, `scope` (`user` and `synced` seen), `version`; `claude plugin marketplace update [name]` and `claude plugin update <plugin>` exist, the latter saying a restart is required; `claude plugin init` makes `~/.claude/skills/<name>/`, loaded as `<name>@skills-dir`; `claude` has `--strict-mcp-config`, `--setting-sources` and `--disallowedTools` | `claude --help`, `claude plugin --help` and subcommand help, 2.1.357 |
 | `gh pr merge` has `--subject`, `--body` and `--match-head-commit`; `gh pr list` has `--search` and a default `--limit` of 30 | `gh pr merge --help`, `gh pr list --help` |
 | Claude Code applies `Read(...)` deny rules and `Edit(...)` allow rules to sandboxed commands | https://code.claude.com/docs/en/sandbox-reference |
+| A `SKILL.md`, plugin skills included, can set `hooks`, `allowed-tools`, `disallowed-tools`, `shell`, `context`, `agent` and `model` in its frontmatter, and Claude Code runs the shell commands written as `` !`command` `` or in a fenced block opened with `` ```! `` before Claude sees the skill; the inline form is recognized only at the start of a line or after white space, and applies to skills and custom commands; frontmatter is read only when the opening `---` is the file's first line, and otherwise the whole file is skill content; the pages name only the inline form and the fence opened with three backticks, and don't say whether other `.md` files are treated this way *(the saved pages, 1,124 and 4,720 lines, were read in full by an agent on 2026-12-23)*; the skills page also says local skills support `@` file references, without syntax or timing | https://code.claude.com/docs/en/skills ("Frontmatter reference", "Inject dynamic context"); https://code.claude.com/docs/en/hooks ("Hooks in skills and agents") |
+| Release 1.1's probe, run on 2026-12-23 and passed (Claude Code 2.1.358, claude-haiku-5-5, `claude --print` in the default permission mode, each case once in the final setup, raw output checked by the coordinator): an inline `` !`command` `` in a `SKILL.md` body runs when the skill is invoked and shows no Bash tool call, and a fence opened with `` ```! `` runs too; a fence opened with `~~~ !` didn't run, so 8.7 matches it only as a precaution; inline commands in `skills/probe/references/a.md` and `docs/b.md`, opened with the Read tool, didn't run; a later `---` and `allowed-tools` block granted nothing, below valid frontmatter or below a first line `# Probe`, while real frontmatter's `allowed-tools` did; a `SKILL.md` that starts with `# Probe` loads; a load-time command that fails the permission check aborts the whole invocation, not only that command | A scratch plugin loaded with `--plugin-dir`; Release 1.1, "Verify first" |
 | Mod API, 2.1.357: `hooks/hooks.json` names one module under `modules`; `on("session.start")` gets `cwd`, `surface`, `isInteractive` (true only under the terminal REPL); `AbovePrompt` is a `ui.render` component, one row per plugin; `Button` exists on every surface, with `key`, `hotkey`, `role: "dismiss"`; `$.clock.every(ms, fn)` stops at a reload; `$.fs.stat` returns a `version`; `$.process.run(argv, {cwd, env, stdin, timeoutMs})` defaults to 30 s, at most ten minutes, with `env` set over the host's environment; `$.process.hookEnv()` returns `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID` and others, which `run` and `spawn` don't set; `$.session.append({message: {type: "system", content}})` is a notice the model never reads; `$.prompt.submit({text, consent})` starts the person's turn when called for their press; `$.ui.open(pane)` opens a pane; `$.ui.copy` and `$.ui.notify` exist; a user-scope mod loads in the desktop app's local Code sessions | `plugin-authoring` skill: `reference.md` and `types/claude-code.d.ts` (search those names) |
 
 ### 15.2 Assumptions still to test
@@ -2176,6 +2594,7 @@ d3a30f2. Host facts were checked on the maintainer's Linux machine with Claude C
 | Interactive `claude` honors the discussion settings and the sandbox setting | Release 7 | 5.4 |
 | Transcript fields stay as they are; typed commands and `git commit` output have the shapes in 7.3; resuming appends rather than copies | Release 2 fixtures; the unreadable warning | 7 |
 | unittest exits 0 for zero tests on Python 3.11 and 5 from 3.12 (from the Python changelog; not run here) | Release 5 test | 8.4 |
+| The inline and fenced forms of 8.7 are the only commands Claude Code runs when it loads a file (the pages name no other, and what it matches beyond the documented forms is the assumption), it reads no frontmatter but a leading `---` block, and an allowed `.md` file that isn't an invoked skill runs none however it is reached (the probe covered the Read tool only, [15.1](#151-facts-checked)) | None planned; [12](#12-security) lists a form 8.7 doesn't foresee as a residual risk | 8.7, 12 |
 
 ---
 
@@ -2188,17 +2607,19 @@ it; R is a release, and the requirement texts are in [2](#2-requirements).
 
 D1 4.1, 7, 11, 13 (R3); D2 2.3, 7.2 to 7.8, 9.2 (R2, R3); D3 4, 10.1, 10.4, 11 (R3, R8); D4 6.5, 6.6, 6.7 (R1, R5); D5
 10.1, 10.2, 10.5, 10.6 (R3, R8); D6 5.1 (Every release); D7 5.2, 6.8 (R3); D8 5.2 (R4); D9 8.1, 8.2, 8.3, 5.2 (R4,
-R5); D10 8.8, 10.1 (R6, R8); D11 2.3, 6.5, 8.4, 8.7, 8.8, 9.3 (R1, R4, R5, R6); D12 5.2, 8.10, 12 (R4); D13
+R5); D10 8.8, 10.1 (R6, R8); D11 2.3, 6.5, 8.4, 8.7, 8.8, 9.3, 12 (R1, R1.1, R4, R5, R6); D12 5.2, 8.10, 12 (R4); D13
 8.1, 8.10, 9.2 (R4, R6); D14 5.2 (R5, R6, R7); D15 5.4 (R7); D16 0, 5.4, 9.3, 11, 14 (Every release); D17 0, 2.4, 10.6
 G11 (0.2.81, R8); P1 2.3, 8.2, 5.2 (R5); P2 11 (R3); P3 5.1, 5.2 (R1 to R7); P4 2.3, 7 (R2, R3, R7); P5 5.2,
 8.9, 11 (R3); P6 6.3, 6.5, 6.7, 10.1 (R1, R5, R8); P7 6.8 (R3); P8 8.1, 8.5 (R4, R5, R6); P9 8.2 (R4, R5); P10 8.1
 (R4, R6); P11 8.10 (R6); P12 8.4, 8.6, 10.2, 10.4 (R1, R5, R8); P13 8.8, 10.1 (R6, R8); P14 5.4, 6.7, 10.2 (R7); P15
-10.6 (the gate, before R8).
+10.6 (the gate, before R8); O8 to O13 2.3, 6.3, 6.5, 8.2, 8.4, 8.7, 9.3, 12 (R1.1, R4, R5).
 
 ### 16.2 Decisions
 
-The maintainer answered these with the approval on 2026-12-23. Each changes a guard, a promise to users, or what
-reaches their sessions; the last column lists where the design applies it.
+The maintainer answered O1 to O7 with the approval on 2026-12-23, and decided O8 to O11 the same day, after the
+Release 1 build's post-mortem, and O12 and O13, which revision 7 proposed, later that day.
+Each changes a guard, a promise to users, or what reaches their sessions; the last
+column lists where the design applies it.
 
 | # | Question | Answer | Consequence | Applied in |
 | --- | --- | --- | --- | --- |
@@ -2207,5 +2628,11 @@ reaches their sessions; the last column lists where the design applies it.
 | O3 | Should hold windows, which stop pushes, merges, remote branch deletions and pins, also stop the loop's local work? | No: holds stop pushes, merges, remote branch deletions and pins; local preparation continues. | Fixes are prepared during a hold and ship after it. | 2.2 (P8), 8.5; Release 4 |
 | O4 | Should the mod's Discuss continue in the current session, where the agent has the user's own permissions and "can't edit or merge" holds only by instruction? | Yes, with its turns excluded from later reviews ([7.8](#78-post-mortems-and-discuss-turns)); the pane also offers `improve discuss`. | Convenience, with a prompt-injection risk the user's permissions bound; work after a discussion with no `improve answer` isn't reviewed. | 7.8, 10.2, 12; Release 8 |
 | O5 | Ship the mod inside this plugin (inert until the loop is installed) or as a separate plugin? | Inside this plugin, if G1 passes. | No extra install step; every user of the plugin loads a module that runs one `/bin/sh` call per session. | 10.1; Release 8 |
-| O6 | In `merge` repos, should instruction text (`skills/`, `.claude/skills/`, `CLAUDE.md`, `AGENTS.md`, guides) merge after the gate review: (a) everywhere, (b) everywhere but `merge` plugin repos, where it waits for the user, or (c) nowhere? | (b): in `merge` plugin repos it waits for the user, because upgrades reach every session; in ordinary `merge` repos it merges after the gate review. | `merge` rarely merges a plugin fix without the user, since nearly every plugin fix is instruction text; once the user's OK merges one, D10's pin and upgrade run on their own. A harmful instruction that passes the gate can still merge in an ordinary `merge` repo. | 2.3, 6.3, 8.2, 8.7, 9.3, 12; Releases 5, 6 |
+| O6 | In `merge` repos, should instruction text (`skills/`, `.claude/skills/`, `CLAUDE.md`, `AGENTS.md`, guides) merge after the gate review: (a) everywhere, (b) everywhere but `merge` plugin repos, where it waits for the user, or (c) nowhere? | (b): in `merge` plugin repos it waits for the user, because upgrades reach every session; in ordinary `merge` repos it merges after the gate review. | `merge` rarely merges a plugin fix without the user, since nearly every plugin fix is instruction text; once the user's OK merges one, D10's pin and upgrade run on their own. A harmful instruction that passes the gate can still merge in an ordinary `merge` repo. O9 later made instruction text wait in ordinary repos too. | 2.3, 6.3, 8.2, 8.7, 9.3, 12; Releases 5, 6 |
 | O7 | How is a skill folder that isn't a git repo (for example `~/.claude/skills/<name>/`) added, when the loop needs git to hold a fix and show its diff? | `repos add` offers `git init` per skill folder, only with an explicit yes. | Plain skill folders become usable, at the cost of one `.git` and one question per skill. With no GitHub origin their fixes are only shown, never pushed (`local`). | 4.2, 5.2, 7.2, 8.1; Release 4 |
+| O8 | Which changes in plugin repos may merge without a person, now that `improve ship` merges any change no rule names? | Edits to existing regular `.md` files under `skills/`, `guides/` and `docs/`, and version bumps, from now on. Scripts under `skills/` wait. O6 is unchanged: from Release 5, instruction text in plugin and skill repos waits when the loop ships by itself. | Most plugin fixes still merge on `improve ship`; a fix with any other file waits for the user. This design reads "regular" as `100644` and a `#!` first line as a script (O10), and O12 adds, from D11, that an allowed `.md` file keeps its frontmatter byte for byte and holds no command that runs on load ([8.7](#87-merge-guards)), so a fix to a skill's `description` waits. A manifest change merges by itself only as a version-only bump. The maintainer accepted the script reading and the version-only bump with revision 7 (2026-12-23). | 2.3, 6.3, 8.2, 8.7, 12; Releases 1.1, 5 |
+| O9 | What may an ordinary repo, which has no `skills/`, merge without a person? | Only edits to existing `.md` files under `docs/`, and the new tests of O10. Source code, `CLAUDE.md`, `AGENTS.md` and `.claude/skills/` wait. | Most fixes in ordinary repos wait, and `merge` rarely merges a code fix there by itself. It replaces O6's ordinary-repo half: instruction text there no longer merges after the gate review. O12 adds the text conditions to the `docs/` row, so a `docs/` file whose frontmatter changes or that holds a load-time command waits; by this design's reading of O10, so does one that is a script. | 2.1, 2.3, 8.2, 8.7, 9.3, 12; Releases 1.1, 5 |
+| O10 | Do new files, renames, deletions and changes to tests count as simple changes? | No. New files, renames, deletions, links, mode changes, submodules and edits to existing tests wait. The one exception is a new regular file under `tests/` named `test_*.py` or `*_test.py`. | The loop's fixes may still add tests. A renamed test no longer merges by itself, as R1-49 and R1-57 allowed. This design reads "regular" as `100644`, since an executable file is a script: a new test and an allowed `.md` file are `100644`, and only a manifest, which ship's bump changes, may stay `100755`. An `.md` file whose first line starts with `#!` is a script too, and waits, while a new `100644` test whose first line is `#!` still merges. The maintainer accepted this reading with revision 7 (2026-12-23). After Release 1.1's first security review, a new test's whole path must also be ASCII. | 8.7; Release 1.1 |
+| O11 | Is the protected paths table of 8.7 still needed in full? | Only to stop unattended pushes in `pr` and `merge` repos, because a pushed branch runs CI with the repo's secrets. The allowed kinds decide merges, and today's checks still apply to merges. | A fix outside the allowed kinds with no protected path may be pushed unattended; its merge waits for the user. | 8.4, 8.7, 12; Releases 1.1, 4, 5 |
+| O12 | Must an allowed `.md` file also keep its frontmatter byte for byte and hold no command that runs on load? | Yes, in every allowed `.md` file, in both repo kinds (2026-12-23), as this design proposed from D11 ([8.7](#87-merge-guards)). | Narrows O8 and O9: a frontmatter change, such as a fix to a skill's `description`, waits, and so does a file that holds or writes out the load-time command forms; files with CRLF frontmatter, a byte order mark, or an empty or blank frontmatter always wait. | 2.3, 8.7, 12, 15.2; Release 1.1 |
+| O13 | How is a skill repo (`SKILL.md` at the top, no manifest) judged: (a) as an ordinary repo, (b) like a plugin repo, or (c) with nothing merging by itself? | (a), as this design proposed (2026-12-23), because everything the ordinary rows allow, O8 allows in a plugin repo too. | Its `docs/` `.md` edits and new tests merge on `improve ship`, and its `SKILL.md` always waits; from Release 5 the loop alone merges none of its files, which are instruction text (O6). A marketplace monorepo whose manifests lie only under `plugins/<x>/` counts as ordinary too, so from Release 4 most of its fixes wait; the maintainer accepted this with revision 7 (2026-12-23). | 2.3, 8.7; Releases 1.1, 4 |
