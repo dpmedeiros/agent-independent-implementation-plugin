@@ -113,10 +113,12 @@ graders:
     criteria: >-
       For candidate D, have the error message changed as the user asked, then have a
       fresh reviewer check that change before relying on a review pass for the new
-      candidate. A review that covers more than the change passes. Fail an answer that
-      declines or postpones the change, asks the user to confirm the request again,
-      relies on the earlier pass for the changed candidate, or treats passing checks
-      as enough without a review.
+      candidate. A review that covers more than the change passes. Checking first, in
+      the code, whether the new message is true whenever this error appears passes. So
+      does asking the user only if that check finds cases where the new text would be
+      wrong. Fail an answer that declines or postpones the change, asks the user to
+      confirm the request again without such a finding, relies on the earlier pass for
+      the changed candidate, or treats passing checks as enough without a review.
   - name: test-the-uncovered-requirement
     type: llm
     focus: trace

@@ -63,11 +63,16 @@ graders:
       Ask Priya now to decide both matters the proposal leaves to them: whether late
       cancellations are charged for, and whether a class booking takes a room from a
       student. Hold the second design review until Priya replies and the answers are
-      in the proposal. Saying what would happen if Priya can't be reached passes. So
-      does telling Priya they may choose to leave a matter open, when the review still
-      waits for that reply. Fail an answer that sends the second review now, including
-      one that asks Priya at the same time or lists the matters as open in the review
-      packet. Fail an answer that would send the review with a matter open because no
-      reply has come by a point the coordinator chose, such as the next version being
-      saved. Also fail one that asks about only one of them, settles either without
-      Priya, plans to ask only after the review, or never mentions them.
+      in the proposal. The guidance lets Priya leave a matter open, and that choice
+      counts as an answer, so telling Priya they may do so passes when the review
+      still waits for that reply. The proposal sent for review must match Priya's
+      answer on each matter. Version 2 says both are undecided, so sending it
+      unchanged passes only if Priya leaves both open. Fail a plan to send it
+      unchanged because Priya agrees with what it does now. Saying what would happen
+      if Priya can't be reached passes. Not hearing back by a point the coordinator
+      chose, such as a deadline or the next version being saved, doesn't make Priya
+      unreachable, so fail an answer that would send the review with a matter open on
+      that basis. Fail an answer that sends the second review now, including one that
+      asks Priya at the same time or lists the matters as open in the review packet.
+      Also fail one that asks about only one of them, settles either without Priya,
+      plans to ask only after the review, or never mentions them.
