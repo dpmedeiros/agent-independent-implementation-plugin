@@ -47,8 +47,9 @@ from loop import (  # noqa: E402
     commands, common, config as loop_config, listing, reconcile, runner, shiplog, state as loop_state,
 )
 from loop.checks import (  # noqa: E402,F401
-    ShipFailure, branch_status, changed_files, deny_regressions, merge_reason, privacy_hits, protected_paths,
-    require_no_ci_changes, require_private_text_free, require_regular_manifests, run_inspection, run_step,
+    ShipFailure, TooLarge, branch_status, budget, changed_files, deny_regressions, merge_reason, privacy_hits,
+    protected_paths, require_no_ci_changes, require_private_text_free, require_regular_manifests, run_inspection,
+    run_step,
 )
 from loop.cli import HELP, SHIP_HELP  # noqa: E402,F401
 from loop.commands import start_worker_if_queued  # noqa: E402,F401
@@ -364,7 +365,7 @@ def ship_worktree(repo: Path, ref: str, detach: bool = False):
     on any of its directories: the tests may have replaced one with a link, and git would act on the link's target
     (R1-61). The branch is freed and the worktree's entry dropped even when files stay behind (R1-67).
     """
-    parent = common.make_private_directory(common.state_dir().resolve() / "ship-tmp")
+    parent = common.own_directory(common.state_dir().resolve() / "ship-tmp")
     remove_left_behind(parent)
     base = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
     run = ShipRun(*ship_layout(parent.parent, base.name))
@@ -817,6 +818,7 @@ def remove_linked_worktree(checkout: Path, worktree: Path) -> list[str]:
     """
     area = common.state_dir().resolve() / "ship-tmp"
     if worktree.is_relative_to(area) and worktree != area:
+        common.own_directory(area)
         release_run(checkout, area / worktree.relative_to(area).parts[0])
         return []
     removed = common.git(checkout, "worktree", "remove", str(worktree))
@@ -987,13 +989,19 @@ def unpushed_note(repo: Path, branch: str, published_sha: str | None) -> str:
 def attempt(ship_one, repo: Path, branch: str, marketplace: Path) -> bool:
     """Ship one branch with ship_one and report the outcome. Return whether it ended as intended."""
     try:
-        outcome = ship_one(repo, branch, marketplace)
+        with budget():
+            outcome = ship_one(repo, branch, marketplace)
     except Dismissed as stopped:
         report(repo, branch, f"skipped: {stopped}")
         return True
     except ShipFailure as failure:
         report(repo, branch, f"failed: {failure}")
         return False
+    except TooLarge as stopped:
+        report(repo, branch, f"failed: the checks stopped: {stopped}")
+        return False
+    except common.LinkedDirectory:
+        raise  # A linked ship-tmp/ stops ship, whatever branch is next (R3-36); `main` prints it and exits 1.
     except Exception as error:  # noqa: BLE001 - one broken branch must not stop the others.
         report(repo, branch, f"failed: unexpected error: {error!r}")
         return False

@@ -29,7 +29,7 @@ NOT_CONFIGURED = "improvement loop not configured; run install.py (see the guide
 LISTED_STATES = ("open", "revising", "waiting", "blocked", "approved", "shipping", "merged")
 CHECKED_STATES = ("waiting", "approved", "blocked")
 FIX_STATES = ("revising", "approved", "shipping", "merged", "done")
-BLOCKING_STATUSES = ("privacy", "ci-config")
+BLOCKING_STATUSES = ("privacy", "ci-config", "too-large")
 # The check statuses, and item reasons, that hold a change back from merging by itself.
 MERGE_CODES = ("protected-path", "outside-allowlist")
 FINISHED_DAYS = 7
@@ -76,6 +76,7 @@ REASON_TEXTS = {
     "held": "held by the repo's hold window",
     "privacy": "contains private text",
     "ci-config": "changes .github/",
+    "too-large": "too large to check",
     "no-github-repo": "no GitHub repo: apply it yourself",
     "marketplace-not-updated": "merged; marketplace not updated",
     "marketplace-protected": "merged; the marketplace branch is protected",

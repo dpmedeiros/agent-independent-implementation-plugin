@@ -6,7 +6,7 @@ table. It reads state and writes nothing but `scan.json`: no lock, no migration,
 """
 
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import time
@@ -15,7 +15,6 @@ from typing import NamedTuple
 from loop import common, config as loop_config, sessions, sessiongit, state as loop_state, transcripts
 from loop.sessiongit import COMMIT_LIMIT, Failed, Git, Hung, Repo
 
-DEFAULT_SCAN_SECONDS = 20
 TWO_HOURS = 2 * 3600
 MAX_PROJECT_CHARACTERS = 80
 NO_INSTALL_TIME = "the loop hasn't recorded when it was installed; run improve once, then try again"
@@ -39,7 +38,8 @@ class Work(NamedTuple):
     """What a review of a session needs: where its transcript is, its first folder, its `mode` (`review` or
     `follow-up`, None for a session that wouldn't be reviewed), the window's commits ({sha, repo, by, subject, at}),
     the time of its last line of work, its notes in file order, how many reviews failed since the last that didn't, the
-    lines of its post-mortems and the [first, last] lines of its discussions, which the review leaves out."""
+    lines of its post-mortems and the [first, last] lines of its discussions, which the review leaves out. `selected` is
+    the UTC time the selection began, which a review records as its `run_started` (R3-40)."""
 
     session_id: str
     path: str
@@ -51,6 +51,7 @@ class Work(NamedTuple):
     failures: int
     post_mortems: list
     exclude: list
+    selected: str
 
 
 class Row(NamedTuple):
@@ -228,11 +229,12 @@ class Selector:
         self.configured = loop_config.repos(settings)
         budget = common.seconds_from_environment("IMPROVEMENT_LOOP_SELECT_TIMEOUT", sessiongit.SELECTION_SECONDS)
         self.deadline = time.monotonic() + budget
-        self.git = Git(common.seconds_from_environment("IMPROVEMENT_LOOP_SCAN_TIMEOUT", DEFAULT_SCAN_SECONDS),
+        self.git = Git(common.checkout_seconds(),
                        self.deadline)
         self.printed, self.printed_by = {}, Counter()  # The shas each transcript read printed, and how many did.
         self.notes = read_notes(state)
-        self.own_directories = [str(each) for each in common.both_forms(state)]
+        # A linked runs/ holds the loop's own runs at its target, outside the state directory (R3-37).
+        self.own_directories = [str(each) for each in (*common.both_forms(state), *common.both_forms(state / "runs"))]
         self.keys, self.plugin, self.unidentified = None, None, []
 
     # Reading transcripts
@@ -347,7 +349,8 @@ class Selector:
                     "at": commit.authored} for repo, pairs in labelled.items() for commit, by in pairs]
         folder = seen.scan.folders[0] if seen.scan.folders else ""
         work = Work(session_id, seen.candidate.path, folder, mode, commits, seen.scan.last_work, notes,
-                    review.failures, seen.scan.post_mortems, seen.scan.discussions)
+                    review.failures, seen.scan.post_mortems, seen.scan.discussions,
+                    datetime.fromtimestamp(self.now, timezone.utc).isoformat())
         return Row(session_id[:8], self.project_of(session), seen.candidate.activity, verdict, lines,
                    seen.scan.post_mortems, seen.scan.discussions, self.notes_of(session, labelled, checked), work)
 

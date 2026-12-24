@@ -129,12 +129,6 @@ def tests_of(note: dict) -> dict | None:
 # The session
 
 
-def session_info(queued: dict, repos: list[Repo]) -> SessionInfo:
-    """Name a queued session's project and date: the key of the configured repo sharing its cwd's common git
-    directory (so a linked worktree counts as its repo), else the basename of the repo root; the date is UTC."""
-    return SessionInfo(queued["session_id"], project_of(queued.get("cwd"), repos), utc_date(queued.get("queued_at")))
-
-
 def utc_date(text: object) -> str:
     try:
         moment = datetime.fromisoformat(text)
@@ -142,26 +136,6 @@ def utc_date(text: object) -> str:
         return datetime.now(timezone.utc).date().isoformat()
     moment = moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
     return moment.astimezone(timezone.utc).date().isoformat()
-
-
-def git_path(directory: Path, option: str) -> Path | None:
-    """Return the absolute, resolved path git prints for a `rev-parse` option. Git prints it relative to the directory
-    for some options, so it is resolved against the directory, which avoids `--path-format` (git 2.31)."""
-    text = common.git_output(directory, "rev-parse", option)
-    return (directory / text).resolve() if text else None
-
-
-def project_of(cwd: object, repos: list[Repo]) -> str:
-    """Name a session's project; a directory that can't be reached is `unknown`, and never an error (R1-29)."""
-    directory = Path(cwd) if isinstance(cwd, str) and cwd else None
-    if directory is None or not common.is_directory(directory):
-        return "unknown"
-    common_directory = git_path(directory, "--git-common-dir")
-    for repo in repos:
-        if common_directory is not None and common_directory == git_path(repo.path, "--git-common-dir"):
-            return repo.key
-    top = git_path(directory, "--show-toplevel")
-    return (top or directory.resolve()).name or "unknown"
 
 
 # Staging

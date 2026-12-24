@@ -18,6 +18,7 @@ import signal
 import sys
 import tempfile
 import time
+import traceback
 from typing import NamedTuple
 
 from loop import (
@@ -61,13 +62,14 @@ class Result(NamedTuple):
 
 
 class Context(NamedTuple):
-    """What a run holds: the state directory, the configuration, the run lock and, in `refreshed`, what came of the
-    refresh of each repo this run has made one for."""
+    """What a run holds: the state directory, the configuration, the run lock, in `refreshed` what came of the refresh
+    of each repo this run has made one for, and in `stops` one entry for each review a signal stopped (R3-43)."""
 
     state: Path
     config: dict
     lock: object
     refreshed: dict
+    stops: list
 
 
 class Tally:
@@ -189,6 +191,15 @@ def append_interrupted(state: Path, note: dict) -> None:
         raise Unrecorded(note["session"], error) from error
 
 
+def current_config(state: Path) -> dict:
+    """Read config.toml again, under the lock (R3-42): the run uses this copy. Raises ConfigError when it is gone or
+    can't be used."""
+    config = loop_config.load(state)
+    if config is None:
+        raise loop_config.ConfigError(loop_state.NOT_CONFIGURED)
+    return config
+
+
 def load_state(state: Path) -> bool:
     """Load and reconcile state, as every session's start does. Return False when published.json doesn't parse. Raises
     what a state that can't be used raises: a newer plugin version wrote it, or state.json or config.toml doesn't
@@ -201,7 +212,8 @@ def load_state(state: Path) -> bool:
 
 
 def review_one(context: Context, row: selection.Row, queued_at: str | None) -> Result:
-    """Review one session (R3-15). `queued_at` is the queue file's time, or None for a session nobody queued."""
+    """Review one session (R3-15). `queued_at` is the queue file's time, or None for a session nobody queued. An
+    `OSError` the review raises before its note is recorded fails it like any other failure (R3-41)."""
     work, state = row.work, context.state
     log_path = state / "logs" / f"{work.session_id}.log"
     try:
@@ -209,19 +221,37 @@ def review_one(context: Context, row: selection.Row, queued_at: str | None) -> R
     except OSError as error:
         return Result(NO_LOG, error=f"couldn't open its log {log_path}: {error}")
     with log:
-        run_dir = worker.make_run_directory(state, worker.run_name(work.session_id))
         try:
-            return run_review(context, work, queued_at, log, run_dir)
-        finally:
-            worker.remove_run_directory(state, run_dir)
+            return run_in_directory(context, row, queued_at, log)
+        except OSError as error:
+            write_traceback(log)
+            return failed_result(state, work, f"couldn't run the review: {error}", work.selected)
 
 
-def run_review(context: Context, work: selection.Work, queued_at: str | None, log, run_dir: Path) -> Result:
+def write_traceback(log) -> None:
+    """Put the exception being handled in the run log; the log is lost when that write fails too."""
+    try:
+        log.write(traceback.format_exc())
+        log.flush()
+    except OSError:
+        pass
+
+
+def run_in_directory(context: Context, row: selection.Row, queued_at: str | None, log) -> Result:
     state = context.state
+    run_dir = worker.make_run_directory(state, worker.run_name(row.work.session_id))
+    try:
+        return run_review(context, row, queued_at, log, run_dir)
+    finally:
+        worker.remove_run_directory(state, run_dir)
+
+
+def run_review(context: Context, row: selection.Row, queued_at: str | None, log, run_dir: Path) -> Result:
+    state, work = context.state, row.work
+    run_started = work.selected
     workspace = worker.prepare_clones(context.config, state, run_dir, context.refreshed)
     data = review_input(context, work, run_dir, workspace)
     lines = input_notes(workspace, data)
-    run_started = worker.now_utc()
     try:
         prompt = worker.build_prompt(data)
     except worker.InputTooLarge:
@@ -240,7 +270,7 @@ def run_review(context: Context, work: selection.Work, queued_at: str | None, lo
         return failed_result(state, work, note["cause"], run_started, lines)
     lines = (*agent_notes(code, timed_out), *lines)
     note = kept_note(note, work, data)
-    return apply_result(state, work, workspace, note, queued_at or run_started, lines)
+    return apply_result(state, row, workspace, note, queued_at or run_started, lines)
 
 
 def review_input(context: Context, work: selection.Work, run_dir: Path, workspace: worker.Workspace) -> dict:
@@ -265,8 +295,8 @@ def input_notes(workspace: worker.Workspace, data: dict) -> tuple:
     lines += workspace.problems
     left = data["left_out"]
     if any(left.values()):
-        lines.append(f"{left['commits']} commits, {left['open_items']} items and {left['reasons']} reasons were left "
-                     "out of the review's input")
+        lines.append(f"{plural(left['commits'], 'commit')}, {plural(left['open_items'], 'item')} and "
+                     f"{plural(left['reasons'], 'reason')} were left out of the review's input")
     return tuple(lines)
 
 
@@ -325,10 +355,9 @@ def apply_note(
     touched.extend(worker.apply_review(state, note, workspace, session, secrets.token_hex(6)))
 
 
-def apply_result(state: Path, work: selection.Work, workspace: worker.Workspace, note: dict, queued_at: str,
+def apply_result(state: Path, row: selection.Row, workspace: worker.Workspace, note: dict, queued_at: str,
                  lines: tuple) -> Result:
-    session = review.session_info({"session_id": work.session_id, "cwd": work.folder, "queued_at": queued_at},
-                                  workspace.user_repos)
+    session = review.SessionInfo(row.work.session_id, row.project, review.utc_date(queued_at))
     touched = []
     try:
         note = worker.finish_review(state, note, partial(apply_note, state, workspace, session, touched))
@@ -372,15 +401,16 @@ def review_command(state: Path, argument: str | None) -> int:
     if argument is not None and not SESSION_ARGUMENT.fullmatch(argument):
         say(f"improve: {argument} isn't a session id; give the whole id or its first 8 characters", sys.stderr)
         return EXIT_USAGE
-    config = loop_config.load(state)
-    if config is None:
-        raise loop_config.ConfigError(loop_state.NOT_CONFIGURED)
-    lock = common.acquire_worker_lock_after_cleanup(state, "review", "user")
+    try:
+        lock = common.acquire_worker_lock_after_cleanup(state, "review", "user")
+    except OSError as error:
+        say(f"improve: can't open {state / 'worker.lock'}: {error}", sys.stderr)
+        return EXIT_FAILED
     if lock is None:
         say(listing.held_text(state), sys.stderr)
         return EXIT_LOCK_HELD
     try:
-        code, stopped = locked_review(Context(state, config, lock, {}), argument)
+        code, stopped = locked_review(Context(state, {}, lock, {}, []), argument)
         reconcile.sweep(state)
     finally:
         common.release_worker_lock(lock)
@@ -404,6 +434,7 @@ def locked_review(context: Context, argument: str | None) -> tuple[int, bool]:
         say(f"improve: {state / 'published.json'} does not parse; fix or move it away", sys.stderr)
         return EXIT_USAGE, False
     reconcile.sweep(state)
+    context = context._replace(config=current_config(state))
     try:
         found = selection.select(state, context.config, time.time(), only=argument)
     except selection.SessionRefused as refused:
@@ -506,12 +537,13 @@ class UnsettledClaim(Exception):
 
 
 def require_settling_directories(queue: Path) -> tuple[Path, Path]:
-    """Make queue/failed/ and queue/processing/, readable only by the user, and prove that a file can move from the
-    second to the first, as filing a failed session does, which fails between two disks even when a file can be made in
-    each (R1-82). Return (failed, processing). Raises OSError otherwise, and leaves no probe in either directory. The
+    """Make queue/, queue/failed/ and queue/processing/, readable only by the user, and prove that a file can move from
+    the second to the first, as filing a failed session does, which fails between two disks even when a file can be made
+    in each (R1-82). Return (failed, processing). Raises OSError otherwise, and leaves no probe in either directory;
+    NotADirectoryError when any of the three is a link or not a directory, so nothing is moved through it (R3-36). The
     probe's name doesn't end in .json, so it is never taken for a session, whenever the worker stops."""
-    failed = common.make_private_directory(queue / "failed")
-    processing = common.make_private_directory(queue / "processing")
+    failed = common.own_directory(common.own_directory(queue) / "failed")
+    processing = common.own_directory(queue / "processing")
     descriptor, name = tempfile.mkstemp(dir=processing, prefix=".probe-", suffix=".tmp")
     os.close(descriptor)
     probe = Path(name)
@@ -523,15 +555,27 @@ def require_settling_directories(queue: Path) -> tuple[Path, Path]:
     return failed, processing
 
 
+def put_back(claimed: Path, queue: Path) -> None:
+    """Return a claim to the queue, unless the session was queued again since: that newer file stays (R3-40). It links
+    the claim to `queue/<name>`, then deletes the claim. Where hard links don't work, it moves the claim when the name
+    is free and deletes it when not."""
+    target = queue / claimed.name
+    try:
+        os.link(claimed, target)
+    except FileExistsError:
+        pass
+    except OSError:
+        if not os.path.lexists(target):
+            os.replace(claimed, target)
+            return
+    claimed.unlink()
+
+
 def requeue_abandoned(queue: Path) -> None:
     """Move items a crashed worker left in queue/processing/ back to the queue, unless the session was queued
     again meanwhile, in which case the newer item is kept."""
-    processing = queue / "processing"
-    for path in processing.glob("*.json") if processing.is_dir() else ():
-        if (queue / path.name).exists():
-            path.unlink()
-        else:
-            os.replace(path, queue / path.name)
+    for path in (queue / "processing").glob("*.json"):
+        put_back(path, queue)
 
 
 def process(path: Path, context: Context) -> bool:
@@ -566,8 +610,10 @@ def settle_claim(claimed: Path, queue: Path, failed: Path, disposition: str, sta
     try:
         if disposition == DELETE:
             claimed.unlink(missing_ok=True)
+        elif disposition == FAIL:
+            os.replace(claimed, failed / claimed.name)
         else:
-            os.replace(claimed, (failed if disposition == FAIL else queue) / claimed.name)
+            put_back(claimed, queue)
     except OSError:
         worker.log_error(state)
         return False
@@ -593,7 +639,11 @@ def run_claimed(claimed: Path, context: Context) -> tuple[str, bool]:
     except loop_config.ConfigError as error:
         worker.log_line(state, str(error))
         return KEEP, True
-    return review_queued(context, row, item.get("queued_at"))
+    try:
+        return review_queued(context, row, item.get("queued_at"))
+    except STATE_ERRORS as error:
+        worker.log_line(state, str(error))
+        return KEEP, True
 
 
 def review_queued(context: Context, row: selection.Row, queued_at: str | None) -> tuple[str, bool]:
@@ -608,11 +658,13 @@ def review_queued(context: Context, row: selection.Row, queued_at: str | None) -
     if problem:
         worker.log_line(state, problem)
         return KEEP, True
-    return settle_result(state, short, review_one(context, row, queued_at))
+    return settle_result(context, short, review_one(context, row, queued_at))
 
 
-def settle_result(state: Path, short: str, result: Result) -> tuple[str, bool]:
-    """Log what came of a review and say what becomes of its queued file, by R3-14's table."""
+def settle_result(context: Context, short: str, result: Result) -> tuple[str, bool]:
+    """Log what came of a review and say what becomes of its queued file, by R3-14's table. A stop is noted in
+    `context.stops`."""
+    state = context.state
     if result.kind == DONE:
         worker.log_line(state, f"{short}: reviewed")
         return DELETE, False
@@ -622,7 +674,10 @@ def settle_result(state: Path, short: str, result: Result) -> tuple[str, bool]:
         return FAIL, False
     if result.kind == FAILED:
         worker.log_line(state, f"{short}: review failed: {result.note['cause']}")
-        return FAIL, result.note["cause"] == SIGTERM_CAUSE
+        stopped = result.note["cause"] == SIGTERM_CAUSE
+        if stopped:
+            context.stops.append(True)
+        return FAIL, stopped
     if result.kind == UNRECORDED:
         worker.log_line(state, f"{short}: couldn't record the note: {result.error}")
         return KEEP, True
@@ -633,6 +688,7 @@ def settle_result(state: Path, short: str, result: Result) -> tuple[str, bool]:
         worker.log_line(state, result.error)
         return KEEP, True
     worker.log_line(state, f"{short}: stopped; not reviewed")
+    context.stops.append(True)
     return FAIL, True
 
 
@@ -640,13 +696,16 @@ def drain(context: Context) -> bool:
     """Process queued sessions, oldest first, rescanning after each, until the queue is empty or the drain must end.
     Return whether it ended because the queue is empty."""
     state = context.state
+    require_settling_directories(state / "queue")
     requeue_abandoned(state / "queue")
     try:
         while published_is_usable(state):
             reconcile.sweep(state)
             path = worker.next_item(state / "queue")
-            if path is None or process(path, context):
-                return path is None
+            if path is None:
+                return True
+            if process(path, context._replace(config=current_config(state))):
+                return False
     except STATE_ERRORS as error:
         worker.log_line(state, str(error))
     return False
@@ -660,20 +719,29 @@ def published_is_usable(state: Path) -> bool:
     return False
 
 
-def drain_while_locked(config: dict, state: Path) -> bool:
-    """Drain the queue under worker.lock. Return whether the lock was taken and the queue was emptied.
+class Drained(NamedTuple):
+    """How a pass of the drain ended: whether the queue was emptied, and whether a signal stopped a review (R3-43)."""
 
-    It returns False when another process holds the lock, or when the drain ended with a line in the log, so a
+    emptied: bool
+    stopped: bool
+
+
+def drain_while_locked(config: dict, state: Path) -> Drained:
+    """Drain the queue under worker.lock. Return whether the lock was taken and the queue was emptied, and whether a
+    stop ended it.
+
+    The queue isn't emptied when another process holds the lock, or when the drain ended with a line in the log, so a
     repeating failure ends the run instead of looping.
     """
     lock = common.acquire_worker_lock(state, "review", "session-end")
     if lock is None:
-        return False
+        return Drained(False, False)
+    context = Context(state, config, lock, {}, [])
     emptied = False
     try:
         prepare_state(state)
         recover_interrupted(state)
-        emptied = drain(Context(state, config, lock, {}))
+        emptied = drain(context)
         reconcile.sweep(state)
     except Unrecorded as error:
         worker.log_line(state, str(error))
@@ -687,7 +755,7 @@ def drain_while_locked(config: dict, state: Path) -> bool:
         if worker.lock_still_held(state / "worker.lock"):
             worker.log_line(state, "lock still held after the agent exited, by a process the agent started or by a "
                                    "newly started worker")
-    return emptied
+    return Drained(emptied, bool(context.stops))
 
 
 def work_remains(state: Path) -> bool:
@@ -701,7 +769,8 @@ def queue_main() -> int:
     A hook can queue a session and start a worker between this worker's last scan and its unlock; that worker
     finds the lock held and exits. The recheck runs once, so a ref git refuses to delete can't make it loop.
     It exits 0 when the queue is empty, when another worker holds the lock, or when the loop is not configured, and 1
-    without running anything when the state directory is in a temporary area the sandbox lets the agent write.
+    without running anything when the state directory is in a temporary area the sandbox lets the agent write. It
+    exits 1 too after a signal stopped a review (R3-43), and then makes no recheck.
     """
     state = common.state_dir()
     try:
@@ -715,6 +784,7 @@ def queue_main() -> int:
     if refusal is not None:
         worker.log_line(state, f"not running: {refusal}; set XDG_STATE_HOME to a directory outside it and reinstall")
         return 1
-    if drain_while_locked(config, state) and work_remains(state):
-        drain_while_locked(config, state)
-    return 0
+    drained = drain_while_locked(config, state)
+    if drained.emptied and work_remains(state):
+        drained = drain_while_locked(config, state)
+    return 1 if drained.stopped else 0
