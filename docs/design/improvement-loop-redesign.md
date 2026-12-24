@@ -1887,6 +1887,27 @@ The fifth review led to these:
   case** needs a manual merge. This covers every such twin, not only the manifests of R1-56.
 - **R1-65. Ship's rebase moves no other branch**, whatever `rebase.updateRefs` says.
 
+The sixth review led to these:
+
+- **R1-66. One failed session never holds up the queue.** Whatever goes wrong while a session is processed, it moves to
+  `queue/failed/` and the next one runs. A run directory that can't be removed is left, logged, and never reused.
+- **R1-67. One helper removes run and ship directories.** It restores the permissions it needs on the directories inside,
+  follows no link, and doesn't depend on how deep the tree is. Ship always frees the branch and drops the worktree's
+  entry, even when files stay behind, and never calls `git worktree remove` on a path in its own test area.
+- **R1-68. File names are read exactly**, from NUL-separated git output, with nothing stripped. No renamed test becomes an
+  `__init__.py` without a manual merge.
+- **R1-69. A twin the base already holds counts too**: editing, adding or deleting a file whose path equals another's
+  except for letter case needs a manual merge. A directory twin that both the base and the head hold doesn't, or every
+  edit below it would.
+- **R1-70. Every spelling of the plugin root in a registered command is followed** to the file it names:
+  `$CLAUDE_PLUGIN_ROOT` or `${CLAUDE_PLUGIN_ROOT}`, quoted or not, anywhere in the string.
+- **R1-71. `show` makes every character visible that Unicode says displays nothing** (default-ignorable), and `sanitize`
+  removes them.
+- **R1-72. The staging fetch doesn't check objects** (`fetch.fsckObjects`): in a partial clone that check loses the fix.
+  Ship's rebase refuses a malformed tree.
+- **R1-73. A timed-out import fails the whole note**, so R1-29 applies to every repo it names. This settles R1-60's "for
+  that repo".
+
 ### Release 2: session selection, read-only
 
 - **Files.** New `loop/sessions.py` (transcript discovery, `scan.json`, activity, repos, commits, attribution,
