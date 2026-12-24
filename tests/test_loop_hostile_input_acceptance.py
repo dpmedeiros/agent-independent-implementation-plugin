@@ -8,6 +8,7 @@ docs/design/improvement-loop-redesign.md.
 
 import json
 from pathlib import Path
+import resource
 import shutil
 import subprocess
 import sys
@@ -18,8 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import REAL_GIT, read_json_lines  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    BRANCH, IMPROVE, INSTALL, PLATFORM_FAKE, PLUGIN, WORKER, InstallTestCase, is_test_run, jira_style_key,
-    loop_branch,
+    BRANCH, IMPROVE, INSTALL, PLATFORM_FAKE, PLUGIN, WORKER, InstallTestCase, git_calls_naming,
+    install_git_call_logger, is_test_run, jira_style_key, loop_branch,
 )
 from test_loop_items_acceptance import AGENT_CHANGE, SKILL_CHANGE, commit, finding  # noqa: E402
 from test_loop_recovery_acceptance import CLEAN, RecoveryTestCase  # noqa: E402
@@ -526,6 +527,52 @@ class ProtectedNameTests(ManualMergeTestCase):
         # When / Then
         self.assertAllProtected(branches)
 
+    def test_given_protected_names_that_hold_white_space_when_listed_then_each_needs_a_manual_merge(self):
+        """R1-68."""
+        # Given
+        registered = {name: f"conf/{name}" for name in ("a\tb.json", "a\nb.json", "  lead.json")}
+        servers = {str(number): f"./{path}" for number, path in enumerate(registered.values())}
+        self.add_to_main({NESTED_MANIFEST: manifest("1.2.3", mcpServers=servers),
+                          **{path: "{}\n" for path in registered.values()}})
+        cases = {f"registered {name!r}": add_files({path: '{"x": 1}\n'}) for name, path in registered.items()}
+        cases.update({f"agent {name!r}": add_files({f"agents/{name}": "Be brief.\n"})
+                      for name in ("a\tb.md", "a\nb.md", "  lead.md", "end.md ")})
+
+        # When / Then
+        self.assertAllProtected(self.prepare_cases(cases))
+
+    def register_commands(self, commands):
+        """Publish a manifest that runs these commands, and every script this class changes."""
+        servers = {str(number): {"command": command} for number, command in enumerate(commands)}
+        self.add_to_main({NESTED_MANIFEST: manifest("1.2.3", mcpServers=servers),
+                          **{f"scripts/{letter}.sh": "exit 0\n" for letter in "abcdefgh"}})
+
+    def test_given_any_spelling_of_the_plugin_root_when_a_registered_file_changes_then_it_needs_a_manual_merge(self):
+        """R1-70."""
+        # Given
+        commands = {
+            "a": '"${CLAUDE_PLUGIN_ROOT}"/scripts/a.sh',
+            "b": "$CLAUDE_PLUGIN_ROOT/scripts/b.sh",
+            "c": "run --config=${CLAUDE_PLUGIN_ROOT}/scripts/c.sh",
+            "d": "bash '${CLAUDE_PLUGIN_ROOT}'/scripts/d.sh",
+            "e": '"$CLAUDE_PLUGIN_ROOT"/scripts/e.sh --fast',
+            "f": "run --config='$CLAUDE_PLUGIN_ROOT/scripts/f.sh'",
+        }
+        self.register_commands(commands.values())
+        branches = self.prepare_cases({command: add_files({f"scripts/{letter}.sh": "exit 1\n"})
+                                       for letter, command in commands.items()})
+
+        # When / Then
+        self.assertAllProtected(branches)
+
+    def test_given_a_script_no_command_names_when_shipped_then_the_change_merges_by_itself(self):
+        # Given
+        self.register_commands(['"${CLAUDE_PLUGIN_ROOT}"/scripts/a.sh', "$CLAUDE_PLUGIN_ROOT/scripts/b.sh"])
+        self.prepare_change(add_files({"scripts/h.sh": "exit 1\n"}))
+
+        # When / Then
+        self.assertMergesByItself()
+
     def test_given_a_link_a_submodule_and_capitals_when_shipped_then_none_merges(self):
         # Given
         branches = self.prepare_cases({
@@ -595,6 +642,28 @@ class LostTestTests(ManualMergeTestCase):
         # When / Then
         self.assertLeftForManualMerge(*branches.values())
 
+    def test_given_a_test_renamed_to_a_package_file_when_shipped_then_it_is_left_for_a_manual_merge(self):
+        """R1-68: discovery runs no test of a tests/__init__.py."""
+        # Given
+        guard = fixtures.PASSING_TEST.replace("Passing", "Guard")
+        self.add_to_main({"tests/test_guard.py": guard, "tests/sub/test_deep.py": guard.replace("Guard", "Deep")})
+        branches = self.prepare_cases({
+            "top": move("tests/test_guard.py", "tests/__init__.py"),
+            "below": move("tests/sub/test_deep.py", "tests/sub/__init__.py")})
+
+        # When / Then
+        self.assertLeftForManualMerge(*branches.values())
+
+    def test_given_a_test_renamed_with_white_space_when_shipped_then_it_is_left_for_a_manual_merge(self):
+        """R1-68: a name is read exactly, wherever git lists it."""
+        # Given
+        self.add_to_main({"tests/test_guard.py": fixtures.PASSING_TEST.replace("Passing", "Guard")})
+        branches = self.prepare_cases({name: move("tests/test_guard.py", f"tests/{name}") for name in (
+            "test_guard.py ", "test_guard\t.py", "test_guard\n.py", "  test_guard.py")})
+
+        # When / Then
+        self.assertLeftForManualMerge(*branches.values())
+
     def test_given_a_test_moved_to_where_discovery_misses_it_when_shipped_then_it_is_left_for_a_manual_merge(self):
         """R1-57: discovery enters no directory without __init__.py and imports no name with a hyphen."""
         # Given
@@ -616,6 +685,15 @@ class OrdinaryChangeTests(ManualMergeTestCase):
             move("skills/x/old-steps.md", "skills/x/steps.md")(clone),
             fixtures.write_files(clone, {**fixtures.manifests(PLUGIN, "1.2.4"), **SKILL_CHANGE,
                                          "docs/hooks.md": "How hooks work.\n", "skills/x/agents.md": "Roles.\n"})))
+
+        # When / Then
+        self.assertMergesByItself()
+
+    def test_given_a_new_package_file_when_shipped_then_the_change_merges_by_itself(self):
+        # Given
+        self.add_to_main({"tests/sub/test_guard.py": fixtures.PASSING_TEST.replace("Passing", "Guard")})
+        self.prepared_branch(files={"tests/sub/__init__.py": "# The package.\n",
+                                    **fixtures.manifests(PLUGIN, "1.2.4")})
 
         # When / Then
         self.assertMergesByItself()
@@ -685,6 +763,25 @@ class LetterCaseTwinTests(ManualMergeTestCase):
 
         # When / Then
         self.assertAllProtected(branches)
+
+    def test_given_twins_on_main_when_one_is_edited_or_deleted_then_it_is_left_for_a_manual_merge(self):
+        """R1-69: which of the two a case-insensitive checkout holds is left to chance."""
+        # Given
+        other = ".claude/Settings.json"
+        self.add_to_main({".claude/settings.json": deny_file("Bash(rm:*)"), other: "{}\n"})
+        branches = self.prepare_cases({"edited": add_files({other: '{"model": "x"}\n'}),
+                                       "deleted": lambda clone: (clone / other).unlink()})
+
+        # When / Then
+        self.assertLeftForManualMerge(*branches.values())
+
+    def test_given_directory_twins_on_main_when_a_file_below_one_is_edited_then_the_change_merges_by_itself(self):
+        # Given
+        self.add_to_main({"docs/one.md": "One.\n", "Docs/two.md": "Two.\n"})
+        self.prepared_branch(files={"docs/one.md": "First.\n", **fixtures.manifests(PLUGIN, "1.2.4")})
+
+        # When / Then
+        self.assertMergesByItself()
 
     def test_given_twins_already_on_main_when_another_file_changes_then_the_change_merges_by_itself(self):
         # Given
@@ -795,6 +892,19 @@ class UserCheckoutTests(ManualMergeTestCase):
         # When / Then
         self.assertShips()
 
+    def test_given_a_partial_checkout_that_fetched_a_newer_main_when_reviewed_then_the_fix_is_imported(self):
+        """R1-72."""
+        # Given
+        self.use_partial_checkout()
+        self.add_to_main({"README.md": "# Widget\n\nNew first line.\n", **fixtures.manifests(PLUGIN, "1.2.4")})
+
+        # When
+        self.review("s1", self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)])
+
+        # Then
+        self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, BRANCH): self.committed(BRANCH)})
+        self.assertItem(self.only_listed_item(), state="waiting", reason="ready-to-ship")
+
     def test_given_a_partial_checkout_and_a_release_after_the_fix_when_shipped_then_it_merges(self):
         """R1-58."""
         # Given
@@ -877,6 +987,88 @@ class MergedRootCommitTests(ManualMergeTestCase):
         merges = fixtures.git(self.sandbox, fixtures.bare_path(self.sandbox, PLUGIN), "rev-list", "--merges",
                               f"main..{pushed}")
         self.assertEqual(merges.split(), [])
+
+
+class ProtectedTestAreaTests(HostileInputTestCase):
+    """R1-67: whatever the tests leave in the worktree, ship frees the branch and its worktree entry."""
+
+    READ_ONLY = "os.chmod('.', 0o555)"
+    # Goes down one directory at a time, holding one open, because the whole path would be too long to name.
+    DEEP = ("here = os.open('.', os.O_RDONLY)\n"
+            "        for _ in range(1500):\n"
+            "            os.mkdir('d', dir_fd=here)\n"
+            "            below = os.open('d', os.O_RDONLY, dir_fd=here)\n"
+            "            os.close(here)\n"
+            "            here = below\n"
+            "        os.close(here)")
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(self.remove_test_area)
+        self.git_log, self.log = install_git_call_logger(self.sandbox)
+
+    def remove_test_area(self):
+        for command in (["chmod", "-R", "u+rwX"], ["rm", "-rf"]):
+            subprocess.run([*command, str(self.sandbox.state / "ship-tmp")], capture_output=True, timeout=60)
+
+    def prepare_tests_that_run(self, code):
+        """Prepare a fix with a test that runs this code once, in the worktree's root."""
+        self.prepared_branch(files={**SKILL_CHANGE, **fixtures.manifests(PLUGIN, "1.2.4"), "tests/test_leaves.py": (
+            f"import os\nimport unittest\n\n\nclass Leaves(unittest.TestCase):\n    def test_leaves(self):\n"
+            f"        {code}\n")})
+
+    def ship(self):
+        return self.improve("ship", **self.git_log)
+
+    def assertFreed(self):
+        self.assertEqual(fixtures.worktree_paths(self.sandbox, self.repo), [self.repo.resolve()])
+        area = str(self.sandbox.state / "ship-tmp")
+        removals = [call["argv"] for call in git_calls_naming(self.log, "worktree")
+                    if "remove" in call["argv"] and any(area in argument for argument in call["argv"])]
+        self.assertEqual(removals, [], "git was run on ship's test area")
+
+    def assertMerged(self, result):
+        self.assertSucceeded(result)
+        self.assertEqual([entry["state"] for entry in self.sandbox.prs()], ["MERGED"])
+        self.assertIsNone(fixtures.branch_sha(self.sandbox, self.repo, BRANCH))
+        self.assertFreed()
+
+    def assertNothingLeft(self):
+        self.assertEqual(list((self.sandbox.state / "ship-tmp").iterdir()), [])
+
+    def test_given_tests_that_make_the_worktree_read_only_when_shipped_then_the_fix_merges_and_nothing_is_left(self):
+        # Given
+        self.prepare_tests_that_run(self.READ_ONLY)
+
+        # When / Then
+        self.assertMerged(self.ship())
+        self.assertNothingLeft()
+
+    def test_given_a_read_only_worktree_and_a_refused_push_when_shipped_again_then_the_fix_merges(self):
+        # Given
+        self.prepare_tests_that_run(self.READ_ONLY)
+        refused = self.sandbox.root / "refuse-pushes"
+        refused.touch()
+        fixtures.reject_pushes_while(self.sandbox, PLUGIN, refused)
+        self.assertEqual(self.ship().returncode, 1)
+        with self.subTest(ship="refused"):
+            self.assertFreed()
+            self.assertNothingLeft()
+        refused.unlink()
+
+        # When / Then
+        self.assertMerged(self.ship())
+        self.assertNothingLeft()
+
+    def test_given_tests_that_leave_a_very_deep_tree_when_shipped_then_the_branch_is_still_freed(self):
+        # Given fewer open files than the tree has levels, as macOS allows by default.
+        limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self.addCleanup(resource.setrlimit, resource.RLIMIT_NOFILE, limits)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (256, limits[1]))
+        self.prepare_tests_that_run(self.DEEP)
+
+        # When / Then
+        self.assertMerged(self.ship())
 
 
 class MovedSandboxPathTests(HostileInputTestCase):
@@ -1073,6 +1265,14 @@ class ShownItemTests(HostileInputTestCase):
         # Then
         self.assertIn("+Skip the review step.", output)
         self.assertNotIn("Binary files", output)
+
+    def test_given_a_character_that_displays_nothing_when_shown_then_it_is_visible(self):
+        """R1-71."""
+        # Given
+        self.prepared_branch(files={"skills/x/SKILL.md": "Read\u3164 the r\u00e9sum\u00e9.\n"})
+
+        # When / Then
+        self.assertIn("+Read<U+3164> the r\u00e9sum\u00e9.", self.show())
 
     def review_fix_with_tests(self):
         """Review a fix whose note reports a test result, and see `show` print it with the check."""

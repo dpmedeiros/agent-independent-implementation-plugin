@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import unittest
@@ -792,6 +793,84 @@ class BlockedImportTests(RecoveryTestCase):
 
     def test_given_a_branch_file_that_never_ends_when_reviewed_then_the_import_fails_and_the_queue_moves_on(self):
         self.assertImportGivesUp(f"refs/heads/{BRANCH}")
+
+
+class FailedSessionTests(RecoveryTestCase):
+    """R1-66: one session never holds up the queue."""
+
+    def setUp(self):
+        super().setUp()
+        self.runs = self.sandbox.state / "runs"
+        self.addCleanup(self.remove_runs)
+
+    def remove_runs(self):
+        for command in (["chmod", "-R", "u+rwX"], ["rm", "-rf"]):
+            subprocess.run([*command, str(self.runs)], capture_output=True, timeout=60)
+
+    def run_worker(self):
+        notes = {name: [{"session": name, **CLEAN}] for name in ("s1", "s2")}
+        environment = self.review_environment("s1", None, STUB_CLAUDE_NOTE=json.dumps(notes))
+        self.assertSucceeded(self.run_command(WORKER, env=self.sandbox.env(**environment)))
+
+    def assertSettled(self, *files):
+        """The queue holds only these files, and a later worker finds nothing to run or move."""
+        self.assertEqual(self.queue_files(), set(files))
+        ran = self.sessions_run()
+        self.run_worker()
+        self.assertEqual((self.queue_files(), self.sessions_run()), (set(files), ran))
+
+    def test_given_a_read_only_run_directory_when_its_session_is_queued_again_then_both_sessions_are_settled(self):
+        # Given an agent that deletes its clones and makes its run directory read-only.
+        worker, release = self.start_gated_review("s1", CLEAN)
+        shutil.rmtree(self.runs / "s1" / "clones")
+        (self.runs / "s1").chmod(0o500)
+        release()
+        self.assertEqual(self.finish(worker).returncode, 0)
+        self.assertEqual(self.noted_sessions(), ["s1"])
+        self.queue_session("s1", queued_at="2098-01-02T03:04:05+00:00")
+        self.queue_session("s2", queued_at="2099-01-02T03:04:05+00:00")
+
+        # When
+        self.run_worker()
+
+        # Then
+        self.assertEqual(self.sessions_run()[-1], "s2")
+        self.assertSettled(*self.queue_files() & {"failed/s1.json"})
+
+    def test_given_an_unexpected_error_in_one_session_when_the_worker_runs_then_it_fails_and_the_next_one_runs(self):
+        # Given a directory where the session's log belongs.
+        (self.sandbox.state / "logs" / "s1.log").mkdir(parents=True)
+        self.queue_session("s1")
+        self.queue_session("s2", queued_at="2026-01-03T03:04:05+00:00")
+
+        # When
+        self.run_worker()
+
+        # Then
+        self.assertEqual(self.sessions_run(), ["s2"])
+        self.assertSettled("failed/s1.json")
+
+    def test_given_a_very_deep_run_directory_when_the_worker_runs_then_the_sessions_still_run(self):
+        """R1-67: deeper than Python's recursion limit, which some versions' own removal reaches."""
+        # Given
+        here = self.runs / "s1"
+        here.mkdir(parents=True)
+        descriptor = os.open(here, os.O_RDONLY)
+        for _ in range(1500):
+            os.mkdir("d", dir_fd=descriptor)
+            below = os.open("d", os.O_RDONLY, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = below
+        os.close(descriptor)
+        self.queue_session("s1")
+        self.queue_session("s2", queued_at="2026-01-03T03:04:05+00:00")
+
+        # When
+        self.run_worker()
+
+        # Then
+        self.assertEqual(self.sessions_run(), ["s1", "s2"])
+        self.assertSettled()
 
 
 class HelpAndMistypedOptionTests(RecoveryTestCase):

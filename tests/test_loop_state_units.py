@@ -362,7 +362,11 @@ class SanitizeTests(unittest.TestCase):
     # The first and last character of each removed range. Newline and tab, inside C0, have their own tests.
     REMOVED = "\x00\x08\x0b\x0c\x0d\x1b\x1f\x7f\x80\x85\x9f\u202a\u202e\u2066\u2069"
     # The characters just outside those ranges.
-    KEPT = "\x20\x7e\xa0\u2029\u202f\u2065\u206a"
+    KEPT = "\x20\x7e\xa0\u2029\u202f\u2070"
+    # One or both ends of each other range Unicode calls default-ignorable: a character that displays nothing.
+    IGNORABLE = (
+        0xAD, 0x34F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B, 0x180E, 0x180F, 0x2061, 0x2065, 0x206A, 0x206F, 0x3164,
+        0xFE00, 0xFE0F, 0xFFA0, 0xFFF0, 0xFFF8, 0x1BCA0, 0x1BCA3, 0x1D173, 0x1D17A, 0xE0080, 0xE01EF, 0xE0FFF)
 
     def test_given_control_and_bidirectional_characters_when_sanitized_then_both_modes_remove_them(self):
         for multiline in (False, True):
@@ -383,6 +387,19 @@ class SanitizeTests(unittest.TestCase):
                 state, text = load("state"), f"a{chr(code)}b"
                 self.assertEqual([state.sanitize(text, multiline) for multiline in (False, True)], ["ab", "ab"])
                 self.assertEqual(state.visible(text), f"a<U+{code:04X}>b")
+
+    def test_given_any_other_ignorable_character_when_printed_then_a_diff_shows_it_and_other_text_drops_it(self):
+        """R1-71."""
+        for code in self.IGNORABLE:
+            with self.subTest(character=f"U+{code:04X}"):
+                state, text = load("state"), f"a{chr(code)}b"
+                self.assertEqual([state.sanitize(text, multiline) for multiline in (False, True)], ["ab", "ab"])
+                self.assertEqual(state.visible(text), f"a<U+{code:04X}>b")
+
+    def test_given_letters_ideographs_and_emoji_when_printed_then_they_stay(self):
+        state = load("state")
+        text = "r\u00e9sum\u00e9 e\u0301 \u624b\u9806 \ud55c\uae00 \u1780 \u1820 \u2764 \U0001f600"
+        self.assertEqual([state.sanitize(text), state.sanitize(text, True), state.visible(text)], [text] * 3)
 
     def test_given_characters_next_to_the_removed_ranges_when_sanitized_then_both_modes_keep_them(self):
         for multiline in (False, True):

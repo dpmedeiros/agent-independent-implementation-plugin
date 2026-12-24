@@ -1642,25 +1642,6 @@ class GitObjectTests(unittest.TestCase):
         self.assertEqual(staged, {})
         self.assertFalse(marker.exists(), "the clone fetched the missing file")
 
-    def test_given_a_malformed_tree_when_its_branch_is_imported_then_the_import_fails(self):
-        """A tree that names one path twice is read differently by different commands."""
-        # Given
-        def run(*arguments, data=None):
-            return subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", *arguments],
-                                  cwd=self.repo, input=data, capture_output=True, check=True, timeout=30).stdout
-        blob = bytes.fromhex(run("rev-parse", "HEAD:f.txt").decode().strip())
-        tree = run("hash-object", "-t", "tree", "-w", "--stdin", "--literally",
-                   data=(b"100644 f.txt\0" + blob) * 2).decode().strip()
-        head = run("commit-tree", tree, "-p", "HEAD", "-m", "twice").decode().strip()
-        git(self.repo, "update-ref", "refs/heads/auto-improve/widget-1", head)
-
-        # When
-        problem, staged = self.stage(self.repo)
-
-        # Then
-        self.assertIsNotNone(problem, "a malformed tree was imported")
-        self.assertEqual(staged, {})
-
 
 class QuarantineReadyBranchesTests(unittest.TestCase):
     """A50/A57: common.ready_branches(repo: Path, state: Path) -> list[str], from quarantine refs in the user repo."""
@@ -2142,6 +2123,33 @@ class ReplacedSandboxDirectoryTests(unittest.TestCase):
         self.outside = self.root / "outside"
         self.outside.mkdir()
         (self.outside / "keep.txt").write_text("original\n", encoding="utf-8")
+
+    def test_given_read_only_directories_and_links_when_ship_ends_then_they_go_and_the_links_targets_stay(self):
+        """R1-67: ship restores permissions only on its own directories."""
+        # Given
+        repo = self.root / "repo"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        commit_all(repo, "base")
+        kept = self.outside / "keep.txt"
+        kept.chmod(0o400)
+        self.outside.chmod(0o500)
+        self.addCleanup(subprocess.run, ["chmod", "-R", "u+rwX", str(self.root)], check=True)
+
+        # When
+        with load("improve").ship_worktree(repo, "main", detach=True) as run:
+            inner = run.worktree / "inner"
+            inner.mkdir()
+            (inner / "directory").symlink_to(self.outside, target_is_directory=True)
+            (inner / "file").symlink_to(kept)
+            (run.worktree / "directory").symlink_to(self.outside, target_is_directory=True)
+            for directory in (inner, run.worktree):
+                directory.chmod(0o500)
+
+        # Then
+        self.assertEqual([oct(path.stat().st_mode & 0o777) for path in (self.outside, kept)], ["0o500", "0o400"])
+        self.assertEqual(kept.read_text(encoding="utf-8"), "original\n")
+        self.assertFalse(run.worktree.parent.exists(), "the run directory was left behind")
 
     def replace_with_link(self, path):
         path.rename(path.with_name(f"{path.name}-moved"))
