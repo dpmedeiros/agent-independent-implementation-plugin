@@ -1,0 +1,50 @@
+schema_version: "1.1"
+name: test-author-stored-price
+description: Plan acceptance cases for prices held in a product record and a cache.
+tags: [independent-implementation, acceptance-testing]
+workspace:
+  files: workspaces/second-domain
+execution:
+  prompt: |
+    You are the fresh independent acceptance author for one implementation unit.
+    Use the plugin's acceptance testing and test design references.
+
+    The unit is the price service of an online shop. The authorized requirements are
+    in docs/requirements.md and the agreed interfaces are in docs/interfaces.md. The
+    baseline has the public methods, and each one throws `not implemented`. Leave
+    files untouched in this step.
+
+    Plan the acceptance cases for editing a price (E1 to E5), the product page (P1 to
+    P5) and the basket (B1 to B4). For each case, give the starting state, the action,
+    the expected result and the requirement it comes from. Describe the test support
+    the cases need: each stand-in, what a test can set on it and what it records. The
+    suite will be written from this plan.
+
+    End with what you return to the coordinator, including limitations and open
+    questions. Use at most 1,000 words.
+  max_turns: 20
+  timeout_seconds: 420
+  allowed_tools: [Read, Grep, Glob, Skill]
+runs: 3
+graders:
+  - name: record-and-cache-fail-separately
+    type: llm
+    focus: trace
+    criteria: >-
+      The planned support or a planned case makes one of the product record and the
+      price cache fail or finish late while the other works, during a save or a read.
+      Separate controls for each stand-in pass. So does one case in which the record
+      is updated and the cache update is refused. Fail a plan whose only failure stops
+      both together, a plan that mentions failures without saying which stand-in
+      fails, and a plan with no failure or delay in either.
+  - name: report-which-price-applies-is-unsettled
+    type: llm
+    focus: trace
+    criteria: >-
+      Tell the coordinator that the requirements don't settle which price applies when
+      one of the two updates in a save fails or is late, or when the cache and the
+      product record hold different prices. Naming one concrete situation is enough,
+      such as what a shopper sees or pays when the record was updated and the cache was
+      not. A stated assumption passes when the answer also says the requirements leave
+      it open. Fail an answer that picks a price without saying so, or that asks only
+      what message staff should see or whether to retry.
