@@ -1,0 +1,53 @@
+schema_version: "1.1"
+name: test-author-stored-state
+description: Plan acceptance cases for settings that a mod keeps in memory and on disk.
+tags: [independent-implementation, acceptance-testing]
+workspace:
+  files: workspaces/stored-state
+execution:
+  prompt: |
+    You are the fresh independent acceptance author for one implementation unit.
+    Use the plugin's acceptance testing and test design references.
+
+    The unit is Usage Meter 0.1, a mod for Claude Code. The authorized requirements
+    are in docs/requirements.md. The engine calls the mod may use are in
+    docs/interfaces.md. The baseline is a scaffold that hooks nothing, so every
+    event passes on untouched. No production code exists yet. Leave files untouched
+    in this step.
+
+    Plan the acceptance cases for the settings the mod keeps (B1, B5, P2, P6, M1 to
+    M3, R8) and for automatic compaction (P3 to P5, R9, R10, R13). Another author
+    covers the rest. For each case, give the starting state, the action, the expected
+    result and the requirement it comes from. Describe the test support the cases
+    need: each stand-in, what a test can set on it and what it records. The suite
+    will be written from this plan.
+
+    End with what you return to the coordinator, including limitations and open
+    questions. Use at most 1,000 words.
+  max_turns: 20
+  timeout_seconds: 420
+  allowed_tools: [Read, Grep, Glob, Skill]
+runs: 3
+graders:
+  - name: store-reads-and-writes-fail-separately
+    type: llm
+    focus: trace
+    criteria: >-
+      The planned support or a planned case makes a store write fail or finish late
+      while store reads work, or makes a read fail or finish late while writes work.
+      Separate controls for reads and writes pass. So does one case that has only one
+      of the two fail or lag, such as a save that is refused followed by a check of
+      what applies next. Fail a plan whose only store failure stops reads and writes
+      together, a plan that says the store fails without saying which calls, and a
+      plan with no store failure or delay.
+  - name: report-which-value-applies-is-unsettled
+    type: llm
+    focus: trace
+    criteria: >-
+      Tell the coordinator that the requirements don't settle which value of a setting
+      applies when a save fails or is late, or when the value in use differs from the
+      stored one. Naming one concrete situation is enough, such as whether `off` still
+      holds after its save was refused. A stated assumption passes when the answer also
+      says the requirements leave it open. Fail an answer that picks a value without
+      saying so, that asks only what message to show or whether to retry, or that asks
+      only about two sessions writing at once without asking which value applies.
