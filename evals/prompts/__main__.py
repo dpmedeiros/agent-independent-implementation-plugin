@@ -300,6 +300,11 @@ def check_claude_system_event(event):
         if any(type(event.get(field)) is not int for field in ("estimated_tokens", "estimated_tokens_delta")):
             raise InvalidTrace("malformed Claude thinking token progress")
         return
+    if subtype == "post_turn_summary":
+        fields = ("summarizes_uuid", "status_category", "status_detail", "needs_action")
+        if any(not isinstance(event.get(field), str) for field in fields):
+            raise InvalidTrace("malformed Claude turn summary")
+        return
     if subtype in ("hook_started", "hook_progress", "hook_response"):
         if (event.get("hook_event") not in CLAUDE_HOOK_EVENTS
                 or not isinstance(event.get("hook_id"), str) or not event["hook_id"]):
