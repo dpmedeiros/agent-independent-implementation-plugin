@@ -70,8 +70,8 @@ INSPECTION_FLAGS = (
 )
 # Only `log` has a mailmap: a .mailmap in the checkout could otherwise show a private author address as another.
 LOG_FLAGS = ("--no-mailmap",)
-# The version of the merge rules a stored check was made under. A check made under another version is run again: it
-# rises with any change to the rules in checks.py that decides which changes merge without a person.
+# The version of the merge rules a stored check was made under. A check made under another version is run again. It
+# rises with any later released change to the rules in checks.py that decide which changes merge without a person.
 CHECK_RULES = 2
 # Claude Code's sandbox needs these on Linux; macOS needs nothing extra.
 LINUX_SANDBOX_TOOLS = ("bwrap", "socat")

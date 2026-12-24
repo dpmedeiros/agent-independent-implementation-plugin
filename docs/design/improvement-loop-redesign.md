@@ -1337,7 +1337,8 @@ after its diff was shown (O2); until Release 5 adds that path, the user merges i
   or that has an empty, `.` or `..` part, waits. A new test's whole path must be ASCII, because two Unicode spellings
   of one name, such as `é` as one character or as `e` and a combining accent, can be the same file on some file
   systems *(unverified for APFS)*: a new test could then replace an existing one that R1-64's letter-case twin rule
-  doesn't match. An edited `.md` file may still have a non-ASCII name.
+  doesn't match. ASCII narrows that gap and doesn't close it: [12](#12-security) records what is left. An edited `.md`
+  file may still have a non-ASCII name.
 - **Repo kind.** A repo is a plugin when the base commit holds `plugin.json` or `.claude-plugin/plugin.json` as a
   regular file, and ordinary otherwise. A skill repo (`SKILL.md` at the top, no manifest) is ordinary here (O13,
   [2.3](#23-how-this-design-reads-the-requirements)); its files stay instruction text when the loop ships alone (below).
@@ -1371,14 +1372,14 @@ after its diff was shown (O2); until Release 5 adds that path, the user merges i
   - *Frontmatter.* A line is the bytes from the start or a line feed to the next line feed or the end. A side
     **has frontmatter** when its first four bytes are `---` and a line feed, a later line is exactly `---`, and the
     lines between the first line and the first such later line hold a character that isn't white space; its
-    frontmatter is every byte from the start through that later line, with that line's line feed if it has one. A side **has none** when it is empty or its first byte is printable ASCII (`!` to
-    `~`) other than `-`. Every other side is **in doubt**: one that starts with `-` in another way (`--- ` with a
-    trailing space, `---yaml`, `---` and a carriage return, `- item`), with a space, tab, line feed or carriage return
-    (a blank first line) or another control byte, or with a byte above 127 (a byte order mark); one that starts with
-    `---` and a line feed but has no later line that is exactly `---` (unclosed); and one whose first such later line
-    comes right after the first line, or after lines that hold only white space (an empty or blank frontmatter). So a
-    side whose first two lines are `---` is in doubt, and one whose frontmatter is the lines `---`, a blank line,
-    `name: x` and `---` isn't.
+    frontmatter is every byte from the start through that later line, with that line's line feed if it has one. A
+    side **has none** when it is empty or its first byte is printable ASCII (`!` to `~`) other than `-`. Every other
+    side is **in doubt**: one that starts with `-` in another way (`--- ` with a trailing space, `---yaml`, `---` and
+    a carriage return, `- item`), with a space, tab, line feed or carriage return (a blank first line) or another
+    control byte, or with a byte above 127 (a byte order mark); one that starts with `---` and a line feed but has no
+    later line that is exactly `---` (unclosed); and one whose first such later line comes right after the first line,
+    or after lines that hold only white space (an empty or blank frontmatter). So a side whose first two lines are
+    `---` is in doubt, and one whose frontmatter is the lines `---`, a blank line, `name: x` and `---` isn't.
   - *Conditions,* checked in this order. The first that fails gives the entry's whole `detail`.
     1. Not a script: neither side's first two bytes are `#!`. `detail`: `changes the script <path>, which doesn't merge
        by itself`.
@@ -1389,8 +1390,12 @@ after its diff was shown (O2); until Release 5 adds that path, the user merges i
        in <path>, which doesn't merge by itself`. Consequence: a fix to a skill's `description` waits.
     4. No load-time command: `re.search` with the Python str pattern `` !`|(?:```|~~~)[\s\ufeff]*! `` finds nothing in
        the head, decoded as UTF-8, which condition 2 has shown it is. That is a `!` right before a backtick (the inline
-       form), or three backticks or three tildes followed, after any white space, by `!` (the fenced form). So a
-       no-break space, a form feed, a line feed or U+FEFF before the `!` waits, and so does a line that starts with
+       form), or three backticks or three tildes followed, after any white space, by `!` (the fenced form). The inline
+       form matches only a `!` directly before a backtick, on purpose: the documented form has nothing between them,
+       and a match that allowed white space there would hold back ordinary prose such as ``Note! `x` ``. So a `!` and a
+       backtick with a space or a no-break space between them merge *(unverified whether Claude Code reads them as
+       a command)*. A no-break space, a form feed, a line feed or U+FEFF before the `!` of the fenced form waits, and
+       so does a line that starts with
        `!` right after a fence line, such as an image below a closing fence. It reads the whole head, frontmatter
        included, and ignores lines, code spans and fences, so a command the base already held still waits, and so does
        a file that only describes the syntax, as this one does. `detail`: `changes <path> with a command that runs on
@@ -1449,7 +1454,8 @@ after its diff was shown (O2); until Release 5 adds that path, the user merges i
   | `blocked`, with a check that no longer blocks | `waiting`, `ready-to-ship` | `waiting`, `protected-path` | `waiting`, `outside-allowlist` |
 
 - **Stale results.** A stored check gains `rules: 2`: `checks.Check` gets a last field `rules`, defaulting to
-  `common.CHECK_RULES`, which is 2, rises with any later released change of these rules, and becomes 3 in Release 4.
+  `common.CHECK_RULES`, which is 2, rises with any later released change of these rules, and becomes 3 in
+  Release 4.
   The changes made after Release 1.1's first security review keep it at 2, because no released version used 2.
   `state.current_check` treats a
   check whose `rules` isn't `CHECK_RULES` as absent, as it treats one made at another head, so `check_is_due` reruns
@@ -1462,8 +1468,9 @@ after its diff was shown (O2); until Release 5 adds that path, the user merges i
   letter-case cases of R1-49, R1-50, R1-56, R1-57, R1-63 and R1-64, and every path 0.3.0's rules protect except those
   named next. The older rules stay (O11) and give the more specific reason. Only they catch these, which lie within the
   allowed kinds: this plugin's own `.md` files (the setup skill under `skills/`), an `.md` file the base manifests
-  register (an agent under `skills/`, for example), an edit of an allowed file beside a letter-case twin, and content
-  such as a removed `deny` line or private text. Release 4 changes no merge rule: what it adds to the table below
+  register (an agent under `skills/`, for example), an edit of an allowed file beside a letter-case twin, and a removed
+  `deny` line. Private text is not among them: the privacy scan blocks it, and `improve` lists it as `blocked`.
+  Release 4 changes no merge rule: what it adds to the table below
   holds back pushes only, so a new regular `tests/test_cli.py` whose first line is `#!` merges on `improve ship`,
   though the loop alone never pushes it.
 
@@ -1811,7 +1818,7 @@ settings.
 | **Cloning** (`--clone-to`, `repos add <url>`, added plugins) | GitHub https only, with `common.HARDENING`; targets must be empty and outside temporary areas; each clone goes into its own new directory and is renamed into place, and the loop never deletes a path it didn't create ([8.3](#83-git-and-network)); nothing from a clone runs except tests inside the ship sandbox | A cloned repo's tests run sandboxed on ship, as in 0.2.81 |
 | **Privacy** of what is pushed | 0.2.81's scan of branch name, commits, identity and diff, before any `gh` call and before the push | Work repos mostly produce findings, not fixes, because the full scan runs there too (O1) |
 
-The allowed kinds (Release 1.1) leave three more residual risks:
+The allowed kinds (Release 1.1) leave five more residual risks:
 
 - **Accepted by the maintainer on 2026-12-23.** A command or hook already on the base can run an allowed file: a
   base `SKILL.md` whose body holds `` !`bash ${CLAUDE_SKILL_DIR}/steps.md` `` or whose frontmatter `hooks` run it, or a
@@ -1822,10 +1829,21 @@ The allowed kinds (Release 1.1) leave three more residual risks:
 - **Accepted by the maintainer with revision 7, on 2026-12-23.** The conditions read stored bytes, so where a base
   `.gitattributes` gives an allowed path a `filter`, such as Git
   LFS, a changed pointer could merge content the check never read *(unverified)*.
+- **Recorded after Release 1.1's focused security review; the maintainer hasn't accepted it yet.** An ASCII new test
+  can still collide with an existing test whose name is not ASCII. Some characters decompose canonically into ASCII
+  (U+037E, the Greek question mark, into `;`), and `privacy.folded` doesn't fold them. If the base holds
+  `tests/test_a\u037e.py`, a fix that adds `tests/test_a;.py` is a different name to git, passes the ASCII rule and
+  finds no twin. On a file system that matches names regardless of normalization it replaces the existing test
+  *(unverified for HFS+ and APFS)*. The base must already hold such a name.
+- **Pending the maintainer's acceptance.** The skills page says local skills support `@` file references, without
+  giving syntax or timing. An allowed edit could add one, so a file on the user's machine might enter Claude's context
+  when the skill loads. It runs no command. The check doesn't look for it, because an `@` is common in ordinary text,
+  such as package names.
 
 0.2.81's residual risks stay: on Linux, unix sockets under visible system directories stay reachable from the ship
 test sandbox, and a host with a masked `/proc` can't run the tests. Until Release 5 adds `--match-head-commit`, a push
-to a fix's branch between ship's check and its merge would merge unchecked; it needs write access to origin.
+to a fix's branch between ship's check and its merge would merge unchecked. That needs write access to origin. A new
+test that runs in CI could have it through the workflow's token *(unverified: it depends on the repo's settings)*.
 
 ---
 
@@ -2202,16 +2220,22 @@ release time.
   Any other fix gets its pull request and waits for the user to merge it on GitHub, as a protected fix does in 0.3.0,
   and lists as `waiting: changes files you merge yourself`. The merge still runs without `--match-head-commit`, which
   stays in Release 5 ([8.4](#84-ship-steps) step 5): a push to the pull request's branch between the check and the
-  merge would merge unchecked, but it needs write access to origin, and 0.3.0 has the same gap.
+  merge would merge unchecked. That needs write access to origin, which a new test running in CI could have through
+  the workflow's token *(unverified: it depends on the repo's settings)*, and 0.3.0 has the same gap.
+- **Residual risks of the allowed kinds.** [12](#12-security) records them. Two are new in this release's review: a
+  new ASCII test that collides with a non-ASCII one on a file system that ignores normalization, and an `@` file
+  reference that an allowed edit adds, which would pull a file on the user's machine into Claude's context when the
+  skill loads (pending the maintainer's acceptance). The guide's known risks describe them.
 - **Migration.** None. Stored checks run again once ([13](#13-migration-and-rollback)).
 - **Consent text.** Unchanged.
 - **Acceptance.**
   - Allowed kinds (O8, O10): through `improve ship`, each of these merges by itself in a plugin repo, with ship's
     version bump: a body edit of an existing `skills/x/SKILL.md` below its unchanged frontmatter, an edit of
-    `guides/x.md`, of `docs/x.md` and of `docs/café.md`, which have none, and a
-    new `tests/test_x.py` and `tests/sub/x_test.py`; so does a fix that only bumps both manifests' `version`, also
-    when they are `100755`. Through `allowlist_reason`, since an ordinary repo can't ship yet, an edit of an existing
-    `docs/x.md` and a new `tests/test_x.py` in an ordinary repo give `None` (O9).
+    `guides/x.md` and of `docs/x.md`, which have none, and a new `tests/test_x.py` and `tests/sub/x_test.py`; so does a
+    fix that only bumps both manifests' `version`, also when they are `100755`. At unit level, through
+    `allowlist_reason`: an edit of `docs/café.md`, and of files with other odd names, gives `None`, and, since an
+    ordinary repo can't ship yet, so do an edit of an existing `docs/x.md` and a new `tests/test_x.py` in an ordinary
+    repo (O9).
   - Near misses (O8 to O10): each lists as `outside-allowlist` with `protected: true`, and ship opens its pull request
     without merging it. Each edits (`M`, `100644` to `100644`) a file the base already holds, except those whose point
     is an addition, deletion, mode, link or submodule. In a plugin repo: the top-level `README.md`, a script under
@@ -2220,10 +2244,12 @@ release time.
     sides, a link and a submodule under `docs/`, `Docs/x.md` and `docs/x.MD`, each in a base that holds no other
     spelling of its path, so that no letter-case twin (R1-64) gives `protected-path`, `plugins/x/skills/a.md`, a new
     `tests/helper.py`, `tests/conftest.py` and `checks/test_x.py`, a new `tests/test_x.py` that is a link and one
-    with mode `100755`, a new test whose path isn't ASCII (`tests/é/test_x.py`, and `tests/test_café.py` spelled with
-    `e` and a combining accent in a base that holds it spelled with one `é`), and an edit of `tests/test_ok.py`. In an
+    with mode `100755`, and an edit of `tests/test_ok.py`. In an
     ordinary repo, through `allowlist_reason`: `src/app.py`, `guides/x.md`, `CLAUDE.md`, `AGENTS.md`,
-    `.claude/skills/x/SKILL.md` and `skills/x/SKILL.md`, and a skill repo's `SKILL.md`.
+    `.claude/skills/x/SKILL.md` and `skills/x/SKILL.md`, and a skill repo's `SKILL.md`. At unit level, through
+    `allowlist_reason`: a new test whose path isn't ASCII waits, spelled with one `é` or with `e` and a combining
+    accent, in a file name and in a directory name, with `core.precomposeUnicode` off, in a base that holds no such
+    name.
   - Text of `.md` files (D11): each of these, an edit of an existing `skills/x/SKILL.md` in a plugin repo, lists as
     `outside-allowlist` with `protected: true` and its condition's `detail`, and ship opens its pull request without
     merging it; the same edits of `docs/x.md` in an ordinary repo give the same reason through `allowlist_reason`.
@@ -2231,26 +2257,32 @@ release time.
     Latin-1 `é` byte, in UTF-16 with and without a byte order mark, or starting with a UTF-8 byte order mark, a blank
     line or a space before `---`; a head opening with `--- `, `---yaml` or `---` and a carriage return, or opening
     with `---` and a line feed and no closing line; a base in doubt with a clean head, such as a base whose first line
-    is `-- a/plugin.json`; and a frontmatter that holds nothing, or only lines of white space (blank, a space, a
-    no-break space, U+FEFF), on the head only, on the base only and on both, among them a base whose lines are `---`, `---`
-    and `Read the guide.` and a head that adds `allowed-tools: Bash` and `---` below its second line. Frontmatter: a
-    changed `description`, an added `allowed-tools` or `hooks` line, a frontmatter added to a file with none, one
-    removed, and one line end in it changed to CRLF. Commands: an added `` !`date` `` in the body, an added fenced
-    block opened with `` ```! `` or with `~~~ !`, a fence followed by a form feed, a no-break space, U+FEFF or a line
-    feed and then `!`, `` !`date` `` inside a code span, and an edit of other text in a file whose base already holds
-    `` !`date` ``.
-  - Text of `.md` files that still merges: a body edit below unchanged frontmatter that adds a line `---`, a line
-    `allowed-tools: Bash` and a `!` neither before a backtick nor after a fence (`Done!`, `![a](a.png)`); a body edit
-    below an unchanged frontmatter of the lines `---`, a blank line, `name: x` and `---`; a `docs/x.md` with no
-    frontmatter whose first line is `# Title` and whose edit adds a later line `---`.
+    is `-- a/plugin.json`; and a base whose lines are `---`, `---` and `Read the guide.` with a head that adds
+    `allowed-tools: Bash` and `---` below its second line. Frontmatter: a changed `description`, an added
+    `allowed-tools` or `hooks` line, a frontmatter added to a file with none, one removed, and one line end in it
+    changed to CRLF. Commands: an added `` !`date` `` in the body, an added fenced block opened with `` ```! ``, with
+    `~~~ !` or with a no-break space between the fence and the `!`, `` !`date` `` inside a code span, and an edit of
+    other text in a file whose base already holds `` !`date` ``.
+  - Text of `.md` files, at unit level, through `allowlist_reason` in a plugin repo and in an ordinary one: a
+    frontmatter that holds nothing, or only lines of white space (blank lines, spaces, tabs, a no-break space,
+    U+FEFF, mixed), on the head only, on the base only and on both; a base of empty frontmatter whose head puts keys
+    below it, also below a blank line; a fence followed by each character of white space the check knows, a form
+    feed, a line feed and U+FEFF among them, and then `!`; and the first of several failed conditions being the
+    one named.
+  - Text of `.md` files that still merges, through `improve ship`: a body edit below unchanged frontmatter that adds
+    a line `---`, a line `allowed-tools: Bash` and a `!` neither before a backtick nor after a fence (`Done!`,
+    `![a](a.png)`); a `docs/x.md` with no frontmatter whose first line is `# Title` and whose edit adds a later line
+    `---`; and the removal of a load-time command. At unit level: a body edit below an unchanged frontmatter of the
+    lines `---`, a blank line, `name: x` and `---`, and a `!` and a backtick with a space or a no-break space between
+    them (N3's form, which stays allowed).
   - Kind from the base (O8, O9): in an ordinary repo, a fix that adds `plugin.json` and edits `skills/x/SKILL.md`
     waits; a base whose `plugin.json` is a link makes the repo ordinary.
   - Failed input: when the listing's git read or an `.md` blob's read fails, the check stays unset and ship doesn't
     merge; a manifest that doesn't parse on either side waits.
   - Git settings (R1-51): with `diff.relative=true` set and the configured repo path a subdirectory of its worktree
-    (a hand-edited configuration, since the installer only accepts a directory that holds `.git`), a fix that changes
-    only `src/app.py`, outside that subdirectory, lists as `outside-allowlist` with `changes src/app.py, which doesn't
-    merge by itself`.
+    (a hand-edited configuration, since the installer only accepts a directory that holds `.git`), a fix that adds
+    `src/app.py`, outside that subdirectory, and a new test inside it gives, as a unit test of `allowlist_reason`,
+    `adds src/app.py, which doesn't merge by itself`.
   - Replay with the older rules off (O11): each recorded bypass in `tests/test_loop_hostile_input_acceptance.py`
     that waits today is rebuilt, and `allowlist_reason` alone returns a reason for it. That covers every waiting case
     of `LinkedManifestTests`, `ProtectedChangeTests`, `WeakenedDenyRuleTests`, `StrictJsonTests`,
@@ -2295,10 +2327,12 @@ release time.
 
   The test writer checks every test that `SKILL_CHANGE`, `README.md`, `docs/`, `files=`, `merge_reason` or
   `merge_reason_over` finds in `tests/test_loop*.py` against the allowed kinds.
-- **Verify first,** before any test is written. Release 1 is merged (4571632). On 2026-12-23 the skills and hooks pages
-  were downloaded and searched for the relevant passages, not read line by line: they still support the row of
-  [15.1](#151-facts-checked), and the passages found name only the inline form and the fence opened with three
-  backticks. The probe of 8.7's frontmatter and load-time command assumptions ran on 2026-12-23 and passed:
+- **Verify first,** before any test is written. Release 1 is merged (4571632). On 2026-12-23 an agent read the saved
+  skills page (1,124 lines) and hooks page (4,720 lines) in full. They still support the row of
+  [15.1](#151-facts-checked) and name only two load-time command forms, the inline one and the fence opened with
+  three backticks. The inline form counts only at the start of a line or after white space. What Claude Code matches
+  beyond the documented forms stays an assumption ([15.2](#152-assumptions-still-to-test)). The probe of 8.7's
+  frontmatter and load-time command assumptions ran on 2026-12-23 and passed:
   a scratch plugin loaded with `--plugin-dir`, Claude Code 2.1.358 with claude-haiku-5-5, through `claude --print` in
   the default permission mode, where a call that would ask for permission is reported as a permission denial. Its
   allow rules covered Read of the plugin's files, the control commands, the inline commands of `a.md` and `b.md` and
@@ -2542,7 +2576,7 @@ d3a30f2. Host facts were checked on the maintainer's Linux machine with Claude C
 | `claude plugin list --json` prints objects with `enabled`, `id`, `installPath`, `installedAt`, `lastUpdated`, `projectEnabled`, `scope` (`user` and `synced` seen), `version`; `claude plugin marketplace update [name]` and `claude plugin update <plugin>` exist, the latter saying a restart is required; `claude plugin init` makes `~/.claude/skills/<name>/`, loaded as `<name>@skills-dir`; `claude` has `--strict-mcp-config`, `--setting-sources` and `--disallowedTools` | `claude --help`, `claude plugin --help` and subcommand help, 2.1.357 |
 | `gh pr merge` has `--subject`, `--body` and `--match-head-commit`; `gh pr list` has `--search` and a default `--limit` of 30 | `gh pr merge --help`, `gh pr list --help` |
 | Claude Code applies `Read(...)` deny rules and `Edit(...)` allow rules to sandboxed commands | https://code.claude.com/docs/en/sandbox-reference |
-| A `SKILL.md`, plugin skills included, can set `hooks`, `allowed-tools`, `disallowed-tools`, `shell`, `context`, `agent` and `model` in its frontmatter, and Claude Code runs the shell commands written as `` !`command` `` or in a fenced block opened with `` ```! `` before Claude sees the skill; the inline form is recognized only at the start of a line or after white space, and applies to skills and custom commands; frontmatter is read only when the opening `---` is the file's first line, and otherwise the whole file is skill content; the pages name only the inline form and the fence opened with three backticks, and don't say whether other `.md` files are treated this way *(the pages were downloaded on 2026-12-23 and searched for these passages, not read line by line)* | https://code.claude.com/docs/en/skills ("Frontmatter reference", "Inject dynamic context"); https://code.claude.com/docs/en/hooks ("Hooks in skills and agents") |
+| A `SKILL.md`, plugin skills included, can set `hooks`, `allowed-tools`, `disallowed-tools`, `shell`, `context`, `agent` and `model` in its frontmatter, and Claude Code runs the shell commands written as `` !`command` `` or in a fenced block opened with `` ```! `` before Claude sees the skill; the inline form is recognized only at the start of a line or after white space, and applies to skills and custom commands; frontmatter is read only when the opening `---` is the file's first line, and otherwise the whole file is skill content; the pages name only the inline form and the fence opened with three backticks, and don't say whether other `.md` files are treated this way *(the saved pages, 1,124 and 4,720 lines, were read in full by an agent on 2026-12-23)*; the skills page also says local skills support `@` file references, without syntax or timing | https://code.claude.com/docs/en/skills ("Frontmatter reference", "Inject dynamic context"); https://code.claude.com/docs/en/hooks ("Hooks in skills and agents") |
 | Release 1.1's probe, run on 2026-12-23 and passed (Claude Code 2.1.358, claude-haiku-5-5, `claude --print` in the default permission mode, each case once in the final setup, raw output checked by the coordinator): an inline `` !`command` `` in a `SKILL.md` body runs when the skill is invoked and shows no Bash tool call, and a fence opened with `` ```! `` runs too; a fence opened with `~~~ !` didn't run, so 8.7 matches it only as a precaution; inline commands in `skills/probe/references/a.md` and `docs/b.md`, opened with the Read tool, didn't run; a later `---` and `allowed-tools` block granted nothing, below valid frontmatter or below a first line `# Probe`, while real frontmatter's `allowed-tools` did; a `SKILL.md` that starts with `# Probe` loads; a load-time command that fails the permission check aborts the whole invocation, not only that command | A scratch plugin loaded with `--plugin-dir`; Release 1.1, "Verify first" |
 | Mod API, 2.1.357: `hooks/hooks.json` names one module under `modules`; `on("session.start")` gets `cwd`, `surface`, `isInteractive` (true only under the terminal REPL); `AbovePrompt` is a `ui.render` component, one row per plugin; `Button` exists on every surface, with `key`, `hotkey`, `role: "dismiss"`; `$.clock.every(ms, fn)` stops at a reload; `$.fs.stat` returns a `version`; `$.process.run(argv, {cwd, env, stdin, timeoutMs})` defaults to 30 s, at most ten minutes, with `env` set over the host's environment; `$.process.hookEnv()` returns `CLAUDECODE`, `CLAUDE_CODE_SESSION_ID` and others, which `run` and `spawn` don't set; `$.session.append({message: {type: "system", content}})` is a notice the model never reads; `$.prompt.submit({text, consent})` starts the person's turn when called for their press; `$.ui.open(pane)` opens a pane; `$.ui.copy` and `$.ui.notify` exist; a user-scope mod loads in the desktop app's local Code sessions | `plugin-authoring` skill: `reference.md` and `types/claude-code.d.ts` (search those names) |
 
@@ -2559,7 +2593,7 @@ d3a30f2. Host facts were checked on the maintainer's Linux machine with Claude C
 | Interactive `claude` honors the discussion settings and the sandbox setting | Release 7 | 5.4 |
 | Transcript fields stay as they are; typed commands and `git commit` output have the shapes in 7.3; resuming appends rather than copies | Release 2 fixtures; the unreadable warning | 7 |
 | unittest exits 0 for zero tests on Python 3.11 and 5 from 3.12 (from the Python changelog; not run here) | Release 5 test | 8.4 |
-| The inline and fenced forms of 8.7 are the only commands Claude Code runs when it loads a file, it reads no frontmatter but a leading `---` block, and an allowed `.md` file that isn't an invoked skill runs none however it is reached (the probe covered the Read tool only, [15.1](#151-facts-checked)) | None planned; [12](#12-security) lists a form 8.7 doesn't foresee as a residual risk | 8.7, 12 |
+| The inline and fenced forms of 8.7 are the only commands Claude Code runs when it loads a file (the pages name no other, and what it matches beyond the documented forms is the assumption), it reads no frontmatter but a leading `---` block, and an allowed `.md` file that isn't an invoked skill runs none however it is reached (the probe covered the Read tool only, [15.1](#151-facts-checked)) | None planned; [12](#12-security) lists a form 8.7 doesn't foresee as a residual risk | 8.7, 12 |
 
 ---
 
