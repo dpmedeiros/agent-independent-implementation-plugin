@@ -2099,6 +2099,10 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
 
   The paragraph on agent sessions becomes `Inside a Claude Code session, improve only lists and shows items and runs review
   --dry-run. Run everything else in your own terminal.`, wrapped as the text around it is.
+- **R2-19. Details the hostile-input tests asked about.** A linked transcript is `not a regular file` and isn't followed.
+  A repo that reached the time limit isn't asked again from any of its folders. The first 1,000 shas, 100 post-mortems and
+  100 discussions are kept. A session with no repo shows the name of its first folder as its project. A project folder
+  that can't be read is listed under `Can't read:` by its name.
 
 #### Threat model for Release 2
 
