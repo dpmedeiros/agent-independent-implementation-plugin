@@ -565,6 +565,16 @@ class ProtectedNameTests(ManualMergeTestCase):
         # When / Then
         self.assertAllProtected(branches)
 
+    def test_given_a_registered_command_with_a_space_in_its_path_when_shipped_then_the_change_is_not_merged(self):
+        """R1-74."""
+        # Given
+        servers = {"x": {"command": "${CLAUDE_PLUGIN_ROOT}/my server/run.sh"}}
+        self.add_to_main({NESTED_MANIFEST: manifest("1.2.3", mcpServers=servers), "my server/run.sh": "exit 0\n"})
+        self.prepare_change(add_files({"my server/run.sh": "exit 1\n"}))
+
+        # When / Then
+        self.assertLeftForManualMerge(BRANCH)
+
     def test_given_a_script_no_command_names_when_shipped_then_the_change_merges_by_itself(self):
         # Given
         self.register_commands(['"${CLAUDE_PLUGIN_ROOT}"/scripts/a.sh', "$CLAUDE_PLUGIN_ROOT/scripts/b.sh"])
@@ -904,6 +914,27 @@ class UserCheckoutTests(ManualMergeTestCase):
         # Then
         self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, BRANCH): self.committed(BRANCH)})
         self.assertItem(self.only_listed_item(), state="waiting", reason="ready-to-ship")
+
+    def assertImportedWith(self, option):
+        """Import into a partial checkout that fetched a newer main, with an object check turned on by the user."""
+        # Given
+        self.use_partial_checkout()
+        self.add_to_main({"README.md": "# Widget\n\nNew first line.\n", **fixtures.manifests(PLUGIN, "1.2.4")})
+        self.set_git_option(option, "true")
+
+        # When
+        self.review("s1", self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)])
+
+        # Then
+        self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, BRANCH): self.committed(BRANCH)})
+
+    def test_given_fetched_objects_are_checked_by_the_users_option_when_reviewed_then_the_fix_is_imported(self):
+        """R1-77."""
+        self.assertImportedWith("fetch.fsckObjects")
+
+    def test_given_transferred_objects_are_checked_by_the_users_option_when_reviewed_then_the_fix_is_imported(self):
+        """R1-77."""
+        self.assertImportedWith("transfer.fsckObjects")
 
     def test_given_a_partial_checkout_and_a_release_after_the_fix_when_shipped_then_it_merges(self):
         """R1-58."""
@@ -1362,6 +1393,30 @@ class ShownItemTests(HostileInputTestCase):
             self.assertNotIn(line, lines)
         self.assertEqual(lines.count("diff:"), 1)
         self.assertIn(f"change: {BRANCH}", lines)
+
+
+class LinkedStateTests(InstallTestCase):
+    def test_given_a_linked_state_directory_when_purged_then_its_contents_and_the_link_go_and_the_rest_stays(self):
+        """R1-76."""
+        # Given
+        self.assertSucceeded(self.run_command(INSTALL, self.install_arguments("--yes")))
+        state, disk = self.sandbox.state, self.sandbox.root / "other-disk"
+        disk.mkdir()
+        (disk / "beside.txt").write_text("mine\n", encoding="utf-8")
+        target = disk / "loop-state"
+        state.rename(target)
+        state.symlink_to(target, target_is_directory=True)
+        (target / "logs").mkdir(exist_ok=True)
+        (target / "logs" / "s1.log").write_text("text\n", encoding="utf-8")
+
+        # When
+        result = self.run_command(INSTALL, ["--uninstall", "--purge"])
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertFalse(state.is_symlink(), "the link was left")
+        self.assertEqual([path.name for path in target.glob("*")], [], "the state is still there")
+        self.assertEqual((disk / "beside.txt").read_text(encoding="utf-8"), "mine\n")
 
 
 class InstallerInputTests(InstallTestCase):

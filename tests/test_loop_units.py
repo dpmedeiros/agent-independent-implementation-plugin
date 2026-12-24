@@ -56,6 +56,11 @@ def make_temp_dir(test_case):
     return Path(directory.name).resolve()
 
 
+def name_status_z(*lines):
+    """Return `git diff -z --name-status` output for entries written with tabs: a status, then one path or two."""
+    return "".join(line.replace("\t", "\0") + "\0" for line in lines)
+
+
 def user_line(content):
     return json.dumps({"type": "user", "message": {"role": "user", "content": content}})
 
@@ -609,8 +614,8 @@ class ParseNameStatusTests(unittest.TestCase):
     def setUp(self):
         isolated_environment(self, make_temp_dir(self))
 
-    def parse(self, text):
-        return load("privacy").parse_name_status(text)
+    def parse(self, *lines):
+        return load("privacy").parse_name_status_z(name_status_z(*lines))
 
     def test_given_a_plain_status_line_when_parsed_then_one_status_path_pair_is_returned(self):
         # When
@@ -628,19 +633,12 @@ class ParseNameStatusTests(unittest.TestCase):
                 # Then
                 self.assertCountEqual(result, [(status, "old/name.py"), (status, "new/name.py")])
 
-    def test_given_blank_lines_when_parsed_then_they_are_ignored(self):
-        # When
-        result = self.parse("\nM\tfirst.py\n\nD\tsecond.py\n\n")
-
-        # Then
-        self.assertEqual(result, [("M", "first.py"), ("D", "second.py")])
-
     def test_given_a_path_with_a_line_separator_when_parsed_then_it_stays_whole(self):
-        """R1-42: git can be set to print such a path unquoted, and only a newline ends its line."""
-        for separator in ("\u2028", "\x85"):
+        """R1-42, R1-68: only a NUL ends a path."""
+        for separator in ("\u2028", "\x85", "\n"):
             with self.subTest(separator=ascii(separator)):
                 # When
-                result = self.parse(f"D\ta{separator}b/tests/test_x.py\nM\tREADME.md\n")
+                result = self.parse(f"D\ta{separator}b/tests/test_x.py", "M\tREADME.md")
 
                 # Then
                 self.assertEqual(result, [("D", f"a{separator}b/tests/test_x.py"), ("M", "README.md")])
@@ -659,7 +657,7 @@ class ParseNameStatusTests(unittest.TestCase):
             with self.subTest(case=name):
                 # Given
                 privacy = load("privacy")
-                changed = privacy.parse_name_status(name_status)
+                changed = privacy.parse_name_status_z(name_status_z(name_status))
 
                 # When
                 result = privacy.manual_merge_reason(changed, ManualMergeReasonTests.BENIGN_DIFF)
@@ -1783,6 +1781,116 @@ class ReportTests(unittest.TestCase):
         self.assertRegex(output.getvalue(), r"\Aodd repo auto-improve/odd\[2Jname: failed:\n +\tone\n +two\n\Z")
 
 
+class RegisteredCommandTests(unittest.TestCase):
+    """R1-74: checks.merge_reason(checkout, head) asks for a manual merge when a string the base manifest registers
+    names a changed path after the plugin root, however the string is written."""
+
+    ROOT = "${CLAUDE_PLUGIN_ROOT}"
+    GUARD = "scripts/guard.sh"
+    SPACED = "my server/run.sh"
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+
+    def reason(self, number, server, path, change):
+        """Commit a base whose manifest registers a server and which holds the path, then apply change(repo, file)."""
+        repo = self.root / f"repo-{number}"
+        file = repo / path
+        file.parent.mkdir(parents=True)
+        git(self.root, "init", "-q", "-b", "main", str(repo))
+        (repo / "plugin.json").write_text(json.dumps({"version": "1.0.0", "mcpServers": {"x": server}}), "utf-8")
+        file.write_text("exit 0\n", encoding="utf-8")
+        commit_all(repo, "base")
+        git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        change(repo, file)
+        commit_all(repo, "change")
+        return load("checks").merge_reason(repo, "HEAD")
+
+    @staticmethod
+    def edit(_repo, file):
+        file.write_text("exit 1\n", encoding="utf-8")
+
+    @staticmethod
+    def rename(repo, file):
+        file.rename(repo / "elsewhere.sh")
+
+    @staticmethod
+    def delete(_repo, file):
+        file.unlink()
+
+    def assertProtected(self, cases):
+        """Every case is (what the manifest registers, the changed path, the change). A string is a command."""
+        for number, (server, path, change) in enumerate(cases):
+            with self.subTest(registered=server, changed=path, change=change.__name__):
+                server = {"command": server} if isinstance(server, str) else server
+                self.assertIsNotNone(self.reason(number, server, path, change), "the change would merge by itself")
+
+    def test_given_a_registered_path_with_a_space_when_its_file_changes_then_it_needs_a_manual_merge(self):
+        root, bare = self.ROOT, "$CLAUDE_PLUGIN_ROOT"
+        spaced, edit = self.SPACED, self.edit
+        self.assertProtected([
+            (f"{root}/{spaced}", spaced, edit),
+            (f"{bare}/{spaced} --fast", spaced, edit),
+            ({"command": "node", "args": [f"{root}/{spaced}"]}, spaced, edit),
+            (f'"{root}/{spaced}"', spaced, edit),
+            (f'bash "{root}"/"my server"/run.sh', spaced, edit),
+            (f"{root}/my\\ server/run.sh", spaced, edit),
+            (f"{root}/my server/", "my server/lib/deep.py", edit),
+            (f"{root}/{spaced}", spaced, self.rename),
+            (f"{root}/{spaced}", spaced, self.delete),
+        ])
+
+    def test_given_a_registered_path_beside_other_text_when_its_file_changes_then_it_needs_a_manual_merge(self):
+        root, guard, edit = self.ROOT, self.GUARD, self.edit
+        self.assertProtected([
+            *((f"run {root}/{guard}{mark}next", guard, edit) for mark in (";", "|", "=", "(", ")", "&&", ",", ":")),
+            *((f"run first{mark}{root}/{guard}", guard, edit) for mark in (";", "|", "=", "(", "&&", ",", ":")),
+            (f'bash -c "\\"{root}/{guard}\\""', guard, edit),
+            (f'bash -c "\\"{root}\\"/{guard}"', guard, edit),
+            (f"bash -c '\"{root}\"/{guard}'", guard, edit),
+        ])
+
+    def test_given_two_references_in_one_string_when_the_second_file_changes_then_it_needs_a_manual_merge(self):
+        root, bare, edit = self.ROOT, "$CLAUDE_PLUGIN_ROOT", self.edit
+        self.assertProtected([
+            ({"command": "python3", "env": {"PYTHONPATH": f"{root}/lib:{root}/vendor"}}, "vendor/g.py", edit),
+            (f"python3 {root}/a.py,{root}/b.py", "b.py", edit),
+            (f"{root}/a.sh&&{root}/b.sh", "b.sh", edit),
+            (f"{root}/a.sh {bare}/b.sh", "b.sh", edit),
+            (f"{root}/b.sh.md {root}/b.sh", "b.sh", edit),
+        ])
+
+    def test_given_a_registered_path_written_the_long_way_when_its_file_changes_then_it_needs_a_manual_merge(self):
+        root, guard, edit = self.ROOT, self.GUARD, self.edit
+        self.assertProtected([
+            (f"{root}/./{guard}", guard, edit),
+            (f"{root}//scripts//guard.sh", guard, edit),
+            (f"{root}/scripts/./guard.sh", guard, edit),
+            (f"{root}/lib/../{guard}", guard, edit),
+            (f"{root}/scripts/old/../guard.sh --fast", guard, edit),
+            (f"{root}/scripts/", "scripts/lib/deep.sh", edit),
+            (f"{root}/scripts", "scripts/lib/deep.sh", edit),
+        ])
+
+    def test_given_a_file_no_string_names_when_it_changes_then_no_manual_merge_is_needed(self):
+        root, guard = self.ROOT, self.GUARD
+        cases = [
+            (f"{root}/{guard}", "scripts/other.sh"),
+            (f"{root}/{guard}", "scripts/guard.sh.md"),
+            (f"{root}/{guard}", "scripts/guard.shx"),
+            (root, guard),
+            (f'"{root}"', guard),
+            (f"{root}/", guard),
+            (f"run --root {root}", guard),
+            (f"bash {guard}", guard),
+            (f"bash {self.SPACED}", self.SPACED),
+        ]
+        for number, (command, path) in enumerate(cases):
+            with self.subTest(registered=command, changed=path):
+                self.assertIsNone(self.reason(number, {"command": command}, path, self.edit))
+
+
 class RenamedDenyRegressionTests(unittest.TestCase):
     """A58 rule 9: checks.deny_regressions(checkout, base, head, changed) -> list[str] reads an R entry's base JSON
     from its source path."""
@@ -1806,7 +1914,7 @@ class RenamedDenyRegressionTests(unittest.TestCase):
         commit_all(self.repo, "rename")
 
     def regressions(self):
-        changed = load("privacy").parse_name_status("R090\tconfig/old.json\tconfig/new.json")
+        changed = load("privacy").parse_name_status_z(name_status_z("R090\tconfig/old.json\tconfig/new.json"))
         return load("checks").deny_regressions(self.repo, "HEAD~1", "HEAD", changed)
 
     def test_given_a_renamed_settings_file_that_drops_a_deny_entry_when_compared_then_it_is_a_regression(self):
@@ -2110,6 +2218,94 @@ class SandboxedCommandTests(unittest.TestCase):
         options, _ = parse_bwrap(linux)
         self.assertEqual([option for option in options if option[0] == "--bind"],
                          [("--bind", str(path), str(path)) for path in given])
+
+
+class RemoveTreeTests(unittest.TestCase):
+    """R1-67: common.remove_tree(path: Path) -> bool."""
+
+    @unittest.skipUnless(hasattr(os, "O_PATH") and os.geteuid() != 0, "needs O_PATH and an ordinary user")
+    def test_given_a_parent_that_cannot_be_listed_when_a_tree_in_it_is_removed_then_it_is_gone(self):
+        # Given
+        isolated_environment(self, make_temp_dir(self))
+        parent = make_temp_dir(self) / "parent"
+        (parent / "tree" / "inner").mkdir(parents=True)
+        parent.chmod(0o300)
+        self.addCleanup(parent.chmod, 0o700)
+
+        # When
+        removed = load("common").remove_tree(parent / "tree")
+
+        # Then
+        self.assertEqual((removed, (parent / "tree").exists()), (True, False))
+
+
+class LeftBehindWorktreeTests(unittest.TestCase):
+    """R1-75: whatever stays in ship's run directory, the branch is freed. What a process of the tests, or a flag only
+    macOS has, would do happens here at a fixed point."""
+
+    BRANCH = "auto-improve/widget-1"
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"),
+                             IMPROVEMENT_LOOP_ALLOW_TEMP_STATE="1")
+        self.repo = self.root / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        commit_all(self.repo, "base")
+        git(self.repo, "branch", self.BRANCH)
+
+    def ship_leaving_files(self, rename):
+        """Go through a ship's worktree whose files can't be removed, with os.rename replaced for its cleanup."""
+        improve, common = load("improve"), load("common")
+        with mock.patch.object(common, "remove_tree", lambda _path: False), mock.patch.object(os, "rename", rename):
+            with improve.ship_worktree(self.repo, self.BRANCH):
+                pass
+
+    def assertFreed(self):
+        """No worktree entry is left, the branch can be checked out by a second ship, and then deleted."""
+        listed = load("common").git(self.repo, "worktree", "list", "--porcelain").stdout
+        self.assertEqual(listed.count("worktree "), 1, listed)
+        with load("improve").ship_worktree(self.repo, self.BRANCH) as second:
+            self.assertTrue((second.worktree / ".git").is_file())
+        git(self.repo, "branch", "-D", self.BRANCH)
+
+    def test_given_a_worktree_that_cannot_be_removed_or_renamed_when_ship_ends_then_the_branch_is_freed(self):
+        # Given
+        rename = os.rename
+
+        def refuse_the_worktree(source, target, **options):
+            if Path(source).name == "worktree":
+                raise PermissionError(1, "Operation not permitted", str(source))
+            rename(source, target, **options)
+
+        # When
+        self.ship_leaving_files(refuse_the_worktree)
+
+        # Then
+        self.assertFreed()
+
+    def test_given_a_process_that_makes_the_worktree_again_when_ship_ends_then_the_branch_is_freed(self):
+        # Given a process that can write in the run directory, but can't make the run directory itself.
+        rename = os.rename
+
+        def rename_then_recreate(source, target, **options):
+            rename(source, target, **options)
+            with contextlib.suppress(FileNotFoundError):
+                worktree = self.recorded_worktree(Path(source))
+                worktree.mkdir(exist_ok=True)
+                (worktree / ".git").touch()
+
+        # When
+        self.ship_leaving_files(rename_then_recreate)
+
+        # Then
+        self.assertFreed()
+
+    @staticmethod
+    def recorded_worktree(renamed):
+        """The path git recorded, given the worktree or the run directory that was renamed."""
+        return renamed if renamed.name == "worktree" else renamed / "worktree"
 
 
 class ReplacedSandboxDirectoryTests(unittest.TestCase):
@@ -2769,7 +2965,7 @@ class CiConfigBlockTests(unittest.TestCase):
 
     def reason(self, name_status):
         privacy = load("privacy")
-        return privacy.ci_block_reason(privacy.parse_name_status(name_status))
+        return privacy.ci_block_reason(privacy.parse_name_status_z(name_status_z(*name_status.split("\n"))))
 
     def test_given_a_change_under_github_when_checked_then_the_branch_is_blocked_naming_the_path(self):
         cases = {

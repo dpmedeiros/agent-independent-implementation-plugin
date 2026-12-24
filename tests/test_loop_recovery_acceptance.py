@@ -850,6 +850,83 @@ class FailedSessionTests(RecoveryTestCase):
         self.assertEqual(self.sessions_run(), ["s2"])
         self.assertSettled("failed/s1.json")
 
+    def test_given_a_linked_runs_directory_when_the_worker_runs_then_its_target_is_emptied_and_the_link_kept(self):
+        """R1-76."""
+        # Given a run a crashed worker left on another disk.
+        disk = self.sandbox.root / "other-disk"
+        (disk / "runs" / "old" / "clones").mkdir(parents=True)
+        (disk / "beside.txt").write_text("mine\n", encoding="utf-8")
+        self.runs.symlink_to(disk / "runs", target_is_directory=True)
+        self.queue_session("s1")
+
+        # When
+        self.run_worker()
+
+        # Then
+        self.assertTrue(self.runs.is_symlink(), "the link was replaced")
+        self.assertEqual(list((disk / "runs").iterdir()), [])
+        self.assertEqual((disk / "beside.txt").read_text(encoding="utf-8"), "mine\n")
+        self.assertEqual(self.sessions_run(), ["s1"])
+        self.assertSettled()
+
+    def queue_a_failing_session(self):
+        """Queue s1, which fails before its agent starts, and s2 behind it. Return the path of queue/failed."""
+        (self.sandbox.state / "logs" / "s1.log").mkdir(parents=True)
+        self.queue_session("s1")
+        self.queue_session("s2", queued_at="2026-01-03T03:04:05+00:00")
+        return self.sandbox.state / "queue" / "failed"
+
+    def assertRepaired(self):
+        """With queue/failed usable again, a later worker settles both sessions."""
+        self.run_worker()
+        self.assertEqual(self.sessions_run(), ["s2"])
+        self.assertSettled("failed/s1.json")
+
+    def test_given_a_file_where_failed_sessions_go_when_the_worker_runs_then_the_queue_is_untouched(self):
+        """R1-78."""
+        # Given
+        failed = self.queue_a_failing_session()
+        failed.write_text("", encoding="utf-8")
+
+        # When
+        self.run_worker()
+
+        # Then
+        self.assertEqual((self.queue_files(), self.sessions_run()), ({"s1.json", "s2.json"}, []))
+        failed.unlink()
+        self.assertRepaired()
+
+    def test_given_failed_sessions_cannot_be_written_when_the_worker_runs_then_no_session_is_lost(self):
+        """R1-78."""
+        # Given
+        failed = self.queue_a_failing_session()
+        failed.mkdir(mode=0o500)
+        self.addCleanup(failed.chmod, 0o700)
+
+        # When
+        self.run_worker()
+
+        # Then
+        self.assertEqual({Path(name).name for name in self.queue_files()}, {"s1.json", "s2.json"})
+        self.assertEqual(self.sessions_run(), [])
+        failed.chmod(0o700)
+        self.assertRepaired()
+
+    def test_given_a_claim_that_cannot_be_moved_when_the_worker_runs_then_it_stays_and_the_worker_ends(self):
+        """R1-78."""
+        # Given a directory in the claim's place, which shows only when the claim is moved.
+        blocker = self.queue_a_failing_session() / "s1.json"
+        (blocker / "inner").mkdir(parents=True)
+
+        # When
+        self.run_worker()
+
+        # Then
+        self.assertEqual(self.queue_files() - {"failed/s1.json"}, {"processing/s1.json", "s2.json"})
+        self.assertEqual(self.sessions_run(), [])
+        shutil.rmtree(blocker)
+        self.assertRepaired()
+
     def test_given_a_very_deep_run_directory_when_the_worker_runs_then_the_sessions_still_run(self):
         """R1-67: deeper than Python's recursion limit, which some versions' own removal reaches."""
         # Given

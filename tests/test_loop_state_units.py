@@ -720,7 +720,7 @@ class TouchesLoopFilesTests(unittest.TestCase):
             with self.subTest(case=name):
                 # Given
                 privacy = load("privacy")
-                changed = privacy.parse_name_status("M\tREADME.md\n" + name_status)
+                changed = privacy.parse_name_status_z("M\0README.md\0" + name_status.replace("\t", "\0") + "\0")
 
                 # When / Then
                 self.assertIs(privacy.touches_loop_files(changed), True)
