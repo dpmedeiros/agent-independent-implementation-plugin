@@ -728,7 +728,7 @@ The hook doesn't run git or read a transcript. It reads `status.json`, which eve
 
 ## Token use and the time limit
 
-Each review is a full Claude Code session that runs on your account and uses your tokens. It reads slices of the transcript, applies the diagnosis, and, when it prepares a fix, starts a change subagent and one or more reviewer subagents (up to three reviews per fix). The session's contents, including what it reads from your files and the transcript, go to the model like any other Claude Code session.
+Each review is a full Claude Code session that runs on your account and uses your tokens. It reads slices of the transcript, applies the diagnosis, and, when it prepares a fix, starts a change subagent and one or more reviewer subagents (up to three reviews per fix). The session runs the repo's full tests twice at most: once on the unmodified worktree as a baseline, and once more after the reviewer passes the diff. Change subagents run only the test files that cover their edits. The session's contents, including what it reads from your files and the transcript, go to the model like any other Claude Code session.
 
 The loop doesn't count or cap tokens, and it doesn't set a budget. It limits time instead: a review that runs longer than one hour is killed, together with the processes in its process group. You can change that with `IMPROVEMENT_LOOP_TIMEOUT`, set where the worker starts (see [What you can turn on, off or change](#what-you-can-turn-on-off-or-change)). A killed review's queue item moves to `queue/failed/` and counts as a failed run. If the session had already written a valid note, the note is kept; otherwise a `failed` note records `no valid note`.
 
@@ -855,7 +855,7 @@ Each line of `notes.jsonl` is one JSON object with these fields:
 | `source` | The file the cause traces to, or null. |
 | `target` | The repo changed or proposed, or null. The worker imports the branch into this repo. |
 | `branch` | The branch of the fix, or null unless the verdict is `changed`. The worker imports only this branch. |
-| `tests` | The last test result before the commit or discard: `passed`, `failed: ...` or `not run: ...`. Null unless a change was made or tried. |
+| `tests` | The result of the last full test run after a reviewer's pass: `passed`, `failed: ...` or `not run: ...`. The baseline is never reported, so a change whose reviews all failed has `not run: ...`. If only the failed test files were rerun, the rerun result comes first, then the earlier failure. Null unless a change was made or tried. |
 | `at`, `run_started` | UTC times the worker set. |
 | `run` | What kind of run wrote the note. `review` for now. Notes from 0.2.81 don't have it. |
 

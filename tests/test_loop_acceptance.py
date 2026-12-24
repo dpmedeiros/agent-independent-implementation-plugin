@@ -6057,6 +6057,9 @@ class ImproveTrustBoundaryTests(ImproveTestCase):
 NEGATION = re.compile(r"(?i)\b(don't|do not|never|not|no|avoid|without|omit|leave\b[^.]*\bout)\b")
 QUARANTINE_PREFIX = "refs/improvement-loop/quarantine/"
 PLACEHOLDER = re.compile(r"<([^<>]+)>")
+RUNS_TESTS = re.compile(r"(?i)\b(re)?run(s|ning)?\b[^.;:]*\b(tests?|suite)\b")
+FULL_TESTS = re.compile(r"(?i)\b(full|whole|entire|complete|all)\s+(\S+\s+){0,2}(tests?|suite)\b|\btest commands\b")
+ORCHESTRATOR_RUNS = re.compile(r"(?i)\borchestrat\w*(\s+agent)?\s+(\w+\s+)?runs\b[^,.;:]*")
 
 
 def text_units(text):
@@ -6112,6 +6115,19 @@ def filled_discard_command(command, repo, branch):
 
     ref = re.compile(re.escape(QUARANTINE_PREFIX) + r"((?:<[^<>]+>|[^\s<>\"'])+)")
     return PLACEHOLDER.sub(lambda _: shlex.quote(str(repo)), ref.sub(fill_ref, command))
+
+
+def change_step_parts():
+    """Return section 4 without its instruction list for change subagents, and that list."""
+    section = prompt_section(4)
+    listed = re.search(r"(?ms)^Instructions for each change subagent.*?(?=\n\s*\n(?!\s*- )|\Z)", section)
+    if not listed:
+        raise AssertionError("section 4 has no instruction list for change subagents")
+    return section[:listed.start()] + section[listed.end():], listed.group(0)
+
+
+def sentences_in(text):
+    return re.split(r"(?<=[.;:])\s+", text)
 
 
 class PromptContentTests(unittest.TestCase):
@@ -6304,6 +6320,117 @@ class PromptContentTests(unittest.TestCase):
         repos = [unit for unit in text_units(self.text.split("## 1.")[0]) if unit.lstrip().startswith("- `repos`")]
         self.assertEqual(len(repos), 1, "the input description has no single `repos` entry")
         self.assertNotRegex(repos[0], r"(?i)\bearlier runs?\b")
+
+    def test_given_the_change_step_when_read_then_the_orchestrator_runs_the_baseline_before_any_change(self):
+        orchestrator, _ = change_step_parts()
+        baseline = [unit for unit in text_units(orchestrator)
+                    if re.search(r"(?i)\bbaseline\b", unit) and RUNS_TESTS.search(unit)
+                    and re.search(r"(?i)\b(unmodified|unchanged|before)\b", unit)]
+        self.assertTrue(baseline, "the orchestrating agent isn't told to run the baseline before the first change")
+
+    def test_given_the_change_subagent_instructions_when_read_then_only_the_covering_test_files_are_run(self):
+        _, instructions = change_step_parts()
+        # What the orchestrating agent runs isn't an instruction to the subagent, so only that clause is dropped.
+        sentences = [ORCHESTRATOR_RUNS.sub("", sentence) for sentence in sentences_in(instructions)]
+        full_runs = [sentence for sentence in sentences
+                     if RUNS_TESTS.search(sentence) and FULL_TESTS.search(sentence)]
+        with self.subTest("the full suite is forbidden"):
+            self.assertTrue([sentence for sentence in full_runs if NEGATION.search(sentence)],
+                            "the instructions don't forbid running the full suite")
+        with self.subTest("no instruction runs the full suite"):
+            self.assertEqual([sentence for sentence in full_runs if not NEGATION.search(sentence)], [])
+        with self.subTest("the covering test files are run"):
+            covering = [sentence for sentence in sentences
+                        if RUNS_TESTS.search(sentence) and re.search(r"(?i)\b(only|just)\b", sentence)
+                        and re.search(r"(?i)\b(cover|exercise|chang|edit|touch)", sentence)]
+            self.assertTrue(covering, "the instructions don't limit test runs to the files covering the change")
+
+    def test_given_the_change_step_when_read_then_the_full_suite_waits_for_the_reviewers_pass(self):
+        orchestrator, _ = change_step_parts()
+        units = text_units(orchestrator)
+        with self.subTest("no full run between reviews"):
+            skipped = [sentence for sentence in sentences_in(orchestrator)
+                       if RUNS_TESTS.search(sentence) and re.search(r"(?i)\b(rounds?|reviews?|reviewers?)\b", sentence)
+                       and re.search(r"(?i)\b(between|each|every|during|until)\b", sentence)
+                       and NEGATION.search(sentence)]
+            self.assertTrue(skipped, "nothing says not to run the full suite between review rounds")
+        with self.subTest("no review round runs the tests"):
+            limited = re.compile(r"(?i)\b(only|just|failed|baseline|final|last|once more|commit)\b")
+            routine = [sentence for unit in units if "reviewer subagent" in unit for sentence in sentences_in(unit)
+                       if RUNS_TESTS.search(sentence) and not NEGATION.search(sentence)
+                       and not limited.search(sentence)]
+            self.assertEqual(routine, [], "a review round still runs the tests")
+        with self.subTest("a final run follows the pass"):
+            final = [unit for unit in units
+                     if any(RUNS_TESTS.search(sentence)
+                            and re.search(r"(?i)\b(once more|again|final|last|one more)\b", sentence)
+                            and not NEGATION.search(sentence) for sentence in sentences_in(unit))
+                     and re.search(r"(?i)\bpass(ed|es)?\b", unit) and re.search(r"(?i)\bcommit", unit)]
+            self.assertTrue(final, "no step runs the tests once more after the pass and before the commit")
+
+    def test_given_new_failures_in_the_final_run_when_read_then_the_reviews_left_decide_the_next_step(self):
+        orchestrator, _ = change_step_parts()
+        units = text_units(orchestrator)
+        with self.subTest("a review is left"):
+            fixing = [unit for unit in units
+                      if re.search(r"(?i)\bfail", unit) and re.search(r"(?i)\bbaseline\b", unit)
+                      and re.search(r"(?i)\b(new|another|fresh)\b[^.]*\bchange subagent\b", unit)
+                      and re.search(r"(?i)\breview", unit)]
+            self.assertTrue(fixing, "new failures aren't sent to a new change subagent and reviewed again")
+        with self.subTest("the rerun after the fix"):
+            reruns = [sentence for sentence in sentences_in(orchestrator)
+                      if RUNS_TESTS.search(sentence) and re.search(r"(?i)\b(only|just)\b", sentence)
+                      and re.search(r"(?i)\bfail", sentence)]
+            self.assertTrue(reruns, "nothing limits the rerun to the test files that failed")
+        with self.subTest("no review is left"):
+            recorded = [unit for unit in units
+                        if re.search(r"(?i)\b(no|three|third|last)\b[^.]*\breviews?\b", unit)
+                        and re.search(r"(?i)\bcommit", unit) and re.search(r"(?i)\bfail", unit)
+                        and re.search(r"(?i)\bnote\b(?!-only)", unit)]
+            self.assertTrue(recorded, "nothing says to commit and note the failures when no review is left")
+
+    def test_given_a_review_that_passed_when_read_then_it_counts_toward_three_reviews_in_total(self):
+        orchestrator, _ = change_step_parts()
+        cap = re.compile(r"(?i)\b(at most|no more than|more than|maximum|up to|limit|total|in all|altogether|overall"
+                         r"|per change|stop after)\b")
+        three = re.compile(r"(?i)\b(three|3)\s+(\w+\s+){0,2}reviews?\b(?!\s+without)|\bfourth review\b")
+        counts_pass = re.compile(r"(?i)(?<!not )(?<!n't )(?<!never )(?<!without )"
+                                 r"\b(count|includ|whether|even (if|when|after))\w*\b[^.]*\bpass")
+        capped = [unit for unit in text_units(orchestrator) if counts_pass.search(unit)
+                  and any(three.search(sentence) and (cap.search(sentence) or NEGATION.search(sentence))
+                          for sentence in sentences_in(unit))]
+        self.assertTrue(capped, "nothing limits a change to three reviews in total, counting a review that passed")
+
+    def result_field_sentences(self):
+        """Return the sentences of section 5's `tests:` item, without the text inside its placeholders."""
+        items = [unit for unit in text_units(prompt_section(5)) if re.match(r"\s*- `tests:?`", unit)]
+        self.assertEqual(len(items), 1, "section 5 has no single `tests:` item")
+        return re.split(r"(?<=\.)\s+", PLACEHOLDER.sub("", items[0]))
+
+    def test_given_no_full_run_after_a_pass_when_the_note_is_written_then_tests_is_not_run(self):
+        sentences = self.result_field_sentences()
+        with self.subTest("the result is from a run after the reviewer's pass"):
+            after_pass = [sentence for sentence in sentences
+                          if re.search(r"(?i)\b(after|since|once|follow\w*)\b[^.]*\b(pass|review\w*)\b", sentence)]
+            self.assertTrue(after_pass, "the field isn't limited to a full run after the reviewer's pass")
+        with self.subTest("without that run the field is `not run`"):
+            missing = [sentence for sentence in sentences if re.search(r"(?i)`not run\b", sentence)
+                       and re.search(r"(?i)\b(no|without|otherwise|unless|never|\w+n't|did not|baseline)\b", sentence)]
+            self.assertTrue(missing, "nothing says to write `not run` when no full run followed a pass")
+        with self.subTest("the baseline isn't the result"):
+            baseline = re.compile(r"(?i)(?<!never )(?<!not )(?<!n't )"
+                                  r"\b(use|report|record|give|write)\s+(\S+\s+){0,2}baseline\b")
+            self.assertEqual([sentence for sentence in sentences if baseline.search(sentence)], [])
+
+    def test_given_a_rerun_of_failed_files_when_the_note_is_written_then_its_result_precedes_the_earlier_failure(self):
+        # loop/review.py keeps only the start of the field, so a rerun result after the failure text can be lost.
+        rerun_first = re.compile(r"(?i)\brer[ua]n[^.]*\b(first|before|ahead of|precedes?)\b"
+                                 r"|\b(start|begin|lead|open)\w*\s+with\b[^.]*\brer[ua]n"
+                                 r"|`rerun\b[^`]*[;,][^`]*\b(full|earlier|first)\b[^`]*`")
+        earlier_first = re.compile(r"(?i)\b(full|earlier)\s+(test\s+)?(run|result|failure)\S*\s+first\b(?!\s+lines)")
+        ordered = [sentence for sentence in self.result_field_sentences()
+                   if rerun_first.search(sentence) and not earlier_first.search(sentence)]
+        self.assertTrue(ordered, "the rerun result isn't put before the earlier run's failure text")
 
 
 class PromptDiagnosisReferenceTests(unittest.TestCase):
