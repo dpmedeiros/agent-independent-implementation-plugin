@@ -1,9 +1,9 @@
-"""SessionStart hook: record the plugin root, and tell the user how many items wait for them.
+"""SessionStart hook: record the plugin root and the Claude directory, and tell the user how many items wait for them.
 
 It reads status.json, which the loop writes, and prints a fixed-format line from its counts and warnings. It runs no
-git, reads no transcript and writes nothing but plugin_root. It always exits 0. Without config.toml, or in a session
-the worker started, it prints and writes nothing. With a config but a Python older than 3.11, it says so instead of
-failing silently.
+git, reads no transcript and writes nothing but plugin_root and claude_config_dir. It always exits 0. Without
+config.toml, or in a session the worker started, it prints and writes nothing. With a config but a Python older
+than 3.11, it says so instead of failing silently.
 
 Claude Code runs this hook for everyone who installs the plugin, under whatever `python3` is on PATH. So this file
 must parse and run on Python 3.8, and it checks for config.toml with os and pathlib alone before importing the loop
@@ -87,6 +87,16 @@ def should_record(path: Path, candidate: Path) -> bool:
     return own is not None and recorded < own
 
 
+def record_claude_directory(state: Path, common) -> None:
+    """Write claude_config_dir atomically: `$CLAUDE_CONFIG_DIR` as this session saw it, or an empty line when it is
+    unset or empty, which means `~/.claude`. A value that isn't an absolute path of one line is not written and the file
+    stays as it was, so the selector never finds transcripts under a name it can't trust (R2-4)."""
+    value = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    if value and not (os.path.isabs(value) and "\n" not in value and "\r" not in value and "\0" not in value):
+        return
+    common.write_atomically(state / "claude_config_dir", value + "\n")
+
+
 def record_plugin_root(state: Path, common) -> None:
     """Write plugin_root atomically from CLAUDE_PLUGIN_ROOT, or this hook's own root, when that is an installed
     plugin and plugin_root needs it."""
@@ -155,11 +165,16 @@ def status_message(status: dict, state: Path, common) -> str:
 
 
 def run(state: Path) -> None:
-    """Record the plugin root and print the message. Imports the loop only once it is known to be configured."""
+    """Record the plugin root and the Claude directory, and print the message. Imports the loop only once it is known to
+    be configured."""
     sys.path.insert(0, str(PLUGIN_ROOT))
     from loop import common
 
-    record_plugin_root(state, common)
+    for record in (record_plugin_root, record_claude_directory):
+        try:
+            record(state, common)
+        except Exception:  # noqa: BLE001 - a record that can't be written never costs the user the message.
+            pass
     status = read_status(state)
     message = NO_STATUS_MESSAGE if status is None else status_message(status, state, common)
     if message:

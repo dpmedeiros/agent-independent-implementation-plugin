@@ -903,7 +903,8 @@ class HookStartTests(LoopCommandTestCase):
         self.assertMessage(result, None)
         self.assertEqual(git_calls_naming(log, None), [])
         after = directory_entries(self.sandbox.state_home)
-        after.pop(str(self.sandbox.state / "plugin_root"), None)
+        for recorded in ("plugin_root", "claude_config_dir"):
+            after.pop(str(self.sandbox.state / recorded), None)
         self.assertEqual(after, before)
 
     def test_given_a_worker_session_when_it_starts_then_the_hook_does_nothing(self):
@@ -5440,6 +5441,9 @@ Everything that needs you is one numbered list of items:
 
 Commands:
   improve                       List the items, what is running, and any warnings.
+  improve review --dry-run      List the sessions a review would cover, and why. Reviews
+                                nothing. Only --dry-run exists yet: reviews start when a
+                                session ends.
   improve show <id>             Show one item in full: what was found, the change and its
                                 test results, its pull request, and earlier replies.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
@@ -5455,11 +5459,12 @@ Options:
                      With show: print the stored item.
   -h, --help         Show help. Works anywhere and changes nothing.
 
-Inside a Claude Code session, improve only lists and shows items. Run everything else in
-your own terminal.
+Inside a Claude Code session, improve only lists and shows items and runs review --dry-run.
+Run everything else in your own terminal.
 
 Examples:
   improve                         see what needs you
+  improve review --dry-run        see which sessions a review would cover
   improve show 7                  read item 7 and its change
   improve ship                    ship every prepared fix
   improve dismiss 7 "not a real problem"
@@ -5484,7 +5489,8 @@ class ImproveHelpTests(ImproveTestCase):
 
     FIRST_LINE = "improve - propose and ship fixes to your code"
     HELP_FORMS = (("-h",), ("--help",), ("help",), ("show", "--help"), ("show", "-h"), ("dismiss", "--help"),
-                  ("dismiss", "-h"))
+                  ("dismiss", "-h"), ("review", "--help"), ("review", "-h"), ("review", "--dry-run", "--help"),
+                  ("review", "--auto", "-h"))
     SHIP_HELP_FORMS = (("ship", "-h"), ("ship", "--help"))
 
     def setUp(self):
@@ -5569,8 +5575,8 @@ class ImproveHelpTests(ImproveTestCase):
         self.assertRegex(section, r"(?i)\bopens (the|its|a) pull request\b")
 
     def test_given_the_help_when_read_then_it_names_no_later_command_or_option(self):
-        later = (r"\bimprove (answer|approve|config|discuss|pause|repos?|resume|review|status|timer)\b"
-                 r"|\b(answer <|discuss|pause|resume|timer)\b|--(auto|commit|detach|dry-run|hold|no-hold|ship)\b")
+        later = (r"\bimprove (answer|approve|config|discuss|pause|repos?|resume|status|timer)\b|<session>"
+                 r"|\b(answer <|discuss|pause|resume|timer)\b|--(auto|commit|detach|hold|no-hold|ship)\b")
         for arguments in (("--help",), ("ship", "--help")):
             with self.subTest(arguments=arguments):
                 # When / Then
@@ -5594,7 +5600,7 @@ class ImproveHelpTests(ImproveTestCase):
 
     def test_given_an_unknown_argument_when_run_then_it_is_named_and_nothing_is_shipped(self):
         cases = ((("bogus",), "bogus"), (("--bogus",), "--bogus"), (("ship", "extra"), "extra"),
-                 (("ship", "--force"), "--force"), (("review",), "review"), (("--json", "extra"), "extra"),
+                 (("ship", "--force"), "--force"), (("--json", "extra"), "extra"),
                  (("show", "1", "extra"), "extra"), (("show", "1", "--bogus"), "--bogus"),
                  (("dismiss", "1", "a reason", "extra"), "extra"))
         for arguments, unknown in cases:

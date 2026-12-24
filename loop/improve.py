@@ -1080,6 +1080,8 @@ def dispatch(request: cli.Request) -> int:
         return EXIT_USAGE
     if request.command == "list":
         return commands.list_items(state, request.as_json)
+    if request.command == "dry-run":
+        return commands.dry_run(state)
     if request.command == "show":
         return commands.show_item(state, request.number, request.as_json)
     if request.command == "dismiss":
