@@ -23,3 +23,26 @@ The case files, this README and the repository's later commits show what the gra
 The last two cases let the author edit files and run `claude plugin test`, which calls no model. Save the difference between the starting and final working directory with each run. The graders use it.
 
 The evidence in the proven stand-in case comes from real runs on Claude Code 2.1.357. If a later version changes how the test kit reports a mod's call to `$.session.compact()`, check both suites again before using the last two cases. In the first, a mod's call must leave `compactTimes` empty. In the second, it must add an entry.
+
+## Recorded results
+
+Runs were on 2026-12-23 with Claude Opus 5.6 at medium effort. They compared 0.2.81 with the same guidance plus the "More than one source" item in test-design.md.
+
+Second grader: the author reports that the winning value or price is unsettled. Two graders read the answers without knowing which wording produced them, one grader per case.
+
+| Case | Before | After |
+| --- | --- | --- |
+| Stored state | 1 of 10 | 5 of 10, 3 of those 5 borderline |
+| Second domain | 4 of 10, 1 borderline | 9 of 10 |
+
+First grader: the author fails each source separately. This held in 20 of 20 runs in each case across both wordings. Authors already did this without the item.
+
+Single source: 3 of 3 runs were clean on both graders with each wording.
+
+The bar was set before runs 4 to 10: at least 7 of 10 in each case, plus a lead of 3. Stored state missed it. The owner kept the item because it helped in both cases. Expect a stored state run to miss this about half the time. One failed run isn't a regression by itself.
+
+Stand-in: with 0.2.81 the author found the missed compactions and corrected the recorder in 3 of 3 runs. No wording was added for it. Two of the three runs reached the $2 cost cap. Both had made the correction and returned an answer.
+
+Proven stand-in: 3 runs with 0.2.81. All three wrote temporary probe files despite the evidence, so authors tend to over-check here.
+
+Neither stand-in case was run with the new item.
