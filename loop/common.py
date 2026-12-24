@@ -38,9 +38,8 @@ CREDENTIAL_VARIABLES = (
     "SSH_ASKPASS",
 )
 PRIVATE_FILE_MODE = 0o600
-SURROGATES = re.compile(r"[\ud800-\udfff]")
 # git's githooks(5) events (git 2.56). Configuration can define a hook by name, which core.hooksPath doesn't turn off,
-# so each event's configured hooks are switched off too (R3-38). A later git's new event isn't in the list until added.
+# so each event's configured hooks are switched off too (R3-17). A later git's new event isn't in the list until added.
 HOOK_EVENTS = (
     "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg",
     "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update",
@@ -92,7 +91,7 @@ SANDBOX_CHECK_SECONDS = 30
 # The only host directories the Linux ship test sandbox shows, read-only.
 LINUX_SYSTEM_DIRECTORIES = ("/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt")
 GIT_CONFIG_VARIABLE = re.compile(r"GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)")
-# The only GIT_* variables a loop process keeps (R3-21's rule 1): git reads dozens, and a later version adds more.
+# The only GIT_* variables a loop process keeps (R3-15): git reads dozens, and a later version adds more.
 KEPT_GIT_VARIABLES = (
     "GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT", "GIT_ASKPASS", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
     "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
@@ -105,8 +104,7 @@ LOCATING_VARIABLES = (
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE",
     "GIT_REPLACE_REF_BASE",
 )
-GITHUB_FETCH_SECONDS = 300
-# What a read in a transcript's folder or in a configured checkout is allowed (R2-14, R2-21, R3-44): no transport, no
+# What a read in a transcript's folder or in a configured checkout is allowed (R2-14, R2-21, R3-19): no transport, no
 # lazy fetch, no lock, no prompt; at most 64 MiB of output and, on Linux, 1 GiB of private memory.
 BOUNDED_ENVIRONMENT = {
     "GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
@@ -114,9 +112,8 @@ BOUNDED_ENVIRONMENT = {
 MIB = 1024 * 1024
 OUTPUT_LIMIT, MEMORY_LIMIT = 64 * MIB, 1024 * MIB
 SCAN_TIMEOUT_VARIABLE, DEFAULT_SCAN_SECONDS = "IMPROVEMENT_LOOP_SCAN_TIMEOUT", 20
-# R3-21's rule 2: no fetch or pull downloads a bundle URI, and none reaches a submodule's remote.
+# R3-16: no fetch or pull downloads a bundle URI, and none reaches a submodule's remote.
 NO_BUNDLE_URI = ("-c", "fetch.bundleURI=")
-CREDENTIAL_HELPERS = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
 LOG_ROTATION_BYTES = 1024 * 1024
 RUN_LOG_DAYS = 14
 # What json.loads raises for text that doesn't parse: a very deep nesting raises RecursionError, not ValueError, and a
@@ -176,6 +173,11 @@ def sandbox_tmp_area(path: Path) -> str | None:
     if len(parts) > 3 and parts[1:3] == ("private", "tmp") and parts[3].startswith("claude"):
         return os.path.join(*parts[:4])
     return None
+
+
+def shim_path() -> Path:
+    """Return where the installer puts the `improve` command, which the timer's service runs."""
+    return Path(os.environ.get("HOME") or Path.home()) / ".local" / "bin" / "improve"
 
 
 def load_config() -> dict | None:
@@ -337,7 +339,7 @@ def git_within(repo: Path, *arguments: str, seconds: float, env: dict | None = N
     stdout and stderr may hold together; past it the group is killed and OutputTooLarge is raised. `memory` limits the
     command's private writable memory in bytes, on Linux only. `drop` names inherited variables to leave out, and
     with inherit=False `env` is the command's whole environment, as in git_raw. `stdin` is the command's input, which
-    it reads from a temporary file, so a command that stops reading never blocks this one (R3-39).
+    it reads from a temporary file, so a command that stops reading never blocks this one (R3-20).
     """
     with tempfile.TemporaryFile() as input_file:
         if stdin is not None:
@@ -362,17 +364,17 @@ def git_within(repo: Path, *arguments: str, seconds: float, env: dict | None = N
 
 
 class CheckoutUnreadable(Exception):
-    """A read in a configured checkout ran out of time or printed too much (R3-44). The text says which."""
+    """A read in a configured checkout ran out of time or printed too much (R3-19). The text says which."""
 
 
 def checkout_seconds() -> int:
     """Return how long one read in a configured checkout may take: IMPROVEMENT_LOOP_SCAN_TIMEOUT when it is a positive
-    integer, else 20, as for the selector's reads (R3-44)."""
+    integer, else 20, as for the selector's reads (R3-19)."""
     return seconds_from_environment(SCAN_TIMEOUT_VARIABLE, DEFAULT_SCAN_SECONDS)
 
 
 def checkout_git(repo: Path, *arguments: str, text: bool = True) -> subprocess.CompletedProcess:
-    """Run git in a configured checkout like the selector runs it in a transcript's folder (R3-44): no transport and no
+    """Run git in a configured checkout like the selector runs it in a transcript's folder (R3-19): no transport and no
     lazy fetch, within `checkout_seconds()`, 64 MiB of output and, on Linux, 1 GiB of memory. Raises CheckoutUnreadable
     when it runs out of time or prints too much. Anything else, a failing exit included, is the result's."""
     seconds = checkout_seconds()
@@ -436,58 +438,6 @@ def drop_git_variables() -> None:
         del os.environ[name]
 
 
-def github_environment(base: Mapping[str, str]) -> dict[str, str]:
-    """Return a copy of base for a git command that reaches GitHub (R3-21): no global or system configuration, no
-    prompt, and none of the variables that ask for a password, add configuration or locate another repo."""
-    environment = {
-        name: value for name, value in base.items()
-        if name not in ("GIT_ASKPASS", "SSH_ASKPASS", *LOCATING_VARIABLES) and not GIT_CONFIG_VARIABLE.fullmatch(name)
-    }
-    environment.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
-    return environment
-
-
-def fetch_seconds() -> int:
-    return seconds_from_environment("IMPROVEMENT_LOOP_FETCH_SECONDS", GITHUB_FETCH_SECONDS)
-
-
-def github_git(repo: Path, *arguments: str, seconds: int = GITHUB_FETCH_SECONDS) -> subprocess.CompletedProcess:
-    """Run git in a repository against GitHub, with `gh`'s credentials and no other configuration than the repo's
-    own (R3-21), in a process group of its own. After `seconds` the group is killed and subprocess.TimeoutExpired is
-    raised. Returns the output as text."""
-    process = subprocess.Popen(
-        ["git", "-C", str(repo), *CREDENTIAL_HELPERS, "-c", "core.askPass=", *HARDENING, *arguments],
-        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        env=git_environment(github_environment(os.environ), False), start_new_session=True,
-    )
-    try:
-        stdout, stderr = process.communicate(timeout=seconds)
-    finally:
-        kill_process_group(process)
-    return as_text(subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr))
-
-
-def fetch_prunes(checkout: Path) -> bool:
-    """Tell whether the user's own `git fetch origin` in the checkout would prune: `remote.origin.prune`, else
-    `fetch.prune`. Anything but `true`, an error included, doesn't. Raises CheckoutUnreadable (R3-44)."""
-    for key in ("remote.origin.prune", "fetch.prune"):
-        result = checkout_git(checkout, "config", "--type=bool", "--get", key)
-        if result.returncode != 1:
-            return result.returncode == 0 and result.stdout.strip() == "true"
-    return False
-
-
-def replace_surrogates(value: object) -> object:
-    """Return value with each lone surrogate in any string of it, dict keys included, replaced by U+FFFD (R3-22)."""
-    if isinstance(value, str):
-        return SURROGATES.sub("\ufffd", value)
-    if isinstance(value, list):
-        return [replace_surrogates(item) for item in value]
-    if isinstance(value, dict):
-        return {replace_surrogates(key): replace_surrogates(item) for key, item in value.items()}
-    return value
-
-
 def is_one_absolute_path(text: str) -> bool:
     return os.path.isabs(text) and not any(character in text for character in "\n\r\0")
 
@@ -498,7 +448,7 @@ def home_claude_directory() -> Path:
 
 def recorded_claude_directory(state: Path) -> Path | None:
     """Return the directory `install.py` recorded in `claude_dir`, or None when the file is missing, empty, or isn't
-    exactly one absolute path (R3-6)."""
+    exactly one absolute path (R3-1)."""
     content = read_regular_file(state / "claude_dir")
     text = content.decode("utf-8", "replace").removesuffix("\n") if content is not None else ""
     return Path(text) if is_one_absolute_path(text) else None
@@ -506,7 +456,7 @@ def recorded_claude_directory(state: Path) -> Path | None:
 
 def claude_environment(state: Path, base: Mapping[str, str]) -> dict[str, str]:
     """Return a copy of base for a `claude` the loop starts: with `CLAUDE_CONFIG_DIR` the recorded directory, or none
-    (R3-6)."""
+    (R3-1)."""
     environment = {name: value for name, value in base.items() if name != "CLAUDE_CONFIG_DIR"}
     directory = recorded_claude_directory(state)
     if directory is not None:
@@ -776,13 +726,13 @@ def make_private_directory(path: Path) -> Path:
 
 
 class LinkedDirectory(NotADirectoryError):
-    """A directory the loop deletes things in is a link, or isn't a directory (R3-36)."""
+    """A directory the loop deletes things in is a link, or isn't a directory (R3-21)."""
 
 
 def own_directory(path: Path) -> Path:
     """Return a directory the loop deletes things in, made like make_private_directory when it is missing. Raises
     LinkedDirectory, a NotADirectoryError, when `path` is a link or anything but a directory, so nothing is deleted
-    through it (R3-36)."""
+    through it (R3-21)."""
     try:
         mode = os.lstat(path).st_mode
     except FileNotFoundError:
@@ -790,6 +740,41 @@ def own_directory(path: Path) -> Path:
     if not stat.S_ISDIR(mode):
         raise LinkedDirectory(f"{path} is a link or not a directory; the loop deletes nothing through it")
     return path
+
+
+def replace_queue(state: Path) -> None:
+    """Leave an empty regular file at <state>/queue, where 0.4.1 kept a directory of queued sessions, so 0.4.1's hooks
+    and workers find nothing to do (R3-26). A regular file there stays. Anything else is removed, a link without its
+    target, and the file is made even when that fails, with no link followed. Raises OSError when it can't be made."""
+    queue = state / "queue"
+    try:
+        if stat.S_ISREG(os.lstat(queue).st_mode):
+            return
+    except FileNotFoundError:
+        pass
+    remove_tree(queue)
+    try:
+        os.close(os.open(queue, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, PRIVATE_FILE_MODE))
+    except FileExistsError:
+        if not stat.S_ISREG(os.lstat(queue).st_mode):
+            raise
+
+
+def paused_at(state: Path) -> str | None:
+    """Return the `at` of the pause file, or None when it isn't a file that holds one."""
+    try:
+        descriptor = os.open(state / "paused", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as paused:
+            document = json.loads(paused.read(4096))
+    except (OSError, ValueError):
+        return None
+    at = document.get("at") if isinstance(document, dict) else None
+    return at if isinstance(at, str) else None
+
+
+def is_paused(state: Path) -> bool:
+    """Tell whether automatic reviews are paused: anything at <state>/paused, whatever it holds (R3-24)."""
+    return os.path.lexists(state / "paused")
 
 
 # Removing a tree
@@ -1119,9 +1104,9 @@ def log_line(state: Path, message: str) -> None:
 
 def is_own_run_log(name: str) -> bool:
     """Tell whether a file name in logs/ is one the loop makes and may delete: `<session id>.log`, `hook_end.log` or a
-    ship log, never `worker.log` or `timer.log` (R3-36)."""
+    ship log, never `worker.log` (R3-21)."""
     stem = name.removesuffix(".log")
-    return name.endswith(".log") and stem not in ("worker", "timer") and is_safe_session_id(stem)
+    return name.endswith(".log") and stem != "worker" and is_safe_session_id(stem)
 
 
 def rotate_log(logs: int, name: str) -> None:
@@ -1145,16 +1130,15 @@ def delete_old_log(logs: int, name: str, cutoff: float) -> None:
 
 
 def keep_logs_small(state: Path) -> None:
-    """Rename worker.log and timer.log to `.1` when they pass 1 MiB, and delete run logs not changed in 14 days (R3-24).
-    It acts only through the descriptor of an ordinary logs/ and on regular files the loop names (R3-36): when logs/ is
-    a link, it does nothing. A rename or deletion that fails is skipped."""
+    """Rename worker.log to `.1` when it passes 1 MiB, and delete run logs not changed in 14 days (R3-13). It acts
+    only through the descriptor of an ordinary logs/ and on regular files the loop names (R3-21): when logs/ is a
+    link, it does nothing. A rename or deletion that fails is skipped."""
     try:
         logs = os.open(state / "logs", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
         return
     try:
-        for name in ("worker.log", "timer.log"):
-            rotate_log(logs, name)
+        rotate_log(logs, "worker.log")
         cutoff = time.time() - RUN_LOG_DAYS * 24 * 3600
         for name in [name for name in os.listdir(logs) if is_own_run_log(name)]:
             delete_old_log(logs, name, cutoff)
@@ -1211,7 +1195,7 @@ def acquire_worker_lock(state: Path, what: str, started_by: str):
     """Return the open worker.lock holding an exclusive flock, its content naming the holder, or None when another
     process holds it.
 
-    `what` is `review`, `ship` or `cleanup`; `started_by` is `timer`, `session-end` or `user`. The lock lasts until
+    `what` is `review`, `ship` or `cleanup`; `started_by` is `timer` or `user`. The lock lasts until
     release_worker_lock is called or the process exits.
     """
     handle = open_lock_file(state / "worker.lock")
@@ -1226,7 +1210,7 @@ def acquire_worker_lock(state: Path, what: str, started_by: str):
 
 def name_holder(lock, what: str, started_by: str) -> None:
     """Write this process as the holder of a lock it has just taken."""
-    started_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    started_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="microseconds")
     write_lock_holder(lock, {"pid": os.getpid(), "agent_pid": None, "what": what, "started_at": started_at,
                              "started_by": started_by})
 
@@ -1281,8 +1265,9 @@ def write_lock_holder(lock, holder: dict) -> None:
 def set_agent_pid(lock, pid: int) -> None:
     """Name the headless agent in the lock file, beside the process that holds the lock."""
     lock.seek(0)
-    holder = parse_lock_holder(lock.read()) or {"pid": os.getpid(), "what": "review", "started_by": "session-end",
-                                                "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    holder = parse_lock_holder(lock.read()) or {
+        "pid": os.getpid(), "what": "review", "started_by": "user",
+        "started_at": datetime.now(timezone.utc).isoformat(timespec="microseconds")}
     write_lock_holder(lock, {**holder, "agent_pid": pid})
 
 

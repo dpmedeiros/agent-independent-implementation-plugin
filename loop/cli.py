@@ -16,7 +16,7 @@ GUIDE = PLUGIN_ROOT / "docs" / "improvement-loop.md"
 SUPPORTED_PLATFORMS = ("linux", "darwin")
 HELP_WORDS = ("-h", "--help", "help")
 HELP_FLAGS = ("-h", "--help")
-COMMAND_WORDS = ("show", "dismiss", "ship", "review")
+COMMAND_WORDS = ("show", "dismiss", "ship", "review", "pause", "resume", "timer")
 EXIT_USAGE = 2
 REVIEW_REFUSAL = ("run improve review in your own terminal; it spends tokens, and agent sessions only preview it "
                   "with --dry-run")
@@ -24,7 +24,13 @@ AGENT_REFUSALS = {
     "ship": "run `improve ship` in your own terminal; it pushes, and agent sessions must not push",
     "dismiss": "run `improve dismiss` in your own terminal; it changes the list, and agent sessions only read it",
     "review": REVIEW_REFUSAL,
+    "pause": "run improve pause in your own terminal; agent sessions only read the loop's state",
+    "resume": "run improve resume in your own terminal; agent sessions only read the loop's state",
+    "timer": "run improve timer in your own terminal; it installs or removes a background service",
 }
+AGENT_COMMANDS = {"review": "review", "auto": "review", "pause": "pause", "resume": "resume", "timer-on": "timer",
+                  "timer-off": "timer", "ship": "ship", "dismiss": "dismiss"}
+LINUX_ONLY = " Linux only for now."
 UNSUPPORTED_PLATFORM = ("improvement loop isn't supported on this platform; it supports macOS, Linux and Windows "
                         "through WSL2")
 ITEM_ID = re.compile(r"#?(\d+)")
@@ -57,6 +63,13 @@ Commands:
   improve dismiss <id> [<reason>]
                                 Take an item off the list and delete its prepared change. The
                                 reason is kept with the item.
+  improve pause                 Stop the loop's automatic reviews on this computer. A
+                                running review finishes. Commands you run yourself still
+                                work.
+  improve resume                Start it again.
+  improve timer on|off          Install or remove the background timer that does the
+                                loop's automatic work every 15 minutes. Asks first.
+                                Without it, nothing happens until you run review or ship.{linux}
   improve help                  Show this help.
 
 Options:
@@ -64,6 +77,10 @@ Options:
                      With show: print the stored item.
   --dry-run          With review: list the sessions it would review and why, and the ones
                      it skips and why. Spends nothing and changes nothing.
+  --auto             With review: run as the timer does. Does nothing while paused,
+                     without the timer, or while another run holds the lock, reviews only
+                     sessions nobody has used for two hours, and starts at most 2 reviews
+                     each time and 10 a day.
   -h, --help         Show help. Works anywhere and changes nothing.
 
 Inside a Claude Code session, improve only lists and shows items and previews reviews with
@@ -76,6 +93,7 @@ Examples:
   improve show 7                  read item 7 and its change
   improve ship                    ship every prepared fix
   improve dismiss 7 "not a real problem"
+  improve pause
 
 Exit codes:
   0  done, or nothing to do
@@ -127,7 +145,7 @@ Exit codes:
   1  A branch failed or was blocked, or the marketplace can't take a bump.
   2  Not run in your own terminal, git or gh is missing, the test sandbox
      doesn't work, or the arguments are wrong.
-  3  The background worker is running. Try again later.
+  3  Another review or ship is running. Try again later.
 
 Example:
   improve ship        Publish every ready branch.
@@ -138,8 +156,8 @@ class UsageError(Exception):
 
 
 class Request(NamedTuple):
-    """A parsed command line. `command` is help, ship-help, list, dry-run, review, show, dismiss or ship. `session` is
-    the argument of a `review`, as typed."""
+    """A parsed command line. `command` is help, ship-help, list, dry-run, review, auto, show, dismiss, ship, pause,
+    resume, timer-on or timer-off. `session` is the argument of a `review`, as typed."""
 
     command: str
     number: int | None = None
@@ -195,19 +213,38 @@ def parse_dismiss(arguments: list[str]) -> Request:
 
 
 def parse_review(arguments: list[str]) -> Request:
-    """Parse the arguments after `review`: nothing, `--dry-run` alone, or one session. Any other argument is the
-    unknown one: the first other than `--dry-run` when that is among them (the second copy when it is all there is),
-    else the first that starts with `-`, else the second. A session is checked later, against the sessions that
-    exist."""
-    if arguments == ["--dry-run"]:
-        return Request("dry-run")
+    """Parse the arguments after `review`: nothing, `--dry-run` or `--auto` alone, or one session. Any other argument
+    is the unknown one. With a flag among them, the first of `--dry-run` and `--auto` by appearance is the flag, and
+    the unknown argument is the first other one (the second copy when there is none). Without one, it is the first
+    that starts with `-`, else the second. A session is checked later, against the sessions that exist."""
+    if arguments in (["--dry-run"], ["--auto"]):
+        return Request("dry-run" if arguments == ["--dry-run"] else "auto")
     if not arguments or len(arguments) == 1 and not arguments[0].startswith("-"):
         return Request("review", session=arguments[0] if arguments else None)
-    if "--dry-run" in arguments:
-        others = [argument for argument in arguments if argument != "--dry-run"]
+    flag = next((argument for argument in arguments if argument in ("--dry-run", "--auto")), None)
+    if flag is not None:
+        others = [argument for argument in arguments if argument != flag]
         raise unknown(others[0] if others else arguments[1])
     options = [argument for argument in arguments if argument.startswith("-")]
     raise unknown(options[0] if options else arguments[1])
+
+
+def parse_timer(arguments: list[str]) -> Request:
+    """Parse the arguments after `timer`: `on` or `off`, and nothing more."""
+    if not arguments:
+        raise UsageError("improve: timer needs on or off; run `improve --help` for usage")
+    if arguments[0] not in ("on", "off"):
+        raise unknown(arguments[0])
+    if len(arguments) > 1:
+        raise unknown(arguments[1])
+    return Request(f"timer-{arguments[0]}")
+
+
+def parse_plain(command: str, arguments: list[str]) -> Request:
+    """Parse the arguments after a command that takes none."""
+    if arguments:
+        raise unknown(arguments[0])
+    return Request(command)
 
 
 def parse(arguments: list[str]) -> Request:
@@ -225,6 +262,10 @@ def parse(arguments: list[str]) -> Request:
         return parse_dismiss(arguments[1:])
     if arguments[0] == "review":
         return parse_review(arguments[1:])
+    if arguments[0] == "timer":
+        return parse_timer(arguments[1:])
+    if arguments[0] in ("pause", "resume"):
+        return parse_plain(arguments[0], arguments[1:])
     if arguments == ["ship"]:
         return Request("ship")
     unknown_at = 1 if arguments[0] in ("ship", "--json") else 0
@@ -234,7 +275,7 @@ def parse(arguments: list[str]) -> Request:
 def help_text(request: Request) -> str:
     if request.command == "ship-help":
         return SHIP_HELP
-    return HELP.format(state=state_dir().absolute(), guide=GUIDE)
+    return HELP.format(state=state_dir().absolute(), guide=GUIDE, linux=LINUX_ONLY if sys.platform == "darwin" else "")
 
 
 def gate(arguments: list[str]) -> int | None:
@@ -248,10 +289,10 @@ def gate(arguments: list[str]) -> int | None:
     if request.command in ("help", "ship-help"):
         print(help_text(request), end="")
         return 0
-    if request.command in AGENT_REFUSALS and os.environ.get("CLAUDECODE"):
-        # This prevents an agent from running ship, dismiss or a review by accident. It is not a barrier: removing the
-        # variable gets past it.
-        print(AGENT_REFUSALS[request.command], file=sys.stderr)
+    if request.command in AGENT_COMMANDS and os.environ.get("CLAUDECODE"):
+        # This prevents an agent from running ship, dismiss, a review, a pause or the timer by accident. It is not a
+        # barrier: removing the variable gets past it.
+        print(AGENT_REFUSALS[AGENT_COMMANDS[request.command]], file=sys.stderr)
         return EXIT_USAGE
     if sys.platform not in SUPPORTED_PLATFORMS:
         print(UNSUPPORTED_PLATFORM, file=sys.stderr)

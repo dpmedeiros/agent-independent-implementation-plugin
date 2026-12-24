@@ -19,7 +19,7 @@ from loop import common
 
 GIT_ENVIRONMENT = common.BOUNDED_ENVIRONMENT
 COMMIT_LIMIT = 1000
-# The whole selection, reading transcripts and asking git, gets this long (R3-21).
+# The whole selection, reading transcripts and asking git, gets this long (R3-2).
 SELECTION_SECONDS = 600
 SUBJECT_CHARACTERS = 100
 # One command may print 64 MiB and, on Linux, hold 1 GiB of private memory (R2-21).
@@ -32,14 +32,12 @@ MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", "SKILL.md")
 SEARCHED_REFS = ("--exclude=auto-improve/*", "--branches", "--tags", "--exclude=*/auto-improve/*", "--remotes")
 # Git reads a smaller `--since=@<seconds>` as something else, often as now (R2-27).
 EARLIEST_SINCE = 100000000
-# What is kept of one commit is bounded (R2-26): at most 10 Claude-Session values of 100 characters, and no address of
-# over 1,000 bytes. A character takes at most four bytes.
-MAX_SESSION_VALUES, MAX_SESSION_CHARACTERS, MAX_ADDRESS_BYTES = 10, 100, 1000
+# What is kept of one commit is bounded (R2-26): no address of over 1,000 bytes.
+MAX_ADDRESS_BYTES = 1000
 # A commit the loop made has a trailer line of its own. -G and -i fix the pattern's meaning whatever grep.* says.
 LOOP_COMMITS = ("--basic-regexp", "--regexp-ignore-case", "--grep=^Improvement-Loop:", "--grep=^Improvement-Loop-Item:",
                 "--invert-grep")
-COMMIT_FORMAT = ("--format=%H%x00%ae%x00%at%x00"
-                 "%(trailers:key=Co-authored-by,key=Claude-Session,unfold)%x00%s%x00")
+COMMIT_FORMAT = "--format=%H%x00%ae%x00%at%x00%(trailers:key=Co-authored-by,unfold)%x00%s%x00"
 FOLLOW_UP_FORMAT = "--format=%H%x00%at%x00"
 SHA = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{64}")
 # Searched in the bytes of a trailer line, so that a line of any length is never copied or decoded.
@@ -55,14 +53,12 @@ class Late(Exception):
 
 
 class Commit(NamedTuple):
-    """One commit as git printed it. `claude` says a Co-Authored-By trailer names Claude; `sessions` are the
-    Claude-Session trailers' values, lower case."""
+    """One commit as git printed it. `claude` says a Co-Authored-By trailer names Claude."""
 
     sha: str
     email: str
     authored: int
     claude: bool
-    sessions: tuple
     subject: str = ""
 
 
@@ -100,20 +96,14 @@ def whole_number(text: bytes) -> int:
 
 def parse_commit(fields: list) -> Commit:
     sha, email, authored, trailers, subject = fields
-    claude, sessions = False, []
+    claude = False
     for line in trailers.split(b"\n"):
         colon = line.find(b":", 0, 40)
-        key = line[:colon].strip().lower() if colon >= 0 else b""
-        if key == b"co-authored-by":
+        if colon >= 0 and line[:colon].strip().lower() == b"co-authored-by":
             claude = claude or CLAUDE_TRAILER.search(line, colon + 1) is not None
-        elif key == b"claude-session" and len(sessions) < MAX_SESSION_VALUES:
-            value = line[colon + 1:].strip() if len(line) <= 4 * MAX_SESSION_CHARACTERS + 50 else b""
-            text = value.decode("utf-8", "replace").lower()
-            if 0 < len(text) <= MAX_SESSION_CHARACTERS:
-                sessions.append(text)
     address = email.decode("utf-8", "replace") if len(email) <= MAX_ADDRESS_BYTES else ""
     return Commit(sha.lstrip(b"\n").decode("ascii", "replace"), address, whole_number(authored), claude,
-                  tuple(sessions), subject.decode("utf-8", "replace")[:SUBJECT_CHARACTERS])
+                  subject.decode("utf-8", "replace")[:SUBJECT_CHARACTERS])
 
 
 def parse_history(output: bytes) -> History | None:

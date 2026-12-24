@@ -1,8 +1,8 @@
-"""Deciding which sessions a review would cover, and why, without a model call (7.2, 7.4-7.6, R2-5 to R2-17).
+"""Deciding which sessions a review would cover, and why, without a model call (7.2, 7.4-7.6, R2-5 to R2-17, R3-7).
 
 `select` reads each recently active transcript (`loop.sessions`), asks git about the repos its folders are in
 (`loop.sessiongit`), and gives each session a verdict: the first reason that applies, in the order of the design's
-table. It reads state and writes nothing but `scan.json`: no lock, no migration, no worker.
+table. It reads state and writes nothing but `scan.json`: no lock and no migration.
 """
 
 from collections import Counter
@@ -14,6 +14,7 @@ from typing import NamedTuple
 
 from loop import common, config as loop_config, sessions, sessiongit, state as loop_state, transcripts
 from loop.sessiongit import COMMIT_LIMIT, Failed, Git, Hung, Repo
+from loop.state import read_starts
 
 TWO_HOURS = 2 * 3600
 MAX_PROJECT_CHARACTERS = 80
@@ -21,7 +22,7 @@ NO_INSTALL_TIME = "the loop hasn't recorded when it was installed; run improve o
 WOULD_REVIEW, FOLLOW_UP = "would review", "would review: follow-up"
 ACTIVE = " (active in the last two hours)"
 BEFORE_INSTALL = "skipped: last active before the loop was installed"
-TWICE_FAILED = "skipped: its last two reviews failed"
+TWICE_FAILED = "skipped: its last two reviews failed or were stopped"
 NOTHING_NEW = "skipped: nothing new since its review"
 NO_REPO = "skipped: no git repo found in its folders"
 NO_COMMITS = "skipped: no commits by you or the model since it started"
@@ -37,9 +38,9 @@ SCAN_NOTES = (("more_folders", f"only the first {transcripts.MAX_FOLDERS} folder
 class Work(NamedTuple):
     """What a review of a session needs: where its transcript is, its first folder, its `mode` (`review` or
     `follow-up`, None for a session that wouldn't be reviewed), the window's commits ({sha, repo, by, subject, at}),
-    the time of its last line of work, its notes in file order, how many reviews failed since the last that didn't, the
-    lines of its post-mortems and the [first, last] lines of its discussions, which the review leaves out. `selected` is
-    the UTC time the selection began, which a review records as its `run_started` (R3-40)."""
+    the time of its last line of work, its notes in file order, the lines of its post-mortems and the [first, last]
+    lines of its discussions, which the review leaves out. `selected` is the UTC time the selection began, which a
+    review records as its `run_started` (R3-6)."""
 
     session_id: str
     path: str
@@ -48,15 +49,14 @@ class Work(NamedTuple):
     commits: list
     last_work: str
     notes: list
-    failures: int
     post_mortems: list
     exclude: list
     selected: str
 
 
 class Row(NamedTuple):
-    """One listed session. `repos` holds (name, by the model, by you, by others, by other sessions) for each repo with
-    commits in the window, `left_out` the [first, last] lines of each discussion, and `notes` what a limit or git left
+    """One listed session. `repos` holds (name, by the model, by you, by others) for each repo with commits in the
+    window, `left_out` the [first, last] lines of each discussion, and `notes` what a limit or git left
     out."""
 
     short_id: str
@@ -110,11 +110,9 @@ class Session(NamedTuple):
 
 
 class Review(NamedTuple):
-    """What the notes say about a session: its last note that isn't `failed`, the failures since, and whether a
-    follow-up was done."""
+    """What the notes say about a session: its last note that isn't `failed`, and whether a follow-up was done."""
 
     last: dict | None
-    failures: int
     followed_up: bool
 
 
@@ -139,11 +137,31 @@ def read_notes(state: Path) -> dict:
 
 
 def review_of(notes: list) -> Review:
-    reviewed = [index for index, note in enumerate(notes) if not is_failed(note)]
-    last = reviewed[-1] if reviewed else -1
-    failures = sum(1 for note in notes[last + 1:] if is_failed(note))
-    followed_up = any(note.get("run") == "follow-up" and not is_failed(note) for note in notes)
-    return Review(notes[last] if reviewed else None, failures, followed_up)
+    reviewed = [note for note in notes if not is_failed(note)]
+    followed_up = any(note.get("run") == "follow-up" for note in reviewed)
+    return Review(reviewed[-1] if reviewed else None, followed_up)
+
+
+def failed_tries(starts: list, notes: list, lock_started: str | None) -> dict[str, int]:
+    """Return each session's failed tries since its last note that isn't `failed` (6.5 rule 1, R3-7): its `failed`
+    notes after it, and its starts after it that no note matches by session and `run_started`, unless the run that
+    holds the run lock may have made them: one at or after `lock_started`. Times are compared as times."""
+    noted = {(note.get("session"), transcripts.parse_time(note.get("run_started"))) for note in notes}
+    locked = transcripts.parse_time(lock_started) if lock_started else None
+    tries, since = Counter(), {}
+    for note in notes:
+        session = note.get("session")
+        if is_failed(note):
+            tries[session] += 1
+        else:
+            tries[session], since[session] = 0, reviewed_at(note)
+    for start in starts:
+        session, at = start.get("session"), transcripts.parse_time(start.get("at"))
+        began = transcripts.parse_time(start.get("run_started"))
+        matched = began is not None and (session, began) in noted
+        if at is not None and not matched and (locked is None or at < locked) and at > (since.get(session) or -1):
+            tries[session] += 1
+    return {session: count for session, count in tries.items() if count}
 
 
 def reviewed_through(note: dict) -> float | None:
@@ -196,28 +214,17 @@ def is_printed(commit: sessiongit.Commit, printed: dict) -> bool:
     return any(commit.sha[:length] in group for length, group in printed.items())
 
 
-def attribute(commit: sessiongit.Commit, session_id: str, printed: dict, email: str | None, elsewhere: dict,
-              others: set) -> str:
-    """Return `model`, `user`, `other` or `another-session` (7.4, R3-3, in this order). The model commits under the
-    user's own address, so what shows it comes first, and what ties a commit to a transcript read in this run before
-    the rest. `printed` and `elsewhere` group by length the shas this session's transcript and the other transcripts
-    printed; `others` holds those transcripts' ids in lower case."""
-    if session_id.lower() in commit.sessions:
-        return "model"
-    if any(name in others for name in commit.sessions):
-        return "another-session"
-    if is_printed(commit, printed):
-        return "model"
-    if is_printed(commit, elsewhere):
-        return "another-session"
-    if commit.claude:
+def attribute(commit: sessiongit.Commit, session_id: str, printed: dict, email: str | None) -> str:
+    """Return `model`, `user` or `other` (7.4, in this order). The model commits under the user's own address, so what
+    shows it comes first. `printed` groups by length the shas the session's transcript printed."""
+    if commit.claude or is_printed(commit, printed):
         return "model"
     return "user" if email and commit.email == email else "other"
 
 
 def counts(pairs: list) -> tuple:
-    """Return how many of the (commit, by) pairs are the model's, the user's, other people's and other sessions'."""
-    return tuple(sum(1 for _, by in pairs if by == kind) for kind in ("model", "user", "other", "another-session"))
+    """Return how many of the (commit, by) pairs are the model's, the user's and other people's."""
+    return tuple(sum(1 for _, by in pairs if by == kind) for kind in ("model", "user", "other"))
 
 
 class Selector:
@@ -231,9 +238,11 @@ class Selector:
         self.deadline = time.monotonic() + budget
         self.git = Git(common.checkout_seconds(),
                        self.deadline)
-        self.printed, self.printed_by = {}, Counter()  # The shas each transcript read printed, and how many did.
         self.notes = read_notes(state)
-        # A linked runs/ holds the loop's own runs at its target, outside the state directory (R3-37).
+        holder = common.running_holder(state)
+        flat = [note for notes in self.notes.values() for note in notes]
+        self.tries = failed_tries(read_starts(state), flat, holder["started_at"] if holder else None)
+        # A linked runs/ holds the loop's own runs at its target, outside the state directory (R3-21).
         self.own_directories = [str(each) for each in (*common.both_forms(state), *common.both_forms(state / "runs"))]
         self.keys, self.plugin, self.unidentified = None, None, []
 
@@ -272,8 +281,6 @@ class Selector:
                 unreadable.append((candidate.session_id[:8], str(error)))
                 continue
             entries[candidate.path] = entry
-            self.printed[candidate.session_id.lower()] = scan.shas
-            self.printed_by.update(set(scan.shas))
             if scan.folders and is_in(scan.folders[0], self.own_directories):
                 if candidate is named:
                     raise SessionRefused(f"session {candidate.session_id[:8]} is one of the loop's own runs")
@@ -281,12 +288,6 @@ class Selector:
             else:
                 seen.append(Seen(candidate, scan))
         return seen, unreadable, entries, loop_runs, unread
-
-    def elsewhere(self, session_id: str, scan: transcripts.Scan) -> tuple[dict, set]:
-        """Return the shas the other transcripts read printed, by length, and their ids in lower case."""
-        mine = set(scan.shas)
-        printed = [sha for sha, count in self.printed_by.items() if count > (sha in mine)]
-        return by_length(printed), set(self.printed) - {session_id.lower()}
 
     # Repos
 
@@ -337,8 +338,7 @@ class Selector:
         seen = session.seen
         session_id = seen.candidate.session_id
         printed = by_length(seen.scan.shas)
-        evidence = self.elsewhere(session_id, seen.scan)
-        labelled = {repo: self.labelled(repo, session, printed, evidence) for repo in session.repos}
+        labelled = {repo: self.labelled(repo, session, printed) for repo in session.repos}
         notes = self.notes.get(session_id, [])
         review = review_of(notes)
         lines = [(self.label_of(repo), *counts(pairs)) for repo, pairs in labelled.items() if pairs]
@@ -349,24 +349,24 @@ class Selector:
                     "at": commit.authored} for repo, pairs in labelled.items() for commit, by in pairs]
         folder = seen.scan.folders[0] if seen.scan.folders else ""
         work = Work(session_id, seen.candidate.path, folder, mode, commits, seen.scan.last_work, notes,
-                    review.failures, seen.scan.post_mortems, seen.scan.discussions,
-                    datetime.fromtimestamp(self.now, timezone.utc).isoformat())
+                    seen.scan.post_mortems, seen.scan.discussions,
+                    datetime.fromtimestamp(self.now, timezone.utc).isoformat(timespec="microseconds"))
         return Row(session_id[:8], self.project_of(session), seen.candidate.activity, verdict, lines,
                    seen.scan.post_mortems, seen.scan.discussions, self.notes_of(session, labelled, checked), work)
 
-    def labelled(self, repo: Repo, session: Session, printed: dict, evidence: tuple) -> list:
+    def labelled(self, repo: Repo, session: Session, printed: dict) -> list:
         """Return [(commit, by)] for the commits whose author date is from the session's start until now (R2-12)."""
         history = repo.history()
         email = repo.user_email() if history.commits else None
         session_id = session.seen.candidate.session_id
-        return [(commit, attribute(commit, session_id, printed, email, *evidence)) for commit in history.commits
+        return [(commit, attribute(commit, session_id, printed, email)) for commit in history.commits
                 if session.start <= commit.authored <= self.now]
 
     def verdict(self, session: Session, review: Review, labelled: dict, checked: list, named: bool) -> str:
         candidate = session.seen.candidate
         if candidate.activity < self.installed:
             return BEFORE_INSTALL
-        if review.failures >= 2 and not named:
+        if self.tries.get(candidate.session_id, 0) >= 2 and not named:
             return TWICE_FAILED
         never_reviewed = review.last is None
         new_work = never_reviewed or self.has_new_work(session.seen.scan, review.last)

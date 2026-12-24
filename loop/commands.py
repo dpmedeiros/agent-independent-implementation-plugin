@@ -5,40 +5,28 @@ commands raise the loading errors (a newer schema, a file that doesn't parse, a 
 `improve.main` to turn into an exit code.
 """
 
+from datetime import datetime, timezone
 import json
-import os
 from pathlib import Path
-import subprocess
 import sys
 import time
 
-from loop import config as loop_config, listing, reconcile, selection, state as loop_state
+from loop import (
+    common, config as loop_config, listing, reconcile, runner, selection, state as loop_state, timer,
+)
 
 NO_ITEM = "improve: no item {number}"
 EXIT_USAGE = 2
-WORKER = Path(__file__).resolve().parent / "worker.py"
-PLUGIN_ROOT = Path(__file__).resolve().parents[1]
+PAUSED_TEXT = "Paused: automatic reviews stop on this computer until improve resume. A review that is running finishes."
+RESUMED_TEXT = "Resumed: the next timer run reviews again."
+RESUMED_WITHOUT_TIMER = "Resumed. No timer is installed: run improve timer on, or review by hand with improve review."
+RESUMED_ON_MACOS = "Resumed. Automatic reviews aren't available on macOS yet; review by hand with improve review."
 
 
-def start_worker_if_queued(state: Path) -> None:
-    """Start the worker detached when sessions are queued, as the SessionEnd hook does, unless
-    IMPROVEMENT_LOOP_SPAWN=0. Sessions that ended while the run lock was held are still waiting."""
-    queue = state / "queue"
-    if os.environ.get("IMPROVEMENT_LOOP_SPAWN") == "0" or not queue.is_dir() or not any(queue.glob("*.json")):
-        return
-    subprocess.Popen(
-        [sys.executable, str(PLUGIN_ROOT / "loop" / "worker.py")],
-        start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-        close_fds=True,
-    )
-
-
-def sweep_and_start(state: Path) -> None:
-    """Delete the refs of dismissed items when the run lock is free, then start the worker for queued sessions: the
-    sweep may have turned a starting worker away. The run lock is taken only when a dismissed item still has a ref,
-    so a plain listing or a dismissal with nothing to sweep never starts a review (R1-17, R1-33)."""
-    if reconcile.sweep_if_free(state, "user") is not None:
-        start_worker_if_queued(state)
+def sweep_if_dismissed(state: Path) -> None:
+    """Delete the refs of dismissed items when the run lock is free. The lock is taken only when a dismissed item still
+    has a ref, so a plain listing or a dismissal with nothing to sweep never waits for a review (R1-17, R1-33)."""
+    reconcile.sweep_if_free(state, "user")
 
 
 def status_of(loaded: loop_state.Loaded) -> dict:
@@ -57,7 +45,7 @@ def list_items(state: Path, as_json: bool) -> int:
     loaded = reconcile.refresh(state)
     warn_if_published_unreadable(loaded)
     if loaded.dismissed_refs:
-        sweep_and_start(state)
+        sweep_if_dismissed(state)
     status = status_of(loaded)
     print(json.dumps(status, indent=2) if as_json else listing.listing(loaded, status), end="\n" if as_json else "")
     return 0
@@ -95,7 +83,7 @@ def dismiss_item(state: Path, number: int, reason: str | None) -> int:
         message += f"; its pull request is still open: {pull_request['url']}"
     print(loop_state.sanitize(message))
     if reconcile.has_dismissed_refs(state):
-        sweep_and_start(state)
+        sweep_if_dismissed(state)
     return 0
 
 
@@ -114,15 +102,77 @@ def print_text(text: str) -> None:
 
 
 def dry_run(state: Path) -> int:
-    """List the sessions a review would cover, and why (R2-2). Reads state and the transcripts; writes nothing but
-    scan.json, and takes no lock. Refuses, as other commands do, a configuration or state this version can't use."""
-    settings = loop_config.load(state)
-    if settings is None:
-        raise loop_config.ConfigError(loop_state.NOT_CONFIGURED)
+    """List the sessions a review would cover, and why (R2-2), then what automatic reviews do (R3-3). Reads state and
+    the transcripts; writes nothing but scan.json, and takes no lock. Refuses, as other commands do, a configuration
+    or state this version can't use."""
+    settings = require_configured(state)
     loop_state.read_document(state)
-    found = selection.select(state, settings, time.time())
+    now = time.time()
+    found = selection.select(state, settings, now)
     if found.cache_problem:
         print(loop_state.sanitize(f"improve: couldn't save scan.json ({found.cache_problem}); "
                                   "the next run reads the transcripts again"), file=sys.stderr)
-    print_text(listing.dry_run(found))
+    print_text(listing.dry_run(found, runner.preview_line(state, now)))
+    return 0
+
+
+def require_configured(state: Path) -> dict:
+    """Return the configuration. Raises ConfigError when the loop isn't installed or its config can't be used."""
+    settings = loop_config.load(state)
+    if settings is None:
+        raise loop_config.ConfigError(loop_state.NOT_CONFIGURED)
+    return settings
+
+
+# pause and resume (R3-24)
+
+
+def rewrite_status(state: Path) -> None:
+    """Write status.json again, so its `paused` follows the file. When that fails, the pause or resume has still
+    happened: say so on stderr."""
+    try:
+        with loop_state.transaction(state) as loaded:
+            reconcile.apply(loaded)
+    except (loop_state.NewerStateError, loop_state.StateFileError, loop_config.ConfigError, OSError) as error:
+        print(loop_state.sanitize(f"improve: couldn't update status.json: {error}"), file=sys.stderr)
+
+
+def pause(state: Path) -> int:
+    """Pause automatic reviews: write the pause file, unless there is one."""
+    require_configured(state)
+    path = state / "paused"
+    if common.is_paused(state):
+        since = common.paused_at(state)
+        print(f"Already paused since {loop_state.local_time(since)}." if since else "Already paused.")
+        return 0
+    stamp = datetime.now(timezone.utc).isoformat()
+    try:
+        common.write_atomically(path, json.dumps({"at": stamp, "via": "terminal"}))
+    except OSError as error:
+        print(loop_state.sanitize(f"improve: couldn't pause: {error}"), file=sys.stderr)
+        return 1
+    rewrite_status(state)
+    print(PAUSED_TEXT)
+    return 0
+
+
+def resume_text() -> str:
+    if timer.is_on(timer.home_directory()):
+        return RESUMED_TEXT
+    return RESUMED_ON_MACOS if timer.is_macos() else RESUMED_WITHOUT_TIMER
+
+
+def resume(state: Path) -> int:
+    """Resume automatic reviews: delete the pause file, when there is one."""
+    require_configured(state)
+    if not common.is_paused(state):
+        print("Not paused.")
+        return 0
+    try:
+        (state / "paused").unlink()
+    except OSError as error:
+        print(loop_state.sanitize(f"improve: couldn't resume: {error}"), file=sys.stderr)
+        return 1
+    rewrite_status(state)
+    print(resume_text())
     return 0

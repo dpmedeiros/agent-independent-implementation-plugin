@@ -1,12 +1,12 @@
-"""The two ways sessions are reviewed: `improve review` by hand, and the queue drain that `SessionEnd` starts (R3-14).
+"""The ways sessions are reviewed: `improve review` by hand, `improve review <session>` and `improve review --auto`,
+which the timer runs (R3-5 to R3-10).
 
-Both take the run lock, keep the logs small, record a run that was killed, load state and sweep. `review` then selects
-the sessions to review (`loop.selection`); the drain takes the queued files oldest first and finds each file's session
-as `review <session>` would. One review (R3-15) is the same on both paths: `review_one`. `improve.py` calls
-`review_command`, and `worker.py` calls `queue_main`. Everything a run uses is imported at the top, so a plugin update
-during a run can't break a later import (R3-14 step 0).
+All three take the run lock, keep the logs small, load state and sweep. Then they select the sessions to review
+(`loop.selection`) and review each one (R3-6): `review_one`. `improve.py` calls `review_command` and `auto_command`.
+Everything a run uses is imported at the top, so a plugin update during a run can't break a later import (R3-5 step 0).
 """
 
+from datetime import datetime
 from functools import partial
 import json
 import os
@@ -16,38 +16,39 @@ import secrets
 import shutil
 import signal
 import sys
-import tempfile
 import time
 import traceback
 from typing import NamedTuple
 
 from loop import (
-    commands, common, config as loop_config, listing, reconcile, refs, review, selection, sessions,
-    state as loop_state, worker,
+    common, config as loop_config, listing, reconcile, refs, review, selection, sessions,
+    state as loop_state, timer, transcripts, worker,
 )
 
 MIN_FREE_BYTES = 2147483648
 GIB = 1024 ** 3
 EXPIRING_SECONDS = 6 * 24 * 3600
+FAILING_SECONDS = 24 * 3600
+IDLE_SECONDS = selection.TWO_HOURS
+REVIEWS_PER_RUN, REVIEWS_PER_DAY = 2, 10
 SESSION_ARGUMENT = re.compile(
     r"[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 STATE_ERRORS = (loop_state.NewerStateError, loop_state.StateFileError, loop_config.ConfigError)
 EXIT_FAILED, EXIT_USAGE, EXIT_LOCK_HELD = 1, 2, 3
 PUBLISHED_UNREADABLE = ("published.json does not parse, so the loop can't tell which fixes were published; fix or "
                         "move it away (R1-39)")
+AUTO_PREFIX = "improve review --auto: "
+TIME_FORMAT = "%Y-%m-%d %H:%M"
+# What the user is told when automatic reviews wait for something they can act on (R3-25).
+DAY_REASON = f"today's {REVIEWS_PER_DAY} automatic reviews have started"
+FAILING_REASON = ("the last 2 reviews failed, so automatic reviews start again at {end} or when a review you run "
+                  "succeeds")
+DISK_REASON = "reviews need 2 GiB free in {state}"
+TOOLS_REASON = ("the timer can't find the tools reviews need; run improve review to see which, then improve timer on "
+                "from a shell where they work")
 # What came of one review.
-DONE, FAILED, UNAPPLIED, UNRECORDED, NO_LOG, NO_ACTIVE_RUN, STOPPED = (
-    "done", "failed", "unapplied", "unrecorded", "no log", "no active run", "stopped")
-# What becomes of a queued file.
-DELETE, FAIL, KEEP = "delete", "fail", "keep"
-SIGTERM_CAUSE = "stopped by SIGTERM"
-
-
-class Unrecorded(OSError):
-    """A killed run's note couldn't be appended (R3-16)."""
-
-    def __init__(self, session_id: str, error: OSError):
-        super().__init__(f"couldn't record the interrupted review of {session_id[:8]}: {error}")
+DONE, FAILED, UNAPPLIED, UNRECORDED, NO_LOG, NO_START, STOPPED = (
+    "done", "failed", "unapplied", "unrecorded", "no log", "no start", "stopped")
 
 
 class Result(NamedTuple):
@@ -62,36 +63,74 @@ class Result(NamedTuple):
 
 
 class Context(NamedTuple):
-    """What a run holds: the state directory, the configuration, the run lock, in `refreshed` what came of the refresh
-    of each repo this run has made one for, and in `stops` one entry for each review a signal stopped (R3-43)."""
+    """What a run holds: the state directory, the configuration, the run lock, whether the timer started it, and the
+    repos whose checkout couldn't be read, which later reviews of the run leave out (R3-19)."""
 
     state: Path
     config: dict
     lock: object
-    refreshed: dict
-    stops: list
+    auto: bool
+    unreadable: dict
 
 
 class Tally:
-    """What `review` has done so far: sessions started and failed, the exit code, and whether a signal stopped the run
-    or the closing line is to be left out."""
+    """What a run has done so far: sessions started and failed, the exit code, and whether a signal stopped it or the
+    closing line is to be left out."""
 
     def __init__(self) -> None:
         self.started = self.failures = self.code = 0
-        self.stopped = self.summarize_is_off = False
+        self.stopped = self.summarize_is_off = self.tools_checked = False
+
+
+class Done(NamedTuple):
+    """How a run ended: its exit code, whether a signal stopped it, how many qualifying sessions it left waiting and
+    the reason the user can act on, if there is one."""
+
+    code: int
+    stopped: bool = False
+    waiting: int = 0
+    reason: str | None = None
+
+
+class Held(NamedTuple):
+    """Why `--auto` starts no more reviews: the reason to tell the user (None when there is nothing to do) and the
+    exit code."""
+
+    reason: str | None = None
+    code: int = 0
 
 
 # Before a run
 
 
 def order(activities: dict[str, float], now: float) -> list[str]:
-    """Return the session ids in review order (R3-11): those last active six days ago or more first, oldest first, as
+    """Return the session ids in review order (R3-3): those last active six days ago or more first, oldest first, as
     they are about to leave the seven-day window; then the rest, newest first. Ties go by id."""
     expiring = sorted((name for name, at in activities.items() if now - at >= EXPIRING_SECONDS),
                       key=lambda name: (activities[name], name))
     rest = sorted((name for name, at in activities.items() if now - at < EXPIRING_SECONDS),
                   key=lambda name: (-activities[name], name))
     return expiring + rest
+
+
+def started_today(starts: list[dict], now: float) -> int:
+    """Count the starts that fall on the local calendar day of `now` (R3-3)."""
+    today = datetime.fromtimestamp(now).date()
+    moments = (transcripts.parse_time(start.get("at")) for start in starts)
+    return sum(1 for moment in moments if moment is not None and datetime.fromtimestamp(moment).date() == today)
+
+
+def failing(notes: list[dict], now: float) -> str | None:
+    """Return the local time at which R3-9's pause ends, or None when it doesn't apply: the last two notes of reviews
+    and follow-ups failed or weren't applied, name different sessions, and the later is less than 24 hours old."""
+    last = [note for note in notes if note.get("run") in ("review", "follow-up")][-2:]
+    unsuccessful = [note for note in last if note.get("verdict") == "failed" or "unapplied" in note]
+    if len(unsuccessful) < 2 or last[0].get("session") == last[1].get("session"):
+        return None
+    times = [transcripts.parse_time(note.get("at")) for note in last]
+    if None in times or max(times) + FAILING_SECONDS <= now:
+        return None
+    return datetime.fromtimestamp(max(times) + FAILING_SECONDS).strftime(TIME_FORMAT)
 
 
 def tools_problem() -> str | None:
@@ -105,7 +144,7 @@ def tools_problem() -> str | None:
 
 
 def disk_problem(state: Path) -> str | None:
-    """Return the line that says the disk is too full for a review (R3-20), or None."""
+    """Return the line that says the disk is too full for a review (R3-10), or None."""
     free = shutil.disk_usage(state).free
     if free >= common.seconds_from_environment("IMPROVEMENT_LOOP_MIN_FREE", MIN_FREE_BYTES):
         return None
@@ -113,13 +152,14 @@ def disk_problem(state: Path) -> str | None:
 
 
 def prepare_state(state: Path) -> None:
-    """Create logs/, notes.jsonl and runs/ readable only by the user, and remove what a crashed run left in an ordinary
-    runs/ and its staging refs. What can't be removed is logged and left, and no run uses it (R1-66).
+    """Keep the logs small, create logs/, notes.jsonl and runs/ readable only by the user, and remove what a crashed run
+    left in an ordinary runs/ and its staging refs. What can't be removed is logged and left, and no run uses it
+    (R1-66).
 
     Holding worker.lock means no agent is running, because each agent holds the lock until it exits. A link in place of
     runs/, which a user may point at another disk, is used and never emptied, since what it leads to may hold files the
-    loop never made (R1-81). One that leads to no directory raises NotADirectoryError, which ends the run with the
-    queue untouched, since the disk may only be unplugged. A notes.jsonl that can't be made fails at the first append.
+    loop never made (R1-81). One that leads to no directory raises NotADirectoryError, which ends the run. A notes.jsonl
+    that can't be made fails at the first append.
     """
     common.keep_logs_small(state)
     common.make_private_directory(state / "logs")
@@ -150,50 +190,9 @@ def delete_stale_staging(state: Path) -> None:
         refs.delete_staging(repo.path)
 
 
-def read_active_run(state: Path) -> dict | None:
-    """Return active_run.json's content, None when there is no file, and {} when it can't be used: it doesn't parse, or
-    names a session that isn't a safe id, a start that isn't text or a run that isn't a review."""
-    try:
-        text = (state / "active_run.json").read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
-    except (OSError, UnicodeDecodeError):
-        return {}
-    parsed = worker.parse_lines(text)
-    active = parsed[0] if parsed else None
-    usable = (isinstance(active, dict) and common.is_safe_session_id(active.get("session"))
-              and isinstance(active.get("run_started"), str) and active.get("run") in ("review", "follow-up"))
-    return active if usable else {}
-
-
-def recover_interrupted(state: Path) -> None:
-    """Record a review that was killed, from the active_run.json it left (R3-16), and remove the file. Raises
-    `Unrecorded`, an OSError, when the note can't be appended; the file stays."""
-    active = read_active_run(state)
-    if active is None:
-        return
-    if not active:
-        (state / "active_run.json").unlink(missing_ok=True)
-        common.log_line(state, "active_run.json couldn't be read; removed")
-        return
-    known = [note for note in worker.json_lines(state / "notes.jsonl") if isinstance(note, dict)
-             and (note.get("session"), note.get("run_started")) == (active["session"], active["run_started"])]
-    if not known:
-        note = worker.failed_note(active["session"], "interrupted", active["run_started"], active["run"])
-        append_interrupted(state, note)
-    (state / "active_run.json").unlink(missing_ok=True)
-
-
-def append_interrupted(state: Path, note: dict) -> None:
-    try:
-        worker.append_note(state, note)
-    except OSError as error:
-        raise Unrecorded(note["session"], error) from error
-
-
 def current_config(state: Path) -> dict:
-    """Read config.toml again, under the lock (R3-42): the run uses this copy. Raises ConfigError when it is gone or
-    can't be used."""
+    """Read config.toml again, under the lock (R3-5 step 3): the run uses this copy. Raises ConfigError when it is gone
+    or can't be used."""
     config = loop_config.load(state)
     if config is None:
         raise loop_config.ConfigError(loop_state.NOT_CONFIGURED)
@@ -211,9 +210,9 @@ def load_state(state: Path) -> bool:
 # One review
 
 
-def review_one(context: Context, row: selection.Row, queued_at: str | None) -> Result:
-    """Review one session (R3-15). `queued_at` is the queue file's time, or None for a session nobody queued. An
-    `OSError` the review raises before its note is recorded fails it like any other failure (R3-41)."""
+def review_one(context: Context, row: selection.Row) -> Result:
+    """Review one session (R3-6). An `OSError` the review raises before its note is recorded fails it like any other
+    failure."""
     work, state = row.work, context.state
     log_path = state / "logs" / f"{work.session_id}.log"
     try:
@@ -222,10 +221,10 @@ def review_one(context: Context, row: selection.Row, queued_at: str | None) -> R
         return Result(NO_LOG, error=f"couldn't open its log {log_path}: {error}")
     with log:
         try:
-            return run_in_directory(context, row, queued_at, log)
+            return run_in_directory(context, row, log)
         except OSError as error:
             write_traceback(log)
-            return failed_result(state, work, f"couldn't run the review: {error}", work.selected)
+            return failed_result(state, work, f"couldn't run the review: {error}")
 
 
 def write_traceback(log) -> None:
@@ -237,44 +236,38 @@ def write_traceback(log) -> None:
         pass
 
 
-def run_in_directory(context: Context, row: selection.Row, queued_at: str | None, log) -> Result:
+def run_in_directory(context: Context, row: selection.Row, log) -> Result:
     state = context.state
     run_dir = worker.make_run_directory(state, worker.run_name(row.work.session_id))
     try:
-        return run_review(context, row, queued_at, log, run_dir)
+        return run_review(context, row, log, run_dir)
     finally:
         worker.remove_run_directory(state, run_dir)
 
 
-def run_review(context: Context, row: selection.Row, queued_at: str | None, log, run_dir: Path) -> Result:
+def run_review(context: Context, row: selection.Row, log, run_dir: Path) -> Result:
     state, work = context.state, row.work
-    run_started = work.selected
-    workspace = worker.prepare_clones(context.config, state, run_dir, context.refreshed)
+    workspace = worker.prepare_clones(context.config, state, run_dir, context.unreadable)
     data = review_input(context, work, run_dir, workspace)
     lines = input_notes(workspace, data)
+    prompt = worker.build_prompt(worker.write_input(run_dir, data))
     try:
-        prompt = worker.build_prompt(data)
-    except worker.InputTooLarge:
-        return failed_result(state, work, "input too large", run_started, lines)
-    active = state / "active_run.json"
-    try:
-        write_active_run(active, work, run_started)
+        record_start(state, work)
     except OSError as error:
-        return Result(NO_ACTIVE_RUN, error=f"couldn't record the run in {active}: {error}")
+        return Result(NO_START, error=f"couldn't record the start in {state / 'starts.jsonl'}: {error}")
     try:
         code, timed_out = start_agent(context, prompt, run_dir, log)
     except worker.Stopped as stopped:
-        return stopped_result(state, work, stopped, run_started)
-    note = worker.select_note(run_dir / "note.jsonl", work.session_id, run_started)
+        return Result(STOPPED, error=str(stopped))
+    note = worker.select_note(run_dir / "note.jsonl", work.session_id, work.selected)
     if note["verdict"] == "failed":
-        return failed_result(state, work, note["cause"], run_started, lines)
+        return failed_result(state, work, note["cause"], lines)
     lines = (*agent_notes(code, timed_out), *lines)
-    note = kept_note(note, work, data)
-    return apply_result(state, row, workspace, note, queued_at or run_started, lines)
+    return apply_result(state, row, workspace, kept_note(note, work, data), lines)
 
 
 def review_input(context: Context, work: selection.Work, run_dir: Path, workspace: worker.Workspace) -> dict:
-    """Return R3-22's input for the session."""
+    """Return R3-12's input for the session."""
     state, config = context.state, context.config
     keys = [repo.key for repo in loop_config.repos(loop_config.with_defaults(config))]
     fixed = {
@@ -282,8 +275,7 @@ def review_input(context: Context, work: selection.Work, run_dir: Path, workspac
         "notes_path": str(run_dir / "note.jsonl"), "notes_history": str(state / "notes.jsonl"),
         "repos": [str(clone) for clone in workspace.clones],
         "user_repos": [str(repo.path) for repo in workspace.user_repos], "marketplace": config.get("marketplace"),
-        "plugin_root": str(worker.PLUGIN_ROOT), "stale_refs": [key for key, _ in workspace.stale],
-        "post_mortem": work.post_mortems, "exclude": work.exclude,
+        "plugin_root": str(worker.PLUGIN_ROOT), "post_mortem": work.post_mortems, "exclude": work.exclude,
     }
     document = loop_state.read_document(state) or {"items": {}}
     return worker.build_input(fixed, work.commits, work.notes, document, keys)
@@ -291,8 +283,7 @@ def review_input(context: Context, work: selection.Work, run_dir: Path, workspac
 
 def input_notes(workspace: worker.Workspace, data: dict) -> tuple:
     """Return what `review` says about the repos and the input of this review, as `note:` texts."""
-    lines = [f"couldn't fetch {key}; reviewing against its refs from {since}" for key, since in workspace.stale]
-    lines += workspace.problems
+    lines = list(workspace.problems)
     left = data["left_out"]
     if any(left.values()):
         lines.append(f"{plural(left['commits'], 'commit')}, {plural(left['open_items'], 'item')} and "
@@ -300,9 +291,12 @@ def input_notes(workspace: worker.Workspace, data: dict) -> tuple:
     return tuple(lines)
 
 
-def write_active_run(path: Path, work: selection.Work, run_started: str) -> None:
-    run = {"session": work.session_id, "run": work.mode, "run_started": run_started, "pid": os.getpid()}
-    common.write_atomically(path, json.dumps(run))
+def record_start(state: Path, work: selection.Work) -> None:
+    """Append the start to starts.jsonl in one write that begins with a newline, so a line a power loss cut short ends
+    there (R3-7)."""
+    start = {"session": work.session_id, "run_started": work.selected, "at": worker.now_utc()}
+    with common.open_private_append(state / "starts.jsonl") as starts:
+        starts.write("\n" + json.dumps(start))
 
 
 def start_agent(context: Context, prompt: str, run_dir: Path, log) -> tuple[int | None, bool]:
@@ -332,21 +326,13 @@ def no_apply(_note: dict) -> None:
     """The `apply` of a note that changes nothing."""
 
 
-def failed_result(state: Path, work: selection.Work, cause: str, run_started: str, lines: tuple = ()) -> Result:
-    """Append a failed note, which also removes active_run.json, and return the result."""
-    note = worker.failed_note(work.session_id, cause, run_started, work.mode)
+def failed_result(state: Path, work: selection.Work, cause: str, lines: tuple = ()) -> Result:
+    """Append a failed note and return the result."""
+    note = worker.failed_note(work.session_id, cause, work.selected, work.mode)
     try:
         return Result(FAILED, worker.finish_review(state, note, no_apply), lines=lines)
     except OSError as error:
         return Result(UNRECORDED, error=str(error))
-
-
-def stopped_result(state: Path, work: selection.Work, stopped: worker.Stopped, run_started: str) -> Result:
-    """Settle a review a signal stopped while `claude` ran (R3-17): SIGTERM leaves a failed note, the others none."""
-    if stopped.number == signal.SIGTERM:
-        return failed_result(state, work, SIGTERM_CAUSE, run_started)
-    (state / "active_run.json").unlink(missing_ok=True)
-    return Result(STOPPED)
 
 
 def apply_note(
@@ -355,9 +341,8 @@ def apply_note(
     touched.extend(worker.apply_review(state, note, workspace, session, secrets.token_hex(6)))
 
 
-def apply_result(state: Path, row: selection.Row, workspace: worker.Workspace, note: dict, queued_at: str,
-                 lines: tuple) -> Result:
-    session = review.SessionInfo(row.work.session_id, row.project, review.utc_date(queued_at))
+def apply_result(state: Path, row: selection.Row, workspace: worker.Workspace, note: dict, lines: tuple) -> Result:
+    session = review.SessionInfo(row.work.session_id, row.project, review.utc_date(row.work.selected))
     touched = []
     try:
         note = worker.finish_review(state, note, partial(apply_note, state, workspace, session, touched))
@@ -366,11 +351,31 @@ def apply_result(state: Path, row: selection.Row, workspace: worker.Workspace, n
     return Result(UNAPPLIED if "unapplied" in note else DONE, note, tuple(touched), lines)
 
 
-# improve review
+# Telling the user
 
 
 def say(text: str, stream=None) -> None:
     print(loop_state.sanitize(text), file=stream or sys.stdout, flush=True)
+
+
+def show(context: Context, text: str) -> None:
+    """Print a line of `review`'s output. `--auto` prints nothing on stdout."""
+    if not context.auto:
+        say(text)
+
+
+def refuse(context: Context, text: str) -> None:
+    """Report a failure: `review` prints it on stderr, `--auto` as a line `improve review --auto: <text>`, also in
+    worker.log."""
+    if not context.auto:
+        say(text, sys.stderr)
+        return
+    line = loop_state.sanitize(text)
+    try:
+        common.log_line(context.state, line)
+    except OSError:
+        pass
+    print(f"{AUTO_PREFIX}{line}", file=sys.stderr, flush=True)
 
 
 def plural(count: int, noun: str) -> str:
@@ -395,6 +400,9 @@ def failed_text(state: Path, work: selection.Work, result: Result) -> str:
     return f"failed: {result.note['cause']}; see {state}/logs/{work.session_id}.log"
 
 
+# improve review
+
+
 def review_command(state: Path, argument: str | None) -> int:
     """`improve review` and `improve review <session>`. Raises the errors of a state or configuration that can't be
     used, for `improve.main` to print."""
@@ -409,93 +417,187 @@ def review_command(state: Path, argument: str | None) -> int:
     if lock is None:
         say(listing.held_text(state), sys.stderr)
         return EXIT_LOCK_HELD
+    return run_under_lock(Context(state, {}, lock, False, {}), argument)
+
+
+def auto_command(state: Path) -> int:
+    """`improve review --auto`, which the timer runs: it reviews the sessions nobody has used for two hours, within
+    R3-3's limits (R3-5). Nothing is printed on stdout, and each failure is one line on stderr and in worker.log."""
+    if common.is_paused(state) or not timer.is_on(timer.home_directory()):
+        return 0
     try:
-        code, stopped = locked_review(Context(state, {}, lock, {}, []), argument)
-        reconcile.sweep(state)
-    finally:
-        common.release_worker_lock(lock)
-    if reconcile.has_dismissed_refs(state):
-        reconcile.sweep_if_free(state, "user")
-    if code in (0, EXIT_FAILED) and not stopped:
-        commands.start_worker_if_queued(state)
-    return code
+        lock = common.acquire_worker_lock(state, "review", "timer")
+    except OSError as error:
+        return fail_auto(state, f"can't open {state / 'worker.lock'}: {error}")
+    if lock is None:
+        return 0
+    try:
+        return run_under_lock(Context(state, {}, lock, True, {}), None)
+    except loop_state.NewerStateError as error:
+        common.log_line(state, str(error))
+        return 0
+    except (loop_state.StateFileError, loop_config.ConfigError, OSError) as error:
+        return fail_auto(state, str(error))
 
 
-def locked_review(context: Context, argument: str | None) -> tuple[int, bool]:
-    """Steps 2 to 6 of R3-14 under the lock. Return the exit code and whether a signal stopped the run."""
+def fail_auto(state: Path, text: str) -> int:
+    refuse(Context(state, {}, None, True, {}), text)
+    return EXIT_FAILED
+
+
+def run_under_lock(context: Context, argument: str | None) -> int:
+    """Steps 2 to 6 of R3-5, then release the lock and sweep once more when a dismissed item still has a ref."""
     state = context.state
     try:
-        prepare_state(state)
-        recover_interrupted(state)
-    except Unrecorded as error:
-        say(f"improve: {error}", sys.stderr)
-        return EXIT_FAILED, False
+        done = locked_run(context, argument)
+        reconcile.sweep(state)
+    finally:
+        common.release_worker_lock(context.lock)
+    if reconcile.has_dismissed_refs(state):
+        reconcile.sweep_if_free(state, "timer" if context.auto else "user")
+    return done.code
+
+
+def locked_run(context: Context, argument: str | None) -> Done:
+    state = context.state
+    prepare_state(state)
     if not load_state(state):
-        say(f"improve: {state / 'published.json'} does not parse; fix or move it away", sys.stderr)
-        return EXIT_USAGE, False
+        refuse(context, f"improve: {state / 'published.json'} does not parse; fix or move it away")
+        return Done(EXIT_FAILED if context.auto else EXIT_USAGE)
     reconcile.sweep(state)
     context = context._replace(config=current_config(state))
     try:
         found = selection.select(state, context.config, time.time(), only=argument)
     except selection.SessionRefused as refused:
         say(f"improve: {refused}", sys.stderr)
-        return refused.code, False
-    return review_found(context, found, argument)
+        return Done(refused.code)
+    done = review_found(context, found, argument)
+    if context.auto or (argument is None and not done.stopped):
+        write_last_run(state, found, done)
+    return done
 
 
-def review_found(context: Context, found: selection.Selection, argument: str | None) -> tuple[int, bool]:
+def write_last_run(state: Path, found: selection.Selection, done: Done) -> None:
+    """Record what the run left in state.json's `last_run`, for `improve`, status.json and the SessionStart message
+    (R3-25)."""
+    last = {"at": loop_state.now_text(), "unreadable": len(found.unreadable), "not_read": found.unread,
+            "waiting": done.waiting, "reason": done.reason}
+    try:
+        with loop_state.transaction(state) as loaded:
+            reconcile.apply(loaded)
+            loaded.document["last_run"] = last
+    except (*STATE_ERRORS, OSError) as error:
+        common.log_line(state, f"couldn't record the last run: {error}")
+
+
+def review_found(context: Context, found: selection.Selection, argument: str | None) -> Done:
+    now = time.time()
     rows = {row.work.session_id: row for row in found.rows if row.work.mode is not None}
+    if context.auto:
+        rows = {name: row for name, row in rows.items() if now - row.activity >= IDLE_SECONDS}
     if found.unread:
-        say(listing.unread_line(found.unread))
+        show(context, listing.unread_line(found.unread))
     if not rows:
-        say(f"nothing new to review in {found.rows[0].short_id}" if argument is not None else
-            "Nothing to review. improve review --dry-run says why for each session.")
-        return 0, False
-    problem = tools_problem()
-    if problem:
-        say(problem, sys.stderr)
-        return EXIT_USAGE, False
-    ordered = order({name: row.activity for name, row in rows.items()}, time.time())
-    say(f"Reviewing {plural(len(ordered), 'session')}; Ctrl+C stops.")
+        show(context, f"nothing new to review in {found.rows[0].short_id}" if argument is not None else
+             "Nothing to review. improve review --dry-run says why for each session.")
+        return Done(0)
+    ordered = order({name: row.activity for name, row in rows.items()}, now)
+    if not context.auto:
+        problem = tools_problem()
+        if problem:
+            refuse(context, problem)
+            return Done(EXIT_USAGE)
+    show(context, f"Reviewing {plural(len(ordered), 'session')}; Ctrl+C stops.")
     return review_rows(context, [rows[name] for name in ordered])
 
 
-def review_rows(context: Context, rows: list) -> tuple[int, bool]:
+def review_rows(context: Context, rows: list) -> Done:
     tally = Tally()
-    for row in rows:
+    for position, row in enumerate(rows):
+        held = hold_back(context, tally) if context.auto else None
+        if held is not None:
+            return Done(held.code or tally.code, tally.stopped, len(rows) - position if held.reason else 0,
+                        held.reason)
+        if context.auto and used_since(row):
+            continue
         if not review_row(context, row, tally):
             break
     if not tally.summarize_is_off:
-        say(f"Reviewed {plural(tally.started, 'session')}" + (f"; {tally.failures} failed." if tally.failures else "."))
-    return tally.code, tally.stopped
+        show(context, f"Reviewed {plural(tally.started, 'session')}" + (
+            f"; {tally.failures} failed." if tally.failures else "."))
+    return Done(tally.code, tally.stopped)
+
+
+def hold_back(context: Context, tally: Tally) -> Held | None:
+    """Tell whether `--auto` starts no more reviews, before each one (R3-5 steps 4 and 5): while paused or after
+    `timer off`, at the run's and the day's limits, after two sessions' failed reviews, without the tools or the disk
+    space. Return None when it may start one."""
+    state = context.state
+    if common.is_paused(state) or not timer.is_on(timer.home_directory()) or tally.started >= REVIEWS_PER_RUN:
+        return Held()
+    if started_today(loop_state.read_starts(state), time.time()) >= REVIEWS_PER_DAY:
+        return Held(DAY_REASON)
+    end = failing(loop_state.common_notes(state), time.time())
+    if end is not None:
+        return Held(FAILING_REASON.format(end=end))
+    return unready(context, tally)
+
+
+def unready(context: Context, tally: Tally) -> Held | None:
+    """Return why a review can't start for want of tools or disk, after saying so; None when it can."""
+    problem = None if tally.tools_checked else tools_problem()
+    tally.tools_checked = True
+    if problem:
+        refuse(context, problem)
+        return Held(TOOLS_REASON, EXIT_FAILED)
+    problem = disk_problem(context.state)
+    if problem:
+        refuse(context, problem)
+        return Held(DISK_REASON.format(state=context.state), EXIT_FAILED)
+    return None
+
+
+def used_since(row: selection.Row) -> bool:
+    """Tell whether a session's files changed within two hours: a review that ran meanwhile can last an hour, and the
+    session may have been used again. A session that can't be read again is left for a later run too."""
+    path = row.work.path
+    try:
+        activity = sessions.activity_of(os.stat(path), os.path.dirname(path), os.path.basename(path))
+    except OSError:
+        return True
+    return time.time() - activity < IDLE_SECONDS
 
 
 def review_row(context: Context, row: selection.Row, tally: Tally) -> bool:
     """Review one session and say how it went. Return whether the run goes on."""
     state, work, short = context.state, row.work, row.short_id
-    problem = disk_problem(state)
-    if problem:
-        say(problem, sys.stderr)
-        tally.code = EXIT_FAILED
-        return False
-    say(f"{short}  {row.project}  {listing.activity_text(row.activity)}  reviewing"
-        + (" (follow-up)" if work.mode == "follow-up" else ""))
+    if not context.auto:
+        problem = disk_problem(state)
+        if problem:
+            refuse(context, problem)
+            tally.code = EXIT_FAILED
+            return False
+    show(context, f"{short}  {row.project}  {listing.activity_text(row.activity)}  reviewing"
+         + (" (follow-up)" if work.mode == "follow-up" else ""))
     tally.started += 1
     try:
-        result = review_one(context, row, None)
+        result = review_one(context, row)
     except KeyboardInterrupt:
-        return stop_review(short, tally)
+        result = Result(STOPPED, error=signal.Signals(signal.SIGINT).name)
     if result.kind == STOPPED:
-        return stop_review(short, tally)
-    if result.kind == NO_ACTIVE_RUN:
-        say(f"improve: {result.error}", sys.stderr)
+        return stop_review(context, short, result, tally)
+    if result.kind == NO_START:
+        refuse(context, f"improve: {result.error}")
         tally.code, tally.summarize_is_off = EXIT_FAILED, True
         return False
     return report_result(context, row, result, tally)
 
 
-def stop_review(short: str, tally: Tally) -> bool:
-    say(f"stopped; {short} wasn't reviewed")
+def stop_review(context: Context, short: str, result: Result, tally: Tally) -> bool:
+    if context.auto:
+        refuse(context, f"stopped by {result.error}; {short} wasn't reviewed")
+    else:
+        show(context, f"stopped; {short} wasn't reviewed")
     tally.code, tally.stopped, tally.summarize_is_off = EXIT_FAILED, True, True
     return False
 
@@ -504,287 +606,39 @@ def report_result(context: Context, row: selection.Row, result: Result, tally: T
     """Print a finished review's lines. Return whether the run goes on."""
     state, short = context.state, row.short_id
     for text in (*row.notes, *result.lines):
-        say(f"{short}  note: {text}")
+        show(context, f"{short}  note: {text}")
     if result.kind == DONE:
-        say(f"{short}  {done_text(result.items)}")
+        show(context, f"{short}  {done_text(result.items)}")
     else:
         tally.failures, tally.code = tally.failures + 1, EXIT_FAILED
-        say(f"{short}  {failed_text(state, row.work, result)}")
-    if result.note and result.note.get("cause") == SIGTERM_CAUSE:
-        tally.stopped, tally.summarize_is_off = True, True
-        return False
-    return result.kind != UNRECORDED and state_is_usable(state, tally)
+        text = f"{short}  {failed_text(state, row.work, result)}"
+        refuse(context, text) if context.auto else show(context, text)
+    return result.kind != UNRECORDED and state_is_usable(context, tally)
 
 
-def state_is_usable(state: Path, tally: Tally) -> bool:
+def state_is_usable(context: Context, tally: Tally) -> bool:
     """Load state again, which writes status.json. Say so and end the run when it can't be used."""
     try:
-        usable = load_state(state)
+        usable = load_state(context.state)
         problem = None if usable else PUBLISHED_UNREADABLE
     except STATE_ERRORS as error:
         problem = str(error)
     if problem:
-        say(f"improve: {problem}", sys.stderr)
+        refuse(context, f"improve: {problem}")
         tally.code = EXIT_FAILED
     return problem is None
 
 
-# The queue drain
-
-
-class UnsettledClaim(Exception):
-    """A claimed session could be neither deleted nor moved to queue/failed/, so it stays in queue/processing/."""
-
-
-def require_settling_directories(queue: Path) -> tuple[Path, Path]:
-    """Make queue/, queue/failed/ and queue/processing/, readable only by the user, and prove that a file can move from
-    the second to the first, as filing a failed session does, which fails between two disks even when a file can be made
-    in each (R1-82). Return (failed, processing). Raises OSError otherwise, and leaves no probe in either directory;
-    NotADirectoryError when any of the three is a link or not a directory, so nothing is moved through it (R3-36). The
-    probe's name doesn't end in .json, so it is never taken for a session, whenever the worker stops."""
-    failed = common.own_directory(common.own_directory(queue) / "failed")
-    processing = common.own_directory(queue / "processing")
-    descriptor, name = tempfile.mkstemp(dir=processing, prefix=".probe-", suffix=".tmp")
-    os.close(descriptor)
-    probe = Path(name)
-    try:
-        os.replace(probe, failed / probe.name)
-    finally:
-        probe.unlink(missing_ok=True)
-        (failed / probe.name).unlink(missing_ok=True)
-    return failed, processing
-
-
-def put_back(claimed: Path, queue: Path) -> None:
-    """Return a claim to the queue, unless the session was queued again since: that newer file stays (R3-40). It links
-    the claim to `queue/<name>`, then deletes the claim. Where hard links don't work, it moves the claim when the name
-    is free and deletes it when not."""
-    target = queue / claimed.name
-    try:
-        os.link(claimed, target)
-    except FileExistsError:
-        pass
-    except OSError:
-        if not os.path.lexists(target):
-            os.replace(claimed, target)
-            return
-    claimed.unlink()
-
-
-def requeue_abandoned(queue: Path) -> None:
-    """Move items a crashed worker left in queue/processing/ back to the queue, unless the session was queued
-    again meanwhile, in which case the newer item is kept."""
-    for path in (queue / "processing").glob("*.json"):
-        put_back(path, queue)
-
-
-def process(path: Path, context: Context) -> bool:
-    """Claim one queued session into queue/processing/ and run it. Return whether the drain ends here.
-
-    queue/failed/ is made and a file moved into it before the claim, so a session that fails always has somewhere to go
-    and a queue where it can't be is left untouched (R1-78, R1-82). The claimed file is settled whatever is raised while
-    it runs (R1-66): an error is logged, the file moves to queue/failed/ and the next session runs. A claim that still
-    can't be settled stays in processing/ and raises UnsettledClaim, which ends the run: the next one requeues it, and
-    its note, when one was recorded, keeps Claude from running it again. A shutdown such as KeyboardInterrupt still ends
-    the run, after the claim has left processing/, where every worker would requeue it first.
-    """
-    queue, state = path.parent, context.state
-    failed, processing = require_settling_directories(queue)
-    claimed = processing / path.name
-    os.replace(path, claimed)
-    disposition, ends = FAIL, False
-    try:
-        disposition, ends = run_claimed(claimed, context)
-    except Exception:  # noqa: BLE001 - whatever failed, this session fails and the next one runs.
-        worker.log_error(state)
-    finally:
-        settled = settle_claim(claimed, queue, failed, disposition, state)
-    if not settled:
-        raise UnsettledClaim(f"{claimed} could not be settled; it stays in queue/processing/")
-    return ends
-
-
-def settle_claim(claimed: Path, queue: Path, failed: Path, disposition: str, state: Path) -> bool:
-    """Delete a claimed item, move it to queue/failed/ or move it back to the queue. Return whether the claim is gone
-    from queue/processing/. Never raises an error of its own: a claim that can't be settled is logged and stays."""
-    try:
-        if disposition == DELETE:
-            claimed.unlink(missing_ok=True)
-        elif disposition == FAIL:
-            os.replace(claimed, failed / claimed.name)
-        else:
-            put_back(claimed, queue)
-    except OSError:
-        worker.log_error(state)
-        return False
-    return True
-
-
-def run_claimed(claimed: Path, context: Context) -> tuple[str, bool]:
-    """Run a claimed session by the outcome table of R3-14. Return what becomes of its file and whether the drain
-    ends."""
-    state = context.state
-    item = worker.read_item(claimed)
-    session_id = item.get("session_id") if item else None
-    if not common.is_safe_session_id(session_id):
-        worker.log_line(state, f"skipping {claimed.name}: it names no session")
-        return FAIL, False
-    if worker.already_noted(state / "notes.jsonl", session_id, item.get("queued_at")):
-        return DELETE, False
-    try:
-        row = selection.select(state, context.config, time.time(), only=session_id).rows[0]
-    except selection.SessionRefused as refused:
-        worker.log_line(state, f"skipping {session_id[:8]}: {refused}")
-        return FAIL, False
-    except loop_config.ConfigError as error:
-        worker.log_line(state, str(error))
-        return KEEP, True
-    try:
-        return review_queued(context, row, item.get("queued_at"))
-    except STATE_ERRORS as error:
-        worker.log_line(state, str(error))
-        return KEEP, True
-
-
-def review_queued(context: Context, row: selection.Row, queued_at: str | None) -> tuple[str, bool]:
-    state, short = context.state, row.short_id
-    if row.work.mode is None:
-        worker.log_line(state, f"{short}: nothing new to review")
-        return DELETE, False
-    if row.work.failures >= 2:
-        worker.log_line(state, f"skipping {short}: its last two reviews failed")
-        return FAIL, False
-    problem = tools_problem() or disk_problem(state)
-    if problem:
-        worker.log_line(state, problem)
-        return KEEP, True
-    return settle_result(context, short, review_one(context, row, queued_at))
-
-
-def settle_result(context: Context, short: str, result: Result) -> tuple[str, bool]:
-    """Log what came of a review and say what becomes of its queued file, by R3-14's table. A stop is noted in
-    `context.stops`."""
-    state = context.state
-    if result.kind == DONE:
-        worker.log_line(state, f"{short}: reviewed")
-        return DELETE, False
-    if result.kind == UNAPPLIED:
-        worker.log_line(state, f"{short}: its note couldn't be applied: {result.note['unapplied']}; it is kept in "
-                               f"{state}/notes.jsonl")
-        return FAIL, False
-    if result.kind == FAILED:
-        worker.log_line(state, f"{short}: review failed: {result.note['cause']}")
-        stopped = result.note["cause"] == SIGTERM_CAUSE
-        if stopped:
-            context.stops.append(True)
-        return FAIL, stopped
-    if result.kind == UNRECORDED:
-        worker.log_line(state, f"{short}: couldn't record the note: {result.error}")
-        return KEEP, True
-    if result.kind == NO_LOG:
-        worker.log_line(state, f"{short}: {result.error}")
-        return FAIL, False
-    if result.kind == NO_ACTIVE_RUN:
-        worker.log_line(state, result.error)
-        return KEEP, True
-    worker.log_line(state, f"{short}: stopped; not reviewed")
-    context.stops.append(True)
-    return FAIL, True
-
-
-def drain(context: Context) -> bool:
-    """Process queued sessions, oldest first, rescanning after each, until the queue is empty or the drain must end.
-    Return whether it ended because the queue is empty."""
-    state = context.state
-    require_settling_directories(state / "queue")
-    requeue_abandoned(state / "queue")
-    try:
-        while published_is_usable(state):
-            reconcile.sweep(state)
-            path = worker.next_item(state / "queue")
-            if path is None:
-                return True
-            if process(path, context._replace(config=current_config(state))):
-                return False
-    except STATE_ERRORS as error:
-        worker.log_line(state, str(error))
-    return False
-
-
-def published_is_usable(state: Path) -> bool:
-    """Load state for the drain. Return False, after logging why, when published.json can't be used."""
-    if load_state(state):
-        return True
-    worker.log_line(state, f"not running: {PUBLISHED_UNREADABLE}")
-    return False
-
-
-class Drained(NamedTuple):
-    """How a pass of the drain ended: whether the queue was emptied, and whether a signal stopped a review (R3-43)."""
-
-    emptied: bool
-    stopped: bool
-
-
-def drain_while_locked(config: dict, state: Path) -> Drained:
-    """Drain the queue under worker.lock. Return whether the lock was taken and the queue was emptied, and whether a
-    stop ended it.
-
-    The queue isn't emptied when another process holds the lock, or when the drain ended with a line in the log, so a
-    repeating failure ends the run instead of looping.
-    """
-    lock = common.acquire_worker_lock(state, "review", "session-end")
-    if lock is None:
-        return Drained(False, False)
-    context = Context(state, config, lock, {}, [])
-    emptied = False
-    try:
-        prepare_state(state)
-        recover_interrupted(state)
-        emptied = drain(context)
-        reconcile.sweep(state)
-    except Unrecorded as error:
-        worker.log_line(state, str(error))
-    except Exception:  # noqa: BLE001 - a failure is logged; the worker still exits 0.
-        worker.log_error(state)
-    finally:
-        common.release_worker_lock(lock)
-        # The agents are gone and this process no longer holds the lock. A fresh flock would conflict with this
-        # process's own descriptor, so the check runs after closing it, and a holder may also be a worker that
-        # started in between.
-        if worker.lock_still_held(state / "worker.lock"):
-            worker.log_line(state, "lock still held after the agent exited, by a process the agent started or by a "
-                                   "newly started worker")
-    return Drained(emptied, bool(context.stops))
-
-
-def work_remains(state: Path) -> bool:
-    """Tell whether a session was queued, or a dismissal left a ref, after the last pass released the lock."""
-    return worker.next_item(state / "queue") is not None or reconcile.has_dismissed_refs(state)
-
-
-def queue_main() -> int:
-    """Drain the queue, then look once more after releasing the lock.
-
-    A hook can queue a session and start a worker between this worker's last scan and its unlock; that worker
-    finds the lock held and exits. The recheck runs once, so a ref git refuses to delete can't make it loop.
-    It exits 0 when the queue is empty, when another worker holds the lock, or when the loop is not configured, and 1
-    without running anything when the state directory is in a temporary area the sandbox lets the agent write. It
-    exits 1 too after a signal stopped a review (R3-43), and then makes no recheck.
-    """
-    state = common.state_dir()
-    try:
-        config = loop_config.load(state)
-    except loop_config.ConfigError as error:
-        worker.log_line(state, str(error))
-        return 0
-    if config is None:
-        return 0
-    refusal = common.temp_state_reason(state, os.environ, tempfile.gettempdir())
-    if refusal is not None:
-        worker.log_line(state, f"not running: {refusal}; set XDG_STATE_HOME to a directory outside it and reinstall")
-        return 1
-    drained = drain_while_locked(config, state)
-    if drained.emptied and work_remains(state):
-        drained = drain_while_locked(config, state)
-    return 1 if drained.stopped else 0
+def preview_line(state: Path, now: float) -> str:
+    """Return the last line of `improve review --dry-run`: what automatic reviews do now (R3-3, R3-9, R3-27)."""
+    if not timer.is_on(timer.home_directory()):
+        if timer.is_macos():
+            return "Automatic reviews aren't available on macOS yet: run improve review to review these."
+        return "Automatic reviews need the timer: run improve timer on."
+    if common.is_paused(state):
+        return "Automatic reviews are paused: run improve resume to start them again."
+    end = failing(loop_state.common_notes(state), now)
+    if end is not None:
+        return f"Automatic reviews are paused after 2 failed reviews until {end}."
+    return (f"Automatic reviews: {started_today(loop_state.read_starts(state), now)} of today's {REVIEWS_PER_DAY} have "
+            f"started, and at most {REVIEWS_PER_RUN} start each time the timer runs.")

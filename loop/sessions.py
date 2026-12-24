@@ -142,7 +142,7 @@ def read_transcript(candidate: Candidate, cache: dict) -> tuple[Scan, dict]:
 
 def claude_directory(state: Path) -> Path:
     """Return the directory that holds `projects/`: the one `install.py` recorded in `claude_dir`, else `~/.claude`.
-    `$CLAUDE_CONFIG_DIR` and `claude_config_dir` decide nothing, because a repo's settings might set them (R3-6)."""
+    `$CLAUDE_CONFIG_DIR` decides nothing, because a repo's settings might set it (R3-1)."""
     return common.recorded_claude_directory(state) or common.home_claude_directory()
 
 

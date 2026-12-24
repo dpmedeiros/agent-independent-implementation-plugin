@@ -1,18 +1,19 @@
-"""The `improve` command: list the loop's items, show or dismiss one, or ship the prepared fixes.
+"""The `improve` command: list the loop's items, show or dismiss one, review sessions, or ship the prepared fixes.
 
-`improve`, `improve show` and `improve dismiss` live in loop/commands.py; this module holds `improve ship`, which
+`improve`, `improve show`, `improve dismiss`, `improve pause` and `improve resume` live in loop/commands.py, `improve
+review` in loop/runner.py and `improve timer` in loop/timer.py; this module holds `improve ship`, which
 pushes each ready branch, opens and merges its pull request, and bumps the marketplace entry. It is the only part of
 the loop that pushes or calls a GitHub write API. It records each branch's outcome on its item (loop/shiplog.py)
 before 0.2.81's cleanup deletes the refs, and stops before it publishes a branch whose item was dismissed.
 
-The worker's agent commits on auto-improve/* branches in per-run clones, and the worker imports them into the user
+A review's agent commits on auto-improve/* branches in per-run clones, and the review imports them into the user
 repo as quarantine refs, refs/improvement-loop/quarantine/<repo>/<suffix>. A ready branch is a quarantine ref ahead of
 origin/main whose branch has no published.json entry. Ship creates the branch from its quarantine ref with
 update-ref, prepares it in a temporary worktree under <state>/ship-tmp/<run>/, runs its tests there inside the OS
 sandbox (sandbox-exec with loop/ship-tests.sb on macOS, bwrap on Linux), records a pending published.json entry,
 pushes it and clears the pending flag. A published branch is settled from its pull request's state: an open one is
 left for the user to merge, a merged one gets the marketplace bump and cleanup, and a closed one's local refs are
-deleted. Nothing here reads or runs git in a worker run directory.
+deleted. Nothing here reads or runs git in a review's run directory.
 
 Every git command runs with repo hooks and fsmonitor disabled (common.HARDENING), and diffs and logs pass
 --no-ext-diff, so no checkout's configuration runs a program during a ship.
@@ -44,7 +45,7 @@ import tempfile  # noqa: E402
 from typing import Collection, Mapping, NamedTuple  # noqa: E402
 
 from loop import (  # noqa: E402
-    commands, common, config as loop_config, listing, reconcile, runner, shiplog, state as loop_state,
+    commands, common, config as loop_config, listing, reconcile, runner, shiplog, state as loop_state, timer,
 )
 from loop.checks import (  # noqa: E402,F401
     ShipFailure, TooLarge, branch_status, budget, changed_files, deny_regressions, merge_reason, privacy_hits,
@@ -52,7 +53,6 @@ from loop.checks import (  # noqa: E402,F401
     run_step,
 )
 from loop.cli import HELP, SHIP_HELP  # noqa: E402,F401
-from loop.commands import start_worker_if_queued  # noqa: E402,F401
 from loop.shiplog import Dismissed  # noqa: E402
 
 
@@ -73,7 +73,7 @@ EXIT_MISSING_TOOLS = 2
 EXIT_AGENT_SESSION = 2
 EXIT_USAGE = 2
 SHIP_TEST_PROFILE = PLUGIN_ROOT / "loop" / "ship-tests.sb"
-EXIT_WORKER_RUNNING = 3
+EXIT_LOCK_HELD = 3
 # What a ship run directory is renamed to when files stay behind, inside <state>/ship-tmp/ (R1-75).
 LEFT_BEHIND = "left-behind-"
 
@@ -351,7 +351,7 @@ class ShipRun(NamedTuple):
 def ship_layout(state: Path, run: str) -> tuple[Path, Path, Path]:
     """Return (worktree, tmp, home) for a ship run: siblings under <state>/ship-tmp/<run>/.
 
-    The worktree is never inside the temp directory, because hook_end skips sessions whose cwd is under TMPDIR.
+    The worktree is never inside the temp directory, because a review skips sessions whose cwd is under TMPDIR.
     """
     base = Path(state) / "ship-tmp" / run
     return base / "worktree", base / "tmp", base / "home"
@@ -1001,7 +1001,7 @@ def attempt(ship_one, repo: Path, branch: str, marketplace: Path) -> bool:
         report(repo, branch, f"failed: the checks stopped: {stopped}")
         return False
     except common.LinkedDirectory:
-        raise  # A linked ship-tmp/ stops ship, whatever branch is next (R3-36); `main` prints it and exits 1.
+        raise  # A linked ship-tmp/ stops ship, whatever branch is next (R3-21); `main` prints it and exits 1.
     except Exception as error:  # noqa: BLE001 - one broken branch must not stop the others.
         report(repo, branch, f"failed: unexpected error: {error!r}")
         return False
@@ -1010,7 +1010,7 @@ def attempt(ship_one, repo: Path, branch: str, marketplace: Path) -> bool:
 
 
 def ship_all(config: dict) -> int:
-    """With the worker locked out: check the marketplace, then settle every published branch and ship every ready
+    """With reviews locked out: check the marketplace, then settle every published branch and ship every ready
     one. Published branches go first, so an earlier merge is bumped before a newer one. Both lists are taken
     first, so a branch this run pushes isn't settled again in the same run."""
     problem = marketplace_problem(config)
@@ -1035,10 +1035,10 @@ def ship_all(config: dict) -> int:
 def ship(config: dict) -> int:
     """Ship every ready branch. Return 0 when each merged or was left for manual merge, else non-zero.
 
-    The worker imports into the user repos' quarantine refs, so ship refuses while a review holds the run lock,
-    saying who holds it (R3-13), and holds the lock itself until it is done. A `cleanup` holding it is waited for
+    A review imports into the user repos' quarantine refs, so ship refuses while a review holds the run lock,
+    saying who holds it (R3-4), and holds the lock itself until it is done. A `cleanup` holding it is waited for
     up to five seconds. Ship sweeps the refs of dismissed items first and last, and once more after it lets go of the
-    lock, in case a dismissal came in between (R1-33). Then it starts the worker for any session queued meanwhile.
+    lock, in case a dismissal came in between (R1-33).
     """
     missing = [tool for tool in SHIP_TOOLS if shutil.which(tool) is None]
     if missing:
@@ -1053,7 +1053,7 @@ def ship(config: dict) -> int:
     lock = common.acquire_worker_lock_after_cleanup(state, "ship", "user")
     if lock is None:
         print(listing.held_text(state), file=sys.stderr)
-        return EXIT_WORKER_RUNNING
+        return EXIT_LOCK_HELD
     try:
         reconcile.sweep(state)
         result = ship_all(config)
@@ -1062,7 +1062,6 @@ def ship(config: dict) -> int:
         common.release_worker_lock(lock)
     if reconcile.has_dismissed_refs(state):
         reconcile.sweep_if_free(state, "user")
-    start_worker_if_queued(state)
     return result
 
 
@@ -1086,8 +1085,18 @@ def dispatch(request: cli.Request) -> int:
         return commands.list_items(state, request.as_json)
     if request.command == "dry-run":
         return commands.dry_run(state)
-    if request.command == "review":
-        return runner.review_command(state, request.session)
+    if request.command in ("review", "auto"):
+        commands.require_configured(state)
+        if request.command == "review":
+            return runner.review_command(state, request.session)
+        return runner.auto_command(state)
+    if request.command == "pause":
+        return commands.pause(state)
+    if request.command == "resume":
+        return commands.resume(state)
+    if request.command in ("timer-on", "timer-off"):
+        commands.require_configured(state)
+        return timer.timer_on(state) if request.command == "timer-on" else timer.timer_off(state)
     if request.command == "show":
         return commands.show_item(state, request.number, request.as_json)
     if request.command == "dismiss":

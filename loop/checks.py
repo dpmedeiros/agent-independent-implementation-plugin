@@ -39,7 +39,7 @@ RESOLUTION_LIMIT = 16
 NON_NAME_CHARACTER = re.compile(r"[^\w.+@%~-]")
 MISSING = object()
 UNREADABLE = object()
-# What the git commands that check a branch's commits may use (R3-39): each one, and all of one fix's together.
+# What the git commands that check a branch's commits may use (R3-20): each one, and all of one fix's together.
 COMMAND_SECONDS, COMMAND_BYTES = 30, 64 * 1024 * 1024
 FIX_SECONDS, FIX_BYTES = 60, 128 * 1024 * 1024
 READY = "ready"
@@ -53,7 +53,7 @@ class ShipFailure(Exception):
 
 
 class TooLarge(Exception):
-    """A check reached a limit (R3-39). The text says which, and is what the item's `detail` shows."""
+    """A check reached a limit (R3-20). The text says which, and is what the item's `detail` shows."""
 
 
 class Budget:
@@ -87,7 +87,7 @@ def seconds_text(count: int) -> str:
 
 
 def inspect_git(checkout: Path, *arguments: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
-    """Run a git command that reads a branch's commits, within R3-39's limits, and return its output as bytes. Raises
+    """Run a git command that reads a branch's commits, within R3-20's limits, and return its output as bytes. Raises
     TooLarge when a limit is reached. A command that fails any other way is the result's, as in common.git_raw."""
     with budget() as fix:
         seconds, size = min(COMMAND_SECONDS, fix.seconds), min(COMMAND_BYTES, fix.size)
@@ -141,7 +141,7 @@ def inspect_step(checkout: Path, *arguments: str, failure: str) -> str:
 
 def run_step(repo: Path, *arguments: str, failure: str, env: dict | None = None) -> str:
     """Run git in a checkout and return its stdout, raising ShipFailure with git's message on failure. It has no limit:
-    it is for `improve.py`'s own steps, such as `push`; the checks of a branch's commits use inspect_step (R3-39)."""
+    it is for `improve.py`'s own steps, such as `push`; the checks of a branch's commits use inspect_step (R3-20)."""
     result = common.git(repo, *arguments, env=env)
     if result.returncode != 0:
         raise ShipFailure(f"{failure}: {(result.stderr or result.stdout).strip()}")
@@ -926,7 +926,7 @@ def evaluate(repo: Path, branch: str, head: str) -> Check | None:
     what they found, or None when a git read failed: a check that can't run says nothing, and the next listing retries.
 
     `github_only` looks at every changed path, so a loop file behind another protected file still counts. A limit of
-    R3-39 gives `too-large`, with the limit's text.
+    R3-20 gives `too-large`, with the limit's text.
     """
     try:
         with budget():

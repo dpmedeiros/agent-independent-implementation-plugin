@@ -1,17 +1,15 @@
 """What one review of a session is made of: the clones, the input, the agent, the note.
 
-`loop/runner.py` orders these steps and owns the run lock, the queue and `improve review`; this module holds the
-steps. Each review runs in a fresh directory, <state>/runs/<session id>/, under Claude Code's sandbox, which lets the
-agent write only there. The clones in <run>/clones/ are made from the user's checkouts, whose `origin/*` refs a refresh
-from GitHub brought up to date, and hold no branch of the agent's before it starts. After the agent exits, its process
-group is killed, its note is read, the clones' auto-improve/* branches are staged, and the note is applied through
-loop/review.py, which turns the accepted branches into quarantine refs and the findings into items. A note that can't
-be applied is still kept, with `unapplied`, and the branches it names that pass the rules needing no state are kept as
-quarantine refs, so a session never runs twice because applying its note failed. A run directory that can't be removed
-is logged and left, and the next run of that session takes a new name. A runs/ that is a link is used and never
-emptied, since its target may hold files the loop never made (R1-81).
-
-`python3 loop/worker.py` is the process `SessionEnd` starts: it drains the queue (`runner.queue_main`).
+`loop/runner.py` orders these steps and owns the run lock and `improve review`; this module holds the steps. Each
+review runs in a fresh directory, <state>/runs/<session id>/, under Claude Code's sandbox, which lets the agent write
+only there. The clones in <run>/clones/ are made from the refs of the user's checkouts, with no fetch (R3-11), and hold
+no branch of the agent's before it starts. After the agent exits, its process group is killed, its note is read, the
+clones' auto-improve/* branches are staged, and the note is applied through loop/review.py, which turns the accepted
+branches into quarantine refs and the findings into items. A note that can't be applied is still kept, with
+`unapplied`, and the branches it names that pass the rules needing no state are kept as quarantine refs, so a session
+never runs twice because applying its note failed. A run directory that can't be removed is logged and left, and the
+next run of that session takes a new name. A runs/ that is a link is used and never emptied, since its target may hold
+files the loop never made (R1-81).
 """
 
 from datetime import datetime, timezone
@@ -60,38 +58,18 @@ MAX_NOTE_BYTES = 64 * 1024
 RUN_NAME_LIMIT = 200
 IDENTITY_KEYS = ("user.name", "user.email")
 NOTE_VERDICTS = ("clean", "note-only", "changed")
-LATEST = float("inf")
 UNAPPLIED_CHARACTERS = 300
-# R3-22: for each list of the input, its most entries and its most bytes as JSON; and the prompt's most bytes.
-INPUT_CAPS = {"commits": (100, 25000), "open_items": (50, 25000), "reasons": (50, 15000)}
-PROMPT_BYTES = 100000
-TIME_FORMAT = "%Y-%m-%d %H:%M"
-UNKNOWN_TIME = "an unknown time"
+# R3-12: the most entries of each list of the input.
+INPUT_CAPS = {"commits": 100, "open_items": 50, "reasons": 50}
 
 
 class Workspace(NamedTuple):
-    """The configured repos the agent can work on in this run, each with its clone in the run directory, the repos
-    (key, time) whose refresh failed, and what to say about the repos left out."""
+    """The configured repos the agent can work on in this run, each with its clone in the run directory, and what to
+    say about the repos left out."""
 
     user_repos: list[Repo]
     clones: list[Path]
-    stale: list[tuple[str, str]]
     problems: list[str]
-
-
-class InputTooLarge(Exception):
-    """The prompt is over PROMPT_BYTES."""
-
-
-# Queue
-
-
-def read_item(path: Path) -> dict | None:
-    try:
-        item = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, *common.JSON_ERRORS):
-        return None
-    return item if isinstance(item, dict) else None
 
 
 def parse_time(text: object) -> datetime | None:
@@ -103,27 +81,6 @@ def parse_time(text: object) -> datetime | None:
     return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
 
 
-def queued_order(path: Path) -> tuple[float, str]:
-    """Sort key: queued_at as a UTC timestamp, then the file name. Unreadable times sort last."""
-    stamp = parse_time((read_item(path) or {}).get("queued_at"))
-    return (stamp.timestamp() if stamp else LATEST), path.name
-
-
-def next_item(queue: Path) -> Path | None:
-    """Rescan the queue and return the oldest unclaimed item."""
-    pending = list(queue.glob("*.json"))
-    return min(pending, key=queued_order) if pending else None
-
-
-def json_lines(path: Path) -> list[object]:
-    """Return each line of a JSONL file that parses, skipping the rest. A missing file has no lines."""
-    try:
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
-    return parse_lines(text)
-
-
 def parse_lines(text: str) -> list[object]:
     """Parse each line that is JSON. Only a newline ends a line: JSON allows U+2028, U+0085 and the like in a string."""
     parsed = []
@@ -133,19 +90,6 @@ def parse_lines(text: str) -> list[object]:
         except common.JSON_ERRORS:
             continue
     return parsed
-
-
-def already_noted(notes_history: Path, session_id: str, queued_at: str) -> bool:
-    """Tell whether notes.jsonl holds a note for the session whose run started after the item was queued.
-
-    Only `run_started` counts; `at` is ignored. A missing or unparseable time on either side doesn't match.
-    """
-    queued = parse_time(queued_at)
-    if queued is None:
-        return False
-    starts = [parse_time(note.get("run_started")) for note in json_lines(notes_history)
-              if isinstance(note, dict) and note.get("session") == session_id]
-    return any(started is not None and started > queued for started in starts)
 
 
 # Notes
@@ -201,11 +145,9 @@ def failed_note(session_id: str, cause: str, run_started: str, run: str) -> dict
 
 
 def finish_review(state: Path, note: dict, apply: Callable[[dict], None]) -> dict:
-    """Apply a note, append it and remove active_run.json (R3-18). An `Exception` from `apply` is logged with its
-    traceback and recorded in the note as `unapplied`, so the note is kept all the same. Anything else, such as
-    Ctrl+C, appends nothing and leaves active_run.json, which the next run records as `interrupted` (R3-16). An
-    `OSError` from the append is raised, and active_run.json stays; one from removing the file is only logged.
-    Return the note as appended."""
+    """Apply a note and append it (R3-8). An `Exception` from `apply` is logged with its traceback and recorded in the
+    note as `unapplied`, so the note is kept all the same. Anything else, such as Ctrl+C, appends nothing and is
+    raised again. An `OSError` from the append is raised. Return the note as appended."""
     try:
         apply(note)
     except Exception as error:  # noqa: BLE001 - whatever failed, the note is kept.
@@ -214,10 +156,6 @@ def finish_review(state: Path, note: dict, apply: Callable[[dict], None]) -> dic
         text = f"{type(error).__name__}: {lines[0]}" if lines and lines[0] else type(error).__name__
         note = {**note, "unapplied": text[:UNAPPLIED_CHARACTERS]}
     append_note(state, note)
-    try:
-        (state / "active_run.json").unlink(missing_ok=True)
-    except OSError:
-        log_error(state)  # The note is recorded, so the next run only removes the file (R3-16).
     return note
 
 
@@ -233,57 +171,19 @@ def first_line(text: str, fallback: str) -> str:
     return lines[0] if lines else fallback
 
 
-def last_fetch_time(checkout: Path) -> str:
-    """Return the local time the checkout was last fetched, from the modification time of its FETCH_HEAD, which a failed
-    fetch empties: an unknown time when the file is missing or empty."""
-    path = common.checkout_output(checkout, "rev-parse", "--git-path", "FETCH_HEAD")
-    try:
-        status = (checkout / path).stat() if path else None
-    except OSError:
-        status = None
-    if status is None or status.st_size == 0:
-        return UNKNOWN_TIME
-    return datetime.fromtimestamp(status.st_mtime).strftime(TIME_FORMAT)
+def prepare_clones(config: dict, state: Path, run_dir: Path, unreadable: dict) -> Workspace:
+    """Clone each configured repo from its checkout into <run>/clones/, unable to push, and record the repos left out
+    in skipped.json. `unreadable` holds the repos whose checkout a read of this run couldn't finish, with the problem:
+    later reviews of the run leave them out without running git there again (R3-19).
 
-
-def refresh(repo: Repo, state: Path) -> str | None:
-    """Bring the checkout's `refs/remotes/origin/*` up to date from GitHub (R3-21). Return None when that worked, else
-    the time of the last fetch, after logging why. The checkout's origin is its configured URL, before any `insteadOf`
-    rule rewrites it. Raises CheckoutUnreadable when a read of the checkout ran out of time (R3-44)."""
-    since = last_fetch_time(repo.path)
-    seconds = common.fetch_seconds()
-    name = common.normalize_repo_url(common.checkout_output(repo.path, "config", "--get", "remote.origin.url") or "")
-    if name is None:
-        reason = "no GitHub origin"
-    else:
-        prune = "--prune" if common.fetch_prunes(repo.path) else "--no-prune"
-        try:
-            result = common.github_git(
-                repo.path, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-tags", "--no-prune-tags",
-                "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", prune, f"https://{name}.git",
-                "+refs/heads/*:refs/remotes/origin/*", seconds=seconds)
-        except subprocess.TimeoutExpired:
-            result, reason = None, f"ran out of time after {seconds_text(seconds)}"
-        else:
-            reason = first_line(result.stderr, f"git exited with status {result.returncode}")
-        if result is not None and result.returncode == 0:
-            return None
-    log_line(state, f"couldn't fetch {repo.key} ({reason}); reviewing against origin refs from {since}")
-    return since
-
-
-def prepare_clones(config: dict, state: Path, run_dir: Path, refreshed: dict) -> Workspace:
-    """Refresh each configured repo not yet refreshed in this run (`refreshed` says what came of it), then clone it
-    from the checkout into <run>/clones/, unable to push, and record the repos skipped in skipped.json.
-
-    A repo without a git identity, or whose clone fails, is logged and left out of this run."""
+    A repo without a git identity, or whose clone fails, is logged and left out of this review."""
     clones = common.make_private_directory(run_dir / "clones")
-    workspace = Workspace([], [], [], [])
+    workspace = Workspace([], [], [])
     skipped = []
     environment = {**common.no_push_environment(os.environ, PLUGIN_ROOT), "GIT_CONFIG_GLOBAL": "/dev/null"}
     try:
         for repo in loop_config.repos(loop_config.with_defaults(config)):
-            problem = refresh_and_clone(repo, state, clones / repo.path.name, environment, refreshed)
+            problem = unreadable.get(repo.path) or clone_repo(repo, clones / repo.path.name, environment, unreadable)
             if problem:
                 log_line(state, f"skipping {repo.path}: {problem}")
                 skipped.append(str(repo.path))
@@ -291,36 +191,25 @@ def prepare_clones(config: dict, state: Path, run_dir: Path, refreshed: dict) ->
                 continue
             workspace.user_repos.append(repo)
             workspace.clones.append(clones / repo.path.name)
-            if refreshed[repo.path] is not None:
-                workspace.stale.append((repo.key, refreshed[repo.path]))
     finally:
         common.remove_tree(Path(environment["GH_CONFIG_DIR"]))
     write_skipped(state, skipped)
     return workspace
 
 
-class Unreadable(str):
-    """In `refreshed`, the text of the CheckoutUnreadable that left a repo out: the run leaves it out again, running no
-    git there (R3-44)."""
-
-
-def refresh_and_clone(repo: Repo, state: Path, clone: Path, environment: dict, refreshed: dict) -> str | None:
-    """Refresh the repo when this run hasn't, then make its clone. Return the problem met, or None."""
+def clone_repo(repo: Repo, clone: Path, environment: dict, unreadable: dict) -> str | None:
+    """Make the repo's clone. Return the problem met, or None, and remember a checkout git couldn't read."""
     try:
-        if repo.path not in refreshed:
-            refreshed[repo.path] = refresh(repo, state)
-        if isinstance(refreshed[repo.path], Unreadable):
-            return str(refreshed[repo.path])
         return create_clone(repo.path, clone, environment)
-    except common.CheckoutUnreadable as unreadable:
-        refreshed[repo.path] = Unreadable(str(unreadable))
-        return str(unreadable)
+    except common.CheckoutUnreadable as problem:
+        unreadable[repo.path] = str(problem)
+        return str(problem)
 
 
 def create_clone(repo: Path, clone: Path, environment: dict) -> str | None:
     """Make a clone of the checkout's `origin/*` refs, checked out at origin/main, with the checkout's identity. Return
-    the problem met, or None. The clone holds no branch of the agent's, and no step reaches the network (R3-21). Raises
-    CheckoutUnreadable when reading the identity ran out of time or printed too much (R3-44).
+    the problem met, or None. The clone holds no branch of the agent's, and no step reaches the network (R3-11). Raises
+    CheckoutUnreadable when reading the identity ran out of time or printed too much (R3-19).
 
     The identity is checked first, so no clone is made for a repo that can't commit under the user's identity.
     """
@@ -355,7 +244,7 @@ def write_skipped(state: Path, repos: list[str]) -> None:
 
 
 def build_input(fixed: dict, commits: list[dict], notes: list[dict], document: dict, keys: list[str]) -> dict:
-    """Return the input of a review (R3-22): `fixed`, `since` from the session's notes, and the lists cut to their caps.
+    """Return the input of a review (R3-12): `fixed`, `since` from the session's notes, and the lists cut to INPUT_CAPS.
 
     `commits` is the window's commits, each with `at`, its author time; those in an earlier note that isn't `failed`
     are left out, the rest go newest first and `at` is dropped. `document` is state.json's; `keys` the configured
@@ -370,28 +259,15 @@ def build_input(fixed: dict, commits: list[dict], notes: list[dict], document: d
     }
     data = {**fixed, "since": since_of(kept), "left_out": {}}
     for name, entries in lists.items():
-        data[name] = capped(name, common.replace_surrogates(entries))
+        data[name] = entries[:INPUT_CAPS[name]]
         data["left_out"][name] = len(entries) - len(data[name])
-    return common.replace_surrogates(data)
+    return data
 
 
 def since_of(kept: list[dict]) -> str | None:
     """Return the `reviewed_through` of the last note that isn't `failed`, else its `run_started`, else None."""
     last = kept[-1] if kept else {}
     return last.get("reviewed_through") or last.get("run_started")
-
-
-def capped(name: str, entries: list) -> list:
-    """Return the entries that fit the list's caps, taken in order."""
-    most, size = INPUT_CAPS[name]
-    kept, used = [], 2
-    for entry in entries[:most]:
-        width = len(json.dumps(entry, ensure_ascii=False).encode("utf-8")) + (2 if kept else 0)
-        if used + width > size:
-            break
-        kept.append(entry)
-        used += width
-    return kept
 
 
 def configured_items(document: dict, keys: list[str]) -> list[dict]:
@@ -423,13 +299,18 @@ def reasons(document: dict, keys: list[str]) -> list[dict]:
             for _, number, reply in found]
 
 
-def build_prompt(data: dict) -> str:
-    """Return prompt.md, a blank line, then the input as a fenced json block. Raises InputTooLarge over PROMPT_BYTES."""
+def write_input(run_dir: Path, data: dict) -> Path:
+    """Write the review's input to <run dir>/input.json and return its path. The ASCII escapes of `json.dumps` can write
+    any string, a lone surrogate included."""
+    path = run_dir / "input.json"
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return path
+
+
+def build_prompt(path: Path) -> str:
+    """Return prompt.md, a blank line, then the sentence that names the input file."""
     instructions = PROMPT_FILE.read_text(encoding="utf-8").rstrip()
-    prompt = f"{instructions}\n\n```json\n{json.dumps(data, indent=2, ensure_ascii=False)}\n```\n"
-    if len(prompt.encode("utf-8")) > PROMPT_BYTES:
-        raise InputTooLarge(f"the prompt is over {PROMPT_BYTES} bytes")
-    return prompt
+    return f"{instructions}\n\nThe review's input is the JSON file {path}.\n"
 
 
 # The agent
@@ -442,7 +323,7 @@ def agent_model(config: dict) -> str:
 
 
 def denied_paths(claude_directory: Path, home: Path) -> list[str]:
-    """Return the credential paths the agent may not read (R3-25), in Claude Code's `//<path>` form: the user's under
+    """Return the credential paths the agent may not read (R3-14), in Claude Code's `//<path>` form: the user's under
     `home`, Claude Code's login in its directory and the default login under `home`. Each is listed as written and, when
     that differs, at its real path; for a folder (`/**`), the folder before `/**` is resolved. Each appears once."""
     written = [*(f"{home}/{path}" for path in CREDENTIAL_PATHS),
@@ -466,7 +347,7 @@ def claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: s
     `--setting-sources ""` keeps user, project and local settings out, so the settings below enable the plugin
     the prompt needs. The sandbox lets Bash write only in the cwd, the run directory, and the allow-list lets the
     agent read anywhere and edit only there. `Edit(//<path>/**)` is Claude Code's form for an absolute path.
-    The deny list names the user's credential files under `home`, and Claude Code's own login (R3-25), each as
+    The deny list names the user's credential files under `home`, and Claude Code's own login (R3-14), each as
     written and by its real path.
     """
     paths = denied_paths(Path(claude_directory), Path(home))
@@ -512,7 +393,7 @@ def run_claude(state: Path, arguments: list[str], run_dir: Path, log, lock) -> t
 
     Return its exit code, or None when it can't start or outlives the timeout, and whether the timeout ran out.
     Session variables such as CLAUDECODE pass through unchanged. Raises Stopped on SIGINT, SIGHUP or SIGTERM, after
-    killing the agent's group (R3-17)."""
+    killing the agent's group (R3-7)."""
     command = shlex.split(os.environ.get("IMPROVEMENT_LOOP_CLAUDE", "claude"))
     environment = {**common.no_push_environment(common.claude_environment(state, os.environ), PLUGIN_ROOT),
                    "IMPROVEMENT_LOOP_WORKER": "1"}
@@ -650,14 +531,3 @@ def log_error(state: Path) -> None:
             log.write(f"{datetime.now(timezone.utc).isoformat()}\n{traceback.format_exc()}\n")
     except OSError:
         pass
-
-
-def main() -> int:
-    """Drain the queue (`runner.queue_main`)."""
-    common.drop_git_variables()
-    from loop import runner
-    return runner.queue_main()
-
-
-if __name__ == "__main__":
-    sys.exit(main())

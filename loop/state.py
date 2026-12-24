@@ -20,7 +20,7 @@ import re
 import secrets
 import time
 
-from loop import common, config as loop_config, sessions
+from loop import common, config as loop_config
 from loop.transcripts import read_regular_file
 
 SCHEMA = 1
@@ -513,42 +513,66 @@ def without_generation(document: dict) -> dict:
     return {name: value for name, value in document.items() if name != "generation"}
 
 
-def failed_runs(notes: list[dict], now: float) -> int:
-    """Count the notes that are `failed` or have `unapplied` and whose `at` is in the 24 hours before `now` (R3-32)."""
-    count = 0
-    for note in notes:
-        stamp = note_time(note)
-        if stamp is not None and now - stamp.timestamp() <= FAILED_RUN_SECONDS and (
-                note.get("verdict") == "failed" or "unapplied" in note):
-            count += 1
+def read_starts(state: Path) -> list[dict]:
+    """Return the lines of starts.jsonl that parse as a start, in file order (R3-7). A line cut short by a power
+    loss, an empty line and a file that isn't a regular one give none."""
+    content = read_regular_file(state / "starts.jsonl")
+    lines = content.decode("utf-8", "replace").split("\n") if content else []
+    starts = (parse_line(line) for line in lines)
+    return [start for start in starts if isinstance(start, dict)
+            and all(isinstance(start.get(name), str) for name in ("session", "run_started", "at"))]
+
+
+def failed_runs(notes: list[dict], starts: list[dict], now: float, lock_started: str | None) -> int:
+    """Count what failed in the 24 hours before `now`, a later time included (6.3): the notes that are `failed` or
+    have `unapplied`, and the starts that no note matches and that the run holding the lock may not have made (R3-7)."""
+    def recent(stamp: datetime | None) -> bool:
+        return stamp is not None and now - stamp.timestamp() <= FAILED_RUN_SECONDS
+
+    count = sum(1 for note in notes
+                if recent(note_time(note)) and (note.get("verdict") == "failed" or "unapplied" in note))
+    noted = {(note.get("session"), moment_of(note.get("run_started"))) for note in notes}
+    locked = moment_of(lock_started)
+    for start in starts:
+        began = moment_of(start.get("run_started"))
+        matched = began is not None and (start.get("session"), began) in noted
+        at = moment_of(start.get("at"))
+        count += recent(at) and not matched and (locked is None or at < locked)
     return count
 
 
-def claude_dir_mismatch(state: Path) -> tuple[Path, Path] | None:
-    """Return the directory a session reported in claude_config_dir and the one the loop reads, when they differ
-    after realpath (R3-7). A value that isn't one absolute path, and a missing file, are compared with nothing."""
-    content = read_regular_file(state / "claude_config_dir")
-    if content is None:
+def moment_of(text: object) -> datetime | None:
+    try:
+        stamp = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
         return None
-    text = content.decode("utf-8", "replace").removesuffix("\n")
-    if text and not common.is_one_absolute_path(text):
-        return None
-    seen, directory = Path(text) if text else common.home_claude_directory(), sessions.claude_directory(state)
-    return None if os.path.realpath(seen) == os.path.realpath(directory) else (seen, directory)
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
 
 
 def status_document(loaded: Loaded) -> dict:
     state, document = loaded.state, loaded.document
     messages = ["repo-unreadable"] if loaded.unreadable else []
-    if claude_dir_mismatch(state):
-        messages.append("claude-dir-mismatch")
     return {
-        "schema": 1, "generation": 0, "paused": False, "running": running_status(state),
+        "schema": 1, "generation": 0, "paused": common.is_paused(state), "running": running_status(state),
         "items": [status_item(item) for item in all_items(document) if is_listed(item)], "upgrades": [],
-        "finished": finished_sessions(state, document),
-        "warnings": {"unreadable_sessions": 0, "failed_runs": failed_runs(common_notes(state), time.time()),
-                     "skipped_repos": common.skipped_count(state), "messages": messages},
+        "finished": finished_sessions(state, document), "warnings": warnings_of(state, document, messages),
     }
+
+
+def warnings_of(state: Path, document: dict, messages: list[str]) -> dict:
+    """Return status.json's warnings: what the last run left in `last_run` (R3-25), and the failed runs."""
+    last = document.get("last_run") if isinstance(document.get("last_run"), dict) else {}
+    holder = common.running_holder(state)
+    failed = failed_runs(common_notes(state), read_starts(state), time.time(), holder["started_at"] if holder else None)
+    reason = last.get("reason")
+    return {"unreadable_sessions": count_of(last.get("unreadable")), "failed_runs": failed,
+            "skipped_repos": common.skipped_count(state), "sessions_not_read": count_of(last.get("not_read")),
+            "waiting_sessions": count_of(last.get("waiting")),
+            "waiting_reason": reason if isinstance(reason, str) else None, "messages": messages}
+
+
+def count_of(value: object) -> int:
+    return value if is_integer(value) and value > 0 else 0
 
 
 def running_status(state: Path) -> dict | None:
@@ -652,11 +676,7 @@ def parse_line(line: str) -> object:
 
 
 def note_time(note: dict) -> datetime | None:
-    try:
-        stamp = datetime.fromisoformat(note.get("at"))
-    except (TypeError, ValueError):
-        return None
-    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+    return moment_of(note.get("at"))
 
 
 def items_by_session(document: dict) -> dict[str, list[int]]:

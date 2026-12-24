@@ -39,7 +39,7 @@ class QuarantinedRef(NamedTuple):
 
 
 def checkout_read(repo_path: Path, *arguments: str, text: bool = True) -> subprocess.CompletedProcess | None:
-    """Run a read in a configured checkout within R3-44's limits. A read that ran out of time or printed too much is a
+    """Run a read in a configured checkout within R3-19's limits. A read that ran out of time or printed too much is a
     failed read: None, as the module says above."""
     try:
         return common.checkout_git(repo_path, *arguments, text=text)
@@ -145,7 +145,7 @@ def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> s
 
     The fetch doesn't check the objects it receives: in a partial clone that check fails and the fix is lost (R1-72).
     It says so itself, so the user's `fetch.fsckObjects` or `transfer.fsckObjects` can't turn the check on (R1-77).
-    It fetches no submodule and no bundle (R3-21's rule 2). The agent controls the clone's files, and a FIFO in place
+    It fetches no submodule and no bundle (R3-16). The agent controls the clone's files, and a FIFO in place
     of one would make git wait for ever, so the fetch runs in a process group of its own with a time limit, and
     nothing it started survives it (R1-60). Raises ImportTimedOut when the limit passes.
     """
