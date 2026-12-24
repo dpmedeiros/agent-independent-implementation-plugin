@@ -2088,7 +2088,7 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
   seven days isn't listed.`, `1 of the loop's own runs isn't listed.` Several discussions share a line: `left out: lines
   300-320, 400-410 (discussion of an item)`. Not covered: a commit whose author date is in the window and whose committer
   date is before it.
-- **R2-18. The help** gains this entry after the bare listing's, and the example `improve review --dry-run         see which
+- **R2-18. The help** gains this entry after the bare listing's, and the example `improve review --dry-run        see which
   sessions a review would cover` after `see what needs you`:
 
   ```text
