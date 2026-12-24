@@ -2080,7 +2080,25 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
   last seven days.` The reasons for `Can't read:` are `permission denied`, `not a regular file`, `larger than 256 MiB`,
   `no line with a time and a folder`, `unexpected file name`, or the system's own message.
 - **R2-16. `improve review` without `--dry-run`** exits 2 with `improve: only improve review --dry-run exists yet; reviews
-  start when a session ends`. So does `improve review <session>`.
+  start when a session ends`. So does `improve review` with any other argument and no `--dry-run`. With `--dry-run`, any
+  other argument is an unknown argument. `-h` or `--help` anywhere after `review` prints the help.
+- **R2-17. Details the acceptance tests asked about.** Trailer names match in any letter case, because GitHub writes
+  `Co-authored-by:`. A session's window starts at its earliest timestamp, since lines can be out of order. A skipped
+  session still shows its repo lines. One of something reads as one: `post-mortem: line 210`, `1 session idle for more than
+  seven days isn't listed.`, `1 of the loop's own runs isn't listed.` Several discussions share a line: `left out: lines
+  300-320, 400-410 (discussion of an item)`. Not covered: a commit whose author date is in the window and whose committer
+  date is before it.
+- **R2-18. The help** gains this entry after the bare listing's, and the example `improve review --dry-run         see which
+  sessions a review would cover` after `see what needs you`:
+
+  ```text
+    improve review --dry-run      List the sessions a review would cover, and why. Reviews
+                                  nothing. Only --dry-run exists yet: reviews start when a
+                                  session ends.
+  ```
+
+  The paragraph on agent sessions becomes `Inside a Claude Code session, improve only lists and shows items and runs review
+  --dry-run. Run everything else in your own terminal.`, wrapped as the text around it is.
 
 #### Threat model for Release 2
 
