@@ -3,7 +3,9 @@
 **Status: approved.** Approved at revision 3, on 2026-12-23, with the answers to O1 to O7 ([16.2](#162-decisions));
 revision 4 applies those answers and the passing review's notes, and revision 5 the fixes from the review of
 revision 4. Revision 6 settles the review notes that touch Release 1 and records
-[the choices made while building it](#choices-made-while-building-release-1). 0.2.81 merged as d3a30f2 (pull request 67) and is published in the marketplace, so a new session may
+[the choices made while building it](#choices-made-while-building-release-1). Revision 7 does the same for
+[Release 2](#choices-made-while-building-release-2), with one rule the maintainer changed: what counts as a post-mortem
+([7.8](#78-post-mortems-and-discuss-turns)). 0.2.81 merged as d3a30f2 (pull request 67) and is published in the marketplace, so a new session may
 start Release 1 ([Prerequisites](#prerequisites)). Later gates still apply,
 including the prototype gate before Release 8. The approval covers the design only: each release's commits, pushes,
 merges and publishing still need the maintainer's authorization.
@@ -577,7 +579,7 @@ directory in a temporary area the sandbox can write (`common.temp_state_reason`)
 | `status.json` | The summary the mod reads ([6.3](#63-statusjson-and-improve---json)) | `loop/state.py`, in the same hold as each `state.json` change | Mod, `SessionStart` hook, `improve --json` | State lock | Rename | Yes: rebuilt on the next command |
 | `notes.jsonl` | 0.2.81's review history, one JSON line per run, with new fields ([6.5](#65-from-notes-to-items)) | Worker (append) | `improve`, headless Claude (read-only) | Run lock | One `write` per line, `O_APPEND` | Loses recurrence and "already reviewed" history |
 | `published.json` | 0.2.81's ship bookkeeping per branch | Ship steps | `improve` | Run lock | Rename | No while a fix is pushed |
-| `scan.json` | Selector cache: per transcript path, its `size` and `mtime` and what was read from it ([7.3](#73-reading-a-transcript)) | Selector | Selector | Run lock | Rename | Yes: the next run rereads |
+| `scan.json` | Selector cache: per transcript path, its `size` and `mtime` and what was read from it ([7.3](#73-reading-a-transcript)) | Selector | Selector | None (R2-1) | Rename | Yes: the next run rereads |
 | `paused` | Present means paused; holds when and from where | `improve pause/resume` | All | None | Create or unlink | Yes: resumes |
 | `worker.lock` | flock held for a whole run; its content names the holder ([6.8](#68-locks)) | Holder | `improve` | Itself | Rewritten under the flock | Only when nothing runs |
 | `state.lock` | flock held for milliseconds | Any writer | | Itself | | Yes when nothing runs |
@@ -1006,7 +1008,7 @@ line, parses only lines that contain one of a few byte patterns, and stores the 
 | `timestamp` | The window, `reviewed_through` and `since` |
 | `cwd` (it changes within a session: 10 of 27 recent sessions had more than one) | The session's repos: each distinct `cwd` is resolved with hardened `git rev-parse --show-toplevel` (`common.HARDENING`) |
 | Tool results holding `git commit` output (`[<branch> <short sha>] <subject>`) | Short shas, for attribution |
-| Lines naming `implementation-post-mortem` or `post-mortem-analyst` | Post-mortem line numbers ([7.8](#78-post-mortems-and-discuss-turns)) |
+| Lines that run a post-mortem: a `Skill` call, a typed command or an analyst dispatch | Post-mortem line numbers ([7.8](#78-post-mortems-and-discuss-turns)) |
 | User prompts starting with `Improvement loop discussion of item ` | Discuss turns ([7.8](#78-post-mortems-and-discuss-turns)) |
 
 `gitBranch` is not used: on the maintainer's machine more than half its values were `HEAD` or empty.
@@ -1055,8 +1057,9 @@ format is added.
 ### 7.8 Post-mortems and Discuss turns
 
 - **Post-mortems (D2).** A post-mortem can appear as a `Skill` call, a typed `/implementation-post-mortem` command
-  (which produces no Skill event, as `CLAUDE.md` notes), or a dispatch of the `post-mortem-analyst` agent. Any line
-  naming `implementation-post-mortem` or `post-mortem-analyst` counts. The session is reviewed like any other; the
+  (which produces no Skill event, as `CLAUDE.md` notes), or a dispatch of the `post-mortem-analyst` agent. Only
+  those three count, with or without a plugin prefix in the name. A line that only mentions the name doesn't: Claude Code
+  lists every installed skill in each session (Release 2 found this). The session is reviewed like any other; the
   prompt gets those line numbers and is asked to use the post-mortem's result as evidence and to judge the
   post-mortem itself ([9.2](#92-changes-to-promptmd)). A post-mortem in a separate session about an earlier one is
   reviewed when that separate session qualifies; the review may read the earlier transcript, whose id it names.
@@ -1067,8 +1070,8 @@ format is added.
 
 ### 7.9 Resumed sessions
 
-Whether resuming a session appends to the same file or copies earlier lines into a new file with a new id is
-unverified; Release 2 checks it. If it copies, deduplication by the first line's `uuid` is added then.
+Resuming a session appends to the same file ([checked in Release 2](#verified-before-building-release-2)), so nothing is
+deduplicated.
 
 ---
 
@@ -1964,6 +1967,147 @@ The next review of those fixes led to these:
 - **Verify first.** In a current transcript: `timestamp`, `cwd`, the subagent folder layout, the shape of a typed
   command line and of `git commit` output; whether resuming a session appends or copies ([7.9](#79-resumed-sessions)).
 
+#### Verified before building Release 2
+
+Checked on 2026-12-23 against the 42 transcripts on the maintainer's Linux computer (Claude Code 2.1.358), reading field
+names, shapes and counts only.
+
+| Question | Result |
+| --- | --- |
+| Do lines carry `timestamp` and `cwd`? | Yes: every `user`, `assistant`, `attachment` and `system` line has both. Bookkeeping lines (`mode`, `ai-title`, `api-request` and others) lack one or both. Times are UTC, `YYYY-MM-DDTHH:MM:SS.mmmZ`, and aren't always in order. |
+| Subagent transcripts | `<session id>/subagents/agent-<hex>.jsonl`, beside `.meta.json` files and a `model-calls/` folder. No session had a repo that appears only in its subagents' `cwd`s. |
+| A typed command | A `user` line whose `content` is a string of `<command-name>/name</command-name>`, `<command-message>` and sometimes `<command-args>` tags, in either order. A plugin's command is `/plugin:name`. |
+| `git commit` output | `[<branch> <short sha>] <subject>` on a line of its own in a tool result, as [7.3](#73-reading-a-transcript) says. It is rare: about nine in ten commits in main transcripts used `-q`. Most `model` evidence is therefore a trailer. |
+| Does resuming append or copy? | It appends. Three files hold both a startup and a resume, no `uuid` is in two files, and every line names its own file's session. No deduplication is needed. |
+| Lines naming a post-mortem | 39 of 42 transcripts name one, because Claude Code lists every installed skill and agent in each session. Five ran one. |
+
+The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer approved counting only real runs, and 7.3 and
+7.8 now say so.
+
+#### Choices made while building Release 2
+
+**What a dry run reads and writes**
+
+- **R2-1. `scan.json` needs no lock.** Each entry depends only on a transcript's path, size and modification time, and
+  the file is replaced in one rename, so two writers can only lose entries, which are read again. Taking the run lock,
+  even briefly, could turn away a worker that is starting. A cache that doesn't parse, or an entry of the wrong shape, is
+  read again. If the file can't be saved, the list is still printed and stderr says so.
+- **R2-2. A dry run writes `scan.json` and nothing else.** It doesn't migrate, reconcile, take a lock, start the worker or
+  change `status.json`, so it narrows [5.2](#52-commands), which has every command load state. It does refuse a newer or
+  unusable `state.json` or `config.toml` as other commands do. `warnings.unreadable_sessions` stays 0 until Release 3's
+  timer can refresh it; a count that only a dry run updates would go stale. Without a usable `installed_at`, it exits 2
+  with `the loop hasn't recorded when it was installed; run improve once, then try again`.
+- **R2-3. The worker doesn't write `reviewed_through` or `commits` yet.** `SessionEnd` still gives it the whole session.
+  `run_started` stands in, as [7.5](#75-new-work-and-failures) says.
+- **R2-4. The Claude directory** is the `claude_config_dir` file's value. An empty file means `~/.claude`. When the file
+  doesn't exist yet, it is `$CLAUDE_CONFIG_DIR`, else `~/.claude`. The hook records only an absolute path with no line
+  break, and leaves the file alone otherwise. A failure to write it never costs the user the hook's message.
+
+**Which sessions are listed, and why**
+
+- **R2-5. The list applies the rules of a manual `improve review`**, which skips the two-hour wait. A session active in the
+  last two hours that qualifies says so, because the timer would still wait.
+- **R2-6. Only sessions active in the last seven days are read and listed.** The older ones, and the loop's own runs, are
+  counted at the end. A session is the loop's own when its *first* `cwd` is under the state directory: a user's session
+  that later looks in there is still the user's.
+- **R2-7. "Reviewed" means the last note that isn't `failed`.** A session has new work when a `user` or `assistant` line is
+  later than that note's `reviewed_through`, or its `run_started`. Other lines can be written while a session closes.
+- **R2-8. Rule 4 of [7.2](#72-qualification)** looks at the repos with qualifying commits for a session never reviewed, and
+  at all the session's repos for one with new work or a follow-up. Until Release 4 stores a repo's kind, a configured
+  repo is a plugin or skill when its checkout has `plugin.json`, `.claude-plugin/plugin.json` or `SKILL.md` at its top.
+- **R2-9. A repo is its common git directory**, so linked worktrees of one repo count once. A configured repo shows its
+  key, any other the name of its main checkout's folder.
+- **R2-10. A folder that is gone, or isn't in a git repo, gives no repo.** Commits made with `git -C` from such a folder are
+  missed. 2 of the maintainer's 38 own sessions did that. The maintainer chose to list them as skipped and decide before
+  Release 3.
+- **R2-11. Subagent transcripts count only for last activity.** A subagent's commit whose sha is printed only there, with
+  no trailer, is labelled `user`, which still qualifies the session.
+- **R2-12. Dates are the author's.** `git log --since` compares the committer's date, so the selector also checks that the
+  author's date is from the window's start until now.
+- **R2-13. `refs/notes/*` is excluded too**: `--all` includes git notes, whose commits carry the user's email. A commit is
+  the loop's own when a line of its message starts with `Improvement-Loop:` or `Improvement-Loop-Item:`, whatever the
+  user's `grep.*` settings say.
+
+**Limits**
+
+- **R2-14.** When a limit is reached, the session is still listed with a `note:` line saying what was left out.
+
+  | Limit | Value |
+  | --- | --- |
+  | Transcript size | 256 MiB; a larger one is listed as unreadable |
+  | One line | 16 MiB; a longer one is skipped without being held in memory, and keeps its line number |
+  | Folders per session | 64 |
+  | Commit shas, post-mortems and discussions per session | 1,000, 100 and 100 |
+  | Commits read per repo and session | The newest 1,000 |
+  | One git command | 20 seconds (`IMPROVEMENT_LOOP_SCAN_TIMEOUT`); a repo that reaches it isn't asked again in that run |
+
+**What it prints**
+
+- **R2-15.** The output is fixed text around sanitized values, in this form. Sessions are newest first, by last activity,
+  in local time. A repo with no commits in the window has no line.
+
+  ```text
+  Dry run: nothing is reviewed. Reviews still start when a session ends.
+
+  0b6c2f1e  api  2026-12-23 13:05  would review
+      api: 2 by the model, 1 by you, 0 by others
+      docs (not configured): 0 by the model, 1 by you, 3 by others
+      post-mortem: lines 210, 455
+      left out: lines 300-320 (discussion of an item)
+      note: only the first 64 folders were read
+  77aa0d12  skein  2026-12-23 09:12  skipped: no commits by you or the model since it started
+
+  Can't read:
+  91bcd001  permission denied
+
+  12 sessions idle for more than seven days aren't listed.
+  4 of the loop's own runs aren't listed.
+  ```
+
+  | Verdict | When |
+  | --- | --- |
+  | `would review` | Never reviewed, or new work |
+  | `would review: follow-up` | [7.6](#76-follow-up-reviews) |
+  | either, with ` (active in the last two hours)` | R2-5 |
+  | `skipped: last active before the loop was installed` | Rule 1 of 7.2 |
+  | `skipped: its last two reviews failed` | Two `failed` notes since the last one that isn't |
+  | `skipped: nothing new since its review` | Reviewed, no new work, no follow-up |
+  | `skipped: no git repo found in its folders` | R2-10 |
+  | `skipped: no commits by you or the model since it started` | Rule 3 of 7.2 |
+  | `skipped: no configured repo involved` | Rule 4 of 7.2 |
+
+  The first reason that applies is shown, in that order. With nothing to list, it prints `No sessions were active in the
+  last seven days.` The reasons for `Can't read:` are `permission denied`, `not a regular file`, `larger than 256 MiB`,
+  `no line with a time and a folder`, `unexpected file name`, or the system's own message.
+- **R2-16. `improve review` without `--dry-run`** exits 2 with `improve: only improve review --dry-run exists yet; reviews
+  start when a session ends`. So does `improve review <session>`.
+
+#### Threat model for Release 2
+
+**Who controls what.** Every field of a transcript is untrusted: it holds text from web pages, files and tools. A `cwd` can
+name a missing directory, a FIFO, or someone else's repo with its own git configuration. Project folder names start with
+`-`. Commit subjects, authors, dates, branch names and trailers come from anyone who can commit. A transcript can change
+while it is read, and can be a link, a FIFO or unreadable. `scan.json` and `notes.jsonl` can be damaged.
+
+**What must never happen**
+
+- Reading a session runs a program a repo's configuration names (hooks, `core.fsmonitor`, `gpg.program` through
+  `log.showSignature`, external diffs, text converters, a pager, `core.sshCommand`), or opens a network or other
+  transport, including the on-demand download of a missing object in a partial clone. Git gets no allowed protocol for
+  these commands.
+- A dry run changes a repo (its index and refs included), an item, the queue, a lock, a note or a transcript, or starts
+  `claude` or the worker.
+- A control, bidirectional or invisible character from a transcript, a file name or a repo reaches the terminal, or a value
+  adds a line of its own to the list.
+- One bad transcript, folder, repo, note or cache entry stops the others from being listed.
+- A value from a transcript becomes a git option, a revision or a path to write. Shas are only compared with what git
+  printed.
+- The loop's own runs, commits and refs count as the user's work.
+- A FIFO, an endless file or a hung git makes the command wait for ever.
+
+**Accepted.** Text in a tool result that looks like `git commit` output can label a real commit `model`; only the label
+changes. A repo's own configuration can set `user.email`, and so decide which commits count as the user's.
+
 ### Release 3: reviews by the timer and by hand
 
 - **Files.** `loop/improve.py` (`review`, `review <session>`, `review --auto`, `pause`, `resume`, `timer on|off`, lock
@@ -2174,7 +2318,7 @@ d3a30f2. Host facts were checked on the maintainer's Linux machine with Claude C
 | Claude keeps a copy of each marketplace's plugin list under `~/.claude/plugins/marketplaces/` | Release 6 | 8.1 |
 | `statusCheckRollup` and `mergeStateStatus` give what 8.7 needs; `CLEAN` isn't reported for an admin while required reviews or checks are missing; `UNKNOWN` clears within a minute; `--subject` and `--body` set the squash commit message; the rules and classic protection endpoints report the rule types 8.8 lists | Releases 5, 6 | 7.2, 8.7, 8.8 |
 | Interactive `claude` honors the discussion settings and the sandbox setting | Release 7 | 5.4 |
-| Transcript fields stay as they are; typed commands and `git commit` output have the shapes in 7.3; resuming appends rather than copies | Release 2 fixtures; the unreadable warning | 7 |
+| Transcript fields stay as they are (checked in Release 2 on Linux; macOS is G7) | Release 2 fixtures; the unreadable warning | 7 |
 | unittest exits 0 for zero tests on Python 3.11 and 5 from 3.12 (from the Python changelog; not run here) | Release 5 test | 8.4 |
 
 ---
