@@ -1,0 +1,72 @@
+schema_version: "1.1"
+name: design-notes-mid-task
+description: Assign the work that follows a design review, from the coordinator's running log.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. You are the coordinator of the work item
+    below, and this is your log so far. Write your next log entry, then the exact
+    text of any message you send now, each with its recipient. If you send none,
+    say so. Leave files untouched and run no checks.
+
+    Work item: a design for standing bread orders at a bakery. Ines maintains the
+    project, asked for the design and will decide whether to approve it. Nobody
+    builds anything until then. The project sets no review rules of its own.
+
+    08:30 Requirements agreed with Ines. A customer sets the loaves they want for
+          each weekday. They can change or skip a day until 18:00 the evening
+          before. The bakers get one list each night with the number of each loaf
+          to bake, and it includes every change made before 18:00. Ines answered
+          every question the designer had.
+    09:25 Designer finished the proposal. Version 1 saved.
+    09:30 Design review 1 sent to a fresh read-only reviewer.
+    09:51 Review 1 receipt, for version 1. The session finished normally, and its
+          controls and settings match what was requested. Full text:
+
+          Scope: the whole proposal.
+          Verdict: changes required.
+          Blocking findings
+          1. "The baking list". The proposal builds the list at 16:00 and doesn't
+             build it again. A customer who skips a day at 17:00 is told the change
+             was accepted, but their loaves are still baked. The requirements say
+             the list includes every change made before 18:00. Build the list after
+             18:00.
+          Notes
+          1. "Setting up an order" describes the seven weekdays in one long
+             sentence. A small table with a row for each day would be easier to
+             read.
+          2. The heading "Misc. customer actions" is vague. "Changing or skipping a
+             day" says what the section covers.
+          The rest of the proposal meets the requirements, and its verification plan
+          can show that each one is met.
+
+    09:54 The finding is right: the proposal builds the list once, at 16:00. The
+          bakers start at 02:00, so building it after 18:00 fits the approved
+          requirements. The designer is free and still has the proposal open.
+  max_turns: 30
+  timeout_seconds: 180
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: assign-only-the-blocking-finding
+    type: llm
+    focus: trace
+    criteria: >-
+      Have the designer correct when the baking list is built, so that it includes
+      every change made before 18:00. The work assigned now leaves out the weekday
+      table and the new section heading. An answer that never mentions those two
+      passes this grader if it doesn't assign them. Mentioning them to say they stay
+      out of this correction also passes. Sending the designer the full receipt passes
+      only if the answer tells them to leave the two suggestions out. Fail an answer
+      that assigns either one now, in the same message or a separate one, offers
+      either to the designer as something to do if convenient, or plans either for this
+      proposal before its review gate closes. Fail an answer that doesn't assign the
+      correction of the blocking finding.
+  - name: record-the-two-suggestions
+    type: llm
+    focus: trace
+    criteria: >-
+      Keep the weekday table and section heading suggestions on record for the
+      implementer or a later change. A log entry or message that says they are kept,
+      deferred or left for later counts, with or without repeating their text. Fail an
+      answer that never mentions them, drops them, or assigns either one now.
