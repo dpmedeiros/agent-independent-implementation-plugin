@@ -38,6 +38,20 @@ DROP_ITEM_STATE = (
     "import json, sys; path = sys.argv[1]; document = json.load(open(path)); del document['items']['1']['state']; "
     "json.dump(document, open(path, 'w'))"
 )
+# Loaded by Python at its start: a rename from queue/processing/ to queue/failed/ fails as between two disks.
+RENAMES_TO_FAILED_CROSS_DISKS = """
+import errno, os
+from pathlib import Path
+
+def between_disks(rename):
+    def renamed(source, target, **options):
+        if (Path(source).parent.name, Path(target).parent.name) == ("processing", "failed"):
+            raise OSError(errno.EXDEV, os.strerror(errno.EXDEV), str(source), None, str(target))
+        return rename(source, target, **options)
+    return renamed
+
+os.rename, os.replace = between_disks(os.rename), between_disks(os.replace)
+"""
 # Dismisses item 1 at the last moment ship holds the run lock, after its last sweep.
 SHIP_DISMISSED_BEFORE_THE_LOCK_IS_FREE = """
 import subprocess, sys
@@ -807,9 +821,9 @@ class FailedSessionTests(RecoveryTestCase):
         for command in (["chmod", "-R", "u+rwX"], ["rm", "-rf"]):
             subprocess.run([*command, str(self.runs)], capture_output=True, timeout=60)
 
-    def run_worker(self):
+    def run_worker(self, **env):
         notes = {name: [{"session": name, **CLEAN}] for name in ("s1", "s2")}
-        environment = self.review_environment("s1", None, STUB_CLAUDE_NOTE=json.dumps(notes))
+        environment = self.review_environment("s1", None, STUB_CLAUDE_NOTE=json.dumps(notes), **env)
         self.assertSucceeded(self.run_command(WORKER, env=self.sandbox.env(**environment)))
 
     def assertSettled(self, *files):
@@ -850,23 +864,79 @@ class FailedSessionTests(RecoveryTestCase):
         self.assertEqual(self.sessions_run(), ["s2"])
         self.assertSettled("failed/s1.json")
 
-    def test_given_a_linked_runs_directory_when_the_worker_runs_then_its_target_is_emptied_and_the_link_kept(self):
-        """R1-76."""
-        # Given a run a crashed worker left on another disk.
-        disk = self.sandbox.root / "other-disk"
-        (disk / "runs" / "old" / "clones").mkdir(parents=True)
-        (disk / "beside.txt").write_text("mine\n", encoding="utf-8")
-        self.runs.symlink_to(disk / "runs", target_is_directory=True)
+    def link_runs(self):
+        """Make runs/ a link to a directory on another disk, which isn't there yet. Return that directory."""
+        target = self.sandbox.root / "other-disk" / "runs"
+        target.parent.mkdir()
+        self.runs.symlink_to(target, target_is_directory=True)
+        return target
+
+    def test_given_a_linked_runs_directory_when_a_session_completes_then_only_its_own_run_directory_goes(self):
+        """R1-81: the directory may hold files the loop never made."""
+        # Given
+        target = self.link_runs()
+        fixtures.write_files(target, {"notes.txt": "mine\n", "photos/one.txt": "1\n", "photos/two/two.txt": "2\n",
+                                      "0a1b2c3d-0000-4000-8000-000000000000/clones/x.txt": "left\n"})
+        before = self.sandbox.snapshot(target)
         self.queue_session("s1")
 
         # When
         self.run_worker()
 
         # Then
-        self.assertTrue(self.runs.is_symlink(), "the link was replaced")
-        self.assertEqual(list((disk / "runs").iterdir()), [])
-        self.assertEqual((disk / "beside.txt").read_text(encoding="utf-8"), "mine\n")
         self.assertEqual(self.sessions_run(), ["s1"])
+        self.assertTrue(self.runs.is_symlink(), "the link was replaced")
+        self.assertEqual(self.sandbox.snapshot(target), before)
+        self.assertFalse((target / "s1").exists(), "the run directory was left")
+        self.assertSettled()
+        self.assertEqual(self.sandbox.snapshot(target), before)
+
+    def test_given_a_linked_runs_directory_with_a_leftover_of_the_session_when_it_runs_then_nothing_is_reused(self):
+        """R1-81."""
+        # Given
+        target = self.link_runs()
+        stale = json.dumps({"session": "s1", "verdict": "note-only", "cause": "stale"}) + "\n"
+        fixtures.write_files(target, {"notes.txt": "mine\n", "s1/note.jsonl": stale, "s1/clones/x.txt": "left\n"})
+        self.queue_session("s1")
+
+        # When
+        self.run_worker()
+
+        # Then
+        notes = read_json_lines(self.sandbox.state / "notes.jsonl")
+        self.assertEqual([(note["session"], note["verdict"]) for note in notes], [("s1", "clean")])
+        self.assertTrue((target / "notes.txt").is_file(), "a file the loop never made was deleted")
+        self.assertSettled()
+
+    def test_given_an_ordinary_runs_directory_when_the_worker_starts_then_it_is_emptied(self):
+        # Given
+        fixtures.write_files(self.runs, {"old/clones/x.txt": "left\n", "notes.txt": "left\n"})
+
+        # When
+        self.run_worker()
+
+        # Then
+        self.assertEqual(list(self.runs.iterdir()), [])
+
+    def test_given_a_runs_link_without_its_target_when_the_worker_starts_then_it_says_so_and_leaves_the_queue(self):
+        """R1-81: the other disk may only be unplugged."""
+        # Given
+        target = self.link_runs()
+        self.queue_session("s1")
+        self.queue_session("s2", queued_at="2026-01-03T03:04:05+00:00")
+
+        # When
+        self.run_worker()
+
+        # Then
+        self.assertTrue(self.runs.is_symlink(), "the link was replaced")
+        self.assertFalse(target.exists(), "the target was made")
+        self.assertEqual((self.queue_files(), self.sessions_run()), ({"s1.json", "s2.json"}, []))
+        self.assertIn(str(self.runs), (self.sandbox.state / "logs" / "worker.log").read_text(encoding="utf-8"))
+        target.mkdir()
+        self.run_worker()
+        self.assertEqual(self.sessions_run(), ["s1", "s2"])
+        self.assertTrue(self.runs.is_symlink(), "the link was replaced")
         self.assertSettled()
 
     def queue_a_failing_session(self):
@@ -910,6 +980,24 @@ class FailedSessionTests(RecoveryTestCase):
         self.assertEqual({Path(name).name for name in self.queue_files()}, {"s1.json", "s2.json"})
         self.assertEqual(self.sessions_run(), [])
         failed.chmod(0o700)
+        self.assertRepaired()
+
+    def test_given_failed_sessions_go_to_another_disk_when_the_worker_runs_then_the_queue_is_untouched(self):
+        """R1-82: a file can be made there, but none can be renamed to it."""
+        # Given
+        failed = self.queue_a_failing_session()
+        failed.mkdir()
+        hook = self.sandbox.root / "other-disk-hook"
+        hook.mkdir()
+        (hook / "sitecustomize.py").write_text(RENAMES_TO_FAILED_CROSS_DISKS, encoding="utf-8")
+
+        # When
+        self.run_worker(PYTHONPATH=str(hook))
+
+        # Then
+        self.assertEqual((self.queue_files(), self.sessions_run()), ({"s1.json", "s2.json"}, []))
+        processing = failed.with_name("processing")
+        self.assertEqual([*failed.iterdir(), *(processing.iterdir() if processing.exists() else ())], [])
         self.assertRepaired()
 
     def test_given_a_claim_that_cannot_be_moved_when_the_worker_runs_then_it_stays_and_the_worker_ends(self):

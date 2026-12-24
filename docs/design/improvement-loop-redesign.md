@@ -1938,7 +1938,9 @@ The next review of those fixes led to these:
   and the worker logs that and ends with the queue untouched. An ordinary `runs/` is still emptied at each start.
 - **R1-82. The test of `queue/failed/` moves a file there from `queue/processing/`**, as filing a failed session does. A
   `queue/failed/` on another disk is then found before a session is claimed.
-
+- **Not covered: a relative path after a change of directory.** With `cd ${CLAUDE_PLUGIN_ROOT}/servers/api && node
+  ../../dist/index.js` registered, everything in `servers/api/` is protected but `dist/index.js` isn't. Finding it would
+  mean running the command's logic. 0.2.81 misses it too. The guide says so.
 
 ### Release 2: session selection, read-only
 

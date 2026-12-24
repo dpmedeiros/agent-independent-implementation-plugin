@@ -1873,6 +1873,65 @@ class RegisteredCommandTests(unittest.TestCase):
             (f"{root}/scripts", "scripts/lib/deep.sh", edit),
         ])
 
+    def climbing_commands(self):
+        """Return (a command whose later text climbs with `..`, a file it registers, a file beside that one)."""
+        root, guard, beside = self.ROOT, self.GUARD, "scripts/other.sh"
+        rules = "--rules=../../rules.json"
+        server = f"cd {root}/servers/api && node ../../dist/index.js"
+        return [
+            (f"{root}/{guard} ../../lib/x", guard, beside),
+            (f"python3 {root}/{guard} {rules}", guard, beside),
+            (f'python3 "{root}/{guard}" "{rules}"', guard, beside),
+            (f"\"{root}\"/{guard} '../../lib/x'", guard, beside),
+            (f"{root}/{guard}; cd ../../foo", guard, beside),
+            (server, "servers/api/index.js", "servers/other.js"),
+            (server, "servers/api/lib/deep.js", "servers/apis/deep.js"),
+            (f"{root}/{guard} ../../lib/x ../../lib/y", guard, beside),
+            (f"{root}/a/b/../../{guard}", guard, beside),
+            (f"run {root}/scripts ../../lib/x", "scripts/lib/deep.sh", "tools/deep.sh"),
+            (f"run {root}/scripts/ ../../lib/x", "scripts/lib/deep.sh", "tools/deep.sh"),
+            (f"{root}/a/../{guard} ../../x", guard, beside),
+            (f"{root}/a/b/../../{guard} ../../x", guard, beside),
+            (f"{root}/.//a/../{guard} {rules}", guard, beside),
+        ]
+
+    def test_given_a_registered_path_before_text_that_climbs_when_its_file_changes_then_it_needs_a_manual_merge(self):
+        """R1-79: resolving every `..` first would join two arguments and erase the path."""
+        self.assertProtected([(command, path, self.edit) for command, path, _beside in self.climbing_commands()])
+
+    def test_given_a_file_beside_a_registered_one_when_it_changes_then_no_manual_merge_is_needed(self):
+        for number, (command, _path, beside) in enumerate(self.climbing_commands()):
+            with self.subTest(registered=command, changed=beside):
+                self.assertIsNone(self.reason(number, {"command": command}, beside, self.edit))
+
+    def test_given_a_registered_name_with_a_quote_or_backslash_when_it_changes_then_it_needs_a_manual_merge(self):
+        """R1-80."""
+        root, edit = self.ROOT, self.edit
+        self.assertProtected([
+            ("./config/it's hooks.json", "config/it's hooks.json", edit),
+            (f"{root}/scripts/it's.sh", "scripts/it's.sh", edit),
+            (f"{root}/scripts/a\\b.sh", "scripts/a\\b.sh", edit),
+            (f'{root}/scripts/say "hi".sh', 'scripts/say "hi".sh', edit),
+            (f"{root}/it's/", "it's/lib/deep.sh", edit),
+            (f"{root}/scripts/it's.sh", "scripts/it's.sh", self.rename),
+        ])
+
+    def test_given_changed_names_that_differ_only_in_a_quote_when_one_is_registered_then_both_are_protected(self):
+        # Given
+        path, twin = "scripts/it's.sh", "scripts/its.sh"
+        self.reason(0, {"command": f"{self.ROOT}/{path}"}, path, self.edit)
+        for changed in ([("M", path), ("M", twin)], [("M", twin), ("M", path)]):
+            with self.subTest(changed=changed):
+                # When
+                result = load("checks").protected_paths(self.root / "repo-0", "HEAD~1", changed)
+
+                # Then
+                self.assertLessEqual({path, twin}, set(result))
+
+    def test_given_a_quoted_name_no_string_names_when_it_changes_then_no_manual_merge_is_needed(self):
+        command = {"command": f"{self.ROOT}/scripts/it's.sh"}
+        self.assertIsNone(self.reason(0, command, "scripts/other's.sh", self.edit))
+
     def test_given_a_file_no_string_names_when_it_changes_then_no_manual_merge_is_needed(self):
         root, guard = self.ROOT, self.GUARD
         cases = [

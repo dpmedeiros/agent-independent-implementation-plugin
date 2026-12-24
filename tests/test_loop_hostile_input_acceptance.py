@@ -575,6 +575,15 @@ class ProtectedNameTests(ManualMergeTestCase):
         # When / Then
         self.assertLeftForManualMerge(BRANCH)
 
+    def test_given_a_registered_command_with_a_climbing_argument_when_shipped_then_the_change_is_not_merged(self):
+        """R1-79."""
+        # Given
+        self.register_commands(["bash ${CLAUDE_PLUGIN_ROOT}/scripts/a.sh --rules=../../rules.json"])
+        self.prepare_change(add_files({"scripts/a.sh": "exit 1\n"}))
+
+        # When / Then
+        self.assertLeftForManualMerge(BRANCH)
+
     def test_given_a_script_no_command_names_when_shipped_then_the_change_merges_by_itself(self):
         # Given
         self.register_commands(['"${CLAUDE_PLUGIN_ROOT}"/scripts/a.sh', "$CLAUDE_PLUGIN_ROOT/scripts/b.sh"])
