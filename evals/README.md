@@ -73,7 +73,7 @@ How notes are handled:
 - The [mid-task notes case](../.agents/evals/review-blocking/review-notes-mid-task.yaml) puts notes beside a blocking finding in a running log.
 - The [design notes case](../.agents/evals/review-blocking/design-notes-mid-task.yaml) does the same at design review.
 - The [passed design case](../.agents/evals/review-blocking/passed-design-mid-task.yaml) has notes on a design that passed its second and last design review.
-- The [compaction case](../.agents/evals/review-blocking/verdict-after-compaction.yaml) checks that the coordinator opens the review rules again before acting on a verdict whose notes sit beside a blocking finding. Also run it alone when changing the instructions that send the coordinator to `references/review.md`, which are the pointers in `skills/independent-implementation/SKILL.md` and the references.
+- The [compaction case](../.agents/evals/review-blocking/verdict-after-compaction.yaml) checks that the coordinator opens the review rules again before acting on a verdict whose notes sit beside a blocking finding. Also run it alone when changing any instruction that sends the coordinator to `references/review.md`, such as the pointers in `skills/independent-implementation/SKILL.md`, its references, `skills/code-review/SKILL.md` and `guides/independent-implementation/SKILL_AUTHORING.md`.
 
 When open design decisions are raised:
 
