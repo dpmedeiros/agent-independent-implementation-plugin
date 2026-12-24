@@ -2118,7 +2118,8 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
   passes a limit is stopped and counts as failed. macOS doesn't enforce the memory limit, so only the output and time
   limits hold there.
 - **R2-22. Any git command that fails or is stopped leaves a `note:`** on each session whose verdict or counts needed its
-  answer. `git config --get` finding no `user.email` is an answer, not a failure.
+  answer. `git config --get` finding no `user.email` is an answer, not a failure. When git fails to say which repo
+  a folder is in, the folder gives no repo (R2-10) and the verdict says so.
 - **R2-23. Whatever can't be read is listed.** That includes `projects/` itself, shown as `projects`, and a transcript whose
   folder can be listed but not entered. Only something that doesn't exist is passed over silently.
 - **R2-24. Git variables that name a repo are dropped** from the selector's commands (`GIT_DIR`, `GIT_WORK_TREE` and the

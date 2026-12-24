@@ -41,6 +41,10 @@ MIB = 1024 * 1024
 RUN_SECONDS = 30
 # Too little to hold a 256 MiB line or file, whatever else the process maps.
 SMALL_MEMORY = 256 * MIB
+# R2-21 lets one git command use 1 GiB. A run and all its children together stay below TOTAL_MEMORY only when the
+# command itself stops git there. PROCESS_MEMORY is a second safeguard for the computer, far above both.
+TOTAL_MEMORY = 1536 * MIB
+PROCESS_MEMORY = 3072 * MIB
 HOUR = timedelta(hours=1)
 WOULD_REVIEW = "would review"
 FOLLOW_UP = "would review: follow-up"
@@ -116,7 +120,10 @@ def tree_state(root, skip=()):
 
 
 def entry_state(path):
-    status = os.lstat(path)
+    try:
+        status = os.lstat(path)
+    except PermissionError:  # Its folder can be listed but not entered.
+        return None
     content = None
     if stat.S_ISREG(status.st_mode) and status.st_size < MIB and os.access(path, os.R_OK):
         with open(path, "rb") as handle:
@@ -155,8 +162,61 @@ def limit_memory(size):
     return apply
 
 
+def process_tree(pid):
+    """Return a process and all its descendants, from Linux's /proc. One that ends meanwhile is left out."""
+    found, pending = [], [pid]
+    while pending:
+        parent = pending.pop()
+        found.append(parent)
+        for children in Path(f"/proc/{parent}/task").glob("*/children"):
+            pending += [int(child) for child in read_or_empty(children).split()]
+    return found
+
+
+def read_or_empty(path):
+    try:
+        return path.read_text()
+    except OSError:
+        return ""
+
+
+def memory_of(pids):
+    """Return how many bytes the processes hold together, in memory or in swap."""
+    sizes = [re.findall(r"^Vm(?:RSS|Swap):\s+(\d+) kB$", read_or_empty(Path(f"/proc/{pid}/status")), re.MULTILINE)
+             for pid in pids]
+    return 1024 * sum(int(size) for each in sizes for size in each)
+
+
+class MemoryWatch:
+    """Kills a process and all its descendants once they hold more than `limit` bytes together. `peak` is the most it
+    saw. The kernel announces no such event to an ordinary user, so this looks every 5 ms until it is closed."""
+
+    def __init__(self, pid, limit):
+        self.pid, self.limit, self.peak = pid, limit, 0
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self.watch, daemon=True)
+        self.thread.start()
+
+    def watch(self):
+        while not self.done.wait(0.005) and not self.exceeded():
+            pids = process_tree(self.pid)
+            self.peak = max(self.peak, memory_of(pids))
+            if self.exceeded():
+                kill_all(pids)
+
+    def exceeded(self):
+        return self.peak > self.limit
+
+    def close(self):
+        self.done.set()
+        self.thread.join(timeout=10)
+
+
 class HostileSessionsTestCase(LoopCommandTestCase):
     """A sandbox with one configured plugin repo, `control`, and one healthy session that made a commit in it."""
+
+    # Set to a number of bytes, it is the most a run and all its children may hold together.
+    total_memory = None
 
     def setUp(self):
         super().setUp()
@@ -306,6 +366,7 @@ class HostileSessionsTestCase(LoopCommandTestCase):
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             preexec_fn=limit_memory(memory) if memory else None,
         )
+        watch = MemoryWatch(process.pid, self.total_memory) if self.total_memory else None
         try:
             stdout, stderr = process.communicate(timeout=seconds)
         except subprocess.TimeoutExpired:
@@ -313,6 +374,12 @@ class HostileSessionsTestCase(LoopCommandTestCase):
             self.kill_leftovers()
             process.communicate(timeout=10)
             self.fail(f"the dry run was still running after {seconds} seconds")
+        finally:
+            if watch:
+                watch.close()
+        if watch and watch.exceeded():
+            self.kill_leftovers()
+            self.fail(f"the run and its children held {watch.peak // MIB} MiB together and were killed by the test")
         return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
     def remaining_processes(self):
@@ -703,6 +770,155 @@ class HungGitTests(HostileSessionsTestCase):
         self.assertAllReviewed(listing, transcripts)
 
 
+class GitCostTests(HostileSessionsTestCase):
+    """R2-21: a small repo can't make git or the command use up the computer's memory and lose the list."""
+
+    def reworked_repo(self, name, config=""):
+        """A repo in which someone changed, after the review, a file the model had changed."""
+        return self.make_repo(name, [
+            Commit(self.ago(4), files={"data.txt": b"one\n"}, message=b"Add the data" + MODEL_TRAILER),
+            Commit(self.ago(1), OTHER, files={"data.txt": b"two\n"}),
+        ], config)
+
+    def listed_beside_a_healthy_repo(self, bad):
+        """Run with the memory of the command and its children watched, and check the healthy sessions' rows."""
+        healthy = self.reworked_repo("healthy")
+        new, reviewed = self.session(healthy), self.reviewed_session(healthy)
+        self.total_memory = TOTAL_MEMORY if os.path.isdir("/proc/self/task") else None
+        listing = self.dry_run(memory=PROCESS_MEMORY)
+        self.assertVerdict(listing, new, WOULD_REVIEW)
+        self.assertVerdict(listing, reviewed, FOLLOW_UP)
+        self.assertEqual(self.notes_of(listing, new) + self.notes_of(listing, reviewed), [], listing.stdout)
+        self.assertListed(listing, bad)
+        return listing
+
+    def assertExhaustsMemory(self, repo, *arguments):
+        """The git command needs more than 300 MiB in this repo, and runs within that in the control."""
+        results = [subprocess.run([REAL_GIT, *arguments], cwd=folder, env=self.git_environment(), timeout=RUN_SECONDS,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False,
+                                  preexec_fn=limit_memory(300 * MIB)) for folder in (self.control_repo, repo)]
+        self.assertEqual(results[0].returncode, 0, results[0].stderr)
+        self.assertNotEqual(results[1].returncode, 0, "git had enough memory")
+        self.assertIn(b"memory", results[1].stderr.lower())
+
+    def test_a_repo_whose_log_is_over_64_mib_gets_a_note(self):
+        # Given 8 commits that each hold a trailer of 12 MiB, which take a few hundred kilobytes on disk.
+        trailer = b"Change\n\nCo-authored-by: " + b"x" * (12 * MIB) + b" <x@example.com>\n"
+        repo = self.make_repo("trailers", [Commit(self.ago(4) + timedelta(seconds=number), message=trailer)
+                                           for number in range(8)])
+        self.assertLess(sum(path.stat().st_size for path in (repo / ".git").rglob("*") if path.is_file()), 2 * MIB)
+        bad = self.session(repo)
+
+        # When
+        listing = self.listed_beside_a_healthy_repo({"trailers": bad})
+
+        # Then
+        self.assertTrue(self.notes_of(listing, bad), listing.stdout)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux enforces R2-21's memory limit")
+    def test_a_tree_of_repeated_folders_gets_a_note(self):
+        # Given a commit by the model whose few objects name 16 to the power of 6 files, one of which was changed since.
+        repo = self.make_repo("tree", [Commit(self.ago(100), OTHER)])
+        entry = b"100644 blob " + self.git(repo, "hash-object", "-w", "--stdin", stdin=b"x\n").strip()
+        for _ in range(6):
+            names = b"".join(b"%s\t%x\n" % (entry, number) for number in range(16))
+            entry = b"040000 tree " + self.git(repo, "mktree", stdin=names).strip()
+        self.git(repo, "fast-import", "--quiet", "--force", stdin=(
+            b"commit refs/heads/main\ncommitter Loop Tester <%s> %d +0000\n%sfrom refs/heads/main^0\n"
+            b"M 040000 %s deep\nM 100644 inline data.txt\n%s"
+            % (USER.encode(), int(self.ago(4).timestamp()), data_block(b"Add the data" + MODEL_TRAILER),
+               entry.split()[-1], data_block(b"one\n"))
+            + Commit(self.ago(1), OTHER, files={"data.txt": b"two\n"}).stream()))
+        reviewed = self.reviewed_session(repo)
+
+        # When
+        listing = self.listed_beside_a_healthy_repo({"tree": reviewed})
+
+        # Then
+        self.assertTrue(self.notes_of(listing, reviewed), listing.stdout)
+        self.assertExhaustsMemory(repo, "log", "--name-only", "--format=%H")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux enforces R2-21's memory limit")
+    def test_endless_alternates_get_a_note(self):
+        # Given
+        repo = self.reworked_repo("alternates")
+        (repo / ".git" / "objects" / "info").mkdir(exist_ok=True)
+        (repo / ".git" / "objects" / "info" / "alternates").symlink_to("/dev/zero")
+        bad = self.session(repo)
+
+        # When
+        listing = self.listed_beside_a_healthy_repo({"alternates": bad})
+
+        # Then
+        self.assertTrue(self.notes_of(listing, bad), listing.stdout)
+        self.assertExhaustsMemory(repo, "log", "--format=%H")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux enforces R2-21's memory limit")
+    def test_an_endless_common_directory_file_does_not_lose_the_list(self):
+        # Given a repo that git can't even name, so whether the session has a repo is open.
+        repo = self.reworked_repo("commondir")
+        (repo / ".git" / "commondir").symlink_to("/dev/zero")
+
+        # When / Then
+        self.listed_beside_a_healthy_repo({"commondir": self.session(repo)})
+        self.assertExhaustsMemory(repo, "rev-parse", "--show-toplevel")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux enforces R2-21's memory limit")
+    def test_an_endless_order_file_gets_a_note(self):
+        # Given a setting that only a list of changed files reads.
+        repo = self.reworked_repo("order", "[diff]\n\torderFile = /dev/zero\n")
+        reviewed = self.reviewed_session(repo)
+
+        # When
+        listing = self.listed_beside_a_healthy_repo({"order": reviewed})
+
+        # Then
+        self.assertTrue(self.notes_of(listing, reviewed), listing.stdout)
+        self.assertExhaustsMemory(repo, "log", "--name-only", "--format=%H")
+
+    def test_a_follow_up_check_that_fails_or_hangs_leaves_a_note(self):
+        """R2-22. A repo with no user.email has answered, so it gets none."""
+        # Given two repos whose list of changed files can't be had, and one like them that nobody gave an address.
+        self.sandbox.write_git_identity(identity=False)
+        fifo = self.root / "fifo"
+        os.mkfifo(fifo)
+        orders = {"hangs": fifo, "fails": self.root / "missing"}
+        bad = {case: self.reviewed_session(self.reworked_repo(case, f"[diff]\n\torderFile = {path}\n"))
+               for case, path in orders.items()}
+        no_address = self.reworked_repo("no-address")
+        self.assertEqual(self.git(no_address, "config", "--get", "user.email", check=False), b"")
+        fine = {WOULD_REVIEW: self.session(no_address), FOLLOW_UP: self.reviewed_session(no_address)}
+
+        # When
+        listing = self.dry_run(IMPROVEMENT_LOOP_SCAN_TIMEOUT="1")
+
+        # Then
+        for verdict, transcript in fine.items():
+            self.assertVerdict(listing, transcript, verdict)
+            self.assertEqual(self.notes_of(listing, transcript), [], listing.stdout)
+        self.assertListed(listing, bad)
+        for case, transcript in bad.items():
+            with self.subTest(case=case):
+                self.assertTrue(self.notes_of(listing, transcript), listing.stdout)
+
+    def test_inherited_variables_that_name_a_repo_change_nothing(self):
+        """R2-24."""
+        # Given the variables git sets for a hook, naming a repo with other commits.
+        decoy = self.make_repo("decoy", [Commit(self.ago(4), OTHER)])
+        repo = self.reworked_repo("api")
+        self.session(repo)
+        self.reviewed_session(repo)
+        expected = self.dry_run().stdout
+        variables = {"GIT_DIR": str(decoy / ".git"), "GIT_WORK_TREE": str(decoy),
+                     "GIT_COMMON_DIR": str(decoy / ".git")}
+
+        for case, names in {**{name: [name] for name in variables}, "all": list(variables)}.items():
+            with self.subTest(case=case):
+                # When / Then
+                listing = self.dry_run(**{name: variables[name] for name in names})
+                self.assertEqual(listing.stdout, expected)
+
+
 class TranscriptFileTests(HostileSessionsTestCase):
     """One bad transcript never stops the others from being listed."""
 
@@ -755,6 +971,42 @@ class TranscriptFileTests(HostileSessionsTestCase):
 
         # Then
         self.assertUnreadable(listing, locked, "permission denied")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
+    def test_a_projects_folder_that_cannot_be_read_is_listed_and_a_missing_one_is_not(self):
+        """R2-23."""
+        # Given
+        empty = self.root / "no-sessions"
+        empty.mkdir()
+        missing, _ = self.checked_run(RUN_SECONDS, None, (), {"CLAUDE_CONFIG_DIR": str(empty)})
+        self.assertEqual(missing.returncode, 0, missing.stderr)
+        self.assertIn(b"No sessions were active in the last seven days.\n", missing.stdout)
+        self.assertNotIn(UNREADABLE_HEADING.encode(), missing.stdout)
+        projects = self.claude / "projects"
+        projects.chmod(0)
+        self.addCleanup(projects.chmod, 0o755)
+
+        # When
+        result, _ = self.checked_run(RUN_SECONDS, None, (), {})
+
+        # Then
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(b"Traceback", result.stderr)
+        self.assertIn(f"\n{UNREADABLE_HEADING}\nprojects  permission denied\n", result.stdout.decode())
+
+    @unittest.skipIf(os.geteuid() == 0, "root enters every folder")
+    def test_a_transcript_in_a_folder_that_cannot_be_entered_is_listed(self):
+        """R2-23."""
+        # Given a project folder whose names can be read and nothing else.
+        transcript = self.session(self.repo, project="-home-user-listable")
+        transcript.folder.chmod(0o444)
+        self.addCleanup(transcript.folder.chmod, 0o755)
+
+        # When
+        listing = self.dry_run()
+
+        # Then
+        self.assertUnreadable(listing, transcript, "permission denied")
 
     def test_a_transcript_of_256_mib_is_read_and_a_larger_one_is_not(self):
         # Given sparse files whose padding is one long line.

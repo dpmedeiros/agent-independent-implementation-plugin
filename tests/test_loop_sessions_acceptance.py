@@ -608,6 +608,30 @@ class LoopWorkTests(SessionsTestCase):
         # When / Then
         self.assertCases()
 
+    def test_given_a_head_on_the_loops_commit_when_listed_then_the_commit_still_does_not_count(self):
+        """R2-20. A linked worktree is what `improve ship` makes; a user may also check a loop branch out."""
+        # Given each commit is on one ref, and a HEAD of the repo is on that commit.
+        quarantine = "refs/improvement-loop/quarantine/api/api-20261217120000"
+        branch = "auto-improve/api-20261217120000"
+        cases = {
+            "held-in-linked-worktree": (quarantine, ("worktree", "add", "--detach"), quarantine, False),
+            "held-in-main-checkout": (quarantine, ("switch", "--detach"), quarantine, False),
+            "branch-in-linked-worktree": (f"refs/heads/{branch}", ("worktree", "add"), branch, False),
+            "branch-in-main-checkout": (f"refs/heads/{branch}", ("switch",), branch, False),
+            "users-in-linked-worktree": ("refs/heads/feature", ("worktree", "add"), "feature", True),
+            "users-in-main-checkout": ("refs/heads/feature", ("switch",), "feature", True),
+        }
+        for name, (ref, command, target, counted) in cases.items():
+            repo = self.add_case(name, counted)
+            self.commit_at_ref(repo, ref, "A change", self.at)
+            linked = command[0] == "worktree"
+            checkout = self.sandbox.root / "linked" / name if linked else repo
+            self.git(repo, *command, "-q", *([str(checkout)] if linked else []), target)
+            self.assertEqual(self.git(checkout, "rev-parse", "HEAD"), self.git(repo, "rev-parse", ref))
+
+        # When / Then
+        self.assertCases()
+
     def test_given_a_stash_and_a_git_note_when_listed_then_neither_is_work(self):
         # Given
         when = self.commit_environment(self.at, USER, None)
@@ -806,6 +830,31 @@ class FollowUpTests(SessionsTestCase):
         # When / Then
         self.assertCases()
 
+    def test_given_rework_committed_during_the_review_when_listed_then_it_is_followed_up(self):
+        """7.6: later than `run_started`, which stands in for `reviewed_through`, and not than the note's `at`."""
+        # Given the rework, a day ago, falls before, during or after a review of five minutes.
+        rework = ("shared.py", "Rework it")
+        self.add_case("before", NOTHING_NEW, rework, reviewed=self.ago(days=1) + timedelta(minutes=2))
+        self.add_case("during", FOLLOW_UP, rework, reviewed=self.ago(days=1, minutes=2))
+        self.add_case("after", FOLLOW_UP, rework, reviewed=self.ago(days=1, minutes=20))
+
+        # When / Then
+        self.assertCases()
+
+    def test_given_reviewed_through_and_run_started_when_listed_then_reviewed_through_decides_what_is_later(self):
+        # Given the rework, a day ago, is between the two times, in either order; and controls with run_started alone.
+        rework = ("shared.py", "Rework it")
+        earlier, later = self.ago(days=1, minutes=20), self.ago(days=1) + timedelta(minutes=2)
+        self.add_case("read-to-before-it", FOLLOW_UP, rework, reviewed=later)
+        self.notes[-1]["reviewed_through"] = transcript_time(earlier)
+        self.add_case("read-to-after-it", NOTHING_NEW, rework, reviewed=earlier)
+        self.notes[-1]["reviewed_through"] = transcript_time(later)
+        self.add_case("only-started-after-it", NOTHING_NEW, rework, reviewed=later)
+        self.add_case("only-started-before-it", FOLLOW_UP, rework, reviewed=earlier)
+
+        # When / Then
+        self.assertCases()
+
     def test_given_a_review_more_than_seven_days_ago_when_reworked_then_there_is_no_follow_up(self):
         # Given both sessions were touched yesterday, and nothing but the time of the review differs.
         options = {"later": ("shared.py", "Rework it"), "start": self.ago(days=9), "last_activity": self.ago(days=1)}
@@ -855,6 +904,24 @@ class MarkerTests(SessionsTestCase):
         self.assertEqual({name: self.details(listing, session) for name, session in sessions.items()},
                          {name: [self.counts, f"post-mortem: lines {first}, {second}"]
                           for name, (first, second) in lines.items()})
+
+    def test_given_a_prompt_that_quotes_a_typed_command_when_listed_then_only_one_that_starts_with_it_ran(self):
+        """R2-25."""
+        # Given the same two tag orders, at the start of a prompt and after other text.
+        name, message = f"<command-name>/{SKILL}</command-name>", f"<command-message>{SKILL}</command-message>"
+        typed, quoted = self.session(self.api), self.session(self.api)
+        ran = [self.say(typed, text) for text in (f"{name}\n{message}", f"{message}\n{name}")]
+        for text in (f"{name}\n{message}", f"{message}\n{name}"):
+            self.say(quoted, f"What does this line in my transcript mean?\n{text}")
+        for session in (typed, quoted):
+            self.save(session)
+
+        # When
+        listing = self.dry_run()
+
+        # Then
+        self.assertEqual({"typed": self.details(listing, typed), "quoted": self.details(listing, quoted)},
+                         {"typed": [self.counts, f"post-mortem: lines {ran[0]}, {ran[1]}"], "quoted": [self.counts]})
 
     def test_given_lines_that_only_mention_a_post_mortem_when_listed_then_none_is_named(self):
         # Given a session that names one in every other way, and a control that ran one twice.
