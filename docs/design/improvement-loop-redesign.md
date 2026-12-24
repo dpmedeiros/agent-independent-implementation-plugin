@@ -29,10 +29,11 @@ Revision 8 is not an approval of a new design. It records
 changed on 2026-12-23: what counts as a post-mortem ([7.8](#78-post-mortems-and-discuss-turns)). The maintainer also
 made the choice of R2-10. The choices of R2-20 to R2-31 came out of review rounds, and the maintainer didn't approve
 them one by one. Release 2 is built on its branch as version 0.4.0 (pull request 73). On 2026-12-24 the maintainer
-directed the coordinator to finish the whole feature autonomously and authorized merges to `main`. That is the word
-the commits, pushes, pull requests, merges and publishing of the releases that follow need; the later gates (the
-prototype gate before Release 8) and any change to a decision the maintainer made (O1 to O13, the 7.8 rule) still
-need the maintainer.
+told the coordinating session: "Proceed autonomously. [...] You are authorized to merge changes directly to main. Finish
+the entire feature." The coordinator reads "the entire feature" as the releases of this design. That covers their
+commits, pushes, pull requests, merges and publishing by that session. The later gates (the prototype gate before
+Release 8) and any change to a decision the maintainer made (O1 to O13, the 7.8 rule) still need the maintainer. Any
+other session asks the maintainer first.
 
 This file is `docs/design/improvement-loop-redesign.md` in the `independent-implementation` plugin repository.
 Relative links in it start from `docs/design/`. It is written for a new session that has this repository and
@@ -156,9 +157,8 @@ Paid model calls (`claude plugin eval`, `python3 -m evals.prompts --runtime`) ne
 - **Codex stays out.** Nothing in this design is added to the root `plugin.json`, `codex/` or `hooks/codex/`.
 - **Commits, pushes, pull requests, merges and releases** need the maintainer's authorization. On 2026-12-23 the
   maintainer approved revision 7 and said to proceed autonomously, which covered Release 1.1's tests and code. On
-  2026-12-24 the maintainer directed the coordinator to finish the whole feature autonomously and authorized merges to
-  `main`; that is the authorization for the releases that follow. It doesn't lift the later gates (the prototype gate
-  before Release 8) or let a decision the maintainer made change.
+  2026-12-24 the maintainer authorized the coordinating session to finish the feature and merge to `main`; the status at
+  the top quotes the words and says what they don't cover.
 
 ### First release to build
 
@@ -2227,7 +2227,7 @@ A change between Releases 1 and 2, shipped by itself. It builds revision 7 (O8 t
   - Its known risks say that a new test is code that merges unreviewed and then runs wherever the repo's tests run,
     and list the residual risks that [12](#12-security) records for the allowed kinds.
   - It says, as the release note does, to start a new Claude Code session after `claude plugin update` and before
-    `improve ship`: until a session starts, `improve` still runs the rules of the versions before 0.3.3 ([11](#11-the-timer)). The release
+    `improve ship`: until a session starts, `improve` still runs the version the user had, and versions before 0.3.3 let more fixes merge by themselves ([11](#11-the-timer)). The release
     note also says what a rollback lets merge again ([13](#13-migration-and-rollback)).
 - **Behavior.** `improve ship` merges a fix only when every changed file is of an allowed kind and today's rules pass.
   Any other fix gets its pull request and waits for the user to merge it on GitHub, as a protected fix does in 0.3.0,

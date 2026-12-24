@@ -557,7 +557,7 @@ agent-baz-plugin auto-improve/agent-baz-plugin-20261219170000: failed: blocked: 
 
 `improve ship` merges a fix by itself only when every file it changes is of an **allowed kind**, listed below, and none of the manual-merge rules after the table applies. For any other fix, ship opens the pull request, prints its URL and leaves the merge to you. `improve` lists a fix with a file outside the allowed kinds as `waiting: changes files you merge yourself`. One that trips a manual-merge rule lists as `waiting: changes a protected path`. `improve show` prints the exact reason for either, and a reason of the first kind ends with `which doesn't merge by itself`.
 
-Start a new Claude Code session after `claude plugin update` and before you run `improve ship`. Until a session starts, `improve` still runs the rules of versions before 0.3.3, which let more fixes merge by themselves.
+Start a new Claude Code session after `claude plugin update` and before you run `improve ship`. Until a session starts, `improve` still runs the version you had. Versions before 0.3.3 let more fixes merge by themselves.
 
 **The allowed kinds.** A repo is a **plugin** when the commit the fix is based on holds `plugin.json` or `.claude-plugin/plugin.json` as a regular file, and **ordinary** otherwise. Today ship needs a manifest (see [limits today](#limits-today)), so the plugin rows decide. Every row needs the file's status and its mode before and after, as git stores them.
 
@@ -979,7 +979,7 @@ Don't remove the entry while the branch is on the origin or has a pull request. 
 
 ## Roll back to 0.2.81
 
-To go back to the previous version:
+To go back to 0.2.81:
 
 1. With the new version still installed, run `improve` once. It sweeps the quarantine refs of dismissed fixes. 0.2.81 knows nothing of dismissals, so a ref left behind would look like a fix ready to ship.
 2. Install plugin 0.2.81 and restart your Claude Code sessions. Its `improve` reads `repos` and `marketplace` from `config.toml` and ignores the `[repo]` tables, `installed_at` and the new state files (`state.json`, `status.json`, `state.lock`, `scan.json` and `claude_config_dir`). Quarantine refs, `published.json`, `notes.jsonl` and the queue work as before.
