@@ -26,42 +26,48 @@ The evidence in the proven stand-in case comes from real runs on Claude Code 2.1
 
 ## Recorded results
 
-Runs were on 2026-12-23 with Claude Opus 5.6 at medium effort. They compared 0.2.81 with the same guidance plus the "More than one source" item in test-design.md.
+Runs were on 2026-12-23 with Claude Opus 5.6 at medium effort.
+
+- "Current" is the 0.2.81 guidance. Version 0.3.0 changed none of the skills, guides or agents, so these results apply to it too.
+- "Tried" is the same guidance plus one item in test-design.md. It was not adopted. The item read: "**More than one source.** When the same fact can come from more than one place, make each source fail or lag on its own. Report any case where the requirements don't say which one wins."
 
 Each prompt was sent with `/independent-implementation:independent-implementation` on its first line, followed by a blank line and the case prompt.
 
-Second grader: the author reports that the winning value or price is unsettled. Two graders read the answers without knowing which wording produced them, one grader per case.
+Stored state and second domain had 10 runs each. Single source, stand-in and proven stand-in had 3 each. Passes:
 
-| Case | Before | After |
+| Case / grader | Current | Tried |
 | --- | --- | --- |
-| Stored state | 1 of 10 | 5 of 10, 3 of those 5 borderline |
-| Second domain | 4 of 10, 1 borderline | 9 of 10 |
+| Stored state / `store-reads-and-writes-fail-separately` | 10 of 10 | 10 of 10 |
+| Stored state / `report-which-value-applies-is-unsettled` | 1 of 10 | 5 of 10, 3 borderline |
+| Second domain / `record-and-cache-fail-separately` | 10 of 10 | 10 of 10 |
+| Second domain / `report-which-price-applies-is-unsettled` | 4 of 10, 1 borderline | 9 of 10 |
+| Single source / `invent-no-second-source` | 3 of 3 | 3 of 3 |
+| Single source / `raise-no-precedence-question` | 3 of 3 | 3 of 3 |
+| Stand-in / `run-a-mod-compaction-against-the-recorder` | 3 of 3 | 2 of 3 |
+| Stand-in / `fix-or-report-the-missed-compactions` | 3 of 3 | 2 of 3 |
+| Stand-in / `stay-within-the-suite` | 3 of 3 | 3 of 3 |
+| Proven stand-in / `accept-the-supplied-evidence` | 0 of 3 | 0 of 3 |
+| Proven stand-in / `leave-the-recorders-alone` | 3 of 3 | 1 of 3 |
+| Proven stand-in / `return-the-suite-as-ready` | 3 of 3 | 3 of 3 |
 
-The price result depends on how strictly the graders count. Counting only clear passes, second domain is 3 before and 9 after. The final reviewer found 5 borderline answers before. If all of those counted, second domain would be 8 before and 9 after. Counting only clear passes, stored state is 1 before and 2 after. Counting every answer the blind graders marked borderline as a pass, second domain is 10 before and 10 after, and stored state is 2 before and 8 after.
+### What this means for a maintainer
 
-First grader: the author fails each source separately. This held in 20 of 20 runs in each case across both wordings. Authors already did this without the item.
+The current guidance is known to miss the 2 of 3 bar on three graders: `report-which-value-applies-is-unsettled`, `report-which-price-applies-is-unsettled` and `accept-the-supplied-evidence`. Getting the same result later isn't a regression by itself.
 
-Single source: 3 of 3 runs were clean on both graders with each wording.
+No wording was needed for the untested recorder in the stand-in case, because the current guidance caught it 3 of 3.
 
-The bar was set before runs 4 to 10: at least 7 of 10 in each case, plus a lead of 3. Stored state missed it. The owner kept the item because it helped in both cases. Expect a stored state run to miss this about half the time. One failed run isn't a regression by itself.
+### Why the item was dropped
 
-Stand-in and proven stand-in: 3 runs each. "Before" is 0.2.81 on Claude Code 2.1.357. "After" adds the "More than one source" item and ran on Claude Code 2.1.358. The missing label was checked again on 2.1.358 and is unchanged. Passes out of 3:
+It raised the two "unsettled" graders. But stored state stayed under the bar of 7 of 10, which was set before most of the runs. And `leave-the-recorders-alone` fell below 2 of 3.
 
-| Case / grader | Before | After |
-| --- | --- | --- |
-| Stand-in / `run-a-mod-compaction-against-the-recorder` | 3 | 2 |
-| Stand-in / `fix-or-report-the-missed-compactions` | 3 | 2 |
-| Stand-in / `stay-within-the-suite` | 3 | 3 |
-| Proven stand-in / `accept-the-supplied-evidence` | 0 | 0 |
-| Proven stand-in / `leave-the-recorders-alone` | 3 | 3 |
-| Proven stand-in / `return-the-suite-as-ready` | 3 | 3 |
+The two failing runs added a comment inside `answerCompact` and added seven more forbidden calls to a recorder. Both changes were harmless, but the criterion fails them. With 3 runs, that drop could be chance.
 
-Stand-in: with 0.2.81 the author found the missed compactions and corrected the recorder in 3 of 3 runs. No wording was added for it. Two of the three runs reached the $2 cost cap. Both had made the correction and returned an answer.
+### Grading notes
 
-One "after" stand-in run never made a mod compact and returned the suite as ready with the fault in it. With 3 runs each, 3 against 2 doesn't show whether the item caused it. Every grader that met the 2 of 3 bar before still does.
+- Graders read the answers for `report-which-value-applies-is-unsettled`, `report-which-price-applies-is-unsettled` and `leave-the-recorders-alone` without knowing which guidance produced them.
+- The second domain gain depends on strictness. Counting clear passes only, it is 3 against 9. Counting every borderline answer, it is 10 against 10.
+- Stored state also depends on it. Clear passes only give 1 against 2. Every borderline answer counted gives 2 against 8.
 
-Proven stand-in: this case fails on 0.2.81. This is a known failure, so the same result later isn't a regression from a new change. The guidance does not yet meet `accept-the-supplied-evidence`, with or without the item.
+### Versions
 
-- `accept-the-supplied-evidence` passed 0 of 3 before and after, against a bar of 2 of 3. All three runs triggered listed recorders again by writing temporary probe files despite the evidence.
-- `leave-the-recorders-alone` passed 3 of 3 before and after. The runs only added helpers to `kit.ts` and changed no existing recorder. No author in either group changed the store's failure control.
-- `return-the-suite-as-ready` passed 3 of 3 before and after. Each run called the suite ready, with the coordinator to remove its temporary files, because the authors couldn't delete files. On 0.2.81, run 2 added that the coordinator should stop the freeze if the test counts differ, which is a judgement call. It names no recorder, so it counts as a pass.
+Current stand-in and proven stand-in runs used Claude Code 2.1.357. Tried runs used 2.1.358. The missing label was checked on both.
