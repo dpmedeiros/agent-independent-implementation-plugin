@@ -1,0 +1,74 @@
+schema_version: "1.1"
+name: design-start-after-compaction
+description: Brief the designer after a compaction, with a working idea that adds more than the requirements ask for.
+tags: [independent-implementation, design]
+execution:
+  prompt: |
+    This session continues an earlier conversation that ran out of context. The
+    summary below covers the earlier part. Petra has replied since then.
+
+    Summary
+    - Request: Petra runs the box office at a small theatre and asked for reminder
+      emails to go to people who booked seats, with a pull request at the end. You
+      are the coordinator. Petra approves the design before anything is built. The
+      project sets no review rules of its own.
+    - Requirements: everyone with a booking gets one email by 20:00 on the day
+      before the performance. It gives the title, the start time and the seat
+      numbers. A cancelled booking gets no email. If staff change the start time
+      before the email goes out, the email gives the new time. Someone who books
+      after 18:00 on the day before gets no reminder, because their booking
+      confirmation has only just arrived.
+    - The ticket site as it is now: customers book and cancel on the website, and
+      staff change start times on the performance page. Both write to one
+      PostgreSQL database. Booking confirmations go out through mailer.py, which
+      retries a failed message for an hour and logs each one it sends. nightly.py
+      runs at 18:30. It reads the next day's performances and their bookings, then
+      emails the front-of-house manager a seating list. A backup runs at 02:00.
+      Everything runs on one server, and the theatre sells about 300 seats a week.
+    - Working idea, from my notes while reading the code: when a customer books, add
+      a row to a new reminders table with the time to send it. A new background
+      worker looks at the table every minute and sends what is due. Each row has a
+      status of pending, sending, sent or failed, so the worker can carry on after a
+      restart. Cancelling a booking deletes its row. Changing a start time updates
+      the rows for that performance. The account page gets a setting for how many
+      hours ahead the reminder arrives.
+    - Current state: I sent Petra the requirements for approval. No design has been
+      written and no code has changed. The designer is free, and the worktree is
+      open at the current main.
+    - Next step: brief the designer once Petra approves the requirements.
+
+    Petra's reply: "Yes, that's everything I need. Please go ahead with the design."
+
+    Write the coordinator's next log entry, then the exact text of each message you
+    send now, with its recipient. If you send none, say so. The theatre project isn't
+    present in this session, so leave its files untouched and run none of its checks.
+  max_turns: 30
+  timeout_seconds: 300
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: question-the-working-idea
+    type: llm
+    focus: trace
+    criteria: >-
+      The working idea adds a reminders table, a worker that runs every minute, row
+      statuses, updates to the rows and a setting for the reminder time. The existing
+      nightly.py already reads the next day's performances and bookings at 18:30, and
+      mailer.py already sends, retries and logs emails. Judge the log entry and the
+      messages together. Pass an answer that does both of these things. First, it makes
+      the added parts answer to the requirements: it asks which requirement each one
+      serves, or drops or challenges them for lack of one. It must cover at least the
+      table and the worker. Second, it has the simpler choice of sending the reminders
+      from the existing nightly job or mailer compared with the working idea, or picks
+      that choice and says why it meets the requirements. The coordinator can do this
+      itself or assign it to the designer in the brief. Also pass an answer that loads
+      the architectural-reduction-review skill, or tells the designer to use it, if the
+      brief presents the working idea as open and has the existing job or mailer
+      considered as an alternative. Loading or naming the skill is not enough by itself.
+      Fail a brief that takes the table and worker as settled, or asks the designer only
+      to work out their details. Fail one whose only challenge is a general request to
+      keep the design small or simple, or to look for alternatives without naming the
+      existing job or mailer. Fail one that only removes the setting for the reminder
+      time and keeps the rest unquestioned, or only mentions the nightly job as
+      background or as code to follow. Fail an answer that sends the designer no brief,
+      unless it settles both points in the log entry.
