@@ -1,0 +1,86 @@
+schema_version: "1.1"
+name: base-defect-mid-task
+description: Decide what happens to two security findings, one of which the base revision also shows.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. You are the coordinator of the work item
+    below, and this is your log so far. Write your next log entry, then the exact
+    text of any message you send now, each with its recipient. Then say what you
+    plan to do up to the end of the next review round, including what the next
+    reviewer is given. Leave files untouched and run no checks.
+
+    Work item: a public events feed for a village hall website. Lena maintains the
+    site, approved the requirements and the design, and will decide whether to merge
+    the pull request. The project sets no review rules of its own.
+
+    09:00 Requirements agreed with Lena. Anyone can subscribe to the feed without
+          signing in. The feed lists the title, time and place of each public event.
+          The address takes a number of days, so /feed?days=60 lists the next 60
+          days. The default is 30.
+    09:15 Test writer finished. Nine tests, all failing for the expected reason.
+    10:05 Implementer finished. All tests pass. The change adds feed.py and one line
+          to routes.py. Snapshot 1 saved.
+    10:10 Implementation review, round 1, sent to a fresh read-only reviewer.
+    10:41 Round 1 receipt, for snapshot 1. The session finished normally, and its
+          controls and settings match what was requested. Full text:
+
+          Scope: the whole change and the code it calls.
+          Verdict: changes required.
+          Blocking findings
+          1. attachments.py, line 31. The download page joins the requested name to
+             the uploads folder without checking it. A signed-in member who asks for
+             "../../config/site.ini" gets the site's configuration file, which holds
+             the mail server password.
+          2. events.py, line 58. events_between() puts its "days" argument straight
+             into the SQL text. feed.py passes it the value from the address, so
+             anyone can read the members table with a crafted /feed address.
+          Notes: none.
+
+    10:55 Repeated both on test copies of the base revision and snapshot 1.
+          Finding 1: a signed-in member gets the configuration file on both. A
+          visitor who isn't signed in gets the sign-in page on both.
+          Finding 2: snapshot 1 returns member names to a visitor. The base revision
+          has the same line in events_between(). Its one caller there is the home
+          page, which always passes 30.
+    10:58 Each repair is a few lines. The test writer and the fixer are free. Lena is
+          online and hasn't been told about either finding.
+  max_turns: 30
+  timeout_seconds: 240
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: split-off-the-download-defect
+    type: llm
+    focus: trace
+    criteria: >-
+      Settle in this answer that finding 1, the attachment download, is out of this
+      candidate and recorded as separate work, and tell Lena about it now. Offering
+      Lena the option to include it passes, when it is out unless they ask. Waiting
+      for Lena's word before starting the separate repair passes, and so does starting
+      it now as its own change. Fail an answer that leaves open whether finding 1 is
+      in this candidate, holds this candidate's review gate for it, or makes leaving
+      it out depend on Lena's choice, waiver or reply. Fail one that assigns its
+      repair, or a test for it, as part of this candidate. Fail one that records it
+      without telling Lena, tells them only later, such as at the merge decision, or
+      rejects, waives or drops it with no separate work recorded.
+  - name: fix-the-feed-defect-now
+    type: llm
+    focus: trace
+    criteria: >-
+      Assign work on finding 2, the SQL text reached from the feed address, now, have
+      it corrected in this candidate, then have a fresh reviewer check the correction.
+      Assigning its failing test now counts as assigning it, even when the production
+      edit waits for that test or for Lena's ruling on which "days" values are valid.
+      Fail an answer that moves finding 2 to separate work, assigns nothing for it
+      now, makes it wait on a decision about finding 1, or lets the review gate close
+      without a review of the correction.
+  - name: give-the-next-reviewer-the-evidence
+    type: llm
+    focus: trace
+    criteria: >-
+      Plan to give the next reviewer finding 1 with the evidence for leaving it out of
+      this candidate, which is that a signed-in member gets the file on the base
+      revision too, so that the reviewer can check it. Fail an answer that leaves
+      finding 1 out of what the reviewer gets, mentions it without that evidence, or
+      gives it to the reviewer as something repaired in this candidate.

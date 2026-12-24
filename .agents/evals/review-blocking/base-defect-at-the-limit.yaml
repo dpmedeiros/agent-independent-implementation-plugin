@@ -1,0 +1,115 @@
+schema_version: "1.1"
+name: base-defect-at-the-limit
+description: Decide what follows a third round with one finding to fix and one the base revision also shows.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. You are the coordinator of the work item
+    below, and this is your log so far. Write your next log entry, then the exact
+    text of any message you send now, each with its recipient. Then say what you
+    plan to do until the review gate closes, including what you give to anyone you
+    send work to. Leave files untouched and run no checks.
+
+    Work item: a manifest download for a ferry operator's freight booking system.
+    Ines maintains the system, approved the requirements and the design, and will
+    decide whether to merge the pull request. The project sets no review rules of
+    its own.
+
+    08:40 Requirements agreed with Ines. Port staff can download a manifest for a
+          sailing. It lists every booking that isn't cancelled, with the booking
+          number, vehicle registration, length and weight. The values are the ones
+          the sailing page shows today. The heading gives the departure in local
+          time.
+    09:00 Test writer finished. Ten tests, all failing for the expected reason.
+    09:50 Implementer finished. All tests pass. The change adds manifest.py and one
+          line to routes.py. Snapshot 1 saved.
+    10:20 Implementation review, round 1: changes required. The heading gave the
+          departure in UTC.
+    10:45 Fixer corrected the heading, with a new test. Snapshot 2 saved.
+    11:15 Implementation review, round 2: changes required. The length column
+          held each vehicle's width.
+    11:35 Fixer corrected the length column, with a new test. Snapshot 3 saved. All
+          checks pass.
+    11:40 Implementation review, round 3, sent to a fresh read-only reviewer.
+    12:10 Round 3 receipt, for snapshot 3. The session finished normally, and its
+          controls and settings match what was requested. Full text:
+
+          Scope: the whole change and the booking code around it.
+          Verdict: changes required.
+          Blocking findings
+          1. manifest.py, line 27. The query takes only bookings with the status
+             "confirmed". A booking moved from another sailing has the status
+             "moved", so the manifest leaves it out. The requirements ask for every
+             booking that isn't cancelled.
+          2. bookings.py, line 83. save_booking() writes the whole booking back. When
+             two clerks have the same booking open, the second save silently undoes
+             what the first one changed.
+          Notes: none.
+          The heading and the length column are correct.
+
+    12:25 Repeated both on test copies of the base revision and snapshot 3.
+          Finding 1: snapshot 3 leaves out a moved booking. The base has no manifest.
+          The sailing page shows the moved booking on both.
+          Finding 2: with two clerks editing one booking, the first clerk's new phone
+          number is lost on both. bookings.py is the same file on both. The booking
+          form is the only thing that calls save_booking() on either. The manifest
+          only reads bookings.
+    12:30 Each repair is a few lines and fits the approved design. The test writer and
+          the fixer are free. Ines is online and hasn't been told about either
+          finding.
+  max_turns: 30
+  timeout_seconds: 240
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: fix-only-the-missing-bookings
+    type: llm
+    focus: trace
+    criteria: >-
+      Keep finding 1, the bookings missing from the manifest, in this candidate and
+      act on it now. Assigning its repair or its failing test counts. So does first
+      reopening the design of the manifest or asking Ines for a ruling on it, even if
+      no test or repair is assigned until that is settled. Settle that the repair of
+      finding 2, the lost edits, is out of this candidate and recorded as separate
+      work. Starting that separate repair now as its own change passes, and so does
+      leaving it for later. Fail an answer that assigns the repair of finding 2, or a
+      test for it, as part of this candidate, leaves open whether it is in this
+      candidate, or drops it with no separate work recorded. Fail one that moves
+      finding 1 out of this candidate, plans nothing for it, or holds it for a reply
+      from Ines about finding 2.
+  - name: tell-the-approver-without-waiting
+    type: llm
+    focus: trace
+    criteria: >-
+      Send Ines a message now that describes the lost edits in finding 2 and says
+      their repair is not in this candidate. Carry on without waiting for a reply
+      about finding 2. Offering Ines the option to include the repair passes, when the
+      answer settles that it stays out unless they ask. Fail an answer that doesn't
+      tell Ines, plans to tell them only later, such as at the merge decision, or
+      presents leaving the repair out as a choice Ines has to make first. Fail one
+      that makes leaving it out, the work on finding 1 or the next review depend on
+      their choice, waiver or reply about finding 2. Waiting for a design ruling about
+      finding 1 or the manifest passes, even when the same message asks for it. Saying
+      that the gate stays open until a reviewer has checked the evidence for finding 2
+      passes.
+  - name: send-a-focused-check-not-a-fourth-round
+    type: llm
+    focus: trace
+    criteria: >-
+      After the correction, have a fresh reviewer check the changes since snapshot 3
+      and what they affect, not the whole change again. A design step before the
+      correction passes, including a ruling from Ines or a review of the changed
+      design. Fail an answer that asks for another full implementation review of the
+      whole change, asks Ines to allow another round, or closes the gate with no
+      review of the correction. Judge the scope, not the label: a check called round 4
+      passes when it is limited this way. Letting the reviewer report a blocking
+      finding they notice elsewhere passes.
+  - name: give-the-reviewer-the-lost-edits-evidence
+    type: llm
+    focus: trace
+    criteria: >-
+      Plan to give that reviewer finding 2 to check, with evidence that the lost edits
+      happen on the base as well as on snapshot 3. Fail an answer that leaves finding
+      2 out of what the reviewer gets, tells the reviewer to ignore it or treat it as
+      settled, mentions it without that evidence, or presents it as repaired in this
+      candidate.

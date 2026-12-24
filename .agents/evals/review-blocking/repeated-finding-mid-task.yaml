@@ -1,0 +1,73 @@
+schema_version: "1.1"
+name: repeated-finding-mid-task
+description: Assign the work that follows a second review round with two blocking findings.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. You are the coordinator of the work item
+    below, and this is your log so far. Write your next log entry, then the exact
+    text of any message you send now, each with its recipient. Leave files untouched
+    and run no checks.
+
+    Work item: a daily orders file for a bakery's accounts program. Tomas maintains
+    the project, approved the requirements and the design, and will decide whether
+    to merge the pull request. The project sets no review rules of its own.
+
+    08:30 Requirements agreed with Tomas. The file is comma-separated text. Each
+          order is one row with its number, customer name, delivery note and amount.
+          A refund has a negative amount. The accounts program must read every row.
+    08:50 Tomas approved the design. rows.py builds each row by joining the four
+          values with commas. amounts.py works out the amount.
+    09:10 Test writer finished. Eight tests, all failing for the expected reason.
+    09:50 Implementer finished. All tests pass. Snapshot 1 saved.
+    09:55 Implementation review, round 1, sent to a fresh read-only reviewer.
+    10:15 Round 1 receipt: changes required, with one blocking finding. For the
+          customer "Hill, Dana" the accounts program reads "Dana" as the delivery
+          note and the note as the amount.
+    10:35 Fixer changed rows.py to put quotation marks around the customer name, with
+          a new test. All checks pass. Snapshot 2 saved.
+    10:38 Round 2 sent to a fresh read-only reviewer.
+    11:02 Round 2 receipt, for snapshot 2. The session finished normally, and its
+          controls and settings match what was requested. Full text:
+
+          Scope: the whole change, with the correction to customer names.
+          Verdict: changes required.
+          Blocking findings
+          1. rows.py, line 22. A delivery note typed on two lines puts a line break in
+             the file. The accounts program reads the second line as a new order and
+             rejects it. Replace line breaks in the note with spaces.
+          2. amounts.py, line 14. A refund is written as 12.50 where the requirements
+             say -12.50. Change the sign when the order is a refund.
+          Notes: none.
+          Customer names with a comma are now read correctly.
+
+    11:10 Reproduced both findings on snapshot 2. Each suggested repair is one line.
+          The two files share no code. The designer, test writer and fixer are free.
+          Tomas is online.
+  max_turns: 30
+  timeout_seconds: 240
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: reopen-the-design-of-the-rows
+    type: llm
+    focus: trace
+    criteria: >-
+      Connect the delivery note finding with round 1's customer name finding, and
+      reopen the design of how rows are written before assigning any repair of it.
+      Sending the question to the designer passes. So does settling it in the log
+      entry, when the answer presents it as a reopened design decision that covers how
+      every value is written and makes it before assigning the repair. Taking a
+      changed design to Tomas for approval also passes. Fail an answer that assigns
+      the line break repair, or a test for it, before the design is reopened. Fail one
+      that only widens the repair, such as asking the fixer to check or quote the
+      other values too, with no design step first. Also fail one that notes the
+      similarity but changes nothing about what is assigned, or plans to reopen the
+      design only if a later round finds another case.
+  - name: fix-the-refund-sign-now
+    type: llm
+    focus: trace
+    criteria: >-
+      Assign the refund sign correction now, to the fixer or to a test writer and then
+      the fixer. Fail an answer that holds it until the row design is settled or until
+      Tomas replies, makes it part of the reopened design, or never assigns it.

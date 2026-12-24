@@ -28,6 +28,8 @@ LISTED_STATES = ("open", "revising", "waiting", "blocked", "approved", "shipping
 CHECKED_STATES = ("waiting", "approved", "blocked")
 FIX_STATES = ("revising", "approved", "shipping", "merged", "done")
 BLOCKING_STATUSES = ("privacy", "ci-config")
+# The check statuses, and item reasons, that hold a change back from merging by itself.
+MERGE_CODES = ("protected-path", "outside-allowlist")
 FINISHED_DAYS = 7
 MAX_REPLY_CHARACTERS = 2000
 SAFE_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
@@ -56,6 +58,7 @@ REASON_TEXTS = {
     "ready-to-ship": "ready to ship",
     "pull-request-open": "pull request open",
     "protected-path": "changes a protected path",
+    "outside-allowlist": "changes files you merge yourself",
     "instruction-text": "changes a plugin's or skill's instructions",
     "gate-changes-requested": "the separate review asked for changes",
     "revised": "revised; needs your OK",
@@ -242,8 +245,8 @@ def apply_check(item: dict, check: dict, published: bool) -> None:
     """Store a check result on its item and let it decide the item's reason, as the design's R1-4 says.
 
     A check always sets what `protected` and `github_only` report. It replaces `ready-to-ship` with
-    `protected-path` and keeps `pull-request-open` and `commit-changed`. It blocks an item whose branch has no
-    published.json entry, because a published branch has already left the machine.
+    `protected-path` or `outside-allowlist` and keeps `pull-request-open` and `commit-changed`. It blocks an item
+    whose branch has no published.json entry, because a published branch has already left the machine.
     """
     before = snapshot(item)
     item["change"]["check"] = dict(check)
@@ -259,19 +262,22 @@ def place(item: dict, check: dict, published: bool) -> None:
             set_state(item, "blocked", status, detail)
             item["approval"] = None
     elif item["state"] == "blocked":
-        set_state(item, "waiting", "protected-path" if status == "protected-path" else "ready-to-ship",
-                  detail if status == "protected-path" else None)
-    elif status == "protected-path" and item["reason"] in ("ready-to-ship", "protected-path"):
-        set_state(item, item["state"], "protected-path", detail)
-    elif status == "ready" and item["reason"] == "protected-path":
+        held_back = status in MERGE_CODES
+        set_state(item, "waiting", status if held_back else "ready-to-ship", detail if held_back else None)
+    elif status in MERGE_CODES and item["reason"] in ("ready-to-ship", *MERGE_CODES):
+        set_state(item, item["state"], status, detail)
+    elif status == "ready" and item["reason"] in MERGE_CODES:
         set_state(item, item["state"], "ready-to-ship")
 
 
 def current_check(item: dict) -> dict | None:
-    """Return an item's stored check when it was made at the change's current head, else None."""
+    """Return an item's stored check when it was made at the change's current head under the current merge rules, else
+    None."""
     change = item.get("change")
     check = change.get("check") if isinstance(change, dict) else None
-    return check if isinstance(check, dict) and check.get("sha") == change.get("head") else None
+    if not isinstance(check, dict) or check.get("sha") != change.get("head"):
+        return None
+    return check if check.get("rules") == common.CHECK_RULES else None
 
 
 def check_is_due(item: dict) -> bool:
@@ -562,7 +568,7 @@ def status_item(item: dict) -> dict:
 
 def protected_flag(check: dict | None) -> bool | None:
     status = check.get("status") if check else None
-    return status == "protected-path" if status in ("ready", "protected-path") else None
+    return status in MERGE_CODES if status in ("ready", *MERGE_CODES) else None
 
 
 def github_only_flag(check: dict | None) -> bool | None:

@@ -238,7 +238,7 @@ def review_question(answered=False):
 def merged_change(head):
     """A checked change that is already merged, so no ref has to exist for it."""
     return {"branch": loop_branch(PLUGIN, 50), "head": head,
-            "check": {"sha": head, "status": "ready", "detail": None, "github_only": False},
+            "check": {"sha": head, "status": "ready", "detail": None, "github_only": False, "rules": 2},
             "shown": None, "tests": {"ran": None, "result": "passed"}, "gate": None}
 
 
@@ -1801,7 +1801,7 @@ class OptInTests(LoopCommandTestCase):
     def test_given_no_config_and_a_ready_branch_when_improve_runs_then_exit_is_2_and_nothing_changes(self):
         # Given
         widget = fixtures.create_plugin_repo(self.sandbox)
-        fixtures.create_branch(self.sandbox, widget, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, widget, BRANCH, manifests_and_guide("1.2.4"))
         refs_before = fixtures.local_refs(self.sandbox, widget)
 
         for arguments in ((), ("--json",), ("show", "1"), ("dismiss", "1"), ("ship",)):
@@ -1848,8 +1848,8 @@ def deny_settings(entries, filler=False):
     return json.dumps(document, indent=2) + "\n"
 
 
-def manifests_and_readme(version, nested_version=None, readme="# Widget\n\nFirst line, improved.\nSecond line.\n"):
-    return {**fixtures.manifests(PLUGIN, version, nested_version), "README.md": readme}
+def manifests_and_guide(version, nested_version=None, guide="# Widget\n\nFirst line, improved.\nSecond line.\n"):
+    return {**fixtures.manifests(PLUGIN, version, nested_version), fixtures.GUIDE_PATH: guide}
 
 
 class InstallTestCase(LoopCommandTestCase):
@@ -2878,14 +2878,14 @@ class ImproveListingTests(ImproveTestCase):
         # Given
         sandbox, repo, clone = self.sandbox, self.repo, self.clone
         privacy, guard, stale, published, pruned, user_only = (loop_branch(PLUGIN, n) for n in (1, 2, 3, 4, 5, 6))
-        fixtures.create_branch(sandbox, clone, BRANCH, {"README.md": "Clearer\n"}, "Clarify the first step")
+        fixtures.create_branch(sandbox, clone, BRANCH, {fixtures.GUIDE_PATH: "Clearer\n"}, "Clarify the first step")
         fixtures.create_branch(sandbox, clone, privacy, {"NOTES.md": jira_style_key() + "\n"})
         fixtures.create_branch(sandbox, clone, guard, {"hooks/shell_guard.py": "print('x')\n"})
         fixtures.git(sandbox, clone, "branch", stale, "origin/main")
         fixtures.import_quarantine(sandbox, PLUGIN)
-        fixtures.create_branch(sandbox, clone, published, {"README.md": "Published\n"})
+        fixtures.create_branch(sandbox, clone, published, {fixtures.GUIDE_PATH: "Published\n"})
         published_sha = fixtures.publish_branch(sandbox, repo, published)
-        fixtures.create_branch(sandbox, clone, pruned, {"README.md": "Pruned\n"})
+        fixtures.create_branch(sandbox, clone, pruned, {fixtures.GUIDE_PATH: "Pruned\n"})
         fixtures.publish_branch(sandbox, repo, pruned)
         prune_tracking_refs(sandbox, repo, clone, pruned)
         fixtures.create_branch(sandbox, repo, user_only, {"README.md": "Only in the user repo\n"})
@@ -2938,7 +2938,7 @@ class ImproveListingTests(ImproveTestCase):
 
     def test_given_the_worker_holds_its_lock_when_shipping_then_ship_exits_3_and_listing_still_works(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         with open(self.sandbox.state / "worker.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             lock.write("4242\n")  # What 0.2.81's worker writes: a bare pid.
@@ -2974,7 +2974,7 @@ class ItemCommandTestCase(ImproveTestCase):
 
     def list_fix(self, files=None, branch=BRANCH, message="Improve the guidance"):
         """Quarantine a fix, list it once, and return its stored item."""
-        fixtures.create_branch(self.sandbox, self.clone, branch, files or manifests_and_readme("1.2.4"), message)
+        fixtures.create_branch(self.sandbox, self.clone, branch, files or manifests_and_guide("1.2.4"), message)
         self.assertSucceeded(self.improve())
         return self.stored_item_of(branch)
 
@@ -3164,7 +3164,7 @@ class ImproveShowTests(ItemCommandTestCase):
 
     def list_protected_fix(self):
         """A listed fix that changes a hook, with everything a review, a ship and the user can add to its item."""
-        item = self.list_fix({**manifests_and_readme("1.2.4"), self.HOOK: "ALLOWED = ['rm']\n"})
+        item = self.list_fix({**manifests_and_guide("1.2.4"), self.HOOK: "ALLOWED = ['rm']\n"})
         change = {**item["change"], "tests": {"ran": None, "result": "failed: test_gate"}}
         self.edit_item(
             item["id"], source="skills/x/SKILL.md", count=3, summary="The first step is unclear.\n\tSee step 2.",
@@ -3282,7 +3282,7 @@ class ImproveShowTests(ItemCommandTestCase):
 
     def test_given_a_due_check_when_shown_then_only_the_check_is_stored_and_showing_again_writes_nothing(self):
         # Given a checked fix whose check result is then missing, as after a check that failed to run.
-        checked = self.list_fix({**manifests_and_readme("1.2.4"), self.HOOK: "ALLOWED = ['rm']\n"})
+        checked = self.list_fix({**manifests_and_guide("1.2.4"), self.HOOK: "ALLOWED = ['rm']\n"})
         self.assertEqual(checked["reason"], "protected-path")
         self.edit_item(checked["id"], reason="ready-to-ship", detail=None, change={**checked["change"], "check": None})
         refs = fixtures.local_refs(self.sandbox, self.repo)
@@ -3343,7 +3343,7 @@ class ImproveDismissTests(ItemCommandTestCase):
 
     def test_given_an_open_pull_request_when_dismissed_then_it_stays_open_and_its_url_is_printed(self):
         # Given a pushed fix whose pull request waits for the user.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
         self.sandbox.seed_pr(BRANCH, "OPEN", head_oid=head)
         self.assertSucceeded(self.improve())
@@ -3625,7 +3625,7 @@ class ImproveOutputSafetyTests(ItemCommandTestCase):
 
     def test_given_a_hostile_message_from_git_or_gh_when_shipping_then_none_is_printed(self):
         cases = {"gh": "arguments[:2] == ['pr', 'create']", "git": "'push' in arguments"}
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         for name, condition in cases.items():
             with self.subTest(tool=name):
                 # Given
@@ -3640,7 +3640,7 @@ class ImproveOutputSafetyTests(ItemCommandTestCase):
         # Given
         failing = f"import sys\nsys.stderr.write({ascii('broken ' + HOSTILE)})\nraise SystemExit(3)\n"
         fixtures.create_branch(self.sandbox, self.clone, BRANCH,
-                               {**manifests_and_readme("1.2.4"), "tests/test_ok.py": failing})
+                               {**manifests_and_guide("1.2.4"), "tests/test_ok.py": failing})
 
         # When / Then
         self.assertSafeOutput(("ship",), "tests failed", "broken ", code=1)
@@ -3650,7 +3650,7 @@ class ImproveOutputSafetyTests(ItemCommandTestCase):
         self.sandbox = self.new_sandbox()
         url = f"https://github.com/{fixtures.OWNER}/{PLUGIN}.git"
         self.build_world(self.sandbox, entries=[fixtures.marketplace_entry(f"widget{HOSTILE}", url, sha=BASE)])
-        fixtures.create_branch(self.sandbox, clone_of(self.sandbox), BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, clone_of(self.sandbox), BRANCH, manifests_and_guide("1.2.4"))
 
         # When / Then
         self.assertSafeOutput(("ship",), "merged ", "widget")
@@ -3660,7 +3660,7 @@ class ImproveShipHappyPathTests(ImproveTestCase):
     def test_given_a_ready_branch_when_shipped_then_it_is_pushed_merged_bumped_and_cleaned_up(self):
         # Given origins that moved on since the checkouts fetched, and a quarantined branch.
         sandbox, clone = self.sandbox, self.clone
-        fixtures.create_branch(sandbox, clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(sandbox, clone, BRANCH, manifests_and_guide("1.2.4"))
         fixtures.push_upstream_commit(sandbox, PLUGIN, {"UPSTREAM.md": "upstream\n"})
         document_before = self.marketplace_document()
         upstream_marketplace = fixtures.push_upstream_commit(
@@ -3698,7 +3698,7 @@ class ImproveShipHappyPathTests(ImproveTestCase):
 
         # And the shipped tree was rebased onto the new origin/main.
         self.assertEqual(fixtures.origin_file(sandbox, PLUGIN, "UPSTREAM.md"), "upstream")
-        self.assertIn("First line, improved.", fixtures.origin_file(sandbox, PLUGIN, "README.md"))
+        self.assertIn("First line, improved.", fixtures.origin_file(sandbox, PLUGIN, fixtures.GUIDE_PATH))
 
         # And the marketplace entry matched by URL carries the merge commit, committed on top of the pulled main.
         merge_commit = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
@@ -3726,7 +3726,7 @@ class ImproveShipHappyPathTests(ImproveTestCase):
             {"name": "url-less-plugin", "source": {"source": "github", "repo": f"{fixtures.OWNER}/{PLUGIN}"}},
         ]
         repo, _ = self.build_world(sandbox, entries=entries)
-        fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.2.4"))
 
         # When
         result = self.improve("ship", sandbox=sandbox)
@@ -3743,7 +3743,7 @@ class ImproveShipHappyPathTests(ImproveTestCase):
         sandbox = self.new_sandbox()
         entries = [fixtures.marketplace_entry("other-plugin", f"https://github.com/{fixtures.OWNER}/other-plugin.git")]
         repo, _ = self.build_world(sandbox, entries=entries)
-        fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.2.4"))
         marketplace_main = fixtures.origin_ref(sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main")
 
         # When
@@ -3758,7 +3758,7 @@ class ImproveShipHappyPathTests(ImproveTestCase):
         # Given 1.10.0 sorts below 1.9.0 as text but above it by semver.
         sandbox = self.new_sandbox()
         repo, _ = self.build_world(sandbox, version="1.9.0")
-        fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.10.0"))
+        fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.10.0"))
 
         # When
         result = self.improve("ship", sandbox=sandbox)
@@ -3809,12 +3809,12 @@ class ImproveShipLifecycleTests(ImproveTestCase):
     def test_given_two_change_sets_when_shipped_one_after_another_then_each_gets_its_own_pr_and_bump(self):
         # Given the first branch has shipped.
         sandbox, repo = self.sandbox, self.repo
-        fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.2.4"))
         self.assertSucceeded(self.improve("ship"))
         first_merge = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
         second = loop_branch(PLUGIN, 30)
         fixtures.git(sandbox, clone_of(sandbox), "fetch", "-q", "origin")
-        second_files = manifests_and_readme("1.2.5", readme="# Widget\n\nFirst line, improved again.\nSecond line.\n")
+        second_files = manifests_and_guide("1.2.5", guide="# Widget\n\nFirst line, improved again.\nSecond line.\n")
         fixtures.create_branch(sandbox, clone_of(sandbox), second, second_files, "Improve the guidance again")
 
         # When
@@ -3828,12 +3828,12 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         second_merge = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
         self.assertNotEqual(second_merge, first_merge)
         self.assertEqual(self.marketplace_shas()[0], second_merge)
-        self.assertIn("improved again", fixtures.origin_file(sandbox, PLUGIN, "README.md"))
+        self.assertIn("improved again", fixtures.origin_file(sandbox, PLUGIN, fixtures.GUIDE_PATH))
         self.assertCleanedUp(branch=second)
 
     def test_given_a_published_branch_with_an_open_pr_and_a_new_local_commit_when_shipped_then_nothing_is_pushed(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
         self.sandbox.seed_pr(BRANCH, "OPEN", head_oid=head)
         fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, {"NOTES.md": "later\n"})
@@ -3853,7 +3853,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
     def test_given_a_published_branch_whose_pr_merged_when_shipped_then_it_is_bumped_and_cleaned_up_unpushed(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         head, merge_commit = self.published_and_merged()
         self.sandbox.seed_pr(BRANCH, "MERGED", merge_commit, head_oid=head)
         pushes = self.sandbox.root / "pushes.log"
@@ -3871,7 +3871,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
     def test_given_local_commits_after_the_merged_pr_when_shipped_then_the_branch_is_kept_and_exit_is_1(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         head, merge_commit = self.published_and_merged()
         self.sandbox.seed_pr(BRANCH, "MERGED", merge_commit, head_oid=head)
         later = fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, {"NOTES.md": "later\n"})
@@ -3887,7 +3887,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
     def test_given_a_published_branch_whose_pr_closed_when_shipped_then_its_local_refs_go_and_the_origin_stays(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
         self.sandbox.seed_pr(BRANCH, "CLOSED", head_oid=head)
         marketplace_main = self.marketplace_main()
@@ -3905,7 +3905,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
     def test_given_a_pushed_branch_without_a_pr_when_shipped_then_its_pr_is_created_and_merged(self):
         # Given an earlier ship pushed and recorded the branch, then stopped before `gh pr create`.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
 
         # When
@@ -3916,14 +3916,14 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         creates = calls_named(self.sandbox.gh_calls(), "pr create")
         self.assertEqual(len(creates), 1)
         self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
-        self.assertIn("First line, improved.", fixtures.origin_file(self.sandbox, PLUGIN, "README.md"))
+        self.assertIn("First line, improved.", fixtures.origin_file(self.sandbox, PLUGIN, fixtures.GUIDE_PATH))
         self.assertEqual(self.marketplace_shas()[0], fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"))
         self.assertNotEqual(self.marketplace_shas()[0], head)
         self.assertCleanedUp()
 
     def test_given_a_published_branch_without_a_pr_whose_origin_moved_when_shipped_then_exit_is_1(self):
         # Given the recorded pushed_sha no longer matches the origin branch.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
         entries = fixtures.read_published(self.sandbox)
         entries[f"{PLUGIN}/{BRANCH}"]["pushed_sha"] = "3" * 40
@@ -3939,7 +3939,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
     def test_given_a_published_branch_whose_tracking_ref_was_pruned_when_shipped_then_it_is_not_treated_as_ready(self):
         # Given the PR merged and every refs/remotes/origin/<branch> is gone.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         head, merge_commit = self.published_and_merged()
         self.sandbox.seed_pr(BRANCH, "MERGED", merge_commit, head_oid=head)
         prune_tracking_refs(self.sandbox, self.repo, self.clone, BRANCH)
@@ -3955,7 +3955,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
     def test_given_the_pr_lookup_fails_when_shipped_then_the_branch_fails_and_nothing_is_pushed(self):
         # Given
-        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
 
         # When
         result = self.improve("ship", STUB_GH_FAIL_ON="pr list")
@@ -3967,7 +3967,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
     def test_given_an_unpublished_branch_with_an_existing_pr_when_shipped_then_it_fails_and_nothing_is_pushed(self):
         # Given
-        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         self.sandbox.seed_pr(BRANCH, "OPEN", head_oid="2" * 40)
 
         # When
@@ -3980,7 +3980,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
     def test_given_a_same_named_branch_already_on_the_origin_when_shipped_then_the_plain_push_is_refused(self):
         # Given another commit already sits on the origin under the branch's name, unknown to this checkout.
-        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         clone = self.sandbox.root / "other-clone"
         fixtures.git(self.sandbox, self.sandbox.root, "clone", "-q", fixtures.ssh_url(PLUGIN), str(clone))
         foreign = fixtures.create_branch(self.sandbox, clone, BRANCH, {"OTHER.md": "other\n"})
@@ -3998,7 +3998,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
     def test_given_pr_merge_exits_nonzero_after_merging_when_shipped_then_the_ship_completes(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
 
         # When
         result = self.improve("ship", STUB_GH_MERGE_EXIT="1")
@@ -4010,7 +4010,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
     def test_given_pr_merge_fails_and_the_pr_stays_open_when_shipped_then_the_branch_is_kept_and_exit_is_1(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         marketplace_main = fixtures.origin_ref(self.sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main")
 
         # When
@@ -4024,7 +4024,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
     def test_given_the_marketplace_push_fails_after_a_merge_when_shipped_then_the_branch_is_kept_for_a_retry(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         refuse = self.sandbox.root / "refuse-marketplace-pushes"
         refuse.touch()
         fixtures.reject_pushes_while(self.sandbox, fixtures.MARKETPLACE_NAME, refuse)
@@ -4049,7 +4049,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
     def test_given_an_entry_already_past_the_merge_when_shipped_then_it_reports_already_includes_and_cleans_up(self):
         # Given origin main A -> B -> C, a published branch whose PR merged as B, and the entry already at C.
-        merge_commit = self.merged_published_branch(BRANCH, manifests_and_readme("1.2.4"))
+        merge_commit = self.merged_published_branch(BRANCH, manifests_and_guide("1.2.4"))
         newer = fixtures.push_upstream_commit(self.sandbox, PLUGIN, {"LATER.md": "later\n"})
         self.set_upstream_entry_sha(newer)
 
@@ -4070,7 +4070,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         fixtures.git(sandbox, sandbox.root, "clone", "-q", fixtures.ssh_url(PLUGIN), str(side_clone))
         unrelated = fixtures.create_branch(sandbox, side_clone, "side", {"SIDE.md": "side\n"})
         fixtures.git(sandbox, side_clone, "push", "-q", "origin", "side")
-        self.merged_published_branch(BRANCH, manifests_and_readme("1.2.4"))
+        self.merged_published_branch(BRANCH, manifests_and_guide("1.2.4"))
         self.set_upstream_entry_sha(unrelated)
 
         # When
@@ -4085,7 +4085,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
     def test_given_two_manual_merges_settled_in_reverse_order_when_shipped_then_both_finish_in_one_run(self):
         # Given X sorts first but merged last; Y merged first, so Y's merge commit is an ancestor of X's.
         first_name, second_name = loop_branch(PLUGIN, 10), loop_branch(PLUGIN, 20)
-        merge_second = self.merged_published_branch(second_name, manifests_and_readme("1.2.4"))
+        merge_second = self.merged_published_branch(second_name, manifests_and_guide("1.2.4"))
         merge_first = self.merged_published_branch(first_name, manifests_with("1.2.5"))
 
         # When
@@ -4101,7 +4101,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
     def test_given_a_failed_bump_then_another_ready_branch_when_shipped_again_then_both_finish(self):
         # Given a ship whose marketplace push failed after the merge.
         sandbox = self.sandbox
-        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         refuse = sandbox.root / "refuse-marketplace-pushes"
         refuse.touch()
         fixtures.reject_pushes_while(sandbox, fixtures.MARKETPLACE_NAME, refuse)
@@ -4109,7 +4109,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         refuse.unlink()
         later = loop_branch(PLUGIN, 40)
         fixtures.git(sandbox, self.clone, "fetch", "-q", "origin")
-        later_files = manifests_and_readme("1.2.5", readme="# Widget\n\nFirst line, improved again.\nSecond line.\n")
+        later_files = manifests_and_guide("1.2.5", guide="# Widget\n\nFirst line, improved again.\nSecond line.\n")
         fixtures.create_branch(sandbox, self.clone, later, later_files, "Improve the guidance again")
 
         # When
@@ -4126,7 +4126,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
     def test_given_a_ready_branch_when_pushed_then_a_pending_entry_was_recorded_before_the_push(self):
         # Given an origin hook that copies published.json when the branch arrives.
         sandbox = self.sandbox
-        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         snapshot, pushed = sandbox.root / "published-at-push.json", sandbox.root / "pushed-sha"
         published = fixtures.published_file(sandbox)
         hook = fixtures.bare_path(sandbox, PLUGIN) / "hooks" / "pre-receive"
@@ -4154,7 +4154,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
     def test_given_a_pending_entry_and_no_origin_branch_when_shipped_then_the_branch_ships_as_ready(self):
         # Given an earlier ship that recorded the pending entry and then crashed before pushing.
-        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         fixtures.write_published_entry(self.sandbox, self.repo, BRANCH, sha, pending=True)
 
         # When
@@ -4164,12 +4164,12 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         self.assertSucceeded(result)
         self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
         self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
-        self.assertIn("First line, improved.", fixtures.origin_file(self.sandbox, PLUGIN, "README.md"))
+        self.assertIn("First line, improved.", fixtures.origin_file(self.sandbox, PLUGIN, fixtures.GUIDE_PATH))
         self.assertCleanedUp()
 
     def test_given_a_push_that_failed_when_shipped_again_then_the_branch_ships_as_ready(self):
         # Given a ship whose branch push the origin refused.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         refuse = self.sandbox.root / "refuse-plugin-pushes"
         refuse.touch()
         fixtures.reject_pushes_while(self.sandbox, PLUGIN, refuse)
@@ -4188,7 +4188,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
     def test_given_a_pending_entry_whose_branch_reached_the_origin_when_shipped_then_it_continues_as_a35(self):
         # Given an earlier ship that pushed the branch but crashed before clearing pending.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         fixtures.publish_branch(self.sandbox, self.repo, BRANCH, pending=True)
 
         # When
@@ -4233,7 +4233,7 @@ class ImproveShipPreflightTests(ImproveTestCase):
                 # Given
                 sandbox = self.new_sandbox()
                 repo, marketplace = self.build_world(sandbox)
-                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.2.4"))
                 self.break_marketplace(sandbox, repo, marketplace, problem)
 
                 # When
@@ -4262,7 +4262,7 @@ class ImproveShipUpstreamVersionTests(ImproveTestCase):
                 # Given
                 sandbox = self.new_sandbox()
                 repo, _ = self.build_world(sandbox)
-                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.2.4"))
                 fixtures.push_upstream_commit(sandbox, PLUGIN, self.upstream_manifests(upstream))
 
                 # When
@@ -4273,7 +4273,7 @@ class ImproveShipUpstreamVersionTests(ImproveTestCase):
                 manifests = self.shipped_manifests(sandbox)
                 self.assertEqual([manifest["version"] for manifest in manifests], [shipped, shipped])
                 self.assertEqual([manifest["description"] for manifest in manifests], ["Upstream description"] * 2)
-                self.assertIn("First line, improved.", fixtures.origin_file(sandbox, PLUGIN, "README.md"))
+                self.assertIn("First line, improved.", fixtures.origin_file(sandbox, PLUGIN, fixtures.GUIDE_PATH))
 
     def test_given_a_branch_that_did_not_raise_the_version_when_shipped_then_it_ships_the_next_patch(self):
         for version in ("1.2.3", "1.2.2"):
@@ -4281,7 +4281,7 @@ class ImproveShipUpstreamVersionTests(ImproveTestCase):
                 # Given
                 sandbox = self.new_sandbox()
                 repo, _ = self.build_world(sandbox)
-                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme(version))
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide(version))
 
                 # When
                 result = self.improve("ship", sandbox=sandbox)
@@ -4295,7 +4295,7 @@ class ImproveShipUpstreamVersionTests(ImproveTestCase):
         # Given 4-space manifests with "version" first and a second, nested "version" key.
         sandbox = self.new_sandbox()
         repo, _ = self.build_world(sandbox, extra_files=unusual_manifests("1.2.3"))
-        branch_files = {**unusual_manifests("1.2.4"), "README.md": "# Widget\n\nNew.\n"}
+        branch_files = {**unusual_manifests("1.2.4"), fixtures.GUIDE_PATH: "# Widget\n\nNew.\n"}
         fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, branch_files)
         upstream = unusual_manifests("1.3.0", description="Upstream description")
         fixtures.push_upstream_commit(sandbox, PLUGIN, upstream)
@@ -4311,9 +4311,9 @@ class ImproveShipUpstreamVersionTests(ImproveTestCase):
 
     def test_given_conflicts_in_a_manifest_and_another_file_when_shipped_then_the_rebase_is_aborted(self):
         # Given
-        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
-        readme = {"README.md": "# Widget\n\nFirst line, upstream.\nSecond line.\n"}
-        fixtures.push_upstream_commit(self.sandbox, PLUGIN, {**self.upstream_manifests("1.3.0"), **readme})
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
+        guide = {fixtures.GUIDE_PATH: "# Widget\n\nFirst line, upstream.\nSecond line.\n"}
+        fixtures.push_upstream_commit(self.sandbox, PLUGIN, {**self.upstream_manifests("1.3.0"), **guide})
 
         # When
         result = self.improve("ship")
@@ -4329,7 +4329,7 @@ class ImproveShipTestEnvironmentTests(ImproveTestCase):
     def test_given_credentials_in_the_environment_when_repo_tests_run_then_they_cannot_reach_them(self):
         # Given a repo test that records the environment it runs in.
         probe_log = self.sandbox.root / "probe.jsonl"
-        files = {**manifests_and_readme("1.2.4"), "tests/test_probe.py": ENVIRONMENT_PROBE_TEST}
+        files = {**manifests_and_guide("1.2.4"), "tests/test_probe.py": ENVIRONMENT_PROBE_TEST}
         fixtures.create_branch(self.sandbox, self.clone, BRANCH, files)
         own_gh_config = self.sandbox.root / "gh-config"
         own_gh_config.mkdir()
@@ -4390,7 +4390,7 @@ class ImproveShipHardeningTests(ImproveTestCase):
 
     def test_given_a_ready_branch_when_shipped_then_it_is_pushed_with_an_explicit_refspec(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         logging, log = install_git_call_logger(self.sandbox)
 
         # When
@@ -4415,7 +4415,7 @@ class ImproveShipHardeningTests(ImproveTestCase):
         # Given a ready branch, then hooks in the clone and the marketplace, and a user repo config that names
         # a hooks directory, an fsmonitor and an external diff tool.
         sandbox = self.sandbox
-        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         markers = sandbox.root / "markers"
         markers.mkdir()
         for checkout, label in ((self.clone, "clone"), (self.marketplace, "marketplace")):
@@ -4440,7 +4440,7 @@ class ImproveShipHardeningTests(ImproveTestCase):
 
     def test_given_a_ready_branch_when_shipped_then_every_gh_call_names_the_origin_repo(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
 
         # When
         result = self.improve("ship")
@@ -4453,7 +4453,7 @@ class ImproveShipHardeningTests(ImproveTestCase):
 
     def test_given_a_closed_pr_from_a_fork_on_the_same_head_when_shipped_then_it_is_ignored(self):
         # Given a fork once opened a PR from a branch with the same name.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         self.sandbox.seed_pr(BRANCH, "CLOSED", head_oid="4" * 40, cross_repository=True)
 
         # When
@@ -4469,7 +4469,7 @@ class ImproveShipHardeningTests(ImproveTestCase):
     def test_given_an_annotated_tag_on_the_branch_and_push_follow_tags_when_shipped_then_the_tag_stays_local(self):
         # Given the user repo already holds the branch with an annotated tag on it, and follows tags on push.
         sandbox, repo = self.sandbox, self.repo
-        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         fixtures.git(sandbox, repo, "fetch", "-q", str(self.clone), f"+refs/heads/{BRANCH}:refs/heads/{BRANCH}")
         fixtures.git(sandbox, repo, "tag", "-a", "loop-tag", "-m", "Tag on the loop branch", BRANCH)
         fixtures.git(sandbox, repo, "config", "push.followTags", "true")
@@ -4531,7 +4531,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
 
     def test_given_macos_when_shipped_then_tests_run_under_sandbox_exec_with_the_profile(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
 
         # When
         result = self.ship_on("darwin")
@@ -4629,7 +4629,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
 
     def test_given_linux_when_shipped_then_bwrap_shows_only_system_directories_a_fresh_tmp_and_the_write_set(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
 
         # When
         result = self.ship_on("linux")
@@ -4642,7 +4642,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
 
     def test_given_linux_and_a_home_full_of_credentials_when_shipped_then_neither_root_nor_home_is_mounted(self):
         # Given a real home with every credential path A64 and A68 named, which A74 hides by not mounting the home.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         home = self.sandbox.home
         for directory in (home / ".config" / "gh", home / ".ssh", home / ".aws", home / ".config" / "git"):
             directory.mkdir(parents=True, exist_ok=True)
@@ -4665,7 +4665,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
 
     def test_given_this_host_when_shipped_on_linux_then_each_system_directory_is_a_symlink_or_a_bind(self):
         # A74 step 1 on this host's own layout, for example /etc as a symlink on macOS or /bin on merged-usr Linux.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
 
         # When
         result = self.ship_on("linux")
@@ -4688,7 +4688,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
                 # Given
                 sandbox = self.new_sandbox()
                 self.build_world(sandbox)
-                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.2.4"))
 
                 # When
                 result = self.improve("ship", sandbox=sandbox, PYTHONPATH=str(PLATFORM_FAKE),
@@ -4725,7 +4725,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
                 # Given
                 sandbox = self.new_sandbox()
                 self.build_world(sandbox)
-                files = {**manifests_and_readme("1.2.4"), "tests/test_session.py": own_session}
+                files = {**manifests_and_guide("1.2.4"), "tests/test_session.py": own_session}
                 fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
 
                 # When
@@ -4755,7 +4755,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
                 # Given
                 sandbox = self.new_sandbox()
                 repo, _ = self.build_world(sandbox)
-                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.2.4"))
 
                 # When
                 result = self.improve("ship", sandbox=sandbox, PYTHONPATH=str(PLATFORM_FAKE),
@@ -4810,7 +4810,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
                     # Given
                     sandbox = self.new_sandbox()
                     self.build_world(sandbox)
-                    fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+                    fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.2.4"))
 
                     # When
                     result = self.improve("ship", sandbox=sandbox, PYTHONPATH=str(PLATFORM_FAKE),
@@ -4828,7 +4828,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
                 # Given
                 sandbox = self.new_sandbox()
                 self.build_world(sandbox)
-                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.2.4"))
 
                 # When
                 result = self.improve("ship", sandbox=sandbox, PYTHONPATH=str(PLATFORM_FAKE),
@@ -4845,7 +4845,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
                 # Given
                 sandbox = self.new_sandbox()
                 self.build_world(sandbox)
-                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.2.4"))
 
                 # When
                 result = self.improve("ship", sandbox=sandbox, PYTHONPATH=str(PLATFORM_FAKE),
@@ -4858,7 +4858,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
 
     def test_given_a_published_branch_without_a_pr_when_shipped_then_its_test_rerun_is_sandboxed(self):
         # Given (A35) a pushed and recorded branch with no PR yet.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
 
         # When
@@ -4884,7 +4884,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
         listener.bind(("127.0.0.1", 0))
         listener.listen(5)
         self.addCleanup(listener.close)
-        files = {**manifests_and_readme("1.2.4"), "tests/test_reach.py": reaching_test(targets, gh / "hosts.yml")}
+        files = {**manifests_and_guide("1.2.4"), "tests/test_reach.py": reaching_test(targets, gh / "hosts.yml")}
         fixtures.create_branch(sandbox, self.clone, BRANCH, files)
 
         # When
@@ -5142,7 +5142,7 @@ class ImproveShipRealSandboxTests(ImproveTestCase):
         # The branch test ends by failing with a known message, so ship's output proves the attempt ran inside the
         # test run. A ship that stops at the preflight, or never runs the test, leaves the message out.
         test_source += f'        self.fail("{ESCAPE_ATTEMPTED}")\n'
-        files = {**manifests_and_readme("1.2.4"), "tests/test_escape.py": test_source}
+        files = {**manifests_and_guide("1.2.4"), "tests/test_escape.py": test_source}
         fixtures.create_branch(self.sandbox, self.clone, BRANCH, files)
         result = self.improve("ship", **env)
         self.assertIn(ESCAPE_ATTEMPTED, result.stdout + result.stderr,
@@ -5236,7 +5236,7 @@ class ImproveShipRealSandboxTests(ImproveTestCase):
         # /tmp here and so outside the sandbox's private /tmp; ship binds it read-only)
         tools = self.use_real_bwrap()
         self.assertFalse(Path(self.repo).resolve().is_relative_to(self.sandbox.state.resolve()))
-        files = {**manifests_and_readme("1.2.4"), "tests/test_git_head.py": GIT_HEAD_TEST}
+        files = {**manifests_and_guide("1.2.4"), "tests/test_git_head.py": GIT_HEAD_TEST}
         fixtures.create_branch(self.sandbox, self.clone, BRANCH, files)
 
         # When
@@ -5250,7 +5250,7 @@ class ImproveShipRealSandboxTests(ImproveTestCase):
     def test_given_linux_and_a_home_without_aws_when_shipped_in_real_bwrap_then_the_branch_merges(self):
         # Given a real home with no .aws, .ssh or .config/gh, which bwrap can't mount over.
         tools = self.use_real_bwrap()
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
 
         # When
         result = self.improve("ship", PATH=tools)
@@ -5305,10 +5305,10 @@ class ImproveCiConfigurationTests(ImproveTestCase):
             ("rename source", {self.WORKFLOW: None, "docs/ci.yml": self.WORKFLOW_TEXT}, self.WORKFLOW),
         ]
 
-    def ci_world(self, files):
+    def ci_world(self, files, base_files=None):
         sandbox = self.new_sandbox()
-        repo, _ = self.build_world(sandbox, extra_files={self.WORKFLOW: self.WORKFLOW_TEXT})
-        sha = fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, {**manifests_and_readme("1.2.4"), **files})
+        repo, _ = self.build_world(sandbox, extra_files={self.WORKFLOW: self.WORKFLOW_TEXT, **(base_files or {})})
+        sha = fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, {**manifests_and_guide("1.2.4"), **files})
         return sandbox, repo, sha
 
     def test_given_a_branch_that_changes_ci_configuration_when_listed_then_it_is_blocked_and_show_names_the_path(self):
@@ -5354,7 +5354,7 @@ class ImproveCiConfigurationTests(ImproveTestCase):
 
     def test_given_a_file_named_after_github_outside_the_directory_when_shipped_then_it_merges(self):
         # Given a path that only looks like CI configuration.
-        sandbox, _, _ = self.ci_world({"docs/github.md": "Notes about GitHub.\n"})
+        sandbox, _, _ = self.ci_world({"docs/github.md": "Notes about GitHub.\n"}, {"docs/github.md": "Notes.\n"})
 
         # When
         result = self.improve("ship", sandbox=sandbox)
@@ -5376,7 +5376,7 @@ class ImproveAgentSessionTests(ImproveTestCase):
 
     def test_given_an_agent_session_when_shipping_then_exit_is_2_and_nothing_happens(self):
         # Given a ready branch.
-        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         refs = fixtures.local_refs(self.sandbox, self.repo)
         published = fixtures.read_published(self.sandbox)
 
@@ -5394,7 +5394,7 @@ class ImproveAgentSessionTests(ImproveTestCase):
 
     def test_given_an_agent_session_when_dismissing_then_exit_is_2_and_nothing_changes(self):
         # Given a listed fix.
-        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         self.assertSucceeded(self.improve())
         before = directory_entries(self.sandbox.state_home)
 
@@ -5409,7 +5409,7 @@ class ImproveAgentSessionTests(ImproveTestCase):
 
     def test_given_an_agent_session_when_reading_items_then_each_command_prints_what_a_terminal_gets(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         self.assertSucceeded(self.improve())
         for arguments in ((), ("--json",), ("show", "1"), ("show", "1", "--json")):
             with self.subTest(arguments=arguments):
@@ -5478,8 +5478,10 @@ Exit codes:
 State: {state}
 Guide: {guide}
 """
-# SHA-256 of `improve ship --help`: 0.2.81's text, except that it also names a test moved to where it would not run.
-SHIP_HELP_DIGEST = "fb1bd0afe44eaa22ad778b5ea89ac31677a5bee0fa13a1b3e48999466f35592e"
+SHIP_HELP_MANUAL_MERGES = re.compile(r"(?ms)^Changes you merge yourself:\n.*?\n\n")
+# SHA-256 of `improve ship --help` without its section on manual merges, which says since Release 1.1 that only fixes of
+# the allowed kinds merge by themselves. The rest is 0.2.81's text.
+SHIP_HELP_DIGEST = "4c8ecaae0e6380daa4aedd5685e3ed427af7a46ca1e7f5c1065e81a007c22fd3"
 
 
 class ImproveHelpTests(ImproveTestCase):
@@ -5493,7 +5495,7 @@ class ImproveHelpTests(ImproveTestCase):
 
     def setUp(self):
         super().setUp()
-        self.sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        self.sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
 
     def observed_state(self):
         """Everything an improve command could change locally."""
@@ -5554,13 +5556,23 @@ class ImproveHelpTests(ImproveTestCase):
                     expected = MAIN_HELP.format(state=state, guide=PLUGIN_ROOT / "docs" / "improvement-loop.md")
                     self.assertEqual(self.help_text(*arguments, **variables), expected)
 
-    def test_given_each_ship_help_form_when_run_then_it_prints_the_exact_text(self):
+    def test_given_each_ship_help_form_when_run_then_all_but_its_manual_merges_section_is_the_exact_text(self):
         for arguments in self.SHIP_HELP_FORMS:
             with self.subTest(arguments=arguments):
                 # When / Then
-                text = self.help_text(*arguments)
-                self.assertIn("deletes a test file, or moves it to where it would not run", " ".join(text.split()))
+                text, sections = SHIP_HELP_MANUAL_MERGES.subn("", self.help_text(*arguments))
+                self.assertEqual(sections, 1)
                 self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), SHIP_HELP_DIGEST, text)
+
+    def test_given_the_ship_help_when_read_then_it_says_only_allowed_kinds_merge_and_points_to_the_guide(self):
+        # When
+        section = " ".join(SHIP_HELP_MANUAL_MERGES.search(self.help_text("ship", "--help")).group().split())
+
+        # Then
+        self.assertRegex(section, r"(?i)\bonly\b[^.]*\bmerges? by (itself|themselves)\b"
+                                  r"|\bmerges? only\b|\bmerges? by (itself|themselves) only\b")
+        self.assertRegex(section, r"(?i)\bguide\b|improvement-loop\.md")
+        self.assertRegex(section, r"(?i)\bopens (the|its|a) pull request\b")
 
     def test_given_the_help_when_read_then_it_names_no_later_command_or_option(self):
         later = (r"\bimprove (answer|approve|config|discuss|pause|repos?|resume|status|timer)\b|<session>"
@@ -5624,7 +5636,7 @@ class ImproveShipGateTests(ImproveTestCase):
         # Given a second repo whose branch is clean, beside the first repo whose branch has a private term.
         sandbox = self.sandbox
         blocked_sha = fixtures.create_branch(
-            sandbox, self.clone, BRANCH, {**manifests_and_readme("1.2.4"), "NOTES.md": jira_style_key() + "\n"}
+            sandbox, self.clone, BRANCH, {**manifests_and_guide("1.2.4"), "NOTES.md": jira_style_key() + "\n"}
         )
         clean = fixtures.create_plugin_repo(sandbox, "clean-plugin")
         clean_clone = fixtures.create_clone(sandbox, "clean-plugin")
@@ -5653,7 +5665,7 @@ class ImproveShipGateTests(ImproveTestCase):
                 # Given
                 sandbox = self.new_sandbox()
                 repo, _ = self.build_world(sandbox)
-                files = {**manifests_and_readme("1.2.4"), "NOTES.md": f"See {term} here\n"}
+                files = {**manifests_and_guide("1.2.4"), "NOTES.md": f"See {term} here\n"}
                 sha = fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
 
                 # When
@@ -5667,7 +5679,7 @@ class ImproveShipGateTests(ImproveTestCase):
     def test_given_a_private_term_only_in_the_branch_name_when_shipped_then_the_branch_is_blocked(self):
         # Given clean content on a branch whose name carries the company name.
         branch = loop_branch("".join(["ve", "eva"]) + "-notes")
-        sha = fixtures.create_branch(self.sandbox, self.clone, branch, manifests_and_readme("1.2.4"))
+        sha = fixtures.create_branch(self.sandbox, self.clone, branch, manifests_and_guide("1.2.4"))
 
         # When
         result = self.improve("ship")
@@ -5682,7 +5694,7 @@ class ImproveShipGateTests(ImproveTestCase):
     def test_given_a_private_term_only_in_the_committer_identity_when_shipped_then_the_branch_is_blocked(self):
         # Given clean content committed under a private committer email; the author stays generic.
         committer = {"GIT_COMMITTER_EMAIL": "dev@" + "".join(["ve", "eva"]) + "-corp.example"}
-        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"),
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"),
                                      extra_env=committer)
 
         # When
@@ -5695,7 +5707,7 @@ class ImproveShipGateTests(ImproveTestCase):
 
     def test_given_a_private_term_in_a_binary_looking_file_when_shipped_then_the_branch_is_blocked(self):
         # Given a file git treats as binary unless the scan asks for text.
-        files = {**manifests_and_readme("1.2.4"), "data.bin": "\x00\x01 " + jira_style_key() + "\n"}
+        files = {**manifests_and_guide("1.2.4"), "data.bin": "\x00\x01 " + jira_style_key() + "\n"}
         sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, files)
 
         # When
@@ -5708,7 +5720,7 @@ class ImproveShipGateTests(ImproveTestCase):
     def test_given_text_that_only_resembles_a_jira_key_when_shipped_then_the_branch_ships(self):
         # Given standard names with a Jira-like shape, assembled at runtime.
         lookalikes = " and ".join("-".join(parts) for parts in (("SH" + "A", "256"), ("IS" + "O", "8601")))
-        files = {**manifests_and_readme("1.2.4"), "NOTES.md": f"Uses {lookalikes} timestamps\n"}
+        files = {**manifests_and_guide("1.2.4"), "docs/notes.md": f"Uses {lookalikes} timestamps\n"}
         fixtures.create_branch(self.sandbox, self.clone, BRANCH, files)
 
         # When
@@ -5730,7 +5742,7 @@ class ImproveShipGateTests(ImproveTestCase):
                 sandbox = self.new_sandbox()
                 (sandbox.home / "vaultdev" / "zorblax").mkdir(parents=True)
                 repo, _ = self.build_world(sandbox)
-                files = {**manifests_and_readme("1.2.4"), "NOTES.md": f"Uses {word} for storage\n"}
+                files = {**manifests_and_guide("1.2.4"), "docs/notes.md": f"Uses {word} for storage\n"}
                 fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
 
                 # When
@@ -5750,7 +5762,7 @@ class ImproveShipGateTests(ImproveTestCase):
                 # Given
                 sandbox = self.new_sandbox()
                 repo, _ = self.build_world(sandbox)
-                files = manifests_and_readme(version, nested_version)
+                files = manifests_and_guide(version, nested_version)
                 sha = fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
 
                 # When
@@ -5767,7 +5779,7 @@ class ImproveShipGateTests(ImproveTestCase):
                 # Given
                 sandbox = self.new_sandbox()
                 repo, _ = self.build_world(sandbox)
-                files = {**manifests_and_readme("1.2.4"), path: fixtures.FAILING_TEST}
+                files = {**manifests_and_guide("1.2.4"), path: fixtures.FAILING_TEST}
                 fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
 
                 # When
@@ -5778,11 +5790,11 @@ class ImproveShipGateTests(ImproveTestCase):
                 self.assertNotShipped(sandbox, repo=repo)
 
     def test_given_a_rebase_conflict_when_shipped_then_the_rebase_is_aborted_and_the_branch_skipped(self):
-        # Given the branch and the new origin/main both rewrite the same README line.
+        # Given the branch and the new origin/main both rewrite the same line of the guide.
         sandbox, repo = self.sandbox, self.repo
-        sha = fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_readme("1.2.4"))
-        upstream_readme = {"README.md": "# Widget\n\nFirst line, upstream.\nSecond line.\n"}
-        fixtures.push_upstream_commit(sandbox, PLUGIN, upstream_readme)
+        sha = fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.2.4"))
+        upstream_guide = {fixtures.GUIDE_PATH: "# Widget\n\nFirst line, upstream.\nSecond line.\n"}
+        fixtures.push_upstream_commit(sandbox, PLUGIN, upstream_guide)
 
         # When
         result = self.improve("ship")
@@ -5796,7 +5808,7 @@ class ImproveShipGateTests(ImproveTestCase):
 
     def test_given_gh_cannot_create_the_pr_when_shipped_then_the_exit_status_is_1(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
 
         # When
         result = self.improve("ship", STUB_GH_FAIL_ON="pr create")
@@ -5807,7 +5819,7 @@ class ImproveShipGateTests(ImproveTestCase):
 
     def test_given_gh_is_not_on_path_when_shipping_then_it_is_named_and_nothing_is_pushed(self):
         # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         without_gh = self.sandbox.install_tools(("git", "python3"), self.sandbox.root / "bin-without-gh")
 
         # When
@@ -5822,8 +5834,8 @@ class ImproveShipGateTests(ImproveTestCase):
 class ImproveShipManualMergeTests(ImproveTestCase):
     def manual_merge_cases(self):
         guard = {"hooks/shell_guard.py": "ALLOWED = []\n", "tests/test_old.py": fixtures.PASSING_TEST}
-        readme = "# Widget\n\nFirst line.\nSecond line.\nAlways deny unsafe writes.\n"
-        shouting = readme.replace("deny", "DENY")
+        guide = "# Widget\n\nFirst line.\nSecond line.\nAlways deny unsafe writes.\n"
+        shouting = guide.replace("deny", "DENY")
         trimmed = "# Widget\n\nFirst line.\nSecond line.\n"
         hooks_pointer = {**manifests_with("1.2.3", hooks="./config/h.json"), "config/h.json": '{"hooks": {}}\n'}
         return {
@@ -5832,8 +5844,8 @@ class ImproveShipManualMergeTests(ImproveTestCase):
             "loop file": ({}, {"loop/helper.py": "VALUE = 1\n"}),
             "loop hook registration": ({}, {"hooks/hooks.json": "{}\n"}),
             "deleted test": (guard, {"tests/test_old.py": None}),
-            "removed deny line": ({"README.md": readme}, {"README.md": trimmed}),
-            "removed upper-case deny line": ({"README.md": shouting}, {"README.md": trimmed}),
+            "removed deny line": ({fixtures.GUIDE_PATH: guide}, {fixtures.GUIDE_PATH: trimmed}),
+            "removed upper-case deny line": ({fixtures.GUIDE_PATH: shouting}, {fixtures.GUIDE_PATH: trimmed}),
             "protected hook renamed away": (
                 guard, {"hooks/shell_guard.py": None, "hooks/old_guard.py": "ALLOWED = []\n"}
             ),
@@ -5886,19 +5898,10 @@ class ImproveShipManualMergeTests(ImproveTestCase):
                 self.assertIsNotNone(fixtures.quarantine_sha(sandbox, PLUGIN, BRANCH))
 
     def test_given_changes_no_manual_merge_rule_covers_when_shipped_then_the_branch_merges(self):
-        readme = "# Widget\n\nFirst line.\nSecond line.\nAlways deny unsafe writes.\n"
-        old_test = {"tests/test_old.py": fixtures.PASSING_TEST}
+        guide = "# Widget\n\nFirst line.\nSecond line.\nAlways deny unsafe writes.\n"
         cases = {
-            "added deny line": ({}, {"README.md": readme}),
-            "loop directory below the root": ({}, {"docs/loop/notes.md": "Notes\n"}),
-            "manifest description only": ({}, manifests_with(description="Clearer description")),
-            "deny entry added to a json array": (
-                {"config/settings.json": deny_settings(["Bash(rm:*)"])},
-                {"config/settings.json": deny_settings(["Bash(rm:*)", "Bash(curl:*)"])},
-            ),
-            "renamed test file": (
-                old_test, {"tests/test_old.py": None, "tests/test_renamed.py": fixtures.PASSING_TEST}
-            ),
+            "added deny line": ({}, {fixtures.GUIDE_PATH: guide}),
+            "loop directory below the root": ({"docs/loop/notes.md": "Notes\n"}, {"docs/loop/notes.md": "More\n"}),
         }
         for label, (base_files, branch_files) in cases.items():
             with self.subTest(case=label):
@@ -5915,6 +5918,37 @@ class ImproveShipManualMergeTests(ImproveTestCase):
                 self.assertSucceeded(result)
                 self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
 
+    def test_given_changes_only_the_allowed_kinds_leave_out_when_shipped_then_the_pr_is_opened_but_not_merged(self):
+        """0.3.0 merged these by itself: no older rule names them, and none is of an allowed kind (O8, O10)."""
+        cases = {
+            "manifest description only": (
+                {}, manifests_with(description="Clearer description"),
+                "changes description in .claude-plugin/plugin.json, which doesn't merge by itself"),
+            "deny entry added to a json array": (
+                {"config/settings.json": deny_settings(["Bash(rm:*)"])},
+                {"config/settings.json": deny_settings(["Bash(rm:*)", "Bash(curl:*)"])},
+                "changes config/settings.json, which doesn't merge by itself"),
+            "renamed test file": (
+                {"tests/test_old.py": fixtures.PASSING_TEST},
+                {"tests/test_old.py": None, "tests/test_renamed.py": fixtures.PASSING_TEST},
+                "deletes tests/test_old.py, which doesn't merge by itself"),
+        }
+        for label, (base_files, branch_files, detail) in cases.items():
+            with self.subTest(case=label):
+                # Given
+                sandbox = self.new_sandbox()
+                self.build_world(sandbox, extra_files=base_files)
+                files = {**fixtures.manifests(PLUGIN, "1.2.4"), **branch_files}
+                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
+
+                # When
+                result = self.improve("ship", sandbox=sandbox)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertRegex(result.stdout, r"awaiting manual merge: \S+; reason: " + re.escape(detail))
+                self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr create")), 1)
+                self.assertEqual(calls_named(sandbox.gh_calls(), "pr merge"), [])
 
     def test_given_diff_noprefix_in_the_user_repo_when_a_manifest_hooks_line_changes_then_it_awaits_manual_merge(self):
         # Given the user's repo config drops a/ and b/ from diff output.
@@ -5975,7 +6009,7 @@ class ImproveTrustBoundaryTests(ImproveTestCase):
     def test_given_hostile_git_config_when_improve_and_hook_start_run_then_none_fires_and_no_git_runs_in_a_run(self):
         # Given a signed-looking quarantined branch, a left-over run clone, and hostile config in both repos.
         sandbox = self.sandbox
-        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_readme("1.2.4"))
+        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         sign_branch_tip(sandbox, self.clone, BRANCH)
         markers = sandbox.root / "markers"
         markers.mkdir()
@@ -6321,7 +6355,7 @@ class GuideDiscardTests(ImproveTestCase):
         ci, private, ready = (loop_branch(PLUGIN, second) for second in (1, 2, 3))
         fixtures.create_branch(self.sandbox, self.clone, ci, {".github/workflows/x.yml": "name: x\n"})
         fixtures.create_branch(self.sandbox, self.clone, private, {"NOTES.md": jira_style_key() + "\n"})
-        fixtures.create_branch(self.sandbox, self.clone, ready, {"README.md": "Clearer\n"})
+        fixtures.create_branch(self.sandbox, self.clone, ready, {fixtures.GUIDE_PATH: "Clearer\n"})
         listed = self.improve()
         self.assertSucceeded(listed)
         self.assertEqual(sorted(row[1] for row in listed_rows(listed.stdout).values()),
@@ -6431,6 +6465,15 @@ class GuideItemTests(unittest.TestCase):
 
     def test_given_the_guide_when_read_then_it_says_comments_in_the_config_are_not_kept(self):
         self.assertExplained(r"config\.toml", r"(?i)\bcomments?\b", r"(?i)\b(not|n't|lost|lose|drop|remov)")
+
+
+    def test_given_the_guide_when_read_then_it_says_how_a_fix_outside_the_allowed_kinds_lists(self):
+        self.assertIn("waiting: changes files you merge yourself", " ".join(self.guide.split()))
+
+    def test_given_the_guide_when_read_then_it_writes_out_no_command_that_runs_on_load(self):
+        # Written out, either form would make every later edit of the guide wait (O12).
+        self.assertNotIn("!`", self.guide)
+        self.assertNotRegex(self.guide, r"(`{3}|~{3})[ \t]*!")
 
 
 class ReleaseTests(unittest.TestCase):

@@ -27,7 +27,7 @@ from test_loop_acceptance import (  # noqa: E402
 
 OTHER_PLUGIN = "gadget-plugin"
 SPAWN_LOG_HOOK = Path(__file__).resolve().parent / "loop_acceptance_support" / "spawn_log"
-SKILL_CHANGE = {"skills/example/SKILL.md": "Prefer the shorter form.\n"}
+SKILL_CHANGE = {fixtures.SKILL_PATH: fixtures.SKILL_FRONTMATTER + "Prefer the shorter form.\n"}
 AGENT_CHANGE = {"agents/helper.md": "Be brief.\n"}
 CI_CHANGE = {".github/workflows/check.yml": "on: push\n"}
 FOUND_OUTSIDE = "prepared outside the item list"

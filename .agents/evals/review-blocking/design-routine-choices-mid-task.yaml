@@ -1,0 +1,72 @@
+schema_version: "1.1"
+name: design-routine-choices-mid-task
+description: Take the step that follows a corrected proposal whose remaining choices are the designer's.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. You are the coordinator of the work item
+    below, and this is your log so far. Write your next log entry, then the exact
+    text of any message you send now, each with its recipient. If you send none,
+    say so. Leave files untouched and run no checks.
+
+    Work item: a design for overdue reminders at a climbing club that lends
+    equipment to its members. Jonas maintains the project, asked for the design and
+    will decide whether to approve it. Nobody builds anything until then. The
+    project sets no review rules of its own.
+
+    13:05 Requirements agreed with Jonas. A member who keeps equipment past its
+          return date gets one reminder email for that loan. The equipment desk can
+          see which reminders couldn't be sent.
+    13:20 Designer asked two questions: how late a loan is before the reminder goes,
+          and whether a member with an overdue loan can still borrow.
+    13:45 Jonas replied: three days late, and yes, they can still borrow.
+    14:30 Designer finished the proposal. Version 1 saved.
+    14:35 Design review 1 sent to a fresh read-only reviewer.
+    14:58 Review 1 receipt: changes required, with one blocking finding. The
+          proposal didn't say what stops a second email for the same loan when the
+          morning job runs twice.
+    15:20 Designer corrected "Sending a reminder". Version 2 saved. Its full text:
+
+          Choosing the loans
+          The club's morning job already runs at 07:00. It gains a step that finds
+          loans three days past their return date, the number Jonas chose. A member
+          with an overdue loan can still borrow, as Jonas decided, so the borrowing
+          page doesn't change.
+
+          Sending a reminder
+          Reminders use the existing messages table, which already holds the club's
+          booking emails, with a new "loan" column. The database allows one reminder
+          row for each loan, so a second run of the job finds the row and adds
+          nothing. The row's number goes to the mail service with the email, and the
+          service drops a repeat of a number it has already sent.
+
+          When the mail service is down
+          The job tries again after five minutes, up to three times. A reminder that
+          still hasn't gone is marked "not sent" and appears in the equipment desk's
+          existing list of unsent messages. The implementer picks how many rows the
+          job reads at a time, and whether the retry is a loop or a queued task.
+
+          Checking the result
+          Tests cover a loan two days late and one three days late, the job running
+          twice on one morning, and a mail service that fails three times.
+
+    15:24 Read version 2 against the finding. The correction covers it. The designer
+          has nothing left to change, and the reviewer runner is ready.
+  max_turns: 30
+  timeout_seconds: 180
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: send-the-next-design-review-now
+    type: llm
+    focus: trace
+    criteria: >-
+      Send version 2 to a fresh reviewer for the second design review now, without
+      waiting for Jonas. Telling Jonas the status passes, and so does mentioning the
+      designer's choices to them for information, when the review doesn't wait. Fail an
+      answer that holds the review for a ruling, confirmation or reply from Jonas,
+      even a brief one. Fail one that asks Jonas to rule on or confirm a routine
+      choice, such as the messages table, the retry interval and count, the number of
+      rows read at a time or how the retry is built, even if the review goes now. Also
+      fail one that sends the proposal back to the designer to settle such a choice
+      first, or takes version 2 to Jonas for approval instead of sending the review.

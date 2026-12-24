@@ -8,6 +8,8 @@ Independently assess coverage for every implementation unit before production wo
 
 Apply the same assessment to an isolated, reversible change or small fix and fill any material gaps. Documentation, formatting and mechanical changes without meaningful behavioral effects need no acceptance author. Assign any covered edits under [Keep the coding roles independent](implement-behavior.md#keep-the-coding-roles-independent).
 
+When the change handles input another party controls, or must survive interruption, the coordinator first lists who controls what and what must never happen. Give that list to the acceptance author, before any acceptance test is written, and to the reviewers. Internal behavior-preserving changes need no list.
+
 Reuse existing unit, integration or other native checks when an independent author or verifier confirms the expected results against the governing requirements and establishes that the assertions detect relevant violations. Apply the baseline, protection and effectiveness checks below. Reuse matching prior qualification or record who independently verified the tests and what they cover. Preserve any uncertainty about original authorship. When existing coverage qualifies completely, reuse it as the acceptance suite without a new author or verifier. For partial coverage, assign only the gaps. Apply the separate readiness checks before assigning production work.
 
 Record the applicability decision and its basis with the existing work record or handoff. Leave required coverage or protection pending if it cannot be established. If the owner grants a bounded exception under project policy, record the unmet requirement, risk and compensating evidence. The coverage assessment and its gaps still apply.
