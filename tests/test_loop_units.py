@@ -1782,8 +1782,9 @@ class ReportTests(unittest.TestCase):
 
 
 class RegisteredCommandTests(unittest.TestCase):
-    """R1-74: checks.merge_reason(checkout, head) asks for a manual merge when a string the base manifest registers
-    names a changed path after the plugin root, however the string is written."""
+    """R1-74: checks.protected_reason(checkout, base, head, changed) asks for a manual merge when a string the base
+    manifest registers names a changed path after the plugin root, however the string is written. The allowed kinds
+    hold back each of those changes too, without the search (O11)."""
 
     ROOT = "${CLAUDE_PLUGIN_ROOT}"
     GUARD = "scripts/guard.sh"
@@ -1794,7 +1795,8 @@ class RegisteredCommandTests(unittest.TestCase):
         isolated_environment(self, self.root)
 
     def reason(self, number, server, path, change):
-        """Commit a base whose manifest registers a server and which holds the path, then apply change(repo, file)."""
+        """Commit a base whose manifest registers a server and which holds the path, then apply change(repo, file).
+        Return the older rules' reason alone, because the allowed kinds hold back every file these cases change."""
         repo = self.root / f"repo-{number}"
         file = repo / path
         file.parent.mkdir(parents=True)
@@ -1805,7 +1807,9 @@ class RegisteredCommandTests(unittest.TestCase):
         git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
         change(repo, file)
         commit_all(repo, "change")
-        return load("checks").merge_reason(repo, "HEAD")
+        checks = load("checks")
+        base = checks.run_step(repo, "merge-base", "refs/remotes/origin/main", "HEAD", failure="no merge base")
+        return checks.protected_reason(repo, base, "HEAD", checks.changed_files(repo, base, "HEAD"))
 
     @staticmethod
     def edit(_repo, file):
@@ -1824,7 +1828,9 @@ class RegisteredCommandTests(unittest.TestCase):
         for number, (server, path, change) in enumerate(cases):
             with self.subTest(registered=server, changed=path, change=change.__name__):
                 server = {"command": server} if isinstance(server, str) else server
-                self.assertIsNotNone(self.reason(number, server, path, change), "the change would merge by itself")
+                self.assertIsNotNone(self.reason(number, server, path, change), "the older rules let it merge")
+                self.assertIsNotNone(load("checks").allowlist_reason(self.root / f"repo-{number}", "HEAD~1", "HEAD"),
+                                     "the allowed kinds let it merge")
 
     def test_given_a_registered_path_with_a_space_when_its_file_changes_then_it_needs_a_manual_merge(self):
         root, bare = self.ROOT, "$CLAUDE_PLUGIN_ROOT"
@@ -3077,7 +3083,8 @@ class CiConfigBlockUseTests(unittest.TestCase):
         self.repo = self.root / "sample-repo"
         self.repo.mkdir()
         git(self.repo, "init", "-q", "-b", "main")
-        (self.repo / "README.md").write_text("base\n", encoding="utf-8")
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs" / "github.md").write_text("base\n", encoding="utf-8")
         commit_all(self.repo, "base")
         git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 
@@ -3096,6 +3103,7 @@ class CiConfigBlockUseTests(unittest.TestCase):
         cases = (
             (".github/workflows/ci.yml", f"{CI_BLOCK_PREFIX} (.github/workflows/ci.yml)"),
             ("docs/github.md", "ready"),
+            ("src/github.py", "manual merge: adds src/github.py, which doesn't merge by itself"),
         )
         for index, (relative, expected) in enumerate(cases):
             with self.subTest(path=relative):

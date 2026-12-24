@@ -19,6 +19,16 @@ PASSING_TEST = "import unittest\n\n\nclass Passing(unittest.TestCase):\n    def 
 FAILING_TEST = (
     "import unittest\n\n\nclass Failing(unittest.TestCase):\n    def test_fails(self):\n        self.fail('broken')\n"
 )
+GUIDE_PATH = "docs/guide.md"
+SKILL_PATH = "skills/example/SKILL.md"
+SKILL_FRONTMATTER = "---\nname: example\ndescription: Use when an example helps.\n---\n"
+# Instruction and documentation files on every plugin repo's first commit. Only an edit of such a file can merge by
+# itself, so the fixes that tests expect to merge edit these instead of adding files.
+BASE_TEXTS = {
+    GUIDE_PATH: "# Widget\n\nFirst line.\nSecond line.\n",
+    SKILL_PATH: SKILL_FRONTMATTER + "Prefer the longer form.\n",
+    **{f"docs/{name}.md": f"# About {name}\n" for name in ("by-hand", "new", "notes", "other", "second")},
+}
 
 
 def git(sandbox, cwd, *arguments, extra_env=None):
@@ -121,6 +131,7 @@ def create_plugin_repo(sandbox, name="widget-plugin", version="1.2.3", extra_fil
         **manifests(name, version),
         "README.md": "# Widget\n\nFirst line.\nSecond line.\n",
         "tests/test_ok.py": PASSING_TEST,
+        **BASE_TEXTS,
         **(extra_files or {}),
     }
     return create_checkout(sandbox, name, files)
@@ -259,11 +270,16 @@ def create_branch_without_origin(sandbox, checkout, branch):
 
 def push_upstream_commit(sandbox, name, files, message="Upstream change"):
     """Advance the origin's main from a separate clone, leaving the sandbox checkout behind it."""
+    return push_upstream_change(sandbox, name, lambda clone: write_files(clone, files), message)
+
+
+def push_upstream_change(sandbox, name, make, message="Upstream change"):
+    """Advance the origin's main like push_upstream_commit, by whatever make(clone) leaves in the clone."""
     clones = sandbox.root / "upstream-clones"
     clones.mkdir(exist_ok=True)
     clone = Path(tempfile.mkdtemp(prefix=f"{name}-", dir=clones)) / name
     git(sandbox, sandbox.root, "clone", "-q", ssh_url(name), str(clone))
-    write_files(clone, files)
+    make(clone)
     sha = commit_all(sandbox, clone, message)
     git(sandbox, clone, "push", "-q", "origin", "HEAD:main")
     return sha
