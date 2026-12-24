@@ -348,7 +348,9 @@ def uninstall(purge: bool) -> int:
     state = common.state_dir()
     shim_path().unlink(missing_ok=True)
     if purge:
-        shutil.rmtree(state, ignore_errors=True)
+        if not common.remove_tree(state):
+            print(f"could not remove everything in {state}; remove what is left yourself", file=sys.stderr)
+            return 1
         print(f"removed {state}")
         return 0
     for name in INSTALLED_FILES:

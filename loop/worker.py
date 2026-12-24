@@ -10,7 +10,9 @@ agent exits, the worker kills its process group, appends the agent's note to not
 auto-improve/* branches, applies the note through loop/review.py (which turns the accepted branches into quarantine
 refs and the findings into items) and deletes the run directory. A note that can't be applied is logged, the session
 moves to queue/failed/, and the branches it names that pass the rules needing no state are kept as quarantine refs, so
-a session never runs twice because applying its note failed. A queued item is claimed by moving it to queue/processing/.
+a session never runs twice because applying its note failed. A queued item is claimed by moving it to queue/processing/
+and leaves it, for queue/failed/ or deletion, whatever is raised while it runs (R1-66). A run directory that can't be
+removed is logged and left, and the next run of that session takes a new name.
 
 worker.lock names its holder in JSON while a run lasts and is emptied before the lock is let go. State is loaded
 before each session; a state the worker can't use is logged and ends the run before Claude starts.
@@ -22,8 +24,6 @@ import os
 from pathlib import Path
 import secrets
 import shlex
-import shutil
-import signal
 import stat
 import subprocess
 import sys
@@ -57,6 +57,8 @@ CREDENTIAL_PATHS = (".ssh/**", ".config/gh/**", ".git-credentials", ".netrc", ".
 DEFAULT_MODEL = "claude-opus-5-5"
 AGENT_PLUGINS = ("independent-implementation",)
 MAX_NOTE_BYTES = 64 * 1024
+# A session id may be this long, so a suffix still leaves a name a file system takes.
+RUN_NAME_LIMIT = 200
 IDENTITY_KEYS = ("user.name", "user.email")
 NOTE_VERDICTS = ("clean", "note-only", "changed")
 LATEST = float("inf")
@@ -215,7 +217,7 @@ def prepare_clones(config: dict, state: Path, run_dir: Path) -> Workspace:
             workspace.user_repos.append(repo)
             workspace.clones.append(clone)
     finally:
-        shutil.rmtree(environment["GH_CONFIG_DIR"], ignore_errors=True)
+        common.remove_tree(Path(environment["GH_CONFIG_DIR"]))
     write_skipped(state, skipped)
     return workspace
 
@@ -324,7 +326,7 @@ def run_claude(arguments: list[str], run_dir: Path, log_path: Path, lock) -> int
     try:
         return run_agent([*command, *arguments], run_dir, log_path, environment, lock)
     finally:
-        shutil.rmtree(environment["GH_CONFIG_DIR"], ignore_errors=True)
+        common.remove_tree(Path(environment["GH_CONFIG_DIR"]))
 
 
 def run_agent(command: list[str], run_dir: Path, log_path: Path, environment: dict, lock) -> int | None:
@@ -350,17 +352,8 @@ def run_agent(command: list[str], run_dir: Path, log_path: Path, environment: di
         except subprocess.TimeoutExpired:
             log.write(f"killed after {limit} seconds\n")
             returncode = None
-        kill_process_group(agent)
+        common.kill_process_group(agent)
         return returncode
-
-
-def kill_process_group(process: subprocess.Popen) -> None:
-    """Kill everything in the agent's session, then reap the agent."""
-    try:
-        os.killpg(process.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    process.wait()
 
 
 # One item
@@ -369,22 +362,51 @@ def kill_process_group(process: subprocess.Popen) -> None:
 def process(path: Path, config: dict, state: Path, lock) -> None:
     """Claim one queued session into queue/processing/ and run it, unless notes.jsonl shows it already ran.
 
-    The claimed file is deleted on success and moved to queue/failed/ otherwise.
+    The claimed file is deleted on success and moved to queue/failed/ otherwise, whatever is raised while it runs
+    (R1-66): an error is logged and the next session runs. A shutdown such as KeyboardInterrupt still ends the worker,
+    after the claim has left processing/, where every worker would requeue it first.
     """
     processing = common.make_private_directory(path.parent / "processing")
     claimed = processing / path.name
     os.replace(path, claimed)
+    succeeded = False
+    try:
+        succeeded = run_claimed(claimed, config, state, lock)
+    except Exception:  # noqa: BLE001 - whatever failed, this session fails and the next one runs.
+        log_error(state)
+    finally:
+        settle_claim(claimed, succeeded, state)
+
+
+def run_claimed(claimed: Path, config: dict, state: Path, lock) -> bool:
+    """Run a claimed session. Return whether it is done: it ran and succeeded, or notes.jsonl shows it already ran."""
     item = read_item(claimed)
-    session_id = item.get("session_id") if item else None
-    if item is not None and already_noted(state / "notes.jsonl", session_id, item.get("queued_at")):
-        claimed.unlink(missing_ok=True)
-        return
-    succeeded = item is not None and run_item(item, claimed.stem, config, state, lock)
-    if succeeded:
-        claimed.unlink(missing_ok=True)
-        return
-    failed = common.make_private_directory(path.parent / "failed")
-    os.replace(claimed, failed / claimed.name)
+    if item is None:
+        return False
+    if already_noted(state / "notes.jsonl", item.get("session_id"), item.get("queued_at")):
+        return True
+    return run_item(item, claimed.stem, config, state, lock)
+
+
+def settle_claim(claimed: Path, succeeded: bool, state: Path) -> None:
+    """Delete a claimed item that succeeded and move any other to queue/failed/. Never raises an error of its own: a
+    claim that can't be moved is deleted, so it can't be requeued and run first at every worker start."""
+    try:
+        if succeeded:
+            claimed.unlink(missing_ok=True)
+            return
+        failed = common.make_private_directory(claimed.parent.parent / "failed")
+        os.replace(claimed, failed / claimed.name)
+    except OSError:
+        log_error(state)
+        discard(claimed)
+
+
+def discard(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def refuse_item(state: Path, name: str, note: dict) -> None:
@@ -449,7 +471,7 @@ def run_item(item: dict, fallback_name: str, config: dict, state: Path, lock) ->
     """Run one session in a fresh run directory, record its note, then apply it. Return whether the agent exited 0 and
     the note was applied."""
     session_id = item.get("session_id")
-    name = session_id if common.is_safe_session_id(session_id) else fallback_name
+    name = run_name(session_id, fallback_name)
     checked = now_utc()
     missing = common.missing_sandbox_tools()
     if missing:
@@ -462,8 +484,7 @@ def run_item(item: dict, fallback_name: str, config: dict, state: Path, lock) ->
         refuse_item(state, name, failed_note(session_id, broken, checked))
         return False
 
-    run_dir = (state / "runs" / name).resolve()
-    shutil.rmtree(run_dir, ignore_errors=True)
+    run_dir = fresh_run_directory(state, name)
     common.make_private_directory(run_dir)
     try:
         workspace = prepare_clones(config, state, run_dir)
@@ -477,8 +498,35 @@ def run_item(item: dict, fallback_name: str, config: dict, state: Path, lock) ->
         append_note(state, note)
         applied = apply_review(item, note, state, workspace, secrets.token_hex(6))
     finally:
-        shutil.rmtree(run_dir, ignore_errors=True)
+        remove_run_directory(state, run_dir)
     return returncode == 0 and applied
+
+
+def run_name(session_id: object, fallback_name: str) -> str:
+    """Return the name the run's directory and log carry: the session id, else the queue file's name, when it can be a
+    file name, else a random one. A name such as `..` would put the run in the state directory itself."""
+    for candidate in (session_id, fallback_name):
+        if common.is_safe_session_id(candidate):
+            return candidate
+    return f"session-{secrets.token_hex(4)}"
+
+
+def fresh_run_directory(state: Path, name: str) -> Path:
+    """Return a run directory path with nothing at it: <state>/runs/<name>, or, when something there can't be removed,
+    the name with a random suffix. A run directory that is left behind is never reused (R1-66)."""
+    runs = (state / "runs").resolve()
+    if remove_run_directory(state, runs / name):
+        return runs / name
+    return runs / f"{name[:RUN_NAME_LIMIT]}-{secrets.token_hex(4)}"
+
+
+def remove_run_directory(state: Path, run_dir: Path) -> bool:
+    """Remove a run directory, or what a worker left in runs/, whatever the agent did to its permissions or depth.
+    Return whether it is gone; when not, say so in the log, since what is left stays until the user removes it."""
+    if common.remove_tree(run_dir):
+        return True
+    log_line(state, f"{run_dir} could not be removed; it is left as it is and never reused")
+    return False
 
 
 # Draining the queue
@@ -496,13 +544,14 @@ def requeue_abandoned(queue: Path) -> None:
 
 
 def prepare_state(state: Path) -> None:
-    """Create logs/ and notes.jsonl readable only by the user, and remove run directories a crashed worker left.
+    """Create logs/ and notes.jsonl readable only by the user, and remove run directories a crashed worker left. One
+    that can't be removed is logged and left, and no run uses it (R1-66).
 
     Holding worker.lock means no agent is running, because each agent holds the lock until it exits.
     """
     common.make_private_directory(state / "logs")
     common.open_private_append(state / "notes.jsonl").close()
-    shutil.rmtree(state / "runs", ignore_errors=True)
+    remove_run_directory(state, state / "runs")
     common.make_private_directory(state / "runs")
 
 

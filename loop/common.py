@@ -1,5 +1,6 @@
 """Paths, configuration, git helpers and transcript reading shared by the loop's hooks and commands."""
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
 import json
@@ -13,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Mapping
 import tomllib
 from urllib.parse import urlsplit
@@ -82,6 +84,12 @@ LOCK_STARTERS = ("timer", "session-end", "user")
 CLEANUP_WAIT_SECONDS = 5
 # How long a process that was killed is waited for before the wait gives up on its pipes.
 KILL_WAIT_SECONDS = 10
+# remove_tree makes at most this many passes over a tree and works at most this long (R1-67): a process that keeps
+# writing in the tree can't keep it busy for ever.
+REMOVAL_PASSES = 3
+REMOVAL_SECONDS = 600
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+OWNER_ACCESS = 0o700
 
 
 def state_dir() -> Path:
@@ -479,7 +487,7 @@ def sandboxed_check(platform: str, tool: str, name: str, command: list[str], pro
         environment = {**os.environ, "TMPDIR": str(tmp), "HOME": str(home)}
         return run_sandbox_check(f"{tool} could not run {name} ({command[0]})", wrapped, worktree, environment)
     finally:
-        shutil.rmtree(base, ignore_errors=True)
+        remove_tree(base)
 
 
 def run_sandbox_check(failure: str, command: list[str], cwd: Path, environment: dict) -> str | None:
@@ -531,6 +539,250 @@ def make_private_directory(path: Path) -> Path:
         path.mkdir(parents=True, exist_ok=True)
         path.chmod(PRIVATE_DIRECTORY_MODE)
     return path
+
+
+# Removing a tree
+
+
+@dataclass
+class Level:
+    """A directory remove_tree has gone down into: its name, its (device, inode), and the subdirectories not yet
+    visited, as (name, stat) pairs. `pending` is None until the directory has been listed."""
+
+    name: str
+    identity: tuple[int, int]
+    pending: list | None = None
+
+
+def remove_tree(path: Path) -> bool:
+    """Remove a file, a link or a whole directory tree, which a process we ran may have made unreadable, read-only or
+    very deep. Return whether nothing is left. Never raises an error of its own; a shutdown such as KeyboardInterrupt
+    goes through.
+
+    A link is unlinked and never followed. Every directory is opened through its parent's descriptor without
+    following a link, checked to be the one that was listed, and given its owner's permissions back through the
+    descriptor, never through a path, so a directory swapped for a link while this runs can't redirect a chmod or a
+    removal (R1-67). The walk goes down one directory at a time holding one descriptor, and back up through `..`, whose
+    directory must be the one it came from, so neither the depth of the tree nor the open file limit matters. It makes
+    at most REMOVAL_PASSES passes and takes at most REMOVAL_SECONDS, so a process that keeps writing in the tree can't
+    keep it busy for ever; what is left then is reported, not retried.
+    """
+    path = Path(path)
+    if path.name in ("", "..") or path == Path("/"):
+        return False
+    try:
+        parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError:
+        return False
+    try:
+        return remove_entry(parent, path.name)
+    except Exception:  # noqa: BLE001 - "never raises" is this function's contract; the caller learns from the result.
+        return False
+    finally:
+        os.close(parent)
+
+
+def remove_entry(parent: int, name: str) -> bool:
+    deadline = time.monotonic() + REMOVAL_SECONDS
+    for _ in range(REMOVAL_PASSES):
+        listed = entry_status(parent, name)
+        if listed is None:
+            return True
+        if stat.S_ISDIR(listed.st_mode):
+            remove_directory(parent, name, listed, deadline)
+        else:
+            unlink_if_possible(parent, name)
+    return entry_status(parent, name) is None
+
+
+def entry_status(parent: int, name: str) -> os.stat_result | None:
+    """Return what an entry is, without following a link, or None when it doesn't exist."""
+    try:
+        return os.stat(name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def remove_directory(parent: int, name: str, listed: os.stat_result, deadline: float) -> None:
+    """Empty the directory and remove it. What can't be removed is left, and so is the directory."""
+    clear_directory(parent, name, listed, deadline)
+    try:
+        os.rmdir(name, dir_fd=parent)
+    except OSError:
+        pass
+
+
+def clear_directory(parent: int, name: str, listed: os.stat_result, deadline: float) -> None:
+    """Remove everything below a directory, going down iteratively with one descriptor open."""
+    current = open_directory(parent, name, listed)
+    chain = [Level(name, directory_id(listed))]
+    while current is not None and chain and time.monotonic() < deadline:
+        current = advance(current, chain, deadline)
+    if current is not None:
+        os.close(current)
+
+
+def advance(current: int, chain: list[Level], deadline: float) -> int | None:
+    """Do the next piece of work in the directory the walk is in: list it and remove what isn't a directory, enter its
+    next subdirectory, or leave it for its parent once none is left. Return the descriptor the walk is in afterwards, or
+    None, with every descriptor closed, when it can't go on."""
+    level = chain[-1]
+    if level.pending is None:
+        level.pending = clear_files(current, deadline)
+        return current
+    if level.pending:
+        return enter_subdirectory(current, chain)
+    return leave_directory(current, chain)
+
+
+def clear_files(directory: int, deadline: float) -> list[tuple[str, os.stat_result]]:
+    """Unlink every entry of a directory that isn't a directory, links included. Return the directories as (name,
+    stat) pairs. An entry that can't be listed or removed is left."""
+    try:
+        with os.scandir(directory) as scanned:
+            entries = list(scanned)
+    except OSError:
+        return []
+    subdirectories = []
+    for entry in entries:
+        if time.monotonic() >= deadline:
+            break
+        listed = classify(entry)
+        if listed is not None:
+            subdirectories.append((entry.name, listed))
+        else:
+            unlink_if_possible(directory, entry.name)
+    return subdirectories
+
+
+def classify(entry: os.DirEntry) -> os.stat_result | None:
+    """Return a real directory's status, or None for anything else: a link to a directory isn't one."""
+    try:
+        listed = entry.stat(follow_symlinks=False)
+    except OSError:
+        return None
+    return listed if stat.S_ISDIR(listed.st_mode) else None
+
+
+def unlink_if_possible(directory: int, name: str) -> None:
+    try:
+        os.unlink(name, dir_fd=directory)
+    except OSError:
+        pass
+
+
+def enter_subdirectory(current: int, chain: list[Level]) -> int:
+    """Go down into the next pending subdirectory. One that can't be opened as the directory that was listed is
+    skipped, and the walk stays where it is."""
+    level = chain[-1]
+    name, listed = level.pending.pop()
+    child = open_directory(current, name, listed)
+    if child is None:
+        return current
+    os.close(current)
+    chain.append(Level(name, directory_id(listed)))
+    return child
+
+
+def leave_directory(current: int, chain: list[Level]) -> int | None:
+    """Go back up from a finished directory and remove it. The way up is `..`, and it must lead to the directory the
+    walk came down from; if a process moved the directory, nothing more is removed."""
+    finished = chain.pop()
+    if not chain:
+        return current
+    parent = open_parent(current, chain[-1].identity)
+    os.close(current)
+    if parent is None:
+        chain.clear()
+        return None
+    unlink_directory(parent, finished.name)
+    return parent
+
+
+def unlink_directory(parent: int, name: str) -> None:
+    try:
+        os.rmdir(name, dir_fd=parent)
+    except OSError:
+        pass
+
+
+def open_parent(directory: int, expected: tuple[int, int]) -> int | None:
+    """Open the directory's `..` and return it with owner access restored, or None when it isn't the expected one."""
+    try:
+        parent = os.open("..", DIRECTORY_FLAGS, dir_fd=directory)
+    except OSError:
+        return None
+    if directory_id(os.fstat(parent)) != expected:
+        os.close(parent)
+        return None
+    restore_owner_access(parent)
+    return parent
+
+
+def open_directory(parent: int, name: str, listed: os.stat_result) -> int | None:
+    """Open a subdirectory without following a link, and return its descriptor with owner access restored, or None when
+    it can't be opened or isn't the directory that was listed."""
+    descriptor = open_without_following(parent, name)
+    if descriptor is None:
+        grant_owner_access(parent, name, listed)
+        descriptor = open_without_following(parent, name)
+    if descriptor is None:
+        return None
+    if directory_id(os.fstat(descriptor)) != directory_id(listed):
+        os.close(descriptor)
+        return None
+    restore_owner_access(descriptor)
+    return descriptor
+
+
+def open_without_following(parent: int, name: str) -> int | None:
+    try:
+        return os.open(name, DIRECTORY_FLAGS, dir_fd=parent)
+    except OSError:
+        return None
+
+
+def restore_owner_access(directory: int) -> None:
+    """Give the owner read, write and search permission on an open directory, through its descriptor."""
+    mode = stat.S_IMODE(os.fstat(directory).st_mode)
+    if mode & OWNER_ACCESS != OWNER_ACCESS:
+        try:
+            os.fchmod(directory, mode | OWNER_ACCESS)
+        except OSError:
+            pass
+
+
+def grant_owner_access(parent: int, name: str, listed: os.stat_result) -> None:
+    """Give the owner access to a directory it can't open, which has no descriptor to give it through.
+
+    On Linux that is a descriptor that only names the directory (O_PATH), checked to be the listed one, and /proc's name
+    for that descriptor, which reaches the directory itself whatever its name becomes. Where there is no O_PATH, the
+    system's own non-following chmod relative to the parent's descriptor; it changes a link, if one was swapped in, not
+    its target. Either way a directory that stays closed is left in place.
+    """
+    mode = stat.S_IMODE(listed.st_mode) | OWNER_ACCESS
+    try:
+        if hasattr(os, "O_PATH"):
+            grant_through_named_descriptor(parent, name, listed, mode)
+        elif os.chmod in os.supports_follow_symlinks and os.chmod in os.supports_dir_fd:
+            os.chmod(name, mode, dir_fd=parent, follow_symlinks=False)
+    except OSError:
+        pass
+
+
+def grant_through_named_descriptor(parent: int, name: str, listed: os.stat_result, mode: int) -> None:
+    handle = os.open(name, os.O_PATH | DIRECTORY_FLAGS, dir_fd=parent)
+    try:
+        if directory_id(os.fstat(handle)) == directory_id(listed):
+            os.chmod(f"/proc/self/fd/{handle}", mode)
+    finally:
+        os.close(handle)
+
+
+def directory_id(status: os.stat_result) -> tuple[int, int]:
+    return status.st_dev, status.st_ino
 
 
 def open_private_append(path: Path):

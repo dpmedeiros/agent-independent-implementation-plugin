@@ -37,6 +37,7 @@ from contextlib import contextmanager  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
+import secrets  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
@@ -359,9 +360,7 @@ def ship_worktree(repo: Path, ref: str, detach: bool = False):
 
     The whole run directory is removed afterwards, whatever happens, by ship's own file removal and without running git
     on any of its directories: the tests may have replaced one with a link, and git would act on the link's target
-    (R1-61). `shutil.rmtree` unlinks a link where it finds one and opens each directory only if it is still the one it
-    listed, so it never follows a link. Pruning then drops the worktree's entry, which is stale once its directory is
-    gone.
+    (R1-61). The branch is freed and the worktree's entry dropped even when files stay behind (R1-67).
     """
     parent = common.make_private_directory(common.state_dir().resolve() / "ship-tmp")
     base = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
@@ -375,8 +374,26 @@ def ship_worktree(repo: Path, ref: str, detach: bool = False):
             raise ShipFailure(f"could not check out {ref}: {result.stderr.strip()}")
         yield run
     finally:
-        shutil.rmtree(base, ignore_errors=True)
-        common.git(repo, "worktree", "prune")
+        release_run(repo, base, run.worktree)
+
+
+def release_run(repo: Path, base: Path, worktree: Path) -> None:
+    """Remove a ship run's directory and drop its worktree's entry, so the branch it held can be deleted again.
+
+    `common.remove_tree` restores the permissions the tests took away and follows no link. When it leaves files behind,
+    the worktree is first renamed inside the run directory, which ship owns, so the path git recorded is gone; pruning
+    then drops the entry, and nothing more is run on a directory the tests could have changed (R1-61, R1-67).
+    """
+    if not common.remove_tree(base):
+        move_aside(worktree)
+    common.git(repo, "worktree", "prune")
+
+
+def move_aside(worktree: Path) -> None:
+    try:
+        os.rename(worktree, worktree.with_name(f"left-behind-{secrets.token_hex(4)}"))
+    except OSError:
+        pass
 
 
 # The version and test rules below have a companion statement for the headless subagent in prompt.md §4 ("Change").
@@ -408,8 +425,9 @@ def rebase_onto_origin_main(checkout: Path) -> None:
 
 def resolve_manifest_conflicts(checkout: Path, stopped: subprocess.CompletedProcess) -> None:
     """Resolve a rebase stop whose only conflicts are manifests, or raise ShipFailure for any other stop."""
-    listing = common.git(checkout, *common.inspection_arguments("diff", "--name-only", "--diff-filter=U"))
-    conflicted = [path for path in listing.stdout.split("\n") if path] if listing.returncode == 0 else []
+    listing = common.git_raw(checkout, *common.inspection_arguments("diff", "--name-only", "--diff-filter=U", "-z"))
+    conflicted = ([path for path in listing.stdout.decode("utf-8", errors="replace").split("\0") if path]
+                  if listing.returncode == 0 else [])
     if not conflicted or not set(conflicted) <= set(MANIFESTS):
         listing = f" (conflicts: {', '.join(conflicted)})" if conflicted else ""
         message = (stopped.stderr or stopped.stdout).strip()
@@ -534,7 +552,7 @@ def run_tests(run: ShipRun) -> None:
             require_unmoved(directories, identities)
             run_test_command(sandboxed, command, worktree, environment)
     finally:
-        shutil.rmtree(environment["GH_CONFIG_DIR"], ignore_errors=True)
+        common.remove_tree(Path(environment["GH_CONFIG_DIR"]))
 
 
 def unittest_command(pattern: tuple[str, ...]) -> list[str]:
@@ -768,13 +786,26 @@ def delete_local_branch(checkout: Path, branch: str) -> list[str]:
     problems = []
     worktree = find_worktree(checkout, branch)
     if worktree is not None and worktree != main_worktree(checkout):
-        removed = common.git(checkout, "worktree", "remove", str(worktree))
-        if removed.returncode != 0:
-            problems.append(f"could not remove worktree {worktree}: {removed.stderr.strip()}")
+        problems += remove_linked_worktree(checkout, worktree)
     deleted = common.git(checkout, "branch", "-D", branch)
     if deleted.returncode != 0:
         problems.append(f"could not delete {branch} in {checkout}: {deleted.stderr.strip()}")
     return problems
+
+
+def remove_linked_worktree(checkout: Path, worktree: Path) -> list[str]:
+    """Remove a linked worktree that holds a branch and return the problems met.
+
+    One under ship's own test area is what a run that couldn't be cleaned left. It is removed as the run's own is, with
+    no git on its path, which a surviving test process could swap for a link (R1-67). Any other is the user's, and git
+    removes it.
+    """
+    area = common.state_dir().resolve() / "ship-tmp"
+    if worktree.is_relative_to(area) and worktree != area:
+        release_run(checkout, area / worktree.relative_to(area).parts[0], worktree)
+        return []
+    removed = common.git(checkout, "worktree", "remove", str(worktree))
+    return [f"could not remove worktree {worktree}: {removed.stderr.strip()}"] if removed.returncode != 0 else []
 
 
 def quarantine_tip(repo: Path, branch: str) -> str | None:

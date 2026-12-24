@@ -33,13 +33,16 @@ MAX_REPLY_CHARACTERS = 2000
 SAFE_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
 SAFE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 SAFE_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-# C0 controls except tab and newline, DEL, C1 controls, the bidirectional controls (the marks U+061C, U+200E and U+200F
-# among them), the characters that show nothing and can carry hidden text (zero-width space, non-joiner and joiner, word
-# joiner, the byte order mark and the tag characters U+E0000 to U+E007F), and lone surrogates, which a terminal's
-# encoding can't write.
+# C0 controls except tab and newline, DEL, C1 controls, every bidirectional control, every other character Unicode calls
+# default-ignorable (R1-71), which a terminal shows as nothing and which can carry hidden text, and lone surrogates,
+# which a terminal's encoding can't write. The default-ignorable ones are the soft hyphen, the combining grapheme
+# joiner, the Hangul and Khmer fillers, the Mongolian selectors, the zero-width and directional formatting characters,
+# the variation selectors, the byte order mark, the reserved specials, a few format controls of Duployan and music, and
+# the tag characters with the supplementary variation selectors.
 UNSAFE_CHARACTERS = re.compile(
-    "[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u061c\\u200b-\\u200f\\u202a-\\u202e\\u2060\\u2066-\\u2069\\ufeff"
-    "\\ud800-\\udfff\\U000e0000-\\U000e007f]")
+    "[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f\\u00ad\\u034f\\u061c\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180f"
+    "\\u200b-\\u200f\\u202a-\\u202e\\u2060-\\u206f\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff0-\\ufff8"
+    "\\ud800-\\udfff\\U0001bca0-\\U0001bca3\\U0001d173-\\U0001d17a\\U000e0000-\\U000e0fff]")
 WHITESPACE_RUNS = re.compile("[\\n\\t]+")
 HELD = set()
 ITEM_TYPES = {

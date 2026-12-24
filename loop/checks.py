@@ -7,18 +7,23 @@ runs them again before anything leaves the machine. Every git command runs with 
 
 import json
 from pathlib import Path
+import re
 from typing import NamedTuple
 
 from loop import common, privacy
 
 MANIFESTS = privacy.MANIFEST_FILES
-# Manifest keys whose string values name files Claude Code runs or loads, and the prefix those values may use.
+# Manifest keys whose string values name files Claude Code runs or loads.
 EXTENSION_KEYS = ("hooks", "mcpServers", "lspServers", "agents")
 # Manifest keys that only describe the plugin. A change to any other key may add something Claude Code loads or runs.
 DESCRIPTIVE_KEYS = ("name", "version", "description", "author", "homepage", "repository", "license", "keywords")
 REGULAR_FILE_MODES = ("100644", "100755")
 DIRECTORY_MODE = "040000"
-PLUGIN_ROOT_VARIABLE = "${CLAUDE_PLUGIN_ROOT}/"
+# The plugin root as a shell writes it, `$CLAUDE_PLUGIN_ROOT` or `${CLAUDE_PLUGIN_ROOT}` with any modifier, then any
+# closing quotes and a slash. Group 1 is the path after it, up to the next white space or quote.
+PLUGIN_ROOT_REFERENCE = re.compile(
+    r"""(?:\$\{CLAUDE_PLUGIN_ROOT[^}]*\}|\$CLAUDE_PLUGIN_ROOT(?![A-Za-z0-9_]))["']*/+([^\s"']*)""")
+SHELL_SEPARATORS = re.compile(r"[;&|<>()`\0]")
 MISSING = object()
 UNREADABLE = object()
 READY = "ready"
@@ -126,10 +131,20 @@ def require_private_text_free(checkout: Path, branch: str, head: str) -> None:
 
 
 def changed_files(checkout: Path, base: str, head: str) -> list[tuple[str, str]]:
-    """Return the (status, path) pairs changed from base to head, renames detected. A rename lists both paths."""
-    listing = run_inspection(checkout, "diff", "--no-color", "--name-status", "-M", base, head,
-                             failure="could not list the changed files")
-    return privacy.parse_name_status(listing)
+    """Return the (status, path) pairs changed from base to head, renames detected. A rename lists both paths.
+
+    The names come from NUL-separated output and are never stripped, so a name that ends or starts with white space or
+    holds a tab or a newline is read exactly (R1-68).
+    """
+    failure = "could not list the changed files"
+    result = common.git_raw(checkout, *common.inspection_arguments("diff", "--no-color", "-z", "--name-status", "-M",
+                                                                    base, head))
+    if result.returncode != 0:
+        raise ShipFailure(f"{failure}: {result.stderr.decode('utf-8', errors='replace').strip()}")
+    try:
+        return privacy.parse_name_status_z(result.stdout.decode("utf-8", errors="replace"))
+    except ValueError as error:
+        raise ShipFailure(f"{failure}: {error}") from error
 
 
 def require_no_ci_changes(checkout: Path, head: str) -> None:
@@ -184,11 +199,12 @@ def tree_names(checkout: Path, ref: str) -> set[str]:
 
 def letter_case_twins(checkout: Path, base: str, head: str, changed: list[tuple[str, str]]) -> list[tuple[str, str]]:
     """Return (changed path, other path) for each changed path that, or whose directory, equals another path or
-    directory of the base or the head except for letter case (R1-64). On a case-insensitive file system the two are
-    one, so the change could replace the other's content, whatever the other is.
+    directory of the base or the head except for letter case (R1-64, R1-69). On a case-insensitive file system the two
+    are one, so the change could replace the other's content, whatever the other is.
 
-    A name the base already holds as spelled isn't new: twins that both stood in the base, and the branch only edits or
-    deletes, are not this change's doing.
+    A changed path counts even when the base already holds it beside its twin: which of the two a checkout shows is
+    left to chance, so editing or deleting either needs a manual merge. A directory above it counts only when the base
+    didn't hold it as spelled, because twin directories both trees hold would otherwise hold back every edit below them.
     """
     if not changed:
         return []
@@ -201,13 +217,13 @@ def letter_case_twins(checkout: Path, base: str, head: str, changed: list[tuple[
 
 
 def twin_of(path: str, before: set[str], spellings: dict[str, set[str]]) -> str | None:
-    """Return a name that differs from the path, or a directory of it, only in letter case, for the first one the base
-    didn't already hold under that spelling; None when there is none."""
+    """Return a name that differs from the path, or a directory of it, only in letter case, for the first that counts:
+    the path itself, or a directory the base didn't already hold under that spelling. None when there is none."""
     parts = path.split("/")
     for depth in range(1, len(parts) + 1):
         name = "/".join(parts[:depth])
         others = spellings.get(privacy.folded(name), set()) - {name}
-        if name not in before and others:
+        if (name not in before or name == path) and others:
             return min(others)
     return None
 
@@ -309,11 +325,18 @@ def string_values(value: object) -> list[str]:
 
 
 def referenced_paths(text: str) -> list[str]:
-    """Return the repo-relative paths a manifest string names: the whole string, and each word of a command that
-    starts with ${CLAUDE_PLUGIN_ROOT}/, without a leading "./". Absolute paths and empty names are dropped."""
-    words = [word.strip("\"'") for word in text.split() if PLUGIN_ROOT_VARIABLE in word]
-    paths = [path.strip().removeprefix(PLUGIN_ROOT_VARIABLE).removeprefix("./") for path in (text, *words)]
-    return [path for path in paths if path not in ("", ".") and not path.startswith("/")]
+    """Return the repo-relative paths a manifest string names, without a leading "./". Absolute paths, empty names and
+    names with a NUL, which no file has, are dropped.
+
+    The string itself is one, and so is the path after each spelling of the plugin root anywhere in it (R1-70). A
+    match only means a manual merge, so a reference is read both to the next white space or quote and to the next shell
+    separator.
+    """
+    paths = [text, text.strip()]
+    for reference in PLUGIN_ROOT_REFERENCE.finditer(text):
+        paths += [reference.group(1), SHELL_SEPARATORS.split(reference.group(1))[0]]
+    paths = [path.removeprefix("./") for path in paths]
+    return [path for path in paths if path not in ("", ".") and not path.startswith("/") and "\0" not in path]
 
 
 def as_directory(checkout: Path, base: str, path: str) -> str:

@@ -131,8 +131,8 @@ def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> s
     when it failed, else None. The caller passes only names it checked. The clone is only a source: upload-pack runs
     there, and it runs no hooks.
 
-    The fetch checks every object it receives, so a tree that names one path twice, which commands read differently,
-    is a failed import. The agent controls the clone's files, and a FIFO in place of one would make git wait for
+    The fetch doesn't check the objects it receives (`fetch.fsckObjects`): in a partial clone that check fails and
+    the fix is lost (R1-72). The agent controls the clone's files, and a FIFO in place of one would make git wait for
     ever, so the fetch runs in a process group of its own with a time limit, and nothing it started survives it
     (R1-60). Raises ImportTimedOut when the limit passes.
     """
@@ -140,8 +140,8 @@ def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> s
     seconds = import_seconds()
     try:
         result = common.git_within(
-            repo_path, "-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", f"--upload-pack={UPLOAD_PACK}",
-            str(clone), refspec, seconds=seconds)
+            repo_path, "fetch", "--quiet", "--no-tags", f"--upload-pack={UPLOAD_PACK}", str(clone), refspec,
+            seconds=seconds)
     except subprocess.TimeoutExpired as error:
         raise ImportTimedOut(f"reading {clone} took more than {seconds} seconds") from error
     return None if result.returncode == 0 else result.stderr.strip() or "git fetch failed"

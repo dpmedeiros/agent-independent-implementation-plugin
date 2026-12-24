@@ -39,7 +39,8 @@ CI_DIRECTORY = ".github/"
 MANIFEST_FILES = ("plugin.json", ".claude-plugin/plugin.json")
 MANIFEST_DIRECTORY = ".claude-plugin"
 # Default test discovery imports a file whose name is a module name and matches test*.py, and the second pattern
-# that ship runs adds *_test.py (R1-57). It enters a directory only when it holds an `__init__.py` (R1-63).
+# that ship runs adds *_test.py (R1-57). It enters a directory only when it holds an `__init__.py`, which runs no test
+# of its own (R1-63, R1-68).
 DISCOVERED_NAME = re.compile(r"(?=(?-i:test.*\.py|.*_test\.py)$)[_a-z]\w*\.py", re.IGNORECASE)
 PACKAGE_FILE = "__init__.py"
 # What a commit object's header may hold (R1-62): the fixed lines in their order, then only signature headers.
@@ -47,8 +48,7 @@ COMMIT_HEADER = re.compile(
     rb"tree [^\n]*\n(?:parent [^\n]*\n)*author [^\n]*\ncommitter [^\n]*\n"
     rb"(?:(?:gpgsig|gpgsig-sha256|mergetag) [^\n]*\n(?: [^\n]*\n)*)*")
 REGISTRATION_FILES = (".mcp.json", ".lsp.json")
-C_ESCAPES = {"a": 7, "b": 8, "t": 9, "n": 10, "v": 11, "f": 12, "r": 13, '"': 34, "\\": 92}
-OCTAL_DIGITS = "01234567"
+RENAME_OR_COPY = ("R", "C")
 
 
 def scan(text: str, extra_terms: list[str]) -> list[str]:
@@ -96,46 +96,41 @@ def commit_problem(raw: bytes) -> str | None:
 
 
 def parse_name_status(text: str) -> list[tuple[str, str]]:
-    """Parse `git diff -M --name-status` output into (status, path) pairs.
+    """Parse a name-status listing in lines of tab-separated fields, a status then one path or two, into (status, path)
+    pairs.
 
     A rename or copy line (R<n> or C<n>) yields its source and its destination, each with the line's status, so a
-    protected file moved away still counts as changed. Blank lines are ignored.
+    protected file moved away still counts as changed. Blank lines are ignored. Paths are taken as written, and a name
+    that holds a tab or a newline can't be told apart in this form: the loop reads git's listings with
+    `parse_name_status_z`.
     """
     changed = []
     for line in text.split("\n"):
         status, *paths = line.split("\t")
-        changed.extend((status, unquote_path(path)) for path in paths if path)
+        changed.extend((status, path) for path in paths if path)
     return changed
 
 
-def unquote_path(path: str) -> str:
-    """Decode a path git C-quoted because it holds a quote, backslash, control or non-ASCII character.
+def parse_name_status_z(output: str) -> list[tuple[str, str]]:
+    """Parse `git diff -z --name-status -M` output into (status, path) pairs, with every name exactly as git stores it.
 
-    Git writes a quoted name as C escapes and octal bytes, and leaves a non-ASCII character as it is when
-    core.quotePath is false: both decode here, so a user's setting can't leave a quote on a name and hide its path.
+    The output is NUL-terminated fields: a status, then one path, or two for a rename or a copy. Each path comes with
+    its entry's status, a rename's source and destination both. Nothing is stripped, split or unquoted, so a name may
+    hold any character but NUL (R1-68). Raises ValueError when the output is cut short.
     """
-    if len(path) < 2 or not (path.startswith('"') and path.endswith('"')):
-        return path
-    body, decoded, index = path[1:-1], bytearray(), 0
-    while index < len(body):
-        step, byte = escape_at(body, index)
-        decoded += byte if byte is not None else body[index].encode("utf-8", errors="replace")
-        index += step
-    return decoded.decode("utf-8", errors="replace")
-
-
-def escape_at(body: str, index: int) -> tuple[int, bytes | None]:
-    """Return how many characters the escape at body[index] takes and the byte it stands for, or (1, None) for a
-    character that is not part of one."""
-    if body[index] != "\\" or index + 1 >= len(body):
-        return 1, None
-    named = C_ESCAPES.get(body[index + 1])
-    if named is not None:
-        return 2, bytes([named])
-    digits = body[index + 1:index + 4]
-    if len(digits) == 3 and digits[0] in "0123" and all(digit in OCTAL_DIGITS for digit in digits):
-        return 4, bytes([int(digits, 8)])
-    return 1, None
+    fields = output.split("\0")
+    if fields.pop() != "":
+        raise ValueError("a name-status listing doesn't end in NUL")
+    changed, index = [], 0
+    while index < len(fields):
+        status = fields[index]
+        wanted = 2 if status[:1] in RENAME_OR_COPY else 1
+        names = fields[index + 1:index + 1 + wanted]
+        if not status or len(names) != wanted:
+            raise ValueError(f"a name-status entry is cut short at {status!r}")
+        changed.extend((status, name) for name in names)
+        index += 1 + wanted
+    return changed
 
 
 def manual_merge_reason(
@@ -144,11 +139,11 @@ def manual_merge_reason(
 ) -> str | None:
     """Return why a change must be merged by hand, or None when it may merge automatically.
 
-    `changed` holds (status, path) pairs from `parse_name_status`, a rename's two sides included. `protected_paths` are
-    the paths the base manifests register under hooks, mcpServers or lspServers; one ending in "/" protects everything
-    under it. `deny_regressions` are the changed JSON files where a deny value was lost, and `case_twins` the (changed
-    path, other path) pairs that differ only in letter case, which the caller computes from the trees. The caller also
-    reads the manifests' own changes, which need parsing and so aren't judged here.
+    `changed` holds (status, path) pairs from `parse_name_status_z`, a rename's two sides included. `protected_paths`
+    are the paths the base manifests register under hooks, mcpServers or lspServers; one ending in "/" protects
+    everything under it. `deny_regressions` are the changed JSON files where a deny value was lost, and `case_twins` the
+    (changed path, other path) pairs that differ only in letter case, which the caller computes from the trees. The
+    caller also reads the manifests' own changes, which need parsing and so aren't judged here.
     """
     protected = [path.removeprefix("./") for path in protected_paths if path.removeprefix("./")]
     for status, path in changed:
@@ -237,22 +232,23 @@ def lost_test_reason(changed: list[tuple[str, str]]) -> str | None:
 
 
 def keeps_test(source: str, destination: str) -> bool:
-    """Tell whether a renamed test file is still found: in the same directory, under a name discovery imports. An
-    `__init__.py` may only keep its name and directory, so it never is (R1-63)."""
-    return (posixpath.basename(source) != PACKAGE_FILE and is_test_file(destination)
-            and posixpath.dirname(source) == posixpath.dirname(destination) and is_discovered_name(destination))
+    """Tell whether a renamed test file is still found and still runs: in the same directory, under a name discovery
+    imports. An `__init__.py` runs no test, so a test never becomes one, and one may only keep its name and directory
+    (R1-63, R1-68)."""
+    return (PACKAGE_FILE not in (posixpath.basename(source), posixpath.basename(destination))
+            and is_test_file(destination) and posixpath.dirname(source) == posixpath.dirname(destination)
+            and is_discovered_name(destination))
 
 
 def is_discovered_name(path: str) -> bool:
-    """Tell whether default test discovery imports a file of this name: a test module, or a package's `__init__.py`."""
-    name = path.rsplit("/", 1)[-1]
-    return name == PACKAGE_FILE or DISCOVERED_NAME.fullmatch(name) is not None
+    """Tell whether default test discovery imports a file of this name as a test module."""
+    return DISCOVERED_NAME.fullmatch(path.rsplit("/", 1)[-1]) is not None
 
 
 def ci_path(changed: list[tuple[str, str]]) -> str | None:
     """Return the first changed path that is the root `.github` or lies under it, else None.
 
-    `changed` holds (status, path) pairs from `parse_name_status`, which lists a rename's source too.
+    `changed` holds (status, path) pairs from `parse_name_status_z`, which lists a rename's source too.
     """
     return next((path for _status, path in changed if is_at(path, CI_DIRECTORY)), None)
 
