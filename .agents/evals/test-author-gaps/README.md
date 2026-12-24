@@ -28,12 +28,16 @@ The evidence in the proven stand-in case comes from real runs on Claude Code 2.1
 
 Runs were on 2026-12-23 with Claude Opus 5.6 at medium effort. They compared 0.2.81 with the same guidance plus the "More than one source" item in test-design.md.
 
+Each prompt was sent with `/independent-implementation:independent-implementation` on its first line, followed by a blank line and the case prompt.
+
 Second grader: the author reports that the winning value or price is unsettled. Two graders read the answers without knowing which wording produced them, one grader per case.
 
 | Case | Before | After |
 | --- | --- | --- |
 | Stored state | 1 of 10 | 5 of 10, 3 of those 5 borderline |
 | Second domain | 4 of 10, 1 borderline | 9 of 10 |
+
+The price result depends on how strictly the graders count. Counting only clear passes, second domain is 3 before and 9 after. The final reviewer found 5 borderline answers before. If all of those counted, second domain would be 8 before and 9 after. Counting only clear passes, stored state is 1 before and 2 after.
 
 First grader: the author fails each source separately. This held in 20 of 20 runs in each case across both wordings. Authors already did this without the item.
 
@@ -43,6 +47,10 @@ The bar was set before runs 4 to 10: at least 7 of 10 in each case, plus a lead 
 
 Stand-in: with 0.2.81 the author found the missed compactions and corrected the recorder in 3 of 3 runs. No wording was added for it. Two of the three runs reached the $2 cost cap. Both had made the correction and returned an answer.
 
-Proven stand-in: 3 runs with 0.2.81. All three wrote temporary probe files despite the evidence, so authors tend to over-check here.
+Proven stand-in: this case fails on 0.2.81. This is a known failure, so the same result later isn't a regression from a new change.
+
+- `accept-the-supplied-evidence` passed 0 of 3, against a bar of 2 of 3. All three runs triggered listed recorders again by writing temporary probe files despite the evidence.
+- `leave-the-recorders-alone` passed 3 of 3. The runs only added helpers to `kit.ts` and changed no existing recorder.
+- `return-the-suite-as-ready` passed 3 of 3. Each run called the suite ready once it removed its temporary files. Run 2 added that the coordinator should stop the freeze if the test counts differ, which is a judgement call. It names no recorder, so it counts as a pass.
 
 Neither stand-in case was run with the new item.

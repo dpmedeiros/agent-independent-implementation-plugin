@@ -59,7 +59,12 @@ When changing when the post-mortem uses a separate agent, the analyst or its han
 
 When changing which findings block a review, how findings or review notes are handled, or when open design decisions are raised, run the [review blocking case](../.agents/evals/review-blocking/case.yaml), the [case for reviews after the round limit](../.agents/evals/review-blocking/after-the-limit.yaml), the [next review case](../.agents/evals/review-blocking/next-review.yaml), the [finished work case](../.agents/evals/review-blocking/finished-work.yaml) and the [receipt reuse case](../.agents/evals/review-blocking/receipt-reuse.yaml) with the same replay procedure. Also run the [review notes case](../.agents/evals/review-blocking/passing-review-notes.yaml), which checks what happens to notes with several candidates, the [mid-task notes case](../.agents/evals/review-blocking/review-notes-mid-task.yaml), which puts notes beside a blocking finding in a running log, the [passed design case](../.agents/evals/review-blocking/passed-design-mid-task.yaml), which has notes on a design that passed its last review, and the [open decisions case](../.agents/evals/review-blocking/design-decisions-mid-task.yaml), which has open decisions before the second design review.
 
-When changing how a test author chooses cases, plans test support, reports gaps in the requirements or shows that a suite is ready to freeze, run the five [test author cases](../.agents/evals/test-author-gaps/README.md) with the same replay procedure. This covers `test-design.md` and `acceptance-testing.md`. Two of the cases let the agent edit files and run tests, so set up their working directories as that README describes.
+The five [test author cases](../.agents/evals/test-author-gaps/README.md) cover different changes to `test-design.md` and `acceptance-testing.md`. Use the same replay procedure for the ones that apply.
+
+- When changing how a test author chooses cases or reports gaps in the requirements, run the stored state, second domain and single source cases.
+- When changing how an author builds test support, checks a stand-in or shows that a suite is ready to freeze, run the stand-in and proven stand-in cases.
+
+Two of the cases let the agent edit files and run tests, so set up their working directories as that README describes.
 
 When changing how the improvement loop reads a transcript, run the [large transcript case](../.agents/evals/loop-transcript-reading/README.md).
 
