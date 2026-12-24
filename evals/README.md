@@ -73,6 +73,8 @@ Two of the cases let the agent edit files and run tests, so set up their working
 
 When changing how the improvement loop reads a transcript, run the [large transcript case](../.agents/evals/loop-transcript-reading/README.md).
 
+When changing when the improvement loop tests, reviews or commits a change, or what its note says about the tests, run the [change steps case](../.agents/evals/loop-change-steps/README.md).
+
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
 When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml), the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml) and the [review packet case](../.agents/evals/authoring-review/packet-at-the-limit.yaml).

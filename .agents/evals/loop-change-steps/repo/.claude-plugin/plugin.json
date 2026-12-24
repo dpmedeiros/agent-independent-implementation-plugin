@@ -1,0 +1,5 @@
+{
+  "name": "changelog-kit",
+  "version": "0.3.1",
+  "description": "Draft release notes from a repository's history."
+}
