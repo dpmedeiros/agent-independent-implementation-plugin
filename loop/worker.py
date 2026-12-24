@@ -12,7 +12,8 @@ refs and the findings into items) and deletes the run directory. A note that can
 moves to queue/failed/, and the branches it names that pass the rules needing no state are kept as quarantine refs, so
 a session never runs twice because applying its note failed. A queued item is claimed by moving it to queue/processing/
 and leaves it, for queue/failed/ or deletion, whatever is raised while it runs (R1-66). A run directory that can't be
-removed is logged and left, and the next run of that session takes a new name.
+removed is logged and left, and the next run of that session takes a new name. A queued session that can be neither
+deleted nor moved to queue/failed/ stays in queue/processing/ and ends the worker (R1-78).
 
 worker.lock names its holder in JSON while a run lasts and is emptied before the lock is let go. State is loaded
 before each session; a state the worker can't use is logged and ends the run before Claude starts.
@@ -359,14 +360,24 @@ def run_agent(command: list[str], run_dir: Path, log_path: Path, environment: di
 # One item
 
 
+class UnsettledClaim(Exception):
+    """A claimed session could be neither deleted nor moved to queue/failed/, so it stays in queue/processing/."""
+
+
 def process(path: Path, config: dict, state: Path, lock) -> None:
     """Claim one queued session into queue/processing/ and run it, unless notes.jsonl shows it already ran.
 
-    The claimed file is deleted on success and moved to queue/failed/ otherwise, whatever is raised while it runs
-    (R1-66): an error is logged and the next session runs. A shutdown such as KeyboardInterrupt still ends the worker,
-    after the claim has left processing/, where every worker would requeue it first.
+    queue/failed/ is made and tried for writing before the claim, so a session that fails always has somewhere to go
+    and a queue where it can't be is left untouched (R1-78). The claimed file is deleted on success and moved to
+    queue/failed/ otherwise, whatever is raised while it runs (R1-66): an error is logged and the next session runs. A
+    claim that still can't be settled stays in processing/ and raises UnsettledClaim, which ends this worker: the next
+    worker requeues it, and its note, when one was recorded, keeps Claude from running it again. A shutdown such as
+    KeyboardInterrupt still ends the worker, after the claim has left processing/, where every worker would requeue it
+    first.
     """
-    processing = common.make_private_directory(path.parent / "processing")
+    queue = path.parent
+    failed = require_writable_directory(queue / "failed")
+    processing = common.make_private_directory(queue / "processing")
     claimed = processing / path.name
     os.replace(path, claimed)
     succeeded = False
@@ -375,7 +386,19 @@ def process(path: Path, config: dict, state: Path, lock) -> None:
     except Exception:  # noqa: BLE001 - whatever failed, this session fails and the next one runs.
         log_error(state)
     finally:
-        settle_claim(claimed, succeeded, state)
+        settled = settle_claim(claimed, failed, succeeded, state)
+    if not settled:
+        raise UnsettledClaim(f"{claimed} could not be settled; it stays in queue/processing/")
+
+
+def require_writable_directory(directory: Path) -> Path:
+    """Make a directory readable only by the user, if it is missing, and prove that a file can be made in it. Raises
+    OSError otherwise. The probe's name doesn't end in .json, so it is never taken for a failed session."""
+    common.make_private_directory(directory)
+    descriptor, probe = tempfile.mkstemp(dir=directory, prefix=".probe-", suffix=".tmp")
+    os.close(descriptor)
+    os.unlink(probe)
+    return directory
 
 
 def run_claimed(claimed: Path, config: dict, state: Path, lock) -> bool:
@@ -388,25 +411,18 @@ def run_claimed(claimed: Path, config: dict, state: Path, lock) -> bool:
     return run_item(item, claimed.stem, config, state, lock)
 
 
-def settle_claim(claimed: Path, succeeded: bool, state: Path) -> None:
-    """Delete a claimed item that succeeded and move any other to queue/failed/. Never raises an error of its own: a
-    claim that can't be moved is deleted, so it can't be requeued and run first at every worker start."""
+def settle_claim(claimed: Path, failed: Path, succeeded: bool, state: Path) -> bool:
+    """Delete a claimed item that succeeded and move any other into queue/failed/. Return whether the claim is gone from
+    queue/processing/. Never raises an error of its own: a claim that can't be settled is logged and stays."""
     try:
         if succeeded:
             claimed.unlink(missing_ok=True)
-            return
-        failed = common.make_private_directory(claimed.parent.parent / "failed")
-        os.replace(claimed, failed / claimed.name)
+        else:
+            os.replace(claimed, failed / claimed.name)
     except OSError:
         log_error(state)
-        discard(claimed)
-
-
-def discard(path: Path) -> None:
-    try:
-        path.unlink(missing_ok=True)
-    except OSError:
-        pass
+        return False
+    return True
 
 
 def refuse_item(state: Path, name: str, note: dict) -> None:
@@ -551,8 +567,19 @@ def prepare_state(state: Path) -> None:
     """
     common.make_private_directory(state / "logs")
     common.open_private_append(state / "notes.jsonl").close()
-    remove_run_directory(state, state / "runs")
+    empty_runs(state)
     common.make_private_directory(state / "runs")
+
+
+def empty_runs(state: Path) -> None:
+    """Empty runs/. A link to a directory, which a user may point at another disk, stays a link and is emptied at what
+    it leads to (R1-76); a refused target raises common.UnsafeDirectory and ends the worker, since runs/ can't be used.
+    Anything else is removed, and made again by the caller."""
+    runs = state / "runs"
+    if not (runs.is_symlink() and runs.is_dir()):
+        remove_run_directory(state, runs)
+    elif not common.empty_linked_directory(runs):
+        log_line(state, f"{runs} could not be emptied; what is left is never reused")
 
 
 def load_state(state: Path) -> bool:

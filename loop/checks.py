@@ -19,11 +19,19 @@ EXTENSION_KEYS = ("hooks", "mcpServers", "lspServers", "agents")
 DESCRIPTIVE_KEYS = ("name", "version", "description", "author", "homepage", "repository", "license", "keywords")
 REGULAR_FILE_MODES = ("100644", "100755")
 DIRECTORY_MODE = "040000"
-# The plugin root as a shell writes it, `$CLAUDE_PLUGIN_ROOT` or `${CLAUDE_PLUGIN_ROOT}` with any modifier, then any
-# closing quotes and a slash. Group 1 is the path after it, up to the next white space or quote.
-PLUGIN_ROOT_REFERENCE = re.compile(
-    r"""(?:\$\{CLAUDE_PLUGIN_ROOT[^}]*\}|\$CLAUDE_PLUGIN_ROOT(?![A-Za-z0-9_]))["']*/+([^\s"']*)""")
-SHELL_SEPARATORS = re.compile(r"[;&|<>()`\0]")
+# Either spelling of the plugin root in a registered string, with any modifier, in any letter case (R1-74).
+PLUGIN_ROOT_SPELLING = re.compile(r"\$\{CLAUDE_PLUGIN_ROOT[^}]*\}|\$CLAUDE_PLUGIN_ROOT(?![A-Za-z0-9_])", re.IGNORECASE)
+# What is removed from a registered string before it is searched, and the dot segments that are resolved in it. A
+# `..` segment never takes a plugin root with it.
+QUOTES_AND_BACKSLASHES = re.compile(r"""["'\\]""")
+EXTRA_SLASHES = re.compile(r"/{2,}")
+CURRENT_DIRECTORY = re.compile(r"/(?:\./)+")
+PARENT_DIRECTORY = re.compile(r"/[^/{}$]+/\.\./")
+# A resolution that needs more passes than this is left as it is: the manifests are the base's, not the branch's.
+RESOLUTION_PASSES = 16
+# A character that can continue a file name. After a changed path, any other character, or the end of the string, ends
+# the name, so a separator, a space or a quote can't hide it (R1-74).
+NON_NAME_CHARACTER = re.compile(r"[^\w.+@%~-]")
 MISSING = object()
 UNREADABLE = object()
 READY = "ready"
@@ -171,7 +179,8 @@ def merge_reason_over(checkout: Path, base: str, head: str, changed: list[tuple[
         diff_text = run_inspection(checkout, "diff", "--no-color", "--text", "-M", base, head,
                                    failure="could not read the diff")
         return privacy.manual_merge_reason(
-            changed, diff_text, protected_paths(checkout, base), deny_regressions(checkout, base, head, changed),
+            changed, diff_text, protected_paths(checkout, base, changed),
+            deny_regressions(checkout, base, head, changed),
             letter_case_twins(checkout, base, head, changed),
         ) or manifest_reason(checkout, base, head)
     except RecursionError:
@@ -299,18 +308,35 @@ def canonical_json(value: object) -> str:
     return "missing" if value is MISSING else json.dumps(value, sort_keys=True)
 
 
-def protected_paths(checkout: Path, base: str) -> list[str]:
-    """Return the repo-relative paths the base manifests register under hooks, mcpServers or lspServers.
+def protected_paths(checkout: Path, base: str, changed: list[tuple[str, str]]) -> list[str]:
+    """Return the changed paths, and the directories above them, that a string the base manifests register under hooks,
+    mcpServers, lspServers or agents names (R1-74).
 
-    A path that names a directory in base ends in "/", so it protects everything under it.
+    The strings are searched for each changed path, both sides of a rename included, and for each directory above it,
+    never split into the paths they hold: a path may hold a space, a quote, a colon or a comma, and no way of cutting a
+    command into paths agrees with every program that reads it. A string names a path when it is that path, or starts
+    with it, or holds a plugin root, in either spelling, followed by it, and the character after it can't continue a
+    name. A registered directory covers its whole subtree, so a directory above a changed path counts when the string
+    ends with it, with or without a slash, and a changed path counts when the string goes on below it, since a link or
+    a submodule put in its place replaces everything there.
     """
+    names = candidate_names([path for _status, path in changed])
+    if not names:
+        return []
+    exact = {privacy.folded(path) for _status, path in changed}
+    searched = Searched(exact, set(names) - exact, {len(name) for name in names}, max(len(name) for name in names))
+    found = (name for text in registered_strings(checkout, base) for name in names_in(text, searched))
+    return [names[name] for name in dict.fromkeys(found)]
+
+
+def registered_strings(checkout: Path, base: str) -> list[str]:
+    """Return every string the base manifests hold under the keys that register something Claude Code loads or runs."""
     values = []
     for manifest in MANIFESTS:
         document = json_at(checkout, base, manifest)
         if isinstance(document, dict):
             values += [text for key in EXTENSION_KEYS for text in string_values(document.get(key))]
-    candidates = dict.fromkeys(path for text in values for path in referenced_paths(text))
-    return [as_directory(checkout, base, path) for path in candidates]
+    return values
 
 
 def string_values(value: object) -> list[str]:
@@ -324,26 +350,72 @@ def string_values(value: object) -> list[str]:
     return []
 
 
-def referenced_paths(text: str) -> list[str]:
-    """Return the repo-relative paths a manifest string names, without a leading "./". Absolute paths, empty names and
-    names with a NUL, which no file has, are dropped.
+class Searched(NamedTuple):
+    """What a registered string is searched for, as folded names: the changed paths, the directories above them, the
+    lengths of both and the longest length."""
 
-    The string itself is one, and so is the path after each spelling of the plugin root anywhere in it (R1-70). A
-    match only means a manual merge, so a reference is read both to the next white space or quote and to the next shell
-    separator.
-    """
-    paths = [text, text.strip()]
-    for reference in PLUGIN_ROOT_REFERENCE.finditer(text):
-        paths += [reference.group(1), SHELL_SEPARATORS.split(reference.group(1))[0]]
-    paths = [path.removeprefix("./") for path in paths]
-    return [path for path in paths if path not in ("", ".") and not path.startswith("/") and "\0" not in path]
+    exact: set[str]
+    directories: set[str]
+    lengths: set[int]
+    longest: int
 
 
-def as_directory(checkout: Path, base: str, path: str) -> str:
-    if path.endswith("/"):
-        return path
-    kind = common.git_output(checkout, "cat-file", "-t", f"{base}:{path}")
-    return f"{path}/" if kind == "tree" else path
+def candidate_names(paths: list[str]) -> dict[str, str]:
+    """Return {folded name: a spelling of it} for each path and each directory above one, listed once."""
+    names: dict[str, str] = {}
+    for path in paths:
+        # A name already listed was reached from a longer path, so its directories are listed too.
+        while path and privacy.folded(path) not in names:
+            names[privacy.folded(path)] = path
+            path = path.rpartition("/")[0]
+    return names
+
+
+def names_in(text: str, searched: Searched) -> list[str]:
+    """Return the folded names that a registered string holds as a path, as protected_paths describes. Only the first
+    `longest` characters after a plugin root are read, so a long string takes time in proportion to its length and
+    the longest name."""
+    plain = spelled_plainly(text)
+    relative = plain.strip()
+    while relative.startswith("./"):
+        relative = relative[2:]
+    roots = [root.end() for root in PLUGIN_ROOT_SPELLING.finditer(plain) if plain.startswith("/", root.end())]
+    starts = [(plain, end + 1) for end in roots]
+    if relative and not relative.startswith("/"):
+        starts.append((relative, 0))
+    return [name for source, start in starts for name in prefixes_at(source, start, searched)]
+
+
+def spelled_plainly(text: str) -> str:
+    """Return a registered string without quotes or backslashes, and with `//`, `/./` and `/../` resolved."""
+    text = EXTRA_SLASHES.sub("/", QUOTES_AND_BACKSLASHES.sub("", text))
+    for _ in range(RESOLUTION_PASSES):
+        resolved = PARENT_DIRECTORY.sub("/", CURRENT_DIRECTORY.sub("/", text))
+        if resolved == text:
+            break
+        text = resolved
+    return text
+
+
+def prefixes_at(text: str, start: int, searched: Searched) -> list[str]:
+    """Return, folded, the searched names that text[start:] starts with and that are followed by a character that can't
+    continue a name, or by the end of the text. A directory above a changed path only counts when nothing more of a
+    path follows it."""
+    folded = text[start:start + searched.longest + 1].casefold()
+    stops = [stop.start() for stop in NON_NAME_CHARACTER.finditer(folded)]
+    if start + searched.longest + 1 >= len(text):
+        stops.append(len(folded))
+    names = [(folded[:stop], stop) for stop in stops if stop in searched.lengths]
+    return [name for name, stop in names
+            if name in searched.exact or (name in searched.directories and ends_there(folded, stop))]
+
+
+def ends_there(folded: str, stop: int) -> bool:
+    """Tell whether the path that stops at `stop` ends there: at the end, at a character that can't continue a name, or
+    at a slash that is followed by one of those."""
+    rest = folded[stop:]
+    rest = rest.removeprefix("/")
+    return not rest or NON_NAME_CHARACTER.match(rest) is not None
 
 
 def deny_regressions(checkout: Path, base: str, head: str, changed: list[tuple[str, str]]) -> list[str]:

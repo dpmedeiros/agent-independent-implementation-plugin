@@ -343,12 +343,33 @@ def install(options: argparse.Namespace) -> int:
     return 0
 
 
+def remove_state(state: Path) -> bool:
+    """Remove the state directory and return whether nothing is left. A link to a directory is emptied at what it leads
+    to and then removed, since removing the link alone would leave every file at the target (R1-76). Raises
+    common.UnsafeDirectory, before anything is removed, when the link leads to `/`, the home directory or a parent."""
+    if not (state.is_symlink() and state.is_dir()):
+        return common.remove_tree(state)
+    if not common.empty_linked_directory(state):
+        return False
+    try:
+        state.unlink()
+    except OSError:
+        return False
+    return True
+
+
 def uninstall(purge: bool) -> int:
-    """Remove the shim, config.toml, plugin_root and python, keeping history unless purge is set."""
+    """Remove the shim, config.toml, plugin_root and python, keeping history unless purge is set. A purge that is
+    refused removes nothing."""
     state = common.state_dir()
+    try:
+        purged = remove_state(state) if purge else True
+    except common.UnsafeDirectory as refusal:
+        print(f"error: {refusal}", file=sys.stderr)
+        return 1
     shim_path().unlink(missing_ok=True)
     if purge:
-        if not common.remove_tree(state):
+        if not purged:
             print(f"could not remove everything in {state}; remove what is left yourself", file=sys.stderr)
             return 1
         print(f"removed {state}")

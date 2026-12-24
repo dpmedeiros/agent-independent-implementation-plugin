@@ -73,6 +73,8 @@ EXIT_AGENT_SESSION = 2
 EXIT_USAGE = 2
 SHIP_TEST_PROFILE = PLUGIN_ROOT / "loop" / "ship-tests.sb"
 EXIT_WORKER_RUNNING = 3
+# What a ship run directory is renamed to when files stay behind, inside <state>/ship-tmp/ (R1-75).
+LEFT_BEHIND = "left-behind-"
 
 
 class Outcome(NamedTuple):
@@ -363,6 +365,7 @@ def ship_worktree(repo: Path, ref: str, detach: bool = False):
     (R1-61). The branch is freed and the worktree's entry dropped even when files stay behind (R1-67).
     """
     parent = common.make_private_directory(common.state_dir().resolve() / "ship-tmp")
+    remove_left_behind(parent)
     base = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
     run = ShipRun(*ship_layout(parent.parent, base.name))
     try:
@@ -374,26 +377,34 @@ def ship_worktree(repo: Path, ref: str, detach: bool = False):
             raise ShipFailure(f"could not check out {ref}: {result.stderr.strip()}")
         yield run
     finally:
-        release_run(repo, base, run.worktree)
+        release_run(repo, base)
 
 
-def release_run(repo: Path, base: Path, worktree: Path) -> None:
+def release_run(repo: Path, base: Path) -> None:
     """Remove a ship run's directory and drop its worktree's entry, so the branch it held can be deleted again.
 
     `common.remove_tree` restores the permissions the tests took away and follows no link. When it leaves files behind,
-    the worktree is first renamed inside the run directory, which ship owns, so the path git recorded is gone; pruning
-    then drops the entry, and nothing more is run on a directory the tests could have changed (R1-61, R1-67).
+    the run directory is renamed inside ship-tmp/, which ship owns and the tests can't write, so the path git recorded
+    for the worktree is gone whatever the tests do to the worktree or what is set on it; pruning then drops the entry,
+    and nothing more is run on a directory the tests could have changed (R1-61, R1-67, R1-75). The renamed directory is
+    removed again by the next ship.
     """
     if not common.remove_tree(base):
-        move_aside(worktree)
+        move_aside(base)
     common.git(repo, "worktree", "prune")
 
 
-def move_aside(worktree: Path) -> None:
+def move_aside(base: Path) -> None:
     try:
-        os.rename(worktree, worktree.with_name(f"left-behind-{secrets.token_hex(4)}"))
+        os.rename(base, base.with_name(f"{LEFT_BEHIND}{secrets.token_hex(4)}"))
     except OSError:
         pass
+
+
+def remove_left_behind(area: Path) -> None:
+    """Try again to remove the run directories earlier ships renamed because files stayed behind."""
+    for left in area.glob(f"{LEFT_BEHIND}*"):
+        common.remove_tree(left)
 
 
 # The version and test rules below have a companion statement for the headless subagent in prompt.md §4 ("Change").
@@ -802,7 +813,7 @@ def remove_linked_worktree(checkout: Path, worktree: Path) -> list[str]:
     """
     area = common.state_dir().resolve() / "ship-tmp"
     if worktree.is_relative_to(area) and worktree != area:
-        release_run(checkout, area / worktree.relative_to(area).parts[0], worktree)
+        release_run(checkout, area / worktree.relative_to(area).parts[0])
         return []
     removed = common.git(checkout, "worktree", "remove", str(worktree))
     return [f"could not remove worktree {worktree}: {removed.stderr.strip()}"] if removed.returncode != 0 else []

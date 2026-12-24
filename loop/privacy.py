@@ -95,22 +95,6 @@ def commit_problem(raw: bytes) -> str | None:
     return None if COMMIT_HEADER.fullmatch(header) else "unexpected headers"
 
 
-def parse_name_status(text: str) -> list[tuple[str, str]]:
-    """Parse a name-status listing in lines of tab-separated fields, a status then one path or two, into (status, path)
-    pairs.
-
-    A rename or copy line (R<n> or C<n>) yields its source and its destination, each with the line's status, so a
-    protected file moved away still counts as changed. Blank lines are ignored. Paths are taken as written, and a name
-    that holds a tab or a newline can't be told apart in this form: the loop reads git's listings with
-    `parse_name_status_z`.
-    """
-    changed = []
-    for line in text.split("\n"):
-        status, *paths = line.split("\t")
-        changed.extend((status, path) for path in paths if path)
-    return changed
-
-
 def parse_name_status_z(output: str) -> list[tuple[str, str]]:
     """Parse `git diff -z --name-status -M` output into (status, path) pairs, with every name exactly as git stores it.
 

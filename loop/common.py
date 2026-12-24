@@ -89,6 +89,9 @@ KILL_WAIT_SECONDS = 10
 REMOVAL_PASSES = 3
 REMOVAL_SECONDS = 600
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+# A directory that only has to be named, to find and remove an entry in it: where the system has O_PATH, one the user
+# can search but not read is still reachable (S3).
+NAMING_FLAGS = getattr(os, "O_PATH", os.O_RDONLY) | os.O_DIRECTORY | os.O_CLOEXEC
 OWNER_ACCESS = 0o700
 
 
@@ -571,7 +574,7 @@ def remove_tree(path: Path) -> bool:
     if path.name in ("", "..") or path == Path("/"):
         return False
     try:
-        parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        parent = os.open(path.parent, NAMING_FLAGS)
     except (FileNotFoundError, NotADirectoryError):
         return True
     except OSError:
@@ -582,6 +585,67 @@ def remove_tree(path: Path) -> bool:
         return False
     finally:
         os.close(parent)
+
+
+class UnsafeDirectory(Exception):
+    """A link leads to a directory that must never be emptied. The message says which, and nothing was removed."""
+
+
+def empty_linked_directory(link: Path) -> bool:
+    """Empty the directory a link leads to, and leave the link. Return whether nothing is left in it, or False when it
+    can't be opened. Never raises an error of its own, except UnsafeDirectory.
+
+    The link is resolved once, by opening it: everything removed afterwards is found through that descriptor, so a link
+    that is replaced while this runs can't send the removal elsewhere. A target that is `/`, the home directory or a
+    parent of it is refused before anything is removed, whatever the link is for. The removal is bounded as
+    remove_tree's is.
+    """
+    try:
+        descriptor = os.open(link, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        if directory_id(os.fstat(descriptor)) in protected_directories():
+            raise UnsafeDirectory(f"{link} leads to {os.path.realpath(link)}, which is the root directory, your home "
+                                  "directory or a parent of it; nothing was removed")
+        return empty_open_directory(descriptor)
+    except OSError:
+        return False
+    finally:
+        os.close(descriptor)
+
+
+def protected_directories() -> set[tuple[int, int]]:
+    """Return the (device, inode) of `/`, the home directory and every directory above it, by each spelling of the home
+    that the environment and the account give, a link followed or not."""
+    homes = {Path(os.environ.get("HOME") or Path.home()), Path.home()}
+    homes |= {home.resolve() for home in homes}
+    names = {Path("/"), *homes, *(parent for home in homes for parent in home.parents)}
+    return {identity for name in names if (identity := directory_identity_following(name)) is not None}
+
+
+def directory_identity_following(path: Path) -> tuple[int, int] | None:
+    try:
+        return directory_id(os.stat(path))
+    except OSError:
+        return None
+
+
+def empty_open_directory(descriptor: int) -> bool:
+    """Remove everything below an open directory, in at most REMOVAL_PASSES passes, and return whether it is empty."""
+    deadline = time.monotonic() + REMOVAL_SECONDS
+    restore_owner_access(descriptor)
+    for _ in range(REMOVAL_PASSES):
+        top = Level("", directory_id(os.fstat(descriptor)))
+        clear_open_directory(os.dup(descriptor), top, deadline)
+        if not entries_of(descriptor):
+            return True
+    return False
+
+
+def entries_of(descriptor: int) -> list[os.DirEntry]:
+    with os.scandir(descriptor) as scanned:
+        return list(scanned)
 
 
 def remove_entry(parent: int, name: str) -> bool:
@@ -617,7 +681,13 @@ def remove_directory(parent: int, name: str, listed: os.stat_result, deadline: f
 def clear_directory(parent: int, name: str, listed: os.stat_result, deadline: float) -> None:
     """Remove everything below a directory, going down iteratively with one descriptor open."""
     current = open_directory(parent, name, listed)
-    chain = [Level(name, directory_id(listed))]
+    if current is not None:
+        clear_open_directory(current, Level(name, directory_id(listed)), deadline)
+
+
+def clear_open_directory(current: int, top: Level, deadline: float) -> None:
+    """Remove everything below the open directory `top` names, and close the descriptor `current` it was given."""
+    chain = [top]
     while current is not None and chain and time.monotonic() < deadline:
         current = advance(current, chain, deadline)
     if current is not None:

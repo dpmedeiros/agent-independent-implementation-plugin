@@ -23,6 +23,8 @@ STAGING = "refs/improvement-loop/incoming"
 UPLOAD_PACK = "GIT_NO_LAZY_FETCH=1 git-upload-pack"
 IMPORT_TIMEOUT_VARIABLE = "IMPROVEMENT_LOOP_IMPORT_TIMEOUT"
 DEFAULT_IMPORT_SECONDS = 300
+# Object checks off for the staging fetch, whatever the user's own configuration says (R1-72, R1-77).
+NO_OBJECT_CHECKS = ("-c", "fetch.fsckObjects=false", "-c", "transfer.fsckObjects=false")
 
 
 class ImportTimedOut(Exception):
@@ -131,17 +133,18 @@ def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> s
     when it failed, else None. The caller passes only names it checked. The clone is only a source: upload-pack runs
     there, and it runs no hooks.
 
-    The fetch doesn't check the objects it receives (`fetch.fsckObjects`): in a partial clone that check fails and
-    the fix is lost (R1-72). The agent controls the clone's files, and a FIFO in place of one would make git wait for
-    ever, so the fetch runs in a process group of its own with a time limit, and nothing it started survives it
-    (R1-60). Raises ImportTimedOut when the limit passes.
+    The fetch doesn't check the objects it receives: in a partial clone that check fails and the fix is lost (R1-72).
+    It says so itself, so the user's `fetch.fsckObjects` or `transfer.fsckObjects` can't turn the check on (R1-77).
+    The agent controls the clone's files, and a FIFO in place of one would make git wait for ever, so the fetch runs
+    in a process group of its own with a time limit, and nothing it started survives it (R1-60). Raises
+    ImportTimedOut when the limit passes.
     """
     refspec = f"+refs/heads/{common.LOOP_BRANCH_PREFIX}{suffix}:{STAGING}/{run_id}/{key}/{suffix}"
     seconds = import_seconds()
     try:
         result = common.git_within(
-            repo_path, "fetch", "--quiet", "--no-tags", f"--upload-pack={UPLOAD_PACK}", str(clone), refspec,
-            seconds=seconds)
+            repo_path, *NO_OBJECT_CHECKS, "fetch", "--quiet", "--no-tags", f"--upload-pack={UPLOAD_PACK}", str(clone),
+            refspec, seconds=seconds)
     except subprocess.TimeoutExpired as error:
         raise ImportTimedOut(f"reading {clone} took more than {seconds} seconds") from error
     return None if result.returncode == 0 else result.stderr.strip() or "git fetch failed"
