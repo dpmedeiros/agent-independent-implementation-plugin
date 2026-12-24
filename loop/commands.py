@@ -116,6 +116,13 @@ def dry_run(state: Path) -> int:
     return 0
 
 
+def require_installed(state: Path) -> None:
+    """Raise ConfigError when the loop isn't installed, which only a missing config.toml means. A file that doesn't
+    parse is another failure, which `improve review --auto` logs and reports itself (R3-5 step 3)."""
+    if not (state / "config.toml").is_file():
+        raise loop_config.ConfigError(loop_state.NOT_CONFIGURED)
+
+
 def require_configured(state: Path) -> dict:
     """Return the configuration. Raises ConfigError when the loop isn't installed or its config can't be used."""
     settings = loop_config.load(state)

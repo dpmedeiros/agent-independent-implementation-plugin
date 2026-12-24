@@ -519,7 +519,6 @@ def remove_run_directory(state: Path, run_dir: Path) -> bool:
     return False
 
 
-lock_still_held = common.lock_still_held
 log_line = common.log_line
 
 

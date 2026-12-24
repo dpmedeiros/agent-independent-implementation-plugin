@@ -6,29 +6,10 @@ The loop is off until you install it. It works with Claude Code only, on macOS, 
 
 ## Contents
 
-**Get started**
-- [Quick start](#quick-start)
-- [From a session to a shipped fix](#from-a-session-to-a-shipped-fix)
-- [Requirements](#requirements), [platforms](#platforms) and [limits today](#limits-today)
-- [Install](#install)
-
-**Use it day to day**
-- [The `improve` command](#the-improve-command): [list items](#improve), [items and their states](#items-and-their-states), [show](#improve-show-id), [dismiss](#improve-dismiss-id-reason), [review](#improve-review) and [review --dry-run](#improve-review---dry-run), [pause and resume](#improve-pause-and-improve-resume), [the timer](#improve-timer-on-and-improve-timer-off), [`--json`](#improve---json), [help](#improve---help), [ship](#improve-ship), [review a branch first](#review-a-branch-before-you-ship-it)
-- [Findings without a prepared fix](#findings-without-a-prepared-fix)
-- [What you can turn on, off or change](#what-you-can-turn-on-off-or-change) and [environment variables](#environment-variables)
-
-**Understand what it does**
-- [When reviews start](#when-reviews-start)
-- [Token use and the time limit](#token-use-and-the-time-limit)
-- [What a review may read, write and never do](#what-a-review-may-read-write-and-never-do)
-- [Where the loop keeps things](#where-the-loop-keeps-things) and [hidden refs](#hidden-refs-that-hold-prepared-fixes)
-
-**Safety and trouble**
-- [Security limits and known risks](#security-limits-and-known-risks)
-- [Troubleshooting](#troubleshooting)
-- [Upgrade from 0.4.1](#upgrade-from-041)
-- [Roll back](#roll-back)
-- [Uninstall](#uninstall)
+- **Get started:** [Quick start](#quick-start), [From a session to a shipped fix](#from-a-session-to-a-shipped-fix), [Requirements](#requirements), [platforms](#platforms), [limits today](#limits-today) and [Install](#install)
+- **Day to day:** [The `improve` command](#the-improve-command): [list](#improve), [items and their states](#items-and-their-states), [show](#improve-show-id), [dismiss](#improve-dismiss-id-reason), [review](#improve-review), [review --dry-run](#improve-review---dry-run), [pause and resume](#improve-pause-and-improve-resume), [the timer](#improve-timer-on-and-improve-timer-off), [--json](#improve---json), [help](#improve---help), [ship](#improve-ship) and [reviewing a branch first](#review-a-branch-before-you-ship-it); [findings without a prepared fix](#findings-without-a-prepared-fix); [what you can change](#what-you-can-turn-on-off-or-change) and [environment variables](#environment-variables)
+- **What it does:** [When reviews start](#when-reviews-start), [token use and the time limit](#token-use-and-the-time-limit), [what a review may read, write and never do](#what-a-review-may-read-write-and-never-do), [where the loop keeps things](#where-the-loop-keeps-things) and [hidden refs](#hidden-refs-that-hold-prepared-fixes)
+- **Safety and trouble:** [Security limits and known risks](#security-limits-and-known-risks), [Troubleshooting](#troubleshooting), [Upgrade from 0.4.1](#upgrade-from-041), [Roll back](#roll-back) and [Uninstall](#uninstall)
 
 ## Quick start
 
@@ -41,36 +22,17 @@ The loop is off until you install it. It works with Claude Code only, on macOS, 
 
 ## From a session to a shipped fix
 
-This walk-through follows one session. The output shown in the examples is illustrative; it matches the formats the commands print, but the names, times and numbers are made up.
+**1. A review starts.** You run `improve review`, or the timer runs `improve review --auto` every 15 minutes. The loop first chooses sessions without spending tokens: sessions with new work whose repos got commits by you or the model. The timer takes only sessions you have left for two hours. `improve review --dry-run` shows the choice.
 
-**1. A review starts.** You run `improve review`, or the timer runs `improve review --auto` every 15 minutes. Either way, the loop first chooses sessions without spending tokens. It looks at your recent transcripts and at the commits in your repos, and picks the sessions with new work whose repos got commits by you or the model. The timer takes only sessions you have left for two hours. `improve review --dry-run` shows the choice.
+**2. A headless session diagnoses.** For each chosen session the loop clones your configured repos into a fresh run directory, from your checkouts at the `origin/main` your last `git fetch`, pull or push left there; it fetches nothing from GitHub. It then starts a **headless session**, a Claude Code session with no person attached that runs from a prompt ([`loop/prompt.md`](../loop/prompt.md)) and can't ask you anything. The session reads the transcript, applies the diagnosis steps of the [implementation post-mortem](../skills/implementation-post-mortem/references/diagnose.md) and records one **note**: `clean` (nothing wrong), `note-only` (a problem, but no fix qualifies) or `changed` (a fix is ready).
 
-**2. The loop prepares the review.** For each chosen session it makes a fresh run directory and clones your configured repos into it from your checkouts, at the `origin/main` your last `git fetch`, pull or push left there. It fetches nothing from GitHub. It writes what the session needs to know into `input.json`, then starts a headless Claude session in the run directory. A **headless session** is a Claude Code session with no person attached; it runs from a prompt ([`loop/prompt.md`](../loop/prompt.md)) and can't ask you anything.
+**3. It prepares a fix, when the evidence supports one.** A fix needs a source file inside one of your repos, a cause that would affect any user of that plugin, and evidence of real rework. A subagent makes the change on a new branch from `origin/main`, a separate reviewer subagent reviews the diff, and the session commits only a diff the reviewer passed. The prompt forbids changes under `.github/`; a cause that needs one is recorded as a note only.
 
-**3. The headless session diagnoses.** It reads the transcript in slices and applies the diagnosis steps from the [implementation post-mortem](../skills/implementation-post-mortem/references/diagnose.md). It records one **note** about the session: `clean` (nothing wrong), `note-only` (a problem, but no fix qualifies) or `changed` (a fix is ready).
+**4. The loop imports the result.** It copies the one branch the note names into the checkout the note's `target` names, as a hidden **quarantine ref**, turns the note into items (a `clean` review makes none), adds the note to `notes.jsonl` and deletes the run directory. Nothing is checked out and nothing is pushed.
 
-**4. It prepares a fix, when the evidence supports one.** A fix needs a source file inside one of your repos, a cause that would affect any user of that plugin, and evidence of real rework. A subagent makes the change on a new branch, a separate reviewer subagent reviews the diff, and the session commits only a diff the reviewer passed. Every fix gets its own branch from `origin/main`; the session never adds to another one. The prompt forbids changes under `.github/`; a cause that needs one is recorded as a note only.
+**5. You find out.** The next time you start Claude Code, the `SessionStart` hook prints a one-line count of what needs you, and `improve` lists the items (see [`improve`](#improve)).
 
-**5. The loop imports the result.** After the session, the loop copies the one branch the note names into the checkout the note's `target` names, as a hidden **quarantine ref**. It discards any other branch in the clones. It turns the note into items (a `clean` review makes none), then adds the note to `notes.jsonl`, also when the note couldn't be applied, and deletes the run directory. Nothing is checked out and nothing is pushed.
-
-**6. You find out.** The next time you start Claude Code, the `SessionStart` hook prints a one-line message that counts what needs you. The `improve` command lists the items:
-
-```
-$ improve
-#7  approval  waiting: ready to ship               agent-foo-plugin  agent-foo-plugin 2026-12-22
-#8  approval  waiting: changes a protected path    agent-bar-plugin  agent-bar-plugin 2026-12-21
-#9  finding   open                                 agent-foo-plugin  agent-foo-plugin 2026-12-20
-```
-
-**7. You review, then ship.** Read an item with `improve show 7`, which prints the change and its diff (see [Review a branch before you ship it](#review-a-branch-before-you-ship-it)). Then run `improve ship` in your own terminal:
-
-```
-$ improve ship
-agent-foo-plugin auto-improve/agent-foo-plugin-20261222153012: merged https://github.com/you/agent-foo-plugin/pull/41; marketplace committed and pushed: Ship foo 0.4.8
-agent-bar-plugin auto-improve/agent-bar-plugin-20261221094455: awaiting manual merge: https://github.com/you/agent-bar-plugin/pull/17; reason: changes an agent definition agents/reviewer.md; the change needs a manual merge
-```
-
-Ship ran the first branch's tests in a sandbox, pushed it, merged its pull request and pointed the marketplace at the merge. For the second branch it opened a pull request and left the merge to you. After you merge it, run `improve ship` again to update the marketplace and clean up. Ship records each outcome on the branch's item, so the first item becomes `done` and the second stays listed until its pull request merges.
+**6. You review, then ship.** Read an item with `improve show 7`, which prints the change and its diff, then run `improve ship` in your own terminal. Ship tests each branch in a sandbox, pushes it and opens a pull request. It merges the pull request and points the marketplace at the merge only when the change is of a kind that may merge by itself; otherwise it leaves the merge to you, and after you merge it, `improve ship` run again updates the marketplace and cleans up. See [`improve ship`](#improve-ship).
 
 ## Requirements
 
@@ -89,12 +51,7 @@ macOS and Linux differ in their sandboxes. On macOS, `improve ship` runs branch 
 
 ### Platforms
 
-| Platform | Supported |
-| --- | --- |
-| macOS | Yes |
-| Linux | Yes |
-| Windows through WSL2 | Yes. Run everything inside the WSL2 Linux distribution. |
-| Windows without WSL2, and other systems | No. |
+macOS, Linux and Windows through WSL2 are supported; run everything inside the WSL2 Linux distribution. Windows without WSL2 and other systems are not.
 
 ### Limits today
 
@@ -114,31 +71,23 @@ macOS and Linux differ in their sandboxes. On macOS, `improve ship` runs branch 
 
 You can ask Claude Code to set up the loop, which runs the [setup skill](../claude/skills/improvement-loop-setup/SKILL.md). The skill uses `--discover` to find your checkouts, shows you the repos, the marketplace, every path the installer will add and the token use, and asks for one confirmation. On Linux and WSL2 it also asks whether to install the timer. Then it runs the installer with `--yes`, and with `--timer` when you said yes to the timer. Run the skill again on a computer that already has the loop: the installer keeps the repos already configured and adds the new ones.
 
-You can also run the installer yourself. It lives in this plugin's folder, which the examples call `PLUGIN_ROOT`. Claude Code knows where it put the plugin, and this read-only command prints it (it prints one line per scope if the plugin is installed more than once; use the first):
+To run the installer yourself, first find this plugin's folder, which the examples call `PLUGIN_ROOT` (the command prints one line per scope if the plugin is installed more than once; use the first), then run `--discover` and the install:
 
 ```sh
 PLUGIN_ROOT="$(claude plugin list --json | jq -r '.[] | select(.id | startswith("independent-implementation@")) | .installPath' | head -n 1)"
-echo "$PLUGIN_ROOT"
-```
-
-Then run the installer:
-
-```sh
 python3 "$PLUGIN_ROOT/loop/install.py" --discover --search ~/src
 python3 "$PLUGIN_ROOT/loop/install.py" --repos ~/src/agent-foo-plugin ~/src/agent-bar-plugin --marketplace ~/src/agent-plugin-marketplace
 ```
 
-After the loop is installed, `plugin_root` in the state directory holds the same folder. This form works in any later shell, honors `XDG_STATE_HOME`, and is the one the reinstall and uninstall commands below use:
+`--discover` finds checkouts and changes nothing. Leave out `--repos` or `--marketplace` and the installer discovers whichever you left out, looking in `--search` or, by default, the current directory. After the loop is installed, `plugin_root` in the state directory holds the same folder, so any later shell, and the reinstall and uninstall commands below, can read it, honoring `XDG_STATE_HOME`:
 
 ```sh
 PLUGIN_ROOT="$(cat "${XDG_STATE_HOME:-$HOME/.local/state}/improvement-loop/plugin_root")"
 ```
 
-The first command finds checkouts and changes nothing. The second installs. Leave out `--repos` or `--marketplace` and the installer discovers whichever you left out, looking in `--search` or, by default, the current directory.
-
 ### What the installer shows before it writes
 
-It prints everything it will add, what installing turns on, and the repos and marketplace the loop may change. Then it asks for confirmation. This is an example:
+It prints everything it will add, the consent text and the repos and marketplace the loop may change. Then it asks for confirmation. This is an example:
 
 ```
 The installer will add:
@@ -155,12 +104,10 @@ The installer will add:
   /home/you/.local/bin/improve
       the `improve` command
 
-Installing turns this on:
-  If you install the timer, every 15 minutes it starts a background Claude
-  session to review each Claude Code session you have left for two hours whose
-  repos got commits, at most 2 each time and 10 a day. Without the timer,
-  reviews run only when you run improve review. Reviews use your tokens.
-  Nothing is pushed until you run improve ship.
+  If you install the timer, every 15 minutes it starts a background Claude session to
+  review each Claude Code session you have left for two hours whose repos got commits,
+  at most 2 each time and 10 a day. Without the timer, reviews run only when you run
+  improve review. Reviews use your tokens. Nothing is pushed until you run improve ship.
 
 Repos the loop may change:
   /home/you/src/agent-foo-plugin
@@ -180,7 +127,7 @@ Try these commands:
   improve ship      publish the fixes, in your own terminal
 ```
 
-The repo list holds every repo the loop will be able to change, the ones already in `config.toml` included. With `--timer`, the list also names the two systemd unit files, and the one question covers them. On macOS the consent text reads `Reviews run only when you run improve review; the timer isn't available on macOS yet. Reviews use your tokens. Nothing is pushed until you run improve ship.` Only the answer `y` installs. Any other answer, or end of input, prints `Cancelled; nothing was written.` and exits 1. With `--yes`, the same list prints, followed by a blank line, and the question is skipped. If `~/.local/bin` isn't on your `PATH`, the installer warns you; add it to run `improve` by name.
+The repo list holds every repo the loop will be able to change, the ones already in `config.toml` included. With `--timer`, the screen ends with the text of the two systemd unit files, and the one question covers them. On macOS the consent text reads `Reviews run only when you run improve review; the timer isn't available on macOS yet. Reviews use your tokens. Nothing is pushed until you run improve ship.` Only the answer `y` installs. Any other answer, or end of input, prints `Cancelled; nothing was written.` and exits 1. With `--yes`, the same screen prints and the question is skipped. If `~/.local/bin` isn't on your `PATH`, the installer warns you; add it to run `improve` by name.
 
 ### Installer options
 
@@ -196,29 +143,7 @@ The repo list holds every repo the loop will be able to change, the ones already
 | `--purge` | With `--uninstall`, deletes the whole state directory. When it is a link, empties what it leads to and removes the link. |
 | `--help` | Describes these options and changes nothing. |
 
-The output of `--discover` looks like this. `installs` lists the same six paths, in the same order, as the confirmation does.
-
-```json
-{
-  "marketplace": "/home/you/src/agent-plugin-marketplace",
-  "repos": [
-    "/home/you/src/agent-foo-plugin",
-    "/home/you/src/agent-bar-plugin"
-  ],
-  "installs": [
-    {
-      "path": "/home/you/.local/state/improvement-loop",
-      "purpose": "state directory: notes, logs and review runs"
-    },
-    {
-      "path": "/home/you/.local/state/improvement-loop/config.toml",
-      "purpose": "the repos and marketplace the loop may change"
-    }
-  ]
-}
-```
-
-(The example shortens `installs` to two entries.)
+`--discover` prints JSON with `marketplace`, `repos` and `installs`, which lists the same six paths as the confirmation, in the same order, each as `{"path": ..., "purpose": ...}`.
 
 ### What the installer refuses
 
@@ -285,9 +210,9 @@ Plain `improve` only reads. It runs local git commands, makes no network call, a
 
 **The first command after an upgrade** that loads the loop's state, usually `improve`, migrates what 0.2.81 left behind: one item for each prepared fix still in your checkouts. Old notes in `notes.jsonl` make no items, so the list doesn't fill with old findings. The migration runs once, and it also adds an `installed_at` time and a `[repo]` table for each repo to `config.toml` (see [config.toml](#configtoml)).
 
-**Checks.** A prepared fix is a quarantine ref that is ahead of `origin/main`. The listing compares against your checkout's last-fetched `origin/main`, so run `git fetch origin` in the checkout first if you want it current. Each fix gets the privacy and `.github/` checks and the rules for [changes you merge yourself](#changes-you-merge-yourself) once, and again whenever its commit changes or the plugin's merge rules change, so a plugin version that changes these rules rechecks every fix. Other versions don't. A fix that fails a check is `blocked`. So is one that is too big to check: the checks give each git command 30 seconds, 64 MiB of output and, on Linux, 1 GiB of memory, and all of one fix's commands together 60 seconds and 128 MiB. A fix that reaches a limit is `blocked` with `too large to check`, `improve show` names the limit, and `improve ship` stops at it with `the checks stopped: <limit>` and exit 1. A fix merges by itself only when every file it changes is of an allowed kind and no manual-merge rule applies. One that changes any other file says `changes files you merge yourself`, and one that trips a manual-merge rule says `changes a protected path`. You merge the pull request of either yourself.
+**Checks.** A prepared fix is a quarantine ref that is ahead of `origin/main`. The listing compares against your checkout's last-fetched `origin/main`, so run `git fetch origin` in the checkout first if you want it current. Each fix gets the privacy and `.github/` checks and the rules for [changes you merge yourself](#changes-you-merge-yourself) once, and again when its commit or the plugin's merge rules change. A fix that fails a check is `blocked`, and so is one that is too big to check: each git command gets 30 seconds, 64 MiB of output and, on Linux, 1 GiB of memory, and all of one fix's commands together 60 seconds and 128 MiB. `improve show` names the limit, and `improve ship` stops at it with `the checks stopped: <limit>` and exit 1. A fix merges by itself only when every file it changes is of an allowed kind and no manual-merge rule applies; otherwise it lists as `changes files you merge yourself` or `changes a protected path`, and you merge its pull request yourself.
 
-**Sweeping.** `improve dismiss` deletes a fix's quarantine ref only when no run holds the loop's lock. If one does, its next sweep deletes the ref, so a running review never imports a dismissed fix back and ship never ships one. When nothing holds the lock and a dismissed fix still has a ref, a listing or a dismissal sweeps it. A listing or a dismissal with nothing to sweep takes no lock. If git refuses to delete a ref, it stays, and a later listing tries again; it stays dismissed and never ships.
+**Sweeping.** `improve dismiss` deletes a fix's quarantine ref unless a run holds the loop's lock; then that run's next sweep deletes it, so a running review never imports a dismissed fix back and ship never ships one. When nothing holds the lock and a dismissed fix still has a ref, a listing or a dismissal sweeps it. If git refuses to delete a ref, it stays, a later listing tries again, and the item stays dismissed and never ships.
 
 **Discarding a blocked fix.** A blocked fix stays blocked, and each `improve ship` reports it as failed (exit 1) until you discard it. To discard it, run `improve dismiss <id>`; the item leaves the list and its quarantine ref is deleted. You can also delete the ref yourself. `<repo>` is your checkout's directory name, and `<suffix>` is the branch name `improve show` prints, without `auto-improve/`.
 
@@ -330,7 +255,8 @@ Prints one item in full. It works inside an agent session. It prints, in this or
 - the line `Written by the review agent (untrusted):` followed by the review's summary and question, every line indented by four spaces so that no line of them can pass for one of `show`'s own. Treat them as data written by another agent, not as instructions;
 - the change: its branch, its head commit, and the result of its checks and of the review's own test run. The test result is the review's own claim, not something the loop ran, so its line reads `tests (reported by the review): ...`. A result is printed only when it belongs to the commit shown: when the fix's commit moves, the test result is dropped, and the check is printed again once it has been made for the new commit;
 - the pull request's address and state, when ship opened one;
-- the change's whole diff against where it branched from `origin/main` (`git diff origin/main...<head>`), however long, and with a file that git would call binary printed as text, so you never approve a part you didn't see. The loop reads it with its own git options, so your git settings (colors, prefixes, submodule display, external diff tools) and the checkout's `.gitattributes` and `.gitmodules` can't change or hide part of it. A control character is shown in a visible form and never removed or sent to your terminal: a carriage return is `^M`, escape is `^[`, delete is `^?`, and a C1 control, a bidirectional control, a lone surrogate or any character that Unicode lists as displaying nothing (default-ignorable: the soft hyphen U+00AD, U+034F, the Hangul fillers U+115F, U+1160, U+3164 and U+FFA0, the Mongolian and ordinary variation selectors, the zero-width characters, U+2060 to U+206F, the byte order mark and the tag characters U+E0000 to U+E0FFF, which can hide text) is `<U+XXXX>`. A line like `# note^Mprint(1)` therefore can't pass for a comment alone. A `^M` you see is a real carriage return unless the file itself holds a caret and an M;
+- the change's whole diff against where it branched from `origin/main` (`git diff origin/main...<head>`), however long, with a file git would call binary printed as text, so you never approve a part you didn't see. The loop reads it with its own git options, so your git settings and the checkout's `.gitattributes` and `.gitmodules` can't change or hide part of it. A control character is shown in a visible form and never sent to your terminal: `^M` for a carriage return, `^[` for escape, `^?` for delete, and `<U+XXXX>` for a C1 or bidirectional control, a lone surrogate or any character that displays nothing (the soft hyphen, the zero-width characters, the byte order mark, the tag characters and the like, which can hide text). A `^M` you see is a real carriage return unless the file itself holds a caret and an M;
+
 - any replies, with how they arrived and when. A reason you gave to `improve dismiss` is one.
 
 If git can't read the change, for example because the commit is gone from the checkout, `show` says so and exits 0. `show` changes nothing except the result of a check that was due.
@@ -349,8 +275,8 @@ dismissed #9
 - It works on any item, listed or not, so you can add a reason to an item that already merged.
 - It takes at most one reason, so quote a reason with spaces. A reason that starts with `--` is a usage error (exit 2) and dismisses nothing, so a mistyped option such as `improve dismiss 9 --json` never takes an item off the list. The reason is kept on the item as a reply and `improve show` prints it. Later reviews don't read it.
 - It leaves an open pull request open and prints its address.
-- A later review that reports the same problem reopens the item only when its old work is really gone: the loop could read the repo, the quarantine ref is absent, and `published.json` has no entry for the branch. Otherwise the item stays dismissed and the finding becomes a new item that points back to it. A branch that ship pushed before you dismissed the item keeps its entry until a ship settles it, and its name is never used again: a later review that names the same branch keeps its finding but not the branch, and ship never publishes under a name that a dismissed item holds, whichever other item holds it too. A name a dismissed item holds is used once as well, whatever item the finding belongs to: a later review that names the same branch keeps its finding without the fix, as a new item or on the dismissed item it repeats, which reopens with no change. For a note it couldn't apply, the loop only leaves that branch out of the quarantine refs while `state.json` can be read; the finding stays in `notes.jsonl` and no item is made for it. Dismissing an item that went `done` because its fix was `removed outside the loop` clears its change, so its number can't hold back a new item that has the same branch name.
-- The item keeps its change, except a `removed outside the loop` one, so a worker from before an upgrade that puts the ref back is swept again; see [Sweeping](#improve). Like a listing, it takes the run lock only when a dismissed fix still has a ref.
+- A later review that reports the same problem reopens the item only when its old work is really gone: the loop could read the repo, the quarantine ref is absent, and `published.json` has no entry for the branch. Otherwise the item stays dismissed and the finding becomes a new item that points back to it. A branch name that ship pushed, or that a dismissed item holds, is never used for a second fix: a later review that names it keeps its finding but not the branch.
+
 
 ### `improve review`
 
@@ -390,15 +316,13 @@ Everything goes to standard output except the errors below and `missing required
 
 **One run at a time.** A review takes the run lock, `worker.lock`, so only one review or ship runs, whether you or the timer started it. If another holds it, `improve review` and `improve ship` print the following to standard error and exit 3 (a `cleanup` holder is waited for up to five seconds first): `A <review|ship|cleanup> started at <time> by <you|the timer|a session that ended> is running. Try again when it ends; run improve to see it.` The time is `HH:MM`, or `YYYY-MM-DD HH:MM` when it started on another day. When the holder's process has gone, because its `improve` was killed while a process the agent started still holds the lock, the text ends with ` A process started by the agent may still hold the lock.` A lock file that is empty or can't be read gives `A process started by an earlier run still holds the run lock. Try again when it ends.`
 
-**Before the agent starts.** Each review follows these steps, whether you or the timer started it:
+**Before the agent starts.** Each review, whether you or the timer started it, opens the session's log (`logs/<session id>.log`), makes the run directory and clones each configured repo into it from your checkout, at its `origin/main`, with `git init` (no templates), a fetch from your checkout and a checkout, each limited to 600 seconds. A repo with no `origin/main`, or a partial clone that lacks an object its `origin/*` refs reach, can't be cloned, and git never fetches the missing object from a network. Such a repo is left out of that review: the log says `skipping <path>: <problem>` and the review prints `<repo> wasn't available to the review: <problem>`. Hooks, filters and other programs your git configuration names don't run on the repo's files. A shallow checkout can be cloned, and submodules are never fetched. Every read of your checkout in a review (the origin URL, your git identity, the last fetch) gets `IMPROVEMENT_LOOP_SCAN_TIMEOUT` seconds (20 by default), 64 MiB of output and, on Linux, 1 GiB of memory. A checkout that passes a limit is left out of that review, and of the run's later ones.
 
-- It opens the session's log, `logs/<session id>.log`, and makes the run directory.
-- It makes a clone of each configured repo in the run directory from your checkout, at its `origin/main`, with `git init` (no templates), a fetch from your checkout and a checkout, each limited to 600 seconds. A repo with no `origin/main`, or a partial clone that lacks an object its `origin/*` refs reach, can't be cloned, and git never fetches the missing object from a network. Such a repo is left out of that review: the log says `skipping <path>: <problem>` and the review prints `<repo> wasn't available to the review: <problem>`. Hooks, filters and other programs your git configuration names don't run on the repo's files. A shallow checkout can be cloned, and submodules are never fetched. Every read of your checkout in a review (the origin URL, your git identity, the last fetch) gets `IMPROVEMENT_LOOP_SCAN_TIMEOUT` seconds (20 by default), 64 MiB of output and, on Linux, 1 GiB of memory. A checkout that passes a limit is left out of that review, and of the run's later ones without running git there again.
-- **Nothing is fetched first.** The clone's `origin/main` is wherever your checkout's was after your last `git fetch`, pull or push, so it can be behind GitHub. The review uses no network, no GitHub login and no SSH agent, and writes nothing in your checkout except deleting the loop's own refs. The agent is told that its clones may be behind GitHub, and checks the base commit's date before it calls a problem current. `improve ship` fetches `origin` and rebases the fix onto it before it pushes, so an old base costs at worst a finding that newer code already fixed, or a fix that can't be rebased, which ship reports and leaves to you. Run `git fetch origin` in a checkout first if you want a review to start from the newest code.
-- Every git fetch or pull the loop runs, `improve ship`'s included, passes `--no-recurse-submodules` and turns off `fetch.bundleURI`, and every push passes `--recurse-submodules=no`, so no command reaches a submodule's own remote or a bundle URI.
-- It writes the agent's input to `input.json` in the run directory. The commits are the ones made while the session ran that no earlier review covered, latest first, labelled as the model's, yours or other people's (see [Who made a commit](#improve-review---dry-run)). Lists are capped (100 commits, 50 open items and 50 saved replies or dismissal reasons, with their texts cut to 100, 200 or 300 characters). What the caps drop is counted in `left_out`.
-- It checks the disk: a review starts only when the state directory's file system has 2 GiB free (`IMPROVEMENT_LOOP_MIN_FREE` sets another number of bytes). Otherwise it prints `improve: only <n.n> GiB are free in <state>; a review needs 2 GiB` to standard error, writes no note and exits 1. What a review then uses isn't limited.
-- Just before `claude` starts, it appends the session, the run's start time and the time now to `starts.jsonl`. These lines give the day's count of reviews for the timer, and count a review that leaves no note as one of the session's tries.
+**Nothing is fetched first.** The clone's `origin/main` is wherever your checkout's was after your last `git fetch`, pull or push, so it can be behind GitHub. The review uses no network, no GitHub login and no SSH agent, and writes nothing in your checkout except deleting the loop's own refs. The agent is told that its clones may be behind GitHub, and checks the base commit's date before it calls a problem current. `improve ship` fetches `origin` and rebases the fix onto it before it pushes, so an old base costs at worst a finding that newer code already fixed, or a fix that can't be rebased, which ship reports and leaves to you. Run `git fetch origin` in a checkout first if you want a review to start from the newest code. Every git fetch or pull the loop runs, `improve ship`'s included, passes `--no-recurse-submodules` and turns off `fetch.bundleURI`, and every push passes `--recurse-submodules=no`, so no command reaches a submodule's own remote or a bundle URI.
+
+The agent's input is the file `input.json` in the run directory. Its commits are the ones made while the session ran that no earlier review covered, latest first, labelled as the model's, yours or other people's (see [Who made a commit](#improve-review---dry-run)). Lists are capped (100 commits, 50 open items and 50 saved replies or dismissal reasons, with their texts cut to 100, 200 or 300 characters), and `left_out` counts what the caps drop.
+
+A review starts only when the state directory's file system has 2 GiB free (`IMPROVEMENT_LOOP_MIN_FREE` sets another number of bytes). Otherwise it prints `improve: only <n.n> GiB are free in <state>; a review needs 2 GiB` to standard error, writes no note and exits 1. What a review then uses isn't limited. Just before `claude` starts, it appends the session, the run's start time and the time now to `starts.jsonl`, which gives the timer its count of the day's reviews and counts a review that leaves no note as one of the session's tries.
 
 **While the agent runs.** The agent has at most `IMPROVEMENT_LOOP_TIMEOUT` seconds (one hour by default). A valid note is applied whatever the exit status of `claude`, also when the hour ran out; only a missing or invalid note becomes a `failed` note with the cause `no valid note`.
 
@@ -472,46 +396,27 @@ A commit counts for every session that used its repo, so two sessions that worke
 
 #### What the dry run reads and writes
 
-It reads:
+It reads the transcripts in `<Claude directory>/projects/` (the directory the installer recorded in `claude_dir`, or `~/.claude` when that file is missing or empty; never `$CLAUDE_CONFIG_DIR`, so a repo's settings can't point it at other transcripts), `config.toml`, `state.json`, `notes.jsonl` and `starts.jsonl`. It refuses a newer or unusable `state.json` or `config.toml`, as other commands do, and without a usable `installed_at` it exits 2 with `the loop hasn't recorded when it was installed; run improve once, then try again`. In each repo a session used it asks git who you are and for the repo's commits since the earliest session that used it, with the settings under [How ship runs git](#how-ship-runs-git), no network, no prompts and no locks, and it runs no hook or program that a repo's configuration names.
 
-- The transcripts in `<Claude directory>/projects/`, and the modification times of the subagent transcripts beside them. The Claude directory is the one the installer recorded in `claude_dir`, or `~/.claude` when that file is missing or empty. The dry run doesn't read `$CLAUDE_CONFIG_DIR`, so a repo's settings can't point it at other transcripts. From each transcript it takes each line's time and folder, the short shas that `git commit` printed, the post-mortems and the discussions. A transcript that hasn't changed since the last run (same size and modification time) isn't read again.
-- `config.toml`, `state.json`, `notes.jsonl` and `starts.jsonl`. It refuses a newer or unusable `state.json` or `config.toml`, as other commands do. Without a usable `installed_at` it exits 2 with `the loop hasn't recorded when it was installed; run improve once, then try again`.
-- Git, in each repo a session used, with the settings described under [How ship runs git](#how-ship-runs-git) and with no transport allowed (no network, and no fetch of a missing object in a partial clone), no prompts and no locks. It runs no hook, pager or program that a repo's configuration names, never changes the index, a ref or a file, and ignores the variables git sets for its hooks that name a repo, such as `GIT_DIR` and `GIT_WORK_TREE`. It searches branches, tags and remote branches only, never a `HEAD`. It asks each repo once who you are and for its commits since the earliest session that used it. Which files those commits changed is asked for once for each session that needs a follow-up check, and is dropped after that session's verdict; a repo whose list couldn't be read isn't asked again.
-
-It writes `scan.json` in the state directory, and nothing else: no migration, lock, log line, note, item or `status.json`, and starts nothing. Two runs at the same time can only lose cache entries, which are read again. If `scan.json` can't be saved, the list is still printed and stderr says so. `scan.json` is only a cache: delete it freely, and a damaged one is read past.
+It writes `scan.json` in the state directory, a cache of what it learned from each transcript, and nothing else: no migration, lock, log line, note, item or `status.json`, and it starts nothing. If `scan.json` can't be saved, the list is still printed and stderr says so. Delete the cache freely; a damaged one is read past.
 
 #### What the dry run limits
 
 When a limit is reached, the session is still listed, with a `note:` line saying what was left out.
 
-| Limit | Value |
-| --- | --- |
-| Transcript size | 256 MiB. A larger one is listed as unreadable. |
-| One line | 16 MiB. A longer one is skipped without being read into memory, and keeps its line number. |
-| Transcripts per run | The 1,000 most recently active. A run that leaves some unread says `<n> sessions active in the last seven days weren't read: a run reads the 1,000 most recently active within 10 minutes.` (`1 session ... wasn't read` for one), as the last block of the dry run and the first line of `improve review`. `improve review <session>` reads its own session first and outside this limit. |
-| The whole selection | 10 minutes (`IMPROVEMENT_LOOP_SELECT_TIMEOUT`, in seconds), for reading transcripts and asking git. A repo not yet asked when the time runs out counts as one whose command ran out of time, with the `note:` `the selection ran out of time before <repo> was read; its commits weren't read`. |
-| Folders per session | The first 64. |
-| Commit shas, post-mortems and discussions per session | The first 1,000, 100 and 100. |
-| Commits per repo | The newest 1,000 since the earliest session that used it. The `note:` is shown whenever the repo had more, on every session that used it, because a commit can print a date other than the one git sorts by, so no printed date can say that nothing was left out. |
-| One git command | 20 seconds (`IMPROVEMENT_LOOP_SCAN_TIMEOUT`). A repo that reaches it isn't asked again in that run, from any folder of that checkout, and its sessions say so in a `note:`. Each linked worktree is a checkout of its own, so a hanging repo is tried once for each checkout. |
-| One git command's output and memory | 64 MiB of output (stdout and stderr together) and, on Linux, 1 GiB of private memory. A command that passes either is stopped and counts as failed. macOS doesn't enforce the memory limit, so only the output and time limits hold there. |
+- **Transcripts:** 256 MiB a file (a larger one is listed as unreadable), 16 MiB a line (a longer one is skipped), and the 1,000 most recently active a run. A run that leaves some unread says `<n> sessions active in the last seven days weren't read: a run reads the 1,000 most recently active within 10 minutes.` (`1 session ... wasn't read` for one), as the last block of the dry run and the first line of `improve review`. `improve review <session>` reads its own session first, outside this limit.
+- **The whole selection:** 10 minutes (`IMPROVEMENT_LOOP_SELECT_TIMEOUT`, in seconds). A repo not yet asked when the time runs out gets the `note:` `the selection ran out of time before <repo> was read; its commits weren't read`.
+- **Per session:** the first 64 folders, 1,000 commit shas, 100 post-mortems and 100 discussions.
+- **Per repo:** the newest 1,000 commits since the earliest session that used it, with a `note:` on every session that used the repo whenever it had more.
+- **One git command:** 20 seconds (`IMPROVEMENT_LOOP_SCAN_TIMEOUT`), 64 MiB of output and, on Linux, 1 GiB of private memory; macOS doesn't enforce the memory limit. A repo that reaches a limit isn't asked again in that run, and its sessions say so in a `note:`.
 
-A git command that fails or is stopped leaves a `note:` on each session whose verdict or counts needed its answer, and on no other. The notes say what wasn't read, for example:
-
-- `git couldn't read its commits for <repo>; its commits weren't read`
-- `git didn't answer in 20 seconds for <repo>; the files its commits changed weren't read, so a follow-up wasn't checked` (the commits were read, so the session is still listed with their counts)
-- `git couldn't read user.email for <repo>; user.email wasn't read, so your commits there are listed as others'`
-- `git couldn't say which repo <folder> is in; its commits weren't read`
-- `git couldn't say which repo the configured repo <key> is in, so a repo of this session that isn't known to be configured may be it`, or `git didn't answer in 20 seconds in the configured repo <key>, so a repo of this session that isn't known to be configured may be it`. Each session with a repo that isn't known to be configured gets it, with or without commits in that repo, since the repo could be a checkout of the configured one.
-
-A repo with no `user.email` setting has answered, and gets no note.
+A git command that fails or is stopped leaves a `note:` on each session whose verdict or counts needed its answer, such as `git couldn't read its commits for <repo>; its commits weren't read`, `git didn't answer in 20 seconds for <repo>; the files its commits changed weren't read, so a follow-up wasn't checked` or `git couldn't read user.email for <repo>; user.email wasn't read, so your commits there are listed as others'`. A repo with no `user.email` setting has answered, and gets no note.
 
 #### What the dry run misses
 
-- **A commit made with `git -C <path>` from a folder that is gone or isn't in a git repo.** The session has no repo to look in, so it shows `skipped: no git repo found in its folders`. 2 of 38 sessions on one machine did this.
-- **A subagent's commit** whose sha is printed only in the subagent's transcript, with no trailer, is labelled yours, because subagent transcripts give no evidence of who made a commit; they count only for when the session was last active. Such a commit still qualifies the session.
-- **A commit made on a detached `HEAD` that no branch or tag contains.** Only refs are searched, so that a loop branch you checked out, in a worktree or not, doesn't count as your work.
-- **A commit whose author date is in the session's window but whose committer date is before it**, such as an old commit that was rebased, and any commit that is only reachable through one. Git's `--since` compares the committer date and stops there.
+- **A commit made with `git -C <path>` from a folder that is gone or isn't in a git repo.** The session shows `skipped: no git repo found in its folders`.
+- **A subagent's commit** whose sha is printed only in the subagent's transcript, with no trailer, is labelled yours. Such a commit still qualifies the session.
+- **A commit on a detached `HEAD` that no branch or tag contains**, and **a commit whose author date is in the session's window but whose committer date is before it**, such as an old commit that was rebased. Only refs are searched, and git's `--since` compares the committer date.
 - **A fix from the loop that was merged.** Until `improve ship` marks its squash merge with an `Improvement-Loop-Item:` trailer, the merge counts as your commit in that repo.
 
 ### `improve pause` and `improve resume`
@@ -538,9 +443,9 @@ The timer starts reviews for you. It is a systemd user timer that runs `improve 
 - It reviews only sessions you haven't used for two hours, and only those that qualify (see [When reviews start](#when-reviews-start)). A session you become active in while an earlier review runs is left for a later run.
 - It starts at most 2 reviews a run and 10 a day. The day is the system's local calendar day, and every review counts toward it, yours and stopped ones included. Sessions that leave the seven-day window within a day go first, oldest first, then the others, newest first. With more than about ten qualifying sessions a day, one can pass its seven days before the timer reaches it. `improve review` still reviews it, and the dry run lists it as `would review`.
 - It does nothing while you've paused, while another run holds the lock, when its service file doesn't exist (so a timer that systemd still has loaded after `improve timer off` reviews nothing), and for 24 hours after two different sessions' reviews failed in a row.
-- It prints nothing to standard output. Each failure is one line on standard error, `improve review --auto: <what failed>`, which `logs/worker.log` and the journal (`journalctl --user -u improvement-loop`) also hold. It exits 0 when it finished, paused, found a newer state than it knows, had nothing to do or found the lock held, and 1 when a review failed or was stopped, the disk is low, a tool is missing or another step failed. It never asks for input.
+- It prints nothing to standard output. Each failure is one line on standard error, `improve review --auto: <what failed>`, which `logs/worker.log` and the journal (`journalctl --user -u improvement-loop`) also hold. It exits 0 when it finished, paused, found a newer state than it knows, had nothing to do or found the lock held; 1 when a review failed or was stopped, the disk is low, a tool or the sandbox is missing, `config.toml` or another state file doesn't parse, or another step failed; and 2 when the loop isn't installed (no `config.toml`), the platform isn't supported, or the state directory is in a temporary area. It never asks for input.
 
-**Turn it on.** `improve timer on` shows what it will write and asks every time, in a terminal:
+**Turn it on.** `improve timer on` shows the two unit files it will write (`improvement-loop.service` and `improvement-loop.timer` in `~/.config/systemd/user/`, mode 600; the service runs `improve review --auto` at low priority), the consent text and the directory your sessions are read from, and asks every time, in a terminal. The example shortens the unit files:
 
 ```
 $ improve timer on
@@ -549,29 +454,16 @@ improve timer on writes these files:
 /home/you/.config/systemd/user/improvement-loop.service
 [Unit]
 Description=Improvement loop: automatic reviews
-
-[Service]
-Type=oneshot
-ExecStart="/home/you/.local/bin/improve" review --auto
-Environment="PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin"
-Environment="XDG_STATE_HOME=/home/you/.local/state"
-Nice=10
-TimeoutStartSec=4h
-OOMPolicy=continue
+...
 
 /home/you/.config/systemd/user/improvement-loop.timer
 [Unit]
 Description=Improvement loop: every 15 minutes
-
-[Timer]
-OnActiveSec=15min
-OnUnitInactiveSec=15min
-
-[Install]
-WantedBy=timers.target
+...
 
 If you install the timer, every 15 minutes it starts a background Claude session to review each Claude Code session you have left for two hours whose repos got commits, at most 2 each time and 10 a day. Without the timer, reviews run only when you run improve review. Reviews use your tokens. Nothing is pushed until you run improve ship.
 Claude Code sessions are read from /home/you/.claude.
+
 Install the timer? [y/N] y
 Timer on. The first check runs in 15 minutes; improve timer off removes it.
 ```
@@ -586,36 +478,13 @@ Anything but `y` prints `Cancelled; nothing was written.` and exits 0. Running `
 - When the files can't be written, `improve timer on` prints `improve: couldn't write <path>: <error>; nothing was enabled` and exits 1. When `systemctl` fails, it removes the files again, prints `improve: systemctl --user <arguments> failed: <first line of its stderr>; the timer isn't on` and exits 1.
 - It exits 2 and writes nothing when there is no systemd user manager, which on WSL2 prints `This system has no systemd user manager. On WSL, set [boot] systemd=true in /etc/wsl.conf and restart WSL, or run improve review yourself.`; when there is no terminal (`improve: timer on asks you to confirm; run it in a terminal`); when `PATH`, `XDG_STATE_HOME` or the `improve` command's path holds a character a unit file can't hold (`improve: <PATH|XDG_STATE_HOME|the improve command's path> holds a character a unit file can't hold`); and in an agent session. A home directory whose path holds `\`, `"` or `'` can't have the timer, but manual reviews still work.
 
-**Turn it off.** `improve timer off` stops and removes the timer, whether you installed it with `improve timer on` or `install.py --timer`. A review that is running finishes, and no other starts.
-
-```
-$ improve timer off
-Timer off. Reviews now run only when you run improve review.
-```
+**Turn it off.** `improve timer off` stops and removes the timer, whether you installed it with `improve timer on` or `install.py --timer`, and prints `Timer off. Reviews now run only when you run improve review.` A review that is running finishes, and no other starts.
 
 With no timer installed it prints `No timer is installed.`, runs nothing and exits 0. When systemd doesn't answer `disable`, it deletes the files anyway, so nothing can start a review. It exits 0 when nothing is still running. When the manager may still have the timer loaded, it also prints `improve: systemctl --user disable --now improvement-loop.timer failed: <reason>; its files are removed, so it reviews nothing` and exits 1. `improve: couldn't delete <path>: <error>` also exits 1.
 
 ### `improve --json`
 
 Prints the loop's summary as JSON, the same document `status.json` holds in the state directory, and works inside an agent session. It never holds text a review, a transcript, GitHub or a marketplace wrote: only numbers, codes, commit ids, times, paths and repo keys.
-
-```json
-{
-  "schema": 1,
-  "generation": 12,
-  "paused": false,
-  "running": null,
-  "items": [
-    {"id": 7, "label": "approval", "state": "waiting", "reason": "ready-to-ship", "repo": "agent-foo-plugin",
-     "head": "3f2a91c0d4e5b6a7c8d9e0f1a2b3c4d5e6f7a8b9", "protected": false, "github_only": false, "via_agent": false,
-     "sessions": ["0b6c2f1e-5a2b-4a8e-9a43-7b1d2f6c9e10"], "project": "agent-foo-plugin", "date": "2026-12-22",
-     "pr": null}
-  ],
-  "upgrades": [],
-  "finished": [{"session": "0b6c2f1e-5a2b-4a8e-9a43-7b1d2f6c9e10", "items": [7], "at": "2026-12-22T15:30:00Z"}],
-  "warnings": {"unreadable_sessions": 0, "failed_runs": 0, "skipped_repos": 0, "sessions_not_read": 0, "waiting_sessions": 0, "waiting_reason": null, "messages": []}
-}
-```
 
 | Field | Meaning |
 | --- | --- |
@@ -640,12 +509,7 @@ Prints help to standard output and exits 0. `improve -h` and `improve help` do t
 
 `improve ship --help` (or `-h`) explains what ship does, in order, which changes you merge yourself, that it must run in your own terminal, and its exit codes. It never ships.
 
-Any other argument exits 2 with a message that names it:
-
-```
-$ improve sihp
-improve: unknown argument: sihp; run `improve --help` for usage
-```
+Any other argument exits 2 with a message that names it, such as ``improve: unknown argument: sihp; run `improve --help` for usage``.
 
 If the loop isn't installed, `improve` prints `improvement loop not configured; run install.py (see the guide)` to standard error and exits 2. (0.2.81 exited 0, so a script couldn't tell "no items" from "not installed".)
 
@@ -657,8 +521,6 @@ If the loop isn't installed, `improve` prints `improvement loop not configured; 
 | 1 | `improve` couldn't read or write a file in the state directory, for example because of its permissions or a full disk. It prints one line and no traceback. For `ship`, see [ship's exit codes](#ships-exit-codes); for `review`, see [its exit codes](#improve-review). |
 | 2 | Wrong arguments, an unknown item, a command that isn't allowed in an agent session, a missing tool, an unsupported platform, a state directory in a temporary area, the loop not being installed, or state that `improve` can't use (see [Troubleshooting](#troubleshooting)). |
 | 3 | `improve review` or `improve ship` found a review or another ship running. |
-
-`improve` checks, in order: help, the arguments, whether this is an agent session, the platform, the state directory's location, whether the loop is installed, and then the state files. The first problem it finds is the one it reports.
 
 ### `improve ship`
 
@@ -726,55 +588,48 @@ agent-baz-plugin auto-improve/agent-baz-plugin-20261219170000: failed: blocked: 
 
 #### Changes you merge yourself
 
-`improve ship` merges a fix by itself only when every file it changes is of an **allowed kind**, listed below, and none of the manual-merge rules after the table applies. For any other fix, ship opens the pull request, prints its URL and leaves the merge to you. `improve` lists a fix with a file outside the allowed kinds as `waiting: changes files you merge yourself`. One that trips a manual-merge rule lists as `waiting: changes a protected path`. `improve show` prints the exact reason for either, and a reason of the first kind ends with `which doesn't merge by itself`.
+`improve ship` merges a fix by itself only when every file it changes is of an **allowed kind**, listed below, and none of the manual-merge rules after the table applies. For any other fix, ship opens the pull request, prints its URL and leaves the merge to you. `improve` lists a fix with a file outside the allowed kinds as `waiting: changes files you merge yourself`, and one that trips a manual-merge rule as `waiting: changes a protected path`. `improve show` prints the exact reason for either, and a reason of the first kind ends with `which doesn't merge by itself`.
 
 Start a new Claude Code session after `claude plugin update` and before you run `improve ship`. Until a session starts, `improve` still runs the version you had. Versions before 0.3.3 let more fixes merge by themselves.
 
-**The allowed kinds.** A repo is a **plugin** when the commit the fix is based on holds `plugin.json` or `.claude-plugin/plugin.json` as a regular file, and **ordinary** otherwise. Today ship needs a manifest (see [limits today](#limits-today)), so the plugin rows decide. Every row needs the file's status and its mode before and after, as git stores them.
+**The allowed kinds.** A repo is a **plugin** when the commit the fix is based on holds `plugin.json` or `.claude-plugin/plugin.json` as a regular file, and **ordinary** otherwise. Today ship needs a manifest (see [limits today](#limits-today)), so the plugin rows decide.
 
-| Repo kind | What changes | Path | Mode before and after | Also required |
-| --- | --- | --- | --- | --- |
-| Plugin | An existing file is edited | Under `skills/`, `guides/` or `docs/`, ending in `.md` | `100644` and `100644` | The text conditions below |
-| Plugin | An existing file is edited | `plugin.json` or `.claude-plugin/plugin.json` | `100644` or `100755`, the same on both sides | Only the value of `version` differs |
-| Ordinary | An existing file is edited | Under `docs/`, ending in `.md` | `100644` and `100644` | The text conditions below |
-| Plugin or ordinary | A new file is added | Under `tests/`, named `test_*.py` or `*_test.py`, with every character of the path in ASCII | None before, `100644` after | Nothing more |
+| Repo kind | What changes | Path | Also required |
+| --- | --- | --- | --- |
+| Plugin | An existing file is edited | Under `skills/`, `guides/` or `docs/`, ending in `.md`; mode `100644` before and after | The text conditions below |
+| Plugin | An existing file is edited | `plugin.json` or `.claude-plugin/plugin.json`; the same mode on both sides | Only the value of `version` differs |
+| Ordinary | An existing file is edited | Under `docs/`, ending in `.md`; mode `100644` before and after | The text conditions below |
+| Plugin or ordinary | A new file is added | Under `tests/`, named `test_*.py` or `*_test.py`, with every character of the path in ASCII; mode `100644` | Nothing more |
 
-A new test file merges only as a regular file. Git calls `100755` regular too, but a new executable file is a script, so it waits. A new test whose path has a character beyond ASCII waits too, because a file system that treats two spellings of a name as one could let it replace an existing test. Here is how the loop reads the table:
+How the loop reads the table:
 
-- **What it reads.** One list of the files that differ between the commit the fix is based on and the fix's head, with each one's status and modes (`git diff --raw`). Ship rebases first, so for ship the base is the tip of `origin/main`. The one exception is a branch that an earlier ship pushed and that has no pull request yet. Ship checks it against its merge base with `origin/main`, which is the old tip when `origin/main` has moved on. For an `.md` file it also reads both versions as git stores them. It reads nothing from a checked-out file, and your git settings change nothing it reads, the order of the list included. A setting that shows paths relative to a folder doesn't hide a change outside that folder either.
-- **Renames.** Rename detection is off, so a rename is a deletion and an addition, and both wait. A renamed test waits too, and so does a renamed document.
-- **Paths.** A path is compared as git stores it, byte for byte, letter case included: `Docs/a.md`, `docs/a.MD` and `skills/x/README.MD` wait. Its first part must be the folder itself, so `plugins/x/skills/a.md` and `.claude/skills/a.md` wait. Any depth below counts: `skills/x/references/a.md` is allowed. A path that isn't UTF-8, or that has an empty, `.` or `..` part, waits.
-- **Repo kind.** The commit the fix is based on decides the kind, never the fix. A fix that adds a manifest leaves the repo ordinary, and the new file waits. A repo with a `SKILL.md` at the top and no manifest is ordinary too, so its `SKILL.md` waits.
-- **Version bump.** Only the value of `version` may differ, so a change to `name`, `description` or any other key waits, as does a `version` that one side lacks. The loop reads both files strictly as JSON and compares what they mean, so white space and key order don't count. Ship's own version bump is one. Ship checks that the version rises, as before. The reason for another key is `changes <key> in <manifest>`, naming the first such key in code point order.
-- **Anything else waits.** A file that no row matches waits, whatever its status or mode: a deleted file, a file that becomes a link or a submodule, a mode change, a link or a submodule that is added or moved. So do an empty list, a list the loop can't parse, and a manifest that isn't a JSON object on either side. If git can't read the list or an `.md` file, the check doesn't run: ship stops that fix with `could not read <path>` or `could not list the changed files` before any merge, and the next `improve` tries again.
-- **The reason.** It names the first file that fails, in order of path bytes: `adds <path>`, `deletes <path>`, `changes the type of <path>`, `changes the mode of <path>` or `changes <path>`, then `, which doesn't merge by itself`. A path that isn't UTF-8 is shown with its undecodable bytes escaped.
+- **What it reads.** One list of the files that differ between the commit the fix is based on and the fix's head, with each one's status and modes (`git diff --raw`). Ship rebases first, so for ship the base is the tip of `origin/main`. For an `.md` file it also reads both versions as git stores them. It reads nothing from a checked-out file, and your git settings change nothing it reads.
+- **Renames and paths.** Rename detection is off, so a rename is a deletion and an addition, and both wait. A path is compared as git stores it, byte for byte, letter case included: `Docs/a.md`, `docs/a.MD` and `plugins/x/skills/a.md` wait, and so does a path that isn't UTF-8 or has an empty, `.` or `..` part. Any depth below the first folder counts.
+- **Repo kind.** The commit the fix is based on decides the kind, never the fix: a fix that adds a manifest leaves the repo ordinary, and the new file waits.
+- **New tests.** A new executable test file waits, because it is a script. So does a new test whose path has a character beyond ASCII, because a file system that treats two spellings of a name as one could let it replace an existing test.
+- **Version bump.** Only the value of `version` may differ, so a change to `name`, `description` or any other key waits, as does a `version` that one side lacks. Ship's own version bump is one. The reason for another key is `changes <key> in <manifest>`.
+- **Anything else waits.** A file that no row matches waits: a deleted file, a file that becomes a link or a submodule, a mode change. So do an empty list, a list the loop can't parse, and a manifest that isn't a JSON object. If git can't read the list or an `.md` file, ship stops that fix with `could not read <path>` or `could not list the changed files` before any merge, and the next `improve` tries again.
+- **The reason.** It names the first file that fails, in path order: `adds <path>`, `deletes <path>`, `changes the type of <path>`, `changes the mode of <path>` or `changes <path>`, then `, which doesn't merge by itself`.
 
-**The text conditions.** A `SKILL.md` can register hooks, grant tools and run shell commands before Claude sees it. The docs don't say whether other `.md` files are read that way, so the conditions apply to every `.md` row, in both repo kinds. They are checked on the bytes of both versions, in this order, and the first that fails gives the whole reason:
+**The text conditions.** A `SKILL.md` can register hooks, grant tools and run shell commands before Claude sees it, and the docs don't say whether other `.md` files are read that way, so every `.md` row must pass these checks, on the bytes of both versions, in this order. The first that fails gives the reason:
 
-1. **Not a script.** Neither version starts with a number sign and an exclamation mark, the mark of a script. The reason is `changes the script <path>`.
-2. **Readable.** Each version is valid UTF-8, holds no NUL byte (so UTF-16 waits) and isn't in doubt about its frontmatter. The reason is `changes <path> in a form the check can't read`.
-3. **Frontmatter unchanged.** Frontmatter is the block at the very top of a file, from a first line `---` through the next line that is exactly `---`. Both versions have none, or both have it and it is the same bytes, a change of line ends included. A fix to a skill's `description` therefore waits. The reason is `changes frontmatter in <path>`.
-4. **No command that runs on load.** The new version holds neither form that makes Claude Code run a shell command as it loads a file: an exclamation mark right before a backtick, or a fence of three backticks or three tildes followed by an exclamation mark, with any white space between. White space here is every character that Python's `str.isspace()` accepts (spaces, tabs, line breaks, form feeds, a no-break space and the other Unicode spaces), plus U+FEFF, the byte order mark, which JavaScript counts as white space. A zero-width space (U+200B) is not white space. The loop reads the whole file, frontmatter included, and ignores lines, code spans and fences. A command the old version already held still waits, and so does a file that only describes the syntax. The reason is `changes <path> with a command that runs on load`.
+1. **Not a script.** Neither version starts with a number sign and an exclamation mark. The reason is `changes the script <path>`.
+2. **Readable.** Each version is valid UTF-8, holds no NUL byte and has frontmatter the loop can read: none, or a block closed by a line that is exactly `---`. The reason is `changes <path> in a form the check can't read`.
+3. **Frontmatter unchanged.** Frontmatter is the block at the very top of a file, from a first line `---` through the next line that is exactly `---`. Both versions have none, or both have it with the same bytes. A fix to a skill's `description` therefore waits. The reason is `changes frontmatter in <path>`.
+4. **No command that runs on load.** The new version holds neither form that makes Claude Code run a shell command as it loads a file: an exclamation mark right before a backtick, or a fence of three backticks or three tildes followed by an exclamation mark, with any white space between. A command the old version already held still waits, and so does a file that only describes the syntax. The reason is `changes <path> with a command that runs on load`.
 
-A version has no frontmatter when it is empty or starts with a printable ASCII character other than `-`. It is in doubt when it starts with a `-` that isn't a closed frontmatter (`--- ` with a trailing space, `---yaml`, a carriage return after `---`, an opening `---` that is never closed, a list item), with a space, tab or line break, with another control character, or with a byte above 127, such as a byte order mark. It is also in doubt when its frontmatter holds nothing but white space (as defined in condition 4) between the two `---` lines, whether empty or not, because a reader that skips that part could end the frontmatter at a later `---` and take lines a fix added for frontmatter. The loop compares only these bytes. A reader that ends the frontmatter sooner than the loop does is covered, because it reads only bytes the loop compared. A reader that ends it later, for some other reason, is a risk the loop can't rule out. See [Known risks](#known-risks).
+**What else holds a fix back.** A fix of the allowed kinds still waits, as `waiting: changes a protected path`, when one of these rules names it. They give the more specific reason and catch what the allowed kinds can't see inside an allowed file, such as this plugin's own `.md` files. Private text is not one of them: the privacy scan blocks that fix, and `improve` lists it as `blocked: contains private text`.
 
-**What else holds a fix back.** A fix of the allowed kinds still waits, as `waiting: changes a protected path`, when one of the rules below names it. They are the rules the loop had before the allowed kinds, and they give the more specific reason. They also catch what the allowed kinds can't see inside an allowed file: this plugin's own `.md` files, such as the setup skill under `skills/`, an `.md` file that the base manifest registers (an agent under `skills/`, for example), an edit of a file that has a letter-case twin, and a removed `deny` line. Private text is not one of them: the privacy scan blocks that fix, and `improve` lists it as `blocked: contains private text`.
+- The guard hooks `hooks/shell_guard.py`, `hooks/read_gate.py` and `hooks/gate_rules.py`, wherever they sit (`changes guard hook hooks/shell_guard.py`).
+- The loop's own files: `hooks/hooks.json`, `hooks/hook_start.py`, anything under `loop/` and the setup skill (`changes the improvement loop's own file loop/improve.py`).
+- Anything under `hooks/`, or a file named `.mcp.json` or `.lsp.json` (`changes a hook, MCP or LSP registration hooks/record.py`); anything under `agents/` or `codex/agents/` (`changes an agent definition agents/reviewer.md`).
+- A deleted test file, a test file whose type changes, or a test file or a file the tests need renamed or moved to where the tests may no longer find or run it, such as to another directory or to a name that `python -m unittest discover` skips (`deletes test file tests/test_gate.py`, `renames test file ... where the tests may no longer find or run it`).
+- A file that the base manifest registers under `hooks`, `mcpServers` or `lspServers`, including one that a registered command names after the plugin root, in any spelling of `${CLAUDE_PLUGIN_ROOT}`. The loop reads such references generously, since a match only means a manual merge, but a relative path after a change of directory isn't followed (`changes <path>, which the base manifest registers`).
+- A change in the parsed value of any `plugin.json` or `.claude-plugin/plugin.json` key other than `name`, `version`, `description`, `author`, `homepage`, `repository`, `license` and `keywords` (`changes hooks in plugin.json, which can add something Claude Code loads or runs`), and a manifest that isn't a regular file or doesn't parse as a JSON object.
+- A changed path that names a manifest, or that differs from another path of `origin/main` or of the branch only in letter case, such as `.claude/Settings.json` beside `.claude/settings.json`: a case-insensitive file system treats the two as one.
+- A removed line that contains `deny`, or a JSON `deny` value that loses an entry, is deleted, is renamed or no longer parses (`removes a deny line: ...`, `weakens a deny rule in <file>`).
 
-| Rule | Example reason |
-| --- | --- |
-| Any change to the guard hooks `hooks/shell_guard.py`, `hooks/read_gate.py` or `hooks/gate_rules.py`, wherever they sit | `changes guard hook hooks/shell_guard.py` |
-| The loop's own files: `hooks/hooks.json`, `hooks/hook_end.py`, `hooks/hook_start.py`, anything under `loop/`, and the setup skill (under `claude/skills/improvement-loop-setup/`, or its former place `skills/improvement-loop-setup/`). A rename out of either place counts too. | `changes the improvement loop's own file loop/improve.py` |
-| Anything under `hooks/`, or a file named `.mcp.json` or `.lsp.json` | `changes a hook, MCP or LSP registration hooks/record.py` |
-| Anything under `agents/` or `codex/agents/` | `changes an agent definition agents/reviewer.md` |
-| A deleted test file, a test file whose type changes (a link put in its place), or a test file, or a file the tests need, renamed or moved to where the tests may no longer find or run it, such as `tests/test_gate.py` to `checks/gate_old.py` or to `tests/helper.py`. Every renamed test file must land, in its own directory, on a name that `python -m unittest discover` imports, whatever its old name was, so `tests/helper.py` can't become `tests/util.py`, since a test may import the helper under its old name. An `__init__.py` under `tests/` may only keep its name and directory: renaming or moving `tests/sub/__init__.py` needs a manual merge, because discovery enters no directory without one. No test file may be renamed to an `__init__.py` either, such as `tests/test_gate.py` to `tests/__init__.py`, because discovery runs no test of it and the tests in the file stop running. Any other move needs a manual merge too: to another directory, even `tests/old/test_gate.py` or `docs/tests/test_gate.py`, or to a name discovery skips, such as `tests/test_gate-old.py` (a hyphen) or one that doesn't start with `test` or end with `_test.py`. | `deletes test file tests/test_gate.py`, `changes the type of test file tests/test_gate.py`, `renames test file tests/test_gate.py to checks/gate_old.py, where the tests may no longer find or run it` |
-| A file that the base manifest registers under `hooks`, `mcpServers` or `lspServers`. A command that names a file after the plugin root counts, in any spelling: `${CLAUDE_PLUGIN_ROOT}` or `$CLAUDE_PLUGIN_ROOT`. The loop doesn't cut the string into paths. For each changed path, and each directory above it, it looks for the plugin root followed by that path in every string the base manifest registers. Quotes and backslashes are removed from the string and from the changed path, so a file whose own name holds a quote or a backslash is found too, and `//` and `/./` are resolved. A `/../` is resolved one at a time, and the string is searched before the first and after each, because resolving can join two arguments and erase a path that was there, as in `${CLAUDE_PLUGIN_ROOT}/scripts/guard.sh ../../lib/x`. A string with more than sixteen is searched after each of its first sixteen and once more with up to sixteen nested levels resolved. Only the next character has to end the name, so a space in the path, quotes in any nesting, or a `:`, `,`, `;`, `=` or `&&` beside it hide nothing, as in `bash -c "\"${CLAUDE_PLUGIN_ROOT}/my scripts/guard.sh\""` or `--config=${CLAUDE_PLUGIN_ROOT}/x`. A string that names only the plugin root protects nothing more. A match only means a manual merge, so the loop reads such a reference generously. A relative path after a change of directory isn't followed: with `cd ${CLAUDE_PLUGIN_ROOT}/servers/api && node ../../dist/index.js` registered, everything in `servers/api/` is protected but `dist/index.js` isn't. 0.2.81 misses it too. | `changes <path>, which the base manifest registers` |
-| A change in the parsed value of any key of `plugin.json` or `.claude-plugin/plugin.json` other than `name`, `version`, `description`, `author`, `homepage`, `repository`, `license` and `keywords`, such as `hooks`, `agents`, `mcpServers` or `lspServers`. The loop compares what the manifest means at `origin/main` and at the branch, not how its lines read, so an escaped key name or a reordered object changes nothing. | `changes hooks in plugin.json, which can add something Claude Code loads or runs` |
-| A manifest that is not a regular file, or that doesn't parse as a JSON object (an unfinished file, a key named twice, nesting too deep to read, `NaN` or `Infinity`, text that isn't UTF-8, or anything before the text but JSON's own white space, such as a byte order mark or a no-break space) | `plugin.json is not a regular file`, `plugin.json does not parse as a JSON object, so its changes can't be checked` |
-| A changed path that is a manifest's, or the `.claude-plugin` directory's, in another letter case, such as `.claude-plugin/Plugin.json`, `Plugin.JSON` or a link named `.Claude-Plugin`, whatever it holds: a case-insensitive file system treats it as the manifest | `changes .claude-plugin/Plugin.json, which names a manifest in another letter case` |
-| A changed path that, or whose directory, differs from another path or directory of `origin/main` or of the branch only in letter case, such as `.claude/Settings.json` beside `.claude/settings.json`, `Docs/other.md` beside `docs/guide.md`, or `DOCS` beside the `docs/` directory: a case-insensitive file system treats the two as one, so the change could replace the other's content, whatever it holds. Editing or deleting a file counts too when `origin/main` already holds it beside its twin, such as `.claude/Settings.json` beside `.claude/settings.json`, because a case-insensitive checkout holds only one of the two. A directory twin that both `origin/main` and the branch hold needs nothing, or every edit below it would: `docs/one.md` beside `Docs/two.md` doesn't make an edit of `docs/one.md` a manual merge. | `changes .claude/Settings.json, which differs from .claude/settings.json only in letter case` |
-| A removed line that contains `deny`, in any file, including one git would call binary, or a JSON `deny` value that loses an entry. A JSON file that holds a `deny` value counts as weakened when the branch deletes it, renames it (nothing reads a settings file under another name), or replaces it with a file that doesn't parse. A changed JSON file that doesn't parse at `origin/main` (a key named twice, a comment, `NaN`, text that isn't UTF-8) can't be compared, so it counts when its text mentions `deny` at all, also with a NUL between the letters, as UTF-16 text has. | `removes a deny line: ...`, `weakens a deny rule in <file>` |
-
-Renames are detected, so moving a protected file away still counts as changing it, and both sides of a rename are checked against every rule above. A path is compared whatever its letter case (`Hooks/hooks.json`, `.MCP.json` and `.GitHub/` count like the lower-case names, since a case-insensitive file system treats them alike). A changed path that is a protected directory, or a parent of one, also counts: a symbolic link, a submodule or a file put in the place of `hooks/`, `agents/`, `codex/agents/` (or `codex/`), `loop/`, a setup skill's directory (or `claude/skills/` or `claude/`) or a path the base manifest registers replaces everything under it. For `.github/`, which blocks instead of needing a manual merge, the same rules apply. The loop reads each changed path from NUL-separated git output and strips nothing from it, so a name that starts or ends with a space, or holds a tab or a newline, is checked exactly as git stores it, and your `core.quotePath` setting changes nothing. A diff is read by its structure and split at newlines only, so a changed line that starts with `--` or holds an unusual line separator can't pass for a header or hide a line. JSON in these checks is read strictly, as the file's exact bytes: a reader more lenient than the one that uses the file would see rules the other doesn't. A branch you merge yourself still gets its tests run and its version checked before ship pushes it, except one with a linked manifest, which ship refuses.
+Both sides of a rename are checked against every rule, and a path is compared whatever its letter case. A symbolic link, a submodule or a file put in the place of a protected directory counts as a change to everything under it. The loop reads each changed path from NUL-separated git output and strips nothing from it, reads a diff by its structure and JSON strictly, as the file's exact bytes. A branch you merge yourself still gets its tests run and its version checked before ship pushes it, except one with a linked manifest, which ship refuses.
 
 #### Ship's exit codes
 
@@ -791,14 +646,12 @@ Renames are detected, so moving a protected file away still counts as changing i
 
 ### Review a branch before you ship it
 
-`improve ship` merges any fix of the allowed kinds that no manual-merge rule flags, with no human review. Read what the loop prepared first. `improve show <id>` prints the change and its diff. To read it with git instead, run these in your own checkout; `<repo>` and `<suffix>` are as in the discard command above.
+`improve ship` merges any fix of the allowed kinds that no manual-merge rule flags, with no human review. Read what the loop prepared first: `improve show <id>` prints the change and its diff, with the review's summary and its own test result. To read it with git, run these in your own checkout (`<repo>` and `<suffix>` are as in the discard command above). The matching note in `notes.jsonl` explains why the loop made the change.
 
 ```sh
 git -C <your checkout> diff refs/remotes/origin/main...refs/improvement-loop/quarantine/<repo>/<suffix>
 git -C <your checkout> log refs/remotes/origin/main..refs/improvement-loop/quarantine/<repo>/<suffix>
 ```
-
-`improve show` prints the review's summary and its own test result. The matching note in `notes.jsonl` explains why the loop made the change, and records the same test result in its `tests` field.
 
 ## What you can turn on, off or change
 
@@ -865,11 +718,7 @@ The installer and every `improve` command that writes `config.toml` load it, cha
 | `TMPDIR` | Installer, `improve` | Counts as a temporary area the state directory can't be in. |
 | `SSH_AUTH_SOCK` | `improve review`, `improve ship` | Removed from the headless session and from ship's sandboxed tests. No review step uses it: a clone is made from your checkout, and a review contacts no remote. `improve ship`'s own `git` commands inherit it, as they inherit your other credentials. |
 
-Every loop process (`improve`, the installer and the `SessionStart` hook) drops the `GIT_*` variables a user doesn't need before it starts anything, keeping `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`, `GIT_ASKPASS`, `GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM` and the author and committer names and addresses. So an exported `GIT_DIR` or `GIT_CONFIG` can't make a clone step change another repository.
-
-The loop sets two variables itself. `IMPROVEMENT_LOOP_WORKER=1` marks the headless session, so the hooks do nothing there. `IMPROVEMENT_LOOP_SHIP_SANDBOX=1` marks a branch's tests under ship. The test suite uses a third, `IMPROVEMENT_LOOP_ALLOW_TEMP_STATE=1`, to keep state in a temporary directory. It turns off a safety check, so don't set it yourself.
-
-Every git command the loop runs, in a review, in `improve` and in ship, also gets `GIT_NO_REPLACE_OBJECTS=1`, so a replace ref can't show a commit as another. Your own programs, and the tests that ship runs, don't get it. Only the loop's fetch from a review's clone also sets `GIT_NO_LAZY_FETCH=1`, on the clone's side: a clone that lacks an object never fetches it from its own remote, which could run a program the agent configured there. Your checkout, a partial clone included, keeps git's behavior and fetches what it needs. A git older than 2.45 doesn't know that variable.
+Every loop process (`improve`, the installer and the `SessionStart` hook) drops the `GIT_*` variables a user doesn't need before it starts anything, keeping `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`, `GIT_ASKPASS`, `GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM` and the author and committer names and addresses, so an exported `GIT_DIR` or `GIT_CONFIG` can't make a clone step change another repository. The loop sets `IMPROVEMENT_LOOP_WORKER=1` in the headless session, so the hooks do nothing there, and `IMPROVEMENT_LOOP_SHIP_SANDBOX=1` for a branch's tests under ship. The test suite uses `IMPROVEMENT_LOOP_ALLOW_TEMP_STATE=1` to keep state in a temporary directory; it turns off a safety check, so don't set it yourself. Every git command the loop runs also gets `GIT_NO_REPLACE_OBJECTS=1`, so a replace ref can't show a commit as another, and a review's fetch from a clone sets `GIT_NO_LAZY_FETCH=1` on the clone's side (a git older than 2.45 doesn't know that variable).
 
 ## When reviews start
 
@@ -899,11 +748,9 @@ It counts the listed approvals (as `fix needs your OK`), findings and questions,
 
 The hook doesn't run git or read a transcript. It reads `status.json`, which every `improve` command and every review updates, so its counts are as of the last update. When `config.toml` exists but `status.json` doesn't, for example just after an upgrade, the hook prints `run improve to see the loop's items`. Running `improve` once writes the file. If the `python3` that runs the hook is older than 3.11, the hook can't load the loop and warns you.
 
-**Plugin folder.** The hook records where the plugin is installed in `plugin_root`, so the `improve` command finds it. It takes the folder from its own file's location, never from `CLAUDE_PLUGIN_ROOT`, which a repo's settings might set. It rewrites `plugin_root` only when it's missing, when the folder it names is gone, or when the plugin in the hook's own folder has a higher version than the one recorded, and only for a folder inside `plugins/` in the Claude directory the installer recorded in `claude_dir`. An install made before 0.5.0 has no `claude_dir`, so until you run the installer again the hook uses the session's `CLAUDE_CONFIG_DIR` or `~/.claude`. So a session that started before an upgrade, or one run with `--plugin-dir`, can't point `improve` at other code. The installer sets `plugin_root` directly. After a plugin update, `improve` keeps running the version you had until a session of the new version starts or you run the installer.
+**Plugin folder.** The hook records where the plugin is installed in `plugin_root`, so the `improve` command finds it. It takes the folder from its own file's location, never from `CLAUDE_PLUGIN_ROOT`, which a repo's settings might set, and rewrites `plugin_root` only when it's missing, when the folder it names is gone, or when the plugin in the hook's own folder has a higher version than the one recorded, and only for a folder inside `plugins/` in the Claude directory the installer recorded in `claude_dir`. An install made before 0.5.0 has no `claude_dir`, so until you run the installer again the hook uses the session's `CLAUDE_CONFIG_DIR` or `~/.claude`. After a plugin update, `improve` keeps running the version you had until a session of the new version starts or you run the installer.
 
-**Claude directory.** The installer writes `claude_dir`: its own `CLAUDE_CONFIG_DIR` when that is an absolute path of one line, else an empty line, which means `~/.claude`. Only the installer writes it, and it is the one directory the loop trusts: reviews read your transcripts from it, and every `claude` the loop starts runs with it. The hook doesn't follow its own session's directory, because a repo's settings might set it. It only compares that session's directory with the loop's, and says so when they differ. The loop never switches by itself.
-
-**If your Claude directory isn't `~/.claude`.** An install made before 0.5.0 has no `claude_dir`, so reviews use `~/.claude`. If your sessions live somewhere else through `CLAUDE_CONFIG_DIR`, the hook prints the message above in each of those sessions, and none of them is reviewed until you ask Claude, in a session that uses that directory, to set up the improvement loop again. `improve review` then reviews them, within their seven days.
+**Claude directory.** The installer writes `claude_dir`: its own `CLAUDE_CONFIG_DIR` when that is an absolute path of one line, else an empty line, which means `~/.claude`. It is the one directory the loop trusts: reviews read your transcripts from it, and every `claude` the loop starts runs with it. The hook doesn't follow its own session's directory, because a repo's settings might set it; it only compares that session's directory with the loop's, and says so when they differ. If your sessions live somewhere else through `CLAUDE_CONFIG_DIR`, and you installed before 0.5.0, none of them is reviewed until you ask Claude, in a session that uses that directory, to set up the improvement loop again; `improve review` then reviews them, within their seven days.
 
 ## Token use and the time limit
 
@@ -934,11 +781,11 @@ The prompt adds rules the sandbox can't enforce, and you should treat them as in
 
 ### What a review does around the session
 
-- **Before.** It opens the run's log, creates a fresh run directory and clones each configured repo into it from your checkout at its `origin/main`, never from GitHub, so it needs no network and no SSH agent. [`improve review`](#improve-review) describes the clone. Each clone gets the `user.name` and `user.email` that git reports for your checkout. A partial clone's missing objects aren't fetched, and submodules aren't. It holds no branch an earlier run prepared. A repo whose clone fails, with no `origin/main` included, is logged in `logs/worker.log` as `skipping <path>: <reason>` and left out of this review. A repo without an identity is left out as well. It records the start in `starts.jsonl` just before `claude` starts.
-- **After.** It kills the session's process group and checks the session's note. It then applies the note and, last, appends it to `notes.jsonl`. The apply imports only the branch the note names, into the checkout the note's `target` names: it fetches the branch into a hidden staging ref (only a branch the note names, with a plain ASCII name that starts with `auto-improve/<repo key>-`; no other branch of the clone is fetched). The fetch doesn't check the objects it receives (git's `fetch.fsckObjects`): in a partial clone that check fails and the fix is lost. It turns the check off itself, so your own `fetch.fsckObjects` or `transfer.fsckObjects` can't turn it on. Ship's rebase refuses a malformed tree. The fetch runs in a process group of its own with a time limit (`IMPROVEMENT_LOOP_IMPORT_TIMEOUT`), since the agent controls the clone's files and a named pipe in place of `.git/HEAD` would otherwise make git wait for ever. When the limit passes, everything the fetch started is killed, the other repos are still imported, and the note counts as one that couldn't be applied (see the next point). The loop then runs the privacy, `.github/` and manual-merge checks on it, and moves it to its quarantine ref in the same step that records the item, so a listing never sees a ref without its item. Any other branch in the clones, and a branch the note names wrongly, is discarded. It then appends the note and deletes the run directory. A valid note is applied whatever `claude`'s exit status was, and also when the hour ran out.
-- **When the note can't be applied.** Something may break between the note and the items: `config.toml` or `published.json` stops parsing, the state directory can't be written. The loop logs the traceback in `logs/worker.log` and adds `unapplied` (the error's class and first line) to the note, which it still appends. `improve review` prints `failed: its note couldn't be applied; ...`. The session counts as reviewed for that work and as a failed run, so it isn't reviewed again for it. The loop also keeps the branch the note names, if the branch passes the rules that need no state, as a quarantine ref (never replacing one that exists, and never for a name that has an entry in `published.json`). The next `improve` lists it as `prepared outside the item list`; the finding's text stays in `notes.jsonl`. A run stopped or killed after the apply and before the append leaves no note, so the session counts one try and is reviewed again. Its items stay, and the new review gets them as `open_items`, so it can join them; at worst an item appears twice. A note that can't be appended ends the run, and the next review of the session starts again.
-- **When a review fails for another reason.** Whatever goes wrong while a review runs, such as an unwritable log or a run directory it can't make, is logged with its traceback, and the session gets a `failed` note with the cause `couldn't run the review: <error>`. The next session is reviewed, so one failed session never holds up the ones behind it. A run directory it can't remove is logged and left, and no later review uses it: the next review of the same session gets a fresh name. A `runs/` that is a link to a directory is never emptied. The loop restores permissions the session took away, follows no link out of the directory and works through the tree one level at a time, so a read-only or very deep tree is removed. It stops after three passes or ten minutes, so a process that keeps writing there can't keep it busy.
-- **Never.** A review never pushes and never calls a GitHub write API. The `SessionStart` hook runs no git. A review runs git in a run directory only to make its clone and to read the branches the note names, under the settings described above.
+- **Before.** It opens the run's log, creates a fresh run directory and clones each configured repo into it from your checkout at its `origin/main`, never from GitHub, so it needs no network and no SSH agent. [`improve review`](#improve-review) describes the clone. Each clone gets the `user.name` and `user.email` that git reports for your checkout, and a repo without an identity is left out. It holds no branch an earlier run prepared.
+- **After.** It kills the session's process group, checks the session's note, applies it and, last, appends it to `notes.jsonl`. The apply fetches only the branch the note names (a plain ASCII name that starts with `auto-improve/<repo key>-`) into a hidden staging ref of the checkout the note's `target` names, with `fetch.fsckObjects` and `transfer.fsckObjects` turned off, because that check fails in a partial clone and would lose the fix; ship's rebase refuses a malformed tree. The fetch runs in a process group of its own with a time limit (`IMPROVEMENT_LOOP_IMPORT_TIMEOUT`), since the agent controls the clone's files and a named pipe in place of `.git/HEAD` would otherwise make git wait for ever. When the limit passes, everything it started is killed, the other repos are still imported, and the note counts as one that couldn't be applied. The loop then runs the privacy, `.github/` and manual-merge checks on the branch and moves it to its quarantine ref in the same step that records the item, so a listing never sees a ref without its item. Any other branch in the clones is discarded.
+- **When the note can't be applied.** Something may break between the note and the items: `config.toml` or `published.json` stops parsing, or the state directory can't be written. The loop logs the traceback in `logs/worker.log` and adds `unapplied` (the error's class and first line) to the note, which it still appends. `improve review` prints `failed: its note couldn't be applied; ...`. The session counts as reviewed for that work and as a failed run, so it isn't reviewed again for it. The loop also keeps the branch the note names, if it passes the rules that need no state, as a quarantine ref that the next `improve` lists as `prepared outside the item list`; the finding's text stays in `notes.jsonl`. A run stopped or killed after the apply and before the append leaves no note, so the session counts one try and is reviewed again, and the new review gets the items it made as `open_items`; at worst an item appears twice.
+- **When a review fails for another reason.** Whatever goes wrong while a review runs, such as an unwritable log or a run directory it can't make, is logged with its traceback, and the session gets a `failed` note with the cause `couldn't run the review: <error>`. The next session is still reviewed. A run directory that can't be removed is logged and left, and no later review uses it. A `runs/` that is a link to a directory is never emptied.
+- **Never.** A review never pushes and never calls a GitHub write API. The `SessionStart` hook runs no git. A review runs git in a run directory only to make its clone and to read the branches the note names.
 
 ### How the fix is written
 
@@ -955,7 +802,6 @@ The state directory holds everything the loop remembers. Its location is describ
 | Path in the state directory | What it holds | Safe to edit or delete? |
 | --- | --- | --- |
 | `config.toml` | Repos, marketplace, `installed_at`, a `[repo]` table for each repo and an optional `model`. See [config.toml](#configtoml). | Edit it, keeping it valid; comments don't survive the next rewrite. Deleting it turns the loop off. |
-| `claude_config_dir` | What 0.4.1's hook saw: the Claude directory of its last session, or an empty line. Nothing reads or writes it now. | Safe to delete. |
 | `claude_dir` | The Claude directory the installer saw. Reviews read sessions from it and start `claude` with it. | Leave it. Run the installer again to change it. |
 | `starts.jsonl` | One line for each review that started: the session, the run's start time and the time of the start. It gives the timer's count of today's reviews and the session's failed tries, and grows by a short line a review. | Safe to delete: the day's count starts again, and a review that left no note stops counting as a try. |
 | `paused` | Present while automatic reviews are paused: when, and from where. Anything at this path means paused. | Run `improve resume` instead. Deleting it resumes too. |
@@ -964,7 +810,6 @@ The state directory holds everything the loop remembers. Its location is describ
 | `state.json` | Every item, the number the next one gets and `last_run`, what the last automatic or whole-list review found. Written only when something changes, by `improve` and the reviews. | Leave it. Deleting it loses the item list, your dismissals and replies; the next command makes an item for each prepared fix still in your checkouts. If it doesn't parse, or an item has the wrong shape (no `state`, a list where text belongs), `improve` exits 2 and names it without overwriting it: move it away to rebuild the list. A next number at or below an existing item's is raised, so an edit never overwrites an item. |
 | `status.json` | The summary that `improve --json` prints and the `SessionStart` hook reads. Written in the same step as each change to `state.json`. | Safe to delete. The next `improve` command writes it again. Until then the hook prints `run improve to see the loop's items`. |
 | `queue` | An empty file. 0.4.1 kept a folder of this name, `queue/`, with the finished sessions it would review. 0.5.0 replaces the folder with an empty file at each session start and install, so that the hook of an older session starts nothing. | Leave it. Without it, a session still running 0.4.1 can queue sessions and start reviews. |
-
 | `runs/<session id>/` | A review in progress: the clones, worktrees and the note. The run deletes it afterwards. One it can't delete is logged in `logs/worker.log` and left, and a later review of the session gets another name, `<session id>-<random suffix>`. An ordinary `runs/` is emptied at each start. If `runs/` is a link to a directory, such as one on another disk, the loop uses it and never empties it, since it may hold files the loop never made: it removes only the run directory it just made there, which is always a new one, so a file or directory already named like the session is left alone and the run gets a `<session id>-<random suffix>` name. What a crashed run left there stays until you remove it. | Leave it while a review runs. It's safe to delete afterwards; if a permission stops you, run `chmod -R u+rwX` on it first. |
 | `logs/` | `worker.log`, one `<session id>.log` per review, and the `hook_end.log` that 0.4.1 may have left. A log that passes 1 MiB is renamed to `<name>.1` at the start of the next run, and run logs, a leftover `hook_end.log` included, are deleted after 14 days. Only the loop's own files are rotated or deleted, and never through a link: when `logs/` is a link, nothing in it is. | Safe to delete when no review is running. The next run recreates the folder. |
 | `notes.jsonl` | One note per review. See [Findings without a prepared fix](#findings-without-a-prepared-fix). | Delete if you want a clean slate. The loop uses it to spot recurring causes, so deleting it removes that evidence. Don't edit lines. |
@@ -986,12 +831,6 @@ A prepared fix lives in your own checkout as a **quarantine ref**: a git ref nam
 
 ```sh
 git -C <your checkout> for-each-ref refs/improvement-loop/quarantine/
-```
-
-The output looks like this:
-
-```
-3f9c1e2a7b5d4c6e8f0a1b2c3d4e5f6a7b8c9d0e commit	refs/improvement-loop/quarantine/agent-foo-plugin/agent-foo-plugin-20261222153012
 ```
 
 `improve dismiss` deletes a dismissed fix's ref. Ship removes a ref after the branch's pull request merges, unless the ref holds later commits, which it keeps. When a pull request closes without a merge, ship removes the ref even if it holds later commits. You can remove one yourself to [discard a blocked fix](#improve).
@@ -1019,32 +858,14 @@ jq -r 'select(.verdict == "note-only") | .at as $at | .session as $session | (.f
   "${XDG_STATE_HOME:-$HOME/.local/state}/improvement-loop/notes.jsonl"
 ```
 
-An example of what it prints:
+Each line of `notes.jsonl` is one JSON object. Its fields:
 
-```
-2026-12-21T10:00:00.123456+00:00  3c1f0d0e-5a2b-4a8e-9a43-7b1d2f6c9e10
-  cause:  The review step was skipped twice in one session
-  source: skills/code-review/SKILL.md
-  repo:   /home/you/src/agent-foo-plugin
-```
-
-Each line of `notes.jsonl` is one JSON object with these fields:
-
-| Field | Meaning |
-| --- | --- |
-| `session` | The Claude Code session id. |
-| `verdict` | `clean`, `note-only`, `changed` or `failed`. |
-| `findings` | Up to five objects `{same_as, target, source, cause, branch, question}`, one for each problem: the fields below, each of one finding, and `same_as`, the number of an item that is the same problem, which the finding then joins. A `clean` note has none. |
-| `cause` | The generic cause, or `none` for a clean session. A `note-only` cause often ends with `; not changed: <reason>`. A `failed` note's cause says what went wrong. |
-| `source` | The file the cause traces to, or null. |
-| `target` | The repo changed or proposed, or null. The loop imports the branch into this repo. |
-| `branch` | The branch of the fix, or null unless the verdict is `changed`. The loop imports only this branch. |
-| `tests` | The last test result before the commit or discard: `passed`, `failed: ...` or `not run: ...`. Null unless a change was made or tried. |
-| `at`, `run_started` | UTC times the loop set. |
-| `run` | What kind of run wrote the note: `review` or `follow-up`. Notes from 0.2.81 don't have it. |
-| `reviewed_through` | The time of the last `user` or `assistant` line of the transcript the review read. A later review reads from there. A `failed` note has none. |
-| `commits` | The commits the review was given, each `{sha, repo, by}`, with `by` the model, you (`user`) or other people (`other`). A later review isn't given them again. A `failed` note has none. |
-| `unapplied` | Present when the note couldn't be applied: the error's class and first line. The note still counts as reviewed, and as a failed run. |
+- `session` and `verdict` (`clean`, `note-only`, `changed` or `failed`); `at` and `run_started`, UTC times the loop set; `run`, `review` or `follow-up` (notes from 0.2.81 lack it).
+- `findings`: up to five objects `{same_as, target, source, cause, branch, question}`, one for each problem. `same_as` is the number of an item that is the same problem, which the finding then joins. A `clean` note has none.
+- `cause`: the generic cause, or `none` for a clean session. A `note-only` cause often ends with `; not changed: <reason>`, and a `failed` note's cause says what went wrong. `source` is the file the cause traces to, or null. `target` is the repo changed or proposed, into which the loop imports the branch, or null. `branch` is the fix's branch, or null unless the verdict is `changed`.
+- `tests`: the last test result before the commit or discard, `passed`, `failed: ...` or `not run: ...`; null unless a change was made or tried.
+- `reviewed_through`: the time of the last `user` or `assistant` line the review read, from which a later review reads. `commits`: the commits the review was given, each `{sha, repo, by}`, with `by` the model, you (`user`) or other people (`other`); a later review isn't given them again. A `failed` note has neither.
+- `unapplied`: present when the note couldn't be applied, the error's class and first line. The note still counts as reviewed, and as a failed run.
 
 To count the verdicts, run `jq -r .verdict "${XDG_STATE_HOME:-$HOME/.local/state}/improvement-loop/notes.jsonl" | sort | uniq -c`.
 
@@ -1087,7 +908,8 @@ Ship runs a branch's tests on your machine, so it wraps them in an OS sandbox. T
 
 Ship checks that the sandbox can run the test interpreter and `git` before any test.
 
-Ship resolves the worktree, temporary directory and home once, before any branch code runs, and notes which directories they are. The two test runs share them, and the first run's tests can write there, so before the second run ship checks that none of the three has become a link or another directory. If one has, it starts no further tests and reports `failed: the tests replaced the sandbox directory <path>; no further tests were run`. Both test commands are built before the first run, from those resolved paths, and nothing is resolved again, so a process the tests leave behind can't redirect the second run to another directory. Afterwards ship runs no git on any of these directories, since the tests may have replaced one with a link and git would act on the link's target. It deletes the run's directory itself, then lets git drop the worktree's stale entry. The deletion restores the permissions the tests took away, through each open directory and never through a path, follows no link, and goes through a tree one level at a time, so a read-only or very deep tree is removed. It stops after three passes or ten minutes. When files stay behind anyway, ship renames its run directory inside `ship-tmp/` to `left-behind-<hex>`. The tests can write neither the run directory nor its name, so the path git recorded is gone, whatever they did to the worktree, and the entry drops: the branch is freed and the next ship isn't refused with `already used by worktree`. The next ship tries to remove the leftovers again; to do it yourself, run `chmod -R u+rwX` on them first. A worktree of an earlier run that is still registered there is removed the same way when its branch is cleaned up, with no `git worktree remove` on it.
+Ship resolves the worktree, temporary directory and home once, before any branch code runs, and the two test runs share them. Before the second run it checks that none of the three has become a link or another directory; if one has, it starts no further tests and reports `failed: the tests replaced the sandbox directory <path>; no further tests were run`. Afterwards it runs no git on those directories, since the tests may have replaced one with a link, and deletes the run's directory itself, restoring permissions the tests took away, following no link and working through the tree one level at a time (three passes or ten minutes at most). When files stay behind anyway, it renames its run directory inside `ship-tmp/` to `left-behind-<hex>`, so the branch is freed and the next ship isn't refused with `already used by worktree`. The next ship tries to remove the leftovers again; to do it yourself, run `chmod -R u+rwX` on them first.
+
 
 ### Known risks
 
@@ -1099,15 +921,12 @@ Ship resolves the worktree, temporary directory and home once, before any branch
 - **The transcript is untrusted input.** It holds tool output, such as web pages and pasted text, that anyone could have written. The prompt tells the session to treat it as evidence only, but that is an instruction to a model. The sandbox, the deny rules, the privacy scan, the manual-merge rules and your own review are what limit the damage.
 - **The review session can read widely.** The loop denies only the credential paths listed under [What a review may read, write and never do](#what-a-review-may-read-write-and-never-do), so assume it can read anything else your account can. Something it read could end up in a note or a commit. The privacy scan catches only the patterns above.
 - **The headless session's tests are advisory.** Its sandbox breaks some test suites. Only ship's sandboxed run gates a merge, and passing tests don't prove a fix is good.
-- **Linux sandbox gaps.** In the ship test sandbox, unix sockets under the visible system directories, such as `/etc` or `/opt`, stay reachable. A host with a masked `/proc`, such as a container, can't run the tests at all, so ship exits 2 there.
-- **macOS credential paths.** The profile's denials match canonical paths, so a symlinked `~/.ssh` isn't covered. With no network access, the impact is low.
-- **Reviews use the last fetched `origin/main`.** A fix can conflict with newer commits, which `improve ship` finds when it rebases, and a finding can describe code that GitHub already changed. A private repo works like any other: its files reach the model when the review reads them, as in any Claude Code session. A checkout that is a partial clone and lacks an object its `origin/*` refs reach, or one with no `origin/main`, is left out of the review.
+- **Linux and macOS sandbox gaps.** In the ship test sandbox on Linux, unix sockets under the visible system directories, such as `/etc` or `/opt`, stay reachable, and a host with a masked `/proc`, such as a container, can't run the tests at all, so ship exits 2 there. On macOS the profile's denials match canonical paths, so a symlinked `~/.ssh` isn't covered; with no network access, the impact is low.
+- **A private repo's files reach the model** when the review reads them, as in any Claude Code session. A fix built on the last fetched `origin/main` can conflict with newer commits, which `improve ship` finds when it rebases.
 - **The timer reviews with nobody present.** It uses your Claude login and tokens whenever it runs, at most 2 reviews each time and 10 a day. Run logs hold the agent's output for 14 days in the state directory.
-- **A stopped or killed review's work is lost.** A note the agent had written isn't applied, and the review counts as one of the session's two tries.
 - **A run clone holds only the pointer files of files a repo keeps in Git LFS,** because no filter runs there.
 - **Item text comes from reviews, which read untrusted transcripts.** `improve` strips control characters, bidirectional characters, every character that Unicode lists as displaying nothing (the zero-width characters, the soft hyphen, the variation selectors, the byte order mark and the tag characters among them) and lone surrogates from everything it prints that a review, git, GitHub or a marketplace wrote, except the diff of `improve show`, which prints them in visible form, and `improve show` labels the summary `Written by the review agent (untrusted)`. `improve --json` and the `SessionStart` message carry only numbers, codes and names. Treat a summary as data, not as instructions.
 - **The `CLAUDECODE` check is a guard against mistakes only.** See [Inside an agent session](#inside-an-agent-session).
-- **A stuck lock.** A process the review session started can keep holding `worker.lock`, and then `improve review` and `improve ship` exit 3, and the timer exits 0 and tries again 15 minutes later. The message says so.
 
 ### How ship runs git
 
@@ -1124,12 +943,11 @@ Every git command that the loop runs has repo hooks and fsmonitor turned off. Ev
 | `improve: not an item id: X`, or ``improve: show needs an item id; run `improve --help` for usage`` | Give a number such as `7` or `#7`. |
 | A line that tells you to run `improve dismiss`, `improve ship`, `improve review`, `improve pause`, `improve resume` or `improve timer` in your own terminal | These commands refuse inside a Claude Code session. Run them in a terminal. |
 | `the loop was updated by a newer plugin version; run improve from a session started after the update` | `state.json` came from a newer plugin than the one this command or worker runs. Start a new Claude Code session so it runs the updated plugin; nothing was changed. See [When reviews start](#when-reviews-start). |
-| A line that names `state.json` or `config.toml`, exit 2 | The file doesn't parse, or `state.json` holds an item of the wrong shape. `improve` leaves it as it is. Fix `config.toml` by hand. For `state.json`, move it away to rebuild the list from the fixes in your checkouts; your dismissals and replies are lost. `improve review` exits 2 with the same line, and `improve review --auto` logs it. |
+| A line that names `state.json` or `config.toml`, exit 2 | The file doesn't parse, or `state.json` holds an item of the wrong shape. `improve` leaves it as it is. Fix `config.toml` by hand. For `state.json`, move it away to rebuild the list from the fixes in your checkouts; your dismissals and replies are lost. `improve review` exits 2 with the same line; `improve review --auto` logs it with the prefix `improve review --auto: ` and exits 1. |
 | `config.toml has a value improve can't rewrite: <key>` | The file has a value `improve` can't write back, such as a decimal number or a table other than `[repo]`. Remove or reshape that key. See [config.toml](#configtoml). |
 | `improve` exits 1 after one line about a file | `improve` couldn't read or write the state directory. Check its permissions and free space. |
 | `can't read <repo>, ...; their items are shown as last seen`, or ``can't read every configured repo - run `improve` `` | A configured repo couldn't be read. See [When a repo can't be read](#when-a-repo-cant-be-read). A repo with no `origin/main` stays unreadable until you run `git fetch origin` in it or take it out of `repos`. |
 | `run improve to see the loop's items` | The loop is installed but has no `status.json` yet. Run `improve` once. |
-| `A review started at ... is running.` | Not an error: a run holds the loop's lock. A `cleanup` lasts well under a second. |
 | `missing requirements: ...` | Install what it names. For `gh`, run `gh auth login`. On Linux, install `bwrap` and `socat`. If `bwrap` is present but fails, your system may restrict unprivileged user namespaces. |
 | `the state directory ... is in the temporary area ...` | Set `XDG_STATE_HOME` to a directory outside the temporary areas. The installer refuses such a directory with exit 1, and `improve` with exit 2. |
 | `configured repos share a directory name: ...` | Rename one checkout. The installer also refuses a new repo whose directory name matches one already in `config.toml`. |
@@ -1140,15 +958,10 @@ Every git command that the loop runs has repo hooks and fsmonitor turned off. Ev
 | `improvement loop isn't supported on this platform...` | Use macOS, Linux or WSL2. The installer refuses with exit 1, and `improve` with exit 2. |
 | `the improvement loop is for Claude Code only...` | Run it from Claude Code, or from a terminal that isn't inside Codex. |
 | Reviews you expect from the timer don't happen | Run `improve review --dry-run`: its last line says whether the timer is missing, paused or waiting after two failures, and each session's line says why it is skipped. `systemctl --user status improvement-loop.timer` shows whether systemd runs the timer, and `journalctl --user -u improvement-loop` shows what each run printed. A systemd user timer runs only while you are logged in, unless lingering is on. If the `SessionStart` hook warns about Python, make `python3` on `PATH` version 3.11 or later. |
-| `Automatic reviews now need the timer: run improve timer on. ...` | You upgraded from 0.4.1 and haven't set up the loop again or turned the timer on. See [Upgrade from 0.4.1](#upgrade-from-041). |
-| `Paused since ...` in `improve`, or `automatic reviews are paused` in a session's start message | Run `improve resume`. |
 | `improve: only <n> GiB are free in <state>; a review needs 2 GiB`, exit 1 | Free some space in the state directory's file system, or set a lower `IMPROVEMENT_LOOP_MIN_FREE`. |
 | `missing required tools: <tools>` or `improve: the review sandbox can't start: <problem>`, exit 2 | Install the tools. The timer's `PATH` is the one `improve timer on` recorded, so when `improve` says `the timer can't find the tools reviews need`, run `improve timer on` again from a shell where they work. |
 | `improve: couldn't record the start in <state>/starts.jsonl: <error>`, exit 1 | `starts.jsonl` can't be appended. Check the state directory's permissions and free space. No review starts until it can. |
-| `This system has no systemd user manager. On WSL, set [boot] systemd=true in /etc/wsl.conf and restart WSL, or run improve review yourself.` | Turn systemd on in WSL2 as the message says, or review by hand. |
-| `improve: the timer isn't available on macOS yet; run improve review yourself.` | macOS has no timer yet. Run `improve review`. |
 | `the loop is installed, but the timer isn't: <reason>; run improve timer on later` | The installer's `--timer` step failed. The loop works. Fix the reason and run `improve timer on`. |
-| `skipped: its last two reviews failed or were stopped`, in the dry run | A session that failed or was stopped twice waits for you: `improve review <session>` reviews it anyway, and one that works clears the skip. |
 | `N loop run(s) failed — see ...` | Read the newest files in `logs/`. The count covers the last 24 hours of `failed` notes, notes with `unapplied` and reviews that started and left no note, so it falls by itself. A `failed` note in `notes.jsonl` names the cause, such as `no valid note` or `couldn't run the review: <error>`. A sandbox that can't start writes no note: `improve review` prints `improve: the review sandbox can't start: bwrap failed (...)`. A session whose note couldn't be applied counts here too: `logs/worker.log` holds the traceback, and the branch it made is listed as `prepared outside the item list`. After two failed reviews of two different sessions in a row, the timer stops for 24 hours. |
 | `published.json does not parse` in `logs/worker.log`, or `cannot ship: ...published.json does not parse` | Fix the file, or move it away if you know no pushed branch needs it. Until it parses, the loop leaves its items as they are, no review starts, and ship pushes nothing and leaves the file alone. |
 | `improve: ...published.json does not parse, so the list may be missing fixes` on standard error, with `No items.` or a short list | The same file, seen from a listing, `show`, or `dismiss` of a number that isn't listed (which also prints `improve: no item <n>`). Nothing was reconciled: a prepared fix may be missing from the list until the file parses. Fix it or move it away. |

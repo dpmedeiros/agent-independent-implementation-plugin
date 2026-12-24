@@ -47,12 +47,11 @@ from typing import Collection, Mapping, NamedTuple  # noqa: E402
 from loop import (  # noqa: E402
     commands, common, config as loop_config, listing, reconcile, runner, shiplog, state as loop_state, timer,
 )
-from loop.checks import (  # noqa: E402,F401
-    ShipFailure, TooLarge, branch_status, budget, changed_files, deny_regressions, merge_reason, privacy_hits,
-    protected_paths, require_no_ci_changes, require_private_text_free, require_regular_manifests, run_inspection,
-    run_step,
+from loop.checks import (  # noqa: E402
+    ShipFailure, TooLarge, budget, merge_reason, require_no_ci_changes, require_private_text_free,
+    require_regular_manifests, run_step,
 )
-from loop.cli import HELP, SHIP_HELP  # noqa: E402,F401
+from loop.checks import branch_status  # noqa: E402,F401  (only the tests call it, as improve.branch_status)
 from loop.shiplog import Dismissed  # noqa: E402
 
 
@@ -70,7 +69,6 @@ MAX_REBASE_STOPS = 50
 SHIP_TOOLS = ("git", "gh")
 PR_FIELDS = "number,state,mergeCommit,url,headRefOid,isCrossRepository"
 EXIT_MISSING_TOOLS = 2
-EXIT_AGENT_SESSION = 2
 EXIT_USAGE = 2
 SHIP_TEST_PROFILE = PLUGIN_ROOT / "loop" / "ship-tests.sb"
 EXIT_LOCK_HELD = 3
@@ -1085,10 +1083,11 @@ def dispatch(request: cli.Request) -> int:
         return commands.list_items(state, request.as_json)
     if request.command == "dry-run":
         return commands.dry_run(state)
-    if request.command in ("review", "auto"):
+    if request.command == "review":
         commands.require_configured(state)
-        if request.command == "review":
-            return runner.review_command(state, request.session)
+        return runner.review_command(state, request.session)
+    if request.command == "auto":
+        commands.require_installed(state)
         return runner.auto_command(state)
     if request.command == "pause":
         return commands.pause(state)

@@ -17,7 +17,6 @@ import sys
 import tempfile
 import time
 from typing import Mapping
-import tomllib
 from urllib.parse import urlsplit
 
 from loop import cli
@@ -180,15 +179,6 @@ def shim_path() -> Path:
     return Path(os.environ.get("HOME") or Path.home()) / ".local" / "bin" / "improve"
 
 
-def load_config() -> dict | None:
-    """Return the parsed config.toml, or None when the loop is not configured."""
-    path = state_dir() / "config.toml"
-    if not path.is_file():
-        return None
-    with path.open("rb") as handle:
-        return tomllib.load(handle)
-
-
 def normalize_repo_url(url: str) -> str | None:
     """Return "github.com/<owner>/<name>" in lowercase for a GitHub remote URL, else None."""
     text = url.strip().lower()
@@ -207,43 +197,6 @@ def normalize_repo_url(url: str) -> str | None:
     if len(segments) != 2 or not all(segments):
         return None
     return f"github.com/{segments[0]}/{segments[1]}"
-
-
-def is_user_turn(line: bytes) -> bool:
-    """Tell whether one transcript line is a user turn with text, not only tool results."""
-    if b'"user"' not in line:
-        return False
-    try:
-        entry = json.loads(line)
-    except JSON_ERRORS:
-        return False
-    if not isinstance(entry, dict) or entry.get("type") != "user":
-        return False
-
-    message = entry.get("message")
-    content = message.get("content") if isinstance(message, dict) else None
-    if isinstance(content, str):
-        return bool(content)
-    if isinstance(content, list):
-        return any(isinstance(item, dict) and item.get("type") == "text" for item in content)
-    return False
-
-
-def count_user_turns(transcript: Path, stop_at: int = 2) -> int:
-    """Count user turns in a JSONL transcript, streaming lines and returning as soon as stop_at is reached.
-
-    A missing or unreadable file counts as zero turns read so far.
-    """
-    count = 0
-    try:
-        with Path(transcript).open("rb") as handle:
-            for line in handle:
-                count += is_user_turn(line)
-                if count >= stop_at:
-                    return count
-    except OSError:
-        return count
-    return count
 
 
 def is_safe_session_id(value: object) -> bool:

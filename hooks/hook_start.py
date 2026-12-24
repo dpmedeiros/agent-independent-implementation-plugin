@@ -109,11 +109,6 @@ def should_record(path: Path, candidate: Path) -> bool:
     return own is not None and recorded < own
 
 
-def replace_queue(state: Path, common) -> None:
-    """Replace 0.4.1's `queue/` directory with an empty file, so its hooks and workers can't run (R3-26)."""
-    common.replace_queue(state)
-
-
 def record_plugin_root(state: Path, common) -> None:
     """Write plugin_root atomically from this hook's own location, never `CLAUDE_PLUGIN_ROOT`, which a repo's settings
     might set (R3-1), when that is an installed plugin and plugin_root needs it."""
@@ -210,6 +205,14 @@ def message_parts(status: dict | None, state: Path, common) -> list:
     return parts
 
 
+def attempt(record, *arguments) -> None:
+    """Make one record and go on whatever happens: a record that can't be written never costs the user the message."""
+    try:
+        record(*arguments)
+    except Exception:  # noqa: BLE001 - see above.
+        pass
+
+
 def run(state: Path) -> None:
     """Replace the queue, record the plugin root and print the message. Imports the loop only once it is known to be
     configured."""
@@ -217,11 +220,8 @@ def run(state: Path) -> None:
     from loop import common
 
     common.drop_git_variables()
-    for record in (replace_queue, record_plugin_root):
-        try:
-            record(state, common)
-        except Exception:  # noqa: BLE001 - a record that can't be written never costs the user the message.
-            pass
+    attempt(common.replace_queue, state)  # 0.4.1's `queue/` becomes an empty file, which stops its hooks (R3-26).
+    attempt(record_plugin_root, state, common)
     parts = message_parts(read_status(state), state, common)
     if directory_mismatch(os.environ, state):
         parts.append(DIRECTORY_MISMATCH_MESSAGE)

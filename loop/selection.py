@@ -144,10 +144,7 @@ def review_of(notes: list) -> Review:
 
 def failed_tries(starts: list, notes: list, lock_started: str | None) -> dict[str, int]:
     """Return each session's failed tries since its last note that isn't `failed` (6.5 rule 1, R3-7): its `failed`
-    notes after it, and its starts after it that no note matches by session and `run_started`, unless the run that
-    holds the run lock may have made them: one at or after `lock_started`. Times are compared as times."""
-    noted = {(note.get("session"), transcripts.parse_time(note.get("run_started"))) for note in notes}
-    locked = transcripts.parse_time(lock_started) if lock_started else None
+    notes after it, and its failed starts after it (`loop.state.failed_start_times`). Times are compared as times."""
     tries, since = Counter(), {}
     for note in notes:
         session = note.get("session")
@@ -155,11 +152,8 @@ def failed_tries(starts: list, notes: list, lock_started: str | None) -> dict[st
             tries[session] += 1
         else:
             tries[session], since[session] = 0, reviewed_at(note)
-    for start in starts:
-        session, at = start.get("session"), transcripts.parse_time(start.get("at"))
-        began = transcripts.parse_time(start.get("run_started"))
-        matched = began is not None and (session, began) in noted
-        if at is not None and not matched and (locked is None or at < locked) and at > (since.get(session) or -1):
+    for session, at in loop_state.failed_start_times(notes, starts, lock_started):
+        if at > (since.get(session) or -1):
             tries[session] += 1
     return {session: count for session, count in tries.items() if count}
 

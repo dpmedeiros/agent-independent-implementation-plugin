@@ -20,7 +20,7 @@ import re
 import secrets
 import time
 
-from loop import common, config as loop_config
+from loop import common, config as loop_config, transcripts
 from loop.transcripts import read_regular_file
 
 SCHEMA = 1
@@ -523,22 +523,31 @@ def read_starts(state: Path) -> list[dict]:
             and all(isinstance(start.get(name), str) for name in ("session", "run_started", "at"))]
 
 
+def failed_start_times(notes: list[dict], starts: list[dict], lock_started: str | None) -> list[tuple[str, float]]:
+    """Return the session and time of each start that is a failed try (R3-7): no note matches it by session and
+    `run_started`, and the run that holds the run lock may not have made it, which one at or after `lock_started` could
+    have. A start whose time isn't a time is left out. 6.5's rule 1 and `failed_runs` both count these."""
+    noted = {(note.get("session"), transcripts.parse_time(note.get("run_started"))) for note in notes}
+    locked = transcripts.parse_time(lock_started)
+    tries = []
+    for start in starts:
+        at = transcripts.parse_time(start.get("at"))
+        began = transcripts.parse_time(start.get("run_started"))
+        matched = began is not None and (start.get("session"), began) in noted
+        if at is not None and not matched and (locked is None or at < locked):
+            tries.append((start.get("session"), at))
+    return tries
+
+
 def failed_runs(notes: list[dict], starts: list[dict], now: float, lock_started: str | None) -> int:
     """Count what failed in the 24 hours before `now`, a later time included (6.3): the notes that are `failed` or
-    have `unapplied`, and the starts that no note matches and that the run holding the lock may not have made (R3-7)."""
-    def recent(stamp: datetime | None) -> bool:
-        return stamp is not None and now - stamp.timestamp() <= FAILED_RUN_SECONDS
+    have `unapplied`, and the failed tries among the starts (R3-7)."""
+    def recent(moment: float | None) -> bool:
+        return moment is not None and now - moment <= FAILED_RUN_SECONDS
 
-    count = sum(1 for note in notes
-                if recent(note_time(note)) and (note.get("verdict") == "failed" or "unapplied" in note))
-    noted = {(note.get("session"), moment_of(note.get("run_started"))) for note in notes}
-    locked = moment_of(lock_started)
-    for start in starts:
-        began = moment_of(start.get("run_started"))
-        matched = began is not None and (start.get("session"), began) in noted
-        at = moment_of(start.get("at"))
-        count += recent(at) and not matched and (locked is None or at < locked)
-    return count
+    count = sum(1 for note in notes if recent(transcripts.parse_time(note.get("at")))
+                and (note.get("verdict") == "failed" or "unapplied" in note))
+    return count + sum(1 for _, at in failed_start_times(notes, starts, lock_started) if recent(at))
 
 
 def moment_of(text: object) -> datetime | None:
