@@ -632,27 +632,41 @@ class AttributionTests(SessionsTestCase):
         # When / Then
         self.assertVerdicts(self.dry_run(), expected)
 
-    def test_given_more_than_1000_commits_when_listed_then_only_a_window_that_reaches_past_them_has_a_note(self):
-        """R2-14."""
-        # Given 1,001 commits a second apart. One window starts before them, the other among them.
-        first = self.ago(hours=4)
+    def add_commits(self, repo, first, count):
+        """Add commits by the user, a second apart, on a branch of their own."""
         stream = "".join(
             f"commit refs/heads/many\ncommitter Somebody <{USER}> {int(first.timestamp()) + number} +0000\n"
-            "data 9\nA change\n\n" for number in range(1001))
-        subprocess.run([REAL_GIT, "fast-import", "--quiet"], cwd=self.api, env=self.sandbox.env(), input=stream,
+            "data 9\nA change\n\n" for number in range(count))
+        subprocess.run([REAL_GIT, "fast-import", "--quiet"], cwd=repo, env=self.sandbox.env(), input=stream,
                        text=True, capture_output=True, timeout=60, check=True)
-        self.assertEqual(self.git(self.api, "rev-list", "--count", "many"), "1001")
-        reaches_past = self.saved_session(self.api)
-        among = self.saved_session(self.api, start=first + timedelta(seconds=600.5))
+        self.assertEqual(self.git(repo, "rev-list", "--count", "many"), str(count))
+
+    def test_given_more_than_1000_commits_when_listed_then_every_session_that_used_the_repo_has_a_note(self):
+        """R2-14 and R2-31."""
+        # Given two sessions in each repo: one window starts before its commits, the other among them.
+        first = self.ago(hours=4)
+        full = self.new_repo("full")
+        self.configure(self.api, full)
+        sessions = {}
+        for repo, count in ((self.api, 1001), (full, 1000)):
+            self.add_commits(repo, first, count)
+            sessions[f"{count}, from before them"] = self.saved_session(repo)
+            sessions[f"{count}, from among them"] = self.saved_session(repo, start=first + timedelta(seconds=600.5))
 
         # When
         listing = self.dry_run()
 
         # Then
-        counts, *notes = self.details(listing, reaches_past)
-        self.assertEqual(counts, commit_counts("api", user=1000))
-        self.assertEqual([note.partition(":")[0] for note in notes], ["note"])
-        self.assertEqual(self.details(listing, among), [commit_counts("api", user=400)])
+        shown = {}
+        for label, session in sessions.items():
+            counts, *notes = self.details(listing, session)
+            shown[label] = (counts, [note.partition(":")[0] for note in notes])
+        self.assertEqual(shown, {
+            "1001, from before them": (commit_counts("api", user=1000), ["note"]),
+            "1001, from among them": (commit_counts("api", user=400), ["note"]),
+            "1000, from before them": (commit_counts("full", user=1000), []),
+            "1000, from among them": (commit_counts("full", user=399), []),
+        })
 
     def test_given_lines_out_of_order_when_listed_then_the_window_starts_at_the_earliest_time(self):
         """R2-17."""

@@ -2041,6 +2041,16 @@ def of_another_type(value):
     return 7 if isinstance(value, (str, list, dict)) else "\x1b[31m"
 
 
+def store_commit(repo, text):
+    """Write a commit object as git stores it, whatever its header holds, and return its id."""
+    stored = b"commit %d\x00%s" % (len(text), text)
+    sha = hashlib.sha1(stored).hexdigest()
+    path = repo / ".git" / "objects" / sha[:2] / sha[2:]
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(zlib.compress(stored, 1))
+    return sha
+
+
 class LimitTests(HostileSessionsTestCase):
     """R2-14: at each limit everything is read; one past it, the session is still listed and a note says so."""
 
@@ -2111,40 +2121,63 @@ class LimitTests(HostileSessionsTestCase):
             for transcript in sessions[case]:
                 self.assertEqual(len(self.lines_after(listing, transcript, case)), 100)
 
-    def flooded_session(self, name, committed):
-        """A session in a repo where the user made one commit, and a remote branch holds 1,100 by someone else that were
-        committed at `committed`. They are written as git stores them, since its commands refuse some dates."""
+    def flooded_session(self, name, committer_lines, printed):
+        """A session in a repo where the user made one commit, and a remote branch holds 1,100 by someone else, whose
+        header ends with `committer_lines` and whose committer date git prints as `printed`. They are written as git
+        stores them, since one git command for each would take seconds."""
         repo = self.make_repo(name, [Commit(self.ago(4))])
         tree = self.git(repo, "rev-parse", "HEAD^{tree}").strip()
-        authored = b"M <%s> %d +0000" % (OTHER.encode(), int(self.ago(4).timestamp()))
+        # In UTF-7 a plus sign starts an encoded character, so the time zone has a minus sign.
+        authored = b"M <%s> %d -0000" % (OTHER.encode(), int(self.ago(4).timestamp()))
         parent = b""
         for _ in range(1100):
-            text = b"tree %s\n%sauthor %s\ncommitter M <%s> %s\n\nFlood\n" % (
-                tree, parent, authored, OTHER.encode(), committed)
-            stored = b"commit %d\x00%s" % (len(text), text)
-            sha = hashlib.sha1(stored).hexdigest()
-            path = repo / ".git" / "objects" / sha[:2] / sha[2:]
-            path.parent.mkdir(exist_ok=True)
-            path.write_bytes(zlib.compress(stored, 1))
+            text = b"tree %s\n%sauthor %s\n%s\n\nFlood\n" % (tree, parent, authored, committer_lines)
+            sha = store_commit(repo, text)
             parent = b"parent %s\n" % sha.encode()
         self.git(repo, "update-ref", "refs/remotes/origin/flood", sha)
-        newest = self.git(repo, "log", "--all", "--max-count=1000", "--format=%ae").decode().split()
-        self.assertEqual(set(newest), {OTHER}, "the flood does not push the user's commit out")
+        newest = self.git(repo, "log", "--all", "--max-count=1000", "--format=%ae %ct").decode().splitlines()
+        self.assertEqual({line.rstrip() for line in newest}, {f"{OTHER} {printed}".rstrip()},
+                         "the flood does not push the user's commit out, or git prints another date")
         return self.session(repo)
 
-    def test_commits_whose_date_git_cannot_read_still_leave_a_note(self):
-        """R2-31."""
-        # Given a flood dated in the future, and one dated before 1970.
-        future = self.flooded_session("future", b"4070908800 +0000")
-        unreadable = self.flooded_session("unreadable", b"-5 +0000")
-
-        # When
+    def assertFloodsNoted(self, floods):
         listing = self.dry_run()
+        self.assertListed(listing, floods)
+        for case, transcript in floods.items():
+            with self.subTest(case=case):
+                self.assertTrue(self.notes_of(listing, transcript), listing.stdout)
 
-        # Then
-        self.assertTrue(self.notes_of(listing, future), listing.stdout)
-        self.assertListed(listing, {"unreadable": unreadable})
-        self.assertTrue(self.notes_of(listing, unreadable), listing.stdout)
+    def test_a_flood_of_commits_leaves_a_note_whatever_date_git_prints(self):
+        """R2-31."""
+        # Given a flood dated in the future, one whose date git can't read, and one that git sorts by the first of two
+        # dates and prints the second of.
+        floods = {
+            "future": self.flooded_session("future", b"committer M <o@x> 4070908800 +0000", "4070908800"),
+            "unreadable": self.flooded_session("unreadable", b"committer M <o@x> -5 +0000", ""),
+            "two dates": self.flooded_session(
+                "two-dates", b"committer M <o@x> 4070908800 +0000\ncommitter M <o@x> 1 +0000", "1"),
+        }
+
+        # When / Then
+        self.assertFloodsNoted(floods)
+
+    def test_a_flood_of_commits_leaves_a_note_when_their_encoding_changes_the_date(self):
+        """R2-31. git sorts by the header as it is stored, and prints it converted."""
+        # Given a committer name that holds, in UTF-7, a line break and a whole committer line dated 1.
+        self.skip_without_utf7()
+        committer = b"committer M+AAo-committer Z +ADw-z+AD4- 1 -0000+AAo-x <o@x> 4070908800 -0000\nencoding UTF-7"
+
+        # When / Then
+        self.assertFloodsNoted({"utf-7": self.flooded_session("utf-7", committer, "1")})
+
+    def skip_without_utf7(self):
+        repo = self.make_repo("probe", [Commit(self.ago(4))])
+        tree = self.git(repo, "rev-parse", "HEAD^{tree}").strip()
+        person = b"M <o@x> 1000000000 -0000"
+        header = b"tree %s\nauthor %s\ncommitter %s\nencoding UTF-7\n" % (tree, person, person)
+        sha = store_commit(repo, header + b"\n+AGE-\n")
+        if self.git(repo, "log", "-1", "--format=%s", sha).strip() != b"a":
+            self.skipTest("this git can't convert UTF-7")
 
     def test_the_1001st_commit_of_a_repo_is_not_read(self):
         # Given
