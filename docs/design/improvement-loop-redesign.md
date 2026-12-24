@@ -986,11 +986,12 @@ For `--auto`, a session qualifies when all of these hold:
 
 ```sh
 git -C <repo> log --exclude='refs/improvement-loop/*' --exclude='refs/heads/auto-improve/*' \
-  --exclude='refs/remotes/*/auto-improve/*' --exclude=refs/stash --all --since=<window start> --format=... \
-  --invert-grep --grep='^Improvement-Loop'
+  --exclude='refs/remotes/*/auto-improve/*' --exclude=refs/stash --glob='refs/*' --since=<window start> \
+  --format=... --invert-grep --grep='^Improvement-Loop'
 ```
 
-`--exclude` applies to the `--all` that follows it, so the order matters. Stash commits carry the user's email and
+`--exclude` applies to the `--glob` that follows it, so the order matters. `--all` won't do: it also follows the `HEAD` of
+each worktree, which no `--exclude` removes, so a checked-out loop branch would count (R2-20). Stash commits carry the user's email and
 aren't work. The loop marks its own commits with a trailer: the squash merge of a loop pull request carries
 `Improvement-Loop-Item: <token>` ([8.4](#84-ship-steps) step 5), and pin, version-bump and `git init` commits carry
 `Improvement-Loop: pin`, `Improvement-Loop: version` or `Improvement-Loop: init`. `main` is never assumed.
@@ -1041,7 +1042,8 @@ so a review that keeps failing stops spending tokens after two tries.
 ### 7.6 Follow-up reviews
 
 Within seven days of a session's review, a tick checks whether a later commit by anyone changed a file that one of
-the session's `model` commits changed (the `git log` above, from the model commit, limited to those files). If so,
+the session's `model` commits changed (the `git log` above, from the model commit, limited to those files). Later means
+authored after the time the review read to: `reviewed_through`, or `run_started` in its place. If so,
 and the session hasn't had a follow-up, it gets one run (`run: "follow-up"`) covering those commits. This
 approximates "Claude's lines were reworked"; the review judges whether it really is rework (P4).
 
@@ -2024,7 +2026,7 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
   no trailer, is labelled `user`, which still qualifies the session.
 - **R2-12. Dates are the author's.** `git log --since` compares the committer's date, so the selector also checks that the
   author's date is from the window's start until now.
-- **R2-13. `refs/notes/*` is excluded too**: `--all` includes git notes, whose commits carry the user's email. A commit is
+- **R2-13. `refs/notes/*` is excluded too**: `refs/*` includes git notes, whose commits carry the user's email. A commit is
   the loop's own when a line of its message starts with `Improvement-Loop:` or `Improvement-Loop-Item:`, whatever the
   user's `grep.*` settings say.
 
@@ -2040,6 +2042,7 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
   | Commit shas, post-mortems and discussions per session | 1,000, 100 and 100 |
   | Commits read per repo and session | The newest 1,000 |
   | One git command | 20 seconds (`IMPROVEMENT_LOOP_SCAN_TIMEOUT`); a repo that reaches it isn't asked again in that run |
+  | One git command's output and memory | 64 MiB of output and, on Linux, 1 GiB of memory (R2-21) |
 
 **What it prints**
 
@@ -2100,9 +2103,29 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
   The paragraph on agent sessions becomes `Inside a Claude Code session, improve only lists and shows items and runs review
   --dry-run. Run everything else in your own terminal.`, wrapped as the text around it is.
 - **R2-19. Details the hostile-input tests asked about.** A linked transcript is `not a regular file` and isn't followed.
-  A repo that reached the time limit isn't asked again from any of its folders. The first 1,000 shas, 100 post-mortems and
+  A repo that reached the time limit isn't asked again from any folder of that checkout. A linked worktree is a checkout
+  of its own, since a repo whose configuration hangs git can't say which repo it is. The first 1,000 shas, 100 post-mortems and
   100 discussions are kept. A session with no repo shows the name of its first folder as its project. A project folder
   that can't be read is listed under `Can't read:` by its name.
+
+**What the first review round settled**
+
+- **R2-20. Only refs are searched, never a `HEAD`.** `improve ship` checks out a loop branch in a worktree, and a user may
+  check one out to look at it. The cost: a commit made on a detached `HEAD` that no branch or tag contains is missed. D2
+  asks for commits on any branch.
+- **R2-21. Git's output and memory are limited**, because a few kilobytes of crafted commits, or a link to `/dev/zero`
+  inside `.git`, can make git or `improve` use all the memory there is, and the whole list is then lost. A command that
+  passes a limit is stopped and counts as failed. macOS doesn't enforce the memory limit, so only the output and time
+  limits hold there.
+- **R2-22. Any git command that fails or is stopped leaves a `note:`** on each session whose verdict or counts needed its
+  answer. `git config --get` finding no `user.email` is an answer, not a failure.
+- **R2-23. Whatever can't be read is listed.** That includes `projects/` itself, shown as `projects`, and a transcript whose
+  folder can be listed but not entered. Only something that doesn't exist is passed over silently.
+- **R2-24. Git variables that name a repo are dropped** from the selector's commands (`GIT_DIR`, `GIT_WORK_TREE` and the
+  others `git rev-parse --local-env-vars` prints that locate one). Git sets them for its hooks, and an inherited
+  `GIT_DIR` would make every folder the same repo.
+- **R2-25. A typed command** is a user prompt that starts with the `<command-name>` or `<command-message>` tag Claude Code
+  writes. A prompt that quotes the tag further on only mentions it.
 
 #### Threat model for Release 2
 
@@ -2126,6 +2149,7 @@ while it is read, and can be a link, a FIFO or unreadable. `scan.json` and `note
   printed.
 - The loop's own runs, commits and refs count as the user's work.
 - A FIFO, an endless file or a hung git makes the command wait for ever.
+- A repo makes git or the command use up the computer's memory.
 
 **Accepted.** Text in a tool result that looks like `git commit` output can label a real commit `model`; only the label
 changes. A repo's own configuration can set `user.email`, and so decide which commits count as the user's.
@@ -2340,6 +2364,7 @@ d3a30f2. Host facts were checked on the maintainer's Linux machine with Claude C
 | Claude keeps a copy of each marketplace's plugin list under `~/.claude/plugins/marketplaces/` | Release 6 | 8.1 |
 | `statusCheckRollup` and `mergeStateStatus` give what 8.7 needs; `CLEAN` isn't reported for an admin while required reviews or checks are missing; `UNKNOWN` clears within a minute; `--subject` and `--body` set the squash commit message; the rules and classic protection endpoints report the rule types 8.8 lists | Releases 5, 6 | 7.2, 8.7, 8.8 |
 | Interactive `claude` honors the discussion settings and the sandbox setting | Release 7 | 5.4 |
+| A repo's own Claude settings can't set `CLAUDE_CONFIG_DIR` for the `SessionStart` hook. If they can, one session there would point the selector, and Release 3's reviews, at another directory | Release 3, before `improve` passes the value to `claude` | 7.1 |
 | Transcript fields stay as they are (checked in Release 2 on Linux; macOS is G7) | Release 2 fixtures; the unreadable warning | 7 |
 | unittest exits 0 for zero tests on Python 3.11 and 5 from 3.12 (from the Python changelog; not run here) | Release 5 test | 8.4 |
 
