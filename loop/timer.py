@@ -12,7 +12,7 @@ import subprocess
 import sys
 from typing import NamedTuple
 
-from loop import common, sessions
+from loop import common, sessions, state as loop_state
 
 SERVICE, TIMER = "improvement-loop.service", "improvement-loop.timer"
 MANAGER_SECONDS = 30
@@ -254,8 +254,8 @@ def timer_on(state: Path) -> int:
     except UnitTextError as error:
         print(f"improve: {error}", file=sys.stderr)
         return 2
-    print(f"improve timer on writes these files:\n\n{describe(files)}\n{consent_text()}\n"
-          f"Claude Code sessions are read from {sessions.claude_directory(state)}.\n")
+    print(loop_state.sanitize(f"improve timer on writes these files:\n\n{describe(files)}\n{consent_text()}\n"
+                              f"Claude Code sessions are read from {sessions.claude_directory(state)}.\n", True))
     print("Install the timer? [y/N] ", end="", flush=True)
     if sys.stdin.readline().strip() != "y":
         print("\nCancelled; nothing was written.")

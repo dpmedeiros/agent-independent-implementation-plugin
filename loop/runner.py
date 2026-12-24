@@ -44,6 +44,7 @@ DAY_REASON = f"today's {REVIEWS_PER_DAY} automatic reviews have started"
 FAILING_REASON = ("the last 2 reviews failed, so automatic reviews start again at {end} or when a review you run "
                   "succeeds")
 DISK_REASON = "reviews need 2 GiB free in {state}"
+MISSING_GIT = "missing required tools: git"
 TOOLS_REASON = ("the timer can't find the tools reviews need; run improve review to see which, then improve timer on "
                 "from a shell where they work")
 # What came of one review.
@@ -74,11 +75,12 @@ class Context(NamedTuple):
 
 
 class Tally:
-    """What a run has done so far: sessions started and failed, the exit code, and whether a signal stopped it or the
-    closing line is to be left out."""
+    """What a run has done so far: sessions begun (`started`, for the closing line), starts recorded (`starts`, which
+    count towards R3-3's limit), failures, the exit code, and whether a signal stopped it or the closing line is to be
+    left out."""
 
     def __init__(self) -> None:
-        self.started = self.failures = self.code = 0
+        self.started = self.starts = self.failures = self.code = 0
         self.stopped = self.summarize_is_off = self.tools_checked = False
 
 
@@ -134,8 +136,9 @@ def failing(notes: list[dict], now: float) -> str | None:
 
 
 def tools_problem() -> str | None:
-    """Return the line that says a review can't start for want of a tool or a working sandbox, or None."""
-    needed = ["git"] if os.environ.get("IMPROVEMENT_LOOP_CLAUDE") else ["git", "claude"]
+    """Return the line that says a review can't start for want of a tool or a working sandbox, or None. `git` was
+    looked for at step 2 (R3-5)."""
+    needed = [] if os.environ.get("IMPROVEMENT_LOOP_CLAUDE") else ["claude"]
     missing = [tool for tool in needed if shutil.which(tool) is None] + common.missing_sandbox_tools()
     if missing:
         return f"missing required tools: {', '.join(missing)}"
@@ -153,8 +156,7 @@ def disk_problem(state: Path) -> str | None:
 
 def prepare_state(state: Path) -> None:
     """Keep the logs small, create logs/, notes.jsonl and runs/ readable only by the user, and remove what a crashed run
-    left in an ordinary runs/ and its staging refs. What can't be removed is logged and left, and no run uses it
-    (R1-66).
+    left in an ordinary runs/. What can't be removed is logged and left, and no run uses it (R1-66).
 
     Holding worker.lock means no agent is running, because each agent holds the lock until it exits. A link in place of
     runs/, which a user may point at another disk, is used and never emptied, since what it leads to may hold files the
@@ -168,7 +170,6 @@ def prepare_state(state: Path) -> None:
     except OSError:
         pass
     prepare_runs(state)
-    delete_stale_staging(state)
 
 
 def prepare_runs(state: Path) -> None:
@@ -210,7 +211,7 @@ def load_state(state: Path) -> bool:
 # One review
 
 
-def review_one(context: Context, row: selection.Row) -> Result:
+def review_one(context: Context, row: selection.Row, tally: Tally) -> Result:
     """Review one session (R3-6). An `OSError` the review raises before its note is recorded fails it like any other
     failure."""
     work, state = row.work, context.state
@@ -221,7 +222,7 @@ def review_one(context: Context, row: selection.Row) -> Result:
         return Result(NO_LOG, error=f"couldn't open its log {log_path}: {error}")
     with log:
         try:
-            return run_in_directory(context, row, log)
+            return run_in_directory(context, row, log, tally)
         except OSError as error:
             write_traceback(log)
             return failed_result(state, work, f"couldn't run the review: {error}")
@@ -236,16 +237,16 @@ def write_traceback(log) -> None:
         pass
 
 
-def run_in_directory(context: Context, row: selection.Row, log) -> Result:
+def run_in_directory(context: Context, row: selection.Row, log, tally: Tally) -> Result:
     state = context.state
     run_dir = worker.make_run_directory(state, worker.run_name(row.work.session_id))
     try:
-        return run_review(context, row, log, run_dir)
+        return run_review(context, row, log, run_dir, tally)
     finally:
         worker.remove_run_directory(state, run_dir)
 
 
-def run_review(context: Context, row: selection.Row, log, run_dir: Path) -> Result:
+def run_review(context: Context, row: selection.Row, log, run_dir: Path, tally: Tally) -> Result:
     state, work = context.state, row.work
     workspace = worker.prepare_clones(context.config, state, run_dir, context.unreadable)
     data = review_input(context, work, run_dir, workspace)
@@ -255,6 +256,7 @@ def run_review(context: Context, row: selection.Row, log, run_dir: Path) -> Resu
         record_start(state, work)
     except OSError as error:
         return Result(NO_START, error=f"couldn't record the start in {state / 'starts.jsonl'}: {error}")
+    tally.starts += 1
     try:
         code, timed_out = start_agent(context, prompt, run_dir, log)
     except worker.Stopped as stopped:
@@ -446,21 +448,40 @@ def fail_auto(state: Path, text: str) -> int:
 
 
 def run_under_lock(context: Context, argument: str | None) -> int:
-    """Steps 2 to 6 of R3-5, then release the lock and sweep once more when a dismissed item still has a ref."""
+    """Steps 2 to 6 of R3-5, then release the lock and sweep once more when a dismissed item still has a ref. Without
+    `git` nothing is reconciled or swept, since both need it."""
     state = context.state
+    has_git = False
     try:
-        done = locked_run(context, argument)
-        reconcile.sweep(state)
+        prepare_state(state)
+        has_git = shutil.which("git") is not None
+        done = locked_run(context, argument) if has_git else without_git(context)
+        if has_git:
+            reconcile.sweep(state)
     finally:
         common.release_worker_lock(context.lock)
-    if reconcile.has_dismissed_refs(state):
+    if has_git and reconcile.has_dismissed_refs(state):
         reconcile.sweep_if_free(state, "timer" if context.auto else "user")
     return done.code
 
 
+def without_git(context: Context) -> Done:
+    """Say that git is missing (R3-5 step 2). `review` ends there with nothing recorded. `--auto` records the tools reason
+    in `last_run`, and counts as waiting the sessions idle for two hours, since nothing can be judged without git."""
+    refuse(context, MISSING_GIT)
+    if not context.auto:
+        return Done(EXIT_USAGE)
+    now = time.time()
+    idle = [each for each in sessions.discover(sessions.claude_directory(context.state), now).candidates
+            if now - each.activity >= IDLE_SECONDS]
+    done = Done(EXIT_FAILED, waiting=len(idle), reason=TOOLS_REASON)
+    write_last_run(context.state, 0, 0, done, reconciles=False)
+    return done
+
+
 def locked_run(context: Context, argument: str | None) -> Done:
     state = context.state
-    prepare_state(state)
+    delete_stale_staging(state)
     if not load_state(state):
         refuse(context, f"improve: {state / 'published.json'} does not parse; fix or move it away")
         return Done(EXIT_FAILED if context.auto else EXIT_USAGE)
@@ -473,18 +494,19 @@ def locked_run(context: Context, argument: str | None) -> Done:
         return Done(refused.code)
     done = review_found(context, found, argument)
     if context.auto or (argument is None and not done.stopped):
-        write_last_run(state, found, done)
+        write_last_run(state, len(found.unreadable), found.unread, done)
     return done
 
 
-def write_last_run(state: Path, found: selection.Selection, done: Done) -> None:
+def write_last_run(state: Path, unreadable: int, not_read: int, done: Done, reconciles: bool = True) -> None:
     """Record what the run left in state.json's `last_run`, for `improve`, status.json and the SessionStart message
-    (R3-25)."""
-    last = {"at": loop_state.now_text(), "unreadable": len(found.unreadable), "not_read": found.unread,
+    (R3-25). `reconciles` is False when git is missing, which reconciling needs."""
+    last = {"at": loop_state.now_text(), "unreadable": unreadable, "not_read": not_read,
             "waiting": done.waiting, "reason": done.reason}
     try:
         with loop_state.transaction(state) as loaded:
-            reconcile.apply(loaded)
+            if reconciles:
+                reconcile.apply(loaded)
             loaded.document["last_run"] = last
     except (*STATE_ERRORS, OSError) as error:
         common.log_line(state, f"couldn't record the last run: {error}")
@@ -533,7 +555,7 @@ def hold_back(context: Context, tally: Tally) -> Held | None:
     `timer off`, at the run's and the day's limits, after two sessions' failed reviews, without the tools or the disk
     space. Return None when it may start one."""
     state = context.state
-    if common.is_paused(state) or not timer.is_on(timer.home_directory()) or tally.started >= REVIEWS_PER_RUN:
+    if common.is_paused(state) or not timer.is_on(timer.home_directory()) or tally.starts >= REVIEWS_PER_RUN:
         return Held()
     if started_today(loop_state.read_starts(state), time.time()) >= REVIEWS_PER_DAY:
         return Held(DAY_REASON)
@@ -581,7 +603,7 @@ def review_row(context: Context, row: selection.Row, tally: Tally) -> bool:
          + (" (follow-up)" if work.mode == "follow-up" else ""))
     tally.started += 1
     try:
-        result = review_one(context, row)
+        result = review_one(context, row, tally)
     except KeyboardInterrupt:
         result = Result(STOPPED, error=signal.Signals(signal.SIGINT).name)
     if result.kind == STOPPED:

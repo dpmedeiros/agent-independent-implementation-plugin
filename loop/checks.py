@@ -59,8 +59,9 @@ class TooLarge(Exception):
 class Budget:
     """What is left of one fix's time and output; each command takes what it used from it."""
 
-    def __init__(self) -> None:
+    def __init__(self, fetch_missing: bool) -> None:
         self.seconds, self.size = float(FIX_SECONDS), FIX_BYTES
+        self.fetch_missing = fetch_missing
 
 
 # The budget of the fix being checked, or None between fixes: a command run then gets one of its own.
@@ -68,14 +69,15 @@ active: Budget | None = None
 
 
 @contextmanager
-def budget():
+def budget(fetch_missing: bool = False):
     """Open the budget of one fix: every inspect_git inside it shares FIX_SECONDS and FIX_BYTES. One already open
-    stays, so a check run inside another counts against the same fix."""
+    stays, so a check run inside another counts against the same fix. `fetch_missing` lets the fix's commands download
+    objects the checkout lacks, which `improve ship` allows and the listing and reviews don't (R3-20)."""
     global active
     if active is not None:
         yield active
         return
-    active = Budget()
+    active = Budget(fetch_missing)
     try:
         yield active
     finally:
@@ -94,7 +96,9 @@ def inspect_git(checkout: Path, *arguments: str, stdin: bytes | None = None) -> 
         started = time.monotonic()
         try:
             result = common.git_within(checkout, *arguments, seconds=seconds, text=False, max_output=size,
-                                       memory=sessiongit.MEMORY_LIMIT, stdin=stdin)
+                                       memory=sessiongit.MEMORY_LIMIT, stdin=stdin,
+                                       env=None if fix.fetch_missing else common.BOUNDED_ENVIRONMENT,
+                                       drop=common.LOCATING_VARIABLES)
         except subprocess.TimeoutExpired:
             raise TooLarge(f"git ran out of time after {seconds_text(COMMAND_SECONDS)}" if seconds == COMMAND_SECONDS
                            else f"the checks ran out of time after {seconds_text(FIX_SECONDS)}") from None

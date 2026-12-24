@@ -30,6 +30,7 @@ BASE_REF = "refs/remotes/origin/main"
 SCP_URL = re.compile(r"[^@/\s]+@([^:/\s]+):(.+)")
 URL_SCHEMES = {"http", "https", "ssh", "git"}
 SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+CONTROL_CHARACTER = re.compile("[\x00-\x1f\x7f]")
 PRIVATE_DIRECTORY_MODE = 0o700
 # Variables through which a process could authenticate a push or a GitHub API call.
 CREDENTIAL_VARIABLES = (
@@ -62,8 +63,8 @@ NO_PUSH_CONFIG = (
 # worker removes it from the agent's environment.
 ALLOW_TEMP_STATE = "IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"
 # Set for every git command the loop runs, and for no other program (R1-58): a replace ref can't swap one commit's
-# content for another's. A missing object is never fetched on demand only where an agent's clone is read, and the
-# user's own checkout, a partial clone included, keeps git's behavior (see refs.UPLOAD_PACK).
+# content for another's. A missing object is fetched on demand only where BOUNDED_ENVIRONMENT isn't used: `improve
+# ship`'s own commands and its checks (R3-20), in the user's own checkout, a partial clone included.
 GIT_OBJECT_VARIABLES = {"GIT_NO_REPLACE_OBJECTS": "1"}
 # Settings and flags for every diff or log that a check or `show` relies on (R1-51), so neither the user's git
 # settings nor the checkout's files can run a program, hide a change, or change how paths and lines are written: the
@@ -392,7 +393,9 @@ def drop_git_variables() -> None:
 
 
 def is_one_absolute_path(text: str) -> bool:
-    return os.path.isabs(text) and not any(character in text for character in "\n\r\0")
+    """Tell whether text is one absolute path with no control character: none below U+0020, so no line break, and no
+    U+007F (R3-1)."""
+    return os.path.isabs(text) and CONTROL_CHARACTER.search(text) is None
 
 
 def home_claude_directory() -> Path:

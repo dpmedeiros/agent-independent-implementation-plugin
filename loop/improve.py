@@ -987,7 +987,7 @@ def unpushed_note(repo: Path, branch: str, published_sha: str | None) -> str:
 def attempt(ship_one, repo: Path, branch: str, marketplace: Path) -> bool:
     """Ship one branch with ship_one and report the outcome. Return whether it ended as intended."""
     try:
-        with budget():
+        with budget(fetch_missing=True):
             outcome = ship_one(repo, branch, marketplace)
     except Dismissed as stopped:
         report(repo, branch, f"skipped: {stopped}")

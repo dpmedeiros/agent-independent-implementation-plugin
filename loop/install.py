@@ -273,21 +273,29 @@ def write_if_changed(path: Path, content: str, mode: int | None = None) -> bool:
     return changed
 
 
+def say(text: str = "", stream=None, multiline: bool = False) -> None:
+    """Print a line through the sanitizer, so no path or value from the environment can carry a control character to the
+    terminal."""
+    print(loop_state.sanitize(text, multiline), file=stream or sys.stdout)
+
+
 def describe_install(repos: list[Path], marketplace: Path, units: list) -> None:
     """Print everything the install adds, what it turns on, and the repos and marketplace it may change. `units` are the
     timer's files, when it is to be installed."""
-    print("The installer will add:")
+    say("The installer will add:")
     for entry in installed_paths(common.state_dir()):
-        print(f"  {entry.path}\n      {entry.purpose}")
-    print()
-    print(textwrap.fill(timer.consent_text(), width=88, initial_indent="  ", subsequent_indent="  "))
-    print()
-    print("Repos the loop may change:")
-    print("".join(f"  {path}\n" for path in repos), end="")
-    print(f"Marketplace: {marketplace}")
-    print()
+        say(f"  {entry.path}")
+        say(f"      {entry.purpose}")
+    say()
+    say(textwrap.fill(timer.consent_text(), width=88, initial_indent="  ", subsequent_indent="  "), multiline=True)
+    say()
+    say("Repos the loop may change:")
+    for path in repos:
+        say(f"  {path}")
+    say(f"Marketplace: {marketplace}")
+    say()
     if units:
-        print(f"The timer's files:\n\n{timer.describe(units)}")
+        say(f"The timer's files:\n\n{timer.describe(units)}", multiline=True)
 
 
 def confirm() -> bool:
@@ -326,9 +334,9 @@ def write_install(repos: list[Path], marketplace: Path) -> None:
         files += [(state / name, contents[name], None) for name in INSTALLED_FILES if name in contents]
         files.append((shim_path(), shim_text(state), SHIM_MODE))
         for path, content, mode in files:
-            print(f"{'written' if write_if_changed(path, content, mode) else 'unchanged'}: {path.absolute()}")
+            say(f"{'written' if write_if_changed(path, content, mode) else 'unchanged'}: {path.absolute()}")
         if not changed:
-            print(f"unchanged: {(state / 'config.toml').absolute()}")
+            say(f"unchanged: {(state / 'config.toml').absolute()}")
 
 
 def replace_queue(state: Path) -> None:
@@ -336,7 +344,7 @@ def replace_queue(state: Path) -> None:
     try:
         common.replace_queue(state)
     except OSError as error:
-        print(f"warning: couldn't replace {state / 'queue'}: {error}; the next session start does", file=sys.stderr)
+        say(f"warning: couldn't replace {state / 'queue'}: {error}; the next session start does", sys.stderr)
 
 
 def print_next_commands() -> None:
@@ -349,7 +357,7 @@ def print_next_commands() -> None:
 def warn_if_shim_unreachable() -> None:
     directories = [Path(entry) for entry in os.environ.get("PATH", "").split(os.pathsep) if entry]
     if shim_path().parent not in directories:
-        print(f"warning: {shim_path().parent} is not on your PATH; add it to run `improve`", file=sys.stderr)
+        say(f"warning: {shim_path().parent} is not on your PATH; add it to run `improve`", sys.stderr)
 
 
 def install_timer() -> int:
@@ -421,13 +429,13 @@ def uninstall(purge: bool) -> int:
     shim_path().unlink(missing_ok=True)
     if purge:
         if not purged:
-            print(f"could not remove everything in {state}; remove what is left yourself", file=sys.stderr)
+            say(f"could not remove everything in {state}; remove what is left yourself", sys.stderr)
             return 1
-        print(f"removed {state}")
+        say(f"removed {state}")
         return code
     for name in INSTALLED_FILES:
         (state / name).unlink(missing_ok=True)
-    print(f"uninstalled; kept notes and logs in {state}")
+    say(f"uninstalled; kept notes and logs in {state}")
     return code
 
 

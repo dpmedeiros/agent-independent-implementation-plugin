@@ -7,13 +7,14 @@ table. It reads state and writes nothing but `scan.json`: no lock and no migrati
 
 from collections import Counter
 from datetime import datetime, timezone
+import math
 import os
 from pathlib import Path
 import time
 from typing import NamedTuple
 
 from loop import common, config as loop_config, sessions, sessiongit, state as loop_state, transcripts
-from loop.sessiongit import COMMIT_LIMIT, Failed, Git, Hung, Repo
+from loop.sessiongit import COMMIT_LIMIT, Failed, Git, Hung, Repo, Share
 from loop.state import read_starts
 
 TWO_HOURS = 2 * 3600
@@ -99,14 +100,15 @@ class Seen(NamedTuple):
 
 class Session(NamedTuple):
     """A transcript that was read, with the repos its folders are in, the folders git didn't answer for in time and the
-    ones it failed on."""
+    ones it failed on. `late` says the selection's time ran out on a folder; `share` is the session's time for git."""
 
     seen: Seen
     repos: list
     hung: list
     failed: list
     start: float
-    late: list
+    late: bool
+    share: Share
 
 
 class Review(NamedTuple):
@@ -287,14 +289,16 @@ class Selector:
 
     def resolve(self, seen: Seen) -> Session:
         """Find the repos a session's folders are in, in the order they first appear, and widen each repo's window to
-        this session's start. A folder that is gone or in no repo gives none (R2-10)."""
+        this session's start. A folder that is gone or in no repo gives none (R2-10). The session's git gets one share of
+        time (R3-2), which `judge` goes on using."""
         start = max(transcripts.parse_time(seen.scan.first), 0.0)
-        repos, hung, failed, late = [], [], [], []
+        repos, hung, failed, late = [], [], [], False
+        self.git.share = share = Share(self.git.seconds)
         for folder in seen.scan.folders:
             found = self.git.repo_at(folder)
-            if isinstance(found, Hung) and found.late and found.name not in late:
-                late.append(found.name)
-            elif isinstance(found, Hung) and not found.late and found.name not in hung:
+            if isinstance(found, Hung) and found.late:
+                late = True
+            elif isinstance(found, Hung) and found.name not in hung:
                 hung.append(found.name)
             elif isinstance(found, Failed) and found.name not in failed:
                 failed.append(found.name)
@@ -302,13 +306,14 @@ class Selector:
                 repos.append(found)
         for repo in repos:
             repo.since = start if repo.since is None else min(repo.since, start)
-        return Session(seen, repos, hung, failed, start, late)
+        return Session(seen, repos, hung, failed, start, late, share)
 
     def configured_repos(self) -> dict:
         """Return {repo: key} for the configured repos git could identify, the first key when two paths are one repo."""
         if self.keys is None:
             self.keys = {}
             for each in self.configured:
+                self.git.share = Share(self.git.seconds)  # Each command of this has the whole of R2-14's time.
                 found = self.git.repo_at(str(each.path)) if transcripts.is_folder(str(each.path)) else None
                 if isinstance(found, Repo):
                     self.keys.setdefault(found, each.key)
@@ -327,8 +332,25 @@ class Selector:
 
     # Judging
 
+    def ran_out(self, session: Session) -> bool:
+        """Tell whether the selection's time ran out on the session's git (R3-2): it gets no row and is counted as not
+        read."""
+        return session.late or any(repo.late for repo in session.repos)
+
+    def judge_all(self, resolved: list, named: bool) -> tuple[list, int]:
+        """Judge each session, in order. Return the rows and the number of sessions the selection's time ran out on."""
+        rows, dropped = [], 0
+        for each in resolved:
+            row = None if self.ran_out(each) else self.judge(each, named)
+            if row is None or self.ran_out(each):
+                dropped += 1
+            else:
+                rows.append(row)
+        return rows, dropped
+
     def judge(self, session: Session, named: bool = False) -> Row:
         """Judge a session. A named one (`review <session>`) skips rules 3 and 4 of 7.2, and the failures rule."""
+        self.git.share = session.share
         seen = session.seen
         session_id = seen.candidate.session_id
         printed = by_length(seen.scan.shas)
@@ -442,22 +464,18 @@ class Selector:
         notes += [f"git didn't answer in {seconds} seconds in {name}; its commits weren't read"
                   for name in session.hung]
         notes += [f"git couldn't say which repo {name} is in; its commits weren't read" for name in session.failed]
-        notes += [f"the selection ran out of time before {name} was read; its commits weren't read"
-                  for name in session.late]
         if any(self.key_of(repo) is None for repo in session.repos):
             notes += [self.unidentified_note(key, found) for key, found in self.unidentified]
         for repo in session.repos:
             history = repo.history()
-            if repo.late:
-                notes.append(f"the selection ran out of time before {repo.name} was read; its commits weren't read")
-            elif history.problem:
+            if history.problem:
                 notes.append(f"{history.problem} for {repo.name}; its commits weren't read")
             elif history.more:
                 notes.append(f"only the newest {COMMIT_LIMIT:,} commits of {repo.name} were read")
-            if repo.email_problem and not repo.late and any(by != "model" for _, by in labelled[repo]):
+            if repo.email_problem and any(by != "model" for _, by in labelled[repo]):
                 notes.append(f"{repo.email_problem} for {repo.name}; user.email wasn't read, so your commits there "
                              "are listed as others'")
-            if repo in checked and repo.changes_problem and not repo.late:
+            if repo in checked and repo.changes_problem:
                 notes.append(f"{repo.changes_problem} for {repo.name}; the files its commits changed weren't read, "
                              "so a follow-up wasn't checked")
         return notes
@@ -472,12 +490,15 @@ def select(state: Path, settings: dict, now: float, only: str | None = None) -> 
     selector = Selector(state, settings, now)
     discovery = sessions.discover(sessions.claude_directory(state), now)
     named = selector.find(discovery.candidates, only) if only else None
+    if named:
+        selector.git.deadline = math.inf  # Its git gets the session's own time only (R3-2).
+    selector.configured_repos()
     cache = sessions.load_cache(state)
     seen, unreadable, entries, loop_runs, unread = selector.read(discovery, cache, named)
     problem = sessions.save_cache(state, entries, cache) or ""
     if named and named.activity < selector.installed:
         raise SessionRefused(f"session {named.session_id[:8]} was last active before the loop was installed")
     resolved = [selector.resolve(each) for each in seen if named is None or each.candidate is named]
-    rows = sorted((selector.judge(each, named is not None) for each in resolved),
-                  key=lambda row: (-row.activity, row.short_id))
-    return Selection(rows, unreadable, discovery.idle, loop_runs, problem, unread)
+    rows, dropped = selector.judge_all(resolved, named is not None)
+    rows.sort(key=lambda row: (-row.activity, row.short_id))
+    return Selection(rows, unreadable, discovery.idle, loop_runs, problem, unread + dropped)
