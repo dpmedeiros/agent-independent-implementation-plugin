@@ -79,6 +79,12 @@ def fitting(name, entries):
     return count
 
 
+def heed_stop_signals():
+    """Undo, in a new child, the ignored SIGINT or SIGHUP that a background shell or nohup passes on."""
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+
+
 class ManualReviewTestCase(SessionsTestCase):
     """The configured repo `api`, now a checkout of a stub GitHub repo, and runs of every path that reviews."""
 
@@ -181,7 +187,7 @@ class ManualReviewTestCase(SessionsTestCase):
         process = subprocess.Popen(
             [sys.executable, str(PLUGIN_ROOT / relative), *arguments],
             env=self.sandbox.env(**self.agent_environment(**env)), cwd=self.sandbox.root, stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, preexec_fn=heed_stop_signals)
         self.addCleanup(self.stop, process)
         return process
 

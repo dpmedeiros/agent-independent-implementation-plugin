@@ -1736,10 +1736,12 @@ class WorkerQueueTests(WorkerTestCase):
         # Given a crashed worker left its claimed item behind.
         processing = self.queue / "processing"
         processing.mkdir()
-        self.queue_item(session_id("crashed-session"), directory=processing)
+        session = session_id("crashed-session")
+        self.queue_item(session, directory=processing)
 
-        # When
-        result = self.run_worker()
+        # When its review leaves a valid note, since one without goes to queue/failed/ (R3-14).
+        result = self.run_worker(STUB_CLAUDE_NOTE=json.dumps(
+            {session: [{"session": session, "verdict": "clean", "findings": []}]}))
 
         # Then the item ran from queue/processing/, and nothing is left in either directory.
         self.assertSucceeded(result)
@@ -2063,7 +2065,9 @@ class InstallConsentTests(InstallTestCase):
             with self.subTest(path=path.name):
                 index = next((number for number, line in enumerate(lines) if names_path(line, path)), None)
                 self.assertIsNotNone(index, f"{path} is not listed in:\n{result.stdout}")
-                following = [line for line in lines[index + 1:index + 2] if str(self.sandbox.root) not in line]
+                # The next line is the purpose, which may itself hold a path, unless it is the next listed path.
+                following = [line for line in lines[index + 1:index + 2]
+                             if not line.strip().startswith(str(self.sandbox.root))]
                 description = " ".join([lines[index].replace(str(path), ""), *following])
                 self.assertRegex(description, r"[A-Za-z]{3}", f"{path} is listed without a purpose")
 
@@ -2500,6 +2504,8 @@ The installer will add:
       the repos and marketplace the loop may change
   {state}/plugin_root
       where this plugin is installed, so the `improve` command finds it
+  {state}/claude_dir
+      where Claude Code keeps your sessions: {claude_directory}
   {state}/python
       the Python that runs the loop
   {shim}
@@ -2507,8 +2513,9 @@ The installer will add:
 
 Installing turns this on:
   After a Claude Code session with at least two user turns ends, a background
-  Claude session reviews it. That uses your tokens.
-  Nothing is pushed until you run `improve ship` in your own terminal.
+  Claude session reviews it, and improve review reviews your other sessions when
+  you run it. Reviews use your tokens. Nothing is pushed until you run improve
+  ship in your own terminal.
 
 Repos the loop may change:
 {repos}
@@ -2550,6 +2557,7 @@ class InstallMergeTests(InstallTestCase):
 
     def assertConsentLists(self, result, *repos):
         expected = CONSENT_TEXT.format(state=self.sandbox.state, shim=self.shim, marketplace=self.marketplace,
+                                       claude_directory=self.sandbox.home / ".claude",
                                        repos="\n".join(f"  {repo}" for repo in repos))
         self.assertTrue(result.stdout.startswith(expected), result.stdout)
 
