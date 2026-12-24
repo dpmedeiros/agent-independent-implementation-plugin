@@ -2130,7 +2130,7 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
 - **R2-25. A typed command** is a user prompt that starts with the `<command-name>` or `<command-message>` tag Claude Code
   writes. A prompt that quotes the tag further on only mentions it.
 
-**What the second and third review rounds settled**
+**What the later review rounds settled**
 
 - **R2-26. What is kept from a repo is small, whatever the repo holds.** The limits of R2-21 cover one command, so what is
   kept from many repos could still add up to all the memory there is. Of each commit the selector keeps its sha, its
@@ -2146,8 +2146,9 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
 - **R2-29. A `cwd` that goes through a link** is resolved first, so its repo is the one the folder is really in. A path the
   system itself refuses to follow, such as a chain of more than 40 links, is a folder that is gone (R2-10). A project
   name is cut at 80 characters. An `installed_at` that isn't a usable time counts as missing.
-- **R2-31. The note about the newest 1,000 commits** is also shown when git can't read the oldest one's committer date, since
-  the window may then reach past them.
+- **R2-31. The note about the newest 1,000 commits is shown whenever there were more**, on every session that used the
+  repo. A commit can print a committer date other than the one git sorts by, so no printed date may decide that nothing
+  was left out. A session whose window lies within the commits that were read gets the note too.
 - **R2-30. Known gap until Release 5.** `improve ship` doesn't yet write `Improvement-Loop-Item:` into a squash merge
   ([8.4](#84-ship-steps)), so a merged fix from the loop counts as the user's commit in that repo.
 
