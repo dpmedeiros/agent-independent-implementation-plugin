@@ -22,7 +22,8 @@ Release 1.1's security review passed in round 1 on 7f74fd7, with notes. Under th
 the coordinator adopted changes from them that make more fixes wait, none fewer ([8.7](#87-merge-guards),
 [12](#12-security), [Release 1.1](#release-11-changes-that-merge-by-themselves)): an empty or blank frontmatter is in
 doubt, any white space may stand between a fence and `!`, a new test's path must be ASCII, and every inspection
-command sets `diff.relative=false`. These changes await a focused review.
+command sets `diff.relative=false`. The focused review of these
+changes passed on 8074664.
 
 This file is `docs/design/improvement-loop-redesign.md` in the `independent-implementation` plugin repository.
 Relative links in it start from `docs/design/`. It is written for a new session that has this repository and
@@ -74,7 +75,7 @@ Terms used throughout:
 
 | Stage | What may happen |
 | --- | --- |
-| Now (revision 7 approved 2026-12-23) | Release 1 is merged (4571632). [Release 1.1](#release-11-changes-that-merge-by-themselves) is implemented on its feature branch as version 0.3.3 (7f74fd7). Its security review passed in round 1; the changes made from its notes await a focused review, and nothing is pushed. Its commits to `main`, pushes, pull requests, merges and publishing need the maintainer's word. Release 2 follows it. The prototype gate ([10.6](#106-prototype-gate)) may run in parallel; it is throwaway code and ships nothing. |
+| Now (revision 7 approved 2026-12-23) | Release 1 is merged (4571632). [Release 1.1](#release-11-changes-that-merge-by-themselves) is implemented on its feature branch as version 0.3.3 (7f74fd7). Its security review passed in round 1; the focused review of the changes made from its notes passed on 8074664. On 2026-12-24 the maintainer accepted the two risks it added to [12](#12-security) and authorized the push and the pull request. The maintainer merges it. Release 2 follows it. The prototype gate ([10.6](#106-prototype-gate)) may run in parallel; it is throwaway code and ships nothing. |
 | Before each release | Its "verify first" items pass. |
 | Release 8 (the mod) | Starts only after the prototype gate passes, or after the maintainer accepts the fallback for each failed check. |
 
@@ -153,8 +154,8 @@ Paid model calls (`claude plugin eval`, `python3 -m evals.prompts --runtime`) ne
 
 [Release 1: items and state](#release-1-items-and-state) is merged. The next is
 [Release 1.1: changes that merge by themselves](#release-11-changes-that-merge-by-themselves), which is implemented on
-its feature branch as 0.3.3 (7f74fd7). Its security review passed in round 1, and the changes made from its notes
-await a focused review. It changes only which fixes `improve ship` merges and how the list labels the others.
+its feature branch as 0.3.3 (7f74fd7). Its security review passed in round 1, and so did the focused review of
+the changes made from its notes (8074664). It changes only which fixes `improve ship` merges and how the list labels the others.
 
 ### Decisions
 
@@ -1829,13 +1830,13 @@ The allowed kinds (Release 1.1) leave five more residual risks:
 - **Accepted by the maintainer with revision 7, on 2026-12-23.** The conditions read stored bytes, so where a base
   `.gitattributes` gives an allowed path a `filter`, such as Git
   LFS, a changed pointer could merge content the check never read *(unverified)*.
-- **Recorded after Release 1.1's focused security review; the maintainer hasn't accepted it yet.** An ASCII new test
+- **Recorded after Release 1.1's focused security review; accepted by the maintainer on 2026-12-24.** An ASCII new test
   can still collide with an existing test whose name is not ASCII. Some characters decompose canonically into ASCII
   (U+037E, the Greek question mark, into `;`), and `privacy.folded` doesn't fold them. If the base holds
   `tests/test_a\u037e.py`, a fix that adds `tests/test_a;.py` is a different name to git, passes the ASCII rule and
   finds no twin. On a file system that matches names regardless of normalization it replaces the existing test
   *(unverified for HFS+ and APFS)*. The base must already hold such a name.
-- **Pending the maintainer's acceptance.** The skills page says local skills support `@` file references, without
+- **Accepted by the maintainer on 2026-12-24.** The skills page says local skills support `@` file references, without
   giving syntax or timing. An allowed edit could add one, so a file on the user's machine might enter Claude's context
   when the skill loads. It runs no command. The check doesn't look for it, because an `@` is common in ordinary text,
   such as package names.
@@ -2225,7 +2226,7 @@ release time.
 - **Residual risks of the allowed kinds.** [12](#12-security) records them. Two are new in this release's review: a
   new ASCII test that collides with a non-ASCII one on a file system that ignores normalization, and an `@` file
   reference that an allowed edit adds, which would pull a file on the user's machine into Claude's context when the
-  skill loads (pending the maintainer's acceptance). The guide's known risks describe them.
+  skill loads (both accepted by the maintainer on 2026-12-24). The guide's known risks describe them.
 - **Migration.** None. Stored checks run again once ([13](#13-migration-and-rollback)).
 - **Consent text.** Unchanged.
 - **Acceptance.**
