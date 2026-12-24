@@ -735,7 +735,7 @@ from `config.toml`, and plugin names that passed `^[a-z0-9][a-z0-9._-]{0,63}$`.
 | `items` | Listed items only (states in [6.7](#67-transitions-and-rules)); `label` is `finding`, `fix`, `approval` or `question`; `reason` is a code from the table below; `head` is the fix's commit or `null`; `protected` says the fix is a protected change: an older rule names one of its paths, or a file is outside the allowed kinds ([8.7](#87-merge-guards)); it is `null` until checked ([6.5](#65-from-notes-to-items)); `github_only` says the change touches this plugin's own loop files, which only GitHub merges (O2): it is set with the check, from 0.2.81's guard-hook and loop's-own-file reasons until Release 4 and from the "This plugin itself" group of [8.7](#87-merge-guards) after, computed over every changed path rather than from the stored reason, which names only the first match, and stored as `change.check.github_only`; `via_agent` says the last instruction came from an agent session; `pr` is `null` or `{"number": 41, "by_loop": true}`. A migrated item has no sessions: `project` is its repo key and `date` its head commit's date |
 | `upgrades` | Upgrades in the last 7 days; `version` passed `^\d+(\.\d+){0,3}$` or the entry is dropped |
 | `finished` | Sessions whose review ended in the last 7 days, with the items it touched |
-| `warnings` | `unreadable_sessions` ([7.7](#77-unreadable-sessions)), from Release 3b the last run's count. `failed_runs`: in Releases 1 and 2, 0.2.81's count of `queue/failed/` (`common.failed_run_count`); from Release 3a, `failed` notes in the last 24 hours. `skipped_repos`: until Release 3a, 0.2.81's `skipped.json` count (`common.skipped_count`); from Release 3b, repos the last run couldn't use. `sessions_not_read` and `waiting_sessions` (Release 3b): the last run's counts of transcripts it didn't read and of qualifying sessions it didn't start (R3-32). `messages`: codes `timer-needed` (Release 3b's one-time notice), `timer-outdated`, `transcript-format`, `claude-unavailable-from-timer`, `push-credentials`, `repo-unreadable` ([6.6](#66-reconciling-and-migrating)), and Release 3's `claude-dir-mismatch`, `review-limit-tick`, `review-limit-time`, `review-limit-day`, `reviews-failing`, `disk-low` and `tools-missing` ([messages](#messages)) |
+| `warnings` | `unreadable_sessions` ([7.7](#77-unreadable-sessions)), from Release 3b the last run's count. `failed_runs`: in Releases 1 and 2, 0.2.81's count of `queue/failed/` (`common.failed_run_count`); from Release 3a, `failed` notes and notes with `unapplied` (R3-18) in the last 24 hours. `skipped_repos`: until Release 3a, 0.2.81's `skipped.json` count (`common.skipped_count`); from Release 3b, repos the last run couldn't use. `sessions_not_read` and `waiting_sessions` (Release 3b): the last run's counts of transcripts it didn't read and of qualifying sessions it didn't start (R3-32). `messages`: codes `timer-needed` (Release 3b's one-time notice), `timer-outdated`, `transcript-format`, `claude-unavailable-from-timer`, `push-credentials`, `repo-unreadable` ([6.6](#66-reconciling-and-migrating)), and Release 3's `claude-dir-mismatch`, `review-limit-tick`, `review-limit-time`, `review-limit-day`, `reviews-failing`, `disk-low` and `tools-missing` ([messages](#messages)) |
 
 **Reason codes.** `state.json` and `status.json` store codes. Each maps to fixed English text in `loop/state.py`.
 Anything variable (a path, GitHub's message, a time) is in the item's `detail` and appears only in `improve show` and
@@ -1250,13 +1250,14 @@ update ([8.1](#81-repo-kinds-and-delivery-kinds)).
 with no credential helper (`common.no_push_environment`), so private repos fail. The new clone needs no network:
 
 1. Outside the sandbox, the worker refreshes the user's checkout with `github_git fetch`, once per repo per run. If
-   that fails, it logs `fetch failed for <key>; reviewing against origin refs from <time>`, with the time the checkout's
-   `FETCH_HEAD` had before the fetch, because a failed fetch empties it, and goes on with the stale
+   that fails, it logs `couldn't fetch <key> (<reason>); reviewing against origin refs from <time>`, with the time the
+   checkout's `FETCH_HEAD` had before the fetch, because a failed fetch empties it, and goes on with the stale
    `refs/remotes/origin/*`. R3-21 gives the exact commands.
-2. `git init` the clone; set `user.name` and `user.email` from the user's checkout (0.2.81's identity rule); then
-   `git fetch --no-tags --update-shallow <user checkout> '+refs/remotes/origin/*:refs/remotes/origin/*'`, plus, in
-   revise mode, the item's quarantine ref into `refs/heads/<branch>`. A `local` repo, which has no GitHub remote,
-   instead gives `+refs/heads/<default>:refs/remotes/origin/<default>` and skips step 1. Everything runs under 0.2.81's
+2. `git init --template=` the clone; set `user.name` and `user.email` from the user's checkout (0.2.81's identity rule);
+   then `git fetch --no-tags --no-recurse-submodules --update-shallow <user checkout>
+   '+refs/remotes/origin/*:refs/remotes/origin/*'`, plus, in revise mode, the item's quarantine ref into
+   `refs/heads/<branch>`. A `local` repo, which has no GitHub remote, instead gives
+   `+refs/heads/<default>:refs/remotes/origin/<default>` and skips step 1. Everything runs under 0.2.81's
    `common.no_push_environment` with `common.HARDENING` and, from Release 3a, `GIT_CONFIG_GLOBAL=/dev/null`; the clone
    then checks out `refs/remotes/origin/<default>` detached, `main` until Release 4 records the default branch (R3-21).
 3. The clone has no remote configured and no local branches but the one being revised. The sandbox has no network,
@@ -2087,11 +2088,13 @@ These settle the review notes that touch Release 1 (8, 9 and the parts of 10 abo
 
 The first independent review of the build led to these:
 
-- **R1-29. The note is appended before it is applied**, as [6.5](#65-from-notes-to-items) says, so a session never runs
-  twice because applying its note failed. When applying fails, the worker logs why, moves the queued session to
-  `queue/failed/` so it is counted, and turns each branch the note names that passes 6.5's stateless rules into a
-  quarantine ref if it has none. The next load lists those as prepared outside the item list. The finding's text stays
-  in `notes.jsonl`. A worker killed between the two steps loses that run's branch, but not its note.
+- **R1-29. A note whose applying fails is still recorded**, so a session never runs twice because applying its note
+  failed. Until Release 3a the note is appended before it is applied; from 3a it is appended after, in a `finally`, with
+  `unapplied` ([6.5](#65-from-notes-to-items), R3-18). When applying fails, the worker logs why, moves the queued
+  session to `queue/failed/` so it is counted, and turns each branch the note names that passes 6.5's stateless rules
+  into a quarantine ref if it has none. The next load lists those as prepared outside the item list. The finding's text
+  stays in `notes.jsonl`. Before 3a, a worker killed between the two steps loses that run's branch, but not its note;
+  R3-18 says what such a kill does from 3a.
 - **R1-30. A dismissed item reopens only when its old ref is gone.** When git refuses the ref changes, the dismissed
   item stays as it is, its ref stays sweepable and unshippable, and the finding becomes a new open item with `related`
   set to it. Two findings that name the same dismissed item delete its ref once.
@@ -2576,7 +2579,7 @@ The last result contradicted 7.8 as approved. On 2026-12-23 the maintainer appro
   folder can be listed but not entered. Only something that doesn't exist is passed over silently.
 - **R2-24. Git variables that name a repo are dropped** from the selector's commands (`GIT_DIR`, `GIT_WORK_TREE` and the
   others `git rev-parse --local-env-vars` prints that locate one). Git sets them for its hooks, and an inherited
-  `GIT_DIR` would make every folder the same repo.
+  `GIT_DIR` would make every folder the same repo. From Release 3a, no process the loop starts gets them (R3-21).
 - **R2-25. A typed command** is a user prompt that starts with the `<command-name>` or `<command-message>` tag Claude Code
   writes. A prompt that quotes the tag further on only mentions it.
 
@@ -2642,10 +2645,11 @@ its own marketplace pin and its own companion pull request.
   its runs the same way); `loop/review.py` (`apply_note` returns the item ids it touched); `loop/selection.py`,
   `loop/sessiongit.py`, `loop/sessions.py` and `loop/listing.py` (other sessions' commits, commit subjects, the Claude
   directory, the selection's time budget, the 1,000-transcript limit, the dry run's header); `loop/common.py`
-  (`github_git`, `claude_environment`, logs); `loop/state.py` (`failed_runs`, `claude-dir-mismatch`); `loop/install.py`
-  (`claude_dir`; the consent screen); `hooks/hook_start.py` (R3-7's comparison and R3-8); `loop/prompt.md` (the Release
-  3 row of [9.2](#92-changes-to-promptmd)); `claude/skills/improvement-loop-setup/SKILL.md` (step 2's text);
-  `docs/improvement-loop.md`; the loop tests.
+  (`github_git`, `claude_environment`, `LOCATING_VARIABLES`, `replace_surrogates`, logs); `loop/state.py`
+  (`failed_runs`, `claude-dir-mismatch`); `loop/install.py` (`claude_dir`; the consent screen); `hooks/hook_start.py`
+  (R3-7's comparison and R3-8); `loop/prompt.md` (the Release 3 row of [9.2](#92-changes-to-promptmd));
+  `claude/skills/improvement-loop-setup/SKILL.md` (step 2's text); `docs/improvement-loop.md`; `loop/refs.py` and `ship`
+  in `loop/improve.py` (R3-21's fetch flags); the loop tests.
 - **Behavior.** `improve review` reviews, in the foreground, every session that qualifies under [7.2](#72-qualification)
   without the two-hour wait; `improve review <session>` reviews one session's new work, or its follow-up when only that
   is due (D7, P3). `SessionEnd` still queues sessions and starts the worker, which reviews each queued session as
@@ -2845,7 +2849,8 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   7. In 3b, write `last_run` again. Sweep, release the lock, and sweep again if a dismissed item still has a ref, as
      now. In 3a, `review` then starts the worker when sessions are queued (`commands.start_worker_if_queued`), as `ship`
      already does: a `SessionEnd` worker that found the lock held has exited, and its session would otherwise wait for
-     the next session to end.
+     the next session to end. A `review` that a signal stopped (R3-17) starts none: the user stopped the spending, and
+     the queued sessions wait for the next `SessionEnd`, `review` or `ship`.
 
   3a's queue drain takes the run lock as it does now and does steps 2 to 4. Then it takes the oldest queued file,
   rescanning the queue after each as now, and finds that session as `review <session>` would, under R3-6's directory.
@@ -2856,8 +2861,9 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
 
   | Outcome | The queued file | Line in `logs/worker.log` |
   | --- | --- | --- |
-  | A note was appended that isn't `failed` | Deleted | `<id8>: reviewed` |
+  | A note was appended that isn't `failed` and has no `unapplied` | Deleted | `<id8>: reviewed` |
   | A `failed` note was appended, R3-17's `stopped by SIGTERM` included | Moved to `queue/failed/`, as now | `<id8>: review failed: <cause>` |
+  | A note was appended with `unapplied` (R3-18) | Moved to `queue/failed/`; the drain goes on, unless state then can't be used (the state row) | `<id8>: its note couldn't be applied: <its unapplied text>`, after the traceback |
   | `notes.jsonl` has a note for it whose run started after it was queued (`worker.already_noted`) | Deleted | None |
   | No new work and no follow-up due | Deleted | `<id8>: nothing new to review` |
   | Its last two reviews failed (6.5 rule 1) | Moved to `queue/failed/` | `skipping <id8>: its last two reviews failed` |
@@ -2866,6 +2872,7 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   | Tools missing, or the sandbox can't start | Left queued; the drain ends | Step 5's line |
   | Less than 2 GiB free | Left queued; the drain ends | R3-20's line |
   | `active_run.json` can't be written | Left queued; the drain ends | `couldn't record the run in <path>: <error>` |
+  | Step 2 can't append a killed run's note (R3-16) | Left queued; the drain ends | `couldn't record the interrupted review of <id8>: <error>` |
   | The note can't be appended | Left queued; the drain ends. The next run records the failure from `active_run.json` (R3-16), and the file then counts as already noted | `<id8>: couldn't record the note: <error>` |
   | SIGINT or SIGHUP while `claude` runs | Moved to `queue/failed/`, as R1-66 does whatever is raised; with no note, a later `improve review` selects the session | `<id8>: stopped; not reviewed` |
   | State can't be used, at step 3 or after a review | Left queued; the drain ends | The state error, as now |
@@ -2875,12 +2882,14 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
      (R3-22).
   2. Write `active_run.json` (R3-16).
   3. Run `claude` for at most an hour (`IMPROVEMENT_LOOP_TIMEOUT`), with the environment of `common.claude_environment`
-     and the arguments of `worker.claude_arguments`, which gain `--strict-mcp-config`.
-  4. Read the note, stage the branches, apply the note (R3-18), append the note with `run`, `reviewed_through` and
-     `commits`, and write `status.json` again. A valid note is applied whatever `claude`'s exit status, also when the
-     hour ran out, as 0.2.81 does (`worker.select_note`); only a missing or invalid note gives a `failed` note, with the
-     cause `no valid note`. When the exit status wasn't 0 or the hour ran out, `review` also prints `<id8>  note: claude
-     exited with status <n>; its note was applied`, or `<id8>  note: claude ran out of time; its note was applied`.
+     and the arguments of `worker.claude_arguments`, which gain `--strict-mcp-config` and take R3-6's directory and the
+     resolved `$HOME` for R3-25's rules.
+  4. Read the note, stage the branches, apply the note and append it (`worker.finish_review`, R3-18) with `run`,
+     `reviewed_through` and `commits`, and write `status.json` again. A valid note is applied whatever `claude`'s exit
+     status, also when the hour ran out, as 0.2.81 does (`worker.select_note`); only a missing or invalid note gives a
+     `failed` note, with the cause `no valid note`. When the exit status wasn't 0 or the hour ran out, `review` also
+     prints `<id8>  note: claude exited with status <n>; its note was applied`, or `<id8>  note: claude ran out of time;
+     its note was applied`.
   5. Remove `active_run.json` and the run directory.
 
   `reviewed_through` is the latest time of a `user` or `assistant` line the selector read (`Scan.last_work`). `commits`
@@ -2892,7 +2901,10 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   unless `notes.jsonl` already has a note with that session and `run_started`, and then removes the file. So a killed
   review counts once as a failure, and a session never counts as reviewed because a review started. A file that
   doesn't parse, or names a session id that isn't safe (`common.is_safe_session_id`), is removed with the log line
-  `active_run.json couldn't be read; removed`, and no note is written.
+  `active_run.json couldn't be read; removed`, and no note is written. When that append fails, the file stays and the
+  run ends at step 2: `runner.recover_interrupted` raises the `OSError`, `review` prints `improve: couldn't record the
+  interrupted review of <id8>: <error>` and exits 1, `--auto` logs the same line and exits 1, and the queue drain logs
+  it and ends with its files queued.
 - **R3-17. Signals.** While `claude` runs for a review, on every path that starts one, `improve` handles SIGINT, SIGHUP
   and SIGTERM by killing the agent's process group (`common.kill_process_group`). Then:
   - SIGINT (Ctrl+C) and SIGHUP (a closed terminal) mean the user stopped it: no note is written and `active_run.json` is
@@ -2905,18 +2917,33 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   step 2 of R3-14 clean up after them. A SIGKILL can't be handled, so R3-16 records it at the next run. An agent whose
   `improve` was killed that way runs on, holding the run lock, until it ends; under systemd, `TimeoutStartSec` ends it.
 - **R3-18. A note is appended after it is applied**, in a `finally`, so a note whose applying raises is still recorded
-  (R1-29 holds). A run killed after the apply and before the append leaves `active_run.json`, so R3-16 records a
-  failure and the session is reviewed again. Its items stay, and the next review gets them in `open_items` for
-  `same_as`. Nothing is lost; at worst an item appears twice. A note that can't be appended (a full disk) leaves
-  `active_run.json` too, and `review` prints `<id8>  failed: couldn't record the note: <error>`. The run ends there,
-  since the next note would fail the same way.
+  (R1-29 holds). `worker.finish_review(state: Path, note: dict, apply: Callable[[dict], None]) -> dict` does this. It
+  calls `apply(note)`; when that raises, it logs the traceback to `logs/worker.log` and adds `"unapplied": "<the
+  exception's class name>: <the first line of its message>"` to the note, cut to 300 characters, or the class name alone
+  when the message is empty. Then it appends the note, removes `active_run.json` and returns the note as appended, and
+  it raises again what isn't an `Exception`, such as `KeyboardInterrupt`. A review's `apply` is `apply_review`, which
+  keeps the note's branches by R1-29 before it raises again. A note with `unapplied`:
+  - counts as reviewed for the selection, as any note that isn't `failed` does: `since` moves past it, its `commits` are
+    covered, and 6.5's rule 1 doesn't count it. So the session isn't reviewed again for that work, and can't retry
+    without end;
+  - keeps its findings in `notes.jsonl`, and the next load lists the quarantine refs of its branches as prepared outside
+    the item list (R1-29);
+  - counts as failed in `warnings.failed_runs` and for R3-19;
+  - makes `review` print `<id8>  failed: its note couldn't be applied; see <state>/logs/worker.log`, count it among the
+    failed in its last line and exit 1, and the queue drain move the file to `queue/failed/` (R3-14).
+
+  A run killed after the apply and before the append leaves `active_run.json`, so R3-16 records a failure and the
+  session is reviewed again. Its items stay, and the next review gets them in `open_items` for `same_as`. Nothing is
+  lost; at worst an item appears twice. A note that can't be appended (a full disk) leaves `active_run.json` too:
+  `finish_review` raises the `OSError`, and `review` prints `<id8>  failed: couldn't record the note: <error>`. The run
+  ends there, since the next note would fail the same way.
 - **R3-19. Failed reviews of two sessions in a row pause automatic reviews for a day** (3b; the coordinator settled the
   24 hours). Take the notes whose `run` is `review` or `follow-up`, leaving out the failures a stop causes
   (`interrupted` from R3-16, `stopped by SIGTERM` from R3-17), which say nothing about whether reviews work. When the
-  last two of those are `failed` and name different sessions, `--auto` starts no review until 24 hours after the later
-  one, and `status.json` holds `reviews-failing`. `--auto` checks this at step 5 of R3-14 and again before each review,
-  so a run stops after its second failure. A manual review still runs, and a review that doesn't fail ends the pause.
-  Without this, an expired login or a lost network would use up every session's two tries
+  last two of those are `failed` or have `unapplied` (R3-18) and name different sessions, `--auto` starts no review
+  until 24 hours after the later one, and `status.json` holds `reviews-failing`. `--auto` checks this at step 5 of R3-14
+  and again before each review, so a run stops after its second failure. A manual review still runs, and a review that
+  doesn't fail ends the pause. Without this, an expired login or a lost network would use up every session's two tries
   ([6.5](#65-from-notes-to-items) rule 1) within a few runs. One session that fails twice doesn't pause the others: it
   is skipped by rule 1.
 - **R3-20. Disk.** A review starts only when the state directory's file system has 2 GiB free (`runner.MIN_FREE_BYTES`,
@@ -2933,42 +2960,78 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
     `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` pairs, or the variables of R2-24. After `seconds` it kills the group
     and raises `subprocess.TimeoutExpired`. It returns a `subprocess.CompletedProcess` with text output. Every network
     git call the loop makes goes through it, in every release.
-  - The refresh is `github_git(<checkout>, "fetch", "--quiet", "--no-tags", "--no-auto-maintenance", ["--prune",]
-    "https://github.com/<owner>/<name>.git", "+refs/heads/*:refs/remotes/origin/*")`, with the name from
-    `common.normalize_repo_url` of the checkout's `origin`. It runs once per repo per run, before the first review that
-    clones it; a repo whose fetch failed or timed out isn't fetched again in that run. Just before it, the run reads the
-    local modification time of the checkout's `FETCH_HEAD`, or `an unknown time` when that file is missing or empty,
-    because a failed fetch empties it (git 2.56). A failure logs `fetch failed for <key>; reviewing against origin refs
-    from <time>` with that time. The input's `stale_refs` names the repo, and `review` prints `<id8>  note: couldn't
-    fetch <key>; reviewing against its refs from <time>`. A checkout whose `origin` isn't on GitHub isn't fetched and is
-    treated the same way, with `no GitHub origin` as the reason in the log.
-  - `--prune` is passed only when the user's configuration prunes for `git fetch origin`: `git -C <checkout> config
-    --type=bool --get remote.origin.prune`, read with the user's whole configuration and `HARDENING`, gives `true`, or,
-    when that key is unset, `fetch.prune` does (`common.fetch_prunes`). Anything else, an error included, means no
-    pruning. Pruning deletes only `refs/remotes/origin/<branch>` refs whose branch GitHub no longer has. It keeps
-    `refs/remotes/origin/HEAD`, tags, local branches and the loop's quarantine and staging refs, and the loop reads only
-    `origin/main` (checked with git 2.56). Without the user's setting, a remote-tracking ref can be the only name left
-    for a deleted branch's commits, so the loop doesn't delete it.
-  - A run clone is made by `git init --quiet <clone>`, `user.name` and `user.email` copied from the checkout, `git -C
-    <clone> fetch --quiet --no-tags --update-shallow <checkout> "+refs/remotes/origin/*:refs/remotes/origin/*"`, and
-    `git -C <clone> checkout --quiet --detach refs/remotes/origin/main`, the base `ship` uses (`common.BASE_REF`), until
-    Release 4 records each repo's default branch ([13](#13-migration-and-rollback)). `--update-shallow` lets a shallow
-    checkout be cloned: without it, git 2.56 refused every ref (`shallow roots are not allowed to be updated`), still
-    exited 0, and the checkout step failed. A partial-clone checkout (`--filter`) fails the fetch instead: git's
-    upload-pack doesn't fetch the objects it lacks (`lazy fetching disabled`, git 2.56), so no clone step reaches the
-    network, and that repo is left out. Each command runs under `common.no_push_environment` with
-    `GIT_CONFIG_GLOBAL=/dev/null` and `HARDENING`, for at most 600 seconds (`worker.CLONE_SECONDS`), so no filter or
-    other program from the user's configuration runs on the repo's files. A repo whose step fails, one without
-    `origin/main` included, is left out of that review with the log line `skipping <path>: <problem>`, and `review`
-    prints `<id8>  note: <key> wasn't available to the review: <problem>`. Every configured repo is cloned, as in
-    0.2.81. The SSH agent that 0.2.81 gave its clones is no longer passed, since no clone uses the network.
+  - The refresh is `github_git(<checkout>, "-c", "fetch.bundleURI=", "fetch", "--quiet", "--no-tags", "--no-prune-tags",
+    "--no-recurse-submodules", "--no-auto-maintenance", "--refmap=", <"--prune" or "--no-prune">,
+    "https://github.com/<owner>/<name>.git", "+refs/heads/*:refs/remotes/origin/*", seconds=common.fetch_seconds())`,
+    with the name from `common.normalize_repo_url` of the checkout's `origin`. `fetch_seconds` is
+    `IMPROVEMENT_LOOP_FETCH_SECONDS` when that is a positive integer, else 300. The refresh runs once per repo per run,
+    before the first review that clones it; a repo whose fetch failed or timed out isn't fetched again in that run. Just
+    before it, the run reads the local modification time of the checkout's `FETCH_HEAD`, or `an unknown time` when that
+    file is missing or empty, because a failed fetch empties it (git 2.56). A failure logs `couldn't fetch <key>
+    (<reason>); reviewing against origin refs from <time>` with that time, where the reason is the first line of git's
+    stderr or `ran out of time after <n> seconds`. The input's `stale_refs` names the repo, and `review` prints
+    `<id8>  note: couldn't fetch <key>; reviewing against its refs from <time>`. A checkout whose `origin` isn't on
+    GitHub isn't fetched and is treated the same way, with the reason `no GitHub origin`.
+  - The refresh writes or deletes only `refs/remotes/origin/<branch>` refs, besides `FETCH_HEAD`, and reaches only that
+    URL. Fetching a URL, git applies the checkout's `fetch.*` settings but not its `remote.origin.*` ones (tested for
+    `prune`, `pruneTags` and `followRemoteHEAD`, git 2.56). So the loop passes a flag for each setting that would do
+    more, whatever the checkout says; settings that write no ref, such as `fetch.writeCommitGraph`, act as in the user's
+    own fetch:
+    - `--prune` when the user's own `git fetch origin` prunes, and `--no-prune` otherwise, because git applies
+      `fetch.prune=true` to a URL fetch even under `remote.origin.prune=false`. `common.fetch_prunes` reads `git -C
+      <checkout> config --type=bool --get remote.origin.prune` with the user's whole configuration and `HARDENING`, and
+      `fetch.prune` when that key is unset: `true` prunes, and anything else, an error included, doesn't. Pruning
+      deletes only `refs/remotes/origin/<branch>` refs whose branch GitHub no longer has. It keeps
+      `refs/remotes/origin/HEAD`, tags, local branches and the loop's quarantine and staging refs, and the loop reads
+      only `origin/main`. Without the user's setting, a remote-tracking ref can be the only name left for a deleted
+      branch's commits, so the loop doesn't delete it.
+    - `--no-tags` and `--no-prune-tags`: no tag is written or deleted. git 2.56 deleted no tag in this fetch under
+      `fetch.pruneTags`, `remote.origin.pruneTags` or even `--prune-tags`, and the flag keeps it so.
+    - `--no-recurse-submodules`: otherwise git fetches a populated submodule from its own remote, another host, when the
+      fetched commits move its gitlink (the default), or on every fetch under `fetch.recurseSubmodules=true` or
+      `submodule.recurse=true`.
+    - `-c fetch.bundleURI=`: a bundle URI that `git clone --bundle-uri` left in the checkout is otherwise downloaded
+      from its host and written to `refs/bundles/*`.
+    - `--refmap=`: a `remote "<that URL>"` section in the checkout applies to this fetch, and its `fetch` refspecs would
+      make git write the refs they name.
+    - `--no-auto-maintenance`: no `gc` or maintenance task runs.
+  - A run clone is made by `git init --quiet --template= <clone>`, `user.name` and `user.email` copied from the
+    checkout, `git -C <clone> fetch --quiet --no-tags --no-recurse-submodules --update-shallow <checkout>
+    "+refs/remotes/origin/*:refs/remotes/origin/*"`, and `git -C <clone> checkout --quiet --no-recurse-submodules
+    --detach refs/remotes/origin/main`, the base `ship` uses (`common.BASE_REF`), until Release 4 records each repo's
+    default branch ([13](#13-migration-and-rollback)). `--update-shallow` lets a shallow checkout be cloned: without it,
+    git 2.56 refused every ref (`shallow roots are not allowed to be updated`), still exited 0, and the checkout step
+    failed. A partial-clone checkout (`--filter`) that lacks an object its `origin/*` refs reach fails the fetch
+    instead: git's upload-pack doesn't fetch it (`lazy fetching disabled`, git 2.56), so no clone step reaches the
+    network, and that repo is left out. One that lacks none is cloned as any other. Each command runs under
+    `common.no_push_environment` with `GIT_CONFIG_GLOBAL=/dev/null` and `HARDENING`, for at most 600 seconds
+    (`worker.CLONE_SECONDS`), so no filter or other program from the user's configuration runs on the repo's files.
+    `--template=` keeps `GIT_TEMPLATE_DIR` from giving the clone a configuration: git 2.56 copied a template's `config`,
+    and a filter it defined ran at the checkout. A repo whose step fails, one without `origin/main` included, is left
+    out of that review with the log line `skipping <path>: <problem>`, the problem being `git <step> failed: <the first
+    line of its stderr>` or `git <step> ran out of time after 600 seconds`, and `review` prints `<id8>  note: <key>
+    wasn't available to the review: <problem>`. Every configured repo is cloned, as in 0.2.81. The SSH agent that 0.2.81
+    gave its clones is no longer passed, since no clone uses the network.
+  - Every other fetch the loop makes also passes `--no-recurse-submodules` and `-c fetch.bundleURI=`, in every release:
+    the staging fetch of [6.5](#65-from-notes-to-items), whose commits the agent wrote, and `ship`'s `git fetch origin`.
+    A branch of the agent's that moved a submodule's gitlink made the staging fetch fetch that submodule into the user's
+    checkout from the submodule's remote (git 2.56).
+  - R2-24's variables (`common.LOCATING_VARIABLES`, moved from `sessiongit`) are removed from the environment of every
+    process the loop starts, in every release. `improve.py`'s and `worker.py`'s `main` remove them from `os.environ`
+    at start, so the git commands, `gh`, `claude`, `ship`'s tests and the worker they start never get them, and
+    `github_environment`, `no_push_environment` and `claude_environment` leave them out as well. With `GIT_DIR`
+    exported, as git does for its hooks, `git init <clone>` and the clone's later steps changed the repo it named: its
+    `HEAD`, configuration and refs (git 2.56).
   - The selector reads at most the 1,000 most recently active transcripts in a run (`sessions.MAX_CANDIDATES`), and
     the whole selection, reading transcripts and asking git, gets 600 seconds (`sessiongit.SELECTION_SECONDS`,
     `IMPROVEMENT_LOOP_SELECT_TIMEOUT`). Both hold for the dry run, `review`, `review <session>` and `--auto`.
-    Transcripts left unread by either limit are counted: the dry run's last block says `<n> sessions active in the
-    last seven days weren't read: a run reads the 1,000 most recently active within 10 minutes.`, and 3b's `last_run`
-    keeps the count. A repo not yet asked when the time runs out is treated as one whose command ran out of time
-    (R2-22), with the note `the selection ran out of time before <repo> was read; its commits weren't read`.
+    Transcripts left unread by either limit are counted. `<n> sessions active in the last seven days weren't read: a run
+    reads the 1,000 most recently active within 10 minutes.` is then the dry run's last block, and the line `review` and
+    `review <session>` print after the selection, before `Reviewing …`, a session's lines or `Nothing to review …`; 3b's
+    `last_run` keeps the count. `review <session>` reads the transcript it names first and outside both limits, so it is
+    never one left unread, and its line counts only the others. A repo not yet asked when the time runs out is treated
+    as one whose command ran out of time (R2-22), with the note `the selection ran out of time before <repo> was read;
+    its commits weren't read`.
 - **R3-22. The input is bounded.** The prompt is one command-line argument, and Linux takes at most 131,072 bytes in
   one. Its JSON block holds `session_id`, `transcript_path`, `cwd` (the session's first folder), `mode` (`review` or
   `follow-up`), `since` (the `reviewed_through` of the last note that isn't `failed`, else its `run_started`, else
@@ -2976,8 +3039,9 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   `post_mortem` (line numbers), `exclude` (line ranges), `commits`, `open_items`, `reasons` and `left_out`. 0.2.81's
   `reason` goes.
   - `commits` are the window's commits that aren't in the `commits` of an earlier note that isn't `failed`, newest
-    first, each `{sha, repo, by, subject}` with the subject cut to 100 characters. A failed review's commits are so
-    passed again to the next try, as its `since` is.
+    first, each `{sha, repo, by, subject}`. `repo` is the repo key of a configured repo and otherwise the absolute path
+    of the repo's top folder. The subject is decoded from UTF-8 with replacement, as `sessiongit` decodes the other
+    fields, and cut to 100 characters. A failed review's commits are so passed again to the next try, as its `since` is.
   - `open_items` are the listed items of the configured repos, newest first, each `{id, repo, source, cause}` with
     `source` cut to 200 characters and `cause` to its first line, cut to 200.
   - `reasons` are the replies and dismissal reasons of those items and of the dismissed items of the same repos, newest
@@ -2988,10 +3052,24 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
     out, and `left_out` counts them: `{"commits": 0, "open_items": 0, "reasons": 0}`. The note's `commits` are the ones
     passed. When any was left out, `review` prints `<id8>  note: <n> commits, <n> items and <n> reasons were left out of
     the review's input`.
+  - Before anything is cut or counted, each lone surrogate in every string of the input becomes U+FFFD
+    (`common.replace_surrogates`, which walks lists and dicts). JSON's `\ud800` escape gives Python one: a note's text
+    keeps it in `notes.jsonl` and `state.json`, and it would reach every later input through `open_items` and `reasons`,
+    where `json.dumps(..., ensure_ascii=False)` can't be encoded as UTF-8, either to count bytes or as the prompt's
+    argument. The prompt is `prompt.md` and that input, so its argument always encodes. The other places that write
+    agent or transcript text already take any string, and Release 3's new writers use them: JSON files, `status.json`
+    and `notes.jsonl` included, get `json.dumps`'s ASCII escapes, `logs/` files `common.open_private_append`'s
+    `errors="backslashreplace"`, the terminal `state.sanitize`, which removes lone surrogates, and the `SessionStart`
+    message is `json.dumps` output.
   - So the lists take at most 65,000 bytes. When the whole prompt is still over 100,000 bytes in UTF-8
     (`worker.PROMPT_BYTES`), which needs the rest of it (the instructions, the paths and the line numbers) to pass
     35,000 bytes, no `claude` starts, and the failed note's cause is `input too large`. The rest depends only on the
     session and the configuration, so a repo's commits and items can't make every session's review fail this way.
+  - `worker.build_input(fixed: dict, commits: list[dict], notes: list[dict], document: dict, keys: list[str]) -> dict`
+    builds the input: `fixed` holds the fields above that pass unchanged, `commits` the window's commits, newest first,
+    `notes` the session's notes in file order, `document` `state.json`'s document and `keys` the configured repo keys.
+    `worker.build_prompt(data: dict) -> str` puts `prompt.md` before it and raises `worker.InputTooLarge` over
+    `PROMPT_BYTES`.
 
   This holds on every path that starts a review.
 - **R3-23. Release 3 settles nothing and moves nothing** (the coordinator settled this after review). Settling
@@ -3143,23 +3221,25 @@ settling waits for Release 5 (R3-23); and 3a's consent text stands. None changes
   `time` (the two-hour start limit), `paused`, `disk-low`, `tools-missing`, `reviews-failing` or, on macOS,
   `claude-unavailable` (R3-34), and is `null` when `waiting` is 0. A `review` writes `waiting: 0`. `skipped_repos` holds
   the keys of the repos the last run couldn't clone. In `status.json`: `paused` as R3-30 says (3b);
-  `warnings.failed_runs` counts the `failed` notes whose `at` is in the last 24 hours (3a); `warnings.skipped_repos` is
-  the length of `skipped_repos`, and `warnings.unreadable_sessions` is `last_run.unreadable` (3b); new
-  `warnings.sessions_not_read` and `warnings.waiting_sessions` are `last_run`'s `not_read` and `waiting` (3b); new
-  message codes are listed under [messages](#messages).
+  `warnings.failed_runs` counts the `failed` notes and those with `unapplied` (R3-18) whose `at` is in the last 24 hours
+  (3a); `warnings.skipped_repos` is the length of `skipped_repos`, and `warnings.unreadable_sessions` is
+  `last_run.unreadable` (3b); new `warnings.sessions_not_read` and `warnings.waiting_sessions` are `last_run`'s
+  `not_read` and `waiting` (3b); new message codes are listed under [messages](#messages).
 - **R3-33. Modules and functions that tests call.**
 
   | Module | Names |
   | --- | --- |
-  | `loop.runner` (3a, new) | `review_command(state: Path, session: str \| None) -> int`; `recover_interrupted(state: Path) -> None`; `order(activities: dict[str, float], now: float) -> list[str]` (session ids in start order); 3b: `auto_command(state: Path) -> int`, `limits(settings: dict) -> Limits` (`Limits(per_tick, per_day)`), `started_today(notes: list[dict], now: float) -> int`, `failing(notes: list[dict], now: float) -> bool`; constants `DEFAULT_REVIEWS_PER_TICK = 2`, `DEFAULT_REVIEWS_PER_DAY = 10`, `EXPIRING_SECONDS = 518400`, `FAILING_SECONDS = 86400`, `AUTO_RUN_SECONDS = 7200` (`IMPROVEMENT_LOOP_AUTO_SECONDS`), `MIN_FREE_BYTES = 2147483648` |
+  | `loop.runner` (3a, new) | `review_command(state: Path, session: str \| None) -> int`; `recover_interrupted(state: Path) -> None`, raising `OSError` when its append fails (R3-16); `order(activities: dict[str, float], now: float) -> list[str]` (session ids in start order); 3b: `auto_command(state: Path) -> int`, `limits(settings: dict) -> Limits` (`Limits(per_tick, per_day)`), `started_today(notes: list[dict], now: float) -> int`, `failing(notes: list[dict], now: float) -> bool`; constants `DEFAULT_REVIEWS_PER_TICK = 2`, `DEFAULT_REVIEWS_PER_DAY = 10`, `EXPIRING_SECONDS = 518400`, `FAILING_SECONDS = 86400`, `AUTO_RUN_SECONDS = 7200` (`IMPROVEMENT_LOOP_AUTO_SECONDS`), `MIN_FREE_BYTES = 2147483648` |
   | `loop.selection` | `attribute(commit, session_id, printed, email, elsewhere, others) -> str`, where `elsewhere` is `by_length` of the shas the other transcripts read in the run printed, and `others` is the set of those transcripts' ids, lower case; returns `model`, `user`, `other` or `another-session` |
   | `loop.sessions`, `loop.sessiongit` | `claude_directory(state) -> Path` (R3-6); `MAX_CANDIDATES = 1000`; `SELECTION_SECONDS = 600`; `Commit` gains `subject: str`, the commit's subject from `%s` cut to 100 characters, for R3-22 |
-  | `loop.common` | `github_git(repo, *arguments, seconds=300)`; `github_environment(base) -> dict`; `claude_environment(state, base) -> dict`; `fetch_prunes(checkout: Path) -> bool` (R3-21); `is_paused(state) -> bool` (3b); `keep_logs_small(state) -> None` |
-  | `loop.worker` | `create_clone(repo: Repo, clone: Path, environment: dict) -> str \| None` (the problem, or `None`); `claude_arguments(...)` with `--strict-mcp-config`; `build_input(...) -> dict`; `INPUT_CAPS = {"commits": (100, 25000), "open_items": (50, 25000), "reasons": (50, 15000)}` (entries, bytes); `PROMPT_BYTES = 100000`; `CLONE_SECONDS = 600` |
+  | `loop.common` | `github_git(repo: Path, *arguments: str, seconds: int = 300) -> subprocess.CompletedProcess`; `fetch_seconds() -> int` (`IMPROVEMENT_LOOP_FETCH_SECONDS`, else 300); `github_environment(base) -> dict`; `claude_environment(state, base) -> dict`; `fetch_prunes(checkout: Path) -> bool` (R3-21); `LOCATING_VARIABLES`, moved from `sessiongit` (R3-21); `replace_surrogates(value: object) -> object` (R3-22); `is_paused(state) -> bool` (3b); `keep_logs_small(state) -> None` |
+  | `loop.worker` | `create_clone(repo: Repo, clone: Path, environment: dict) -> str \| None` (the problem, or `None`); `claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: str, claude_directory: Path, home: Path) -> list[str]`, with `--strict-mcp-config` and R3-25's rules for `claude_directory` and `home`; `build_input(fixed: dict, commits: list[dict], notes: list[dict], document: dict, keys: list[str]) -> dict` and `build_prompt(data: dict) -> str`, raising `InputTooLarge` (R3-22); `finish_review(state: Path, note: dict, apply: Callable[[dict], None]) -> dict` (R3-18); `INPUT_CAPS = {"commits": (100, 25000), "open_items": (50, 25000), "reasons": (50, 15000)}` (entries, bytes); `PROMPT_BYTES = 100000`; `CLONE_SECONDS = 600` |
   | `loop.review` | `apply_note(...) -> list[int]`, the ids of the items the note created or joined |
+  | `loop.state` | `failed_runs(notes: list[dict], now: float) -> int`: the `failed` notes and those with `unapplied` whose `at` is in the 24 hours before `now` (R3-32) |
   | `loop.timer` (3b, new) | `service_text(shim: str, path: str, xdg_state_home: str \| None) -> str`; `timer_text() -> str`; `plist_bytes(shim: str, state: Path, path: str, xdg_state_home: str \| None) -> bytes`; `unit_quote(text: str, command: bool = False) -> str`, raising `UnitTextError`; `unit_paths(home: Path, platform: str) -> list[Path]`; `state_of(state: Path, home: Path) -> str` (`off`, `on` or `outdated`); `timer_on(state: Path) -> int`; `timer_off(state: Path) -> int`; `NO_SYSTEMD_MESSAGE`; `MANAGER_SECONDS = 30` |
   | `loop.commands` (3b) | `pause(state: Path) -> int`; `resume(state: Path) -> int` |
   | `loop.cli` | `Request` gains `session`; its `command` gains `review` (3a) and `auto`, `pause`, `resume`, `timer-on`, `timer-off` (3b) |
+  | `hooks.hook_start` (3a) | `directory_mismatch(environment: Mapping[str, str], state: Path) -> bool` (R3-7); `plugins_directory(environment: Mapping[str, str], state: Path) -> Path`, the directory R3-8's rule accepts roots under |
 - **R3-34. What can't be checked on the maintainer's Linux computer.** launchd (R3-27, R3-29's macOS steps, a run after
   sleep), G12 on macOS (headless `claude` from launchd, and folder access), and G8 in WSL2. Until each runs on its
   platform, 10.6's fallback applies:
@@ -3186,7 +3266,7 @@ sanitizer ([5.2](#52-commands)), the session argument included. One of something
 
 | Command | Prints | Exit |
 | --- | --- | --- |
-| `review` | `Reviewing <n> sessions; Ctrl+C stops.` Then, per session, `<id8>  <project>  <last activity, local YYYY-MM-DD HH:MM>  reviewing` (` (follow-up)` for one), its `note:` lines (R3-21, R3-22), and one of `<id8>  done: items #7, #8`, `<id8>  done: nothing found`, `<id8>  failed: <the note's cause>; see <log path>`. Last: `Reviewed <n> sessions; <m> failed.`, without `; <m> failed` when m is 0. With nothing to review: `Nothing to review. improve review --dry-run says why for each session.` | 0; 1 when a review failed or was stopped, or the disk is low; 2 agent session, usage, state errors, a missing tool or sandbox; 3 lock held |
+| `review` | First, when a limit left transcripts unread, R3-21's `<n> sessions active in the last seven days weren't read: …` line. Then `Reviewing <n> sessions; Ctrl+C stops.` Then, per session, `<id8>  <project>  <last activity, local YYYY-MM-DD HH:MM>  reviewing` (` (follow-up)` for one), its `note:` lines (R3-15, R3-21, R3-22), and one of `<id8>  done: items #7, #8`, `<id8>  done: nothing found`, `<id8>  failed: <the note's cause>; see <log path>` with the run's log, `<state>/logs/<session id>.log`, `<id8>  failed: its note couldn't be applied; see <state>/logs/worker.log` or `<id8>  failed: couldn't record the note: <error>` (R3-18). Last: `Reviewed <n> sessions; <m> failed.`, without `; <m> failed` when m is 0. With nothing to review: `Nothing to review. improve review --dry-run says why for each session.` | 0; 1 when a review failed, its note couldn't be applied or recorded, a killed run's note couldn't be recorded (R3-16), a review was stopped, or the disk is low; 2 agent session, usage, state errors, a missing tool or sandbox; 3 lock held |
 | `review <session>` | The same lines for one session; with no new work it runs a follow-up that is due, and otherwise prints `nothing new to review in <id8>`. It runs even after two failures, which is how they are reset (6.5 rule 1), and it skips rules 3 and 4 of 7.2 | 0; 1 as above, and `improve: can't read session <id8>: <reason>`; 2 as above, and `improve: <argument> isn't a session id; give the whole id or its first 8 characters`, `improve: no session <argument> was active in the last seven days`, `improve: <argument> matches more than one session; give the whole id`, `improve: session <id8> is one of the loop's own runs`, `improve: session <id8> was last active before the loop was installed`; 3 lock held |
 | `review --auto` (3b) | Nothing on stdout. Each failure is one line on stderr, `improve review --auto: <what failed>`, also in `logs/worker.log` | 0 done, paused, no service file or plist, lock held, newer state, nothing to do, a limit reached, reviews failing, a macOS run that only counts; 1 a review failed, disk low, a missing tool or sandbox, a state file unusable, another step failed; 2 not configured, unsupported platform, agent session, state in a temporary area |
 | `pause` (3b) | `Paused: automatic reviews stop on this computer until improve resume. A review that is running finishes.`, or `Already paused since <local time>.` | 0, also after R3-30's `couldn't update status.json` line; 1 `improve: couldn't pause: <error>`, with the file unchanged; 2 agent session |
@@ -3260,7 +3340,7 @@ Every file is written with `common.write_atomically`, mode 600.
 | --- | --- | --- | --- |
 | Selection's git | 20 s, 64 MiB of output, 1 GiB of memory on Linux (R2-14, R2-21) | The whole selection gets 600 s (R3-21) | A `note:` on each session it affects |
 | Transcripts | 256 MiB a file, 16 MiB a line | 1,000 read; each keeps at most 64 folders of 4,096 characters, 1,000 shas, 100 post-mortems and 100 discussions, so up to about 1 GiB in the worst case and a few MiB in practice | Unreadable files listed (7.7); the count of those not read (R3-21) |
-| `github_git` fetch | 300 s | One per repo | The stale-refs `note:` and log line |
+| `github_git` fetch | 300 s (`IMPROVEMENT_LOOP_FETCH_SECONDS`) | One per repo | The stale-refs `note:` and log line |
 | Run clone: `init`, `fetch`, `checkout` | 600 s each | One run directory at a time, deleted after each review | The `wasn't available` `note:` |
 | The input (R3-22) | `commits` 100 entries and 25,000 bytes, `open_items` and `reasons` 50 entries each and 25,000 and 15,000 bytes; a prompt of at most 100,000 bytes | | The `left out` `note:`; `input too large` |
 | `claude -p` | 1 hour, after which a valid note is still applied | `--auto`: 2 starts (`reviews_per_tick`); 10 a day with manual reviews counted (`reviews_per_day`); no start after 2 hours; `TimeoutStartSec=4h` under systemd | A failed note or the `ran out of time` `note:`; the `review-limit-*` messages; `stopped by SIGTERM` |
@@ -3269,7 +3349,7 @@ Every file is written with `common.write_atomically`, mode 600.
 | `systemctl`, `launchctl` | 30 s | | The command's error line |
 | Disk | 2 GiB free before each review | Not limited during a review: the run directory holds clones of every configured repo, and the agent's worktrees, builds and test output aren't bounded | R3-20's line; `disk-low` |
 | Logs | A run log isn't limited | `worker.log` and `timer.log` rotate at 1 MiB; run logs are deleted after 14 days | Nothing |
-| Output | `--auto` prints only failure lines | `review` prints at most three lines and its notes per session | |
+| Output | `--auto` prints only failure lines | `review` prints at most three lines and its notes per session, and R3-21's not-read line once | |
 | `notes.jsonl` | A note holds at most the agent's 64 KiB and the commits the input passed | Grows by one note per review, about 1 MiB a day at the timer's limits in the worst case; read whole by selection and `status.json` | |
 
 Release 3 sets no limit on the memory of `claude` or of the commands it runs in its sandbox, or on the disk a review
@@ -3288,6 +3368,8 @@ as settled under the coordinator's delegation once its review passes; the mainta
   and the review's tests run them inside the sandbox. GitHub's answers to a fetch (refs and objects) are untrusted.
 - A configured checkout's `.git/config` is the user's, and anything that runs as the user can change it. Its
   `insteadOf` and `http.*` settings apply to `github_git`; its credential helpers don't (R3-21).
+- The environment `improve` and the worker start with can hold git's variables that name a repo (R2-24): git sets them
+  for its hooks, and what a hook starts inherits them.
 - The headless agent controls its run directory: its note, clones, worktrees, and the clones' refs and configuration.
 - A repo's Claude settings set environment variables that a session's hooks see. Probe V1 found that they didn't set
   `CLAUDE_CONFIG_DIR` or `CLAUDE_PLUGIN_ROOT` under `claude -p`; interactive sessions weren't tested, so R3-6 to R3-8
@@ -3302,7 +3384,7 @@ as settled under the coordinator's delegation once its review passes; the mainta
 
 | # | Never | Controls |
 | --- | --- | --- |
-| T1 | Text in a transcript, a repo or GitHub's answer makes the review run a command outside the sandbox, read a denied credential path, reach the network from Bash, load an MCP server or a hook, or makes the loop's own git run a program a repo's configuration names | 0.2.81's settings, `--strict-mcp-config`, `dontAsk` (WebFetch and WebSearch aren't allowed), R3-25, `HARDENING`, the clones' empty global configuration (R3-21), `no_push_environment` |
+| T1 | Text in a transcript, a repo or GitHub's answer makes the review run a command outside the sandbox, read a denied credential path, reach the network from Bash, load an MCP server or a hook, or makes the loop's own git run a program a repo's configuration names | 0.2.81's settings, `--strict-mcp-config`, `dontAsk` (WebFetch and WebSearch aren't allowed), R3-25, `HARDENING`, the clones' empty global configuration and template (R3-21), `no_push_environment` |
 | T2 | A value from a transcript, a note, a repo or a commit becomes a git option, a path written outside the run directory, or control text in a terminal or the journal | R2's rules; R3-22's input is JSON; the sanitizer on every printed value |
 | T3 | Two runs hold the run lock at once; the timer waits on or fails for the lock; the lock stays held after every process of a run has ended | flock (R3-14 step 1); the agent holds the descriptor; R3-17 |
 | T4 | A session or repo that always fails is retried without limit, or keeps the others from being reviewed | 6.5 rule 1, R3-16, R3-19 (two different sessions only, stops not counted), R3-21 (a failed repo is left out of one review), R3-22 (the caps keep a repo's commits and items from making every input too large), R3-14's drain table (a failure that would repeat ends the drain) |
@@ -3315,8 +3397,9 @@ as settled under the coordinator's delegation once its review passes; the mainta
 | T11 | Automatic reviews run after `timer off`, after `install.py --uninstall`, or without the user's yes to the timer | R3-29; R3-14 step 1 (no service file or plist, no review); `timer on` needs a terminal; the installer's consent |
 | T12 | After an upgrade, code of Release 1 to 3a from an older session spends tokens, or removing the queue loses an unreviewed session | R3-31; [6.6](#66-reconciling-and-migrating) |
 | T13 | A command or a run uses unbounded memory, time, disk or output, beyond what [the limits](#limits-for-release-3) say is unbounded | The limits |
-| T14 | The timer pushes, writes to GitHub, pins or uses the network beyond R3-21's fetches and the model | R3-23 |
+| T14 | The timer pushes, writes to GitHub, pins or uses the network beyond R3-21's fetches and the model | R3-23; R3-21's `--no-recurse-submodules` and `fetch.bundleURI=` on every fetch |
 | T15 | The `gh` login reaches the review agent, a helper from a repo's configuration, or a host other than github.com | R3-21; `no_push_environment` removes `GH_TOKEN` and gives `gh` an empty configuration; `gh auth git-credential` answers only for hosts `gh` is logged in to |
+| T16 | A git command of the loop works on a repo other than the one it names, or a fetch writes refs other than the ones it names or reaches a host other than its URL's | R2-24's variables removed from every process the loop starts, and R3-21's fetch flags |
 
 **Where each rule applies.** Release 2's review rounds found rules covered on one path only, so each rule here names
 every path and stored value it covers.
@@ -3327,11 +3410,11 @@ every path and stored value it covers.
 | R3-6 (the Claude directory) | The selector on every path; every `claude` the loop starts (reviews now, revisions, gate reviews and discussions later); the hook's plugin-root check, with Release 2's directory until `claude_dir` exists (R3-8); the consent screens | `claude_dir`; `claude_config_dir` only for R3-7 |
 | R3-7 (the mismatch) | The `SessionStart` hook's own comparison at every session start; `status.json` at every write | `claude_dir`, `claude_config_dir` |
 | R3-13 (lock text) | `review`, `review <session>`, `ship`, `ship <id>`; `--auto` stays silent | `worker.lock` |
-| R3-14, R3-16 to R3-18 (one run) | `review`, `review <session>`, `--auto`, 3a's queue drain | `active_run.json`, `notes.jsonl`, the queue's files (3a) |
+| R3-14, R3-16 to R3-18 (one run) | `review`, `review <session>`, `--auto`, 3a's queue drain | `active_run.json`, `notes.jsonl` and its notes' `unapplied`, the queue's files (3a) |
 | R3-10, R3-11, R3-19 (limits, order, failures) | The limits and the failure pause: `--auto` only, at step 5 and before each review. The order: `review` and `--auto`. The day's count: notes from every path | `config.toml`, `last_run` |
 | R3-20 (disk) | Every review start, on every path | |
-| R3-21 (fetch, clone, selection limits) | Fetch and clone: every review. `github_git`: every network git call. Selection limits: dry run, `review`, `review <session>`, `--auto` | `last_run.not_read`; the checkout's `FETCH_HEAD`, read only |
-| R3-22 (input) | Every review start | The note's `commits`; only notes that aren't `failed` cover commits |
+| R3-21 (fetch, clone, selection limits) | Fetch and clone: every review. `github_git`: every network git call. `--no-recurse-submodules` and `fetch.bundleURI=`: every fetch, the staging fetch and `ship`'s included. R2-24's variables: every process the loop starts. Selection limits: dry run, `review`, `review <session>`, `--auto` | `last_run.not_read`; the checkout's `FETCH_HEAD`, read only |
+| R3-22 (input) | Every review start; the lone surrogates, every string of each input | The note's `commits`; only notes that aren't `failed` cover commits |
 | R3-24 (logs) | Step 2 of every run | `logs/` |
 | R3-25 (login files) | Every `claude` a review starts | Its deny rules, for each path as written and as resolved |
 | R3-29 and R3-14 step 1 (turning the timer off) | `timer off`, `install.py --uninstall`, every `--auto` start | The unit files, the `timers.target.wants` link, `timer.json` |
@@ -3343,7 +3426,7 @@ every path and stored value it covers.
 | --- | --- | --- |
 | `claude_dir` | Missing or unusable: `~/.claude` is used. Can't be written: the install stops | The mismatch message (R3-7); install's `error:` line and exit 1 |
 | `claude_config_dir` | Can't be written: the hook goes on | No `claude-dir-mismatch` in `status.json`; the hook's own comparison (R3-7) still shows its text |
-| `active_run.json` | Can't be written: the review doesn't start, no note is written, and the run ends, since the next review would fail the same way. Doesn't parse: R3-16 | `review`: `improve: couldn't record the run in <path>: <error>` and exit 1; `--auto`: its stderr line, exit 1 |
+| `active_run.json` | Can't be written: the review doesn't start, no note is written, and the run ends, since the next review would fail the same way. Doesn't parse: R3-16. Found, but its note can't be appended: the run ends at step 2 (R3-16) | `review`: `improve: couldn't record the run in <path>: <error>`, or R3-16's `couldn't record the interrupted review` line, and exit 1; `--auto`: its stderr line, exit 1 |
 | `notes.jsonl` | Can't be appended: `active_run.json` stays, so the next run records a failure, and this run ends | `failed: couldn't record the note: <error>`; exit 1 |
 | `paused` | Can't be written: nothing changes. Can't be examined: paused. Changed, but `status.json` can't be rewritten: the change holds | `couldn't pause` and exit 1; the paused line; R3-30's stderr line and exit 0 |
 | `timer.json` | Can't be written after enabling: the timer runs | R3-29's warning and exit 1; `timer off` still removes the units, found by their fixed paths |
@@ -3355,8 +3438,8 @@ every path and stored value it covers.
 | Run clone | A step fails or times out: that repo is left out of the review | The `note:` line; `skipped_repos` (3b) |
 | `FETCH_HEAD` | Missing or empty before the fetch | `an unknown time` in the stale-refs line |
 | `claude` | Can't start, or writes no valid note: a failed note. Exits nonzero or runs out of its hour with a valid note: the note is applied, as 0.2.81 does | The `failed:` line; `failed_runs`; after two sessions in a row, `reviews-failing`. For a valid note, the `note:` line with the exit status or the hour |
-| Applying the note | Raises: R1-29 keeps the branches, and the note is recorded (R3-18) | The log; reconciliation lists the refs as prepared outside the item list |
-| 3a's queue drain | Tools, the sandbox, the disk, `active_run.json`, the note's append or state fail: the drain ends with the file queued | R3-14's table and its log lines |
+| Applying the note | Raises: R1-29 keeps the branches, and the note is recorded with `unapplied` (R3-18). It counts as reviewed and as a failed run | `review`'s `its note couldn't be applied` line and exit 1; the traceback in `logs/worker.log`; `failed_runs`; reconciliation lists the refs as prepared outside the item list |
+| 3a's queue drain | Tools, the sandbox, the disk, `active_run.json`, a killed run's note, the note's append or state fail: the drain ends with the file queued | R3-14's table and its log lines |
 | Log rotation | Skipped | Nothing |
 | Sleep | The run waits with the computer. The one-hour limit counts time awake on Linux (a monotonic clock), and systemd's limit does too | Nothing |
 | Network loss | Fetches use older refs; `claude` fails | As for those parts |
@@ -3384,10 +3467,13 @@ every path and stored value it covers.
   for 14 days, in the state directory.
 - A run clone has the pointer files, not the content, of files a repo keeps in Git LFS, because no filter runs (R3-21).
   A clone of a shallow checkout is shallow too.
-- A partial-clone checkout can't be reviewed from: its run clone fails, and the repo is left out with the `note:`
-  (R3-21).
-- Without the user's `remote.origin.prune` or `fetch.prune`, the refs of branches deleted on GitHub stay in the checkout
-  and reach the run clone (R3-21).
+- A partial-clone checkout that lacks objects can't be reviewed from: its run clone fails, and the repo is left out with
+  the `note:` (R3-21).
+- When the user's own `git fetch origin` doesn't prune (`remote.origin.prune`, else `fetch.prune`), the refs of branches
+  deleted on GitHub stay in the checkout and reach the run clone (R3-21).
+- A note that can't be applied isn't reviewed again: its findings stay in `notes.jsonl`, and its branches as quarantine
+  refs outside the item list (R3-18).
+- A path that isn't UTF-8 reaches the agent with U+FFFD in place of its bytes (R3-22), so that review can't open it.
 - The setup skill runs `install.py` inside a Claude Code session, so `claude_dir` takes that session's
   `CLAUDE_CONFIG_DIR`; the consent screen shows it, and the user can rerun `install.py` from a terminal.
 - An install from before 3a under a custom `CLAUDE_CONFIG_DIR` gets no automatic reviews until the user reruns
@@ -3421,37 +3507,38 @@ R3-33's functions. All run on Linux.
 | A2 | `review <id8>` reviews a session without commits; with no new work it runs a due follow-up, marked ` (follow-up)`, and otherwise prints `nothing new to review`; each refusal of the table, with exit 2 | Command | P3, 7.2, 7.6 |
 | A3 | A run lock held by a `review` started today by the timer gives exit 3 and `A review started at <HH:MM> by the timer is running. …`; one started yesterday prints the date; a `cleanup` is waited for; `ship` gives the same text | Command | D7, P7, T3 |
 | A4 | In an agent session, `review` and `review <id>` exit 2 with their refusal; `review --dry-run` still runs | Command | 5.3 |
-| A5 | A private repo is reviewed from a local clone: the fetch names `https://github.com/<owner>/<name>.git` and the `gh` helper; the clone has no remote, holds `refs/remotes/origin/*` and a detached checkout of `origin/main`; nothing else is fetched | Command | 8.3, T15 |
-| A6 | A fetch that fails, and one that outlives `seconds`, log the stale-refs line with the time `FETCH_HEAD` had before the fetch (set a day back by the test), and print the `note:`; an empty `FETCH_HEAD` gives `an unknown time`; the review runs; `stale_refs` names the repo; a checkout whose `origin` isn't on GitHub isn't fetched | Command | 8.3, T8 |
+| A5 | A private repo is reviewed from a local clone: the fetch names `https://github.com/<owner>/<name>.git` and the `gh` helper; the clone has no remote, holds `refs/remotes/origin/*` and a detached checkout of `origin/main`; nothing else is fetched. A populated submodule whose remote is a second local repo isn't fetched, also under `fetch.recurseSubmodules=true`: neither by the refresh when the stub GitHub's new commit moves its gitlink, nor by the staging fetch when the stub agent's branch does | Command | 8.3, T14, T15 |
+| A6 | A fetch that fails, and one that outlives `IMPROVEMENT_LOOP_FETCH_SECONDS=1` against a local port that accepts and never answers, log `couldn't fetch <key> (<reason>); reviewing against origin refs from <time>` with git's first stderr line or `ran out of time after 1 second`, and the time `FETCH_HEAD` had before the fetch (set a day back by the test), and print the `note:`; an empty `FETCH_HEAD` gives `an unknown time`; the review runs; `stale_refs` names the repo; a checkout whose `origin` isn't on GitHub isn't fetched, and its reason is `no GitHub origin` | Command | 8.3, T8 |
 | A7 | `github_environment` sets `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1` and `GIT_TERMINAL_PROMPT=0` and drops R3-21's variables; with a global `insteadOf` whose prefix is longer than the checkout's rule, the fetch reads the checkout's stub | Unit and command | 8.3, T15 |
-| A8 | A clone step that fails leaves that repo out with the `note:` line; the review runs with the others | Command | T4, T8 |
+| A8 | A clone step that fails leaves that repo out with the `note:` line (a checkout without `origin/main` gives `git checkout failed: <its first stderr line>`); the review runs with the others | Command | T4, T8 |
 | A9 | Two failed notes stop a session's selection; `review <session>` still runs it; 3a's queue drain skips it | Command | 6.5, T4 |
-| A10 | A left `active_run.json` gives one `interrupted` note, and none when a note with its `run_started` exists; one that doesn't parse is removed without a note | Unit | T6 |
-| A11 | SIGTERM to `improve` while the stub `claude` sleeps: the group is killed, the failed note is written, exit 1; SIGINT: no note, `stopped; <id8> wasn't reviewed`, exit 1, and a later `review` reviews it | Command | T3, T6 |
-| A12 | The note is appended after applying, and also when applying raises; a note that can't be appended leaves `active_run.json` | Unit | R1-29, T6 |
+| A10 | A left `active_run.json` gives one `interrupted` note, and none when a note with its `run_started` exists; one that doesn't parse is removed without a note; when the append fails (`notes.jsonl` a directory), `recover_interrupted` raises `OSError`, the file stays, and `review` prints `couldn't record the interrupted review of <id8>` and exits 1 | Unit and command | T6 |
+| A11 | SIGTERM to `improve` while the stub `claude` sleeps: the group is killed, the failed note is written, exit 1; SIGINT: no note, `stopped; <id8> wasn't reviewed`, exit 1, and a later `review` reviews it; neither starts a worker for a session queued meanwhile (`IMPROVEMENT_LOOP_SPAWN` stubbed) | Command | T3, T6 |
+| A12 | `finish_review` with an `apply` that raises `ValueError("bad\nmore")`: the note is appended with `unapplied` `ValueError: bad`, `active_run.json` is removed, and the traceback is logged; one that raises `KeyboardInterrupt` gives the note `unapplied` `KeyboardInterrupt`, then raises again; with `notes.jsonl` a directory, it raises `OSError` and `active_run.json` stays. A command case makes applying fail with a FIFO in place of the clone's `HEAD` and `IMPROVEMENT_LOOP_IMPORT_TIMEOUT=1`, as the recovery tests do: `review` prints `its note couldn't be applied` and exits 1, `failed_runs` counts the note, and a later `review` doesn't review the session again for that work | Unit and command | R1-29, R3-18, T4, T6 |
 | A13 | Shared repo, for R3-3's five steps and R3-4: a sha printed by another session's transcript, a `Claude-Session:` trailer naming another session, one naming this session, a sha printed by both sessions, a user commit that qualifies both, a trailer that outranks printed output; a `Claude-Session: https://claude.ai/code/session_<id>` trailer, and one naming an id no transcript read has, leave the commit to steps 2 to 5; the dry run's suffix, and its absence at 0 | Unit and command | D2, P4, R3-2, T7 |
 | A14 | A session whose only commits are another session's is skipped with Release 2's reason; with one user commit it qualifies; a follow-up ignores another session's commits; the note's `commits` say `another-session` | Command | R3-2 |
 | A15 | `claude_directory` reads `claude_dir`; without it `$HOME/.claude`, whatever `CLAUDE_CONFIG_DIR` and `claude_config_dir` say; the stub `claude` sees `CLAUDE_CONFIG_DIR` from `claude_dir`, and doesn't see it for an empty file, on `review` and on the queue drain | Unit and command | T10, 7.1 |
-| A16 | The mismatch: `claude_config_dir` naming another directory gives `claude-dir-mismatch` in `status.json` and the `improve` text. The hook prints R3-7's fixed text, with no path, when its own `CLAUDE_CONFIG_DIR` differs from `claude_dir`'s directory, also with no `status.json` and with `plugin_root` naming older code; it prints nothing when the two match after `realpath`, or when the variable isn't one absolute line | Unit and command | T10 |
-| A17 | The hook records its own root and ignores a `CLAUDE_PLUGIN_ROOT` that names another installed-looking plugin. With no `claude_dir` and `CLAUDE_CONFIG_DIR=<custom>`, it records its own root under `<custom>/plugins/`, as after an upgrade; with `claude_dir` naming `~/.claude`, it doesn't | Unit | T10, 11 |
+| A16 | The mismatch: `claude_config_dir` naming another directory gives `claude-dir-mismatch` in `status.json` and the `improve` text. The hook prints R3-7's fixed text (`directory_mismatch`), with no path, when its own `CLAUDE_CONFIG_DIR` differs from `claude_dir`'s directory, also with no `status.json` and with `plugin_root` naming older code; it prints nothing when the two match after `realpath`, or when the variable isn't one absolute line | Unit and command | T10 |
+| A17 | The hook records its own root (`plugins_directory`) and ignores a `CLAUDE_PLUGIN_ROOT` that names another installed-looking plugin. With no `claude_dir` and `CLAUDE_CONFIG_DIR=<custom>`, it records its own root under `<custom>/plugins/`, as after an upgrade; with `claude_dir` naming `~/.claude`, it doesn't | Unit | T10, 11 |
 | A18 | `install.py` writes `claude_dir` from its environment and shows it in the consent screen; `describe_install` matches the setup skill's step 2 | Unit | D16 |
 | A19 | `claude_arguments` holds `--strict-mcp-config` and R3-25's three deny rules, each also for its resolved path when a link in the Claude directory or `$HOME` makes that differ | Unit | T1, 5.4 |
-| A20 | A session with 5,000 commits and 300 open items: each list stops at its caps, also with subjects of 4-byte characters, `left_out` counts the rest, the prompt is at most 100,000 bytes, the note's `commits` are the ones passed, and `review` prints the `note:`; an oversized fixed part gives `input too large` | Unit and command | T4, T8, T13 |
+| A20 | A session with 5,000 commits and 300 open items: each list stops at its caps, also with subjects of 4-byte characters, `left_out` counts the rest, the prompt is at most 100,000 bytes, the note's `commits` are the ones passed, and `review` prints the `note:`; an oversized fixed part gives `input too large`; an item cause and a dismissal reason holding a lone surrogate (`\ud800` in `state.json`) reach the input as U+FFFD, counted as three bytes each, and `claude` starts | Unit and command | T4, T8, T13 |
 | A21 | A note carries `run`, `reviewed_through` and `commits`; a second review gets `since` and only the commits not yet covered, and `nothing new` with no later `user` or `assistant` line. After a failed review, the retry gets the same `since` and the same commits | Command | P4, 7.5 |
 | A22 | A run's own transcript, written by the stub `claude` under `projects/` with the run directory as its first `cwd`, is never selected | Command | P4, T7 |
-| A23 | The selection's budget (set to 1 s with a stub `git` that sleeps) gives its `note:` for the repos left; the 1,001st transcript isn't read and is counted, in the dry run and in `review` | Unit and command | T8, T13 |
+| A23 | The selection's budget (set to 1 s with a stub `git` that sleeps) gives its `note:` for the repos left; the 1,001st transcript isn't read and is counted, in the dry run and in `review`, whose first line is R3-21's; `review <session>` naming the 1,001st reviews it, and its line counts the others | Command | T8, T13 |
 | A24 | With `IMPROVEMENT_LOOP_MIN_FREE` above the free space, no review starts, no note is written, and `review` exits 1 with R3-20's line | Command | T13 |
 | A25 | Logs: R3-24's rotation and 14-day deletion; a run log over 1 MiB is kept whole | Unit | T13 |
-| A26 | `failed_runs` counts the failed notes of the last 24 hours | Unit | 6.3 |
-| A27 | `SessionEnd`'s queue drain reviews a queued session through the same input as `review <session>`, with `started_by` `session-end`; each row of R3-14's outcome table, with low disk and a missing `bwrap` ending the drain with the file queued, and the recheck in `worker.main` meeting it only once more | Command | 4.1, T4 |
+| A26 | `state.failed_runs` counts the `failed` notes and those with `unapplied` of the last 24 hours | Unit | 6.3 |
+| A27 | `SessionEnd`'s queue drain reviews a queued session through the same input as `review <session>`, with `started_by` `session-end`; each row of R3-14's outcome table, with low disk and a missing `bwrap` ending the drain with the file queued, A12's FIFO moving the file to `queue/failed/` and the drain going on, and the recheck in `worker.main` meeting it only once more | Command | 4.1, T4 |
 | A28 | The help holds 3a's lines and not R2-18's; the dry run's 3a header; R2-16's refusal is gone and other arguments are unknown | Unit | D6, P3 |
 | A29 | The prompt test still finds the diagnose headings | Unit | 9.2 |
 | A30 | A project folder name and a session argument holding control and bidirectional characters print sanitized in `review`'s lines and errors | Command | T2, P6 |
 | A31 | With `bwrap` missing from `PATH`, `review` prints the missing-tools line, exits 2 and writes no note | Command | 5.1 |
-| A32 | A repo whose `.gitattributes` names a filter that the user's global configuration defines as a program that leaves a marker file: the run clone's checkout doesn't run it | Command | T1 |
-| A33 | A shallow checkout (`git clone --depth 1`) gives a run clone with a detached `origin/main`; with `fetch.prune` or `remote.origin.prune` set to `true` in the checkout, the fetch deletes the ref of a branch GitHub no longer has, and without either it doesn't; `refs/remotes/origin/HEAD` stays; a partial-clone checkout (`--filter=blob:none`) is left out with the `note:`, and no clone step reaches the network | Command | 8.3, T14 |
+| A32 | A repo whose `.gitattributes` names a filter that the user's global configuration defines as a program that leaves a marker file: the run clone's checkout doesn't run it, nor with `GIT_TEMPLATE_DIR` naming a template whose `config` defines that filter | Command | T1 |
+| A33 | A shallow checkout (`git clone --depth 1`) gives a run clone with a detached `origin/main`. The fetch deletes the ref of a branch GitHub no longer has with `remote.origin.prune=true`, or with `fetch.prune=true` and `remote.origin.prune` unset, and keeps it with `fetch.prune=true` and `remote.origin.prune=false`, or with neither set. With pruning on and `fetch.pruneTags=true`, no tag is deleted; with `fetch.bundleURI` naming a bundle file, no `refs/bundles/*` ref appears; with a `remote "https://github.com/<owner>/<name>.git"` section whose `fetch` refspec names other refs, none of them appears. `refs/remotes/origin/HEAD` stays. A partial-clone checkout (`--filter=blob:none`) whose older commit changed a file, so a blob is missing, is left out with the `note:`, and no clone step reaches the network; one that lacks no object is cloned | Command | 8.3, T14, T16 |
 | A34 | The stub `claude` writes a valid note and exits 3, and in another case outlives `IMPROVEMENT_LOOP_TIMEOUT` after writing one: the note is applied, `review` prints its `note:` line, and the queue drain deletes the queued file | Command | T6, T8 |
 | A35 | A session queued while `review` holds the lock: once `review` releases it, the worker starts (`IMPROVEMENT_LOOP_SPAWN` stubbed) and skips a session `review` already reviewed | Command | 4.1 |
+| A36 | With `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE` exported to a scratch repo, `review` and the queue drain each review a session: the scratch repo's `HEAD`, refs and configuration don't change, and the stub `claude` sees none of R2-24's variables | Command | R2-24, R3-21, T16 |
 
 #### Acceptance for Release 3b
 
@@ -3782,7 +3869,7 @@ d3a30f2. Host facts were checked on the maintainer's Linux machine with Claude C
 | `gh pr merge` has `--subject`, `--body` and `--match-head-commit`; `gh pr list` has `--search` and a default `--limit` of 30 | `gh pr merge --help`, `gh pr list --help` |
 | Claude Code applies `Read(...)` deny rules and `Edit(...)` allow rules to sandboxed commands | https://code.claude.com/docs/en/sandbox-reference |
 | A `Type=oneshot` service has no start timeout unless `TimeoutStartSec` is set; `systemd-analyze --user verify` accepts R3-26's two units, with a quoted `ExecStart` path holding a space, `%%` and `$`, and an `Environment=` value holding `"` and `\`; it refuses an `ExecStart` path holding `\`, `"` or `'` (`Executable path contains special characters`), and takes `$$` there as two characters | `man systemd.service` and `systemd-analyze --user verify` on scratch files, systemd 262, 2026-12-24 |
-| A `git fetch` that fails empties `FETCH_HEAD` and updates its time; a fetch from a shallow repository without `--update-shallow` refuses its refs (`shallow roots are not allowed to be updated`) and exits 0; `--prune` with an explicit URL and refspec deletes only destination refs whose branch is gone, and keeps `refs/remotes/origin/HEAD`; fetching `refs/remotes/origin/*` from a checkout copies `origin/HEAD` as a plain ref; a local fetch from a partial clone fails with `lazy fetching disabled` rather than fetch the objects it lacks | Scratch repositories, git 2.56.1, 2026-12-24 |
+| A `git fetch` that fails empties `FETCH_HEAD` and updates its time; a fetch from a shallow repository without `--update-shallow` refuses its refs (`shallow roots are not allowed to be updated`) and exits 0; `--prune` with an explicit URL and refspec deletes only destination refs whose branch is gone, and keeps `refs/remotes/origin/HEAD`; fetching `refs/remotes/origin/*` from a checkout copies `origin/HEAD` as a plain ref; a local fetch from a partial clone fails with `lazy fetching disabled` rather than fetch the objects it lacks; a URL fetch applies `fetch.prune` but not `remote.origin.prune`, `pruneTags` or `followRemoteHEAD`, so `fetch.prune=true` prunes under `remote.origin.prune=false` unless `--no-prune` is given; with an explicit refspec it deleted no tag under `fetch.pruneTags`, `remote.origin.pruneTags` or `--prune-tags`; on-demand submodule recursion fetched a populated submodule from its own remote, in a URL fetch and in the staging fetch, and `--no-recurse-submodules` stopped it; `fetch.bundleURI` downloaded a bundle and wrote `refs/bundles/*`, and `-c fetch.bundleURI=` stopped it; a `remote "<URL>"` section's `fetch` refspec wrote its refs, and `--refmap=` stopped it; an exported `GIT_DIR` made `git init <dir>` and the fetch and checkout after it change the repo it named; `git init` copied the `config` of `GIT_TEMPLATE_DIR`'s template, whose filter then ran at the checkout, and `--template=` stopped it; a partial clone that lacked no object was fetched from | Scratch repositories, git 2.56.1, 2026-12-24 |
 | Release 3's probes, run by the coordinator on 2026-12-24 with Claude Code 2.1.358, systemd 262 and claude-haiku-5-5, all passed: a repo's settings didn't set `CLAUDE_CONFIG_DIR` or `CLAUDE_PLUGIN_ROOT` for a plugin's hook under `claude -p`, while another variable set the same way arrived (V1); a run's transcript lands in the folder named after its run directory (V2); a `Read` deny rule blocks a command naming the file and a script reading it in the sandbox, and `claude` starts with R3-25's rules (V3); `--strict-mcp-config` leaves no MCP server and no `mcp__` tool, while `mcp_servers` alone showed none even without it (V4); `claude -p` runs sandboxed from a `systemd-run --user` service (V5); a timer with `OnUnitInactiveSec` fires again after its service fails (V6) | [Probes for Release 3](#probes-for-release-3) |
 | A `SKILL.md`, plugin skills included, can set `hooks`, `allowed-tools`, `disallowed-tools`, `shell`, `context`, `agent` and `model` in its frontmatter, and Claude Code runs the shell commands written as `` !`command` `` or in a fenced block opened with `` ```! `` before Claude sees the skill; the inline form is recognized only at the start of a line or after white space, and applies to skills and custom commands; frontmatter is read only when the opening `---` is the file's first line, and otherwise the whole file is skill content; the pages name only the inline form and the fence opened with three backticks, and don't say whether other `.md` files are treated this way *(the saved pages, 1,124 and 4,720 lines, were read in full by an agent on 2026-12-23)*; the skills page also says local skills support `@` file references, without syntax or timing | https://code.claude.com/docs/en/skills ("Frontmatter reference", "Inject dynamic context"); https://code.claude.com/docs/en/hooks ("Hooks in skills and agents") |
 | Release 1.1's probe, run on 2026-12-23 and passed (Claude Code 2.1.358, claude-haiku-5-5, `claude --print` in the default permission mode, each case once in the final setup, raw output checked by the coordinator): an inline `` !`command` `` in a `SKILL.md` body runs when the skill is invoked and shows no Bash tool call, and a fence opened with `` ```! `` runs too; a fence opened with `~~~ !` didn't run, so 8.7 matches it only as a precaution; inline commands in `skills/probe/references/a.md` and `docs/b.md`, opened with the Read tool, didn't run; a later `---` and `allowed-tools` block granted nothing, below valid frontmatter or below a first line `# Probe`, while real frontmatter's `allowed-tools` did; a `SKILL.md` that starts with `# Probe` loads; a load-time command that fails the permission check aborts the whole invocation, not only that command | A scratch plugin loaded with `--plugin-dir`; Release 1.1, "Verify first" |
