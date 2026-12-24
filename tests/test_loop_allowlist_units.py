@@ -396,8 +396,9 @@ class TextConditionTests:
     SCRIPT, UNREADABLE, CHANGED, COMMAND = (
         "changes the script {}", "changes {} in a form the check can't read", "changes frontmatter in {}",
         "changes {} with a command that runs on load")
-    # Characters that Python's str `\s` matches. The bytes `\s` misses U+001C and all those beyond ASCII.
-    WHITE_SPACE = "\t\n\x0b\x0c\r\x1c \x85\u00a0\u1680\u2003\u2028\u2029\u202f\u3000"
+    # Characters that Python's str `\s` matches, then U+FEFF, which only JavaScript's `\s` does. Python's bytes `\s`
+    # misses U+001C and all those beyond ASCII.
+    WHITE_SPACE = "\t\n\x0b\x0c\r\x1c \x85\u00a0\u1680\u2003\u2028\u2029\u202f\u3000\ufeff"
 
     def text_reason(self, base, head):
         return self.reason({**self.OTHERS, self.PATH: base}, {**self.OTHERS, self.PATH: head})
@@ -465,6 +466,8 @@ class TextConditionTests:
             "only tabs inside": b"---\n\t\t\n---\n" + PLAIN,
             "only a no-break space inside": "---\n\u00a0\n---\n".encode() + PLAIN,
             "only mixed white space inside": "---\n \t\n\n\u00a0\u2028\x1c\r\n---\n".encode() + PLAIN,
+            "only U+FEFF inside": "---\n\ufeff\n---\n".encode() + PLAIN,
+            "U+FEFF among other white space inside": "---\n \ufeff\t\n\n\u00a0\ufeff\n---\n".encode() + PLAIN,
         }
         self.assert_condition(self.UNREADABLE, {
             **{f"head: {name}": (PLAIN, side) for name, side in doubtful.items()},
@@ -561,6 +564,7 @@ class TextConditionTests:
             **{f"{fence} then U+{ord(space):04X}": f"{fence}{space}!date\n".encode()
                for fence in ("```", "~~~") for space in self.WHITE_SPACE},
             "fence, mixed white space": "``` \u00a0\r\n\x0c\u2028\t!date\n".encode(),
+            "fence, U+FEFF among other white space": "``` \ufeff\n\u00a0\ufeff\t!date\n".encode(),
         }
         self.assert_condition(self.COMMAND, {
             **{name: (PLAIN, PLAIN + text) for name, text in heads.items()},
