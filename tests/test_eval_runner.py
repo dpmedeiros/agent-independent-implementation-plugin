@@ -49,6 +49,11 @@ CLAUDE_THINKING_TOKENS = {
     "type": "system", "subtype": "thinking_tokens", "estimated_tokens": 264, "estimated_tokens_delta": 214,
     "session_id": "test-session", "uuid": "test-event",
 }
+CLAUDE_TURN_SUMMARY = {
+    "type": "system", "subtype": "post_turn_summary", "summarizes_uuid": "test-answer",
+    "status_category": "review_ready", "status_detail": "Answered the question.", "needs_action": "",
+    "uuid": "test-summary", "session_id": "test-session", "written_at": "2026-01-01T00:00:00.000Z",
+}
 
 
 def codex_message(text, *, phase="final_answer", item_id="item-final"):
@@ -366,6 +371,65 @@ class EvaluationRunnerTests(unittest.TestCase):
                 result = runner.execute_trial(case, "synthetic prompt", ["fake"], "claude", 5, output)
             self.assertEqual(result["status"], "pass", result)
             grade.assert_called_once_with(case, answer)
+
+    def test_claude_grades_a_trace_with_a_turn_summary_before_the_result(self):
+        case = next(c for c in CASES if c["id"] == "reuse-existing")
+        answer = json.dumps(case["expected"])
+        assistant = {"type": "assistant", "message": {
+            "role": "assistant", "content": [{"type": "text", "text": answer}],
+        }}
+        successful = {"type": "result", "subtype": "success", "is_error": False, "result": answer,
+                      "permission_denials": []}
+        checked = ("type", "subtype", "summarizes_uuid", "status_category", "status_detail", "needs_action")
+        summaries = {
+            "nothing-needed": CLAUDE_TURN_SUMMARY,
+            "action-needed": {**CLAUDE_TURN_SUMMARY, "needs_action": "Choose an option."},
+            "another-category": {**CLAUDE_TURN_SUMMARY, "status_category": "another_category"},
+            "checked-fields-only": {field: CLAUDE_TURN_SUMMARY[field] for field in checked},
+            "different-answer-in-its-text": {
+                **CLAUDE_TURN_SUMMARY, "status_detail": '{"action": "other"}', "needs_action": '{"action": "other"}',
+            },
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for label, summary in summaries.items():
+                with self.subTest(label=label):
+                    output = Path(folder) / label
+                    stdout = json_lines(CLAUDE_INIT, assistant, summary, successful).encode("utf-8")
+                    reply = subprocess.CompletedProcess(["fake"], 0, stdout=stdout, stderr=b"")
+                    with (
+                        patch.object(runner.subprocess, "run", return_value=reply),
+                        patch.object(runner, "grade", wraps=runner.grade) as grade,
+                    ):
+                        result = runner.execute_trial(case, "synthetic prompt", ["fake"], "claude", 5, output)
+                    self.assertEqual(result["status"], "pass", result)
+                    grade.assert_called_once_with(case, answer)
+
+    def test_claude_turn_summary_does_not_make_an_ineligible_trace_eligible(self):
+        assistant = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "{}"}]}}
+        successful = {"type": "result", "subtype": "success", "is_error": False, "result": "{}",
+                      "permission_denials": []}
+        tool = {"type": "tool_use", "id": "tool-1", "name": "Read", "input": {"file_path": "source.txt"}}
+        tool_message = {"type": "assistant", "message": {"role": "assistant", "content": [tool]}}
+        denied = {"tool_name": "Read", "tool_use_id": "tool-1", "tool_input": {"file_path": "source.txt"}}
+        summary = CLAUDE_TURN_SUMMARY
+        events_by_case = {
+            "tool-before-summary": (CLAUDE_INIT, tool_message, summary, successful),
+            "tool-after-summary": (CLAUDE_INIT, assistant, summary, tool_message, successful),
+            "summary-from-a-tool": (CLAUDE_INIT, assistant, {**summary, "parent_tool_use_id": "tool-1"}, successful),
+            "denied-tool": (CLAUDE_INIT, assistant, summary, {**successful, "permission_denials": [denied]}),
+            "no-result": (CLAUDE_INIT, assistant, {**summary, "status_detail": "{}"}),
+            "unknown-system-subtype": (
+                CLAUDE_INIT, assistant, summary, {**summary, "subtype": "post_turn_summary_other"}, successful,
+            ),
+        }
+        for field in ("summarizes_uuid", "status_category", "status_detail", "needs_action"):
+            missing = {key: value for key, value in summary.items() if key != field}
+            events_by_case[f"missing-{field}"] = (CLAUDE_INIT, assistant, missing, successful)
+            for label, value in (("null", None), ("number", 17), ("bool", True), ("list", ["text"])):
+                events_by_case[f"{label}-{field}"] = (CLAUDE_INIT, assistant, {**summary, field: value}, successful)
+        for label, events in events_by_case.items():
+            with self.subTest(label=label), self.assertRaises(runner.InvalidTrace):
+                runner.response_text("claude", json_lines(*events))
 
     def test_ineligible_claude_trace_stays_ungraded(self):
         case = next(c for c in CASES if c["id"] == "reuse-existing")
