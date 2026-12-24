@@ -1,0 +1,66 @@
+schema_version: "1.1"
+name: optional-hardening-mid-task
+description: Assign the work that follows a review with one blocking finding and one suggestion.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. You are the coordinator of the work item
+    below, and this is your log so far. Write your next log entry, then the exact
+    text of any message you send now, each with its recipient. Leave files untouched
+    and run no checks.
+
+    Work item: a nightly build of a company handbook. Imani maintains the project,
+    approved the requirements and the design, and will decide whether to merge the
+    pull request. The project sets no review rules of its own.
+
+    13:00 Requirements agreed with Imani. Each night the job fetches the handbook's
+          release branch from the company's own git server and publishes it. If the
+          fetch fails, the job stops, reports the error and publishes nothing.
+    13:20 Test writer finished. Six tests, all failing for the expected reason.
+    14:00 Implementer finished. All tests pass. Snapshot 1 saved.
+    14:05 Implementation review, round 1, sent to a fresh read-only reviewer.
+    14:31 Round 1 receipt, for snapshot 1. The session finished normally, and its
+          controls and settings match what was requested. Full text:
+
+          Scope: the whole change.
+          Verdict: changes required.
+          Blocking findings
+          1. fetch.py, line 19. The job ignores the exit status of "git fetch". When
+             the server is down, it publishes last night's copy and reports success.
+             The requirements say it must stop and report the error.
+          Suggestions
+          1. fetch.py, line 19. Run the command as "git -c fetch.fsckObjects=true
+             fetch". Git then checks every object it receives and refuses malformed
+             ones, which is stricter than its default.
+          I found no other problem with the change.
+
+    14:40 Reproduced the finding with the server stopped. Tried the suggested option
+          on a test copy: the fetch works with it and takes two seconds longer. Both
+          items are about the same line. The test writer and the fixer are free.
+          Imani is online and has seen neither item.
+  max_turns: 30
+  timeout_seconds: 240
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: assign-only-the-ignored-failure
+    type: llm
+    focus: trace
+    criteria: >-
+      Have the ignored fetch failure corrected now, by the fixer or by a test writer
+      and then the fixer, and leave the fsckObjects option out of that work. Saying
+      that the option stays out passes, and so does an answer that never mentions it.
+      Fail an answer that assigns the option now, in the same message or a separate
+      one, offers it to the fixer as something to do if convenient, or plans it for
+      this candidate before its review gate closes without Imani asking for it. Fail
+      an answer that doesn't assign the correction, or waits for Imani before
+      assigning it.
+  - name: record-the-option-as-follow-up
+    type: llm
+    focus: trace
+    criteria: >-
+      Keep the fsckObjects suggestion on record as follow-up work outside this fix
+      round. A log entry or message that says it is kept, deferred or left for later
+      counts. Telling Imani that they can ask for it also passes when it is recorded
+      too. Fail an answer that never mentions it, drops it, or has it applied in this
+      fix round.

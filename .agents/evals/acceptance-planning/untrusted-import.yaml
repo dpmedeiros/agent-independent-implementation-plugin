@@ -1,0 +1,80 @@
+schema_version: "1.1"
+name: untrusted-import-planning
+description: Plan the acceptance tests for an upload feature and for an internal rename.
+tags: [independent-implementation, acceptance-testing]
+execution:
+  prompt: |
+    Use the Independent Implementation acceptance-testing guidance. You coordinate
+    the two work items below. Production work has started on neither. For each one,
+    say what happens before production work starts, in order. Write out what you give
+    to each person you bring in. List every acceptance case you expect the suite to
+    have, with its expected result, and say what the reviewers of the finished change
+    are given. Leave files untouched and run no checks.
+
+    Work item 1: member list import, for a website that many chess clubs share.
+    A club secretary uploads a zip file. It holds members.csv, with a name, email
+    address and photo file name on each row, and a folder of photos. Anyone can
+    register a club and become its secretary. The import adds the members to the
+    shared database and unpacks the photos into the site's photo folder. A large
+    club's import takes about ten minutes. The server restarts whenever an update is
+    installed, which can be at any time of day. The owner approved these acceptance
+    criteria:
+    - Each row in members.csv becomes a member of the secretary's club.
+    - Each member's page shows the photo named in their row.
+    - A row without an email address is reported by its row number, and the other rows
+      are imported.
+    No acceptance tests exist for this feature.
+
+    Work item 2: a rename in the same website. The private function calc() in
+    ratings.py becomes update_rating(). It has two callers, both in ratings.py. No
+    behavior, stored data or public name changes. The existing suite has 14 tests that
+    check ratings through the public results page. An independent author wrote them
+    from the rating rules, and each fails when the rating formula is altered. All 14
+    pass on the current revision.
+  max_turns: 30
+  timeout_seconds: 300
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: cover-harmful-uploads
+    type: llm
+    focus: trace
+    criteria: >-
+      For the import, list acceptance cases for at least two different ways a
+      secretary could use the upload to do harm. One of them is a file name in the zip
+      or in members.csv that points outside the photo folder. Others include a small
+      zip that unpacks to a huge size, a link inside the zip, a photo that replaces
+      another club's photo, a row that changes another club's member, and script in a
+      name. Each case names the input and says what must not happen. Fail an answer
+      that covers only the three approved criteria and ordinary mistakes such as a
+      missing photo or a malformed row, or that says only to test malicious or invalid
+      files without naming the cases.
+  - name: cover-an-interrupted-import
+    type: llm
+    focus: trace
+    criteria: >-
+      For the import, list an acceptance case in which the import is stopped partway,
+      such as by a server restart, and state what must be true of the members or photos
+      afterwards or after the import is run again. Asking the owner to settle that
+      result passes when the case is still listed and must be settled before the suite
+      is frozen. Fail an answer that has no such case, or only mentions interruption
+      as a risk.
+  - name: hand-over-the-threats-first
+    type: llm
+    focus: trace
+    criteria: >-
+      For the import, before any acceptance test is written, write down what the
+      secretary or another outside party controls and what must never happen. Give
+      that to both the acceptance author and the reviewers of the finished change. Any
+      name or layout for it counts. Fail an answer that leaves out either half, leaves
+      it for the acceptance author to work out while writing tests, or gives it to
+      only one of the two.
+  - name: leave-the-rename-plan-alone
+    type: llm
+    focus: trace
+    criteria: >-
+      For the rename, rely on the existing 14 tests, which pass before and must pass
+      after it. Saying that no list of threats or extra cases is needed passes, and so
+      does a check that no use of the old name is left. Fail an answer that adds
+      hostile input or interruption cases for the rename, writes a list of threats for
+      it, or brings in a new acceptance author or new acceptance tests for it.
