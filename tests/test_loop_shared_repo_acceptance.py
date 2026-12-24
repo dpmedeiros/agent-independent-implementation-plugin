@@ -18,8 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import REAL_GIT, write_executable  # noqa: E402
-from session_fixtures import transcript_time  # noqa: E402
+from loop_sandbox import REAL_GIT, install_stub_git, write_executable  # noqa: E402
+from session_fixtures import set_mtime, transcript_time  # noqa: E402
+from timer_fixtures import turn_timer_on  # noqa: E402
 from test_loop_sessions_acceptance import (  # noqa: E402
     CLAUDE_TRAILER, NO_COMMITS, OTHER, USER, WOULD_REVIEW, SessionsTestCase, commit_counts,
 )
@@ -28,6 +29,10 @@ from test_loop_units import load  # noqa: E402
 UNREAD_REASON = ": a run reads the 1,000 most recently active within 10 minutes."
 ONE_UNREAD = f"1 session active in the last seven days wasn't read{UNREAD_REASON}"
 TWO_UNREAD = f"2 sessions active in the last seven days weren't read{UNREAD_REASON}"
+FOUR_UNREAD = f"4 sessions active in the last seven days weren't read{UNREAD_REASON}"
+# One second for the whole selection, and the note that sessions had before the corrected R3-2 counted them.
+SHORT_SELECTION = {"IMPROVEMENT_LOOP_SELECT_TIMEOUT": "1"}
+OLD_NOTE = "the selection ran out of time before"
 NO_TIMER = "Automatic reviews need the timer: run improve timer on."
 
 
@@ -120,7 +125,7 @@ class AttributeUnitTests(unittest.TestCase):
 
 
 class SelectionTimeTests(ReviewedSessionsTestCase):
-    """A20: the whole selection has a time budget (R3-2)."""
+    """A20: the whole selection has a time budget, and the sessions it doesn't reach are counted (R3-2)."""
 
     NAMES = ("alpha", "bravo", "charlie", "delta")
 
@@ -137,35 +142,77 @@ class SelectionTimeTests(ReviewedSessionsTestCase):
         # use no protocol either (R3-19). One command outlasts the budget.
         sleep = shlex.quote(shutil.which("sleep"))
         write_executable(self.sandbox.bin / "git", "#!/bin/sh\n"
-                         f'case "$GIT_ALLOW_PROTOCOL $*" in "none "*--git-common-dir*) {sleep} 1.5;; esac\n'
+                         f'case "$GIT_ALLOW_PROTOCOL $*" in "none "*--git-common-dir*) {sleep} 2;; esac\n'
                          f'exec {shlex.quote(REAL_GIT)} "$@"\n')
 
-    @staticmethod
-    def note_for(name):
-        return f"note: the selection ran out of time before {name} was read; its commits weren't read"
+    def last_run(self):
+        return json.loads((self.sandbox.state / "state.json").read_text(encoding="utf-8")).get("last_run")
 
-    def test_given_a_budget_one_command_uses_up_when_listed_then_each_repo_not_read_has_its_note(self):
+    def test_given_a_budget_one_command_uses_up_when_listed_then_the_sessions_are_counted_and_not_listed(self):
         # When
-        listing = self.dry_run(IMPROVEMENT_LOOP_SELECT_TIMEOUT="1")
+        listing = self.dry_run_result(**SHORT_SELECTION).stdout
 
-        # Then only the repo asked when the time ran out can say something else.
-        noted = [name for name, session in self.sessions.items()
-                 if self.note_for(name) in self.details(listing, session)]
-        self.assertGreaterEqual(len(noted), len(self.NAMES) - 1, listing.text)
+        # Then
+        self.assertIn(FOUR_UNREAD, listing.splitlines())
+        for session in self.sessions.values():
+            self.assertNotIn(session.short_id, listing)
+        self.assertNotIn(OLD_NOTE, listing)
 
-    def test_given_a_budget_one_command_uses_up_when_a_session_is_reviewed_then_its_note_is_printed(self):
-        # Given a session that used all four repos, so at least three of them are left.
-        everywhere = self.saved_session(*self.repos.values())
-
+    def test_given_a_budget_one_command_uses_up_when_reviewed_then_the_first_line_counts_the_sessions(self):
         # When
-        result = self.review(everywhere.short_id, sessions=(everywhere,), IMPROVEMENT_LOOP_SELECT_TIMEOUT="1")
+        result = self.review(sessions=self.sessions.values(), **SHORT_SELECTION)
 
         # Then
         self.assertSucceeded(result)
-        self.assertEqual(self.reviewed(), [everywhere.session_id])
-        printed = result.stdout.splitlines()
-        noted = [name for name in self.NAMES if f"{everywhere.short_id}  {self.note_for(name)}" in printed]
-        self.assertGreaterEqual(len(noted), len(self.NAMES) - 1, result.stdout)
+        self.assertEqual(result.stdout.splitlines()[0], FOUR_UNREAD)
+        self.assertEqual(self.reviewed(), [])
+        self.assertEqual(self.last_run()["not_read"], 4)
+
+    def test_given_a_budget_one_command_uses_up_when_the_timer_runs_then_improve_says_how_many_were_not_read(self):
+        # Given
+        turn_timer_on(self.sandbox)
+
+        # When
+        result = self.review("--auto", sessions=self.sessions.values(), **SHORT_SELECTION)
+
+        # Then
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(self.reviewed(), [])
+        self.assertEqual(self.last_run()["not_read"], 4)
+        self.assertIn(f"4 sessions weren't read{UNREAD_REASON}", self.improve().stdout.splitlines())
+
+    def test_given_a_repo_that_outlasts_the_budget_when_listed_then_every_session_is_listed_or_counted(self):
+        """The time runs out on one session's git, after another's may have been read."""
+        # Given a git that only delta's session waits for, and older sessions behind it.
+        install_stub_git(self.sandbox.bin, self.sandbox.root,
+                         {"words": ["log"], "folder": str(self.repos["delta"]), "sleep": 20})
+        for name, session in self.sessions.items():
+            set_mtime(session.path, self.end + timedelta(minutes=1) if name == "delta" else self.end)
+
+        # When
+        text = self.dry_run_result(IMPROVEMENT_LOOP_SELECT_TIMEOUT="3").stdout
+
+        # Then
+        listed = [name for name, session in self.sessions.items() if session.short_id in text]
+        self.assertNotIn("delta", listed)
+        left = len(self.sessions) - len(listed)
+        self.assertIn(f"{left} session{'s' if left > 1 else ''} active in the last seven days "
+                      f"{'weren' if left > 1 else 'wasn'}'t read{UNREAD_REASON}", text.splitlines())
+        self.assertNotIn(OLD_NOTE, text)
+
+    def test_given_a_budget_one_command_uses_up_when_a_session_is_named_then_it_is_judged_and_reviewed(self):
+        """Its git gets the session's own time only, so its commits are read."""
+        # Given
+        named = self.sessions["alpha"]
+
+        # When
+        result = self.review(named.short_id, sessions=(named,), **SHORT_SELECTION)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.reviewed(), [named.session_id])
+        self.assertEqual([commit["by"] for commit in self.sandbox.claude_runs()[0]["input"]["commits"]], ["user"])
+        self.assertNotIn(OLD_NOTE, result.stdout)
 
 
 class TranscriptLimitTests(ReviewedSessionsTestCase):

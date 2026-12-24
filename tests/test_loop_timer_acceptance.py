@@ -24,7 +24,7 @@ from timer_fixtures import SERVICE, TIMER, WANTS_LINK  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
     IMPROVE, INSTALL, PLATFORM_FAKE, InstallTestCase, LoopCommandTestCase, directory_entries,
 )
-from test_loop_review_acceptance import loop_module  # noqa: E402
+from test_loop_review_acceptance import CONTROL_TEXT, loop_module  # noqa: E402
 
 SHOW = ["--user", "show", "--property=Version"]
 RELOAD = ["--user", "daemon-reload"]
@@ -257,6 +257,39 @@ class TimerOnTests(TimerCommandTestCase):
                          f"{CONSENT} Claude Code sessions are read from {self.sandbox.home / '.claude'}.")
         self.assertEqual(answered.strip(), TIMER_ON)
         self.assertTimerInstalled()
+
+    def test_given_a_recorded_directory_with_control_characters_when_turned_on_then_home_is_shown_plainly(self):
+        """A22."""
+        for control in ("\x1b[2K", "\x7f", "\t"):
+            with self.subTest(ascii(control)):
+                # Given
+                self.new_world()
+                (self.sandbox.state / "claude_dir").write_text(f"/work{control}/claude\n", encoding="utf-8")
+
+                # When
+                result = self.timer_on("n\n")
+
+                # Then
+                self.assertEnded(result, 0)
+                self.assertIn(f"Claude Code sessions are read from {self.sandbox.home / '.claude'}.",
+                              words(result.stdout))
+                self.assertIsNone(CONTROL_TEXT.search(result.stdout + result.stderr), ascii(result.stdout))
+
+    def test_given_a_home_with_control_characters_when_turned_on_then_none_is_printed(self):
+        """A22. A unit file can't hold the first, so that one is refused before anything is shown."""
+        for name in ("ho\x1b[2Kme", "ho\x9bme"):
+            with self.subTest(home=ascii(name)):
+                # Given
+                self.new_world()
+                home = self.sandbox.root / name
+                home.mkdir()
+
+                # When
+                result = self.timer_on("n\n", HOME=str(home))
+
+                # Then
+                self.assertIsNone(CONTROL_TEXT.search(result.stdout + result.stderr), ascii(result.stdout))
+                self.assertNotEqual(result.stdout + result.stderr, "")
 
     def test_given_the_recorded_claude_directory_when_asked_then_it_is_the_one_shown(self):
         # Given

@@ -22,7 +22,9 @@ It prints a marker to stdout and to stderr. Optional behavior, all from the envi
   is written as is; any other value is written as JSON. They go to the input's `notes_path`.
 - STUB_CLAUDE_COMMIT: a JSON object {"branch": <name>, "files": {path: content}}, or a list of them. In the first
   clone of `repos`, the stub commits the files on that new branch off origin/main, as the agent would. "repo" picks
-  the clone with that directory name instead, "gitlinks" ({path: sha}) also points submodules at commits, "session"
+  the clone with that directory name instead, "gitlinks" ({path: sha}) also points submodules at commits,
+  "absent_blobs" ({path: sha}) adds files whose blob the clone only seems to have, so that whoever fetches the branch
+  gets a tree that names a blob it was never given, "session"
   limits the commit to that session's run, and empty "files" leave the new branch at origin/main.
 - STUB_CLAUDE_GATE: a JSON object {"ready": <file>, "release": <file>}, with an optional "on": <session id>. After
   its other work the stub creates the ready file, then waits until the release file exists, for at most
@@ -191,6 +193,17 @@ def requested_clone(request, data):
     return next((clone for clone in clones if request.get("repo", clone.name) == clone.name), None)
 
 
+def pretend_to_have(clone, sha):
+    """Put another object's bytes where the clone would keep this one. Git sends those bytes under their own name."""
+    source = clone / ".git" / "agent-blob"
+    source.write_text(f"Not {sha}\n", encoding="utf-8")
+    other = git(clone, "hash-object", "-w", str(source))
+    objects = clone / ".git" / "objects"
+    target = objects / sha[:2] / sha[2:]
+    target.parent.mkdir(exist_ok=True)
+    target.write_bytes((objects / other[:2] / other[2:]).read_bytes())
+
+
 def commit_branch(clone, request):
     git(clone, "switch", "-q", "-c", request["branch"], "origin/main")
     for relative, content in request["files"].items():
@@ -200,6 +213,9 @@ def commit_branch(clone, request):
     git(clone, "add", "-A")
     for path, sha in request.get("gitlinks", {}).items():
         git(clone, "update-index", "--cacheinfo", f"160000,{sha},{path}")
+    for path, sha in request.get("absent_blobs", {}).items():
+        pretend_to_have(clone, sha)
+        git(clone, "update-index", "--add", "--cacheinfo", f"100644,{sha},{path}")
     message = clone / ".git" / "agent-message"
     message.write_bytes(b"Agent change\n" + (b"m" * 63 + b"\n") * (request.get("message_mib", 0) * 16384))
     git(clone, "-c", "commit.gpgsign=false", "commit", "-q", "-F", str(message))

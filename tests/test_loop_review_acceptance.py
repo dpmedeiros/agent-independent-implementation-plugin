@@ -27,7 +27,7 @@ import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import (  # noqa: E402
     PLUGIN_ROOT, REAL_GIT, install_git_call_logger, install_stub_git, patched_command, read_json_lines, run,
 )
-from session_fixtures import Transcript  # noqa: E402
+from session_fixtures import Transcript, set_mtime  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
     IMPROVE, held_worker_lock, item_document, lock_content, lock_is_free, process_alive, stop_process,
     wait_until, write_state,
@@ -261,6 +261,10 @@ class ManualReviewTestCase(SessionsTestCase):
         """The command printed exactly these lines on stdout and exited with the code."""
         self.assertEqual((result.stdout.splitlines(), result.returncode), (list(lines), code),
                          f"stderr:\n{result.stderr}\nworker.log:\n{self.worker_log()}")
+
+    def assertNoLastRun(self):
+        path = self.sandbox.state / "state.json"
+        self.assertIsNone(json.loads(path.read_text(encoding="utf-8")).get("last_run") if path.exists() else None)
 
     def assertNothingReviewed(self):
         self.assertEqual((self.runs(), self.notes(), self.starts()), ([], [], []))
@@ -887,6 +891,7 @@ class SignalTests(ManualReviewTestCase):
                                 "the agent's group still runs")
                 self.assertEqual((self.runs(), self.notes()), ([transcript.session_id], []))
                 self.assertItemCauses()
+                self.assertNoLastRun()
                 self.assertCleanedUp()
 
     def test_given_stopped_reviews_when_counted_then_each_is_a_try_and_automatic_reviews_go_on(self):
@@ -1438,6 +1443,25 @@ class MissingToolTests(ManualReviewTestCase):
                     self.assertIn(f"missing required tools: {tool}", result.stderr)
                     self.assertNothingReviewed()
 
+    def test_given_no_git_when_reviewed_then_only_that_is_said_and_no_last_run_is_written(self):
+        """R3-5 step 2: git is looked for before anything runs it, also when nothing would qualify."""
+        for qualifies, path in itertools.product((True, False), BY_HAND):
+            with self.in_new_world(f"qualifies: {qualifies}", path):
+                # Given no bwrap either: the sandbox is checked only once there is a session to review.
+                transcript = self.agent_writes(self.session_with_work() if qualifies else self.saved_session(self.api))
+                for tool in ("git", "bwrap"):
+                    (self.sandbox.bin / tool).unlink()
+
+                # When
+                result = self.run_path(path, transcript)
+
+                # Then
+                self.assertEqual((result.returncode, result.stdout, result.stderr),
+                                 (2, "", "missing required tools: git\n"))
+                self.assertNothingReviewed()
+                self.assertNoLastRun()
+                self.assertCleanedUp()
+
     def test_given_a_command_to_run_when_claude_is_not_on_path_then_the_review_runs(self):
         for path in BY_HAND:
             with self.in_new_world(path):
@@ -1491,6 +1515,25 @@ class AgentExitTests(ManualReviewTestCase):
                     result, "Reviewing 1 session; Ctrl+C stops.", self.start_line(transcript),
                     f"{transcript.short_id}  note: {self.CASES[case]}", f"{transcript.short_id}  done: item #1",
                     "Reviewed 1 session.")
+
+    def test_given_notes_of_the_selection_and_of_the_review_when_printed_then_the_selections_come_first(self):
+        for path in BY_HAND:
+            with self.in_new_world(path):
+                # Given a session with more folders than are read, whose agent ends badly.
+                gone = [self.sandbox.root / "gone" / str(number) for number in range(64)]
+                transcript = self.agent_writes(self.session(self.api, *gone))
+                self.save(transcript)
+                self.commit(self.api, "By hand", self.ago(minutes=40))
+
+                # When
+                result = self.run_path(path, transcript, **self.settings("exit 3", transcript))
+
+                # Then
+                self.assertPrinted(
+                    result, "Reviewing 1 session; Ctrl+C stops.", self.start_line(transcript),
+                    f"{transcript.short_id}  note: only the first 64 folders were read",
+                    f"{transcript.short_id}  note: {self.CASES['exit 3']}",
+                    f"{transcript.short_id}  done: nothing found", "Reviewed 1 session.")
 
 
 class CloneStepTests(ManualReviewTestCase):
@@ -1736,6 +1779,32 @@ class LastLineTests(ManualReviewTestCase):
         self.assertRegex(result.stdout.splitlines()[-1], r"^Reviewed 1 session(; 1 failed)?\.$")
         self.assertIn("state.json", result.stderr)
         self.assertEqual(self.runs(), [first.session_id])
+
+
+class KeptLogTests(ManualReviewTestCase):
+    """A31, the command half: every run keeps the logs small (R3-5 step 2, R3-13)."""
+
+    def test_given_a_large_log_and_an_old_one_when_any_run_starts_then_one_is_renamed_and_the_other_deleted(self):
+        for path in (*BY_HAND, AUTO):
+            with self.in_new_world(path):
+                # Given
+                self.turn_timer_on()
+                transcript = self.agent_writes(self.session_with_work())
+                logs = self.sandbox.state / "logs"
+                logs.mkdir()
+                large = "x" * (1024 * 1024 + 1)
+                (logs / "worker.log").write_text(large, encoding="utf-8")
+                old = logs / "0b6c2f1e-1111-4222-8333-444455556666.log"
+                old.write_text("Old.\n", encoding="utf-8")
+                set_mtime(old, self.ago(days=15))
+
+                # When
+                self.assertSucceeded(self.run_path(path, transcript))
+
+                # Then
+                self.assertTrue((logs / "worker.log.1").is_file(), "worker.log wasn't renamed")
+                self.assertEqual((logs / "worker.log.1").read_text(encoding="utf-8"), large)
+                self.assertFalse(old.exists(), "the old run log wasn't deleted")
 
 
 class LockFileTests(ManualReviewTestCase):

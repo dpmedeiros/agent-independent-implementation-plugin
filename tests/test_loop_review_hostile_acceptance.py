@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import unittest
@@ -27,6 +28,7 @@ from test_loop_items_acceptance import ItemsTestCase  # noqa: E402
 from test_loop_review_acceptance import (  # noqa: E402
     BY_HAND, NOTHING_TO_REVIEW, REVIEW, REVIEW_SESSION, ManualReviewTestCase,
 )
+from test_loop_sessions_acceptance import NO_REPO, WOULD_REVIEW, commit_counts  # noqa: E402
 
 MIB = 1024 * 1024
 # How long a command that must not hang gets, and the limit on one git command that these tests set.
@@ -95,10 +97,13 @@ class SessionFolderTests(HungRepoTestCase):
     def test_given_a_session_in_a_repo_that_hangs_git_when_reviewed_then_only_the_selector_asks_there(self):
         for path in BY_HAND:
             with self.in_new_world(path):
-                # Given a session that also worked in the configured repo, so that `review` selects it.
+                # Given a session that also worked in the configured repo, so that `review` selects it. The folder that
+                # hangs uses up its git time, so a newer session has the configured repo read (R3-2).
                 elsewhere = self.new_repo("elsewhere")
                 folders = (elsewhere, self.api) if path == REVIEW else (elsewhere,)
                 transcript = self.agent_writes(self.saved_session(*folders), self.noted())
+                earlier = [self.agent_writes(self.saved_session(self.api, end=self.ago(hours=2)))] \
+                    if path == REVIEW else []
                 self.commit(self.api, "By hand", self.ago(minutes=40))
                 config = self.hang(elsewhere)
                 log = install_stub_git(self.sandbox.bin, self.sandbox.root)
@@ -108,7 +113,7 @@ class SessionFolderTests(HungRepoTestCase):
 
                 # Then
                 self.assertSucceeded(result)
-                self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
+                self.assertEqual(self.runs(), [each.session_id for each in (*earlier, transcript)], self.worker_log())
                 if path != REVIEW:
                     self.assertEqual(self.stored_projects(), ["elsewhere"])
                 else:
@@ -157,6 +162,126 @@ class SessionFolderTests(HungRepoTestCase):
                 self.assertSucceeded(result)
                 self.assertEqual(self.stored_projects(), [project], self.worker_log())
                 self.assertIn(self.start_line(transcript, project=project), result.stdout.splitlines())
+
+
+class SessionShareTests(HungRepoTestCase):
+    """A29: all of one session's git shares one time limit, so it can't use up the selection's (R3-2)."""
+
+    LIMITS = {**GIT_LIMIT, "IMPROVEMENT_LOOP_SELECT_TIMEOUT": "10"}
+    ELSEWHERE = "note: git didn't answer in 1 seconds in {}; its commits weren't read"
+    UNREAD = "note: git didn't answer in 1 seconds for {}; its commits weren't read"
+
+    def hung_repos(self, count):
+        """Repos without commits in which every git command hangs."""
+        first = self.sandbox.root / "src" / "hung-00"
+        self.git(self.sandbox.root, "init", "-q", "-b", "main", str(first))
+        repos = [first, *(first.with_name(f"hung-{number:02d}") for number in range(1, count))]
+        for repo in repos[1:]:
+            shutil.copytree(first, repo)
+        for repo in repos:
+            self.addCleanup(self.open_the_fifo, self.hang(repo))
+        return repos
+
+    def user_commit(self, repo):
+        self.commit(repo, "By hand", self.ago(minutes=40))
+
+    def git_log(self):
+        return install_stub_git(self.sandbox.bin, self.sandbox.root)
+
+    def asked_in(self, log, repos):
+        """The git commands the run started in these repos."""
+        names = {str(repo) for repo in repos}
+        return [call["argv"] for call in read_json_lines(log) if folder_of(call) in names]
+
+    def many_hung_folders(self):
+        """The newest session names 40 folders that hang, and an older one has a user commit in the configured repo."""
+        hung = self.hung_repos(40)
+        self.user_commit(self.api)
+        return hung, self.saved_session(*hung), self.agent_writes(self.saved_session(self.api, end=self.ago(hours=4)))
+
+    def test_given_40_hung_folders_in_one_session_when_listed_then_each_has_its_note_and_the_next_is_judged(self):
+        # Given
+        hung, stuck, healthy = self.many_hung_folders()
+        log = self.git_log()
+
+        # When
+        listing = self.dry_run(**self.LIMITS)
+
+        # Then
+        self.assertVerdicts(listing, {"stuck": (stuck, NO_REPO), "healthy": (healthy, WOULD_REVIEW)})
+        self.assertEqual(self.details(listing, stuck), [self.ELSEWHERE.format(repo.name) for repo in hung])
+        self.assertEqual(self.details(listing, healthy), [commit_counts("api", user=1)])
+        self.assertEqual(listing.closing, [])
+
+        # And the first folder used up the session's time, so git was asked in no other.
+        self.assertEqual(len(self.asked_in(log, hung)), 1)
+
+    def test_given_40_hung_folders_in_one_session_when_the_timer_runs_then_the_other_session_is_reviewed(self):
+        # Given
+        self.turn_timer_on()
+        _, _, healthy = self.many_hung_folders()
+
+        # When
+        result = self.review("--auto", **self.LIMITS)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(self.runs(), [healthy.session_id], self.worker_log())
+        state = json.loads((self.sandbox.state / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["last_run"]["not_read"], 0)
+
+    def test_given_repos_a_session_did_not_reach_when_another_needs_them_then_only_the_hung_one_stays_marked(self):
+        # Given a session whose first folder hangs, before the configured repo and another one, and an older session in
+        # the same three.
+        hung, = self.hung_repos(1)
+        other = self.new_repo("other")
+        for repo in (self.api, other):
+            self.user_commit(repo)
+        first = self.saved_session(hung, self.api, other)
+        second = self.saved_session(self.api, other, hung, end=self.ago(hours=4))
+        log = self.git_log()
+
+        # When
+        listing = self.dry_run(**GIT_LIMIT)
+
+        # Then the first has a note for each: the configured repo was identified before it, but not read.
+        self.assertCountEqual(self.details(listing, first), [
+            self.ELSEWHERE.format(hung.name), self.ELSEWHERE.format("other"), self.UNREAD.format("api")])
+
+        # And the second has the two repos read, and the one that hung isn't asked again.
+        self.assertEqual(listing.sessions[second.short_id].verdict, WOULD_REVIEW)
+        self.assertCountEqual(self.details(listing, second), [
+            commit_counts("api", user=1), commit_counts("other (not configured)", user=1),
+            self.ELSEWHERE.format(hung.name)])
+        self.assertEqual(len(self.asked_in(log, [hung])), 1)
+
+    def test_given_a_repo_already_read_when_a_session_has_used_up_its_time_then_it_still_has_the_answer(self):
+        # Given
+        hung, = self.hung_repos(1)
+        self.user_commit(self.api)
+        self.saved_session(self.api)
+        later = self.saved_session(hung, self.api, end=self.ago(hours=4))
+
+        # When
+        listing = self.dry_run(**GIT_LIMIT)
+
+        # Then
+        self.assertEqual(listing.sessions[later.short_id].verdict, WOULD_REVIEW)
+        self.assertCountEqual(self.details(listing, later),
+                              [commit_counts("api", user=1), self.ELSEWHERE.format(hung.name)])
+
+    def test_given_a_transcript_that_changes_once_a_configured_repo_is_asked_when_listed_then_the_new_one_is_read(self):
+        """R3-2: the configured repos are identified before any transcript is read."""
+        # Given a transcript that gains the configured repo's folder when git first says which repo that is.
+        self.user_commit(self.api)
+        transcript = self.saved_session(self.sandbox.root / "gone")
+        changed = self.saved_session(self.api, session_id=transcript.session_id, claude_dir=self.sandbox.root / "new")
+        install_stub_git(self.sandbox.bin, self.sandbox.root, {
+            "words": ["--git-common-dir"], "folder": str(self.api), "once": str(self.sandbox.root / "asked"),
+            "run": [shutil.which("cp"), "-p", str(changed.path), str(transcript.path)]})
+
+        # When / Then
+        self.assertVerdicts(self.dry_run(), {"changed": (transcript, WOULD_REVIEW)})
 
 
 class ConfiguredCheckoutTests(HungRepoTestCase):

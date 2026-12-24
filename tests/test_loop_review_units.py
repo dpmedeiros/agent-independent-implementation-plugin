@@ -521,6 +521,27 @@ class CheckLimitTests(unittest.TestCase):
                 self.assertEqual(check._asdict(), {"sha": self.head, "status": "too-large", "detail": text,
                                                    "github_only": None, "rules": 2})
 
+    def test_given_any_check_when_it_runs_git_then_no_transport_or_lazy_fetch_is_allowed_and_no_variable_moves_it(self):
+        """The selector's environment, so a missing object is a failed read (R3-20)."""
+        # Given a fix whose checks read it in every way, and variables that name another repo.
+        self.head = self.commit("docs/y.md", "Another.\n")
+        log = install_stub_git(self.bin, self.root)
+        elsewhere = {name: str(self.root / "elsewhere") for name in load("common").LOCATING_VARIABLES}
+
+        # When
+        with mock.patch.dict(os.environ, {**elsewhere, "GIT_ALLOW_PROTOCOL": "file:ssh", "GIT_NO_LAZY_FETCH": "0"}):
+            check = self.evaluate()
+
+        # Then
+        calls = read_json_lines(log)
+        self.assertNotEqual(calls, [])
+        for number, call in enumerate(calls):
+            with self.subTest(call=number):
+                self.assertEqual({name: call["env"].get(name) for name in ("GIT_ALLOW_PROTOCOL", "GIT_NO_LAZY_FETCH")},
+                                 {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"})
+                self.assertEqual(set(elsewhere) & set(call["env"]), set())
+        self.assertEqual(check and check.status, "ready")
+
     def test_given_an_ordinary_fix_when_evaluated_within_the_limits_then_its_result_is_as_before(self):
         # Given 300 new tests of 200 lines each, which the real limits must leave room for.
         for number in range(300):

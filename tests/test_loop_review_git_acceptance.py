@@ -18,7 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import REAL_CAT, REAL_GIT, install_git_call_logger, read_json_lines, write_executable  # noqa: E402
-from test_loop_acceptance import BRANCH, INSTALL, PLUGIN, ImproveTestCase, calls_named  # noqa: E402
+from test_loop_acceptance import (  # noqa: E402
+    BRANCH, IMPROVE, INSTALL, PLUGIN, ImproveTestCase, calls_named,
+)
 from test_loop_review_acceptance import (  # noqa: E402
     AUTO, BY_HAND, ManualReviewTestCase,
 )
@@ -227,9 +229,7 @@ class PlantedFilterTests(ReviewGitTestCase):
                     self.assertTrue(marker.exists())
 
 
-class UnusualCheckoutTests(ReviewGitTestCase):
-    """A26: shallow and partial checkouts."""
-
+class UnusualCheckoutBase(ReviewGitTestCase):
     def clone_with(self, name, *options):
         """Replace a repo's checkout by the user's own clone of its origin with these options."""
         bare = fixtures.bare_path(self.sandbox, name)
@@ -240,6 +240,10 @@ class UnusualCheckoutTests(ReviewGitTestCase):
         fixtures.serve_github_from(self.sandbox, checkout)
         self.git(checkout, "remote", "set-url", "origin", fixtures.ssh_url(name))
         return checkout
+
+
+class UnusualCheckoutTests(UnusualCheckoutBase):
+    """A26: shallow and partial checkouts."""
 
     def record_lazy_fetches(self, checkout, contacts):
         """Have missing objects come from a remote of their own, which adds a line to `contacts` when git asks it."""
@@ -305,6 +309,69 @@ class UnusualCheckoutTests(ReviewGitTestCase):
                 # And the fixture would show it: a command that needs the object fetches it.
                 self.assertEqual(self.git(lacking, "show", "HEAD~1:README.md"), "lacking")
                 self.assertTrue(contacts.exists())
+
+
+class MissingBlobTests(UnusualCheckoutBase):
+    """A30: the checks fetch no object that a partial checkout lacks (R3-20)."""
+
+    def setUp(self):
+        super().setUp()
+        # Given a file that only a tag of the repo holds, so a run clone, which has origin/* alone, can be made.
+        self.git(self.api, "switch", "-q", "--detach")
+        fixtures.write_files(self.api, {"old.md": "Only the tag has this.\n"})
+        fixtures.commit_all(self.sandbox, self.api, "Old")
+        self.git(self.api, "tag", "v0")
+        self.git(self.api, "push", "-q", "origin", "v0")
+        self.blob = self.git(self.api, "rev-parse", "v0:old.md")
+
+        # And the user's partial checkout, whose SSH command records each use before it answers.
+        self.api = self.clone_with("api", "--filter=blob:none")
+        self.configure(self.api)
+        self.contacts = self.sandbox.root / "ssh-contacts"
+        ssh = self.sandbox.root / "recording-ssh"
+        write_executable(ssh, f'#!/bin/sh\necho "$@" >> {shlex.quote(str(self.contacts))}\n'
+                              f'exec {shlex.quote(str(self.sandbox.bin / "ssh"))} "$@"\n')
+        self.git(self.api, "config", "core.sshCommand", shlex.quote(str(ssh)))
+        self.assertTrue(self.lacks_the_blob())
+
+    def lacks_the_blob(self):
+        return f"?{self.blob}" in self.git(self.api, "rev-list", "--objects", "--all", "--missing=print").splitlines()
+
+    def without_ssh_command(self):
+        """The environment of a run, in which the checkout's core.sshCommand decides."""
+        environment = self.sandbox.env(**self.agent_environment())
+        del environment["GIT_SSH_COMMAND"]
+        return environment
+
+    def assertUncheckedAndUnfetched(self, branch):
+        self.assertFalse(self.contacts.exists(), "a check asked the remote for the missing blob")
+        self.assertTrue(self.lacks_the_blob())
+        self.assertIsNone(self.stored_item_of(branch)["change"]["check"])
+
+    def test_given_a_fix_that_names_a_missing_blob_when_reviewed_and_listed_then_no_remote_is_asked(self):
+        # Given
+        transcript = self.session_with_work(repo=self.api)
+        branch = self.agent_makes_a_fix(transcript)
+        self.agent_commits[-1]["absent_blobs"] = {"docs/crafted.md": self.blob}
+
+        # When
+        result = self.run_command(IMPROVE, ["review"], env=self.without_ssh_command())
+
+        # Then the fix was staged, and its checks gave no result.
+        self.assertSucceeded(result)
+        head = self.ref(self.api, fixtures.quarantine_ref("api", branch))
+        self.assertIsNotNone(head, result.stdout + self.worker_log())
+        self.assertEqual(self.git(self.api, "rev-parse", f"{head}:docs/crafted.md"), self.blob)
+        self.assertUncheckedAndUnfetched(branch)
+
+        # When / Then the listing, which tries again, asks nobody either.
+        self.assertSucceeded(self.run_command(IMPROVE, [], env=self.without_ssh_command()))
+        self.assertUncheckedAndUnfetched(branch)
+
+        # And the fixture would show it: a command that needs the blob fetches it over that SSH command.
+        subprocess.run([REAL_GIT, "-C", str(self.api), "cat-file", "blob", self.blob], env=self.without_ssh_command(),
+                       capture_output=True, timeout=60, check=True)
+        self.assertTrue(self.contacts.exists())
 
 
 class InheritedVariableTests(ReviewGitTestCase):

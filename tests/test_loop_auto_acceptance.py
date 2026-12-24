@@ -414,6 +414,59 @@ class LimitTests(AutomaticReviewTestCase):
         self.assertEqual([note["session"] for note in self.notes()], [second.session_id, third.session_id])
 
 
+class UnopenedLogTests(AutomaticReviewTestCase):
+    """A11 and A36: a session whose run log can't be opened isn't a start (R3-3, R3-6)."""
+
+    def block_log(self, transcript):
+        """Put a folder where the session's run log belongs. Return the start of the line that says so."""
+        log = self.sandbox.state / "logs" / f"{transcript.session_id}.log"
+        log.mkdir(parents=True)
+        return f"{FAILURE_PREFIX}{transcript.short_id}  failed: couldn't open its log {log}: "
+
+    def assertFailureLines(self, result, starts):
+        """The run failed with one line for each of these, in this order, and no other."""
+        self.assertRan(result, code=1, failures=len(starts))
+        for line, start in zip(result.stderr.splitlines(), starts):
+            self.assertTrue(line.startswith(start), line)
+
+    def test_given_two_logs_that_cannot_be_opened_when_the_timer_runs_then_the_next_two_sessions_are_reviewed(self):
+        # Given
+        first, second, third, fourth, fifth = self.sessions(3, 4, 5, 6, 7)
+        lines = [self.block_log(each) for each in (first, second)]
+
+        # When / Then
+        self.assertFailureLines(self.auto(), lines)
+        self.assertReviewed(third, fourth)
+        for entries in (self.starts(), self.notes()):
+            self.assertEqual([entry["session"] for entry in entries], [third.session_id, fourth.session_id])
+
+        # And neither used one of its two tries.
+        listing = self.dry_run()
+        for each in (first, second):
+            self.assertEqual(listing.sessions[each.short_id].verdict, "would review")
+
+        # When / Then each later run says the same and goes on.
+        self.assertFailureLines(self.auto(), lines)
+        self.assertReviewed(third, fourth, fifth)
+        self.assertFailureLines(self.auto(), lines)
+        self.assertReviewed(third, fourth, fifth)
+
+    def test_given_nine_starts_today_when_two_logs_cannot_be_opened_then_the_tenth_review_still_starts(self):
+        # Given
+        zone, _ = noon_zone()
+        self.write_starts(*[self.now - timedelta(hours=11)] * 9)
+        first, second, third, _ = self.sessions(3, 4, 5, 6)
+        lines = [self.block_log(each) for each in (first, second)]
+
+        # When
+        result = self.auto(TZ=zone)
+
+        # Then
+        self.assertFailureLines(result, lines)
+        self.assertReviewed(third)
+        self.assertWaiting(1, DAY_REASON)
+
+
 class FailurePauseTests(AutomaticReviewTestCase):
     """A37."""
 
@@ -545,6 +598,30 @@ class UnattendedRunTests(AutomaticReviewTestCase):
         self.assertRan(result, code=1, failures=1)
         self.assertEqual(result.stderr, f"{FAILURE_PREFIX}missing required tools: bwrap\n")
         self.assertNothingStarted()
+        self.assertWaiting(2, TOOLS_REASON)
+
+    def test_given_no_git_when_the_timer_runs_then_the_tools_reason_and_the_idle_sessions_are_recorded(self):
+        # Given two idle sessions, one in use, and a file that a run that selected would count as unreadable.
+        idle = self.sessions(3, 4)
+        self.sessions(1)
+        (idle[0].folder / "unexpected.jsonl").write_text("{}\n", encoding="utf-8")
+        (self.sandbox.bin / "git").unlink()
+
+        # When
+        result = self.auto()
+
+        # Then
+        self.assertRan(result, code=1, failures=1)
+        self.assertEqual(result.stderr, f"{FAILURE_PREFIX}missing required tools: git\n")
+        self.assertNothingStarted()
+        last = self.last_run()
+        self.assertIsNotNone(last, "no last_run was recorded")
+        self.assertEqual({name: last[name] for name in LAST_RUN_KEYS - {"at"}},
+                         {"unreadable": 0, "not_read": 0, "waiting": 2, "reason": TOOLS_REASON})
+        self.assertTrue(lock_is_free(self.sandbox.state / "worker.lock"))
+
+        # And once git is back, `improve` shows it.
+        self.sandbox.install_tools(("git",))
         self.assertWaiting(2, TOOLS_REASON)
 
     def test_given_low_disk_when_the_timer_runs_then_no_note_is_written_and_the_reason_is_recorded(self):

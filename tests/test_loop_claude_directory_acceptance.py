@@ -23,6 +23,7 @@ from test_loop_acceptance import (  # noqa: E402
     HOOK_START, INSTALL, SESSION_CWD, InstallTestCase, LoopCommandTestCase, status_document, status_items,
     write_status,
 )
+from test_loop_review_acceptance import CONTROL_TEXT  # noqa: E402
 from test_loop_sessions_acceptance import WOULD_REVIEW  # noqa: E402
 from test_loop_shared_repo_acceptance import ReviewedSessionsTestCase  # noqa: E402
 from test_loop_units import isolated_environment, load, make_temp_dir, values_after  # noqa: E402
@@ -128,7 +129,10 @@ class ClaudeDirectoryUnitTests(unittest.TestCase):
         chosen, default = self.root / "chosen", self.home / ".claude"
         cases = {"a path": (f"{chosen}\n", chosen), "no line break": (str(chosen), chosen), "missing": (None, default),
                  "empty": ("", default), "an empty line": ("\n", default), "relative": ("claude\n", default),
-                 "two paths": (f"{chosen}\n{chosen}\n", default), "a zero byte": (f"{chosen}\0x\n", default)}
+                 "two paths": (f"{chosen}\n{chosen}\n", default), "a zero byte": (f"{chosen}\0x\n", default),
+                 "an escape sequence": (f"{chosen}\x1b[2K\n", default), "a tab": (f"{chosen}\tx\n", default),
+                 "the last below a space": (f"{chosen}\x1fx\n", default), "delete": (f"{chosen}\x7fx\n", default),
+                 "a space": (f"{chosen} x\n", chosen.with_name("chosen x"))}
         for name, (content, expected) in cases.items():
             with self.subTest(claude_dir=name):
                 # Given
@@ -142,7 +146,7 @@ class ClaudeDirectoryUnitTests(unittest.TestCase):
 
                 # Then
                 self.assertEqual(directory, expected)
-                self.assertEqual(environment.get("CLAUDE_CONFIG_DIR"), str(chosen) if expected == chosen else None)
+                self.assertEqual(environment.get("CLAUDE_CONFIG_DIR"), None if expected == default else str(expected))
 
 
 class HookTestCase(LoopCommandTestCase):
@@ -190,6 +194,9 @@ class HookMismatchTests(HookTestCase):
             "empty, where another is recorded": (ours, "", True),
             "relative": (ours, "claude-other", False),
             "two lines": (ours, f"{self.other}\n/x", False),
+            "an escape sequence": (ours, f"{self.other}\x1b[2K", False),
+            "delete": (ours, f"{self.other}\x7f", False),
+            "an escape sequence, where home is meant": (f"{self.other}\x1b[2K\n", None, False),
             "another, where home is recorded": ("\n", str(self.other), True),
             "another, with no record": (None, str(self.other), True),
             "another, with an unusable record": ("claude-ours\n", str(self.other), True),
@@ -347,7 +354,9 @@ class InstallDirectoryTests(InstallTestCase):
         cases = (({"CLAUDE_CONFIG_DIR": str(chosen)}, f"{chosen}\n", chosen), ({}, "\n", self.home),
                  ({"CLAUDE_CONFIG_DIR": str(chosen)}, f"{chosen}\n", chosen),
                  ({"CLAUDE_CONFIG_DIR": ""}, "\n", self.home), ({"CLAUDE_CONFIG_DIR": "claude"}, "\n", self.home),
-                 ({"CLAUDE_CONFIG_DIR": f"{chosen}\n/x"}, "\n", self.home))
+                 ({"CLAUDE_CONFIG_DIR": f"{chosen}\n/x"}, "\n", self.home),
+                 ({"CLAUDE_CONFIG_DIR": f"{chosen}\x1b[2K"}, "\n", self.home),
+                 ({"CLAUDE_CONFIG_DIR": f"{chosen}\x7f"}, "\n", self.home))
         for variables, content, shown in cases:
             with self.subTest(environment=variables):
                 # When
@@ -360,6 +369,27 @@ class InstallDirectoryTests(InstallTestCase):
                 self.assertTrue(self.record.is_file(), "no claude_dir was written")
                 self.assertEqual(self.record.read_text(encoding="utf-8"), content)
                 self.assertEqual(self.record.stat().st_mode & 0o777, 0o600)
+                self.assertIsNone(CONTROL_TEXT.search(result.stdout + result.stderr), ascii(result.stdout))
+
+    def test_given_a_home_with_control_characters_when_installed_then_none_is_printed(self):
+        """The refused CLAUDE_CONFIG_DIR leaves ~/.claude, whose path holds them too."""
+        for name in ("ho\x1b[2Kme", "ho\x9bme"):
+            for extra, stdin in ((("--yes",), None), ((), "n\n")):
+                with self.subTest(home=name, arguments=extra):
+                    # Given
+                    home = self.sandbox.root / name
+                    home.mkdir(exist_ok=True)
+                    shutil.copy(self.sandbox.home / ".gitconfig", home)
+
+                    # When
+                    result = self.run_install(*extra, stdin=stdin, HOME=str(home), CLAUDE_CONFIG_DIR=f"{home}/work")
+
+                    # Then
+                    self.assertEqual(result.returncode, 1 if stdin else 0, ascii(result.stderr))
+                    shown = CONTROL_TEXT.sub("", str(home / ("work" if "\x9b" in name else ".claude")))
+                    self.assertIn(f"where Claude Code keeps your sessions: {shown}",
+                                  plain(CONTROL_TEXT.sub("", result.stdout)))
+                    self.assertIsNone(CONTROL_TEXT.search(result.stdout + result.stderr), ascii(result.stdout))
 
     def test_given_a_declined_install_when_asked_then_the_directory_was_shown_and_nothing_is_written(self):
         # Given
