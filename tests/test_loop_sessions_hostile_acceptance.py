@@ -1287,30 +1287,26 @@ class DamagedStateTests(HostileSessionsTestCase):
                 self.assertEqual(self.dry_run().stdout, healthy.stdout)
 
     def test_scan_entries_of_the_wrong_shape_are_read_again(self):
-        # Given a saved scan in which each session's entry has another of its values replaced by one of another type.
+        # Given a saved scan in which each session's entry has another of its values replaced by one of another type, in
+        # as many rounds as an entry needs to have each of its values replaced once.
         transcripts = self.healthy_sessions(24)
         healthy = self.dry_run()
-        saved = json.loads(self.scan.read_text(encoding="utf-8"))
-        replaced = 0
-        for number, transcript in enumerate(transcripts):
-            holder, key = saved_entry(saved, transcript)
-            status = transcript.path.stat()
-            kept = {status.st_size, status.st_mtime, status.st_mtime_ns}
-            places = [place for place in value_places(holder, key) if place[0][place[1]] not in kept]
-            if number < len(places):
-                parent, name = places[number]
-                parent[name] = of_another_type(parent[name])
-                replaced += 1
-            elif number == len(transcripts) - 1:
-                holder[key] = "\x1b[31m"
-        self.assertGreater(replaced, 3, "too little of an entry was damaged to show anything")
-        self.scan.write_text(json.dumps(saved), encoding="utf-8")
+        text = self.scan.read_text(encoding="utf-8")
+        count = len(entry_damages(json.loads(text), transcripts[0]))
+        self.assertGreater(count, 4, "too little of an entry can be damaged to show anything")
 
-        # When
-        listing = self.dry_run()
+        for first in range(0, count, len(transcripts)):
+            saved = json.loads(text)
+            for number, transcript in enumerate(transcripts, first):
+                damages = entry_damages(saved, transcript)
+                self.assertEqual(len(damages), count, "the sessions' entries differ in shape")
+                for parent, name, replacement in damages[number:number + 1]:
+                    parent[name] = replacement
+            self.scan.write_text(json.dumps(saved), encoding="utf-8")
 
-        # Then
-        self.assertEqual(listing.stdout, healthy.stdout)
+            # When / Then
+            with self.subTest(first=first):
+                self.assertEqual(self.dry_run().stdout, healthy.stdout)
 
     def test_hostile_text_in_a_scan_entry_reaches_neither_the_output_nor_a_path(self):
         # Given a saved scan whose strings, except the control's, are options, escapes and rows.
@@ -1433,6 +1429,17 @@ def value_places(holder, key):
             if isinstance(container[name], (dict, list)):
                 pending.append(container[name])
     return places
+
+
+def entry_damages(saved, transcript):
+    """Return (container, key, replacement) for every value inside a transcript's entry but its size and time, which
+    decide whether the entry is used at all, and then for the entry itself."""
+    holder, key = saved_entry(saved, transcript)
+    status = transcript.path.stat()
+    kept = (status.st_size, status.st_mtime, status.st_mtime_ns)  # A tuple, since a value can be a list or an object.
+    damages = [(parent, name, of_another_type(parent[name])) for parent, name in value_places(holder, key)
+               if parent[name] not in kept]
+    return [*damages, (holder, key, "\x1b[31m")]
 
 
 def of_another_type(value):
