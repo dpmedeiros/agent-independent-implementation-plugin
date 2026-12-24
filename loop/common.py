@@ -236,22 +236,25 @@ def as_text(raw: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
                                        raw.stderr.decode("utf-8", errors="replace"))
 
 
-def git_within(repo: Path, *arguments: str, seconds: float) -> subprocess.CompletedProcess:
+def git_within(repo: Path, *arguments: str, seconds: float, env: dict | None = None,
+               text: bool = True) -> subprocess.CompletedProcess:
     """Run git like `git`, in a process group of its own and for at most `seconds`, and return its output as text.
 
     Whatever the command started, such as the upload-pack of a local fetch, is killed when it ends, however it ends.
     This is for a command that opens a file an agent controls, which can be a FIFO that never ends. Raises
-    subprocess.TimeoutExpired when the limit passes; the group is dead by then.
+    subprocess.TimeoutExpired when the limit passes; the group is dead by then. `env` adds variables for this one
+    command, as in git_raw. With text=False the output stays bytes, for a path or a message that may not be UTF-8.
     """
     process = subprocess.Popen(
         ["git", "-C", str(repo), *HARDENING, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, env=git_environment(), start_new_session=True,
+        stderr=subprocess.PIPE, env=git_environment(env), start_new_session=True,
     )
     try:
         stdout, stderr = process.communicate(timeout=seconds)
     finally:
         kill_process_group(process)
-    return as_text(subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr))
+    result = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
+    return as_text(result) if text else result
 
 
 def kill_process_group(process: subprocess.Popen) -> None:

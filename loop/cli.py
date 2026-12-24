@@ -16,7 +16,7 @@ GUIDE = PLUGIN_ROOT / "docs" / "improvement-loop.md"
 SUPPORTED_PLATFORMS = ("linux", "darwin")
 HELP_WORDS = ("-h", "--help", "help")
 HELP_FLAGS = ("-h", "--help")
-COMMAND_WORDS = ("show", "dismiss", "ship")
+COMMAND_WORDS = ("show", "dismiss", "ship", "review")
 EXIT_USAGE = 2
 AGENT_REFUSALS = {
     "ship": "run `improve ship` in your own terminal; it pushes, and agent sessions must not push",
@@ -24,6 +24,7 @@ AGENT_REFUSALS = {
 }
 UNSUPPORTED_PLATFORM = ("improvement loop isn't supported on this platform; it supports macOS, Linux and Windows "
                         "through WSL2")
+ONLY_DRY_RUN = "improve: only improve review --dry-run exists yet; reviews start when a session ends"
 ITEM_ID = re.compile(r"#?(\d+)")
 HELP = """\
 improve - propose and ship fixes to your code
@@ -43,6 +44,9 @@ Everything that needs you is one numbered list of items:
 
 Commands:
   improve                       List the items, what is running, and any warnings.
+  improve review --dry-run      List the sessions a review would cover, and why. Reviews
+                                nothing. Only --dry-run exists yet: reviews start when a
+                                session ends.
   improve show <id>             Show one item in full: what was found, the change and its
                                 test results, its pull request, and earlier replies.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
@@ -58,11 +62,12 @@ Options:
                      With show: print the stored item.
   -h, --help         Show help. Works anywhere and changes nothing.
 
-Inside a Claude Code session, improve only lists and shows items. Run everything else in
-your own terminal.
+Inside a Claude Code session, improve only lists and shows items and runs review --dry-run.
+Run everything else in your own terminal.
 
 Examples:
   improve                         see what needs you
+  improve review --dry-run        see which sessions a review would cover
   improve show 7                  read item 7 and its change
   improve ship                    ship every prepared fix
   improve dismiss 7 "not a real problem"
@@ -124,7 +129,7 @@ class UsageError(Exception):
 
 
 class Request(NamedTuple):
-    """A parsed command line. `command` is help, ship-help, list, show, dismiss or ship."""
+    """A parsed command line. `command` is help, ship-help, list, dry-run, show, dismiss or ship."""
 
     command: str
     number: int | None = None
@@ -178,6 +183,17 @@ def parse_dismiss(arguments: list[str]) -> Request:
     return Request("dismiss", number, reason=reason)
 
 
+def parse_review(arguments: list[str]) -> Request:
+    """Parse the arguments after `review`. Only `--dry-run` exists yet (R2-16): without it, whatever else follows, the
+    answer is the same refusal; with it, the first other argument is the unknown one."""
+    if "--dry-run" not in arguments:
+        raise UsageError(ONLY_DRY_RUN)
+    rest = [argument for argument in arguments if argument != "--dry-run"]
+    if rest or len(arguments) > 1:
+        raise unknown(rest[0] if rest else "--dry-run")
+    return Request("dry-run")
+
+
 def parse(arguments: list[str]) -> Request:
     """Parse the arguments of `improve`, or raise UsageError naming the first one that isn't part of it."""
     if len(arguments) == 1 and arguments[0] in HELP_WORDS:
@@ -191,6 +207,8 @@ def parse(arguments: list[str]) -> Request:
         return parse_show(arguments[1:])
     if arguments[0] == "dismiss":
         return parse_dismiss(arguments[1:])
+    if arguments[0] == "review":
+        return parse_review(arguments[1:])
     if arguments == ["ship"]:
         return Request("ship")
     unknown_at = 1 if arguments[0] in ("ship", "--json") else 0

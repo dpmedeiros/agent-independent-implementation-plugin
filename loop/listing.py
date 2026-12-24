@@ -4,11 +4,14 @@ Every string that came from an item, git, gh or a marketplace passes `loop.state
 bidirectional character reaches the terminal. Nothing here reads or writes state.
 """
 
+from datetime import datetime, timezone
 from pathlib import Path
 
-from loop import common, state as loop_state
+from loop import common, selection, state as loop_state
 
 INDENT = "    "
+DRY_RUN_HEADER = "Dry run: nothing is reviewed. Reviews still start when a session ends."
+NOTHING_LISTED = "No sessions were active in the last seven days."
 STARTERS = {"timer": "the timer", "session-end": "a session that ended", "user": "you"}
 
 
@@ -154,3 +157,63 @@ def show(item: dict, repo_path: Path | None) -> str:
 
 def repo_path_of(item: dict, repos: list) -> Path | None:
     return next((repo.path for repo in repos if repo.key == item.get("repo")), None)
+
+
+# improve review --dry-run
+
+
+def one_line(text: object) -> str:
+    """Return a value from a transcript, a file name or a repo as one line of plain text: no control, bidirectional or
+    invisible character, no line separator, and no run of spaces that could pass for the gap between two columns."""
+    return " ".join(clean(text).split())
+
+
+def line_ranges(ranges: list) -> str:
+    """Write line numbers or [first, last] ranges, a range as `first-last` and a one-line range as one number."""
+    texts = [str(each[0]) if each[0] == each[1] else f"{each[0]}-{each[1]}" for each in ranges]
+    return ", ".join(texts)
+
+
+def activity_text(seconds: float) -> str:
+    try:
+        return loop_state.local_time(datetime.fromtimestamp(seconds, timezone.utc).isoformat())
+    except (OverflowError, OSError, ValueError):
+        return "unknown time"
+
+
+def row_lines(row: selection.Row) -> list[str]:
+    """Return the lines of one listed session (R2-15): the row, then what it did and what was left out."""
+    lines = [f"{row.short_id}  {one_line(row.project) or 'unknown'}  {activity_text(row.activity)}  {row.verdict}"]
+    for name, model, user, other in row.repos:
+        lines.append(f"{INDENT}{one_line(name)}: {model} by the model, {user} by you, {other} by others")
+    if row.post_mortems:
+        label = "line" if len(row.post_mortems) == 1 else "lines"
+        lines.append(f"{INDENT}post-mortem: {label} {', '.join(str(number) for number in row.post_mortems)}")
+    if row.left_out:
+        label = "line" if len(row.left_out) == 1 and row.left_out[0][0] == row.left_out[0][1] else "lines"
+        lines.append(f"{INDENT}left out: {label} {line_ranges(row.left_out)} (discussion of an item)")
+    return lines + [f"{INDENT}note: {one_line(note)}" for note in row.notes]
+
+
+def count_lines(idle: int, loop_runs: int) -> list[str]:
+    lines = []
+    if idle:
+        lines.append("1 session idle for more than seven days isn't listed." if idle == 1
+                     else f"{idle} sessions idle for more than seven days aren't listed.")
+    if loop_runs:
+        lines.append("1 of the loop's own runs isn't listed." if loop_runs == 1
+                     else f"{loop_runs} of the loop's own runs aren't listed.")
+    return lines
+
+
+def dry_run(found: selection.Selection) -> str:
+    """Return the text of `improve review --dry-run`: the sessions newest first, the ones that can't be read, and the
+    counts of those left out. Blocks are separated by a blank line."""
+    blocks = [[line for row in found.rows for line in row_lines(row)]] if found.rows else []
+    if found.unreadable:
+        unreadable = [f"{one_line(name)[:80]}  {one_line(reason)}" for name, reason in found.unreadable]
+        blocks.append(["Can't read:", *unreadable])
+    blocks = blocks or [[NOTHING_LISTED]]
+    counts = count_lines(found.idle, found.loop_runs)
+    blocks += [counts] if counts else []
+    return DRY_RUN_HEADER + "\n\n" + "\n\n".join("\n".join(block) for block in blocks) + "\n"

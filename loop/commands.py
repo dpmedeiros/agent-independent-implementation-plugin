@@ -1,4 +1,4 @@
-"""The reading and dismissing commands: `improve`, `improve show` and `improve dismiss`.
+"""The reading and dismissing commands: `improve`, `improve show`, `improve dismiss` and `improve review --dry-run`.
 
 Each one loads state through `loop.reconcile` or `loop.state`, which take the state lock only for local work. The
 commands raise the loading errors (a newer schema, a file that doesn't parse, a value the config can't keep) for
@@ -10,8 +10,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
-from loop import config as loop_config, listing, reconcile, state as loop_state
+from loop import config as loop_config, listing, reconcile, selection, state as loop_state
 
 NO_ITEM = "improve: no item {number}"
 EXIT_USAGE = 2
@@ -103,3 +104,25 @@ def check_state(state: Path) -> None:
     every branch it ships already has its item."""
     with loop_state.transaction(state) as loaded:
         reconcile.apply(loaded)
+
+
+def print_text(text: str) -> None:
+    """Print text that may hold characters the terminal's encoding can't write, as `?`, so one odd file name can't stop
+    the list."""
+    encoding = sys.stdout.encoding or "utf-8"
+    sys.stdout.write(text.encode(encoding, "replace").decode(encoding))
+
+
+def dry_run(state: Path) -> int:
+    """List the sessions a review would cover, and why (R2-2). Reads state and the transcripts; writes nothing but
+    scan.json, and takes no lock. Refuses, as other commands do, a configuration or state this version can't use."""
+    settings = loop_config.load(state)
+    if settings is None:
+        raise loop_config.ConfigError(loop_state.NOT_CONFIGURED)
+    loop_state.read_document(state)
+    found = selection.select(state, settings, time.time())
+    if found.cache_problem:
+        print(loop_state.sanitize(f"improve: couldn't save scan.json ({found.cache_problem}); "
+                                  "the next run reads the transcripts again"), file=sys.stderr)
+    print_text(listing.dry_run(found))
+    return 0
