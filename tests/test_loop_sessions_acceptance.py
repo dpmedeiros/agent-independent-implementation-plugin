@@ -22,13 +22,15 @@ import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import REAL_GIT, read_json_lines  # noqa: E402
 from session_fixtures import Transcript, set_mtime, transcript_time, typed_command  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    HOOK_START, IMPROVE, LoopCommandTestCase, directory_entries, status_document, status_items, write_status,
+    HOOK_START, IMPROVE, LoopCommandTestCase, directory_entries, plain_message, status_document,
+    status_items, write_status,
 )
 
 SPAWN_LOG_HOOK = Path(__file__).resolve().parent / "loop_acceptance_support" / "spawn_log"
 USER = "tester@example.com"  # What Sandbox.write_git_identity configures.
 OTHER = "pat@example.com"
-HEADER = "Dry run: nothing is reviewed. Reviews still start when a session ends."
+HEADER = ("Dry run: nothing is reviewed. Run improve review to review these now; a session is also reviewed when it "
+          "ends.")
 NOTHING_LISTED = "No sessions were active in the last seven days."
 WOULD_REVIEW = "would review"
 FOLLOW_UP = "would review: follow-up"
@@ -41,7 +43,6 @@ NO_COMMITS = "skipped: no commits by you or the model since it started"
 NOT_CONFIGURED = "skipped: no configured repo involved"
 NEWER_SCHEMA = "the loop was updated by a newer plugin version; run improve from a session started after the update"
 NO_INSTALL_TIME = "the loop hasn't recorded when it was installed; run improve once, then try again"
-ONLY_DRY_RUN = "improve: only improve review --dry-run exists yet; reviews start when a session ends"
 CLAUDE_TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
 SKILL = "implementation-post-mortem"
 ANALYST = "post-mortem-analyst"
@@ -1582,18 +1583,28 @@ class DryRunEffectTests(SessionsTestCase):
 
 
 class UsageTests(SessionsTestCase):
-    def test_given_review_without_dry_run_when_run_then_it_says_only_the_dry_run_exists(self):
-        """R2-16."""
+    def test_given_review_without_dry_run_when_not_allowed_then_it_says_why_and_reviews_nothing(self):
+        """Release 3's arguments and agent-session refusal, which replace R2-16's (R3-1)."""
         session = self.saved_session(self.api)
-        for arguments in ((), (session.session_id,), (session.short_id,), ("--auto",), ("--bogus",)):
-            for variables in ({}, {"CLAUDECODE": "1"}):
-                with self.subTest(arguments=arguments, environment=variables):
-                    # When / Then
-                    self.assertRefusedWith(self.improve("review", *arguments, **variables), ONLY_DRY_RUN)
+        in_agent = ("run improve review in your own terminal; it spends tokens, and agent sessions only preview it "
+                    "with --dry-run")
+        cases = [((), {"CLAUDECODE": "1"}, in_agent), ((session.session_id,), {"CLAUDECODE": "1"}, in_agent),
+                 ((session.short_id,), {"CLAUDECODE": "1"}, in_agent)]
+        for argument in ("--auto", "--bogus"):
+            unknown = f"improve: unknown argument: {argument}; run improve --help for usage"
+            cases += [((argument,), variables, unknown) for variables in ({}, {"CLAUDECODE": "1"})]
+        for arguments, variables, expected in cases:
+            with self.subTest(arguments=arguments, environment=variables):
+                # When
+                result = self.improve("review", *arguments, **variables)
+
+                # Then
+                self.assertEqual((result.returncode, result.stdout), (2, ""))
+                self.assertIn(expected, plain_message(result))
         self.assertEqual(self.sandbox.claude_runs(), [])
 
     def test_given_an_unknown_argument_with_dry_run_when_run_then_it_is_named(self):
-        cases = {("--dry-run", "x"): "x", ("x", "--dry-run"): "x", ("--dry-run", "--auto"): "--auto",
+        cases = {("--dry-run", "x"): "x", ("--dry-run", "--auto"): "--auto",
                  ("--dry-run", "--json"): "--json", ("--dry-run", "--bogus"): "--bogus"}
         for arguments, unknown in cases.items():
             with self.subTest(arguments=arguments):
@@ -1601,9 +1612,16 @@ class UsageTests(SessionsTestCase):
                 self.assertRefusedWith(self.improve("review", *arguments),
                                        f"improve: unknown argument: {unknown}; run `improve --help` for usage")
 
+    def test_given_a_session_before_dry_run_when_run_then_the_pair_is_refused(self):
+        """R3-1 allows one argument. The design doesn't settle which of the two the message names."""
+        result = self.improve("review", "x", "--dry-run")
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
+        self.assertRegex(plain_message(result),
+                         r"^improve: unknown argument: (x|--dry-run); run improve --help for usage$")
+
 
 class ClaudeDirectoryTests(SessionsTestCase):
-    """R2-4: the hook records the Claude directory, and the selector uses it."""
+    """R2-4: the hook records the Claude directory a session saw. R3-6: the selector uses only the installer's."""
 
     def setUp(self):
         super().setUp()
@@ -1670,37 +1688,42 @@ class ClaudeDirectoryTests(SessionsTestCase):
         # Then
         self.assertEqual(json.loads(result.stdout or "null"), message)
 
-    def test_given_each_record_and_environment_when_listed_then_the_record_wins(self):
-        # Given one session in each directory.
-        directories = {name: self.sandbox.root / name for name in ("recorded", "environment")}
+    def test_given_each_record_and_environment_when_listed_then_only_the_installers_record_counts(self):
+        """R3-6."""
+        # Given one session in each directory, and a hook's record and an environment that each name one.
+        directories = {name: self.sandbox.root / name for name in ("installed", "recorded", "environment")}
         directories["home"] = self.claude_dir
         sessions = {name: self.saved_session(self.api, claude_dir=path) for name, path in directories.items()}
-        named = {"CLAUDE_CONFIG_DIR": str(directories["environment"])}
+        installed = self.sandbox.state / "claude_dir"
         cases = (
-            ("no record", None, named, "environment"),
-            ("no record, nothing in the environment", None, {}, "home"),
-            ("a recorded path", f"{directories['recorded']}\n", named, "recorded"),
-            ("an empty record", "", named, "home"),
-            ("an empty line", "\n", named, "home"),
+            ("no installer's record", None, "home"),
+            ("an installed path", f"{directories['installed']}\n", "installed"),
+            ("an empty record", "", "home"),
+            ("an empty line", "\n", "home"),
         )
-        for label, content, variables, expected in cases:
-            with self.subTest(case=label):
-                self.record.unlink(missing_ok=True)
-                if content is not None:
-                    self.record.write_text(content, encoding="utf-8")
+        for label, content, expected in cases:
+            for hook in (None, f"{directories['recorded']}\n"):
+                for variables in ({}, {"CLAUDE_CONFIG_DIR": str(directories["environment"])}):
+                    with self.subTest(case=label, hook=hook, environment=variables):
+                        for path, text in ((installed, content), (self.record, hook)):
+                            path.unlink(missing_ok=True)
+                            if text is not None:
+                                path.write_text(text, encoding="utf-8")
 
-                # When / Then
-                self.assertVerdicts(self.dry_run(**variables), {expected: (sessions[expected], WOULD_REVIEW)})
+                        # When / Then
+                        self.assertVerdicts(self.dry_run(**variables), {expected: (sessions[expected], WOULD_REVIEW)})
 
-    def test_given_the_hook_recorded_a_directory_when_listed_without_it_in_the_environment_then_it_is_used(self):
+    def test_given_the_hook_recorded_a_directory_when_listed_then_it_is_not_used(self):
+        """R3-6: a repo's settings may be able to set the hook's value."""
         # Given
         directory = self.sandbox.root / "claude-work"
-        session = self.saved_session(self.api, claude_dir=directory)
-        self.saved_session(self.api)
+        self.saved_session(self.api, claude_dir=directory)
+        session = self.saved_session(self.api)
         self.start_session(CLAUDE_CONFIG_DIR=str(directory))
+        self.assertEqual(self.recorded(), str(directory))
 
         # When / Then
-        self.assertVerdicts(self.dry_run(), {"in the recorded directory": (session, WOULD_REVIEW)})
+        self.assertVerdicts(self.dry_run(), {"in ~/.claude": (session, WOULD_REVIEW)})
 
 
 if __name__ == "__main__":

@@ -26,7 +26,7 @@ import test_loop_hostile_input_acceptance as hostile  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
     BRANCH, PLUGIN, calls_named, item_document, listed_rows,
 )
-from test_loop_items_acceptance import AGENT_CHANGE, commit, finding  # noqa: E402
+from test_loop_items_acceptance import AGENT_CHANGE, S1, commit, finding  # noqa: E402
 
 ROOT_MANIFEST, NESTED_MANIFEST = hostile.ROOT_MANIFEST, hostile.NESTED_MANIFEST
 OUTSIDE = "outside-allowlist"
@@ -777,7 +777,7 @@ class OutputTests(AllowedKindsTestCase):
 
     def test_given_a_review_that_prepares_such_a_fix_when_it_ends_then_the_worker_stores_the_reason(self):
         # When
-        self.review("s1", self.changed(finding(target=str(self.repo), branch=BRANCH)),
+        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)),
                     [commit(BRANCH, {APP: "VALUE = 2\n"})])
 
         # Then

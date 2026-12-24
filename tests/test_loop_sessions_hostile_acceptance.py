@@ -65,11 +65,13 @@ VERDICT = (r"would review(?:: follow-up)?(?: \(active in the last two hours\))?"
            r"|nothing new since its review|no git repo found in its folders"
            r"|no commits by you or the model since it started|no configured repo involved)")
 ROW = re.compile(rf"(\S+)  (?:(.*)  )?\d{{4}}-\d\d-\d\d \d\d:\d\d  ({VERDICT})")
-DETAIL = re.compile(r"    (?:.+: \d+ by the model, \d+ by you, \d+ by others|post-mortem: lines? [\d, ]+"
+DETAIL = re.compile(r"    (?:.+: \d+ by the model, \d+ by you, \d+ by others"
+                    r"(?:, 1 by another session|, \d+ by other sessions)?|post-mortem: lines? [\d, ]+"
                     r"|left out: lines? [\d, -]+ \(discussion of an item\)|note: .+)")
 COUNT = re.compile(r"\d+ (?:sessions? idle|of the loop's own) .+ listed\.")
 UNREADABLE_HEADING = "Can't read:"
-FIXED_LINES = ("", "Dry run: nothing is reviewed. Reviews still start when a session ends.", UNREADABLE_HEADING)
+FIXED_LINES = ("", "Dry run: nothing is reviewed. Run improve review to review these now; a session is also reviewed "
+               "when it ends.", UNREADABLE_HEADING)
 
 
 @dataclass
@@ -234,6 +236,7 @@ class HostileSessionsTestCase(LoopCommandTestCase):
         for folder in (self.src, self.markers, self.programs):
             folder.mkdir()
         self.state.mkdir(mode=0o700)
+        self.use_claude_directory(self.claude)
         self.short_ids = set()
         self.addCleanup(self.kill_leftovers)
         shutil.copy(self.program("claude"), self.sandbox.bin / "claude")
@@ -256,6 +259,10 @@ class HostileSessionsTestCase(LoopCommandTestCase):
         for repo in repos:
             lines += [f"[repo.{json.dumps(str(repo))}]", f"key = {json.dumps(repo.name)}", 'ship = "prepare"']
         (self.state / "config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def use_claude_directory(self, directory):
+        """Record where sessions are, as install.py does; the environment no longer decides it (R3-6)."""
+        (self.state / "claude_dir").write_text(f"{directory}\n", encoding="utf-8")
 
     def git_environment(self):
         """The sandbox's environment without its ssh command, which would win over any core.sshCommand."""
@@ -1256,7 +1263,9 @@ class TranscriptFileTests(HostileSessionsTestCase):
         # Given
         empty = self.root / "no-sessions"
         empty.mkdir()
-        missing, _ = self.checked_run(RUN_SECONDS, None, (), {"CLAUDE_CONFIG_DIR": str(empty)})
+        self.use_claude_directory(empty)
+        missing, _ = self.checked_run(RUN_SECONDS, None, (), {})
+        self.use_claude_directory(self.claude)
         self.assertEqual(missing.returncode, 0, missing.stderr)
         self.assertIn(b"No sessions were active in the last seven days.\n", missing.stdout)
         self.assertNotIn(UNREADABLE_HEADING.encode(), missing.stdout)

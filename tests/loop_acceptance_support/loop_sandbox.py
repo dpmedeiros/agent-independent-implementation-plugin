@@ -13,12 +13,34 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 SUPPORT = Path(__file__).resolve().parent
 REAL_GIT = shutil.which("git")
 REAL_CAT = shutil.which("cat")
+UNREACHABLE_PROXY = "http://127.0.0.1:1"
 ALL_TOOLS = ("git", "gh", "jq", "claude", "python3")
 
 
 def write_executable(path, text):
     path.write_text(text, encoding="utf-8")
     path.chmod(0o755)
+
+
+GIT_CALL_LOGGER = (
+    "import json, os, sys\n"
+    "with open(os.environ['STUB_GIT_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
+    "    log.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': dict(os.environ)}) + '\\n')\n"
+    "os.execv(os.environ['FAKE_SSH_GIT'], ['git', *sys.argv[1:]])\n"
+)
+
+
+def install_git_call_logger(sandbox):
+    """Replace the sandbox git with one that records each call's arguments, cwd and environment.
+
+    Return the environment it needs and the log. The variable's name doesn't start with GIT_, because a loop process
+    drops the GIT_* variables it doesn't know (R3-21's rule 1)."""
+    logger = sandbox.root / "git_call_logger.py"
+    logger.write_text(GIT_CALL_LOGGER, encoding="utf-8")
+    log = sandbox.root / "git-calls.jsonl"
+    write_executable(sandbox.bin / "git",
+                     f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(logger))} "$@"\n')
+    return {"STUB_GIT_CALL_LOG": str(log)}, log
 
 
 def toml_string_list(values):
@@ -95,6 +117,8 @@ class Sandbox:
             "STUB_GH_LOG": str(self.gh_log),
             "STUB_CLAUDE_RECORD": str(self.claude_record),
             "STUB_SANDBOX_LOG": str(self.root / "sandbox-calls.jsonl"),
+            # Nothing here may reach the real github.com: an https URL that no insteadOf rule rewrites fails at once.
+            "HTTPS_PROXY": UNREACHABLE_PROXY,
             "IMPROVEMENT_LOOP_SPAWN": "0",
             # A59's test-only permission: the sandbox state lives under $TMPDIR, which real installs refuse.
             "IMPROVEMENT_LOOP_ALLOW_TEMP_STATE": "1",

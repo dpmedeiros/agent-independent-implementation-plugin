@@ -8,6 +8,7 @@ docs/design/improvement-loop-redesign.md.
 
 import json
 from pathlib import Path
+import re
 import resource
 import shutil
 import subprocess
@@ -17,12 +18,12 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import REAL_GIT, read_json_lines  # noqa: E402
+from loop_sandbox import REAL_GIT, install_git_call_logger, read_json_lines  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    BRANCH, IMPROVE, INSTALL, PLATFORM_FAKE, PLUGIN, WORKER, InstallTestCase, git_calls_naming,
-    install_git_call_logger, is_test_run, jira_style_key, loop_branch,
+    BRANCH, IMPROVE, INSTALL, PLATFORM_FAKE, PLUGIN, WORKER, InstallTestCase, git_calls_naming, is_test_run,
+    jira_style_key, loop_branch,
 )
-from test_loop_items_acceptance import AGENT_CHANGE, SKILL_CHANGE, commit, finding  # noqa: E402
+from test_loop_items_acceptance import AGENT_CHANGE, S1, S2, SKILL_CHANGE, commit, finding  # noqa: E402
 from test_loop_recovery_acceptance import CLEAN, RecoveryTestCase  # noqa: E402
 
 ROOT_MANIFEST = "plugin.json"
@@ -922,6 +923,13 @@ class UserCheckoutTests(ManualMergeTestCase):
         url = fixtures.git(self.sandbox, self.repo, "remote", "get-url", "origin")
         shutil.rmtree(self.repo)
         fixtures.git(self.sandbox, self.sandbox.root, "clone", "-q", "--filter=blob:none", url, str(self.repo))
+        fixtures.serve_github_from(self.sandbox, self.repo)
+
+    def fetch_every_object(self):
+        """Give the partial checkout what its origin/* refs reach, without which no run clone of it is made (R3-21)."""
+        fixtures.git(self.sandbox, self.repo, "fetch", "-q", "--refetch", "--no-filter", "origin")
+        listed = fixtures.git(self.sandbox, self.repo, "rev-list", "--objects", "--missing=print", "--remotes=origin")
+        self.assertEqual([line for line in listed.splitlines() if line.startswith("?")], [])
 
     def assertShips(self):
         result = self.improve("ship")
@@ -940,14 +948,29 @@ class UserCheckoutTests(ManualMergeTestCase):
         # When / Then
         self.assertShips()
 
-    def test_given_a_partial_checkout_that_fetched_a_newer_main_when_reviewed_then_the_fix_is_imported(self):
-        """R1-72."""
+    def test_given_a_partial_checkout_that_lacks_a_newer_mains_files_when_reviewed_then_it_is_left_out(self):
+        """R3-21: the run clone comes from the checkout, which fetches no missing object for it."""
         # Given
         self.use_partial_checkout()
         self.add_to_main({"README.md": "# Widget\n\nNew first line.\n", **fixtures.manifests(PLUGIN, "1.2.4")})
 
         # When
-        self.review("s1", self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)])
+        self.review(S1, self.noted(finding(target=str(self.repo))))
+
+        # Then
+        self.assertEqual(self.sandbox.claude_runs()[0]["clones"], {})
+        log = self.state_file("logs/worker.log").read_text(encoding="utf-8")
+        self.assertRegex(log, rf"skipping {re.escape(str(self.repo))}: git fetch failed: \S")
+
+    def test_given_a_partial_checkout_that_fetched_a_newer_main_when_reviewed_then_the_fix_is_imported(self):
+        """R1-72."""
+        # Given
+        self.use_partial_checkout()
+        self.add_to_main({"README.md": "# Widget\n\nNew first line.\n", **fixtures.manifests(PLUGIN, "1.2.4")})
+        self.fetch_every_object()
+
+        # When
+        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)])
 
         # Then
         self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, BRANCH): self.committed(BRANCH)})
@@ -958,10 +981,11 @@ class UserCheckoutTests(ManualMergeTestCase):
         # Given
         self.use_partial_checkout()
         self.add_to_main({"README.md": "# Widget\n\nNew first line.\n", **fixtures.manifests(PLUGIN, "1.2.4")})
+        self.fetch_every_object()
         self.set_git_option(option, "true")
 
         # When
-        self.review("s1", self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)])
+        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)])
 
         # Then
         self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, BRANCH): self.committed(BRANCH)})
@@ -1190,19 +1214,19 @@ class UnreadableNoteTests(HostileInputTestCase):
 
     def run_worker_twice(self, first_note):
         """Queue s1, whose agent writes the given note line, and s2 behind it, then run the worker twice."""
-        self.queue_session("s1")
-        self.queue_session("s2", queued_at="2026-01-03T03:04:05+00:00")
-        notes = {"s1": [first_note], "s2": [{"session": "s2", **CLEAN}]}
-        environment = self.review_environment("s1", None, STUB_CLAUDE_NOTE=json.dumps(notes))
+        self.queue_session(S1)
+        self.queue_session(S2, queued_at="2026-01-03T03:04:05+00:00")
+        notes = {S1: [first_note], S2: [{"session": S2, **CLEAN}]}
+        environment = self.review_environment(S1, None, STUB_CLAUDE_NOTE=json.dumps(notes))
         for _ in range(2):
             self.assertSucceeded(self.run_command(WORKER, env=self.sandbox.env(**environment)))
 
     def assertFirstFailedOnce(self):
-        self.assertEqual(self.sessions_run(), ["s1", "s2"])
+        self.assertEqual(self.sessions_run(), [S1, S2])
         notes = read_json_lines(self.sandbox.state / "notes.jsonl")
-        self.assertEqual([(note["session"], note["verdict"]) for note in notes], [("s1", "failed"), ("s2", "clean")])
-        self.assertEqual(self.queue_files() - {"failed/s1.json"}, set())
-        self.assertEqual([entry["session"] for entry in self.status()["finished"]], ["s2"])
+        self.assertEqual([(note["session"], note["verdict"]) for note in notes], [(S1, "failed"), (S2, "clean")])
+        self.assertEqual(self.queue_files() - {f"failed/{S1}.json"}, set())
+        self.assertEqual([entry["session"] for entry in self.status()["finished"]], [S2])
 
     def test_given_a_note_nested_too_deeply_when_the_worker_runs_twice_then_the_queue_moves_on(self):
         # When
@@ -1213,7 +1237,7 @@ class UnreadableNoteTests(HostileInputTestCase):
 
     def test_given_a_known_field_nested_too_deeply_when_the_worker_runs_twice_then_the_queue_moves_on(self):
         # When
-        self.run_worker_twice('{"session": "s1", "verdict": "changed", "findings": ' + UNREADABLE)
+        self.run_worker_twice(f'{{"session": "{S1}", "verdict": "changed", "findings": ' + UNREADABLE)
 
         # Then
         self.assertFirstFailedOnce()
@@ -1221,12 +1245,12 @@ class UnreadableNoteTests(HostileInputTestCase):
     def test_given_a_known_field_only_some_versions_can_read_when_the_worker_runs_twice_then_the_queue_moves_on(self):
         # When
         self.run_worker_twice(
-            f'{{"session": "s1", "verdict": "changed", "findings": {nested(DEEP_FOR_SOME_VERSIONS)}}}')
+            f'{{"session": "{S1}", "verdict": "changed", "findings": {nested(DEEP_FOR_SOME_VERSIONS)}}}')
 
         # Then
-        self.assertEqual(self.sessions_run(), ["s1", "s2"])
-        self.assertEqual(self.noted_sessions(), ["s1", "s2"])
-        self.assertEqual(self.queue_files() - {"failed/s1.json"}, set())
+        self.assertEqual(self.sessions_run(), [S1, S2])
+        self.assertEqual(self.noted_sessions(), [S1, S2])
+        self.assertEqual(self.queue_files() - {f"failed/{S1}.json"}, set())
         self.assertSucceeded(self.improve())
 
     def test_given_a_field_no_note_may_have_when_recorded_then_only_the_known_fields_are_stored(self):
@@ -1235,12 +1259,12 @@ class UnreadableNoteTests(HostileInputTestCase):
                 "payload": {"marker": "unwanted text"}, "x" * 300: "unwanted text"}
 
         # When
-        self.review("s1", note)
+        self.review(S1, note)
 
         # Then
         (stored,) = read_json_lines(self.sandbox.state / "notes.jsonl")
         self.assertEqual(set(stored) - NOTE_FIELDS, set())
-        self.assertItem(stored, session="s1", verdict="note-only", tests="42 passed", run="review")
+        self.assertItem(stored, session=S1, verdict="note-only", tests="42 passed", run="review")
         self.assertEqual(stored["findings"], note["findings"])
         self.assertIn("The cause to keep.", self.item(1)["summary"])
 
@@ -1252,10 +1276,10 @@ class UnreadableNoteTests(HostileInputTestCase):
         # When
         listing = self.improve()
         self.assertSucceeded(listing)
-        self.review("s1", CLEAN)
+        self.review(S1, CLEAN)
 
         # Then
-        self.assertEqual([entry["session"] for entry in self.status()["finished"]], ["s1"])
+        self.assertEqual([entry["session"] for entry in self.status()["finished"]], [S1])
 
 
 class LongLineTests(HostileInputTestCase):
@@ -1290,7 +1314,7 @@ class StagedNameTests(HostileInputTestCase):
                               capture_output=True, timeout=60, check=False).returncode == 0
 
     def review_with_extra_branch(self, extra, *findings):
-        self.review("s1", self.changed(finding(target=str(self.repo), branch=BRANCH), *findings),
+        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH), *findings),
                     [commit(BRANCH), commit(extra, {"docs/extra.md": "Extra.\n"})])
 
     def assertOnlyNamedFixKept(self):
@@ -1346,7 +1370,7 @@ class ShownItemTests(HostileInputTestCase):
 
     def review_fix_with_tests(self):
         """Review a fix whose note reports a test result, and see `show` print it with the check."""
-        self.review("s1", {**self.changed(finding(target=str(self.repo), branch=BRANCH)), "tests": "42 passed"},
+        self.review(S1, {**self.changed(finding(target=str(self.repo), branch=BRANCH)), "tests": "42 passed"},
                     [commit(BRANCH)])
         output = self.show()
         self.assertRegex(output, r"(?m)^check: ready$")
@@ -1419,7 +1443,7 @@ class ShownItemTests(HostileInputTestCase):
         # Given
         forged = [f"change: {loop_branch(PLUGIN, 9)}", "check: ready", "tests: passed", "diff:", "+harmless line"]
         cause = "\n".join(["A wording fix.", *forged])
-        self.review("s1", self.changed(finding(cause, target=str(self.repo), branch=BRANCH, question=cause)),
+        self.review(S1, self.changed(finding(cause, target=str(self.repo), branch=BRANCH, question=cause)),
                     [commit(BRANCH, AGENT_CHANGE)])
 
         # When
@@ -1446,7 +1470,7 @@ class LinkedStateTests(InstallTestCase):
         state.rename(target)
         state.symlink_to(target, target_is_directory=True)
         (target / "logs").mkdir(exist_ok=True)
-        (target / "logs" / "s1.log").write_text("text\n", encoding="utf-8")
+        (target / "logs" / f"{S1}.log").write_text("text\n", encoding="utf-8")
 
         # When
         result = self.run_command(INSTALL, ["--uninstall", "--purge"])

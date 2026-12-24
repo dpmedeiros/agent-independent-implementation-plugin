@@ -26,11 +26,14 @@ import threading
 import time
 import tomllib
 import unittest
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import PLUGIN_ROOT, REAL_GIT, SUPPORT, Sandbox, run, write_executable  # noqa: E402
+from loop_sandbox import (  # noqa: E402
+    PLUGIN_ROOT, REAL_GIT, SUPPORT, Sandbox, install_git_call_logger, run, write_executable,
+)
 
 SESSION_CWD = PLUGIN_ROOT
 HOOK_END = "hooks/hook_end.py"
@@ -47,8 +50,9 @@ BRANCH = loop_branch("widget-plugin")
 PLUGIN = "widget-plugin"
 QUEUE_KEYS = {"session_id", "transcript_path", "cwd", "reason", "queued_at"}
 PROMPT_KEYS = {
-    "session_id", "transcript_path", "cwd", "reason", "notes_path", "notes_history", "repos", "user_repos",
-    "marketplace", "plugin_root",
+    "session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "notes_history", "repos", "user_repos",
+    "marketplace", "plugin_root", "stale_refs", "post_mortem", "exclude", "commits", "open_items", "reasons",
+    "left_out",
 }
 FENCED_PROMPT_TAIL = re.compile(r"\n[ \t]*\n\s*```json\n(.*)\n```\s*", re.DOTALL)
 DENIED_COMMANDS = ["git push", "gh pr", "gh api", "gh issue", "gh release", "gh repo"]
@@ -168,6 +172,49 @@ def tool_result_line():
 
 def assistant_line(text="Working on it."):
     return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+
+def session_id(name):
+    """The id of the session a test calls `name`: a UUID, as every transcript the loop reads is named (R3-14)."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
+
+
+def plain_message(result):
+    """What a command printed, on one line and without the backticks around its commands."""
+    return " ".join((result.stdout + result.stderr).replace("`", "").split())
+
+
+def transcript_path(sandbox, session):
+    """Where Claude Code keeps this session's transcript, in the only directory reviews read (R3-6)."""
+    return sandbox.home / ".claude" / "projects" / "-home-user-src" / f"{session}.jsonl"
+
+
+def add_session_work(sandbox, session, cwd):
+    """Let a session go on by one turn, so that a queued review of it finds new work (R3-14). Return its transcript."""
+    path = transcript_path(sandbox, session)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = {"timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+             "cwd": str(cwd), "sessionId": session}
+    with path.open("a", encoding="utf-8") as transcript:
+        for line in (user_line("Fix the bug"), assistant_line()):
+            transcript.write(json.dumps({**line, **stamp}) + "\n")
+    return path
+
+
+def write_failed_notes(sandbox, count):
+    """Record this many reviews that failed just now, which is what the failed count counts (R3-32)."""
+    at = datetime.now(timezone.utc).isoformat()
+    notes = [{"session": session_id(f"failed-{index}"), "verdict": "failed", "cause": "no valid note", "at": at,
+              "run_started": at} for index in range(count)]
+    (sandbox.state / "notes.jsonl").write_text("".join(json.dumps(note) + "\n" for note in notes), encoding="utf-8")
+
+
+def record_install_time(sandbox):
+    """Give the config an install time before any session here, as install.py does; else the next load says now."""
+    config = sandbox.state / "config.toml"
+    text = config.read_text(encoding="utf-8")
+    if not re.search(r"(?m)^installed_at\b", text):
+        config.write_text(f'installed_at = "2026-01-01T00:00:00+00:00"\n{text}', encoding="utf-8")
 
 
 def wait_until(predicate, timeout):
@@ -476,6 +523,12 @@ class HookEndTestCase(LoopCommandTestCase):
         path.write_text(text, encoding="utf-8")
         return path
 
+    def saved_transcript(self, session):
+        """The transcript of a session of two turns, where Claude Code keeps it (R3-6)."""
+        record_install_time(self.sandbox)
+        add_session_work(self.sandbox, session, SESSION_CWD)
+        return add_session_work(self.sandbox, session, SESSION_CWD)
+
     def two_turn_transcript(self):
         return self.write_transcript([user_line("Fix the bug"), assistant_line(), user_line("Thanks, ship it")])
 
@@ -677,12 +730,13 @@ class HookEndSpawnTests(HookEndTestCase):
 
     def test_given_spawning_is_enabled_when_a_session_ends_then_a_detached_worker_runs_claude_as_a_worker(self):
         # Given the stub keeps the worker busy longer than the hook may take.
+        session = session_id("session-spawn")
         env = self.hook_env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(), STUB_CLAUDE_SLEEP="3")
         del env["IMPROVEMENT_LOOP_SPAWN"]
 
         # When
         started = time.monotonic()
-        result = self.run_command(HOOK_END, stdin=self.payload("session-spawn"), env=env)
+        result = self.run_command(HOOK_END, stdin=self.payload(session, self.saved_transcript(session)), env=env)
         hook_seconds = time.monotonic() - started
 
         # Then
@@ -691,7 +745,7 @@ class HookEndSpawnTests(HookEndTestCase):
         self.assertLess(hook_seconds, 2.0)
         self.assertTrue(wait_until(lambda: self.sandbox.claude_runs(), 20), "the worker never ran claude")
         runs = self.sandbox.claude_runs()
-        self.assertEqual(runs[0]["session"], "session-spawn")
+        self.assertEqual(runs[0]["session"], session)
         self.assertEqual(runs[0]["env"].get("IMPROVEMENT_LOOP_WORKER"), "1")
         lock = self.sandbox.state / "worker.lock"
         self.assertTrue(wait_until(lambda: lock_is_free(lock), 30), "the worker never released its lock")
@@ -1070,23 +1124,6 @@ class HookStartPluginRootTests(LoopCommandTestCase):
                 self.assertRecorded(own if replaced else earlier)
 
 
-GIT_CALL_LOGGER = (
-    "import json, os, sys\n"
-    "with open(os.environ['GIT_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
-    "    log.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': dict(os.environ)}) + '\\n')\n"
-    "os.execv(os.environ['FAKE_SSH_GIT'], ['git', *sys.argv[1:]])\n"
-)
-
-
-def install_git_call_logger(sandbox):
-    """Replace the sandbox git with one that records each call's arguments, cwd and environment."""
-    logger = sandbox.root / "git_call_logger.py"
-    logger.write_text(GIT_CALL_LOGGER, encoding="utf-8")
-    log = sandbox.root / "git-calls.jsonl"
-    (sandbox.bin / "git").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{logger}" "$@"\n')
-    return {"GIT_CALL_LOG": str(log)}, log
-
-
 def git_calls_naming(log, subcommand):
     calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
     return [call for call in calls if subcommand is None or subcommand in call["argv"]]
@@ -1102,19 +1139,21 @@ class WorkerTestCase(LoopCommandTestCase):
         self.queue = self.sandbox.state / "queue"
         self.queue.mkdir(parents=True, exist_ok=True)
 
-    def run_dir(self, session_id):
-        """A49: each queue item runs in <state>/runs/<session_id>/."""
-        return self.sandbox.state / "runs" / session_id
+    def run_dir(self, session):
+        """A49: each queue item runs in <state>/runs/<session id>/."""
+        return self.sandbox.state / "runs" / session
 
-    def queue_item(self, session_id, queued_at="2026-01-01T00:00:00+00:00", directory=None):
+    def queue_item(self, session, queued_at="2026-01-01T00:00:00+00:00", directory=None):
+        """Queue a session that has work no review has seen."""
+        record_install_time(self.sandbox)
         item = {
-            "session_id": session_id,
-            "transcript_path": str(self.sandbox.root / f"{session_id}.jsonl"),
-            "cwd": str(SESSION_CWD),
+            "session_id": session,
+            "transcript_path": str(add_session_work(self.sandbox, session, self.repo)),
+            "cwd": str(self.repo),
             "reason": "exit",
             "queued_at": queued_at,
         }
-        path = (directory or self.queue) / f"{session_id}.json"
+        path = (directory or self.queue) / f"{session}.json"
         path.write_text(json.dumps(item), encoding="utf-8")
         return path
 
@@ -1177,6 +1216,8 @@ class WorkerInvocationTests(WorkerTestCase):
         chosen, rest = without_option(rest, "--model")
         self.assertEqual(sources, "")
         self.assertEqual(chosen, model)
+        self.assertIn("--strict-mcp-config", rest)  # R3-15.
+        rest.remove("--strict-mcp-config")
         self.assertEqual(rest[:3], ["--permission-mode", "dontAsk", "--settings"], rest)
         self.assertWorkerSettings(rest[3], run_dir, fixtures.MARKETPLACE_NAME)
         self.assertEqual(rest[4:], ["--disallowedTools", *DISALLOWED_TOOLS])
@@ -1186,7 +1227,7 @@ class WorkerInvocationTests(WorkerTestCase):
     def test_given_a_queued_session_when_the_worker_runs_then_claude_gets_the_required_arguments(self):
         # Given a real marketplace checkout, whose name the settings name the plugins after.
         fixtures.create_marketplace(self.sandbox, [])
-        self.queue_item("session-args")
+        self.queue_item(session_id("session-args"))
         claude = self.sandbox.stub_claude_command("--stub-extra", "two words")
 
         # When
@@ -1196,13 +1237,13 @@ class WorkerInvocationTests(WorkerTestCase):
         self.assertSucceeded(result)
         argv = self.sandbox.claude_runs()[0]["argv"]
         self.assertEqual(argv[:3], ["--stub-extra", "two words", "-p"])
-        self.assertWorkerArguments(argv, self.run_dir("session-args"), DEFAULT_MODEL)
+        self.assertWorkerArguments(argv, self.run_dir(session_id("session-args")), DEFAULT_MODEL)
 
     def test_given_a_model_in_config_when_the_worker_runs_then_claude_gets_that_model(self):
         # Given
         fixtures.create_marketplace(self.sandbox, [])
         self.sandbox.write_config(self.repo_paths, self.marketplace, model="claude-test-model")
-        self.queue_item("session-model")
+        self.queue_item(session_id("session-model"))
 
         # When
         result = self.run_worker()
@@ -1215,7 +1256,7 @@ class WorkerInvocationTests(WorkerTestCase):
 
     def test_given_credentials_in_the_environment_when_the_worker_runs_claude_then_it_gets_a_no_push_environment(self):
         # Given
-        self.queue_item("session-no-push")
+        self.queue_item(session_id("session-no-push"))
         own_gh_config = self.sandbox.root / "gh-config"
         own_gh_config.mkdir()
         (own_gh_config / "hosts.yml").write_text("github.com: {}\n", encoding="utf-8")
@@ -1231,7 +1272,7 @@ class WorkerInvocationTests(WorkerTestCase):
 
     def test_given_claude_outlives_the_timeout_when_the_worker_runs_then_the_item_moves_to_failed(self):
         # Given
-        self.queue_item("slow-session")
+        self.queue_item(session_id("slow-session"))
 
         # When
         started = time.monotonic()
@@ -1242,11 +1283,11 @@ class WorkerInvocationTests(WorkerTestCase):
         self.assertSucceeded(result)
         self.assertLess(seconds, 4.5)
         self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
-        self.assertTrue((self.queue / "failed" / "slow-session.json").is_file())
+        self.assertTrue((self.queue / "failed" / f"{session_id('slow-session')}.json").is_file())
 
     def test_given_a_queued_session_when_the_worker_runs_then_logs_are_private_to_the_user(self):
         # Given
-        self.queue_item("session-private")
+        self.queue_item(session_id("session-private"))
 
         # When
         result = self.run_worker()
@@ -1255,11 +1296,11 @@ class WorkerInvocationTests(WorkerTestCase):
         self.assertSucceeded(result)
         logs = self.sandbox.state / "logs"
         self.assertEqual(logs.stat().st_mode & 0o777, 0o700)
-        self.assertEqual((logs / "session-private.log").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((logs / f"{session_id('session-private')}.log").stat().st_mode & 0o777, 0o600)
 
     def test_given_a_queued_session_when_the_worker_runs_then_claude_runs_as_a_worker_in_its_run_directory(self):
         # Given
-        self.queue_item("session-env")
+        self.queue_item(session_id("session-env"))
 
         # When
         result = self.run_worker(LOOP_ACCEPTANCE_PASSTHROUGH="kept")
@@ -1270,14 +1311,14 @@ class WorkerInvocationTests(WorkerTestCase):
         self.assertEqual(recorded["env"].get("IMPROVEMENT_LOOP_WORKER"), "1")
         self.assertEqual(recorded["env"].get("LOOP_ACCEPTANCE_PASSTHROUGH"), "kept")
         self.assertNotIn("IMPROVEMENT_LOOP_ALLOW_TEMP_STATE", recorded["env"])
-        self.assertEqual(Path(recorded["cwd"]).resolve(), self.run_dir("session-env"))
-        self.assertFalse(self.run_dir("session-env").exists())
+        self.assertEqual(Path(recorded["cwd"]).resolve(), self.run_dir(session_id("session-env")))
+        self.assertFalse(self.run_dir(session_id("session-env")).exists())
 
     def test_given_a_queued_session_when_the_worker_runs_then_the_prompt_is_prompt_md_plus_the_session_block(self):
         # Given
-        queued = json.loads(self.queue_item("session-prompt").read_text(encoding="utf-8"))
+        queued = json.loads(self.queue_item(session_id("session-prompt")).read_text(encoding="utf-8"))
         prompt_md = PLUGIN_ROOT / "loop" / "prompt.md"
-        run = self.run_dir("session-prompt")
+        run = self.run_dir(session_id("session-prompt"))
 
         # When
         result = self.run_worker()
@@ -1287,8 +1328,10 @@ class WorkerInvocationTests(WorkerTestCase):
         self.assertTrue(prompt_md.is_file(), "loop/prompt.md does not exist")
         block = self.session_block(self.sandbox.claude_runs()[0])
         self.assertEqual(set(block), PROMPT_KEYS)
-        for key in ("session_id", "transcript_path", "cwd", "reason"):
+        for key in ("session_id", "transcript_path", "cwd"):
             self.assertEqual(block[key], queued[key], key)
+        self.assertEqual((block["mode"], block["since"], block["left_out"]),
+                         ("review", None, {"commits": 0, "open_items": 0, "reasons": 0}))
         self.assertEqual(Path(block["notes_path"]), run / "note.jsonl")
         self.assertEqual(Path(block["notes_history"]), self.sandbox.state / "notes.jsonl")
         self.assertEqual([Path(repo) for repo in block["repos"]], [run / "clones" / PLUGIN])
@@ -1298,20 +1341,20 @@ class WorkerInvocationTests(WorkerTestCase):
 
     def test_given_claude_writes_output_when_the_worker_runs_then_both_streams_go_to_the_session_log(self):
         # Given
-        self.queue_item("session-log")
+        self.queue_item(session_id("session-log"))
 
         # When
         result = self.run_worker()
 
         # Then
         self.assertSucceeded(result)
-        log = (self.sandbox.state / "logs" / "session-log.log").read_text(encoding="utf-8")
-        self.assertIn("stub-claude-stdout session-log", log)
-        self.assertIn("stub-claude-stderr session-log", log)
+        log = (self.sandbox.state / "logs" / f"{session_id('session-log')}.log").read_text(encoding="utf-8")
+        self.assertIn(f"stub-claude-stdout {session_id('session-log')}", log)
+        self.assertIn(f"stub-claude-stderr {session_id('session-log')}", log)
 
     def test_given_claude_leaves_a_background_child_when_it_exits_then_the_worker_kills_its_process_group(self):
         # Given an agent that leaves a sleeping child behind in its process group.
-        self.queue_item("session-group")
+        self.queue_item(session_id("session-group"))
         pid_file = self.sandbox.root / "child.pid"
 
         # When
@@ -1329,7 +1372,7 @@ class WorkerTempStateTests(WorkerTestCase):
 
     def test_given_state_under_tmpdir_without_permission_when_the_worker_runs_then_claude_does_not_start(self):
         # Given
-        item = self.queue_item("session-temp-state")
+        item = self.queue_item(session_id("session-temp-state"))
         content = item.read_text(encoding="utf-8")
         env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command())
         del env["IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"]
@@ -1341,7 +1384,7 @@ class WorkerTempStateTests(WorkerTestCase):
         self.assertTrue(str(self.sandbox.state).startswith(os.path.realpath(env["TMPDIR"])))
         self.assertEqual(self.sandbox.claude_runs(), [])
         self.assertEqual(item.read_text(encoding="utf-8"), content)
-        self.assertEqual(sorted(path.name for path in self.queue.rglob("*.json")), ["session-temp-state.json"])
+        self.assertEqual([path.name for path in self.queue.rglob("*.json")], [item.name])
         self.assertFalse((self.sandbox.state / "runs").exists(), result.stdout + result.stderr)
 
 
@@ -1352,7 +1395,7 @@ class WorkerReviewFiveTests(WorkerTestCase):
         for kind in ("symlink", "fifo", "large"):
             with self.subTest(kind=kind):
                 # Given an agent whose note file is a symlink, a FIFO with no writer, or over 64 KiB.
-                session = f"note-{kind}"
+                session = session_id(f"note-{kind}")
                 self.queue_item(session)
                 env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(),
                                        STUB_CLAUDE_NOTE_KIND=json.dumps({session: kind}))
@@ -1369,9 +1412,9 @@ class WorkerReviewFiveTests(WorkerTestCase):
                 self.assertEqual([(note.get("verdict"), note.get("cause")) for note in notes],
                                  [("failed", "no valid note")])
 
-    def test_given_a_descendant_that_keeps_the_lock_when_the_agent_exits_then_it_is_logged_and_ship_says_so(self):
+    def test_given_a_descendant_that_keeps_the_lock_when_the_agent_exits_then_it_is_logged_and_ship_waits(self):
         # Given an agent that leaves a child outside its process group, holding every descriptor it inherited.
-        self.queue_item("session-stray")
+        self.queue_item(session_id("session-stray"))
         pid_file = self.sandbox.root / "escaped.pid"
 
         # When
@@ -1386,28 +1429,30 @@ class WorkerReviewFiveTests(WorkerTestCase):
                        for path in (self.sandbox.state / "logs").rglob("*") if path.is_file())
         self.assertIn("lock still held after the agent exited", logs)
 
-        # And ship's exit-3 message mentions it.
+        # And ship says that a run holds it, in R3-13's words.
         shipped = self.run_command(IMPROVE, ["ship"], env=self.sandbox.env(), timeout=60)
         self.assertEqual(shipped.returncode, 3, shipped.stdout + shipped.stderr)
-        self.assertIn("(a process started by the agent may still hold the lock)", shipped.stdout + shipped.stderr)
+        self.assertRegex(plain_message(shipped),
+                         r"\bis running\. Try again when it ends; run improve to see it\.")
 
-    def test_given_an_ssh_agent_when_the_worker_runs_then_only_its_clone_command_sees_the_socket(self):
+    def test_given_an_ssh_agent_when_the_worker_runs_then_no_clone_step_and_no_agent_sees_the_socket(self):
         # Given
-        self.queue_item("session-ssh")
+        self.queue_item(session_id("session-ssh"))
         own_gh_config = self.sandbox.root / "gh-config"
         own_gh_config.mkdir()
-        credentials = credential_environment(self.sandbox, own_gh_config)
         logging, log = install_git_call_logger(self.sandbox)
 
         # When
-        result = self.run_worker(**credentials, **logging)
+        result = self.run_worker(**credential_environment(self.sandbox, own_gh_config), **logging)
 
-        # Then
+        # Then no clone step uses the network, so none gets the agent (R3-21).
         self.assertSucceeded(result)
-        clones = git_calls_naming(log, "clone")
-        self.assertNotEqual(clones, [], "the worker ran no git clone")
-        self.assertEqual([call["env"].get("SSH_AUTH_SOCK") for call in clones],
-                         [credentials["SSH_AUTH_SOCK"]] * len(clones))
+        clone = str(self.run_dir(session_id("session-ssh")) / "clones" / PLUGIN)
+        self.assertEqual(git_calls_naming(log, "clone"), [])
+        steps = [call for name in ("init", "fetch", "checkout") for call in git_calls_naming(log, name)
+                 if call["argv"][-1] == clone or call["argv"][:2] == ["-C", clone]]
+        self.assertGreaterEqual(len(steps), 3, "the worker made no run clone")
+        self.assertEqual([call["argv"] for call in steps if "SSH_AUTH_SOCK" in call["env"]], [])
         self.assertNotIn("SSH_AUTH_SOCK", self.sandbox.claude_runs()[0]["env"])
 
 
@@ -1416,25 +1461,26 @@ class WorkerNoteTests(WorkerTestCase):
 
     def test_given_a_run_note_with_noise_when_the_worker_finishes_then_the_first_valid_line_is_kept_with_at(self):
         # Given a note file with a non-object line, another session's note, a bad verdict, then two valid lines.
-        self.queue_item("session-note")
+        self.queue_item(session_id("session-note"))
         lines = [
             "not json at all",
             ["a", "list"],
             {"session": "other-session", "verdict": "clean", "cause": "other"},
-            {"session": "session-note", "verdict": "invented", "cause": "bad verdict"},
-            {"session": "session-note", "verdict": "note-only", "cause": "first valid", "at": "1999-01-01T00:00:00Z"},
-            {"session": "session-note", "verdict": "clean", "cause": "second valid"},
+            {"session": session_id("session-note"), "verdict": "invented", "cause": "bad verdict"},
+            {"session": session_id("session-note"), "verdict": "note-only", "cause": "first valid",
+             "at": "1999-01-01T00:00:00Z"},
+            {"session": session_id("session-note"), "verdict": "clean", "cause": "second valid"},
         ]
         started = datetime.now(timezone.utc)
 
         # When
-        result = self.run_worker(STUB_CLAUDE_NOTE=json.dumps({"session-note": lines}))
+        result = self.run_worker(STUB_CLAUDE_NOTE=json.dumps({session_id("session-note"): lines}))
 
         # Then
         self.assertSucceeded(result)
         notes = self.notes()
         self.assertEqual([(note.get("session"), note.get("verdict"), note.get("cause")) for note in notes],
-                         [("session-note", "note-only", "first valid")])
+                         [(session_id("session-note"), "note-only", "first valid")])
         at = datetime.fromisoformat(notes[0]["at"].replace("Z", "+00:00"))
         self.assertGreaterEqual(at, started - timedelta(seconds=1))
         self.assertLessEqual(at, datetime.now(timezone.utc) + timedelta(seconds=1))
@@ -1446,29 +1492,29 @@ class WorkerNoteTests(WorkerTestCase):
 
     def test_given_no_valid_note_line_when_the_worker_finishes_then_it_appends_a_failed_note(self):
         # Given only a note for a different session.
-        self.queue_item("session-silent")
+        self.queue_item(session_id("session-silent"))
         other = [{"session": "other-session", "verdict": "clean", "cause": "not mine"}]
 
         # When
-        result = self.run_worker(STUB_CLAUDE_NOTE=json.dumps({"session-silent": other}))
+        result = self.run_worker(STUB_CLAUDE_NOTE=json.dumps({session_id("session-silent"): other}))
 
         # Then
         self.assertSucceeded(result)
         notes = self.notes()
         self.assertEqual([(note.get("session"), note.get("verdict"), note.get("cause")) for note in notes],
-                         [("session-silent", "failed", "no valid note")])
+                         [(session_id("session-silent"), "failed", "no valid note")])
         self.assertIn("at", notes[0])
         self.assertIn("run_started", notes[0])
 
     def test_given_a_later_note_for_the_session_when_the_worker_runs_then_the_item_is_dropped_unrun(self):
         # Given one session whose run started after it was queued, and one requeued during its run: its run
         # started before it was queued again, though the note was written after (A54 compares run_started).
-        self.queue_item("done-session", "2026-01-01T00:00:00+00:00")
-        self.queue_item("requeued-session", "2026-01-02T00:00:00+00:00")
+        self.queue_item(session_id("done-session"), "2026-01-01T00:00:00+00:00")
+        self.queue_item(session_id("requeued-session"), "2026-01-02T00:00:00+00:00")
         history = [
-            {"session": "done-session", "verdict": "clean", "run_started": "2026-01-01T00:04:00+00:00",
+            {"session": session_id("done-session"), "verdict": "clean", "run_started": "2026-01-01T00:04:00+00:00",
              "at": "2026-01-01T00:05:00+00:00"},
-            {"session": "requeued-session", "verdict": "clean", "run_started": "2026-01-01T23:00:00+00:00",
+            {"session": session_id("requeued-session"), "verdict": "clean", "run_started": "2026-01-01T23:00:00+00:00",
              "at": "2026-01-02T01:00:00+00:00"},
         ]
         (self.sandbox.state / "notes.jsonl").write_text("".join(json.dumps(n) + "\n" for n in history))
@@ -1478,22 +1524,22 @@ class WorkerNoteTests(WorkerTestCase):
 
         # Then
         self.assertSucceeded(result)
-        self.assertEqual(self.run_sessions(), ["requeued-session"])
-        self.assertEqual(sorted(path.name for path in self.queue.rglob("done-session.json")), [])
+        self.assertEqual(self.run_sessions(), [session_id("requeued-session")])
+        self.assertEqual(sorted(path.name for path in self.queue.rglob(f"{session_id('done-session')}.json")), [])
 
 
 class WorkerLinuxPreflightTests(WorkerTestCase):
-    """A49: on Linux the sandbox needs bwrap and socat; without them the worker records and skips the item."""
+    """A49: on Linux the sandbox needs bwrap and socat; without them the worker reviews nothing and keeps its queue."""
 
     def test_given_linux_without_bwrap_or_socat_when_the_worker_runs_then_claude_does_not_start(self):
         for missing in ("bwrap", "socat"):
             with self.subTest(missing=missing):
-                # Given a fresh queue item, and a PATH that has the other tool but not this one.
-                session = f"linux-without-{missing}"
-                self.queue_item(session)
+                # Given a queued session, and a PATH that has the other tool but not this one.
+                item = self.queue_item(session_id(f"linux-without-{missing}"))
+                queued = sorted(path.name for path in self.queue.rglob("*.json"))
+                self.assertIn(item.name, queued)
                 tools = self.sandbox.install_tools(directory=self.sandbox.root / f"bin-without-{missing}")
                 (tools / missing).unlink()
-                runs_before = len(self.sandbox.claude_runs())
 
                 # When
                 result = self.run_command(WORKER, env=self.sandbox.env(
@@ -1501,38 +1547,38 @@ class WorkerLinuxPreflightTests(WorkerTestCase):
                     PYTHONPATH=str(PLATFORM_FAKE), FAKE_PLATFORM="linux",
                 ))
 
-                # Then
+                # Then the session waits, and no failure is noted against it (R3-14).
                 self.assertSucceeded(result)
-                self.assertEqual(len(self.sandbox.claude_runs()), runs_before)
-                notes = [note for note in self.notes() if note.get("session") == session]
-                self.assertEqual([note.get("verdict") for note in notes], ["failed"])
-                skipped = self.sandbox.state / "skipped.json"
-                self.assertTrue(skipped.is_file(), "skipped.json was not written")
-                self.assertIn(session, skipped.read_text(encoding="utf-8"))
+                self.assertEqual((self.sandbox.claude_runs(), self.notes()), ([], []))
+                self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), queued)
+                log = (self.sandbox.state / "logs" / "worker.log").read_text(encoding="utf-8")
+                self.assertIn(f"missing required tools: {missing}", log)
 
 
 class WorkerCloneTests(WorkerTestCase):
     """A50 and A52: a fresh clone per run, whose noted branch is imported into the user repo's quarantine refs."""
 
-    def test_given_a_queued_session_when_the_worker_runs_then_the_clone_comes_from_https_github_and_is_removed(self):
+    def test_given_a_queued_session_when_the_worker_runs_then_the_clone_has_no_remote_and_is_removed(self):
         # Given a user repo whose origin is an ssh URL.
-        self.queue_item("session-clone")
+        self.queue_item(session_id("session-clone"))
         own_gh_config = self.sandbox.root / "gh-config"
         own_gh_config.mkdir()
 
         # When
         result = self.run_worker(**credential_environment(self.sandbox, own_gh_config))
 
-        # Then the agent saw a clone at <run>/clones/<repo> whose origin is the https URL, and no clone outlived it.
+        # Then the agent saw a clone at <run>/clones/<repo>, made from the checkout and detached at its origin/main
+        # (R3-21), and no clone outlived the run.
         self.assertSucceeded(result)
-        clone = self.run_dir("session-clone") / "clones" / PLUGIN
+        run_dir = self.run_dir(session_id("session-clone"))
         clones = self.sandbox.claude_runs()[0]["clones"]
-        self.assertEqual(list(clones), [str(clone)])
-        self.assertTrue(clones[str(clone)]["exists"])
-        self.assertEqual(clones[str(clone)]["origin_url"], f"https://github.com/{fixtures.OWNER}/{PLUGIN}.git")
-        self.assertEqual(clones[str(clone)]["refs"].get("refs/remotes/origin/main"),
-                         fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"))
-        self.assertFalse(self.run_dir("session-clone").exists())
+        self.assertEqual(list(clones), [str(run_dir / "clones" / PLUGIN)])
+        clone = clones[str(run_dir / "clones" / PLUGIN)]
+        main = fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main")
+        self.assertEqual((clone["exists"], clone["origin_url"], clone["remotes"]), (True, None, []))
+        self.assertEqual((clone["refs"].get("refs/remotes/origin/main"), clone["head_ref"], clone["head_sha"]),
+                         (main, None, main))
+        self.assertFalse(run_dir.exists())
         self.assertFalse((self.sandbox.state / "clones").exists())
 
     def test_given_a_quarantined_branch_when_the_worker_runs_then_the_clone_lacks_it_and_the_noted_one_comes_back(self):
@@ -1541,14 +1587,14 @@ class WorkerCloneTests(WorkerTestCase):
         scratch = fixtures.create_clone(self.sandbox, PLUGIN)
         earlier_sha = fixtures.create_branch(self.sandbox, scratch, earlier, {"README.md": "earlier\n"})
         new_branch = loop_branch(PLUGIN, 2)
-        self.queue_item("session-quarantine")
+        self.queue_item(session_id("session-quarantine"))
         commit = {"branch": new_branch, "files": {"NEW.md": "from the agent\n"}}
-        note = {"session": "session-quarantine", "verdict": "changed", "cause": "A step was unclear",
+        note = {"session": session_id("session-quarantine"), "verdict": "changed", "cause": "A step was unclear",
                 "source": "README.md", "target": str(self.repo), "branch": new_branch, "tests": "passed"}
 
         # When
         result = self.run_worker(STUB_CLAUDE_COMMIT=json.dumps(commit),
-                                 STUB_CLAUDE_NOTE=json.dumps({"session-quarantine": [note]}))
+                                 STUB_CLAUDE_NOTE=json.dumps({session_id("session-quarantine"): [note]}))
 
         # Then the agent's clone held no earlier run's branch.
         self.assertSucceeded(result)
@@ -1561,13 +1607,13 @@ class WorkerCloneTests(WorkerTestCase):
         self.assertEqual(fixtures.quarantine_sha(self.sandbox, PLUGIN, new_branch), commits[0]["sha"])
         self.assertEqual(fixtures.quarantine_sha(self.sandbox, PLUGIN, earlier), earlier_sha)
         self.assertIsNone(fixtures.branch_sha(self.sandbox, self.repo, new_branch))
-        self.assertFalse(self.run_dir("session-quarantine").exists())
+        self.assertFalse(self.run_dir(session_id("session-quarantine")).exists())
 
     def test_given_a_repo_local_identity_when_the_worker_clones_then_the_clone_carries_it(self):
         # Given a repo-local identity that differs from the global one.
         for key, value in (("user.name", "Repo Person"), ("user.email", "repo-person@example.org")):
             fixtures.git(self.sandbox, self.repo, "config", key, value)
-        self.queue_item("session-identity")
+        self.queue_item(session_id("session-identity"))
 
         # When
         result = self.run_worker()
@@ -1584,7 +1630,7 @@ class WorkerCloneTests(WorkerTestCase):
             fixtures.git(self.sandbox, self.repo, "config", key, value)
         self.sandbox.write_git_identity(identity=False)
         self.sandbox.write_config([self.repo, anonymous], self.marketplace)
-        self.queue_item("session-anonymous")
+        self.queue_item(session_id("session-anonymous"))
 
         # When
         result = self.run_worker()
@@ -1597,7 +1643,7 @@ class WorkerCloneTests(WorkerTestCase):
         block = self.session_block(self.sandbox.claude_runs()[0])
         self.assertEqual([Path(repo).resolve() for repo in block["user_repos"]], [self.repo])
         self.assertEqual([Path(repo) for repo in block["repos"]],
-                         [self.run_dir("session-anonymous") / "clones" / PLUGIN])
+                         [self.run_dir(session_id("session-anonymous")) / "clones" / PLUGIN])
         skipped = json.loads((self.sandbox.state / "skipped.json").read_text(encoding="utf-8"))
         self.assertEqual([Path(repo).resolve() for repo in skipped["repos"]], [anonymous])
 
@@ -1612,52 +1658,55 @@ class WorkerQueueTests(WorkerTestCase):
         return holder if isinstance(holder, dict) else {}
 
     def test_given_queued_sessions_when_the_worker_runs_then_they_run_oldest_first_with_filename_ties(self):
-        # Given filename order a, b, c disagrees with queued_at order, and b and c tie.
-        self.queue_item("a-session", "2026-01-01T00:00:03+00:00")
-        self.queue_item("b-session", "2026-01-01T00:00:01+00:00")
-        self.queue_item("c-session", "2026-01-01T00:00:01+00:00")
+        # Given file names whose order disagrees with queued_at's, and two sessions queued at the same time.
+        first, second, third = sorted(session_id(name) for name in ("a-session", "b-session", "c-session"))
+        self.queue_item(first, "2026-01-01T00:00:03+00:00")
+        self.queue_item(second, "2026-01-01T00:00:01+00:00")
+        self.queue_item(third, "2026-01-01T00:00:01+00:00")
 
         # When
         result = self.run_worker()
 
         # Then
         self.assertSucceeded(result)
-        self.assertEqual(self.run_sessions(), ["b-session", "c-session", "a-session"])
+        self.assertEqual(self.run_sessions(), [second, third, first])
 
     def test_given_a_session_queued_during_a_run_when_the_worker_finishes_then_it_is_processed_too(self):
         # Given
-        self.queue_item("first-session")
+        self.queue_item(session_id("first-session"))
         staged = self.sandbox.root / "staged"
         staged.mkdir()
-        source = self.queue_item("second-session", "2026-01-01T00:00:05+00:00", directory=staged)
-        enqueue = {"on": "first-session", "source": str(source), "target": str(self.queue / "second-session.json")}
+        source = self.queue_item(session_id("second-session"), "2026-01-01T00:00:05+00:00", directory=staged)
+        enqueue = {"on": session_id("first-session"), "source": str(source), "target": str(self.queue / source.name)}
 
         # When
         result = self.run_worker(STUB_CLAUDE_ENQUEUE=json.dumps(enqueue))
 
         # Then
         self.assertSucceeded(result)
-        self.assertEqual(self.run_sessions(), ["first-session", "second-session"])
+        self.assertEqual(self.run_sessions(), [session_id("first-session"), session_id("second-session")])
         self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
 
-    def test_given_mixed_claude_exit_codes_when_the_worker_runs_then_failures_move_to_failed(self):
-        # Given
-        self.queue_item("ok-session", "2026-01-01T00:00:01+00:00")
-        failing = self.queue_item("bad-session", "2026-01-01T00:00:02+00:00")
-        failing_content = failing.read_text(encoding="utf-8")
+    def test_given_mixed_claude_exit_codes_when_the_worker_runs_then_those_without_a_note_move_to_failed(self):
+        # Given agents that end with and without an error, each with and without a valid note (R3-14, R3-15).
+        sessions = {name: session_id(name) for name in ("clean", "clean-silent", "error", "error-silent")}
+        queued = {name: self.queue_item(session).read_text(encoding="utf-8") for name, session in sessions.items()}
+        notes = {sessions[name]: [{"session": sessions[name], "verdict": "clean"}] for name in ("clean", "error")}
 
         # When
-        result = self.run_worker(STUB_CLAUDE_EXIT_CODES=json.dumps({"bad-session": 3}))
+        result = self.run_worker(
+            STUB_CLAUDE_NOTE=json.dumps(notes),
+            STUB_CLAUDE_EXIT_CODES=json.dumps({sessions["error"]: 3, sessions["error-silent"]: 3}))
 
         # Then
         self.assertSucceeded(result)
         self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
-        self.assertEqual(sorted(path.name for path in (self.queue / "failed").iterdir()), ["bad-session.json"])
-        self.assertEqual((self.queue / "failed" / "bad-session.json").read_text(encoding="utf-8"), failing_content)
+        self.assertEqual({path.name: path.read_text(encoding="utf-8") for path in (self.queue / "failed").iterdir()},
+                         {f"{sessions[name]}.json": queued[name] for name in ("clean-silent", "error-silent")})
 
     def test_given_a_claude_command_that_cannot_start_when_the_worker_runs_then_the_item_moves_to_failed(self):
         # Given
-        self.queue_item("unstartable-session")
+        self.queue_item(session_id("unstartable-session"))
 
         # When
         result = self.run_worker(str(self.sandbox.root / "no-such-claude"))
@@ -1665,11 +1714,11 @@ class WorkerQueueTests(WorkerTestCase):
         # Then
         self.assertSucceeded(result)
         self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
-        self.assertTrue((self.queue / "failed" / "unstartable-session.json").is_file())
+        self.assertTrue((self.queue / "failed" / f"{session_id('unstartable-session')}.json").is_file())
 
     def test_given_the_worker_lock_is_held_when_a_second_worker_starts_then_it_exits_without_running(self):
         # Given
-        self.queue_item("locked-session")
+        self.queue_item(session_id("locked-session"))
         with open(self.sandbox.state / "worker.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
@@ -1679,18 +1728,18 @@ class WorkerQueueTests(WorkerTestCase):
         # Then
         self.assertSucceeded(result)
         self.assertEqual(self.sandbox.claude_runs(), [])
-        self.assertTrue((self.queue / "locked-session.json").is_file())
+        self.assertTrue((self.queue / f"{session_id('locked-session')}.json").is_file())
 
         # And once the lock is free, the next worker drains the queue.
         self.assertSucceeded(self.run_worker())
-        self.assertEqual(self.run_sessions(), ["locked-session"])
+        self.assertEqual(self.run_sessions(), [session_id("locked-session")])
 
 
     def test_given_an_item_left_in_processing_by_a_crash_when_the_worker_starts_then_it_is_claimed_and_run(self):
         # Given a crashed worker left its claimed item behind.
         processing = self.queue / "processing"
         processing.mkdir()
-        self.queue_item("crashed-session", directory=processing)
+        self.queue_item(session_id("crashed-session"), directory=processing)
 
         # When
         result = self.run_worker()
@@ -1698,35 +1747,47 @@ class WorkerQueueTests(WorkerTestCase):
         # Then the item ran from queue/processing/, and nothing is left in either directory.
         self.assertSucceeded(result)
         runs = self.sandbox.claude_runs()
-        self.assertEqual([entry["session"] for entry in runs], ["crashed-session"])
-        self.assertEqual(runs[0]["processing_entries"], ["crashed-session.json"])
-        self.assertNotIn("crashed-session.json", runs[0]["queue_entries"] or [])
+        self.assertEqual([entry["session"] for entry in runs], [session_id("crashed-session")])
+        self.assertEqual(runs[0]["processing_entries"], [f"{session_id('crashed-session')}.json"])
+        self.assertNotIn(f"{session_id('crashed-session')}.json", runs[0]["queue_entries"] or [])
         self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
         self.assertEqual(sorted(path.name for path in processing.glob("*.json")), [])
-        self.assertFalse((self.queue / "failed" / "crashed-session.json").exists())
+        self.assertFalse((self.queue / "failed" / f"{session_id('crashed-session')}.json").exists())
 
     def test_given_a_session_requeued_while_it_is_processed_when_the_worker_finishes_then_it_runs_again(self):
-        # Given the same session is queued again while its first run is in progress.
-        self.queue_item("same-session")
+        # Given the same session, resumed during its first run, is queued again. Its new lines are written after the
+        # first run has read the transcript, because a second run without new work reviews nothing (R3-14).
+        session = session_id("same-session")
+        self.queue_item(session)
         staged = self.sandbox.root / "staged"
         staged.mkdir()
-        source = self.queue_item("same-session", "2026-01-01T00:00:05+00:00", directory=staged)
+        source = staged / f"{session}.json"
+        source.write_text((self.queue / source.name).read_text(encoding="utf-8"), encoding="utf-8")
+        gate = {name: str(self.sandbox.root / name) for name in ("ready", "release")}
         # The requeue happens during the run, so its queued_at is the time of the requeue (A54 compares run_started).
-        enqueue = {"on": "same-session", "source": str(source), "target": str(self.queue / "same-session.json"),
-                   "stamp": True}
+        enqueue = {"on": session, "source": str(source), "target": str(self.queue / source.name), "stamp": True}
 
         # When
-        result = self.run_worker(STUB_CLAUDE_ENQUEUE=json.dumps(enqueue))
+        env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(),
+                               STUB_CLAUDE_ENQUEUE=json.dumps(enqueue), STUB_CLAUDE_GATE=json.dumps(gate))
+        worker = subprocess.Popen([sys.executable, str(PLUGIN_ROOT / WORKER)], env=env, cwd=self.sandbox.root,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(worker.communicate)
+        self.addCleanup(worker.kill)
+        self.assertTrue(wait_until(Path(gate["ready"]).exists, 20), "the worker never ran claude")
+        add_session_work(self.sandbox, session, self.repo)
+        Path(gate["release"]).touch()
+        stdout, stderr = worker.communicate(timeout=60)
 
         # Then
-        self.assertSucceeded(result)
-        self.assertEqual(self.run_sessions(), ["same-session", "same-session"])
+        self.assertEqual(worker.returncode, 0, stdout + stderr)
+        self.assertEqual(self.run_sessions(), [session, session])
         self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
         self.assertEqual(sorted(path.name for path in (self.queue / "processing").glob("*.json")), [])
 
     def test_given_the_worker_is_killed_mid_run_when_claude_is_still_running_then_claude_keeps_the_lock(self):
         # Given a worker whose claude child runs for a while.
-        self.queue_item("long-session")
+        self.queue_item(session_id("long-session"))
         env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(), STUB_CLAUDE_SLEEP="20")
         worker = subprocess.Popen([sys.executable, str(PLUGIN_ROOT / WORKER)], env=env, cwd=self.sandbox.root,
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1882,9 +1943,9 @@ class InstallTestCase(LoopCommandTestCase):
         return ["--repos", str(repo), "--marketplace", str(marketplace), *extra]
 
     def installed_paths(self, state=None):
-        """The five paths an install adds, in the order the installer lists them."""
+        """The six paths an install adds, in the order the installer lists them. R3-6 gives claude_dir no place."""
         state = state or self.sandbox.state
-        return [state, state / "config.toml", state / "plugin_root", state / "python", self.shim]
+        return [state, state / "config.toml", state / "plugin_root", state / "python", state / "claude_dir", self.shim]
 
     def user_files(self):
         """Every entry under HOME and XDG_STATE_HOME, where the loop writes."""
@@ -2757,7 +2818,7 @@ class InstallDiscoveryTests(InstallTestCase):
         self.assertDiscovered(result, marketplace, [widget])
         self.assertFalse(self.sandbox.state.exists())
 
-    def test_given_each_state_location_when_discovering_then_installs_lists_the_five_paths_in_order(self):
+    def test_given_each_state_location_when_discovering_then_installs_lists_the_six_paths_in_order(self):
         search, _, _ = self.build_search_directory()
         empty = self.sandbox.root / "nothing-here"
         empty.mkdir()
@@ -2783,8 +2844,12 @@ class InstallDiscoveryTests(InstallTestCase):
                 found = json.loads(result.stdout)
                 self.assertLessEqual({"marketplace", "repos"}, set(found))
                 installs = found.get("installs", [])
-                self.assertEqual([entry.get("path") for entry in installs],
-                                 [str(path) for path in self.installed_paths(state)])
+                listed = [entry.get("path") for entry in installs]
+                paths = [str(path) for path in self.installed_paths(state)]
+                self.assertCountEqual(listed, paths)
+                claude_dir = str(state / "claude_dir")
+                self.assertEqual([path for path in listed if path != claude_dir],
+                                 [path for path in paths if path != claude_dir])
                 for entry in installs:
                     self.assertIsInstance(entry.get("purpose"), str)
                     self.assertTrue(entry["purpose"].strip(), entry)
@@ -2924,10 +2989,7 @@ class ImproveListingTests(ImproveTestCase):
 
     def test_given_failed_loop_runs_when_listed_then_the_failed_count_is_shown(self):
         # Given
-        failed = self.sandbox.state / "queue" / "failed"
-        failed.mkdir(parents=True)
-        for index in range(3):
-            (failed / f"failed-{index}.json").write_text("{}", encoding="utf-8")
+        write_failed_notes(self.sandbox, 3)
 
         # When
         result = self.improve()
@@ -2950,7 +3012,8 @@ class ImproveListingTests(ImproveTestCase):
 
         # Then
         self.assertEqual(shipped.returncode, 3, shipped.stdout + shipped.stderr)
-        self.assertIn("worker running (pid 4242); try again later", shipped.stdout + shipped.stderr)
+        self.assertRegex(plain_message(shipped), r"\bA review started at \d\d:\d\d by a session that ended is running\."
+                                                r" Try again when it ends; run improve to see it\.")
         self.assertEqual(self.sandbox.gh_calls(), [])
         self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
         self.assertSucceeded(listed)
@@ -3029,9 +3092,7 @@ class ImproveItemListingTests(ItemCommandTestCase):
         self.write_items(item_document(1, question=review_question()), item_document(3, "dismissed"),
                          item_document(2, "merged", reason="marketplace-not-updated", change=merged_change(head),
                                        pr=pull_request))
-        failed = self.sandbox.state / "queue" / "failed"
-        failed.mkdir(parents=True)
-        (failed / "failed-1.json").write_text("{}", encoding="utf-8")
+        write_failed_notes(self.sandbox, 1)
 
         # When
         result = self.improve("--json")
@@ -3575,16 +3636,18 @@ class ImproveOutputSafetyTests(ItemCommandTestCase):
         # Given a review whose note holds control characters in every field it can write.
         queue = self.sandbox.state / "queue"
         queue.mkdir()
-        (queue / "hostile.json").write_text(json.dumps({
-            "session_id": "hostile", "transcript_path": str(self.sandbox.root / "hostile.jsonl"),
+        session = session_id("hostile")
+        record_install_time(self.sandbox)
+        (queue / f"{session}.json").write_text(json.dumps({
+            "session_id": session, "transcript_path": str(add_session_work(self.sandbox, session, self.repo)),
             "cwd": str(self.repo), "reason": "exit", "queued_at": "2026-01-01T00:00:00+00:00"}), encoding="utf-8")
-        note = {"session": "hostile", "verdict": "changed", "cause": f"first cause{HOSTILE}\n\tsecond cause",
+        note = {"session": session, "verdict": "changed", "cause": f"first cause{HOSTILE}\n\tsecond cause",
                 "source": f"skills{HOSTILE}/SKILL.md", "target": str(self.repo), "branch": BRANCH,
                 "tests": f"failed: {HOSTILE}"}
         commit = {"branch": BRANCH, "files": {"README.md": "Clearer\n"}}
         worker = self.run_command(WORKER, env=self.sandbox.env(
             IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(), STUB_CLAUDE_COMMIT=json.dumps(commit),
-            STUB_CLAUDE_NOTE=json.dumps({"hostile": [note]})))
+            STUB_CLAUDE_NOTE=json.dumps({session: [note]})))
         self.assertSucceeded(worker)
 
         # When / Then
@@ -4486,9 +4549,11 @@ class ImproveShipHardeningTests(ImproveTestCase):
         # Given nothing to ship, and a session waiting in the queue.
         queue = self.sandbox.state / "queue"
         queue.mkdir(parents=True, exist_ok=True)
-        item = {"session_id": "after-ship", "transcript_path": str(self.sandbox.root / "after-ship.jsonl"),
-                "cwd": str(SESSION_CWD), "reason": "exit", "queued_at": "2026-01-01T00:00:00+00:00"}
-        (queue / "after-ship.json").write_text(json.dumps(item), encoding="utf-8")
+        session = session_id("after-ship")
+        record_install_time(self.sandbox)
+        item = {"session_id": session, "transcript_path": str(add_session_work(self.sandbox, session, self.repo)),
+                "cwd": str(self.repo), "reason": "exit", "queued_at": "2026-01-01T00:00:00+00:00"}
+        (queue / f"{session}.json").write_text(json.dumps(item), encoding="utf-8")
         env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command())
         del env["IMPROVEMENT_LOOP_SPAWN"]
 
@@ -4498,7 +4563,7 @@ class ImproveShipHardeningTests(ImproveTestCase):
         # Then
         self.assertSucceeded(result)
         self.assertTrue(wait_until(lambda: self.sandbox.claude_runs(), 30), "no worker ran after ship")
-        self.assertEqual([entry["session"] for entry in self.sandbox.claude_runs()], ["after-ship"])
+        self.assertEqual([entry["session"] for entry in self.sandbox.claude_runs()], [session])
         lock = self.sandbox.state / "worker.lock"
         self.assertTrue(wait_until(lambda: lock_is_free(lock), 30), "the worker never released its lock")
 
@@ -5441,9 +5506,9 @@ Everything that needs you is one numbered list of items:
 
 Commands:
   improve                       List the items, what is running, and any warnings.
-  improve review --dry-run      List the sessions a review would cover, and why. Reviews
-                                nothing. Only --dry-run exists yet: reviews start when a
-                                session ends.
+  improve review [<session>]    Review now every session with new work and new commits in
+                                its repos, or only <session> (its id, or its first 8
+                                characters).
   improve show <id>             Show one item in full: what was found, the change and its
                                 test results, its pull request, and earlier replies.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
@@ -5457,23 +5522,26 @@ Commands:
 Options:
   --json             With no command: print the list as JSON (the guide lists its fields).
                      With show: print the stored item.
+  --dry-run          With review: list the sessions it would review and why, and the ones
+                     it skips and why. Spends nothing and changes nothing.
   -h, --help         Show help. Works anywhere and changes nothing.
 
-Inside a Claude Code session, improve only lists and shows items and runs review --dry-run.
-Run everything else in your own terminal.
+Inside a Claude Code session, improve only lists and shows items and previews reviews with
+--dry-run. Run everything else in your own terminal.
 
 Examples:
   improve                         see what needs you
   improve review --dry-run        see which sessions a review would cover
+  improve review                  review them now
   improve show 7                  read item 7 and its change
   improve ship                    ship every prepared fix
   improve dismiss 7 "not a real problem"
 
 Exit codes:
   0  done, or nothing to do
-  1  a ship step failed; the message says which
+  1  a review or a ship step failed; the message says which
   2  usage error, unknown item, not allowed here, or a missing tool
-  3  a review or another ship is running; try again later
+  3  another review or ship is running; the message says since when and what started it
 
 State: {state}
 Guide: {guide}
@@ -5575,7 +5643,7 @@ class ImproveHelpTests(ImproveTestCase):
         self.assertRegex(section, r"(?i)\bopens (the|its|a) pull request\b")
 
     def test_given_the_help_when_read_then_it_names_no_later_command_or_option(self):
-        later = (r"\bimprove (answer|approve|config|discuss|pause|repos?|resume|status|timer)\b|<session>"
+        later = (r"\bimprove (answer|approve|config|discuss|pause|repos?|resume|status|timer)\b"
                  r"|\b(answer <|discuss|pause|resume|timer)\b|--(auto|commit|detach|hold|no-hold|ship)\b")
         for arguments in (("--help",), ("ship", "--help")):
             with self.subTest(arguments=arguments):

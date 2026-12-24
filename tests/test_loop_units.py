@@ -1246,8 +1246,8 @@ def parse_utc(text):
 
 
 class ClaudeArgumentsTests(unittest.TestCase):
-    """A49/A65/A67: worker.claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: str)
-    -> list[str]."""
+    """A49/A65/A67: worker.claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: str,
+    claude_directory: Path, home: Path) -> list[str], with R3-33's last two parameters."""
 
     DENIED_COMMANDS = ("git push", "gh pr", "gh api", "gh issue", "gh release", "gh repo")
     BACKGROUND_TOOLS = ("ScheduleWakeup", "CronCreate", "CronDelete", "Monitor", "RemoteTrigger", "PushNotification")
@@ -1259,18 +1259,20 @@ class ClaudeArgumentsTests(unittest.TestCase):
         isolated_environment(self, self.root)
         self.run_dir = self.root / "state" / "runs" / "session-1"
         self.run_dir.mkdir(parents=True)
+        self.home = Path(os.path.realpath(self.root)) / "real-home"
+        self.claude_directory = self.home / "claude"
+        self.claude_directory.mkdir(parents=True)
 
     def arguments(self):
-        return load("worker").claude_arguments("the prompt text", self.run_dir, self.MODEL, self.MARKETPLACE)
+        return load("worker").claude_arguments("the prompt text", self.run_dir, self.MODEL, self.MARKETPLACE,
+                                               self.claude_directory, self.home)
 
     def test_given_a_run_dir_when_arguments_are_built_then_they_use_dont_ask_mode_with_sandbox_settings(self):
         # Given HOME names the user's home through a symlink (A81 resolves it).
-        real_home = self.root / "real-home"
-        real_home.mkdir()
         linked_home = self.root / "linked-home"
-        linked_home.symlink_to(real_home, target_is_directory=True)
+        linked_home.symlink_to(self.home, target_is_directory=True)
         os.environ["HOME"] = str(linked_home)
-        home = str(real_home.resolve()).lstrip("/")
+        home = str(self.home).lstrip("/")
 
         # When
         result = self.arguments()
@@ -1286,6 +1288,9 @@ class ClaudeArgumentsTests(unittest.TestCase):
         self.assertCountEqual(deny or [], [
             f"Read(//{home}/.ssh/**)", f"Read(//{home}/.config/gh/**)", f"Read(//{home}/.git-credentials)",
             f"Read(//{home}/.netrc)", f"Read(//{home}/.config/git/credentials)", f"Read(//{home}/.aws/**)",
+            # R3-25: Claude Code's own login.
+            f"Read(//{home}/claude/.credentials.json)", f"Read(//{home}/claude/.claude.json)",
+            f"Read(//{home}/.claude.json)",
         ])
         expected = {
             "sandbox": {
@@ -1314,6 +1319,7 @@ class ClaudeArgumentsTests(unittest.TestCase):
         # Then
         self.assertEqual(values_after(result, "--setting-sources"), [""])
         self.assertEqual(values_after(result, "--model"), [self.MODEL])
+        self.assertIn("--strict-mcp-config", result)  # R3-15.
 
     def test_given_a_run_dir_when_arguments_are_built_then_publishing_and_background_tools_are_disallowed(self):
         # Given A7's patterns, then A16's rtk-prefixed copies, then A62's deferred and background tools.
@@ -3280,10 +3286,10 @@ class GitCommonDirTests(unittest.TestCase):
 
 
 class WorkerBwrapCheckTests(unittest.TestCase):
-    """A82: on Linux, before running an item, the worker runs `bwrap --ro-bind / / true`; a failure refuses the item
-    with `sandbox not working: bwrap failed (<first stderr line>)` and never starts claude."""
+    """A82: on Linux, before running an item, the worker runs `bwrap --ro-bind / / true`. After a failure it never
+    starts claude, logs why, and leaves the item queued without a note (R3-14)."""
 
-    SESSION = "session-82"
+    SESSION = "0b6c2f1e-0000-4000-8000-000000000082"
 
     def setUp(self):
         self.root = make_temp_dir(self)
@@ -3291,8 +3297,9 @@ class WorkerBwrapCheckTests(unittest.TestCase):
         self.state.mkdir(parents=True)
         isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"),
                              IMPROVEMENT_LOOP_ALLOW_TEMP_STATE="1")
-        (self.state / "config.toml").write_text(f'repos = []\nmarketplace = "{self.root / "marketplace"}"\n',
-                                                encoding="utf-8")
+        (self.state / "config.toml").write_text(
+            f'installed_at = "2026-01-01T00:00:00+00:00"\nrepos = []\nmarketplace = "{self.root / "marketplace"}"\n',
+            encoding="utf-8")
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.record = self.root / "bwrap-argv.txt"
@@ -3313,51 +3320,67 @@ class WorkerBwrapCheckTests(unittest.TestCase):
         )
         tool.chmod(0o755)
 
-    def run_worker(self, run_claude):
-        """Queue one session and run the worker over it, with the agent's process replaced by run_claude."""
-        worker = load("worker")
-        item = {"session_id": self.SESSION, "transcript_path": str(self.root / "t.jsonl"), "cwd": str(self.root),
+    def stub_claude(self):
+        """Have the worker start a claude that writes no note. Return the file it adds a line to each time."""
+        starts = self.root / "claude-starts.txt"
+        claude = self.bin / "claude"
+        claude.write_text(f"#!/bin/sh\necho started >> '{starts}'\n", encoding="utf-8")
+        claude.chmod(0o755)
+        os.environ["IMPROVEMENT_LOOP_CLAUDE"] = str(claude)
+        return starts
+
+    def write_transcript(self):
+        """The session's transcript, with work done just now, under the directory reviews read (R3-6)."""
+        path = Path(os.environ["HOME"]) / ".claude" / "projects" / "-work" / f"{self.SESSION}.jsonl"
+        path.parent.mkdir(parents=True)
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        line = {"type": "user", "timestamp": now, "cwd": str(self.root), "sessionId": self.SESSION,
+                "message": {"role": "user", "content": "Fix it."}}
+        path.write_text(json.dumps(line) + "\n", encoding="utf-8")
+        return path
+
+    def run_worker(self):
+        """Queue one session and run the worker over it, as on Linux."""
+        item = {"session_id": self.SESSION, "transcript_path": str(self.write_transcript()), "cwd": str(self.root),
                 "reason": "exit", "queued_at": "2026-12-22T10:00:00+00:00"}
         queue = self.state / "queue"
         queue.mkdir()
         (queue / f"{self.SESSION}.json").write_text(json.dumps(item), encoding="utf-8")
-        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(worker, "run_claude", run_claude):
-            return worker.main()
+        with mock.patch.object(sys, "platform", "linux"):
+            return load("worker").main()
 
-    def failed_items(self):
-        return [path.name for path in (self.state / "queue").glob("failed/*.json")]
+    def queued_files(self):
+        queue = self.state / "queue"
+        return [str(path.relative_to(queue)) for path in queue.rglob("*.json")]
 
-    def notes(self):
-        path = self.state / "notes.jsonl"
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
-
-    def test_given_a_bwrap_that_fails_when_an_item_runs_then_it_is_refused_and_claude_never_starts(self):
+    def test_given_a_bwrap_that_fails_when_an_item_runs_then_it_stays_queued_and_claude_never_starts(self):
         # Given
         self.stub_bwrap(1)
-        run_claude = mock.Mock(return_value=0)
+        starts = self.stub_claude()
 
         # When
-        self.run_worker(run_claude)
+        self.run_worker()
 
         # Then
-        self.assertEqual(self.failed_items(), [f"{self.SESSION}.json"])
-        run_claude.assert_not_called()
+        self.assertEqual(self.queued_files(), [f"{self.SESSION}.json"])
+        self.assertFalse(starts.exists(), "claude was started")
         self.assertEqual(self.record.read_text(encoding="utf-8").splitlines(), ["--ro-bind", "/", "/", "true"])
-        causes = [note.get("cause") for note in self.notes() if note.get("session") == self.SESSION]
-        self.assertEqual(causes, ["sandbox not working: bwrap failed (bwrap: setting up uid map: Permission denied)"])
+        self.assertEqual((self.state / "notes.jsonl").read_text(encoding="utf-8"), "")
+        self.assertRegex((self.state / "logs" / "worker.log").read_text(encoding="utf-8"),
+                         r"the review sandbox can't start: .*bwrap: setting up uid map: Permission denied")
 
     def test_given_a_bwrap_that_works_when_an_item_runs_then_the_worker_proceeds_to_claude(self):
         # Given
         self.stub_bwrap(0)
-        run_claude = mock.Mock(return_value=0)
+        starts = self.stub_claude()
 
         # When
-        self.run_worker(run_claude)
+        self.run_worker()
 
-        # Then
+        # Then claude ran once, and its run failed only because it left no note (R3-15).
         self.assertEqual(self.record.read_text(encoding="utf-8").splitlines(), ["--ro-bind", "/", "/", "true"])
-        run_claude.assert_called_once()
-        self.assertEqual(self.failed_items(), [])
+        self.assertEqual(starts.read_text(encoding="utf-8"), "started\n")
+        self.assertEqual(self.queued_files(), [f"failed/{self.SESSION}.json"])
 
 
 class InstallSandboxCheckTests(unittest.TestCase):

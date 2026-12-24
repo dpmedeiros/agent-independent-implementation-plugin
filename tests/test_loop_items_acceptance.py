@@ -21,11 +21,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import PLUGIN_ROOT, read_json_lines, run  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    BRANCH, IMPROVE, PLUGIN, WORKER, ImproveTestCase, calls_named, jira_style_key, lock_is_free, loop_branch,
-    process_alive, stop_process, wait_until,
+    BRANCH, IMPROVE, PLUGIN, WORKER, ImproveTestCase, add_session_work, calls_named, jira_style_key, lock_is_free,
+    loop_branch, plain_message, process_alive, record_install_time, session_id, stop_process, wait_until,
 )
 
 OTHER_PLUGIN = "gadget-plugin"
+S1, S2 = session_id("s1"), session_id("s2")
 SPAWN_LOG_HOOK = Path(__file__).resolve().parent / "loop_acceptance_support" / "spawn_log"
 SKILL_CHANGE = {fixtures.SKILL_PATH: fixtures.SKILL_FRONTMATTER + "Prefer the shorter form.\n"}
 AGENT_CHANGE = {"agents/helper.md": "Be brief.\n"}
@@ -162,10 +163,13 @@ class ReviewTestCase(ItemsTestCase):
     """Adds runs of the real worker with the claude stub."""
 
     def queue_session(self, session, cwd=None, queued_at="2026-01-02T03:04:05+00:00"):
+        """Queue a session whose transcript, under the Claude directory, has work no review has seen (R3-6, R3-14)."""
         queue = self.sandbox.state / "queue"
         queue.mkdir(parents=True, exist_ok=True)
-        item = {"session_id": session, "transcript_path": str(self.sandbox.root / f"{session}.jsonl"),
-                "cwd": str(cwd or self.repo), "reason": "exit", "queued_at": queued_at}
+        cwd = cwd or self.repo
+        record_install_time(self.sandbox)
+        item = {"session_id": session, "transcript_path": str(add_session_work(self.sandbox, session, cwd)),
+                "cwd": str(cwd), "reason": "exit", "queued_at": queued_at}
         (queue / f"{session}.json").write_text(json.dumps(item), encoding="utf-8")
 
     def review_environment(self, session, note, commits=(), **env):
@@ -639,7 +643,7 @@ class UnreadableRepoTests(ItemsTestCase):
 class ImportTests(ReviewTestCase):
     def test_given_a_finding_with_a_branch_when_reviewed_then_the_item_and_its_ref_appear_together(self):
         # When
-        self.review("s1", {**self.changed(finding(target=str(self.repo), branch=BRANCH)), "tests": "42 passed"},
+        self.review(S1, {**self.changed(finding(target=str(self.repo), branch=BRANCH)), "tests": "42 passed"},
                     [commit(BRANCH)])
 
         # Then
@@ -648,19 +652,19 @@ class ImportTests(ReviewTestCase):
         self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, BRANCH): head})
         self.assertItem(item, kind="finding", state="waiting", reason="ready-to-ship", repo=PLUGIN, count=1,
                         related=None, source="skills/example/SKILL.md",
-                        sessions=[{"id": "s1", "project": PLUGIN, "date": "2026-01-02"}])
+                        sessions=[{"id": S1, "project": PLUGIN, "date": "2026-01-02"}])
         self.assertIn("The guide repeats a step.", item["summary"])
         self.assertRegex(item["token"], r"^[0-9a-f]{8}$")
         self.assertItem(item["change"], branch=BRANCH, head=head, tests={"ran": None, "result": "42 passed"})
         self.assertItem(item["change"]["check"], sha=head, github_only=False)
         self.assertNoStagingRefs()
-        self.assertItem(self.only_listed_item(), id=1, label="approval", sessions=["s1"], date="2026-01-02")
+        self.assertItem(self.only_listed_item(), id=1, label="approval", sessions=[S1], date="2026-01-02")
 
     def test_given_a_note_without_findings_when_reviewed_then_it_still_makes_one_item(self):
         # When
-        self.review("s1", {"verdict": "note-only", "cause": "A rule is unclear.", "source": "README.md",
+        self.review(S1, {"verdict": "note-only", "cause": "A rule is unclear.", "source": "README.md",
                            "target": str(self.repo), "branch": None})
-        self.review("s2", {"verdict": "changed", "cause": "A step is missing.", "source": "README.md",
+        self.review(S2, {"verdict": "changed", "cause": "A step is missing.", "source": "README.md",
                            "target": str(self.repo), "branch": BRANCH}, [commit(BRANCH)])
 
         # Then
@@ -676,7 +680,7 @@ class ImportTests(ReviewTestCase):
         before = self.item(1)
 
         # When
-        self.review("s1", self.changed(finding(target=str(self.repo), branch=BRANCH)),
+        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)),
                     [commit(BRANCH, {"docs/clash.md": "Clash.\n"})])
 
         # Then
@@ -688,7 +692,7 @@ class ImportTests(ReviewTestCase):
 
     def test_given_a_branch_no_finding_names_when_reviewed_then_it_leaves_no_ref_and_no_item(self):
         # When
-        self.review("s1", self.changed(finding(target=str(self.repo), branch=BRANCH)),
+        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)),
                     [commit(BRANCH), commit(loop_branch(PLUGIN, 1), {"docs/unnamed.md": "Unnamed.\n"})])
 
         # Then
@@ -699,7 +703,7 @@ class ImportTests(ReviewTestCase):
     def test_given_no_valid_note_when_reviewed_then_the_branch_is_dropped_and_no_item_is_made(self):
         """R1-20: 0.2.81 imported the branches of such a run."""
         # When
-        self.review("s1", None, [commit(BRANCH)])
+        self.review(S1, None, [commit(BRANCH)])
 
         # Then
         self.assertIsNotNone(self.committed(BRANCH))
@@ -714,7 +718,7 @@ class ImportTests(ReviewTestCase):
         target = str(self.repo)
 
         # When
-        self.review("s1", self.changed(finding(target=target, branch=shared), finding(target=target, branch=shared),
+        self.review(S1, self.changed(finding(target=target, branch=shared), finding(target=target, branch=shared),
                                        finding(target=target, branch=own)), [commit(shared), commit(own)])
 
         # Then
@@ -732,7 +736,7 @@ class ImportTests(ReviewTestCase):
         # The first branch is in the target's clone under the other repo's name; the second is in the other clone.
 
         # When
-        self.review("s1", self.changed(finding(target=str(self.repo), branch=other_name),
+        self.review(S1, self.changed(finding(target=str(self.repo), branch=other_name),
                                        finding(target=str(other), branch=own_name)),
                     [commit(other_name, repo=PLUGIN), commit(own_name, repo=PLUGIN)])
 
@@ -749,7 +753,7 @@ class ImportTests(ReviewTestCase):
         empty, unknown = loop_branch(PLUGIN, 0), loop_branch(PLUGIN, 1)
 
         # When
-        self.review("s1", self.changed(finding(target=str(self.repo), branch=empty),
+        self.review(S1, self.changed(finding(target=str(self.repo), branch=empty),
                                        finding(target=str(self.sandbox.root / "elsewhere"), branch=unknown)),
                     [commit(empty, {}), commit(unknown)])
 
@@ -767,7 +771,7 @@ class ImportTests(ReviewTestCase):
         target = str(self.repo)
 
         # When
-        self.review("s1", self.changed(finding(target=target, branch=good), finding(target=target, branch=refused)),
+        self.review(S1, self.changed(finding(target=target, branch=good), finding(target=target, branch=refused)),
                     [commit(good), commit(refused)])
 
         # Then
@@ -783,7 +787,7 @@ class ImportTests(ReviewTestCase):
         files = [AGENT_CHANGE, CI_CHANGE, {"docs/note.md": f"See {jira_style_key()}.\n"}]
 
         # When
-        self.review("s1", self.changed(*(finding(target=str(self.repo), branch=branch) for branch in branches)),
+        self.review(S1, self.changed(*(finding(target=str(self.repo), branch=branch) for branch in branches)),
                     [commit(branch, content) for branch, content in zip(branches, files)])
 
         # Then
@@ -797,7 +801,7 @@ class ImportTests(ReviewTestCase):
         self.prepared_branch()
 
         # When
-        self.review("s1", {"verdict": "clean"})
+        self.review(S1, {"verdict": "clean"})
 
         # Then
         (clone,) = self.sandbox.claude_runs()[0]["clones"].values()
@@ -811,7 +815,7 @@ class ImportTests(ReviewTestCase):
         fixtures.git(self.sandbox, self.repo, "update-ref", stale, sha)
 
         # When
-        self.review("s1", {"verdict": "clean"})
+        self.review(S1, {"verdict": "clean"})
 
         # Then
         self.assertNoStagingRefs()
@@ -822,7 +826,7 @@ class ImportTests(ReviewTestCase):
 class NoteItemTests(ReviewTestCase):
     def test_given_more_than_five_findings_when_reviewed_then_the_first_five_become_items(self):
         # When
-        self.review("s1", self.noted(*(finding(f"Cause number {index}.", target=str(self.repo)) for index in range(7))))
+        self.review(S1, self.noted(*(finding(f"Cause number {index}.", target=str(self.repo)) for index in range(7))))
 
         # Then
         items = self.items()
@@ -832,7 +836,7 @@ class NoteItemTests(ReviewTestCase):
 
     def test_given_a_long_question_when_reviewed_then_it_is_cut_and_labels_the_item(self):
         # When
-        self.review("s1", self.noted(finding(target=str(self.repo), question="q" * 600)))
+        self.review(S1, self.noted(finding(target=str(self.repo), question="q" * 600)))
 
         # Then
         self.assertItem(self.item(1)["question"], text="q" * 500, choices=None, origin="review", answered=False)
@@ -840,9 +844,9 @@ class NoteItemTests(ReviewTestCase):
 
     def test_given_clean_and_failed_notes_when_reviewed_then_neither_makes_an_item(self):
         # When
-        self.review("s1", {"verdict": "clean", "findings": [finding(target=str(self.repo))]})
-        self.review("s2", {"verdict": "failed", "findings": [finding(target=str(self.repo))]},
-                    STUB_CLAUDE_EXIT_CODES=json.dumps({"s2": 1}))
+        self.review(S1, {"verdict": "clean", "findings": [finding(target=str(self.repo))]})
+        self.review(S2, {"verdict": "failed", "findings": [finding(target=str(self.repo))]},
+                    STUB_CLAUDE_EXIT_CODES=json.dumps({S2: 1}))
 
         # Then
         status = self.status()
@@ -853,13 +857,13 @@ class NoteItemTests(ReviewTestCase):
     def test_given_an_agent_note_when_reviewed_then_the_worker_adds_the_run_field(self):
         """R1-19: `run` is the worker's, whatever the agent wrote."""
         # When
-        self.review("s1", {"verdict": "clean", "run": "revise"})
-        self.review("s2", None)
+        self.review(S1, {"verdict": "clean", "run": "revise"})
+        self.review(S2, None)
 
         # Then
         notes = {note["session"]: note for note in read_json_lines(self.sandbox.state / "notes.jsonl")}
-        self.assertItem(notes["s1"], verdict="clean", run="review")
-        self.assertItem(notes["s2"], verdict="failed", run="review")
+        self.assertItem(notes[S1], verdict="clean", run="review")
+        self.assertItem(notes[S2], verdict="failed", run="review")
 
     def test_given_sessions_from_several_directories_when_reviewed_then_project_names_their_repo(self):
         """R1-22: a linked worktree counts as its repo; another repo gives its root's name; the date is UTC."""
@@ -869,34 +873,34 @@ class NoteItemTests(ReviewTestCase):
         unknown = fixtures.create_checkout(self.sandbox, "notes-app", {"src/app.py": "VALUE = 1\n"}, "elsewhere")
 
         # When
-        self.review("s1", self.noted(finding(target=str(self.repo))), cwd=worktree,
+        self.review(S1, self.noted(finding(target=str(self.repo))), cwd=worktree,
                     queued_at="2026-01-02T23:30:00-05:00")
-        self.review("s2", self.noted(finding(target=str(self.repo))), cwd=unknown / "src")
+        self.review(S2, self.noted(finding(target=str(self.repo))), cwd=unknown / "src")
 
         # Then
-        self.assertEqual(self.item(1)["sessions"], [{"id": "s1", "project": PLUGIN, "date": "2026-01-03"}])
-        self.assertEqual(self.item(2)["sessions"], [{"id": "s2", "project": "notes-app", "date": "2026-01-02"}])
+        self.assertEqual(self.item(1)["sessions"], [{"id": S1, "project": PLUGIN, "date": "2026-01-03"}])
+        self.assertEqual(self.item(2)["sessions"], [{"id": S2, "project": "notes-app", "date": "2026-01-02"}])
 
 
 class SameAsTests(ReviewTestCase):
     def review_again(self, *findings, commits=()):
-        self.review("s2", {"verdict": "changed", "findings": list(findings)}, commits)
+        self.review(S2, {"verdict": "changed", "findings": list(findings)}, commits)
 
     def test_given_a_target_without_a_change_when_named_with_a_branch_then_the_branch_attaches_to_it(self):
         # When
-        self.review("s1", self.noted(finding(target=str(self.repo))))
+        self.review(S1, self.noted(finding(target=str(self.repo))))
         self.review_again(finding(target=str(self.repo), same_as=1, branch=BRANCH), commits=[commit(BRANCH)])
 
         # Then
         self.assertEqual(set(self.items()), {"1"})
         self.assertItem(self.item(1), state="waiting", reason="ready-to-ship", count=2)
-        self.assertEqual([session["id"] for session in self.item(1)["sessions"]], ["s1", "s2"])
+        self.assertEqual([session["id"] for session in self.item(1)["sessions"]], [S1, S2])
         self.assertItem(self.item(1)["change"], branch=BRANCH, head=self.committed(BRANCH))
 
     def test_given_a_target_with_a_change_when_named_with_a_branch_then_a_related_item_is_made(self):
         # Given
         first, second = loop_branch(PLUGIN, 0), loop_branch(PLUGIN, 1)
-        self.review("s1", self.changed(finding(target=str(self.repo), branch=first)), [commit(first)])
+        self.review(S1, self.changed(finding(target=str(self.repo), branch=first)), [commit(first)])
         change = self.item(1)["change"]
 
         # When
@@ -911,7 +915,7 @@ class SameAsTests(ReviewTestCase):
 
     def test_given_a_listed_target_when_named_without_a_branch_then_only_its_count_and_sessions_grow(self):
         # Given
-        self.review("s1", self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)])
+        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)])
         before = self.item(1)
 
         # When
@@ -930,7 +934,7 @@ class SameAsTests(ReviewTestCase):
         done = self.item(1)
 
         # When
-        self.review("s1", self.noted(finding(target=str(self.repo), same_as=1)))
+        self.review(S1, self.noted(finding(target=str(self.repo), same_as=1)))
 
         # Then
         self.assertEqual(done["state"], "done")
@@ -940,11 +944,11 @@ class SameAsTests(ReviewTestCase):
     def test_given_targets_that_are_unknown_or_in_another_repo_when_named_then_unrelated_items_are_made(self):
         # Given
         other = self.add_other_plugin()
-        self.review("s1", self.noted(finding(target=str(self.repo))))
+        self.review(S1, self.noted(finding(target=str(self.repo))))
         before = self.item(1)
 
         # When
-        self.review("s2", self.noted(finding(target=str(other), same_as=1), finding(target=str(self.repo), same_as=99)))
+        self.review(S2, self.noted(finding(target=str(other), same_as=1), finding(target=str(self.repo), same_as=99)))
 
         # Then
         self.assertEqual(self.item(1), before)
@@ -960,7 +964,7 @@ class SameAsTests(ReviewTestCase):
         dismissed = self.item(1)
 
         # When
-        self.review("s1", self.noted(finding(target=str(self.repo), same_as=1)))
+        self.review(S1, self.noted(finding(target=str(self.repo), same_as=1)))
 
         # Then
         self.assertEqual((dismissed["state"], dismissed["change"]["branch"]), ("dismissed", BRANCH))
@@ -976,7 +980,7 @@ class SameAsTests(ReviewTestCase):
         self.prepared_branch(old)
         self.status()
         worker, release = self.start_gated_review(
-            "s1", self.changed(finding(target=str(self.repo), same_as=1, branch=new)), [commit(new)])
+            S1, self.changed(finding(target=str(self.repo), same_as=1, branch=new)), [commit(new)])
         self.dismiss(1, "wrong fix")
         self.assertEqual(set(self.quarantined()), {fixtures.quarantine_ref(PLUGIN, old)})
         release()
@@ -998,7 +1002,7 @@ class ImportAtomicityTests(ReviewTestCase):
         fixtures.slow_ref_changes(self.sandbox)
         self.status()
         worker, release = self.start_gated_review(
-            "s1", self.changed(*(finding(target=str(self.repo), branch=branch) for branch in branches)),
+            S1, self.changed(*(finding(target=str(self.repo), branch=branch) for branch in branches)),
             [commit(branch) for branch in branches], STUB_GIT_DELAY="0.2")
         release()
 
@@ -1014,7 +1018,7 @@ class ImportAtomicityTests(ReviewTestCase):
         self.assertTrue(counts, "no listing ran during the import")
         self.assertNotIn(FOUND_OUTSIDE, summaries)
         self.assertLessEqual(counts, {0, 2}, "a listing saw part of the import")
-        self.assertEqual([item["sessions"] for item in self.listed().values()], [["s1"], ["s1"]])
+        self.assertEqual([item["sessions"] for item in self.listed().values()], [[S1], [S1]])
 
 
 class SweepTests(ReviewTestCase):
@@ -1064,7 +1068,7 @@ class SweepTests(ReviewTestCase):
     def test_given_a_review_holds_the_lock_when_dismissed_then_that_review_deletes_the_ref(self):
         # Given
         self.status()
-        worker, release = self.start_gated_review("s1", self.noted(finding(target=str(self.repo))))
+        worker, release = self.start_gated_review(S1, self.noted(finding(target=str(self.repo))))
 
         # When
         self.dismiss(1)
@@ -1107,7 +1111,7 @@ class SweepTests(ReviewTestCase):
     def test_given_a_dismissed_ref_and_a_queued_session_when_listed_then_it_sweeps_and_starts_the_worker(self):
         # Given
         self.dismiss_while_locked()
-        self.queue_session("s1")
+        self.queue_session(S1)
         self.addCleanup(self.wait_for_detached_worker)
 
         # When
@@ -1117,12 +1121,12 @@ class SweepTests(ReviewTestCase):
         self.assertEqual(self.quarantined(), {})
         self.assertEqual(len(self.started_workers()), 1)
         self.assertTrue(wait_until(self.sandbox.claude_runs, 20), "the started worker ran no session")
-        self.assertEqual(self.sandbox.claude_runs()[0]["session"], "s1")
+        self.assertEqual(self.sandbox.claude_runs()[0]["session"], S1)
 
     def test_given_nothing_to_sweep_when_listed_then_a_queued_session_starts_no_worker(self):
         """R1-17: a plain listing never starts a review."""
         # Given
-        self.queue_session("s1")
+        self.queue_session(S1)
         self.addCleanup(self.wait_for_detached_worker)
 
         # When
@@ -1143,7 +1147,7 @@ class SweepTests(ReviewTestCase):
         ref_lock.touch()
 
         # When
-        self.review("s1", {"verdict": "clean"})
+        self.review(S1, {"verdict": "clean"})
         self.assertSucceeded(self.improve())
 
         # Then
@@ -1371,7 +1375,8 @@ class ShipLockTests(ItemsTestCase):
 
         # Then
         self.assertEqual(result.returncode, 3, result.stderr)
-        self.assertIn("worker running (pid", result.stderr)
+        self.assertRegex(plain_message(result), r"\bA review started at \d\d:\d\d by a session that ended is running\. "
+                                               r"Try again when it ends; run improve to see it\.")
 
 
 class StateVersionTests(ReviewTestCase):
@@ -1395,15 +1400,15 @@ class StateVersionTests(ReviewTestCase):
         self.assertNotShipped(sha=self.head)
 
     def assertWorkerRunsNothing(self):
+        self.queue_session(S1)
         before = self.state_bytes()
-        self.queue_session("s1")
-        environment = self.review_environment("s1", self.noted(finding(target=str(self.repo))))
+        environment = self.review_environment(S1, self.noted(finding(target=str(self.repo))))
 
         result = self.run_command(WORKER, env=self.sandbox.env(**environment))
 
         self.assertNotIn("Traceback", result.stderr)
         self.assertEqual(self.sandbox.claude_runs(), [])
-        self.assertEqual([path.name for path in (self.sandbox.state / "queue").rglob("*.json")], ["s1.json"])
+        self.assertEqual([path.name for path in (self.sandbox.state / "queue").rglob("*.json")], [f"{S1}.json"])
         self.assertEqual(self.state_bytes(), before)
         return result
 
@@ -1467,7 +1472,7 @@ class StateVersionTests(ReviewTestCase):
 class LockAndStatusTests(ReviewTestCase):
     def test_given_a_running_review_when_read_then_the_lock_and_status_name_it_until_it_ends(self):
         # Given
-        worker, release = self.start_gated_review("s1", {"verdict": "clean"})
+        worker, release = self.start_gated_review(S1, {"verdict": "clean"})
         lock = self.sandbox.state / "worker.lock"
         (agent,) = self.sandbox.claude_runs()
 
@@ -1551,14 +1556,14 @@ class LockAndStatusTests(ReviewTestCase):
 
     def test_given_a_review_with_findings_when_listed_then_finished_names_the_items_it_touched(self):
         # Given
-        self.review("s1", self.noted(finding(target=str(self.repo)), finding(target=str(self.repo))))
-        self.review("s2", self.noted(finding(target=str(self.repo), same_as=2)))
+        self.review(S1, self.noted(finding(target=str(self.repo)), finding(target=str(self.repo))))
+        self.review(S2, self.noted(finding(target=str(self.repo), same_as=2)))
 
         # When
         finished = {entry["session"]: entry["items"] for entry in self.status()["finished"]}
 
         # Then
-        self.assertEqual(finished, {"s1": [1, 2], "s2": [2]})
+        self.assertEqual(finished, {S1: [1, 2], S2: [2]})
 
     def test_given_eight_items_when_dismissed_at_the_same_time_then_no_dismissal_is_lost(self):
         # Given
@@ -1588,7 +1593,7 @@ class StatusContentTests(ReviewTestCase):
         markers = {name: f"MARKER{name.upper()}TEXT" for name in
                    ("cause", "source", "question", "summary", "tests", "note")}
         fields = {name: f"{markers[name]} words" for name in ("source", "question", "summary")}
-        self.review("s1", {**self.changed(finding(markers["cause"], target=str(self.repo), branch=BRANCH, **fields)),
+        self.review(S1, {**self.changed(finding(markers["cause"], target=str(self.repo), branch=BRANCH, **fields)),
                            "tests": markers["tests"], "cause": markers["note"], "source": markers["note"]},
                     [commit(BRANCH)])
 
@@ -1621,8 +1626,8 @@ class StatusContentTests(ReviewTestCase):
 
     def test_given_items_and_a_run_when_listed_then_the_document_has_exactly_the_documented_fields(self):
         # Given
-        self.review("s1", self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)])
-        self.review("s2", self.noted(finding(target=str(self.repo))))
+        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)])
+        self.review(S2, self.noted(finding(target=str(self.repo))))
 
         # When
         with self.held_run_lock():

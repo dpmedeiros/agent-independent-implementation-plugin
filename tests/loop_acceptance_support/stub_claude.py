@@ -6,7 +6,10 @@ Each run appends one JSON line to STUB_CLAUDE_RECORD with:
 - the names in `<state>/queue` and `<state>/queue/processing`, where `<state>` is
   `$XDG_STATE_HOME/improvement-loop`
 - `clones`: for each path in the block's `repos`, its raw `remote.origin.url`, local `user.name` and
-  `user.email`, and every ref with its sha, read with the real git while the run is in progress
+  `user.email`, and every ref with its sha, read with the real git while the run is in progress; also `head_ref`
+  (None when HEAD is detached), `head_sha`, its `remotes`, whether it is `shallow`, and `files`, the text of each
+  top-level regular file
+- `active_run` and `lock`: `<state>/active_run.json` and `<state>/worker.lock` as JSON, or None
 
 It prints a marker to stdout and to stderr. Optional behavior, all from the environment:
 - STUB_CLAUDE_EXIT_CODES: a JSON object mapping a session id to the exit code for that session.
@@ -18,8 +21,8 @@ It prints a marker to stdout and to stderr. Optional behavior, all from the envi
   is written as is; any other value is written as JSON. They go to the block's `notes_path`.
 - STUB_CLAUDE_COMMIT: a JSON object {"branch": <name>, "files": {path: content}}, or a list of them. In the first
   clone of `repos`, the stub commits the files on that new branch off origin/main, as the agent would. "repo" picks
-  the clone with that directory name instead, "session" limits the commit to that session's run, and empty "files"
-  leave the new branch at origin/main.
+  the clone with that directory name instead, "gitlinks" ({path: sha}) also points submodules at commits, "session"
+  limits the commit to that session's run, and empty "files" leave the new branch at origin/main.
 - STUB_CLAUDE_GATE: a JSON object {"ready": <file>, "release": <file>}, with an optional "on": <session id>. After
   its other work the stub creates the ready file, then waits until the release file exists, for at most
   GATE_SECONDS, so a caller can act at a known point of the run.
@@ -30,6 +33,11 @@ It prints a marker to stdout and to stderr. Optional behavior, all from the envi
   file whose valid note line comes only after 70 KiB of padding.
 - STUB_CLAUDE_ESCAPED_CHILD_PID_FILE: start a child in a new session (outside the stub's process group) that
   keeps every inherited descriptor and sleeps for a minute; write its pid to this file.
+- STUB_CLAUDE_FIFO: a JSON object {"on": <session id>, "path": <path under .git>}. After its commits, the stub puts
+  a FIFO with no writer in place of that file of the first clone.
+- STUB_CLAUDE_TRANSCRIPT=1: write a transcript of the run itself, as Claude Code does, under `projects/` of the
+  Claude directory, with the run directory as its first `cwd` and the first of `user_repos` as its second. Its path is
+  added as a line to `<STUB_CLAUDE_RECORD>.transcripts`.
 - STUB_CLAUDE_SLEEP: seconds to wait after recording, so a caller can observe a long run.
 """
 
@@ -41,6 +49,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 
 GATE_SECONDS = 30
 FENCED_JSON = re.compile(r"```json\s*\n(.*?)\n\s*```", re.DOTALL)
@@ -80,7 +89,25 @@ def describe_clone(clone):
         "user_name": git(clone, "config", "--local", "--get", "user.name"),
         "user_email": git(clone, "config", "--local", "--get", "user.email"),
         "refs": dict(line.split(" ", 1) for line in refs.splitlines() if line),
+        "head_ref": git(clone, "symbolic-ref", "--quiet", "HEAD"),
+        "head_sha": git(clone, "rev-parse", "--verify", "--quiet", "HEAD"),
+        "remotes": (git(clone, "remote") or "").split(),
+        "shallow": git(clone, "rev-parse", "--is-shallow-repository") == "true",
+        "files": top_level_files(Path(clone)),
     }
+
+
+def top_level_files(clone):
+    paths = clone.iterdir() if clone.is_dir() else ()
+    return {path.name: path.read_text(encoding="utf-8", errors="replace") for path in paths
+            if path.is_file() and not path.is_symlink()}
+
+
+def json_file(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def gh_config_entries():
@@ -100,6 +127,7 @@ def record_run(argv, block):
         "argv": argv, "env": dict(os.environ), "cwd": os.getcwd(), "pid": os.getpid(), "ppid": os.getppid(),
         "session": block.get("session_id"), "gh_config_entries": gh_config_entries(),
         "queue_entries": names_in(queue), "processing_entries": names_in(queue / "processing"),
+        "active_run": json_file(state / "active_run.json"), "lock": json_file(state / "worker.lock"),
         "clones": {str(repo): describe_clone(repo) for repo in repos},
     }
     with open(os.environ["STUB_CLAUDE_RECORD"], "a", encoding="utf-8") as record:
@@ -164,9 +192,36 @@ def commit_branch(clone, request):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
     git(clone, "add", "-A")
+    for path, sha in request.get("gitlinks", {}).items():
+        git(clone, "update-index", "--cacheinfo", f"160000,{sha},{path}")
     git(clone, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "Agent change")
     with open(os.environ["STUB_CLAUDE_RECORD"] + ".commits", "a", encoding="utf-8") as record:
         record.write(json.dumps({"branch": request["branch"], "sha": git(clone, "rev-parse", "HEAD")}) + "\n")
+
+
+def block_file_if_requested(block):
+    request = json.loads(os.environ.get("STUB_CLAUDE_FIFO", "null"))
+    if request and request["on"] == block.get("session_id"):
+        path = Path(block["repos"][0]) / ".git" / request["path"]
+        path.unlink(missing_ok=True)
+        os.mkfifo(path)
+
+
+def write_own_transcript(block):
+    if os.environ.get("STUB_CLAUDE_TRANSCRIPT") != "1":
+        return
+    claude_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path(os.environ["HOME"]) / ".claude")
+    own_id = str(uuid.uuid4())
+    path = claude_dir / "projects" / re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()) / f"{own_id}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    folders = [os.getcwd(), *(block.get("user_repos") or [])[:1]]
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    lines = [{"type": kind, "timestamp": now, "cwd": folder, "sessionId": own_id, "uuid": str(uuid.uuid4()),
+              "message": {"role": kind, "content": "Triage this session."}}
+             for kind in ("user", "assistant") for folder in folders]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    with open(os.environ["STUB_CLAUDE_RECORD"] + ".transcripts", "a", encoding="utf-8") as record:
+        record.write(f"{path}\n")
 
 
 def wait_at_gate(session):
@@ -209,6 +264,8 @@ enqueue_if_requested(session_id)
 write_note(session_block)
 write_unusual_note(session_block)
 commit_if_requested(session_block)
+block_file_if_requested(session_block)
+write_own_transcript(session_block)
 leave_background_child()
 leave_escaped_child()
 wait_at_gate(session_id)
