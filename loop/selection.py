@@ -330,7 +330,7 @@ class Selector:
     def unidentified_note(self, key: str, found: Hung | Failed) -> str:
         """Say that a configured repo wasn't identified, so a repo shown as not configured may be one of its checkouts
         (R2-22)."""
-        tail = ", so a repo shown as not configured may be it"
+        tail = ", so a repo of this session that isn't known to be configured may be it"
         if isinstance(found, Hung):
             return f"git didn't answer in {self.git.seconds} seconds in the configured repo {key}{tail}"
         return f"git couldn't say which repo the configured repo {key} is in{tail}"
@@ -343,13 +343,13 @@ class Selector:
         notes += [f"git didn't answer in {seconds} seconds in {name}; its commits weren't read"
                   for name in session.hung]
         notes += [f"git couldn't say which repo {name} is in; its commits weren't read" for name in session.failed]
-        if any(self.key_of(repo) is None and labelled[repo] for repo in session.repos):
+        if any(self.key_of(repo) is None for repo in session.repos):
             notes += [self.unidentified_note(key, found) for key, found in self.unidentified]
         for repo in session.repos:
             history = repo.history()
             if history.problem:
                 notes.append(f"{history.problem} for {repo.name}; its commits weren't read")
-            elif history.more and history.oldest > session.start:
+            elif history.more and not 0 <= history.oldest <= session.start:
                 notes.append(f"only the newest {COMMIT_LIMIT:,} commits of {repo.name} were read")
             if repo.email_problem and any(by != "model" for _, by in labelled[repo]):
                 notes.append(f"{repo.email_problem} for {repo.name}; user.email wasn't read, so your commits there "

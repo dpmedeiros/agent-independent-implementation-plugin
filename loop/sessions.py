@@ -206,23 +206,28 @@ class Finder:
 def discover(claude: Path, now: float) -> Discovery:
     """List the transcripts under `<claude>/projects/<folder>/` that were active in the last seven days, and count the
     older ones. A file with an unexpected name, `projects` and a project folder that can't be listed, a file that
-    can't be examined and a link to a folder, which isn't followed, come back with a reason; only something that
-    doesn't exist is passed over. A link or FIFO named like a session is a candidate, and `read_transcript` says why it
-    can't be read."""
+    can't be examined and a link to a folder, which isn't followed, come back with a reason, a link that can't be
+    followed with the system's; only something that doesn't exist is passed over. A link or FIFO named like a session
+    is a candidate, and `read_transcript` says why it can't be read."""
     finder, projects = Finder(now), os.path.join(claude, "projects")
     folders, links = [], []
     try:
         with os.scandir(projects) as entries:
             for entry in entries:
-                if entry.is_dir(follow_symlinks=False):
-                    folders.append(entry.name)
-                elif entry.is_symlink() and entry.is_dir():
-                    links.append(entry.name)
+                try:
+                    if entry.is_dir(follow_symlinks=False):
+                        folders.append(entry.name)
+                    elif entry.is_symlink() and entry.is_dir():
+                        links.append((entry.name, "a link to a folder"))
+                except FileNotFoundError:
+                    pass
+                except OSError as error:  # A link in a loop, or to where the user can't go (R2-28).
+                    links.append((entry.name, reason_of(error)))
     except FileNotFoundError:
         pass
     except OSError as error:
         finder.unreadable.append(("projects", reason_of(error)))
-    finder.unreadable += [(name, "a link to a folder") for name in sorted(links)]
+    finder.unreadable += sorted(links)
     for folder in sorted(folders):
         finder.visit_project(projects, folder)
     return Discovery(finder.candidates, finder.unreadable, finder.idle)

@@ -175,12 +175,14 @@ class Repo:
             return None
 
     def user_email(self) -> str | None:
-        """Return `git config user.email`, or None when it is unset or empty: no author address is then the user's."""
+        """Return `git config user.email`, or None when it is unset, empty or over MAX_ADDRESS_BYTES: no author address
+        is then the user's (R2-26)."""
         if not self.email_read:
             output = self.ask("config", "--get", "user.email", accepted=(0, 1))  # 1: the setting doesn't exist
             if output is None:
                 self.email_problem = self.problem or "git couldn't read user.email"
-            self.email = output.decode("utf-8", "replace").removesuffix("\n") if output else None
+            small = output is not None and len(output) <= MAX_ADDRESS_BYTES + 1  # With the newline.
+            self.email = output.decode("utf-8", "replace").removesuffix("\n") if output and small else None
             self.email_read = True
         return self.email or None
 
@@ -237,12 +239,13 @@ class Git:
     def top_of(self, folder: str) -> str | None:
         """Return the nearest folder, the given one included, that holds a `.git`, or None when the folder is gone or in
         no checkout. Git is not asked: a repo whose configuration hangs it must be recognised without it. Links in the
-        folder are resolved first, so the repo is the one the folder is really in (R2-29)."""
+        folder are resolved first, so the repo is the one the folder is really in (R2-29). Only a folder that the system
+        accepts is resolved: it stops at 40 links, and `os.path.realpath` doesn't."""
         if folder not in self.tops:
-            path = os.path.realpath(folder)
             self.tops[folder] = next(
-                (each for each in with_parents(path) if os.path.lexists(os.path.join(each, ".git"))), None
-            ) if os.path.isdir(path) else None
+                (each for each in with_parents(os.path.realpath(folder))
+                 if os.path.lexists(os.path.join(each, ".git"))), None
+            ) if os.path.isdir(folder) else None
         return self.tops[folder]
 
     def repo_at(self, folder: str) -> "Repo | Hung | Failed | None":
