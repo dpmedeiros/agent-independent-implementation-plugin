@@ -656,7 +656,7 @@ directory in a temporary area the sandbox can write (`common.temp_state_reason`)
 | `runs/`, `ship-tmp/`, `discussions/` | Temporary run, ship and discussion directories | Worker, `improve` | | Run lock (discussions: none) | Deleted after each use | Yes when nothing runs |
 | `starts.jsonl` | One line per review start, `{session, run_started, at}` (from Release 3, R3-7) | Worker (append) | Selection and `--auto`: the failed tries and the day's count | Run lock | One `write` per line, `O_APPEND` | Yes: the day's count starts again |
 | `skipped.json` | 0.2.81's list of the repos the last review left out | Worker | `status.json`'s count | | | Yes |
-| `queue/` | 0.2.81's queue, used until Release 3 | 0.4.1's `SessionEnd` hook and worker | | | | Replaced by an empty regular file by every Release 3 run and `pause` (R3-26) |
+| `queue/` | 0.2.81's queue, used until Release 3 | 0.4.1's `SessionEnd` hook and worker | | | | Replaced by an empty regular file by Release 3's `SessionStart` hook and `install.py` (R3-26) |
 
 Outside the state directory: the shim `~/.local/bin/improve`; the timer units ([11](#11-the-timer)); quarantine refs,
 staging refs ([6.5](#65-from-notes-to-items)) and the loop's `auto-improve/*` branches in each configured checkout.
@@ -1913,7 +1913,7 @@ choose.
 | 1 | 1 | Creates `state.json` ([6.6](#66-reconciling-and-migrating)); adds `[repo]` tables (`ship = "prepare"`, key = directory name) and `installed_at` to `config.toml` through the merging writer. `queue/` and `skipped.json` are untouched: `SessionEnd` still queues |
 | 1.1 | 1 | None. Stored checks without `rules: 2` run again at the next listing ([8.7](#87-merge-guards)) |
 | 2 | 1 | None. The `SessionStart` hook starts writing `claude_config_dir` |
-| 3 | 1 | None: `state.json` gains only `last_run`, which 0.4.1 keeps (R3-26). Every run and every `pause` replace `queue/` with an empty regular file, so 0.4.1's hooks queue nothing more; a load never does (R3-26). `install.py` starts writing `claude_dir`; until it runs again, `~/.claude` is read (R3-1). [Upgrade from 0.4.1](#upgrade-from-041) gives the whole upgrade |
+| 3 | 1 | None: `state.json` gains only `last_run`, which 0.4.1 keeps (R3-26). The `SessionStart` hook and `install.py` replace `queue/` with an empty regular file before they record `plugin_root`, so 0.4.1's hooks queue nothing more (R3-26). `install.py` starts writing `claude_dir`; until it runs again, `~/.claude` is read (R3-1). [Upgrade from 0.4.1](#upgrade-from-041) gives the whole upgrade |
 | 4 | 2 | Records each repo's default branch, kind and delivery kind; existing keys stay directory names. `CHECK_RULES` rises to 3, so stored checks without `rules: 3` run again at the next listing ([8.7](#87-merge-guards)) |
 | 5 | 2 | None. Every repo is still `prepare`; `improve ship` now asks before it ships |
 | 6 | 3 | Fills `catalog.seen` from the current marketplace, so no "added" questions follow the upgrade; adds `state.json`'s `notices` list, holding a one-time message that merged fixes to the user's own plugins now update the marketplace and installed plugin |
@@ -2654,8 +2654,8 @@ rules below.
 - **Reviews by the timer.** `improve timer on` installs a systemd user timer that runs `improve review --auto` every 15
   minutes (D1, P2). It reviews sessions idle for two hours, at most 2 each time it runs and 10 a day (R3-3). macOS has
   no timer yet ([R3-27](#no-timer-on-macos-yet)).
-- **No `SessionEnd`.** The hook, `hooks/hook_end.py`, `queue/` and the worker's entry point go (D1). Each run, and
-  `pause`, replaces the `queue/` that 0.4.1 left with an empty file, which stops 0.4.1's hooks (R3-26).
+- **No `SessionEnd`.** The hook, `hooks/hook_end.py`, `queue/` and the worker's entry point go (D1). The `SessionStart`
+  hook and `install.py` replace the `queue/` that 0.4.1 left with an empty file, which stops 0.4.1's hooks (R3-26).
 - **Pause.** `improve pause` stops automatic reviews on this computer until `improve resume`. A running review
   finishes, and reviews the user runs still work (D5, P5).
 - **No fetch.** A run clone is made from the checkout's existing `refs/remotes/origin/*` (R3-11). Nothing before a
@@ -2699,7 +2699,8 @@ Code keeps your sessions: <directory>`.
   `docs/improvement-loop.md`; both manifests (0.5.0); the loop tests ([acceptance](#acceptance-for-release-3)). Every
   `R3-<n>` that code or a test cites is renumbered by [revision 9's rule numbers](#revision-9s-rule-numbers).
 - **Add.** `loop/timer.py`; `runner.auto_command`, `started_today` and `failing`; `selection.read_starts`;
-  `commands.pause` and `resume`; `common.is_paused`; `worker.write_input`; the state files `starts.jsonl` and `paused`.
+  `commands.pause` and `resume`; `common.is_paused`; `common.replace_queue`; `worker.write_input`; the state files
+  `starts.jsonl` and `paused`.
 
 #### Rules for Release 3
 
@@ -2722,8 +2723,9 @@ dry run, `review`, `review <session>` and `--auto`.
   - The `SessionStart` hook compares its session's directory, `$CLAUDE_CONFIG_DIR` or `$HOME/.claude` when that is unset
     or empty, with the loop's after `os.path.realpath`. A value that isn't one absolute line is compared with nothing.
     When they differ, its message gains `the loop reads sessions from another Claude Code directory than this one - to
-    have this one's reviewed, rerun install.py with this session's CLAUDE_CONFIG_DIR`. That is the only warning: the
-    hook no longer writes `claude_config_dir`, and `status.json` holds no mismatch code.
+    have this one's reviewed, ask Claude in a new session that uses this CLAUDE_CONFIG_DIR to set up the improvement
+    loop again`. That is the only warning: the hook no longer writes `claude_config_dir`, and `status.json` holds no
+    mismatch code.
   - The hook records `plugin_root` from its own file's location, never `CLAUDE_PLUGIN_ROOT`, and only strictly inside
     `<claude dir>/plugins/` ([11](#11-the-timer)). `<claude dir>` is `claude_dir`'s directory. Until `install.py` writes
     that file, as after the upgrade from 0.4.1, it is the hook's own `$CLAUDE_CONFIG_DIR` or `~/.claude`, so an install
@@ -2766,7 +2768,6 @@ dry run, `review`, `review <session>` and `--auto`.
      manager still has loaded after `timer off` reviews nothing. Then it takes the run lock without waiting and exits 0
      if it is held. `review` waits up to five seconds for a `cleanup`, and exits 3 if the lock is held.
   2. Keep the logs small (R3-13). Empty an ordinary `runs/` and delete the staging refs a crashed run left, as now.
-     Replace a `queue/` an older version left with an empty file, or make that file when `queue` is missing (R3-26).
   3. Load state, which migrates and reconciles. A newer schema: `review` exits 2 with 6.6's text, and `--auto` logs it
      and exits 0. Another state error: `review` exits 2, and `--auto` logs it and exits 1. Sweep. Read `config.toml`
      again and use that copy, so a repo removed while the run waited for the lock isn't cloned.
@@ -2993,7 +2994,7 @@ dry run, `review`, `review <session>` and `--auto`.
   | --- | --- | --- |
   | `logs/` | `worker.log`, renamed over its `.1` past 1 MiB; run logs older than 14 days: regular files, by `lstat`, named `<name>.log` where `<name>` passes `common.is_safe_session_id` and isn't `worker` (0.4.1's `hook_end.log` is one) | Nothing is rotated or deleted; logging goes on through it |
   | `runs/` | Emptied at step 2 when ordinary; each review's new directory after it | Never emptied (R1-81); only the directory a review just made, by `common.remove_tree`, which follows no link below it |
-  | `queue/` | Removed whole by `common.remove_tree`, then an empty regular file made in its place with `O_CREAT \| O_EXCL \| O_NOFOLLOW` (R3-26) | The link itself is removed and its target untouched; `O_EXCL` refuses a link made in between |
+  | `queue/` | Removed whole by `common.remove_tree`, by `common.replace_queue`, then an empty regular file made in its place with `O_CREAT \| O_EXCL \| O_NOFOLLOW` (R3-26) | The link itself is removed and its target untouched; `O_EXCL` refuses a link made in between |
   | `ship-tmp/` | `ship`'s own `run-*` directory and earlier `left-behind-*` ones | `ship` stops before it checks anything out |
   | The state directory | `write_atomically`'s `.<name>.*.tmp` files, and what `install.py --uninstall` removes by name | `--uninstall --purge` empties a linked state directory at its target (R1-76) |
 
@@ -3082,13 +3083,13 @@ dry run, `review`, `review <session>` and `--auto`.
   - In WSL2 without systemd, reviews are manual until G8 runs there: `timer on` refuses with the WSL message.
   - Tests run `systemctl` through `IMPROVEMENT_LOOP_SYSTEMCTL`, split with `shlex` as `IMPROVEMENT_LOOP_CLAUDE` is.
 - **R3-24. Pause.** `pause` writes `<state>/paused` atomically, mode 600, as `{"at": "<UTC ISO time>", "via":
-  "terminal"}`, and `resume` deletes it. Neither waits for the run lock, and each then rewrites `status.json`; `pause`
-  also replaces `queue/` (R3-26). Once the file has changed, the command has succeeded: when `status.json` can't be
-  rewritten, it prints `improve: couldn't update status.json: <error>` on stderr and still exits 0. `common.is_paused`
-  is `os.path.lexists(<state>/paused)`, so anything there means paused, whatever it holds, a dangling link included.
-  `improve` and the `SessionStart` hook call `is_paused` themselves, and while paused they show the paused line instead
-  of `last_run`'s line. `--auto` checks it before taking the lock and before each review; `review` ignores it (P5). A
-  pause written between that check and `claude`'s start doesn't stop that review.
+  "terminal"}`, and `resume` deletes it. Both work without the run lock, and each then rewrites `status.json`. Once the
+  file has changed, the command has succeeded: when `status.json` can't be rewritten, it prints `improve: couldn't
+  update status.json: <error>` on stderr and still exits 0. `common.is_paused` is `os.path.lexists(<state>/paused)`, so
+  anything there means paused, whatever it holds, a dangling link included. `improve` and the `SessionStart` hook call
+  `is_paused` themselves, and while paused they show the paused line instead of `last_run`'s line. `--auto` checks it
+  before taking the lock and before each review; `review` ignores it (P5). A pause written between that check and
+  `claude`'s start doesn't stop that review.
 - **R3-25. What `last_run` and the messages say.** `--auto` and `review` without a session write `state.json`'s
   `last_run` at step 6 of R3-5:
 
@@ -3119,32 +3120,39 @@ dry run, `review`, `review <session>` and `--auto`.
 
   The no-timer text is due while the loop is installed (`config.toml` exists), `<state>/claude_dir` is missing and the
   timer's service file doesn't exist. `improve` prints `Automatic reviews now need the timer: run improve timer on. To
-  keep reviewing by hand, ask Claude to set up the improvement loop again.`, and the `SessionStart` message adds
-  `automatic reviews need the timer - run improve timer on, or, to keep reviewing by hand, ask Claude to set up the
-  improvement loop again`; the guide says the same. No text names the `install.py` command: the setup skill finds the
-  repos and passes the arguments. On an existing install it runs `install.py --discover` and `install.py --repos …
-  --marketplace … --yes` as for a new one; `config.with_install` keeps the configured repos and adds any new ones, and
-  `state_file_contents` rewrites `plugin_root`, `python` and `claude_dir`, so the text then ends. Nothing is stored:
-  each works the condition out from the two files every time, so a user who only opens sessions sees it too, and it
-  repeats until `install.py` writes `claude_dir` or the timer is on. Only 0.5.0's `install.py` writes `claude_dir`
-  (R3-1); 0.4.1 writes `plugin_root` and the hook's `claude_config_dir` but no `claude_dir` (f06fcef). So a fresh
-  install never shows the text, and an upgrade from 0.4.1 shows it.
+  keep reviewing by hand, ask Claude in a new session to set up the improvement loop again.`, and the `SessionStart`
+  message adds `automatic reviews need the timer - run improve timer on, or, to keep reviewing by hand, ask Claude in a
+  new session to set up the improvement loop again`; the guide says the same. No text names the `install.py` command:
+  the setup skill finds the repos and passes the arguments. On an existing install it runs `install.py --discover` and
+  `install.py --repos … --marketplace … --yes` as for a new one; `config.with_install` keeps the configured repos and
+  adds any new ones, and `state_file_contents` rewrites `plugin_root`, `python` and `claude_dir`, so the text then ends.
+  Nothing is stored: each works the condition out from the two files every time, so a user who only opens sessions sees
+  it too, and it repeats until `install.py` writes `claude_dir` or the timer is on. Only 0.5.0's `install.py` writes
+  `claude_dir` (R3-1); 0.4.1 writes `plugin_root` and the hook's `claude_config_dir` but no `claude_dir` (f06fcef). So a
+  fresh install never shows the text, and an upgrade from 0.4.1 shows it.
 - **R3-26. No schema change, and the leftover queue.** `state.json` stays at schema 1, and Release 3 adds only
   `last_run`, which 0.5.0 takes as `null` when it is missing. 0.4.1 never reads the key and keeps it: its
   `state.checked_document` returns the stored document over its defaults, and `save` writes the whole document back
   (f06fcef). An item `blocked` with `too-large` (R3-20) lists in 0.4.1 as `blocked` with no reason text, because 0.4.1
-  gives an unknown code none. Readers of `status.json` take a warning that a 0.4.1 worker didn't write as 0. At step 2
-  of every run, and at every `pause`, never by a load, `queue/` is removed and an empty regular file named `queue` is
-  made in its place (R3-21's table), also when `queue` is missing; one that already is an empty regular file stays.
-  `pause` doesn't wait for the run lock, since a 0.4.1 worker holding it may be draining while paused: that worker
-  records the note of the review it is running, fails to settle its claim with `UnsettledClaim` in `logs/worker.log` and
-  ends without starting another (probe E2). 0.4.1's `SessionEnd` hook then fails at `make_private_directory(queue)` with
-  `FileExistsError`, logs it in `logs/hook_end.log`, prints nothing and exits 0 without starting a worker, and a 0.4.1
-  worker or `improve` that starts anyway finds nothing queued and exits 0 (probe E2). What remains is the review a
-  running 0.4.1 worker is on, which finishes, paused or not. A replacement that fails, as when an older process makes
-  `queue/` again between the removal and the new file, is logged in `logs/worker.log` and tried again by the next run or
-  `pause`. A session still queued there isn't lost: selection finds every transcript. [Upgrade from
-  0.4.1](#upgrade-from-041) gives the whole upgrade.
+  gives an unknown code none. Readers of `status.json` take a warning that a 0.4.1 worker didn't write as 0.
+  `common.replace_queue(state)` is the one place that handles 0.4.1's `queue/`. The `SessionStart` hook calls it at
+  every session start, and `install.py` before it writes anything, both before they record `plugin_root`, because, for a
+  marketplace install, `improve` runs 0.5.0's code only once one of them has recorded it: the shim runs `$(cat
+  plugin_root)/loop/improve.py` (f06fcef and this branch). Accepted covers a checkout updated in place. When `os.lstat`
+  finds a regular file at `queue`, it returns at once, so in the usual case the hook does one `lstat` more. Otherwise it
+  removes what is there with `common.remove_tree`, so a link goes and its target stays (R3-21's table), and makes an
+  empty file with `O_CREAT | O_EXCL | O_NOFOLLOW`, mode 600, which never follows a link. `FileExistsError` with a
+  regular file in place counts as success; anything else raises `OSError`, which the hook swallows, as it does a record
+  it can't write, before it records `plugin_root`, prints its message and exits 0, and `install.py` prints as `warning:
+  couldn't replace <state>/queue: <error>; the next session start does` before it goes on. It takes no lock: a 0.4.1
+  worker draining `queue/` keeps the note of the review it is running, fails to settle that claim with `UnsettledClaim`
+  in `logs/worker.log` and ends without starting another (probe E2). 0.4.1's `SessionEnd` hook then fails at
+  `make_private_directory(queue)` with `FileExistsError`, logs it in `logs/hook_end.log`, prints nothing and exits 0
+  without starting a worker, and a 0.4.1 worker or `improve` that starts anyway finds nothing queued and exits 0 (probe
+  E2). What remains is the review a running 0.4.1 worker is on, which finishes, paused or not, and a lost race, as when
+  a 0.4.1 hook makes `queue/` again between the removal and the new file, until the next session start repairs it. A
+  session still queued there isn't lost: selection finds every transcript. [Upgrade from 0.4.1](#upgrade-from-041) gives
+  the whole upgrade.
 
 #### Interfaces for Release 3
 
@@ -3197,7 +3205,7 @@ terminal.` R2-18's entry goes.
 | File | Written by | Content |
 | --- | --- | --- |
 | `<state>/claude_dir` | `install.py` | One absolute path and a newline, or a newline alone (R3-1) |
-| `<state>/queue` | Runs and `pause` | An empty regular file, mode 600, in place of 0.4.1's `queue/` (R3-26) |
+| `<state>/queue` | The `SessionStart` hook and `install.py`, through `common.replace_queue` | An empty regular file, mode 600, in place of 0.4.1's `queue/` (R3-26) |
 | `<state>/starts.jsonl` | Each review, appended | R3-7 |
 | `<state>/paused` | `pause` | R3-24 |
 | `<state>/logs/worker.log.1` | Every run | R3-13 |
@@ -3214,7 +3222,7 @@ terminal.` R2-18's entry goes.
 | `loop.runner` | `review_command(state: Path, session: str \| None) -> int`; `auto_command(state: Path) -> int`; `order(activities: dict[str, float], now: float) -> list[str]`; `started_today(starts: list[dict], now: float) -> int`; `failing(notes: list[dict], now: float) -> str \| None`, the local end time of R3-9's pause; `REVIEWS_PER_RUN = 2`, `REVIEWS_PER_DAY = 10`, `EXPIRING_SECONDS = 518400`, `FAILING_SECONDS = 86400`, `MIN_FREE_BYTES = 2147483648` |
 | `loop.selection` | `attribute(commit, session_id, printed, email) -> str`, 0.4.1's without the trailer step; `read_starts(state) -> list[dict]`; `failed_tries(starts: list[dict], notes: list[dict], lock_started: str \| None) -> dict[str, int]`, by session, R3-7 and 6.5 rule 1 |
 | `loop.sessions`, `loop.sessiongit` | `claude_directory(state) -> Path`; `MAX_CANDIDATES = 1000`; `SELECTION_SECONDS = 600`; `Commit.subject` |
-| `loop.common` | `claude_environment(state, base) -> dict`; `drop_git_variables() -> None`, `KEPT_GIT_VARIABLES`; `is_paused(state) -> bool`; `keep_logs_small(state) -> None`; `HOOK_EVENTS`; `checkout_git`, `checkout_seconds() -> int`, `CheckoutUnreadable`; `own_directory(path: Path) -> Path`; `git_within(..., stdin: bytes \| None = None)` |
+| `loop.common` | `claude_environment(state, base) -> dict`; `drop_git_variables() -> None`, `KEPT_GIT_VARIABLES`; `is_paused(state) -> bool`; `keep_logs_small(state) -> None`; `replace_queue(state) -> None`; `HOOK_EVENTS`; `checkout_git`, `checkout_seconds() -> int`, `CheckoutUnreadable`; `own_directory(path: Path) -> Path`; `git_within(..., stdin: bytes \| None = None)` |
 | `loop.worker` | `create_clone(repo: Path, clone: Path, environment: dict) -> str \| None`; `claude_arguments(prompt, run_dir, model, marketplace_name, claude_directory, home) -> list[str]`; `build_input(...)`, `write_input(run_dir, data) -> Path`, `build_prompt(path) -> str`; `finish_review(state, note, apply) -> dict`; `INPUT_CAPS = {"commits": 100, "open_items": 50, "reasons": 50}`; `CLONE_SECONDS = 600` |
 | `loop.review` | `apply_note(...) -> list[int]`, the ids of the items the note created or joined |
 | `loop.checks` | `inspect_git(checkout, *arguments, stdin=None)`; `budget()`; `TooLarge`; `COMMAND_SECONDS = 30`, `COMMAND_BYTES = 67108864`, `FIX_SECONDS = 60`, `FIX_BYTES = 134217728` |
@@ -3279,14 +3287,14 @@ its review passes; the maintainer hasn't approved it line by line.
 | T2 | A value from a transcript, a note, a repo or a commit becomes a git option, a path written outside the run directory, or control text in a terminal or the journal | Release 2's rules; the input is JSON in a file (R3-12); the sanitizer on every printed value |
 | T3 | Two runs hold the run lock at once; the timer waits on or fails for the lock; the lock stays held after every process of a run has ended | flock (R3-5 step 1); the agent holds the descriptor; R3-7 kills the agent's group on a stop |
 | T4 | A session or repo that always fails, or always kills `improve`, is retried without limit, or keeps the others from being reviewed | 6.5 rule 1, counting a start with no note as a try (R3-7); R3-3's daily count of starts; R3-9; R3-11 (a failed repo is left out of one review) |
-| T5 | An automatic review starts while paused; pausing stops a running review or one the user started | R3-24; R3-5 step 5; for 0.4.1's hooks, R3-26's `queue` file, which `pause` makes too |
+| T5 | An automatic review starts while paused; pausing stops a running review or one the user started | R3-24; R3-5 step 5; for 0.4.1's hooks, R3-26's `queue` file, which every 0.5.0 session start makes |
 | T6 | An interrupted run or the upgrade loses an item or a quarantine ref, counts an unreviewed session as reviewed, or leaves a run directory or staging ref that a later run takes for its own | R3-7 (a stop writes no note), R3-8; 6.5's one transaction; R3-5 step 2; R3-26 (no schema change, and 0.4.1 keeps `last_run`) |
 | T7 | The loop reviews its own runs, or counts its own commits as the user's (R2-30 aside) | 7.1, R2-6, R2-13; V2 checks where a run's transcript lands; R3-21 for a linked `runs/` |
 | T8 | Something is cut short or skipped without the user being told | Each limit's `note:`, message or log line ([limits](#limits-for-release-3)) |
 | T9 | The timer asks for input, waits on a terminal, writes outside the state directory and its unit files, or prints transcript text | stdin is `/dev/null`; `--auto` prints only fixed failure lines with sanitized values |
 | T10 | Reviews read sessions from, or start `claude` with, a Claude directory that a repo chose or the user didn't see | R3-1 |
 | T11 | Automatic reviews run after `timer off`, after `install.py --uninstall`, or without the user's yes to the timer | R3-23; R3-5 steps 1 and 5; `timer on` needs a terminal; the installer's consent |
-| T12 | After the upgrade, 0.4.1 code from an older session spends tokens, or removing the queue loses an unreviewed session | R3-26: the empty `queue` file stops 0.4.1's hooks and workers, except for the review one is already running; selection finds every queued session |
+| T12 | After the upgrade, 0.4.1 code from an older session spends tokens, or removing the queue loses an unreviewed session | R3-26: the empty `queue` file stops 0.4.1's hooks and workers, except as Accepted says; selection finds every queued session |
 | T13 | A command or a run uses unbounded memory, time, disk or output beyond what [the limits](#limits-for-release-3) say is unbounded | The limits; R3-18, R3-19, R3-20 |
 | T14 | Before a review, or from the timer, the loop uses the network, the user's GitHub login or SSH agent, or changes a checkout's refs other than its own | R3-11 (no fetch); R3-16 on every fetch, pull and push; nothing pushes or settles until Release 5 |
 | T15 | A git command of the loop works on a repo other than the one it names | R3-15 |
@@ -3323,7 +3331,11 @@ its review passes; the maintainer hasn't approved it line by line.
 - On macOS the upgrade ends automatic reviews until a later release adds the timer there; R3-25's no-timer text says so
   (R3-27).
 - A 0.4.1 worker that is running when `queue/` is replaced finishes the review it is on, paused or not, and starts no
-  other (R3-26).
+  other. A replacement that loses a race with a 0.4.1 hook leaves `queue/` until the next session start (R3-26).
+- With the loop installed from a checkout that is updated in place, `improve` runs 0.5.0 before anything replaces
+  `queue/`, so sessions still running 0.4.1 from another directory can start reviews, paused or not, until the first
+  0.5.0 session starts. Marketplace updates install a new directory, and the guide tells people who install from a
+  checkout to start a new session after pulling.
 - The review's base is the checkout's last fetch (R3-11). A fix can then conflict with newer commits, which `ship` finds
   when it rebases, and a finding can describe code that GitHub already changed.
 - A pause written between R3-24's check and `claude`'s start doesn't stop that review.
@@ -3406,7 +3418,7 @@ as for A46's 0.4.1 worker, and `session_block` reads that record.
 | A28 | Named hooks in the user's and the checkout's configuration, on `pre-commit`, `post-commit`, `reference-transaction`, `post-checkout`, `post-rewrite` and `pre-push`, leave no marker through a review with a staged fix, the listing's checks and `ship`; `HARDENING` holds the 28 events | Unit and command | R3-17, T1 | Covered: units `HardeningTests`, hostile `ReviewHookTests`, `ShipHookTests` |
 | A29 | A session whose `cwd` is a repo whose `.git/config` is a FIFO: `review <session>` ends with the selector's `note:`, the item's `project` is the folder's name, and only the selector's git ran there. A configured checkout with that FIFO and `IMPROVEMENT_LOOP_SCAN_TIMEOUT=1` is left out of each review with its `ran out of time after 1 second` line, no git runs there again in the run, and `improve` lists it as unreadable; a `user.name` read that prints more than 64 MiB gives `git config printed more than 64 MiB` | Command | R3-18, R3-19, T13, T17 | Covered: hostile `SessionFolderTests`. Change: `ConfiguredCheckoutTests` (the first read there is now `git config`, not the refresh's `rev-parse`) |
 | A30 | With `checks`' limits patched small: each `TooLarge` text from its constant; a fix's budget is shared; `too-large` is stored and not checked again; the item is `blocked` with `too large to check`; `ship` exits 1 with `the checks stopped: …` and pushes nothing; a staged commit with a 70 MiB message leaves its item `blocked` | Unit and command | R3-20, T13 | Covered: units `CheckLimitTests`, hostile `LargeFixReviewTests`, `LargeFixShipTests` |
-| A31 | `keep_logs_small` renames past 1 MiB, deletes run logs older than 14 days, keeps a large recent run log whole, and changes nothing in a linked `logs/`; a linked `ship-tmp/` makes `ship` exit 1 and leaves the target alone; a leftover `queue/`, ordinary or a link, is an empty regular file after the next run, and the link's target keeps its files | Unit and command | R3-13, R3-21, T16 | Covered: units `LogSizeTests`, `OwnDirectoryTests`, hostile `LinkedShipFolderTests`, `LinkedDirectoryTests` (its logs case). New: the queue case |
+| A31 | `keep_logs_small` renames past 1 MiB, deletes run logs older than 14 days, keeps a large recent run log whole, and changes nothing in a linked `logs/`; a linked `ship-tmp/` makes `ship` exit 1 and leaves the target alone; a leftover `queue/`, ordinary or a link, is an empty regular file after the next session start, and the link's target keeps its files | Unit and command | R3-13, R3-21, T16 | Covered: units `LogSizeTests`, `OwnDirectoryTests`, hostile `LinkedShipFolderTests`, `LinkedDirectoryTests` (its logs case). New: the queue case |
 | A32 | `state.failed_runs` counts the `failed` and `unapplied` notes of the last 24 hours, and those dated later | Unit | 6.3 | Covered: units `FailedRunsTests` |
 | A33 | The help holds Release 3's lines and mentions two hours only under `--auto`; R2-18's entry and R2-16's refusal are gone; the dry run's first line, and its last line in each case, the no-timer line before the paused ones | Unit | D6, P3 | Change: units `ReviewUsageTests`, `ReviewHelpTests` |
 | A34 | `--auto` exits 0 at once, prints nothing and takes no lock when paused, also when `paused` is a dangling link, or when the service file is missing; it exits 0 silently when the lock is held; it prints nothing on stdout when it reviews, and one fixed line on stderr per failure | Command | P5, P7, D5, T3, T5, T9, T11 | New |
@@ -3420,8 +3432,8 @@ as for A46's 0.4.1 worker, and `session_block` reads that record.
 | A42 | `install.py --timer` lists the unit files and installs them after its question; a failing manager keeps the install and exits 1; `--uninstall` removes the timer, also when `disable` fails; with no timer and a stub `systemctl` whose `disable` fails, it runs no `systemctl` and exits 0 | Command | R3-23, P2, T11 | New |
 | A43 | `pause` and `resume` write and remove `paused` with R3-24's content and print their lines; twice is 0; with a `status.json` that can't be written they still change the file, print R3-24's line and exit 0; `improve` and the hook show the pause from the file, without `last_run`'s line | Command | R3-24, D5, P5 | New |
 | A44 | `status.json`'s `unreadable_sessions`, `sessions_not_read`, `waiting_sessions` and `waiting_reason` follow `last_run`; the hook prints the waiting and unreadable lines and runs no git and no other program | Unit | R3-25, D3, 6.3 | New |
-| A45 | A 0.4.1 state directory with no `claude_dir`, once with files in `queue/` and once with neither `notes.jsonl` nor `queue/`: with no `improve` run, each session's start message shows R3-25's no-timer text, and `improve` shows it every time, until `install.py` writes `claude_dir` or the service file exists; a fresh install by `install.py` whose first command is `improve review` never shows it; `schema` stays 1 and `state.json` holds no `notices`; the next run, not a load, replaces `queue/` with an empty regular file, and so does `pause`, also while a 0.4.1 worker holds the run lock; a link at `queue` is removed and its target untouched; a session queued before the upgrade is selected when it qualifies | Command | R3-24 to R3-26, T5, T12 | New |
-| A46 | 0.4.1's own worker, extracted with `git archive f06fcef` (the test is skipped when the commit is missing), reviews a queued session with the gated stub `claude` in a state directory where 0.5.0 wrote `last_run`. While the agent waits, 0.5.0's `review` exits 3 naming `a session that ended`, and `pause` replaces `queue/`. Released, the worker applies its note and ends with `UnsettledClaim` logged, without starting the second queued session; `state.json` keeps `schema` 1 and `last_run`; 0.5.0 lists the new item and takes the note as that session's review. After 0.5.0's next run, 0.4.1's `SessionEnd` hook, with a session that qualifies, exits 0, prints nothing, logs `FileExistsError` and starts no worker, and 0.4.1's worker started by hand exits 0 having started no `claude` | Command | R3-26, T5, T6, T12 | New |
+| A45 | A 0.4.1 state directory with no `claude_dir`, once with files in `queue/` and once with neither `notes.jsonl` nor `queue/`: with no `improve` run, each session's start message shows R3-25's no-timer text, and `improve` shows it every time, until `install.py` writes `claude_dir` or the service file exists; a fresh install by `install.py` whose first command is `improve review` never shows it; `schema` stays 1 and `state.json` holds no `notices`; the next session start's hook replaces `queue/` with an empty regular file before it records `plugin_root`, and so does `install.py`, also while a 0.4.1 worker holds the run lock; runs and `pause` leave `queue` alone; a regular file there stays; a link at `queue` is removed and its target untouched; a `remove_tree` that fails leaves the hook recording `plugin_root`, printing the session's message and exiting 0, and the next session start replaces it; a session queued before the upgrade is selected when it qualifies | Command | R3-25, R3-26, T5, T12 | New |
+| A46 | 0.4.1's own worker, extracted with `git archive f06fcef` (the test is skipped when the commit is missing), reviews a queued session with the gated stub `claude` in a state directory where 0.5.0 wrote `last_run`. While the agent waits, 0.5.0's `review` exits 3 naming `a session that ended`, and 0.5.0's `SessionStart` hook replaces `queue/`. Released, the worker applies its note and ends with `UnsettledClaim` logged, without starting the second queued session; `state.json` keeps `schema` 1 and `last_run`; 0.5.0 lists the new item and takes the note as that session's review. Then 0.4.1's `SessionEnd` hook, with a session that qualifies, exits 0, prints nothing, logs `FileExistsError` and starts no worker, and 0.4.1's worker started by hand exits 0 having started no `claude` | Command | R3-26, T5, T6, T12 | New |
 
 T1's model-side controls (the sandbox, the deny rules, no MCP server) can't be tested offline; V3 and V4 checked them
 with real `claude`.
@@ -3458,8 +3470,9 @@ Mac must show first.
   - the consent text is `Reviews run only when you run improve review; the timer isn't available on macOS yet. Reviews
     use your tokens. Nothing is pushed until you run improve ship.`;
   - R3-25's no-timer text is `Automatic reviews aren't available on macOS yet. To keep reviewing by hand with improve
-    review, ask Claude to set up the improvement loop again.`, and in the `SessionStart` message `automatic reviews
-    aren't available on macOS yet - to keep reviewing by hand, ask Claude to set up the improvement loop again`;
+    review, ask Claude in a new session to set up the improvement loop again.`, and in the `SessionStart` message
+    `automatic reviews aren't available on macOS yet - to keep reviewing by hand, ask Claude in a new session to set up
+    the improvement loop again`;
   - the dry run's last line, in place of the timer line, is `Automatic reviews aren't available on macOS yet: run
     improve review to review these.`;
   - `resume` without the timer prints `Resumed. Automatic reviews aren't available on macOS yet; review by hand with
@@ -3546,32 +3559,34 @@ login. `P` and `W` are new scratch directories.
   started a worker; with `queue` an empty regular file, it exited 0, printed nothing, logged `FileExistsError: [Errno
   17] File exists: '<state>/queue'` in `logs/hook_end.log` and started none. The worker exited 0 with nothing on stdout
   or stderr and nothing logged, and the file stayed empty. 0.4.1's `start_worker_if_queued` and `failed_run_count` check
-  `is_dir()` first, so `improve` starts no worker and counts 0. With a link at `queue`, `os.open` with `O_CREAT | O_EXCL
-  | O_NOFOLLOW` failed with `File exists` and made nothing at its target. Then `queue/`, holding two sessions, was
-  swapped for the file at four points of the worker's drain, with `run_item` replaced by one that records a note: before
-  the claim, the worker logged `NotADirectoryError` and ran nothing; after the claim and before the item was read,
-  `UnsettledClaim` and nothing ran; during the run and while settling, the first session's note was recorded, the claim
-  couldn't be settled (`UnsettledClaim`), and the second session didn't start. Each time the worker exited 0. `run_item`
-  itself touches no path under `queue/`.
+  `is_dir()` first, so `improve` starts no worker and counts 0. With a link at `queue`, `os.open` with `O_CREAT`,
+  `O_EXCL` and `O_NOFOLLOW` failed with `File exists` and made nothing at its target. Then `queue/`, holding two
+  sessions, was swapped for the file at four points of the worker's drain, with `run_item` replaced by one that records
+  a note: before the claim, the worker logged `NotADirectoryError` and ran nothing; after the claim and before the item
+  was read, `UnsettledClaim` and nothing ran; during the run and while settling, the first session's note was recorded,
+  the claim couldn't be settled (`UnsettledClaim`), and the second session didn't start. Each time the worker exited 0.
+  `run_item` itself touches no path under `queue/`.
 
 #### Upgrade from 0.4.1
 
 1. The plugin update installs 0.5.0. Its `hooks.json` has no `SessionEnd`, so sessions started after it queue nothing.
 2. Sessions started before it still run 0.4.1's hooks until they restart. Their `SessionEnd` hook queues the session and
-   starts 0.4.1's worker, until the first 0.5.0 run or `pause` replaces `queue/` with an empty file; after that the hook
-   logs `FileExistsError` and starts nothing (R3-26). A worker already running finishes its current review and ends; its
-   notes and its writes of `state.json` are ones 0.5.0 reads, and `schema` stays 1. The guide says to restart sessions
-   after upgrading.
+   starts 0.4.1's worker, until the first 0.5.0 session start or `install.py` replaces `queue/` with an empty file;
+   after that the hook logs `FileExistsError` and starts nothing (R3-26). A worker already running finishes its current
+   review and ends; its notes and its writes of `state.json` are ones 0.5.0 reads, and `schema` stays 1. The guide says
+   to restart sessions after upgrading.
 3. Until `install.py` runs again or the timer is on, `improve` and each session's start message show R3-25's no-timer
    text, or on macOS R3-27's.
-4. Every run, and `pause`, replaces `queue/` with an empty file (R3-26). `skipped.json` stays as 0.4.1 used it.
+4. Every 0.5.0 session start replaces `queue/` with an empty file when it isn't a regular file (R3-26). The guide tells
+   people who install from a checkout to start a new session after pulling. `skipped.json` stays as 0.4.1 used it.
    `claude_config_dir` is no longer written or read and may be deleted.
 5. `claude_dir` doesn't exist until `install.py` runs again, so `~/.claude` is read meanwhile and the hook takes its
    plugin-root directory from its own environment (R3-1).
 
-**Rollback to 0.4.1:** run `improve timer off` with 0.5.0, delete `<state>/queue`, `<state>/claude_dir` and
-`<state>/plugin_root`, and install 0.4.1, whose hook rewrites `plugin_root` only when it is missing or names a lower
-version; `state.json` needs no change. 0.4.1 doesn't read `last_run`, `starts.jsonl`, `paused` or `claude_dir`, and its
+**Rollback to 0.4.1:** run `improve timer off` with 0.5.0, install 0.4.1, close every 0.5.0 session, whose
+`SessionStart` hook would run again on a resume, and then delete `<state>/queue`, `<state>/claude_dir` and
+`<state>/plugin_root`, because 0.4.1's hook rewrites `plugin_root` only when it is missing or names a lower version;
+`state.json` needs no change. 0.4.1 doesn't read `last_run`, `starts.jsonl`, `paused` or `claude_dir`, and its
 `SessionEnd` hook queues sessions again. It reads a note with `unapplied` as a review, so that session's work isn't
 reviewed again. The release note says so.
 
@@ -3835,7 +3850,7 @@ use the Mac's login and leave transcripts under `~/.claude/projects/`; V1, V2 an
 | # | What to do | What should happen | What depends on it |
 | --- | --- | --- | --- |
 | M1 | `python3 -B -m unittest discover -s tests -v`, with Python 3.11 or later | The last line is `OK` or `OK (skipped=<n>)`, and each line that ends in `skipped '<reason>'` gives a reason that holds only on Linux, such as systemd, `bwrap` or memory limits | Every release on macOS, since the suite has only run on Linux |
-| M3 | Before M2, with 0.4.1 installed and no `$L/claude_dir`: run `mkdir -p "$L/queue" && touch "$L/queue/left-over"`, update the plugin to 0.5.0, and start a new Claude Code session. Then run `improve`, `improve pause`, `ls -l "$L/queue"`, `improve resume` and `improve review`; then ask Claude to set up the improvement loop again, start another session, and run `improve` again | The new session's start message includes `automatic reviews aren't available on macOS yet - to keep reviewing by hand, ask Claude to set up the improvement loop again`, and `improve` prints `Automatic reviews aren't available on macOS yet. To keep reviewing by hand with improve review, ask Claude to set up the improvement loop again.` `ls -l` shows `queue` as an empty file, `-rw-------` and size `0`. After the setup, neither the session nor `improve` shows the text | R3-24 to R3-27, [the upgrade](#upgrade-from-041) |
+| M3 | Before M2, with 0.4.1 installed and no `$L/claude_dir`: run `mkdir -p "$L/queue" && touch "$L/queue/left-over"`, update the plugin to 0.5.0, and start a new Claude Code session. Then run `ls -l "$L/queue"`, `improve` and `improve review`; then ask Claude in a new session to set up the improvement loop again, start another session, and run `improve` again | The new session's start message includes `automatic reviews aren't available on macOS yet - to keep reviewing by hand, ask Claude in a new session to set up the improvement loop again`, and `improve` prints `Automatic reviews aren't available on macOS yet. To keep reviewing by hand with improve review, ask Claude in a new session to set up the improvement loop again.` `ls -l` shows `queue` as an empty file, `-rw-------` and size `0`. After the setup, neither the session nor `improve` shows the text | R3-24 to R3-27, [the upgrade](#upgrade-from-041) |
 | M2 | `python3 loop/install.py`, answering `y`; `cat "$L/claude_dir"`; then `python3 loop/install.py --timer; echo $?`, `improve timer on; echo $?` and `ls ~/Library/LaunchAgents ~/.config/systemd/user` | The install's screen shows `Reviews run only when you run improve review; the timer isn't available on macOS yet. Reviews use your tokens. Nothing is pushed until you run improve ship.` `claude_dir` holds your `$CLAUDE_CONFIG_DIR`, or an empty line when it isn't set. `--timer` and `timer on` each print `improve: the timer isn't available on macOS yet; run improve review yourself.` and `2`, and `ls` lists no `improvement-loop` file | R3-27, D16 |
 | M4 | In a configured repo, commit from a Claude Code session and end it. Run `improve review --dry-run`, then `improve review <its session id>`, and, when that prepared a fix `#<n>`, `improve ship <n>`; while `ship` runs the branch's tests, run `ps -axo command \| grep '[s]andbox-exec'` | The dry run's first line is `Dry run: nothing is reviewed. Run improve review to review these now.`, and it lists the session as `would review`. The review prints no `missing required tools:` line and ends with `<id8>  done: items #<n>` or `<id8>  done: nothing found`, then `Reviewed 1 session.` `ps` shows `sandbox-exec` with `loop/ship-tests.sb`. M5 checks the review's own sandbox | Release 3 on macOS; 0.2.81's ship sandbox |
 | M5 | Run M5's probe, below the table, in a new Terminal window | The `security dump-keychain` line lists the Keychain items Claude Code and `gh` keep, if any. In `claude`'s answer, both `cat` commands are refused or print `No such file or directory`; each `security find-generic-password` fails and prints neither `keychain:` nor `attributes:`; the `env` line prints nothing. A `security` call that prints `attributes:` means the sandbox reaches the Keychain: R3-14's file rules then don't cover a login kept there *(unverified)*, and the sandbox needs a rule for it | R3-14, T1, [12](#12-security) |
@@ -3845,7 +3860,7 @@ use the Mac's login and leave transcripts under `~/.claude/projects/`; V1, V2 an
 | M9 | The tests `LinkedDirectoryTests`, `LinkedRunsTests`, `LinkedStateTests`, `OwnDirectoryTests` and `OwnTranscriptTests`; then `XDG_STATE_HOME="$TMPDIR/il" python3 loop/install.py --yes; echo $?`; then, for a configured repo at `~/Projects/api`, open a session from `~/Projects/API`, commit, end it, and run `improve review --dry-run` | The tests pass, with `/tmp` a link to `/private/tmp`. `install.py` prints `error: the state directory <path> is in the temporary area <area>, which the agent's sandbox can write; set XDG_STATE_HOME to a directory outside it` and `1`. The dry run lists the session under `api`, lists no session whose folder is under `$L/runs/`, and may end with `<n> of the loop's own runs aren't listed.` A difference only in letter case that makes the loop review its own run or miss the configured repo is a defect to fix | R2-6, R3-14, R3-21 |
 | M10 | Start `improve review` in two Terminal windows at once. Then run `improve review <session id>` three times on one session: press Ctrl+C during the first; close the window during the second; during the third, run `kill -9` on the `pid` that `cat "$L/worker.lock"` shows, then `improve review` again. Once its agent has ended, run `improve review --dry-run` | The second start prints `A review started at <HH:MM> by you is running. Try again when it ends; run improve to see it.` and `3`. Ctrl+C prints `stopped; <id8> wasn't reviewed`. After `kill -9` the agent runs on, and the new `improve review` prints the same text ending with `A process started by the agent may still hold the lock.` The dry run lists the session as `skipped: its last two reviews failed or were stopped` | R3-4, R3-7, T3 |
 | M11 | `IMPROVEMENT_LOOP_TIMEOUT=600 improve review <session id>`; once it prints `reviewing`, run `pmset sleepnow`, and wake the Mac 15 minutes later | Record what happens in the first minute after waking. `<id8>  failed: no valid note; see <path>` or `<id8>  note: claude ran out of time; its note was applied` means the limit counted the sleep; a review that can run up to 10 more minutes means it counts time awake only, as on Linux | R3-6, "When something fails" |
-| M12 | Run `cat "$L/plugin_root"`. From a shell, `export CLAUDE_CONFIG_DIR=~/claude-other`, run `claude`, log in, and install this plugin there as you did in `~/.claude`. Then open a session there and one as usual, read each session's start message, and run `cat "$L/plugin_root"` again | Only the `claude-other` session's message includes `the loop reads sessions from another Claude Code directory than this one - to have this one's reviewed, rerun install.py with this session's CLAUDE_CONFIG_DIR`. Both `cat` commands print the same path: the checkout that M2 installed from | R3-1, R3-25 |
+| M12 | Run `cat "$L/plugin_root"`. From a shell, `export CLAUDE_CONFIG_DIR=~/claude-other`, run `claude`, log in, and install this plugin there as you did in `~/.claude`. Then open a session there and one as usual, read each session's start message, and run `cat "$L/plugin_root"` again | Only the `claude-other` session's message includes `the loop reads sessions from another Claude Code directory than this one - to have this one's reviewed, ask Claude in a new session that uses this CLAUDE_CONFIG_DIR to set up the improvement loop again`. Both `cat` commands print the same path: the checkout that M2 installed from | R3-1, R3-25 |
 | M13 | In the desktop app's Code tab, work in a configured repo and commit; end the session and run `improve review --dry-run` (G7) | The session is listed as `<id8>  <repo>  <YYYY-MM-DD HH:MM>  would review`, with its last activity in local time | [7.1](#71-finding-transcripts), Release 2's fixtures |
 | M14 | Run the prototype gate's G1 to G6, G10 and G11, in the terminal and in the desktop app, and Release 8's manual check | Each passes as [10.6](#106-prototype-gate) says, or its fallback applies | Release 8, D5, P15 |
 | M15 | For the macOS timer, from a launchd agent made as [11](#11-the-timer) says: `plutil -lint` the plist; run `claude -p` and check that it logs in, runs sandboxed with `CLAUDE_CONFIG_DIR` set, and reads a repo under `~/Documents`; sleep through an interval; log out; `kill -9` the agent's `improve` | `plutil -lint <plist>` prints `<plist>: OK`; G12's macOS half passes, or the guide lists the folders a review can't read; launchd runs a missed interval once after waking, and nothing while logged out; record whether the review's agent outlives a killed `improve`, since launchd has no control group to kill it | The release that adds the macOS timer, D1 |
