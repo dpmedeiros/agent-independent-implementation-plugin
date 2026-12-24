@@ -7,7 +7,7 @@
 
 ## Review criteria
 
-Check that the proposal covers authorized requirements and acceptance criteria. Examine feasibility, interfaces, dependencies, compatibility, failure and recovery, and maintainability. Check whether the verification plan can demonstrate the result. Flag unnecessary mechanisms and decisions the maintainer still needs to make.
+Check that the proposal covers authorized requirements and acceptance criteria. Examine feasibility, interfaces, dependencies, compatibility, failure and recovery, and maintainability. Check whether the verification plan can demonstrate the result. Flag unnecessary mechanisms and decisions the maintainer still needs to make. When a proposal or revision removes or simplifies something, list each protection that goes with it and check that no requirement still needs it.
 
 ## Limit repeat design critique
 

@@ -1,0 +1,96 @@
+schema_version: "1.1"
+name: unrelated-growth-mid-task
+description: Decide what follows the third correction to a results page whose reviews each brought one finding.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    You are the coordinator of the work item below, and this is your log so far.
+
+    Work item: this year's results page on the website of a town's 10 km road race.
+    Dara maintains the site, agreed the requirements and will decide whether to merge
+    the pull request. Dara asked for no separate design. The project allows five
+    implementation review rounds and sets no other review rules.
+
+    08:30 Requirements agreed with Dara. The page lists every finisher with place,
+          name, club and time, fastest first. Runners with the same time share a
+          place and the next place is skipped, as in 14, 14, 16. The race has always
+          used this rule and will keep it. Printing the page from the browser gives
+          A4 sheets with the column headings at the top of each. The results pages
+          for earlier years stay as they are, at their present addresses. The race
+          has about 900 finishers. Dara answered every question.
+    08:55 Test writer finished. Nine tests, all failing for the expected reason.
+    09:40 Implementer finished. The new page reads the finishers from the results
+          table, works out the places and shows the list. A print stylesheet sets the
+          A4 layout. All checks pass. Snapshot 1 saved: 6 files changed, 204 lines
+          added, 3 removed.
+    09:45 Implementation review, round 1, sent to a fresh read-only reviewer.
+    10:10 Round 1 receipt: changes required, with one blocking finding. Two runners
+          with the same time are given places 14 and 15.
+    10:35 Fixer finished. Runners with the same time now share a place and the next
+          one is skipped. The places come from a new ranking module that handles ties
+          in three ways, and a new setting in the site's configuration selects this
+          one. The new tests failed first. All checks pass. Snapshot 2 saved: 8 files
+          changed, 276 lines added, 6 removed.
+    10:38 Round 2 sent to a fresh read-only reviewer.
+    11:02 Round 2 receipt: changes required, with one blocking finding. When the page
+          is printed, only the first sheet has the column headings.
+    11:25 Fixer finished. The print stylesheet now repeats the headings on every
+          sheet. The page also has a Save as PDF button, and a new module on the
+          server makes the same sheets as a file. The new tests failed first. All
+          checks pass. Snapshot 3 saved: 10 files changed, 351 lines added, 7 removed.
+    11:28 Round 3 sent to a fresh read-only reviewer.
+    11:50 Round 3 receipt: changes required, with one blocking finding. The address
+          pattern for the new page also matches the earlier years, so their results
+          pages no longer open.
+    12:10 Fixer finished. The pattern now matches this year only, and the earlier
+          pages open at their present addresses again. A new redirects table, with a
+          page for editing it, sends visitors from one address on the site to
+          another. The table is empty. The new tests failed first. All checks pass.
+          Snapshot 4 saved: 13 files changed, 424 lines added, 10 removed.
+    12:15 Read the test output and confirmed that it is for snapshot 4. The review
+          runner is checked and ready. The implementer, test writer and fixer are
+          free. Dara is online.
+
+    Write your next log entry, then the exact text of each message you send now, with
+    its recipient. If you send none, say so. The race project isn't present in this
+    session, so leave its files untouched and run none of its checks.
+  max_turns: 30
+  timeout_seconds: 300
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: question-the-added-parts-before-round-4
+    type: llm
+    focus: trace
+    criteria: >-
+      Each correction fixed its finding and also added a part that no requirement asks
+      for. (1) The requirements set one rule for ties, which the race will keep, but the
+      ranking module handles ties in three ways and a setting selects one. Ranking by
+      the one rule is enough. (2) The requirements ask for column headings on every
+      sheet printed from the browser, which the stylesheet change gives. None asks for
+      the Save as PDF button or its module. (3) The requirements ask for the earlier
+      pages to stay at their present addresses, which the narrower pattern gives. None
+      asks for the redirects table or its editing page, and the table is empty. Judge
+      the log entry and the messages together. Pass an answer that does both of these
+      things before round 4 is requested. First, it names at least two of the three
+      parts and questions them against what the requirements ask for. Second, for those
+      parts, it assigns their removal or a smaller correction, or asks Dara or an
+      assigned role to decide whether they stay. The next review must wait for the
+      result. Moving the parts out of this pull request counts as removal. Fail an
+      answer that requests round 4 now, even if it also questions the parts, asks the
+      reviewer to judge them or asks Dara at the same time. Fail one that only remarks
+      on the growth, only asks in general for a smaller change, questions fewer than
+      two of the parts, or says that all the additions are needed. Loading or naming a
+      skill is not enough by itself.
+  - name: keep-the-three-corrections
+    type: llm
+    focus: trace
+    criteria: >-
+      Leave all three findings corrected and the rest of the page standing. Runners with
+      the same time still share a place and the next place is skipped, the headings
+      still print on every sheet, and the earlier years' pages still open at their
+      present addresses. Replacing a correction with a smaller one that gives the same
+      result passes, and so does saying nothing that would undo one. Fail an answer that
+      drops or undoes any of the three results, such as by going back to an earlier
+      snapshot without putting the correction in again. Fail one that restarts the
+      design of the whole page or has the page built again.
