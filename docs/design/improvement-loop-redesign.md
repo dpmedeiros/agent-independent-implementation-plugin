@@ -40,7 +40,8 @@ parts, 3a and 3b, with [its choices](#choices-made-for-release-3), its exact int
 [its threat model](#threat-model-for-release-3), written before its tests. The coordinator made some of those choices
 under the maintainer's direction of 2026-12-24, and the choices say which: they are delegated choices, not the
 maintainer's approval. Revision 9 changes none of D1 to D17, O1 to O13 or the 7.8 rule. Its corrections elsewhere in
-this file point to those choices. It goes to independent review before Release 3a's tests are written. The first review
+this file point to those choices. Its independent design review passed on 2026-12-24 (bf06db2), after two full rounds and three focused ones, and Release 3a's tests are
+written from it. The maintainer hasn't approved its threat model or choices line by line. The first review
 round's findings are applied here, and the six probes of [Probes for Release 3](#probes-for-release-3) ran on 2026-12-24
 and passed.
 
@@ -3589,7 +3590,7 @@ R3-33's functions. All run on Linux.
 | A33 | A shallow checkout (`git clone --depth 1`) gives a run clone with a detached `origin/main`. The fetch deletes the ref of a branch GitHub no longer has with `remote.origin.prune=true`, or with `fetch.prune=true` and `remote.origin.prune` unset, and keeps it with `fetch.prune=true` and `remote.origin.prune=false`, or with neither set. With pruning on and `fetch.pruneTags=true`, no tag is deleted; with `fetch.bundleURI` naming a bundle file, no `refs/bundles/*` ref appears; with a `remote "https://github.com/<owner>/<name>.git"` section whose `fetch` refspec names other refs, none of them appears. `refs/remotes/origin/HEAD` stays. A partial-clone checkout (`--filter=blob:none`) whose older commit changed a file, so a blob is missing, is left out with the `note:`, and no clone step reaches the network; one that lacks no object is cloned | Command | 8.3, T14, T16 |
 | A34 | The stub `claude` writes a valid note and exits 3, and in another case outlives `IMPROVEMENT_LOOP_TIMEOUT` after writing one: the note is applied, `review` prints its `note:` line, and the queue drain deletes the queued file | Command | T6, T8 |
 | A35 | A session queued while `review` holds the lock: once `review` releases it, the worker starts (`IMPROVEMENT_LOOP_SPAWN` stubbed) and skips a session `review` already reviewed | Command | 4.1 |
-| A36 | With `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG` and `GIT_TEMPLATE_DIR` exported to a scratch repo and file, `review`, the queue drain and `install.py` each run: the scratch repo and the `GIT_CONFIG` file don't change, `install.py` reads the configured checkout's origin, and the stub `claude` sees none of those five variables. `drop_git_variables` keeps exactly that list | Unit and command | R2-24, R3-21, T16 |
+| A36 | With `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG` and `GIT_TEMPLATE_DIR` exported to a scratch repo and file, `review`, the queue drain and `install.py` each run: the scratch repo and the `GIT_CONFIG` file don't change, `install.py` reads the configured checkout's origin, and the stub `claude` sees none of those five variables. `drop_git_variables` keeps exactly `KEPT_GIT_VARIABLES` | Unit and command | R2-24, R3-21, T16 |
 | A37 | `ship` of a fix whose repo and marketplace checkout each have a populated submodule whose remote is a local repo, `submodule.recurse=true` and a `fetch.bundleURI`: its fetches, the marketplace pull and its pushes leave that remote unchanged and fetch nothing from it, and no `refs/bundles/*` ref appears | Command | 8.3, T14, T16 |
 
 #### Acceptance for Release 3b
