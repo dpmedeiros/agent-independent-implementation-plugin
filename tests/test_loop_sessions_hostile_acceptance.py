@@ -11,6 +11,7 @@ on such a program, it also runs git without the loop's guards afterwards, to sho
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,7 @@ import sys
 import threading
 import time
 import unittest
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
@@ -50,6 +52,7 @@ WOULD_REVIEW = "would review"
 FOLLOW_UP = "would review: follow-up"
 NO_COMMITS = "skipped: no commits by you or the model since it started"
 NO_REPO = "skipped: no git repo found in its folders"
+NOT_CONFIGURED = "skipped: no configured repo involved"
 # A session id no test uses. A line that starts with it was written by a hostile value.
 FORGED_ID = "f0f0f0f0"
 FORGED_ROW = f"\n{FORGED_ID}  control  2026-12-23 13:05  would review\n"
@@ -181,7 +184,8 @@ def read_or_empty(path):
 
 
 def memory_of(pids):
-    """Return how many bytes the processes hold together, in memory or in swap."""
+    """Return how many bytes the processes hold together, in memory or in swap. What two of them share counts twice, so
+    a process that was just forked briefly adds its parent's size."""
     sizes = [re.findall(r"^Vm(?:RSS|Swap):\s+(\d+) kB$", read_or_empty(Path(f"/proc/{pid}/status")), re.MULTILINE)
              for pid in pids]
     return 1024 * sum(int(size) for each in sizes for size in each)
@@ -332,7 +336,15 @@ class HostileSessionsTestCase(LoopCommandTestCase):
     # Running it
 
     def dry_run(self, seconds=RUN_SECONDS, memory=None, volatile=(), **env):
-        """Run the dry run, check everything that must hold after any run, and return the Listing."""
+        """Run the dry run, check everything that must hold after any run and that the control is listed as it should
+        be, and return the Listing."""
+        listing = self.sound_run(seconds, memory, volatile, **env)
+        self.assertVerdict(listing, self.control, WOULD_REVIEW)
+        self.assertIn("    control: 0 by the model, 1 by you, 0 by others", listing.rows[self.control.short_id][2])
+        return listing
+
+    def sound_run(self, seconds=RUN_SECONDS, memory=None, volatile=(), **env):
+        """Do what `dry_run` does without expecting anything of the control, for a test that configures other repos."""
         result, elapsed = self.checked_run(seconds, memory, volatile, env)
         stdout, stderr = result.stdout.decode("utf-8"), result.stderr.decode("utf-8")
         self.assertEqual(result.returncode, 0, f"stdout:\n{stdout}\nstderr:\n{stderr}")
@@ -340,10 +352,7 @@ class HostileSessionsTestCase(LoopCommandTestCase):
         self.assertPrintable(stdout)
         self.assertPrintable(stderr)
         rows, unreadable = self.parsed(stdout)
-        listing = Listing(stdout, stderr, elapsed, rows, unreadable)
-        self.assertVerdict(listing, self.control, WOULD_REVIEW)
-        self.assertIn("    control: 0 by the model, 1 by you, 0 by others", rows[self.control.short_id][2])
-        return listing
+        return Listing(stdout, stderr, elapsed, rows, unreadable)
 
     def checked_run(self, seconds, memory, volatile, env):
         skip = {str(self.state), str(self.state / "scan.json"), *(str(path) for path in volatile)}
@@ -944,6 +953,32 @@ class GitCostTests(HostileSessionsTestCase):
         self.assertTrue(self.notes_of(listing, transcript), listing.stdout)
         self.assertEqual(self.notes_of(listing, self.control), [], listing.stdout)
 
+    def test_a_checkout_git_cannot_identify_leaves_a_note_on_a_session_without_commits(self):
+        """R2-22. The repo may be the configured one, which would change the verdict."""
+        # Given no configured plugin, and a reviewed session with new lines in a repo without commits since it started.
+        plain = self.make_repo("plain", [Commit(self.ago(4))])
+        repo = self.make_repo("api", [Commit(self.ago(100))])
+        worktree = self.src / "api-worktree"
+        self.git(repo, "worktree", "add", "-q", "--detach", str(worktree))
+        (worktree / ".git").write_text("gitdir: /missing/worktree\n", encoding="utf-8")
+        healthy, resumed = self.session(plain), self.session(repo)
+        self.add_note({"session": resumed.session_id, "verdict": "clean", "run": "review",
+                       "run_started": self.ago(3.5).isoformat(), "at": self.ago(3.4).isoformat()})
+        self.configure(plain)
+        without = self.sound_run()
+        self.assertVerdict(without, healthy, WOULD_REVIEW)
+        self.assertVerdict(without, resumed, NOT_CONFIGURED)
+        self.assertEqual(self.notes_of(without, resumed), [], without.stdout)
+        self.configure(plain, worktree)
+
+        # When
+        listing = self.sound_run()
+
+        # Then
+        self.assertVerdict(listing, healthy, WOULD_REVIEW)
+        self.assertEqual(self.notes_of(listing, healthy), [], listing.stdout)
+        self.assertTrue(self.notes_of(listing, resumed), listing.stdout)
+
     def test_an_unreadable_user_address_is_noted_only_where_a_count_needed_it(self):
         """R2-22."""
         # Given a git that fails or hangs when asked for the address in the repos named for it.
@@ -1012,6 +1047,23 @@ exec {shlex.quote(REAL_GIT)} "$@"
 
         # When / Then
         self.listed_beside_a_healthy_repo({"addresses": self.session(first, visit_all)})
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the test measures the run's memory through /proc")
+    def test_the_users_addresses_of_many_repos_do_not_add_up(self):
+        """R2-26."""
+        # Given repos that all include one file, which sets a user.email of 60 MiB, below the limit for one command.
+        # Decoded as text, its first character makes each of the others take four bytes: 240 MiB for each repo.
+        shared = self.root / "shared-config"
+        shared.write_bytes(b"[user]\n\temail = " + "\U0001f600".encode() + b"a" * (60 * MIB) + b"\n")
+        repos = [self.make_repo(f"included-{number}", [Commit(self.ago(4))], f"[include]\n\tpath = {shared}\n")
+                 for number in range(7)]
+
+        def visit_all(transcript):
+            for repo in repos:
+                transcript.user("Look here.", self.ago(4), repo)
+
+        # When / Then
+        self.listed_beside_a_healthy_repo({"addresses": self.session(repos[0], visit_all)})
 
     def test_inherited_variables_that_name_a_repo_change_nothing(self):
         """R2-24."""
@@ -1099,6 +1151,92 @@ class TranscriptFileTests(HostileSessionsTestCase):
         # Then
         self.assertIn("-home-user-linked  a link to a folder", listing.unreadable, listing.stdout)
         self.assertNotIn(transcript.short_id, listing.stdout)
+
+    def sessions_among(self, links):
+        """Write 12 healthy project folders, and between them the links {name: target}. Return the sessions."""
+        names, healthy = list(links), {}
+        for number in range(12):
+            healthy[number] = self.session(self.repo, project=f"-home-user-{number:02}")
+            for name in names[number::12]:
+                (self.claude / "projects" / name).symlink_to(links[name])
+        return healthy
+
+    def assertOnlyLinksUnreadable(self, listing, links, healthy):
+        self.assertAllReviewed(listing, healthy)
+        for name in links:
+            with self.subTest(link=name):
+                self.assertEqual(sum(bool(re.fullmatch(rf"{name}  \S.*", line)) for line in listing.unreadable), 1,
+                                 listing.stdout)
+        self.assertEqual(len(listing.unreadable), len(links), listing.stdout)
+
+    def test_project_folders_that_link_to_themselves_hide_no_other(self):
+        """R2-28."""
+        # Given more than one, since the folder can be read in any order.
+        links = {f"-loop-{number}": f"-loop-{number}" for number in range(6)}
+        healthy = self.sessions_among(links)
+
+        # When / Then
+        self.assertOnlyLinksUnreadable(self.dry_run(), links, healthy)
+
+    @unittest.skipIf(os.geteuid() == 0, "root enters every folder")
+    def test_project_folders_that_link_where_the_user_cannot_go_hide_no_other(self):
+        """R2-28."""
+        # Given
+        locked = self.root / "locked"
+        (locked / "inner").mkdir(parents=True)
+        links = {f"-locked-{number}": locked / "inner" for number in range(6)}
+        healthy = self.sessions_among(links)
+        locked.chmod(0)
+        self.addCleanup(locked.chmod, 0o755)
+
+        # When / Then
+        self.assertOnlyLinksUnreadable(self.dry_run(), links, healthy)
+
+    def chain_of_links(self, name, length, detour=""):
+        """Make a repo with a folder `end` and links that lead to it one through the other. Return the first."""
+        repo = self.make_repo(name, [Commit(self.ago(4))])
+        for folder in ("end", "x"):
+            (repo / folder).mkdir()
+        target = "end"
+        for number in range(length):
+            (repo / f"link-{number}").symlink_to(detour + target)
+            target = f"link-{number}"
+        return repo / target
+
+    def test_a_folder_behind_more_links_than_the_system_follows_is_gone(self):
+        """R2-29."""
+        # Given a chain that the system follows and one that it doesn't.
+        short, long = self.chain_of_links("short", 3), self.chain_of_links("long", 45)
+        self.assertTrue(short.is_dir())
+        with self.assertRaises(OSError):
+            os.stat(long)
+        followed, refused = self.session(short), self.session(long)
+
+        # When
+        listing = self.dry_run()
+
+        # Then
+        self.assertVerdict(listing, followed, WOULD_REVIEW)
+        self.assertVerdict(listing, refused, NO_REPO)
+
+    def test_a_long_chain_of_long_links_does_not_hold_the_command(self):
+        """R2-29."""
+        # Given links as long as the system allows, and a session that names the first in 60 spellings.
+        start = self.chain_of_links("chain", 300, detour="x/../" * 800)
+        spellings = [f"{start.parent}/{'x/../' * number}{start.name}" for number in range(60)]
+
+        def visit_all(transcript):
+            for spelling in spellings:
+                transcript.user("Look here.", self.ago(4), spelling)
+
+        transcript = self.session(self.repo, visit_all)
+
+        # When
+        listing = self.dry_run(seconds=20)
+
+        # Then
+        self.assertVerdict(listing, transcript, WOULD_REVIEW)
+        self.assertLess(listing.seconds, 8)
 
     def test_a_long_project_name_is_cut_at_80_characters(self):
         """R2-29."""
@@ -1972,6 +2110,41 @@ class LimitTests(HostileSessionsTestCase):
         for case in ("post-mortem", "left out"):
             for transcript in sessions[case]:
                 self.assertEqual(len(self.lines_after(listing, transcript, case)), 100)
+
+    def flooded_session(self, name, committed):
+        """A session in a repo where the user made one commit, and a remote branch holds 1,100 by someone else that were
+        committed at `committed`. They are written as git stores them, since its commands refuse some dates."""
+        repo = self.make_repo(name, [Commit(self.ago(4))])
+        tree = self.git(repo, "rev-parse", "HEAD^{tree}").strip()
+        authored = b"M <%s> %d +0000" % (OTHER.encode(), int(self.ago(4).timestamp()))
+        parent = b""
+        for _ in range(1100):
+            text = b"tree %s\n%sauthor %s\ncommitter M <%s> %s\n\nFlood\n" % (
+                tree, parent, authored, OTHER.encode(), committed)
+            stored = b"commit %d\x00%s" % (len(text), text)
+            sha = hashlib.sha1(stored).hexdigest()
+            path = repo / ".git" / "objects" / sha[:2] / sha[2:]
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(zlib.compress(stored, 1))
+            parent = b"parent %s\n" % sha.encode()
+        self.git(repo, "update-ref", "refs/remotes/origin/flood", sha)
+        newest = self.git(repo, "log", "--all", "--max-count=1000", "--format=%ae").decode().split()
+        self.assertEqual(set(newest), {OTHER}, "the flood does not push the user's commit out")
+        return self.session(repo)
+
+    def test_commits_whose_date_git_cannot_read_still_leave_a_note(self):
+        """R2-31."""
+        # Given a flood dated in the future, and one dated before 1970.
+        future = self.flooded_session("future", b"4070908800 +0000")
+        unreadable = self.flooded_session("unreadable", b"-5 +0000")
+
+        # When
+        listing = self.dry_run()
+
+        # Then
+        self.assertTrue(self.notes_of(listing, future), listing.stdout)
+        self.assertListed(listing, {"unreadable": unreadable})
+        self.assertTrue(self.notes_of(listing, unreadable), listing.stdout)
 
     def test_the_1001st_commit_of_a_repo_is_not_read(self):
         # Given
