@@ -39,8 +39,18 @@ CREDENTIAL_VARIABLES = (
 )
 PRIVATE_FILE_MODE = 0o600
 SURROGATES = re.compile(r"[\ud800-\udfff]")
+# git's githooks(5) events (git 2.56). Configuration can define a hook by name, which core.hooksPath doesn't turn off,
+# so each event's configured hooks are switched off too (R3-38). A later git's new event isn't in the list until added.
+HOOK_EVENTS = (
+    "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg",
+    "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update",
+    "proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc",
+    "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist",
+    "p4-post-changelist", "p4-pre-submit", "post-index-change",
+)
 # Run every git command with repo hooks and fsmonitor off, so a repo's configuration can't run a program.
-HARDENING = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+HARDENING = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+             *(part for event in HOOK_EVENTS for part in ("-c", f"hook.{event}.enabled=false")))
 # A no-push environment's git configuration: no credential helper or extra header, no signing, and every push URL
 # rewritten to a scheme git can't reach. An empty credential.helper resets the list the global configuration builds.
 NO_PUSH_URL = "url.no-push-by-improvement-loop:///.pushInsteadOf"
@@ -96,6 +106,14 @@ LOCATING_VARIABLES = (
     "GIT_REPLACE_REF_BASE",
 )
 GITHUB_FETCH_SECONDS = 300
+# What a read in a transcript's folder or in a configured checkout is allowed (R2-14, R2-21, R3-44): no transport, no
+# lazy fetch, no lock, no prompt; at most 64 MiB of output and, on Linux, 1 GiB of private memory.
+BOUNDED_ENVIRONMENT = {
+    "GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
+}
+MIB = 1024 * 1024
+OUTPUT_LIMIT, MEMORY_LIMIT = 64 * MIB, 1024 * MIB
+SCAN_TIMEOUT_VARIABLE, DEFAULT_SCAN_SECONDS = "IMPROVEMENT_LOOP_SCAN_TIMEOUT", 20
 # R3-21's rule 2: no fetch or pull downloads a bundle URI, and none reaches a submodule's remote.
 NO_BUNDLE_URI = ("-c", "fetch.bundleURI=")
 CREDENTIAL_HELPERS = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
@@ -307,7 +325,7 @@ def read_limited(process: subprocess.Popen, seconds: float, limit: int) -> tuple
 
 def git_within(repo: Path, *arguments: str, seconds: float, env: dict | None = None, text: bool = True,
                max_output: int | None = None, memory: int | None = None, drop: tuple = (),
-               inherit: bool = True) -> subprocess.CompletedProcess:
+               inherit: bool = True, stdin: bytes | None = None) -> subprocess.CompletedProcess:
     """Run git like `git`, in a process group of its own and for at most `seconds`, and return its output as text.
 
     Whatever the command started, such as the upload-pack of a local fetch, is killed when it ends, however it ends.
@@ -318,22 +336,69 @@ def git_within(repo: Path, *arguments: str, seconds: float, env: dict | None = N
     The rest is for a command on a repo nobody vouches for, and is off by default. `max_output` is the most bytes
     stdout and stderr may hold together; past it the group is killed and OutputTooLarge is raised. `memory` limits the
     command's private writable memory in bytes, on Linux only. `drop` names inherited variables to leave out, and
-    with inherit=False `env` is the command's whole environment, as in git_raw.
+    with inherit=False `env` is the command's whole environment, as in git_raw. `stdin` is the command's input, which
+    it reads from a temporary file, so a command that stops reading never blocks this one (R3-39).
     """
-    process = subprocess.Popen(
-        ["git", "-C", str(repo), *HARDENING, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, env=git_environment(env, inherit, drop), start_new_session=True,
-        preexec_fn=limit_data_memory(memory) if memory and sys.platform.startswith("linux") else None,
-    )
-    try:
-        if max_output is None:
-            stdout, stderr = process.communicate(timeout=seconds)
-        else:
-            stdout, stderr = read_limited(process, seconds, max_output)
-    finally:
-        kill_process_group(process)
+    with tempfile.TemporaryFile() as input_file:
+        if stdin is not None:
+            input_file.write(stdin)
+            input_file.seek(0)
+        process = subprocess.Popen(
+            ["git", "-C", str(repo), *HARDENING, *arguments],
+            stdin=input_file if stdin is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=git_environment(env, inherit, drop),
+            start_new_session=True,
+            preexec_fn=limit_data_memory(memory) if memory and sys.platform.startswith("linux") else None,
+        )
+        try:
+            if max_output is None:
+                stdout, stderr = process.communicate(timeout=seconds)
+            else:
+                stdout, stderr = read_limited(process, seconds, max_output)
+        finally:
+            kill_process_group(process)
     result = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
     return as_text(result) if text else result
+
+
+class CheckoutUnreadable(Exception):
+    """A read in a configured checkout ran out of time or printed too much (R3-44). The text says which."""
+
+
+def checkout_seconds() -> int:
+    """Return how long one read in a configured checkout may take: IMPROVEMENT_LOOP_SCAN_TIMEOUT when it is a positive
+    integer, else 20, as for the selector's reads (R3-44)."""
+    return seconds_from_environment(SCAN_TIMEOUT_VARIABLE, DEFAULT_SCAN_SECONDS)
+
+
+def checkout_git(repo: Path, *arguments: str, text: bool = True) -> subprocess.CompletedProcess:
+    """Run git in a configured checkout like the selector runs it in a transcript's folder (R3-44): no transport and no
+    lazy fetch, within `checkout_seconds()`, 64 MiB of output and, on Linux, 1 GiB of memory. Raises CheckoutUnreadable
+    when it runs out of time or prints too much. Anything else, a failing exit included, is the result's."""
+    seconds = checkout_seconds()
+    try:
+        return git_within(repo, *arguments, seconds=seconds, env=BOUNDED_ENVIRONMENT, text=text,
+                          max_output=OUTPUT_LIMIT, memory=MEMORY_LIMIT, drop=LOCATING_VARIABLES)
+    except subprocess.TimeoutExpired:
+        unit = "second" if seconds == 1 else "seconds"
+        raise CheckoutUnreadable(f"git {subcommand_of(arguments)} ran out of time after {seconds} {unit}") from None
+    except OutputTooLarge:
+        raise CheckoutUnreadable(
+            f"git {subcommand_of(arguments)} printed more than {OUTPUT_LIMIT // MIB} MiB") from None
+
+
+def subcommand_of(arguments: tuple) -> str:
+    """Return the git subcommand in arguments: the first one that isn't a `-c <setting>` pair."""
+    rest = list(arguments)
+    while rest[0] == "-c":
+        del rest[:2]
+    return rest[0]
+
+
+def checkout_output(repo: Path, *arguments: str) -> str | None:
+    """Return the stripped stdout of checkout_git, or None when the command fails."""
+    result = checkout_git(repo, *arguments)
+    return result.stdout.strip() if result.returncode == 0 else None
 
 
 def kill_process_group(process: subprocess.Popen) -> None:
@@ -391,9 +456,9 @@ def github_git(repo: Path, *arguments: str, seconds: int = GITHUB_FETCH_SECONDS)
     own (R3-21), in a process group of its own. After `seconds` the group is killed and subprocess.TimeoutExpired is
     raised. Returns the output as text."""
     process = subprocess.Popen(
-        ["git", "-C", str(repo), *CREDENTIAL_HELPERS, *HARDENING, *arguments], stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=git_environment(github_environment(os.environ), False),
-        start_new_session=True,
+        ["git", "-C", str(repo), *CREDENTIAL_HELPERS, "-c", "core.askPass=", *HARDENING, *arguments],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env=git_environment(github_environment(os.environ), False), start_new_session=True,
     )
     try:
         stdout, stderr = process.communicate(timeout=seconds)
@@ -404,9 +469,9 @@ def github_git(repo: Path, *arguments: str, seconds: int = GITHUB_FETCH_SECONDS)
 
 def fetch_prunes(checkout: Path) -> bool:
     """Tell whether the user's own `git fetch origin` in the checkout would prune: `remote.origin.prune`, else
-    `fetch.prune`. Anything but `true`, an error included, doesn't."""
+    `fetch.prune`. Anything but `true`, an error included, doesn't. Raises CheckoutUnreadable (R3-44)."""
     for key in ("remote.origin.prune", "fetch.prune"):
-        result = git(checkout, "config", "--type=bool", "--get", key)
+        result = checkout_git(checkout, "config", "--type=bool", "--get", key)
         if result.returncode != 1:
             return result.returncode == 0 and result.stdout.strip() == "true"
     return False
@@ -452,8 +517,13 @@ def claude_environment(state: Path, base: Mapping[str, str]) -> dict[str, str]:
 def inspection_arguments(subcommand: str, *arguments: str) -> list[str]:
     """Return the arguments after `git -C <repo>` for a diff or log of branch content: HARDENING and
     INSPECTION_OVERRIDES, the subcommand, INSPECTION_FLAGS, then the caller's arguments."""
+    return [*HARDENING, *inspection_options(subcommand, *arguments)]
+
+
+def inspection_options(subcommand: str, *arguments: str) -> list[str]:
+    """Return inspection_arguments without HARDENING, for a call that adds it itself, as git_within does."""
     log_flags = LOG_FLAGS if subcommand == "log" else ()
-    return [*HARDENING, *INSPECTION_OVERRIDES, subcommand, *INSPECTION_FLAGS, *log_flags, *arguments]
+    return [*INSPECTION_OVERRIDES, subcommand, *INSPECTION_FLAGS, *log_flags, *arguments]
 
 
 def is_directory(path: Path) -> bool:
@@ -702,6 +772,23 @@ def make_private_directory(path: Path) -> Path:
     if not path.is_dir():
         path.mkdir(parents=True, exist_ok=True)
         path.chmod(PRIVATE_DIRECTORY_MODE)
+    return path
+
+
+class LinkedDirectory(NotADirectoryError):
+    """A directory the loop deletes things in is a link, or isn't a directory (R3-36)."""
+
+
+def own_directory(path: Path) -> Path:
+    """Return a directory the loop deletes things in, made like make_private_directory when it is missing. Raises
+    LinkedDirectory, a NotADirectoryError, when `path` is a link or anything but a directory, so nothing is deleted
+    through it (R3-36)."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return make_private_directory(path)
+    if not stat.S_ISDIR(mode):
+        raise LinkedDirectory(f"{path} is a link or not a directory; the loop deletes nothing through it")
     return path
 
 
@@ -1030,28 +1117,51 @@ def log_line(state: Path, message: str) -> None:
         log.write(f"{datetime.now(timezone.utc).isoformat()} {message}\n")
 
 
+def is_own_run_log(name: str) -> bool:
+    """Tell whether a file name in logs/ is one the loop makes and may delete: `<session id>.log`, `hook_end.log` or a
+    ship log, never `worker.log` or `timer.log` (R3-36)."""
+    stem = name.removesuffix(".log")
+    return name.endswith(".log") and stem not in ("worker", "timer") and is_safe_session_id(stem)
+
+
+def rotate_log(logs: int, name: str) -> None:
+    """Rename a regular `name` over `name.1` through the descriptor of logs/ when it passes 1 MiB."""
+    try:
+        status = os.stat(name, dir_fd=logs, follow_symlinks=False)
+        if stat.S_ISREG(status.st_mode) and status.st_size > LOG_ROTATION_BYTES:
+            os.rename(name, f"{name}.1", src_dir_fd=logs, dst_dir_fd=logs)
+    except OSError:
+        pass
+
+
+def delete_old_log(logs: int, name: str, cutoff: float) -> None:
+    """Delete a run log through the descriptor of logs/ when it is a regular file last changed before `cutoff`."""
+    try:
+        status = os.stat(name, dir_fd=logs, follow_symlinks=False)
+        if stat.S_ISREG(status.st_mode) and status.st_mtime < cutoff:
+            os.unlink(name, dir_fd=logs)
+    except OSError:
+        pass
+
+
 def keep_logs_small(state: Path) -> None:
     """Rename worker.log and timer.log to `.1` when they pass 1 MiB, and delete run logs not changed in 14 days (R3-24).
-    A rename or deletion that fails is skipped."""
-    logs = state / "logs"
-    for name in ("worker.log", "timer.log"):
-        try:
-            if (logs / name).stat().st_size > LOG_ROTATION_BYTES:
-                os.replace(logs / name, logs / f"{name}.1")
-        except OSError:
-            pass
+    It acts only through the descriptor of an ordinary logs/ and on regular files the loop names (R3-36): when logs/ is
+    a link, it does nothing. A rename or deletion that fails is skipped."""
     try:
-        entries = list(os.scandir(logs))
+        logs = os.open(state / "logs", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
         return
-    cutoff = time.time() - RUN_LOG_DAYS * 24 * 3600
-    for entry in entries:
-        try:
-            if entry.name.endswith(".log") and entry.name not in ("worker.log", "timer.log") \
-                    and entry.stat(follow_symlinks=False).st_mtime < cutoff:
-                os.unlink(entry.path)
-        except OSError:
-            pass
+    try:
+        for name in ("worker.log", "timer.log"):
+            rotate_log(logs, name)
+        cutoff = time.time() - RUN_LOG_DAYS * 24 * 3600
+        for name in [name for name in os.listdir(logs) if is_own_run_log(name)]:
+            delete_old_log(logs, name, cutoff)
+    except OSError:
+        pass
+    finally:
+        os.close(logs)
 
 
 def write_atomically(path: Path, content: str) -> None:

@@ -17,16 +17,13 @@ from typing import NamedTuple
 
 from loop import common
 
-GIT_ENVIRONMENT = {
-    "GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
-}
+GIT_ENVIRONMENT = common.BOUNDED_ENVIRONMENT
 COMMIT_LIMIT = 1000
 # The whole selection, reading transcripts and asking git, gets this long (R3-21).
 SELECTION_SECONDS = 600
 SUBJECT_CHARACTERS = 100
-MIB = 1024 * 1024
 # One command may print 64 MiB and, on Linux, hold 1 GiB of private memory (R2-21).
-OUTPUT_LIMIT, MEMORY_LIMIT = 64 * MIB, 1024 * MIB
+OUTPUT_LIMIT, MEMORY_LIMIT = common.OUTPUT_LIMIT, common.MEMORY_LIMIT
 # A plugin or skill has one of these at the top of its checkout (R2-8).
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", "SKILL.md")
 # Only branches, tags and remote branches are searched, so the loop's own refs, stashes, git notes and the copies that

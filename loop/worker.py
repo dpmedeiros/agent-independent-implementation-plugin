@@ -15,6 +15,7 @@ emptied, since its target may hold files the loop never made (R1-81).
 """
 
 from datetime import datetime, timezone
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -235,7 +236,7 @@ def first_line(text: str, fallback: str) -> str:
 def last_fetch_time(checkout: Path) -> str:
     """Return the local time the checkout was last fetched, from the modification time of its FETCH_HEAD, which a failed
     fetch empties: an unknown time when the file is missing or empty."""
-    path = common.git_output(checkout, "rev-parse", "--git-path", "FETCH_HEAD")
+    path = common.checkout_output(checkout, "rev-parse", "--git-path", "FETCH_HEAD")
     try:
         status = (checkout / path).stat() if path else None
     except OSError:
@@ -248,10 +249,10 @@ def last_fetch_time(checkout: Path) -> str:
 def refresh(repo: Repo, state: Path) -> str | None:
     """Bring the checkout's `refs/remotes/origin/*` up to date from GitHub (R3-21). Return None when that worked, else
     the time of the last fetch, after logging why. The checkout's origin is its configured URL, before any `insteadOf`
-    rule rewrites it."""
+    rule rewrites it. Raises CheckoutUnreadable when a read of the checkout ran out of time (R3-44)."""
     since = last_fetch_time(repo.path)
     seconds = common.fetch_seconds()
-    name = common.normalize_repo_url(common.git_output(repo.path, "config", "--get", "remote.origin.url") or "")
+    name = common.normalize_repo_url(common.checkout_output(repo.path, "config", "--get", "remote.origin.url") or "")
     if name is None:
         reason = "no GitHub origin"
     else:
@@ -282,17 +283,14 @@ def prepare_clones(config: dict, state: Path, run_dir: Path, refreshed: dict) ->
     environment = {**common.no_push_environment(os.environ, PLUGIN_ROOT), "GIT_CONFIG_GLOBAL": "/dev/null"}
     try:
         for repo in loop_config.repos(loop_config.with_defaults(config)):
-            if repo.path not in refreshed:
-                refreshed[repo.path] = refresh(repo, state)
-            clone = clones / repo.path.name
-            problem = create_clone(repo.path, clone, environment)
+            problem = refresh_and_clone(repo, state, clones / repo.path.name, environment, refreshed)
             if problem:
                 log_line(state, f"skipping {repo.path}: {problem}")
                 skipped.append(str(repo.path))
                 workspace.problems.append(f"{repo.key} wasn't available to the review: {problem}")
                 continue
             workspace.user_repos.append(repo)
-            workspace.clones.append(clone)
+            workspace.clones.append(clones / repo.path.name)
             if refreshed[repo.path] is not None:
                 workspace.stale.append((repo.key, refreshed[repo.path]))
     finally:
@@ -301,13 +299,32 @@ def prepare_clones(config: dict, state: Path, run_dir: Path, refreshed: dict) ->
     return workspace
 
 
+class Unreadable(str):
+    """In `refreshed`, the text of the CheckoutUnreadable that left a repo out: the run leaves it out again, running no
+    git there (R3-44)."""
+
+
+def refresh_and_clone(repo: Repo, state: Path, clone: Path, environment: dict, refreshed: dict) -> str | None:
+    """Refresh the repo when this run hasn't, then make its clone. Return the problem met, or None."""
+    try:
+        if repo.path not in refreshed:
+            refreshed[repo.path] = refresh(repo, state)
+        if isinstance(refreshed[repo.path], Unreadable):
+            return str(refreshed[repo.path])
+        return create_clone(repo.path, clone, environment)
+    except common.CheckoutUnreadable as unreadable:
+        refreshed[repo.path] = Unreadable(str(unreadable))
+        return str(unreadable)
+
+
 def create_clone(repo: Path, clone: Path, environment: dict) -> str | None:
     """Make a clone of the checkout's `origin/*` refs, checked out at origin/main, with the checkout's identity. Return
-    the problem met, or None. The clone holds no branch of the agent's, and no step reaches the network (R3-21).
+    the problem met, or None. The clone holds no branch of the agent's, and no step reaches the network (R3-21). Raises
+    CheckoutUnreadable when reading the identity ran out of time or printed too much (R3-44).
 
     The identity is checked first, so no clone is made for a repo that can't commit under the user's identity.
     """
-    identity = {key: common.git_output(repo, "config", "--get", key) for key in IDENTITY_KEYS}
+    identity = {key: common.checkout_output(repo, "config", "--get", key) for key in IDENTITY_KEYS}
     missing = [key for key, value in identity.items() if not value]
     if missing:
         return f"{' and '.join(missing)} not set in the repo"
@@ -424,6 +441,23 @@ def agent_model(config: dict) -> str:
     return model if isinstance(model, str) and model else DEFAULT_MODEL
 
 
+def denied_paths(claude_directory: Path, home: Path) -> list[str]:
+    """Return the credential paths the agent may not read (R3-25), in Claude Code's `//<path>` form: the user's under
+    `home`, Claude Code's login in its directory and the default login under `home`. Each is listed as written and, when
+    that differs, at its real path; for a folder (`/**`), the folder before `/**` is resolved. Each appears once."""
+    written = [*(f"{home}/{path}" for path in CREDENTIAL_PATHS),
+               f"{claude_directory}/.credentials.json", f"{claude_directory}/.claude.json",
+               f"{home}/.claude/.credentials.json", f"{home}/.claude.json"]
+    return [f"//{path.lstrip('/')}" for path in dict.fromkeys(chain.from_iterable(map(with_real_path, written)))]
+
+
+def with_real_path(path: str) -> tuple[str, str]:
+    """Return a path as written and at its real path."""
+    if path.endswith("/**"):
+        return path, f"{os.path.realpath(path.removesuffix('/**'))}/**"
+    return path, os.path.realpath(path)
+
+
 def claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: str, claude_directory: Path,
                      home: Path) -> list[str]:
     """Return the arguments after the claude command: the prompt, only managed settings, the model, no MCP server
@@ -435,10 +469,7 @@ def claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: s
     The deny list names the user's credential files under `home`, and Claude Code's own login (R3-25), each as
     written and by its real path.
     """
-    login = (Path(claude_directory) / ".credentials.json", Path(claude_directory) / ".claude.json",
-             Path(home) / ".claude.json")
-    paths = [f"//{str(home).lstrip('/')}/{path}" for path in CREDENTIAL_PATHS]
-    paths += [f"//{text.lstrip('/')}" for path in login for text in dict.fromkeys((str(path), os.path.realpath(path)))]
+    paths = denied_paths(Path(claude_directory), Path(home))
     settings = {
         "sandbox": {
             "enabled": True,

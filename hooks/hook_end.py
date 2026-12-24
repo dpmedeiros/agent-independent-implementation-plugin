@@ -65,7 +65,7 @@ def should_skip(payload: dict, common) -> bool:
 
 def queue_session(state: Path, payload: dict, common) -> None:
     """Write queue/<session_id>.json atomically: a temp file the worker ignores, then a rename."""
-    queue = common.make_private_directory(state / "queue")
+    queue = common.own_directory(state / "queue")
     item = {
         "session_id": payload["session_id"],
         "transcript_path": payload["transcript_path"],

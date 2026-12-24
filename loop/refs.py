@@ -38,6 +38,15 @@ class QuarantinedRef(NamedTuple):
     ahead: bool
 
 
+def checkout_read(repo_path: Path, *arguments: str, text: bool = True) -> subprocess.CompletedProcess | None:
+    """Run a read in a configured checkout within R3-44's limits. A read that ran out of time or printed too much is a
+    failed read: None, as the module says above."""
+    try:
+        return common.checkout_git(repo_path, *arguments, text=text)
+    except common.CheckoutUnreadable:
+        return None
+
+
 def listing(repo_path: Path, prefix: str) -> dict[str, str] | None:
     """Return {ref name without the prefix: sha} for the refs under a prefix ending in "/", or None when git failed.
 
@@ -45,8 +54,8 @@ def listing(repo_path: Path, prefix: str) -> dict[str, str] | None:
     split on newlines only (R1-35). A byte of a name that isn't UTF-8 comes back as a lone surrogate, so deleting the ref
     by this name reaches the ref (R1-45); `is_plain_text` tells such a name apart.
     """
-    result = common.git_raw(repo_path, "for-each-ref", "--format=%(objectname) %(refname)", prefix)
-    if result.returncode != 0:
+    result = checkout_read(repo_path, "for-each-ref", "--format=%(objectname) %(refname)", prefix, text=False)
+    if result is None or result.returncode != 0:
         return None
     text = result.stdout.decode("utf-8", errors="surrogateescape")
     entries = (line.split(" ", 1) for line in text.split("\n") if line)
@@ -65,9 +74,9 @@ def is_plain_text(name: str) -> bool:
 def commits_ahead(repo_path: Path, sha: str) -> bool | None:
     """Tell whether a commit is ahead of the base ref, or None when git couldn't count: a failed count is a failed
     read, never "not ahead"."""
-    result = common.git(repo_path, "rev-list", "--count", f"{common.BASE_REF}..{sha}")
-    count = result.stdout.strip()
-    return int(count) > 0 if result.returncode == 0 and count.isdigit() else None
+    result = checkout_read(repo_path, "rev-list", "--count", f"{common.BASE_REF}..{sha}")
+    count = result.stdout.strip() if result else ""
+    return int(count) > 0 if result and result.returncode == 0 and count.isdigit() else None
 
 
 def read_repo(repo: Repo) -> dict[str, QuarantinedRef] | None:
@@ -86,20 +95,21 @@ def read_repo(repo: Repo) -> dict[str, QuarantinedRef] | None:
 
 
 def ref_sha(repo_path: Path, ref: str) -> str | None:
-    return common.git_output(repo_path, "rev-parse", "--verify", "--quiet", ref)
+    result = checkout_read(repo_path, "rev-parse", "--verify", "--quiet", ref)
+    return result.stdout.strip() if result and result.returncode == 0 else None
 
 
 def commit_subject(repo_path: Path, sha: str) -> str | None:
-    result = common.git(repo_path, *common.inspection_arguments("log", "-1", "--format=%s", sha))
-    return result.stdout.strip() or None if result.returncode == 0 else None
+    result = checkout_read(repo_path, *common.inspection_options("log", "-1", "--format=%s", sha))
+    return result.stdout.strip() or None if result and result.returncode == 0 else None
 
 
 def commit_date(repo_path: Path, sha: str) -> str | None:
     """Return the UTC date of a commit's committer time, as YYYY-MM-DD, or None when it has none Python can hold (a
     year 9999 date in a late time zone has no UTC form)."""
-    result = common.git(repo_path, *common.inspection_arguments("log", "-1", "--format=%cI", sha))
+    result = checkout_read(repo_path, *common.inspection_options("log", "-1", "--format=%cI", sha))
     try:
-        stamp = datetime.fromisoformat(result.stdout.strip())
+        stamp = datetime.fromisoformat(result.stdout.strip() if result else "")
         return stamp.astimezone(timezone.utc).date().isoformat()
     except (ValueError, OverflowError):
         return None
