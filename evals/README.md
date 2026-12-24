@@ -61,8 +61,9 @@ When changing which findings block a review, how findings or review notes are ha
 
 The five [test author cases](../.agents/evals/test-author-gaps/README.md) cover different changes to `test-design.md` and `acceptance-testing.md`. Use the same replay procedure for the ones that apply.
 
-- When changing how a test author chooses cases or reports gaps in the requirements, run the stored state, second domain and single source cases.
-- When changing how an author builds test support, checks a stand-in or shows that a suite is ready to freeze, run the stand-in and proven stand-in cases.
+- When a change affects how an author plans or builds test support, including which sources or stand-ins must fail, run all five cases.
+- When a change only affects how an author chooses cases or reports gaps in the requirements, run the stored state, second domain and single source cases.
+- When a change only affects how an author checks stand-ins or shows that a suite is ready to freeze, run the stand-in and proven stand-in cases.
 
 Two of the cases let the agent edit files and run tests, so set up their working directories as that README describes.
 
