@@ -2998,18 +2998,24 @@ dry run, `review`, `review <session>` and `--auto`.
   reads, `show`'s diff and `install.py`'s reads keep no limit: the user starts them.
 - **R3-20. Checking an agent's commits is bounded.** Inspecting one crafted commit took 1.5 GiB and 27 seconds. Every
   git command the checks run on a branch's commits goes through `checks.inspect_git(checkout, *arguments, stdin=None)`,
-  which calls `common.git_within` with the selector's environment (`common.BOUNDED_ENVIRONMENT`, dropping
-  `common.LOCATING_VARIABLES`), so no check fetches a missing object or opens a transport, and with at most 30 seconds
+  which calls `common.git_within` without `common.LOCATING_VARIABLES` and with at most 30 seconds
   (`checks.COMMAND_SECONDS`), 64 MiB of output (`checks.COMMAND_BYTES`) and, on Linux, 1 GiB of memory a command, and at
   most 60 seconds (`checks.FIX_SECONDS`) and 128 MiB (`checks.FIX_BYTES`) for one fix's commands together. One fix is
   one call of `checks.evaluate`, from the listing or a review, or one branch in one `improve ship`, whose checks share
-  one budget (`checks.budget()`).
-  `git_within` gains `stdin`, bytes written to a temporary file that becomes the command's stdin. Without that
-  environment, a staged commit naming a blob that a partial-clone checkout lacks made a check fetch it from `origin`
-  with the user's SSH agent, from the timer; now that read fails, and `evaluate` gives no result, as for any check's
-  git read that fails. `refs`' reads already run so (R3-19). In the same probe the staging fetch reached no remote,
-  since its upload-pack runs in the clone without lazy fetching (R1-58), and `refs.update_refs` writes only shas the
-  checkout has, so neither changes.
+  one budget (`checks.budget(fetch_missing=False)`); a budget opened inside another keeps the outer one. `git_within`
+  gains `stdin`, bytes written to a temporary file that becomes the command's stdin.
+  - The budget also decides the environment. `evaluate`'s, like the one an `inspect_git` outside any budget opens, gives
+    each command the selector's (`common.BOUNDED_ENVIRONMENT`), so no check in the listing or a review fetches a missing
+    object or opens a transport. Without it, a staged commit naming a blob that a partial-clone checkout lacks made a
+    check fetch it from `origin` with the user's SSH agent, from the timer. Now that read fails, and `evaluate` gives no
+    result, as for any check's git read that fails: the item keeps its state and reason (`waiting: ready to ship` for a
+    new fix), `show` prints no `check:` line, and each listing runs the checks again and logs nothing. `refs`' reads
+    already run so (R3-19).
+  - `ship` opens each branch's budget with `fetch_missing=True`, which leaves the selector's environment out, so in a
+    partial clone its checks still download what they read, as its rebase does (R1-58). That is the environment `ship`'s
+    checks always had, since R3-15 has already removed `LOCATING_VARIABLES` from `improve`'s own.
+  - In the same probe the staging fetch reached no remote, since its upload-pack runs in the clone without lazy
+    fetching (R1-58), and `refs.update_refs` writes only shas the checkout has, so neither changes.
   - A limit raises `checks.TooLarge` with `git ran out of time after 30 seconds`, `the checks ran out of time after 60
     seconds`, `git printed more than 64 MiB`, `the checks read more than 128 MiB from git` or `git ran out of memory`
     (stderr holds `Out of memory`), each number from its constant.
@@ -3260,7 +3266,7 @@ terminal.` R2-18's entry goes.
 | `loop.common` | `claude_environment(state, base) -> dict`; `drop_git_variables() -> None`, `KEPT_GIT_VARIABLES`; `is_paused(state) -> bool`; `keep_logs_small(state) -> None`; `replace_queue(state) -> None`; `HOOK_EVENTS`; `checkout_git`, `checkout_seconds() -> int`, `CheckoutUnreadable`; `own_directory(path: Path) -> Path`; `git_within(..., stdin: bytes \| None = None)` |
 | `loop.worker` | `create_clone(repo: Path, clone: Path, environment: dict) -> str \| None`; `claude_arguments(prompt, run_dir, model, marketplace_name, claude_directory, home) -> list[str]`; `build_input(...)`, `write_input(run_dir, data) -> Path`, `build_prompt(path) -> str`; `finish_review(state, note, apply) -> dict`; `INPUT_CAPS = {"commits": 100, "open_items": 50, "reasons": 50}`; `CLONE_SECONDS = 600` |
 | `loop.review` | `apply_note(...) -> list[int]`, the ids of the items the note created or joined |
-| `loop.checks` | `inspect_git(checkout, *arguments, stdin=None)`; `budget()`; `TooLarge`; `COMMAND_SECONDS = 30`, `COMMAND_BYTES = 67108864`, `FIX_SECONDS = 60`, `FIX_BYTES = 134217728` |
+| `loop.checks` | `inspect_git(checkout, *arguments, stdin=None)`; `budget(fetch_missing: bool = False)`, which `ship` opens with `True`; `TooLarge`; `COMMAND_SECONDS = 30`, `COMMAND_BYTES = 67108864`, `FIX_SECONDS = 60`, `FIX_BYTES = 134217728` |
 | `loop.state` | `failed_runs(notes: list[dict], starts: list[dict], now: float, lock_started: str \| None) -> int`: the `failed` notes, those with `unapplied` and R3-7's failed tries whose `at` is at most 24 hours before `now`, a later time included |
 | `loop.timer` (new) | `service_text(shim: str, path: str, xdg_state_home: str \| None) -> str`; `timer_text() -> str`; `unit_quote(text: str, command: bool = False) -> str`, raising `UnitTextError`; `unit_paths(home: Path) -> list[Path]`; `is_on(home: Path) -> bool`; `timer_on(state: Path) -> int`; `timer_off(state: Path) -> int`; `NO_SYSTEMD_MESSAGE`; `MANAGER_SECONDS = 30` |
 | `loop.commands` | `pause(state: Path) -> int`; `resume(state: Path) -> int` |
@@ -3331,7 +3337,7 @@ its review passes; the maintainer hasn't approved it line by line.
 | T11 | Automatic reviews run after `timer off`, after `install.py --uninstall`, or without the user's yes to the timer | R3-23; R3-5 steps 1 and 5; `timer on` needs a terminal; the installer's consent |
 | T12 | After the upgrade, 0.4.1 code from an older session spends tokens, or removing the queue loses an unreviewed session | R3-26: the empty `queue` file stops 0.4.1's hooks and workers, except as Accepted says; selection finds every queued session |
 | T13 | A command or a run uses unbounded memory, time, disk or output beyond what [the limits](#limits-for-release-3) say is unbounded | The limits; R3-18, R3-19, R3-20 |
-| T14 | Before a review, or from the timer, the loop uses the network, the user's GitHub login or SSH agent, or changes a checkout's refs other than its own | R3-11 (no fetch); R3-16 on every fetch, pull and push; R3-19's and R3-20's environment, which allows no lazy fetch or transport; nothing pushes or settles until Release 5 |
+| T14 | Before a review, or from the timer, the loop uses the network, the user's GitHub login or SSH agent, or changes a checkout's refs other than its own | R3-11 (no fetch); R3-16 on every fetch, pull and push; R3-19's environment, and R3-20's in a review, which allow no lazy fetch or transport; nothing pushes or settles until Release 5 |
 | T15 | A git command of the loop works on a repo other than the one it names | R3-15 |
 | T16 | A deletion, rename or rotation of the loop removes a file the loop didn't make, or acts through a link | R3-21; R1-81 for `runs/`; R1-76 for `--uninstall --purge` |
 | T17 | Git in a folder a transcript names hangs a run or runs a program, or any git command of the loop runs a hook | R3-18; the selector's limits (R2-14, R2-21) and R3-2's 20 seconds a session; R3-17 |
@@ -3400,7 +3406,7 @@ its review passes; the maintainer hasn't approved it line by line.
   until the user updates it.
 - `ship`'s own git reads, `show`'s diff, `install.py` and `update-ref` have no time limit (R3-19), and `show` and the
   diff `ship <id>` prints read the whole diff without R3-20's limits: a cut diff would hide what the user approves, and
-  the user starts all of them.
+  the user starts all of them. Like its rebase, `ship`'s checks may download an object a partial clone lacks (R3-20).
 - The setup skill runs `install.py` inside a Claude Code session, so `claude_dir` takes that session's
   `CLAUDE_CONFIG_DIR`; the consent screen shows it. An install from before 0.5.0 under a custom directory gets no
   reviews of those sessions until the user reruns `install.py`. If an interactive session lets a repo set
@@ -3460,7 +3466,7 @@ as for A46's 0.4.1 worker, and `session_block` reads that record.
 | A27 | With `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG` and `GIT_TEMPLATE_DIR` exported, `review`, `--auto` and `install.py` leave the scratch repo and file unchanged, `install.py` reads the checkout's origin, and the stub `claude` sees none of them; `drop_git_variables` keeps exactly `KEPT_GIT_VARIABLES`; `ship` with populated submodules, `submodule.recurse=true` and a bundle URI reaches only its `origin` | Unit and command | R3-15, R3-16, T15 | Change: git `InheritedVariableTests`, units `EntryPointTests` (the worker and session-end cases go). Covered: units `DropGitVariablesTests`, git `ShipFlagsTests` |
 | A28 | Named hooks in the user's and the checkout's configuration, on `pre-commit`, `post-commit`, `reference-transaction`, `post-checkout`, `post-rewrite` and `pre-push`, leave no marker through a review with a staged fix, the listing's checks and `ship`; `HARDENING` holds the 28 events | Unit and command | R3-17, T1 | Covered: units `HardeningTests`, hostile `ReviewHookTests`, `ShipHookTests` |
 | A29 | A session whose `cwd` is a repo whose `.git/config` is a FIFO: `review <session>` ends with the selector's `note:`, the item's `project` is the folder's name, and only the selector's git ran there. A configured checkout with that FIFO and `IMPROVEMENT_LOOP_SCAN_TIMEOUT=1` is left out of each review with its `ran out of time after 1 second` line, no git runs there again in the run, and `improve` lists it as unreadable; a `user.name` read that prints more than 64 MiB gives `git config printed more than 64 MiB`. A session whose transcript names 40 folders, each a repo whose `.git/config` is a FIFO, with `IMPROVEMENT_LOOP_SCAN_TIMEOUT=1` and `IMPROVEMENT_LOOP_SELECT_TIMEOUT=10`: the dry run gives it the not-answered note for each of the 40, and `--auto`'s first run reviews another session with a user commit in a configured repo, with `last_run.not_read` 0 | Command | R3-2, R3-18, R3-19, T4, T13, T17 | Covered: hostile `SessionFolderTests`. Change: `ConfiguredCheckoutTests` (the first read there is now `git config`, not the refresh's `rev-parse`) |
-| A30 | With `checks`' limits patched small: each `TooLarge` text from its constant; a fix's budget is shared; `too-large` is stored and not checked again; the item is `blocked` with `too large to check`; `ship` exits 1 with `the checks stopped: …` and pushes nothing; a staged commit with a 70 MiB message leaves its item `blocked`; every `inspect_git` command has `GIT_NO_LAZY_FETCH=1` and `GIT_ALLOW_PROTOCOL=none` and none of `LOCATING_VARIABLES`; in a `blob:none` checkout whose `origin` is an SSH URL with a recording `core.sshCommand`, a staged commit whose tree names a blob the checkout lacks makes `evaluate` give no result, and nothing is recorded, in a review and in the listing | Unit and command | R3-20, T13, T14 | Covered: units `CheckLimitTests`, hostile `LargeFixReviewTests`, `LargeFixShipTests` |
+| A30 | With `checks`' limits patched small: each `TooLarge` text from its constant; a fix's budget is shared; `too-large` is stored and not checked again; the item is `blocked` with `too large to check`; `ship` exits 1 with `the checks stopped: …` and pushes nothing; a staged commit with a 70 MiB message leaves its item `blocked`; no `inspect_git` command has any of `LOCATING_VARIABLES`; each one in `evaluate`, or outside any budget, has `GIT_NO_LAZY_FETCH=1` and `GIT_ALLOW_PROTOCOL=none`, and the loop sets neither in `budget(fetch_missing=True)`, a `budget()` opened inside it included; in a `blob:none` checkout whose `origin` is an SSH URL with a recording `core.sshCommand`, a staged commit whose tree names a blob the checkout lacks makes `evaluate` give no result, and nothing is recorded, in a review and in the listing; `ship` still merges `UserCheckoutTests`' fix in a partial checkout on a newer main | Unit and command | R3-20, R1-58, T13, T14 | Covered: units `CheckLimitTests`, hostile `LargeFixReviewTests`, `LargeFixShipTests`, and `UserCheckoutTests` in `test_loop_hostile_input_acceptance.py`. New: git `MissingBlobTests`; units `CheckLimitTests`' environment cases, `ship`'s budget among them |
 | A31 | `keep_logs_small` renames past 1 MiB, deletes run logs older than 14 days, keeps a large recent run log whole, and changes nothing in a linked `logs/`; a linked `ship-tmp/` makes `ship` exit 1 and leaves the target alone; a leftover `queue/`, ordinary or a link, is an empty regular file after the next session start, and the link's target keeps its files | Unit and command | R3-13, R3-21, T16 | Covered: units `LogSizeTests`, `OwnDirectoryTests`, hostile `LinkedShipFolderTests`, `LinkedDirectoryTests` (its logs case). New: the queue case |
 | A32 | `state.failed_runs` counts the `failed` and `unapplied` notes of the last 24 hours, and those dated later | Unit | 6.3 | Covered: units `FailedRunsTests` |
 | A33 | The help holds Release 3's lines and mentions two hours only under `--auto`; R2-18's entry and R2-16's refusal are gone; the dry run's first line, and its last line in each case, the no-timer line before the paused ones | Unit | D6, P3 | Change: units `ReviewUsageTests`, `ReviewHelpTests` |
