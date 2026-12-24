@@ -5,6 +5,7 @@ runs them again before anything leaves the machine. Every git command runs with 
 (common.HARDENING), and diffs and logs pass --no-ext-diff, so no checkout's configuration runs a program.
 """
 
+from collections.abc import Callable
 import json
 from pathlib import Path
 import re
@@ -37,6 +38,7 @@ MISSING = object()
 UNREADABLE = object()
 READY = "ready"
 PROTECTED = "protected-path"
+OUTSIDE_ALLOWLIST = "outside-allowlist"
 UNREADABLE_BRANCH = "blocked: privacy scan could not read the branch"
 
 
@@ -45,14 +47,16 @@ class ShipFailure(Exception):
 
 
 class Check(NamedTuple):
-    """What the listing checks found for a change at one commit. `status` is `ready`, `protected-path`, `privacy` or
-    `ci-config`; `detail` names the paths or terms behind a status other than `ready`; `github_only` says the change
-    touches this plugin's own loop files, and is None for a status that stopped the checks before they looked."""
+    """What the listing checks found for a change at one commit. `status` is `ready`, `protected-path`,
+    `outside-allowlist`, `privacy` or `ci-config`; `detail` names the paths or terms behind a status other than
+    `ready`; `github_only` says the change touches this plugin's own loop files, and is None for a status that stopped
+    the checks before they looked; `rules` is the version of the merge rules that made the result."""
 
     sha: str
     status: str
     detail: str | None
     github_only: bool | None
+    rules: int = common.CHECK_RULES
 
 
 def run_inspection(checkout: Path, subcommand: str, *arguments: str, failure: str) -> str:
@@ -168,13 +172,21 @@ def require_no_ci_changes(checkout: Path, head: str) -> None:
 
 
 def merge_reason(checkout: Path, head: str) -> str | None:
-    """Return why the change from origin/main to head needs a manual merge, or None. Renames are detected."""
+    """Return why the change from origin/main to head needs a manual merge, or None: the older rules' reason, else the
+    allowed kinds' reason."""
     base = run_step(checkout, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
     return merge_reason_over(checkout, base, head, changed_files(checkout, base, head))
 
 
 def merge_reason_over(checkout: Path, base: str, head: str, changed: list[tuple[str, str]]) -> str | None:
-    """Return why the change from base to head needs a manual merge, given its changed files, or None."""
+    """Return why the change from base to head needs a manual merge, given its changed files, or None: the older rules'
+    reason, else the allowed kinds'."""
+    return merge_status(checkout, base, head, changed)[1]
+
+
+def protected_reason(checkout: Path, base: str, head: str, changed: list[tuple[str, str]]) -> str | None:
+    """Return why the older rules (0.3.0's) make the change from base to head need a manual merge, given its changed
+    files, or None. The push guard calls these rules alone."""
     try:
         # --text shows a file git would call binary, such as one with a NUL, so no removed line hides in it.
         diff_text = run_inspection(checkout, "diff", "--no-color", "--text", "-M", base, head,
@@ -546,6 +558,283 @@ def covers(head: object, base: object) -> bool:
     return head == base
 
 
+# Allowed kinds (O8 to O13): the files a change may touch and still merge without a person
+
+
+PLUGIN, ORDINARY = "plugin", "ordinary"
+DOCUMENT_DIRECTORIES = ("skills/", "guides/", "docs/")
+EDITED_TEXT_MODES = (("100644", "100644"),)
+UNCHANGED_FILE_MODES = (("100644", "100644"), ("100755", "100755"))
+NEW_REGULAR_FILE_MODES = (("000000", "100644"),)
+VERSION_KEY = "version"
+NOT_BY_ITSELF = ", which doesn't merge by itself"
+# A listing entry: `:<old mode> <new mode> <old id> <new id> <status>`, one letter because renames are off.
+RAW_ENTRY = re.compile(rb":([0-7]{6}) ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])")
+# A first line `---`, then lines up to one that is exactly `---`; that line's line feed, if it has one, ends the match.
+# Group 1 holds the lines between the two, which are none when the closing line comes right after the opening one.
+FRONTMATTER = re.compile(rb"---\n((?:[^\n]*\n)*?)---(?:\n|\Z)")
+# White space as a reader might take it: every character that Python's `\s` matches on text (those that
+# str.isspace() accepts), plus U+FEFF, which JavaScript's `\s` matches and Python's doesn't. Over all code points, it
+# is the only one of the two that Python lacks. U+200B is in neither.
+WHITE_SPACE = r"\s\ufeff"
+# The two forms that run a shell command before Claude sees a file: `!` right before a backtick, and a fence of
+# three backticks or three tildes followed, after any white space, by `!`. It is matched on text. The possessive `*+`
+# never backs off, so a long run of white space after a fence is read once.
+LOAD_TIME_COMMAND = re.compile(rf"!`|(?:```|~~~)[{WHITE_SPACE}]*+!")
+# Text that is empty or all white space.
+BLANK = re.compile(rf"[{WHITE_SPACE}]*+")
+
+
+class Entry(NamedTuple):
+    """One tree entry of the change: its status, its mode before and after (`000000` when absent) and its path as git
+    stores it."""
+
+    status: str
+    old_mode: str
+    new_mode: str
+    path: bytes
+
+
+class AllowedKind(NamedTuple):
+    """One row of the allowed-kinds table of the design's 8.7. An entry fits a row when the repo kind, status, path
+    and (old, new) modes all match. `also_required` takes the checkout, the base, the head and the path, and returns
+    the `detail` of an entry that fails it, without its ending, or None. A row without one requires nothing more."""
+
+    repos: tuple[str, ...]
+    status: str
+    path: Callable[[str], bool]
+    modes: tuple[tuple[str, str], ...]
+    also_required: Callable[[Path, str, str, str], str | None] | None
+
+
+def is_plugin_document(path: str) -> bool:
+    return path.startswith(DOCUMENT_DIRECTORIES) and path.endswith(".md")
+
+
+def is_docs_document(path: str) -> bool:
+    return path.startswith("docs/") and path.endswith(".md")
+
+
+def is_manifest(path: str) -> bool:
+    return path in MANIFESTS
+
+
+def is_new_test_path(path: str) -> bool:
+    """Tell whether a new file's path is a test: all ASCII, under `tests/` and named as a test. A name beyond ASCII
+    waits, since one the file system folds into another name could replace an existing test."""
+    name = path.rpartition("/")[2]
+    named_as_test = name.startswith("test_") and name.endswith(".py") or name.endswith("_test.py")
+    return path.isascii() and path.startswith("tests/") and named_as_test
+
+
+def version_bump_reason(checkout: Path, base: str, head: str, manifest: str) -> str | None:
+    """Return the `detail` of a manifest whose two sides differ in more than the value of `version`, or None.
+
+    Both sides are read with `json_at` and compared as parsed values, so white space and key order don't count. That
+    the version rises is `check_manifests`' job."""
+    documents = [json_at(checkout, ref, manifest) for ref in (base, head)]
+    unreadable = f"changes {manifest} in a form the check can't read"
+    if not all(isinstance(document, dict) for document in documents):
+        return unreadable
+    try:
+        key = first_differing_key(*documents)
+    except RecursionError:
+        return unreadable
+    return f"changes {printable(key)} in {manifest}" if key is not None else None
+
+
+def first_differing_key(base: dict, head: dict) -> str | None:
+    """Return the first key in code point order, `version` excepted, that one side lacks or whose values differ. Failing
+    that, `version` when only one side has it."""
+    for key in sorted({*base, *head} - {VERSION_KEY}):
+        if canonical_json(base.get(key, MISSING)) != canonical_json(head.get(key, MISSING)):
+            return key
+    return VERSION_KEY if (VERSION_KEY in base) != (VERSION_KEY in head) else None
+
+
+def printable(key: str) -> str:
+    """Return a manifest key that can be written to a file: a lone surrogate, which JSON allows, is escaped."""
+    return key.encode("utf-8", errors="backslashreplace").decode("utf-8")
+
+
+def text_reason(checkout: Path, base: str, head: str, path: str) -> str | None:
+    """Return the `detail` of the first text condition that an edit of an `.md` file fails, or None. Both sides are
+    read from the commits as stored bytes, and nothing is read from a checked-out file."""
+    sides = [read_blob(checkout, ref, path) for ref in (base, head)]
+    return next((detail.format(path) for fails, detail in TEXT_CONDITIONS if fails(*sides)), None)
+
+
+def read_blob(checkout: Path, ref: str, path: str) -> bytes:
+    """Return a file's stored bytes at ref, with no filter or textconv. The listing has just shown the file on both
+    sides, so a failed read is a git failure: it raises ShipFailure."""
+    result = common.git_raw(checkout, "cat-file", "blob", f"{ref}:{path}")
+    if result.returncode != 0:
+        raise ShipFailure(f"could not read {path}")
+    return result.stdout
+
+
+def starts_as_script(base: bytes, head: bytes) -> bool:
+    return base[:2] == b"#!" or head[:2] == b"#!"
+
+
+def is_unreadable(base: bytes, head: bytes) -> bool:
+    """Tell whether a side isn't strict UTF-8, holds a NUL byte (so UTF-16 waits) or is in doubt about frontmatter."""
+    return not (is_readable(base) and is_readable(head))
+
+
+def is_readable(side: bytes) -> bool:
+    try:
+        side.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return b"\0" not in side and frontmatter_of(side) is not None
+
+
+def frontmatter_of(side: bytes) -> bytes | None:
+    """Return a side's frontmatter, the empty bytes when it has none, or None when it is in doubt.
+
+    A side has none when it is empty or starts with a printable ASCII byte other than `-`. Any other start that isn't
+    a closed frontmatter (`--- ` with a space, a byte order mark, a blank first line, an unclosed `---`) is in doubt.
+    So is a frontmatter with nothing but white space between its two lines: a reader that skips it could close later,
+    at a line that a fix added."""
+    matched = FRONTMATTER.match(side)
+    if matched:
+        return None if is_blank(matched.group(1)) else matched.group()
+    return b"" if not side or (0x21 <= side[0] <= 0x7E and side[0] != ord("-")) else None
+
+
+def is_blank(lines: bytes) -> bool:
+    """Tell whether the bytes are empty or hold only white space (see WHITE_SPACE). Bytes that aren't UTF-8 are not
+    blank."""
+    try:
+        return BLANK.fullmatch(lines.decode("utf-8")) is not None
+    except UnicodeDecodeError:
+        return False
+
+
+def changes_frontmatter(base: bytes, head: bytes) -> bool:
+    return frontmatter_of(base) != frontmatter_of(head)
+
+
+def holds_load_time_command(_base: bytes, head: bytes) -> bool:
+    """Tell whether the head holds either form anywhere, frontmatter and code spans included, so a command the base
+    already held still waits. The head has passed `is_unreadable`, so it decodes; one that doesn't counts as a hit."""
+    try:
+        return LOAD_TIME_COMMAND.search(head.decode("utf-8")) is not None
+    except UnicodeDecodeError:
+        return True
+
+
+# The table of 8.7, row for row: repo kinds, status, path, (old, new) modes and what else is required.
+ALLOWED_KINDS = (
+    AllowedKind((PLUGIN,), "M", is_plugin_document, EDITED_TEXT_MODES, text_reason),
+    AllowedKind((PLUGIN,), "M", is_manifest, UNCHANGED_FILE_MODES, version_bump_reason),
+    AllowedKind((ORDINARY,), "M", is_docs_document, EDITED_TEXT_MODES, text_reason),
+    AllowedKind((PLUGIN, ORDINARY), "A", is_new_test_path, NEW_REGULAR_FILE_MODES, None),
+)
+# The conditions on an edited `.md` file's two sides, in the order they are checked. Each is true when the edit fails
+# it, and comes with the `detail` it gives.
+TEXT_CONDITIONS = (
+    (starts_as_script, "changes the script {}"),
+    (is_unreadable, "changes {} in a form the check can't read"),
+    (changes_frontmatter, "changes frontmatter in {}"),
+    (holds_load_time_command, "changes {} with a command that runs on load"),
+)
+
+
+def allowlist_reason(checkout: Path, base: str, head: str) -> str | None:
+    """Return why the change from base to head isn't of an allowed kind, or None when it is.
+
+    It reads its own listing of tree entries, the base's manifests and the `.md` blobs, and relies on no older rule. The
+    reason is `<what changed>, which doesn't merge by itself` for the first entry, in path byte order, that fits no row
+    or fails what its row also requires. Whatever the check can't match or read waits. A git read that fails raises
+    ShipFailure, so the caller doesn't take it for an answer.
+    """
+    entries = list_entries(checkout, base, head)
+    if entries is None:
+        return "changes files the check can't list" + NOT_BY_ITSELF
+    if not entries:
+        return "changes no file" + NOT_BY_ITSELF
+    repo = repo_kind(checkout, base)
+    for entry in sorted(entries, key=lambda entry: entry.path):
+        reason = entry_reason(checkout, base, head, repo, entry)
+        if reason:
+            return reason + NOT_BY_ITSELF
+    return None
+
+
+def list_entries(checkout: Path, base: str, head: str) -> list[Entry] | None:
+    """Return the tree entries that differ from base to head, or None when the listing doesn't parse.
+
+    One `git diff --raw -z --no-renames`, so a rename is a deletion and an addition. The caller sorts the entries, so no
+    git setting, `diff.orderFile` included, can change which one comes first."""
+    result = common.git_raw(checkout, *common.inspection_arguments("diff", "--raw", "-z", "--no-renames", base, head,
+                                                                    "--"))
+    if result.returncode != 0:
+        error = result.stderr.decode("utf-8", errors="replace").strip()
+        raise ShipFailure(f"could not list the changed files: {error}")
+    fields = result.stdout.split(b"\0")
+    if fields.pop() != b"" or len(fields) % 2:
+        return None
+    entries = [parse_entry(header, path) for header, path in zip(fields[::2], fields[1::2])]
+    return None if None in entries else entries
+
+
+def parse_entry(header: bytes, path: bytes) -> Entry | None:
+    matched = RAW_ENTRY.fullmatch(header)
+    if not matched:
+        return None
+    old_mode, new_mode, status = (field.decode("ascii") for field in matched.groups())
+    return Entry(status, old_mode, new_mode, path)
+
+
+def repo_kind(checkout: Path, base: str) -> str:
+    """Return `plugin` when the base commit holds a manifest as a regular file, else `ordinary`. The head never
+    decides, so a change can't choose a looser kind."""
+    modes = (tree_entry_mode(checkout, base, manifest) for manifest in MANIFESTS)
+    return PLUGIN if any(mode in REGULAR_FILE_MODES for mode in modes) else ORDINARY
+
+
+def entry_reason(checkout: Path, base: str, head: str, repo: str, entry: Entry) -> str | None:
+    """Return the `detail`, without its ending, of an entry that fits no row of the table or fails what its row also
+    requires, or None."""
+    path = usable_path(entry.path)
+    kind = next((kind for kind in ALLOWED_KINDS if path is not None and fits(kind, repo, entry, path)), None)
+    if kind is None:
+        return what_changed(entry)
+    return kind.also_required(checkout, base, head, path) if kind.also_required else None
+
+
+def usable_path(raw: bytes) -> str | None:
+    """Return a path as text, or None when it isn't UTF-8 or has an empty, `.` or `..` part. It decides from the bytes,
+    so a valid name that holds U+FFFD is an ordinary path."""
+    try:
+        path = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return None if set(path.split("/")) & {"", ".", ".."} else path
+
+
+def fits(kind: AllowedKind, repo: str, entry: Entry, path: str) -> bool:
+    return (repo in kind.repos and entry.status == kind.status and (entry.old_mode, entry.new_mode) in kind.modes
+            and kind.path(path))
+
+
+def what_changed(entry: Entry) -> str:
+    """Name an entry's change by its status, then its modes. A path that isn't UTF-8 is shown with its undecodable bytes
+    escaped, so the text can always be written."""
+    path = entry.path.decode("utf-8", errors="backslashreplace")
+    if entry.status == "A":
+        return f"adds {path}"
+    if entry.status == "D":
+        return f"deletes {path}"
+    if entry.status == "T":
+        return f"changes the type of {path}"
+    if entry.old_mode != entry.new_mode:
+        return f"changes the mode of {path}"
+    return f"changes {path}"
+
+
 # Listing
 
 
@@ -575,7 +864,17 @@ def evaluate(repo: Path, branch: str, head: str) -> Check | None:
         path = privacy.ci_path(changed)
         if path:
             return Check(head, "ci-config", path, None)
-        reason = merge_reason_over(repo, base, head, changed)
+        status, reason = merge_status(repo, base, head, changed)
     except (ShipFailure, RecursionError):
         return None
-    return Check(head, PROTECTED if reason else READY, reason, privacy.touches_loop_files(changed))
+    return Check(head, status, reason, privacy.touches_loop_files(changed))
+
+
+def merge_status(repo: Path, base: str, head: str, changed: list[tuple[str, str]]) -> tuple[str, str | None]:
+    """Return the check status and the reason for a change: `protected-path` with the older rules' reason, else
+    `outside-allowlist` with the allowed kinds' reason, else `ready` with none."""
+    reason = protected_reason(repo, base, head, changed)
+    if reason:
+        return PROTECTED, reason
+    reason = allowlist_reason(repo, base, head)
+    return (OUTSIDE_ALLOWLIST, reason) if reason else (READY, None)

@@ -56,12 +56,13 @@ ALLOW_TEMP_STATE = "IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"
 GIT_OBJECT_VARIABLES = {"GIT_NO_REPLACE_OBJECTS": "1"}
 # Settings and flags for every diff or log that a check or `show` relies on (R1-51), so neither the user's git
 # settings nor the checkout's files can run a program, hide a change, or change how paths and lines are written: the
-# quoting of paths, the a/ and b/ prefixes, colors, a submodule's change, signatures, mailmaps, a root commit's changes
-# and the output encoding.
+# quoting of paths, the a/ and b/ prefixes, colors, a submodule's change, signatures, mailmaps, a root commit's changes,
+# paths shown relative to the checkout's folder (which would drop the changes outside it) and the output encoding.
 INSPECTION_OVERRIDES = (
     "-c", "core.quotePath=true", "-c", "color.ui=never", "-c", "log.showSignature=false", "-c", "log.mailmap=false",
     "-c", "log.decorate=no", "-c", "log.showRoot=true", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
-    "-c", "diff.ignoreSubmodules=none", "-c", "diff.submodule=short", "-c", "i18n.logOutputEncoding=UTF-8",
+    "-c", "diff.ignoreSubmodules=none", "-c", "diff.submodule=short", "-c", "diff.relative=false",
+    "-c", "i18n.logOutputEncoding=UTF-8",
 )
 INSPECTION_FLAGS = (
     "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none", "--submodule=short",
@@ -69,6 +70,9 @@ INSPECTION_FLAGS = (
 )
 # Only `log` has a mailmap: a .mailmap in the checkout could otherwise show a private author address as another.
 LOG_FLAGS = ("--no-mailmap",)
+# The version of the merge rules a stored check was made under. A check made under another version is run again. It
+# rises with any later released change to the rules in checks.py that decide which changes merge without a person.
+CHECK_RULES = 2
 # Claude Code's sandbox needs these on Linux; macOS needs nothing extra.
 LINUX_SANDBOX_TOOLS = ("bwrap", "socat")
 SANDBOX_CHECK_SECONDS = 30
