@@ -1908,6 +1908,23 @@ The sixth review led to these:
 - **R1-73. A timed-out import fails the whole note**, so R1-29 applies to every repo it names. This settles R1-60's "for
   that repo".
 
+The reviews of those fixes led to these:
+
+- **R1-74. A registered command is searched for the changed paths, not split into paths.** This replaces R1-70's way of
+  finding them. For each changed path, and each directory above it, the check looks in the base manifest's strings for a
+  plugin root, in either spelling, followed by that path. Quotes and backslashes are removed from the string first, and
+  `/./`, `//` and `/../` are resolved. The character after the path only has to be one that can't continue that name, so
+  no separator, space or nesting of quotes hides a path. A string that names only the plugin root itself protects
+  nothing more.
+- **R1-75. When files stay behind, ship renames its run directory, not the worktree in it.** The tests can write neither
+  the run directory nor its name, so the path git recorded is gone and the branch is always freed.
+- **R1-76. `--uninstall --purge` empties the directory a linked state directory leads to**, then removes the link.
+  A linked `runs/` is emptied the same way and kept.
+- **R1-77. The staging fetch turns object checks off explicitly**, whatever the user's `fetch.fsckObjects` or
+  `transfer.fsckObjects` says.
+- **R1-78. The worker makes `queue/failed/` before it claims a session**, and stops with the queue untouched when it
+  can't. A claim that still can't be moved there stays in `queue/processing/`, and that worker ends.
+
 ### Release 2: session selection, read-only
 
 - **Files.** New `loop/sessions.py` (transcript discovery, `scan.json`, activity, repos, commits, attribution,
