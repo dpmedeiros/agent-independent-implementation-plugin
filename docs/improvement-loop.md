@@ -13,7 +13,7 @@ The loop is off until you install it. It works with Claude Code only, on macOS, 
 - [Install](#install)
 
 **Use it day to day**
-- [The `improve` command](#the-improve-command): [list items](#improve), [items and their states](#items-and-their-states), [show](#improve-show-id), [dismiss](#improve-dismiss-id-reason), [review --dry-run](#improve-review---dry-run), [`--json`](#improve---json), [help](#improve---help), [ship](#improve-ship), [review a branch first](#review-a-branch-before-you-ship-it)
+- [The `improve` command](#the-improve-command): [list items](#improve), [items and their states](#items-and-their-states), [show](#improve-show-id), [dismiss](#improve-dismiss-id-reason), [review](#improve-review) and [review --dry-run](#improve-review---dry-run), [`--json`](#improve---json), [help](#improve---help), [ship](#improve-ship), [review a branch first](#review-a-branch-before-you-ship-it)
 - [Findings without a prepared fix](#findings-without-a-prepared-fix)
 - [What you can turn on, off or change](#what-you-can-turn-on-off-or-change) and [environment variables](#environment-variables)
 
@@ -34,7 +34,7 @@ The loop is off until you install it. It works with Claude Code only, on macOS, 
 1. Check the [requirements](#requirements): Python 3.11 or later, `git`, `gh` (signed in with `gh auth login`), `jq` and `claude`. Linux and WSL2 also need `bwrap` and `socat`.
 2. Make sure your plugin repos and your marketplace repo are cloned on this machine. The loop [requires a marketplace](#limits-today).
 3. In Claude Code, ask: "Set up the improvement loop." The [setup skill](../claude/skills/improvement-loop-setup/SKILL.md) finds your checkouts, shows you what it will install and asks once before it installs. To install without the skill, see [Install](#install).
-4. Work as usual. Sessions you end with at least two of your own messages are reviewed in the background, with a few exceptions (see [When reviews start](#when-reviews-start)). Reviews use your Claude tokens.
+4. Work as usual. Sessions you end with at least two of your own messages are reviewed in the background, with a few exceptions (see [When reviews start](#when-reviews-start)). Run `improve review` to review your other recent sessions now. Reviews use your Claude tokens.
 5. In a later session, Claude Code tells you when a fix needs your OK or a finding needs a look. Run `improve` to see the numbered items.
 6. Read a fix with `improve show <id>`, then run `improve ship` in your own terminal. Drop an item you don't want with `improve dismiss <id>`.
 
@@ -44,7 +44,7 @@ This walk-through follows one session. The output shown in the examples is illus
 
 **1. You end a session.** The `SessionEnd` hook checks that the session is worth reviewing: at least two user turns, and not run from a temporary directory. If so, it writes a small file to the loop's queue and starts the background worker. It starts the worker detached, so your session ends without waiting for it.
 
-**2. The worker reviews it.** The worker takes queued sessions one at a time, oldest first. For each, it creates a fresh run directory and clones your configured repos into it. It then starts a headless Claude session there. A **headless session** is a Claude Code session with no person attached; it runs from a prompt ([`loop/prompt.md`](../loop/prompt.md)) and can't ask you anything.
+**2. The worker reviews it.** The worker takes queued sessions one at a time, oldest first, and reviews each as `improve review <session>` would. For each, it creates a fresh run directory and clones your configured repos into it from your checkouts. It then starts a headless Claude session there. A **headless session** is a Claude Code session with no person attached; it runs from a prompt ([`loop/prompt.md`](../loop/prompt.md)) and can't ask you anything.
 
 **3. The headless session diagnoses.** It reads the transcript in slices and applies the diagnosis steps from the [implementation post-mortem](../skills/implementation-post-mortem/references/diagnose.md). It records one **note** about the session: `clean` (nothing wrong), `note-only` (a problem, but no fix qualifies) or `changed` (a fix is ready).
 
@@ -102,7 +102,7 @@ macOS and Linux differ in their sandboxes. On macOS, `improve ship` runs branch 
 - **`main` is the base.** Branches rebase onto `origin/main`, pull requests target `main` and the marketplace checkout must be on `main`.
 - **Plugin repos only.** Shipping checks the version in `plugin.json` or `.claude-plugin/plugin.json`, so each repo needs one of them, with a version made of dot-separated integers such as `0.4.7`.
 - **The loop fixes the plugin repos you chose at install.** It changes no other repo.
-- **One fix per branch, one branch per item.** Every fix goes on a new branch, and a later review never adds to it. A problem that comes up again makes a separate item, because reviews don't match a finding to an earlier item yet.
+- **One fix per branch, one branch per item.** Every fix goes on a new branch, and a later review never adds to it. A review lists the open items and your saved replies, so a problem that comes up again can join its item instead of making a new one.
 - **Every repo needs `origin/main`.** A configured repo with no `origin/main` lists as [unreadable](#when-a-repo-cant-be-read) and stays that way until it has one.
 - **A repo's `ship` setting has no effect yet.** See [config.toml](#configtoml).
 
@@ -144,6 +144,8 @@ The installer will add:
       the repos and marketplace the loop may change
   /home/you/.local/state/improvement-loop/plugin_root
       where this plugin is installed, so the `improve` command finds it
+  /home/you/.local/state/improvement-loop/claude_dir
+      where Claude Code keeps your sessions: /home/you/.claude
   /home/you/.local/state/improvement-loop/python
       the Python that runs the loop
   /home/you/.local/bin/improve
@@ -151,8 +153,9 @@ The installer will add:
 
 Installing turns this on:
   After a Claude Code session with at least two user turns ends, a background
-  Claude session reviews it. That uses your tokens.
-  Nothing is pushed until you run `improve ship` in your own terminal.
+  Claude session reviews it, and improve review reviews your other sessions when
+  you run it. Reviews use your tokens. Nothing is pushed until you run improve
+  ship in your own terminal.
 
 Repos the loop may change:
   /home/you/src/agent-foo-plugin
@@ -163,6 +166,7 @@ Proceed? [y/N] y
 
 written: /home/you/.local/state/improvement-loop/config.toml
 written: /home/you/.local/state/improvement-loop/plugin_root
+written: /home/you/.local/state/improvement-loop/claude_dir
 written: /home/you/.local/state/improvement-loop/python
 written: /home/you/.local/bin/improve
 Try these commands:
@@ -229,6 +233,7 @@ The installer checks before it writes anything and exits 1 with a message when (
 | `~/.local/state/improvement-loop` | The state directory: queue, notes, items, logs and review runs. Private to you (mode 0700). |
 | `~/.local/state/improvement-loop/config.toml` | The repos and marketplace the loop may change. |
 | `~/.local/state/improvement-loop/plugin_root` | Where this plugin is installed, so the `improve` command finds it. |
+| `~/.local/state/improvement-loop/claude_dir` | Where Claude Code keeps your sessions, from `CLAUDE_CONFIG_DIR` when the installer ran, else `~/.claude`. Reviews read sessions from it and start `claude` with it. |
 | `~/.local/state/improvement-loop/python` | The Python the `improve` command runs under. |
 | `~/.local/bin/improve` | The `improve` command, a short shell script. |
 
@@ -335,9 +340,38 @@ dismissed #9
 - A later review that reports the same problem reopens the item only when its old work is really gone: the loop could read the repo, the quarantine ref is absent, and `published.json` has no entry for the branch. Otherwise the item stays dismissed and the finding becomes a new item that points back to it. A branch that ship pushed before you dismissed the item keeps its entry until a ship settles it, and its name is never used again: a later review that names the same branch keeps its finding but not the branch, and ship never publishes under a name that a dismissed item holds, whichever other item holds it too. A name a dismissed item holds is used once as well, whatever item the finding belongs to: a later review that names the same branch keeps its finding without the fix, as a new item or on the dismissed item it repeats, which reopens with no change. For a note it couldn't apply, the worker only leaves that branch out of the quarantine refs while `state.json` can be read; the finding stays in `notes.jsonl` and no item is made for it. Dismissing an item that went `done` because its fix was `removed outside the loop` clears its change, so its number can't hold back a new item that has the same branch name.
 - The item keeps its change, except a `removed outside the loop` one, so a worker from before an upgrade that puts the ref back is swept again; see [Sweeping](#improve). Like a listing, it takes the run lock only when a dismissed fix still has a ref, and then starts the worker for queued sessions.
 
+### `improve review`
+
+Reviews your recent Claude Code sessions now, in the foreground, instead of waiting for a session to end. It reviews every session that qualifies under the rules of [the dry run](#improve-review---dry-run), without the two-hour wait. It spends your tokens, one review after another, and it refuses to run inside an agent session. Ctrl+C stops it.
+
+```
+$ improve review
+Reviewing 2 session(s); Ctrl+C stops.
+0b6c2f1e  api  2026-12-23 13:05  reviewing
+0b6c2f1e  note: only the first 64 folders were read
+0b6c2f1e  done: items #7, #8
+77aa0d12  skein  2026-12-23 09:12  reviewing (follow-up)
+77aa0d12  done: nothing found
+Reviewed 2 session(s); 0 failed.
+```
+
+Each session gets a line, `note:` lines for what a limit or a git problem left out, and a result line: `done: items #7, #8` (the items the note made or joined), `done: nothing found`, or `failed: <cause>; see <state>/logs/<session id>.log`. A review whose note couldn't be applied says so, and a note that couldn't be recorded is reported as such. The last line counts only the sessions whose review started. The command exits 1 when any review failed, couldn't be applied or recorded, was stopped, or the disk was low, and 0 otherwise.
+
+`improve review <session>` reviews one session's new work, or its follow-up when only that is due. Give the whole session id, or its first 8 characters when they are 8 hexadecimal characters. It prints `nothing new to review in <id>` when there is nothing new. It exits 2 with a message on standard error when the argument isn't a session id, when no session with it was active in the last seven days, when it matches more than one session (give the whole id), when the session is one of the loop's own runs, or when it was last active before the loop was installed. A session whose transcript can't be read exits 1 with `can't read session <id>: <reason>`.
+
+**One run at a time.** A review takes the run lock, `worker.lock`, so only one review, background worker or ship runs. If another holds it, `improve review` exits 3 and prints, for example, `A review started at 14:05 by a session that ended is running. Try again when it ends; run improve to see it.` The time is `YYYY-MM-DD HH:MM` when it isn't today, and the holder is `the timer`, `a session that ended` or `you`. A holder whose process is gone adds ` A process started by the agent may still hold the lock.` A lock file that is empty or unreadable gives `A process started by an earlier run still holds the run lock. Try again when it ends.` A review that is stopped first clears what an earlier killed review left, and records it as a failed run named `interrupted`.
+
+**What each review does.** It starts from fresh clones of your checkouts, made in the run directory. Before cloning it runs `git fetch` in each checkout, so the review sees GitHub's `origin/main` and not an old copy (for at most `IMPROVEMENT_LOOP_FETCH_SECONDS` seconds, 300 by default, using `gh`'s credentials and none of your other git configuration). When a fetch fails, the review goes on with the refs it has and says `couldn't fetch <repo> (<reason>); reviewing against origin refs from <time>` in the log, and the agent is told in `stale_refs`. A clone that fails is skipped: `improve review` prints `<repo> wasn't available to the review: <reason>`, and the log says which step failed. The clones use `git init` with no templates and a fetch from your checkout, so a partial clone's missing objects are never fetched from the network and a checkout's hooks and configuration are never run. Git never recurses into submodules (`--no-recurse-submodules` on every fetch and pull, `--recurse-submodules=no` on every push), and `fetch.bundleURI` is turned off.
+
+**What the agent is given.** The prompt's JSON holds the session, the commits made while it ran (what the model, you and other people or sessions committed), the items already listed and your saved replies, and the lines of the transcript to skip. The input is capped (100 commits, 50 items and 50 reasons, each also limited by size) and the whole prompt can't pass 100,000 bytes. What the caps drop is counted in `left_out`. A session whose input still doesn't fit is a failed run.
+
+**Disk.** A review needs 2 GiB free in the state directory. When less is free, `improve review` prints `improve: only <n> GiB are free in <state>; a review needs 2 GiB`, reviews nothing more and exits 1. Set `IMPROVEMENT_LOOP_MIN_FREE` to a number of bytes to change the limit.
+
+**Stopping.** Ctrl+C (SIGINT) and SIGHUP kill the agent's process group, record no note and print `stopped; <id> wasn't reviewed`, so the session stays eligible. SIGTERM records a failed run, `stopped by SIGTERM`. Neither starts a background worker. A review that was killed outright is recorded as `interrupted` by the next run.
+
 ### `improve review --dry-run`
 
-Lists the Claude Code sessions a review would cover, and says why it skips each of the others. It reviews nothing, spends no tokens and starts no `claude` or worker. It works inside an agent session. Reviews still start when a session ends: this command lets you check the choice before the loop uses it. Only `--dry-run` exists yet. `improve review` without it exits 2 with `improve: only improve review --dry-run exists yet; reviews start when a session ends`, and with `--dry-run` any other argument is an unknown argument.
+Lists the Claude Code sessions a review would cover, and says why it skips each of the others. It reviews nothing, spends no tokens and starts no `claude` or worker. It works inside an agent session. Reviews still start when a session ends: this command lets you check the choice before the loop uses it. With `--dry-run`, any other argument is an unknown argument.
 
 ```
 $ improve review --dry-run
@@ -616,7 +650,7 @@ Renames are detected, so moving a protected file away still counts as changing i
 
 #### Inside an agent session
 
-`improve ship` and `improve dismiss` refuse to run when the environment variable `CLAUDECODE` is set. They exit 2 and ask you to run them in your own terminal. This check stops an agent from pushing or discarding a fix by mistake. It isn't a barrier: an agent that removes the variable gets past it, and other hosts don't set it. Listing, `improve show`, `--json`, `improve review --dry-run` and help still work inside an agent session.
+`improve ship`, `improve dismiss` and `improve review` (without `--dry-run`) refuse to run when the environment variable `CLAUDECODE` is set. They exit 2 and ask you to run them in your own terminal. This check stops an agent from pushing or discarding a fix by mistake. It isn't a barrier: an agent that removes the variable gets past it, and other hosts don't set it. Listing, `improve show`, `--json`, `improve review --dry-run` and help still work inside an agent session.
 
 ### Review a branch before you ship it
 
@@ -681,12 +715,14 @@ The installer and every `improve` command that writes `config.toml` load it, cha
 | `HOME` | The same | The default state location, the `improve` command's location, and the credential files the review session may not read. |
 | `IMPROVEMENT_LOOP_TIMEOUT` | Worker | Seconds one review may run. A positive whole number; anything else means 3600 (one hour). The worker inherits it from whatever started it: the `SessionEnd` hook or `improve ship`. |
 | `IMPROVEMENT_LOOP_IMPORT_TIMEOUT` | Worker | Seconds the worker may spend reading one clone of a review (one `git fetch` of a branch the note names). A positive whole number; anything else means 300 (five minutes). Only that read is limited. When it passes, the fetch and everything it started are killed, and the repo's import fails. |
+| `IMPROVEMENT_LOOP_FETCH_SECONDS` | `improve review`, worker | Seconds the refresh of one checkout from GitHub may run before a review. A positive whole number; anything else means 300. |
+| `IMPROVEMENT_LOOP_MIN_FREE` | `improve review`, worker | Bytes that must be free in the state directory before each review. A positive whole number; anything else means 2147483648 (2 GiB). |
 | `IMPROVEMENT_LOOP_SPAWN` | `SessionEnd` hook, bare `improve`, `improve dismiss`, `improve ship` | `0` stops whichever of them sees it from starting the worker. Bare `improve` and `dismiss` start one only after a sweep that may have turned a worker away. |
 | `IMPROVEMENT_LOOP_CLAUDE` | Worker | The command that starts Claude Code, split like a shell command line. The default is `claude`. The worker adds its own arguments after it. Like `IMPROVEMENT_LOOP_TIMEOUT`, it comes from the environment of whatever started the worker. |
 | `CLAUDECODE` | `improve ship`, `improve dismiss`, installer | Set by Claude Code. Ship and dismiss refuse to run when it's set and not empty. The installer uses it to tell a Claude Code session from a Codex one. |
 | `CODEX_THREAD_ID` | Installer | The installer refuses to install or discover when this is set and `CLAUDECODE` isn't. |
 | `CLAUDE_PLUGIN_ROOT` | `SessionStart` hook | Set by Claude Code. The hook records it in `plugin_root` when the rule under [When reviews start](#when-reviews-start) allows. |
-| `CLAUDE_CONFIG_DIR` | `SessionStart` hook, `improve review --dry-run` | Where Claude Code keeps its plugins and transcripts; `~/.claude` when unset. The hook records only a plugin folder under its `plugins/` directory, and records this directory in `claude_config_dir` when it is an absolute path of one line. `improve review --dry-run` uses that record, and the variable only while there is no record. |
+| `CLAUDE_CONFIG_DIR` | Installer, `SessionStart` hook, `improve review`, `improve review --dry-run` | Where Claude Code keeps its plugins and transcripts; `~/.claude` when unset. The hook records only a plugin folder under its `plugins/` directory, and records this directory in `claude_config_dir` when it is an absolute path of one line. `improve review --dry-run` uses that record, and the variable only while there is no record. |
 | `IMPROVEMENT_LOOP_SCAN_TIMEOUT` | `improve review --dry-run` | Seconds one git command may run while it reads a repo. A positive whole number; anything else means 20. |
 | `TMPDIR` | Installer, worker, `improve` | Counts as a temporary area the state directory can't be in. |
 | `SSH_AUTH_SOCK` | Worker, `improve ship` | Removed from the headless session and from ship's sandboxed tests. Kept for the worker's own clone. `improve ship`'s own `git` commands inherit it, as they inherit your other credentials. |
@@ -724,6 +760,8 @@ The hook doesn't run git or read a transcript. It reads `status.json`, which eve
 
 **Claude directory.** The hook also writes `claude_config_dir`, which tells `improve review --dry-run` where your transcripts are, since `improve` may run where `CLAUDE_CONFIG_DIR` isn't set. It records `CLAUDE_CONFIG_DIR` when that is an absolute path of one line, and an empty line when the variable is unset or empty. A relative path or one with a line break isn't recorded, and the file stays as it was. If the file can't be written, the hook still prints its message.
 
+**If your Claude directory isn't `~/.claude`.** The installer records the directory it saw in `claude_dir`, and reviews read sessions from it and start `claude` with it. An install made before 0.5.0 has no `claude_dir`, so reviews use `~/.claude`. If you keep your sessions somewhere else through `CLAUDE_CONFIG_DIR`, the `SessionStart` hook prints a message in each of those sessions, and none of them is reviewed by the background worker, until you run `python3 "$PLUGIN_ROOT/loop/install.py"` again with the variable set the way Claude Code runs.
+
 **Restart your sessions after upgrading the plugin.** A session that started before the upgrade keeps running the old plugin's hooks, so its `SessionEnd` hook can start an old worker. That worker imports fixes the old way and can add commits to a branch that already has an item. The next `improve` notices and lists such an item as `changed since your OK`.
 
 ## Token use and the time limit
@@ -755,7 +793,7 @@ The prompt adds rules the sandbox can't enforce, and you should treat them as in
 
 ### What the worker does around the session
 
-- **Before.** It creates a fresh run directory and clones each configured repo into it from `https://github.com/<owner>/<name>.git`. Each clone gets the `user.name` and `user.email` that git reports for your checkout. It holds no branch an earlier run prepared. A repo with no origin or no identity, or whose clone fails, is logged in `logs/worker.log` and skipped for this run.
+- **Before.** It creates a fresh run directory, refreshes each configured checkout's `origin` refs from GitHub once per run, and clones each repo into the run directory from your checkout at its `origin/main`, not from GitHub. Each clone gets the `user.name` and `user.email` that git reports for your checkout. A partial clone's missing objects aren't fetched, and submodules aren't. It holds no branch an earlier run prepared. A repo with no origin or no identity, or whose clone fails, is logged in `logs/worker.log` as `skipping <path>: <reason>` and skipped for this run. A refresh that fails or runs out of time is logged, and the review goes on with the refs you have, marked in the agent's `stale_refs`.
 - **After.** It kills the session's process group, checks the session's note and appends it to `notes.jsonl` first. It then imports only the branch the note names, into the checkout the note's `target` names: it fetches the branch into a hidden staging ref (only a branch the note names, with a plain ASCII name that starts with `auto-improve/<repo key>-`; no other branch of the clone is fetched). The fetch doesn't check the objects it receives (git's `fetch.fsckObjects`): in a partial clone that check fails and the fix is lost. It turns the check off itself, so your own `fetch.fsckObjects` or `transfer.fsckObjects` can't turn it on. Ship's rebase refuses a malformed tree. The fetch runs in a process group of its own with a time limit (`IMPROVEMENT_LOOP_IMPORT_TIMEOUT`), since the agent controls the clone's files and a named pipe in place of `.git/HEAD` would otherwise make git wait for ever. When the limit passes, everything the fetch started is killed, the other repos are still imported, and the note counts as one that couldn't be applied (see the next point). The worker then runs the privacy, `.github/` and manual-merge checks on it, and moves it to its quarantine ref in the same step that records the item, so a listing never sees a ref without its item. Any other branch in the clones, and a branch the note names wrongly, is discarded. It deletes the run directory.
 - **When the note can't be applied.** Something may break between the note and the items: `config.toml` or `published.json` stops parsing, the state directory can't be written. The worker logs the traceback in `logs/worker.log`, moves the session to `queue/failed/` so it counts as a failed run, and never reviews it again. It also keeps the branch the note names, if the branch passes the rules that need no state, as a quarantine ref (never replacing one that exists, and never for a name that has an entry in `published.json`). The next `improve` lists it as `prepared outside the item list`; the finding's text stays in `notes.jsonl`. A worker killed between the two steps loses that run's branch, but not its note.
 - **When a session fails for any other reason.** Whatever goes wrong while the worker handles a session, such as an unwritable log or a run directory it can't clear, is logged with its traceback, and the session moves to `queue/failed/`. The next session runs, so one failed session never holds up the ones behind it. What can hold them up is a place the worker can't file a failure in: it makes `queue/failed/` and moves a test file there from `queue/processing/`, as filing a failure does, before it claims a session, so when it can't (a `queue/failed/` on another disk, for example, where a file can be made but none renamed in), it stops with the queue as it was, and the next worker tries again. A claim that still can't be moved there stays in `queue/processing/` and ends that worker; the next worker requeues it, and a session whose note was already recorded isn't run again. A run directory the worker can't remove, for example because the session left files it can't delete, is logged and left, and no later session uses it: the next run of the same session gets a fresh name. A `runs/` that is a link to a directory that isn't there, such as a disk that is unplugged, is logged when the worker starts, and the worker stops with the queue as it was; it stays a link, and the next worker runs once the directory is back. If the directory goes away while a worker runs, the sessions still waiting fail and move to `queue/failed/`. The worker restores permissions the session took away, follows no link out of the directory and works through the tree one level at a time, so a read-only or very deep tree is removed. It stops after three passes or ten minutes, so a process that keeps writing there can't keep it busy.
@@ -777,6 +815,8 @@ The state directory holds everything the loop remembers. Its location is describ
 | --- | --- | --- |
 | `config.toml` | Repos, marketplace, `installed_at`, a `[repo]` table for each repo and an optional `model`. See [config.toml](#configtoml). | Edit it, keeping it valid; comments don't survive the next rewrite. Deleting it turns the loop off. |
 | `claude_config_dir` | The Claude directory (where `projects/` holds your transcripts) as the last session saw it, or an empty line for `~/.claude`. | Leave it. The `SessionStart` hook rewrites it at each session start, so `improve review --dry-run` finds your transcripts when the variable isn't set in its environment. Delete it to make `improve` use `$CLAUDE_CONFIG_DIR`, else `~/.claude`. |
+| `claude_dir` | The Claude directory the installer saw. Reviews read sessions from it and start `claude` with it. | Leave it. Run the installer again to change it. |
+| `active_run.json` | The review in progress: its session, run name, start time and process id. It is removed when the review ends. | Leave it. The next run records a killed review from it as `interrupted` and removes it. |
 | `scan.json` | What `improve review --dry-run` learned from each recent transcript, kept with the transcript's size and modification time. | Safe to delete. It is only a cache, and any damage to it is read past. |
 | `plugin_root`, `python` | Where the plugin is, and the Python the `improve` command runs under. | Leave them. The installer writes both, and the `SessionStart` hook refreshes `plugin_root` under the rule in [When reviews start](#when-reviews-start). |
 | `state.json` | Every item and the number the next one gets. Written only when something changes, by `improve` and the worker. | Leave it. Deleting it loses the item list, your dismissals and replies; the next command makes an item for each prepared fix still in your checkouts. If it doesn't parse, or an item has the wrong shape (no `state`, a list where text belongs), `improve` exits 2 and names it without overwriting it: move it away to rebuild the list. A next number at or below an existing item's is raised, so an edit never overwrites an item. |
@@ -917,7 +957,7 @@ Ship resolves the worktree, temporary directory and home once, before any branch
 - **Private repos may not clone.** The worker clones over `https` with its credential helpers removed. A private repo may fail to clone unless your global git configuration rewrites that URL, for example to `ssh`, which can use the SSH agent. A repo that can't be cloned is skipped, with the reason in `logs/worker.log`.
 - **Item text comes from reviews, which read untrusted transcripts.** `improve` strips control characters, bidirectional characters, every character that Unicode lists as displaying nothing (the zero-width characters, the soft hyphen, the variation selectors, the byte order mark and the tag characters among them) and lone surrogates from everything it prints that a review, git, GitHub or a marketplace wrote, except the diff of `improve show`, which prints them in visible form, and `improve show` labels the summary `Written by the review agent (untrusted)`. `improve --json` and the `SessionStart` message carry only numbers, codes and names. Treat a summary as data, not as instructions.
 - **The `CLAUDECODE` check is a guard against mistakes only.** See [Inside an agent session](#inside-an-agent-session).
-- **A stuck lock.** A process the review session started can keep holding `worker.lock`, and then `improve ship` exits 3. The message says so.
+- **A stuck lock.** A process the review session started can keep holding `worker.lock`, and then `improve review` and `improve ship` exit 3. The message says so.
 
 ### How ship runs git
 
@@ -957,7 +997,7 @@ Every git command that `improve` and the worker run has repo hooks and fsmonitor
 | `blocked: privacy (unreadable commit <sha> (unexpected headers))` on every fix, or the item listed as `contains private text` | Your git `i18n.commitEncoding` is set to something other than UTF-8, so each commit carries an `encoding` header, which the scan can't read. Set it to UTF-8 or unset it where the loop's commits are made, then let the review run again. |
 | `skipped: dismissed while it shipped; ...` | You dismissed the item while ship ran. The line says what had been published. A branch pushed with no pull request stays on the origin, and ship keeps reporting it. To drop it, delete the origin branch with `git -C <your checkout> push origin --delete <branch>`, then follow [the repair below](#repairing-published-branch-has-no-pr). |
 | `N repo(s) skipped — see ...` | `logs/worker.log` says why: no readable origin, git identity not set in the repo, or a failed clone. |
-| `worker running (pid N); try again later ...`, exit 3 | A review is running. Wait for it. If it never ends, look for processes the review started. |
+| `A review started at ... is running. Try again when it ends; run improve to see it.`, exit 3 (`improve review` and `improve ship`) | A review, ship or sweep holds the run lock. Wait for it. With `A process started by the agent may still hold the lock.` or `A process started by an earlier run still holds the run lock.`, a process the review started is still running: find it and stop it. |
 | `cannot run branch tests in a sandbox: ...`, exit 2 | The sandbox can't run the interpreter or `git`. Install them where the sandbox can see them; on Linux, not in your home. |
 | `cannot ship: the marketplace checkout ... is not on branch main`, `has uncommitted changes`, or `has unpushed commits` | Put the marketplace checkout on a clean `main` that matches the origin. |
 | `failed: ... tests failed ...` | The branch's tests fail in the sandbox. Fix the branch, or discard it. |
@@ -982,7 +1022,7 @@ Don't remove the entry while the branch is on the origin or has a pull request. 
 To go back to 0.2.81:
 
 1. With the new version still installed, run `improve` once. It sweeps the quarantine refs of dismissed fixes. 0.2.81 knows nothing of dismissals, so a ref left behind would look like a fix ready to ship.
-2. Install plugin 0.2.81 and restart your Claude Code sessions. Its `improve` reads `repos` and `marketplace` from `config.toml` and ignores the `[repo]` tables, `installed_at` and the new state files (`state.json`, `status.json`, `state.lock`, `scan.json` and `claude_config_dir`). Quarantine refs, `published.json`, `notes.jsonl` and the queue work as before.
+2. Install plugin 0.2.81 and restart your Claude Code sessions. Its `improve` reads `repos` and `marketplace` from `config.toml` and ignores the `[repo]` tables, `installed_at` and the new state files (`state.json`, `status.json`, `state.lock`, `scan.json`, `claude_config_dir`, `claude_dir` and `active_run.json`). Quarantine refs, `published.json`, `notes.jsonl` and the queue work as before.
 3. If you run 0.2.81's installer again, it rewrites `config.toml` from scratch, dropping every key it doesn't know, including a `model` line.
 
 0.2.81 and the versions before 0.3.3 merge more kinds of fixes by themselves than the allowed kinds do, so a fix that waits for you now can merge on its own after a rollback to any of them. You lose the item list, your dismissals and replies, and the `[repo]` settings. Upgrading again migrates from what remains: one item for each prepared fix still in your checkouts.

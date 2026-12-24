@@ -135,16 +135,16 @@ def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> s
 
     The fetch doesn't check the objects it receives: in a partial clone that check fails and the fix is lost (R1-72).
     It says so itself, so the user's `fetch.fsckObjects` or `transfer.fsckObjects` can't turn the check on (R1-77).
-    The agent controls the clone's files, and a FIFO in place of one would make git wait for ever, so the fetch runs
-    in a process group of its own with a time limit, and nothing it started survives it (R1-60). Raises
-    ImportTimedOut when the limit passes.
+    It fetches no submodule and no bundle (R3-21's rule 2). The agent controls the clone's files, and a FIFO in place
+    of one would make git wait for ever, so the fetch runs in a process group of its own with a time limit, and
+    nothing it started survives it (R1-60). Raises ImportTimedOut when the limit passes.
     """
     refspec = f"+refs/heads/{common.LOOP_BRANCH_PREFIX}{suffix}:{STAGING}/{run_id}/{key}/{suffix}"
     seconds = import_seconds()
     try:
         result = common.git_within(
-            repo_path, *NO_OBJECT_CHECKS, "fetch", "--quiet", "--no-tags", f"--upload-pack={UPLOAD_PACK}", str(clone),
-            refspec, seconds=seconds)
+            repo_path, *NO_OBJECT_CHECKS, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-tags",
+            "--no-recurse-submodules", f"--upload-pack={UPLOAD_PACK}", str(clone), refspec, seconds=seconds)
     except subprocess.TimeoutExpired as error:
         raise ImportTimedOut(f"reading {clone} took more than {seconds} seconds") from error
     return None if result.returncode == 0 else result.stderr.strip() or "git fetch failed"

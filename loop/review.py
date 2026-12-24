@@ -355,8 +355,10 @@ def run_transactions(state: Path, commands: dict[str, tuple[Repo, list[str]]]) -
 
 
 def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session: SessionInfo,
-                   inspected: dict[tuple[str, str], Inspected], tests: dict | None, imported: set[str]) -> None:
+                   inspected: dict[tuple[str, str], Inspected], tests: dict | None, imported: set[str]) -> list[int]:
+    """Apply each finding. Return the ids of the items it created or joined, in order, each once."""
     entries = common.published_state(loaded.state)
+    touched = []
     for entry in resolved:
         ref_done = entry.repo is not None and entry.repo.key in imported
         branch = entry.branch if ref_done else None
@@ -365,10 +367,13 @@ def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session:
         change = new_change_for(branch, found, tests)
         if target is not None:
             join_target(target, session)
+            touched.append(target["id"])
         if target is not None and change is not None and not target.get("change"):
             attach(target, change, found.check)
         elif target is None or change is not None:
-            add_item(loaded.document, entry, session, change, found.check if found else None, target or related)
+            touched.append(add_item(loaded.document, entry, session, change, found.check if found else None,
+                                    target or related)["id"])
+    return list(dict.fromkeys(touched))
 
 
 def joined_target(entry: Resolved, entries: dict | None) -> tuple[dict | None, dict | None]:
@@ -413,7 +418,7 @@ def attach(target: dict, change: dict, check: dict | None) -> None:
 
 
 def add_item(document: dict, entry: Resolved, session: SessionInfo, change: dict | None, check: dict | None,
-             related: dict | None) -> None:
+             related: dict | None) -> dict:
     finding = entry.finding
     question = None
     if finding.question:
@@ -426,10 +431,11 @@ def add_item(document: dict, entry: Resolved, session: SessionInfo, change: dict
         loop_state.set_state(item, "waiting", "ready-to-ship")
         if check is not None:
             loop_state.apply_check(item, check, False)
+    return item
 
 
-def apply_note(state_dir: Path, note: dict, session: SessionInfo, staged: dict[str, dict[str, str]]) -> None:
-    """Apply a note by the rules of the design's 6.5.
+def apply_note(state_dir: Path, note: dict, session: SessionInfo, staged: dict[str, dict[str, str]]) -> list[int]:
+    """Apply a note by the rules of the design's 6.5. Return the ids of the items it created or joined.
 
     Outside the state lock the candidate branches are checked and dated. Inside one hold of it, state is loaded and
     reconciled, each finding is resolved, the refs change in one transaction per repo, and the items follow. Raises
@@ -444,14 +450,14 @@ def apply_note(state_dir: Path, note: dict, session: SessionInfo, staged: dict[s
     with loop_state.transaction(state_dir) as loaded:
         published_readable = reconcile.apply(loaded)
         if not findings:
-            return
+            return []
         if not published_readable:
             raise loop_state.StateFileError(f"{state_dir / 'published.json'} does not parse; fix or move it away")
         repos = loop_config.repos(loaded.settings)
         accepted = accepted_branches(repos, candidates, common.published_state(state_dir) or {})
         resolved = resolve(loaded.document, findings, repos, accepted)
         imported = run_transactions(state_dir, ref_commands(resolved, candidates))
-        apply_resolved(loaded, resolved, session, inspected, tests, imported)
+        return apply_resolved(loaded, resolved, session, inspected, tests, imported)
 
 
 def readable_document(state_dir: Path) -> dict | None:

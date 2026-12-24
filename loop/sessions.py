@@ -19,6 +19,7 @@ from loop.transcripts import (
 
 RECENT_SECONDS = 7 * 24 * 3600
 SESSION_FILE = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\.jsonl")
+MAX_CANDIDATES = 1000
 CACHE_SCHEMA = 1
 CACHE_NAME = "scan.json"
 
@@ -140,19 +141,9 @@ def read_transcript(candidate: Candidate, cache: dict) -> tuple[Scan, dict]:
 
 
 def claude_directory(state: Path) -> Path:
-    """Return the directory that holds `projects/`: the `claude_config_dir` file's value, `$CLAUDE_CONFIG_DIR` when the
-    file doesn't exist, else `~/.claude` (R2-4). An empty file means `~/.claude`, and so does one that isn't a single
-    absolute path."""
-    content = read_regular_file(state / "claude_config_dir")
-    if content is None:
-        return directory_named(os.environ.get("CLAUDE_CONFIG_DIR", ""))
-    return directory_named(content.decode("utf-8", "replace").removesuffix("\n"))
-
-
-def directory_named(text: str) -> Path:
-    if os.path.isabs(text) and "\n" not in text and "\0" not in text:
-        return Path(text)
-    return Path(os.environ.get("HOME") or Path.home()) / ".claude"
+    """Return the directory that holds `projects/`: the one `install.py` recorded in `claude_dir`, else `~/.claude`.
+    `$CLAUDE_CONFIG_DIR` and `claude_config_dir` decide nothing, because a repo's settings might set them (R3-6)."""
+    return common.recorded_claude_directory(state) or common.home_claude_directory()
 
 
 def activity_of(transcript: os.stat_result, project: str, name: str) -> float:

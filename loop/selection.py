@@ -5,9 +5,11 @@
 table. It reads state and writes nothing but `scan.json`: no lock, no migration, no worker.
 """
 
+from collections import Counter
 from datetime import datetime
 import os
 from pathlib import Path
+import time
 from typing import NamedTuple
 
 from loop import common, config as loop_config, sessions, sessiongit, state as loop_state, transcripts
@@ -25,6 +27,7 @@ NOTHING_NEW = "skipped: nothing new since its review"
 NO_REPO = "skipped: no git repo found in its folders"
 NO_COMMITS = "skipped: no commits by you or the model since it started"
 NOT_CONFIGURED = "skipped: no configured repo involved"
+UNREAD_REASON = ": a run reads the 1,000 most recently active within 10 minutes."
 SCAN_NOTES = (("more_folders", f"only the first {transcripts.MAX_FOLDERS} folders were read"),
               ("more_shas", f"only the first {transcripts.MAX_SHAS:,} commit shas were read"),
               ("more_post_mortems", f"only the first {transcripts.MAX_POST_MORTEMS} post-mortems are listed"),
@@ -32,9 +35,28 @@ SCAN_NOTES = (("more_folders", f"only the first {transcripts.MAX_FOLDERS} folder
               ("long_lines", "a line over 16 MiB was skipped"))
 
 
+class Work(NamedTuple):
+    """What a review of a session needs: where its transcript is, its first folder, its `mode` (`review` or
+    `follow-up`, None for a session that wouldn't be reviewed), the window's commits ({sha, repo, by, subject, at}),
+    the time of its last line of work, its notes in file order, how many reviews failed since the last that didn't, the
+    lines of its post-mortems and the [first, last] lines of its discussions, which the review leaves out."""
+
+    session_id: str
+    path: str
+    folder: str
+    mode: str | None
+    commits: list
+    last_work: str
+    notes: list
+    failures: int
+    post_mortems: list
+    exclude: list
+
+
 class Row(NamedTuple):
-    """One listed session. `repos` holds (name, by the model, by you, by others) for each repo with commits in the
-    window, `left_out` the [first, last] lines of each discussion, and `notes` what a limit or git left out."""
+    """One listed session. `repos` holds (name, by the model, by you, by others, by other sessions) for each repo with
+    commits in the window, `left_out` the [first, last] lines of each discussion, and `notes` what a limit or git left
+    out."""
 
     short_id: str
     project: str
@@ -44,17 +66,29 @@ class Row(NamedTuple):
     post_mortems: list
     left_out: list
     notes: list
+    work: Work | None = None
 
 
 class Selection(NamedTuple):
     """What a dry run found: its rows (newest first), what couldn't be read ((name, reason) pairs), the counts of
-    older sessions and of the loop's own runs, and why scan.json wasn't saved ("" when it was)."""
+    older sessions, of the loop's own runs and of those a limit left unread, and why scan.json wasn't saved ("" when
+    it was)."""
 
     rows: list
     unreadable: list
     idle: int
     loop_runs: int
     cache_problem: str
+    unread: int = 0
+
+
+class SessionRefused(Exception):
+    """A session named to `review` can't be reviewed; the message is what `improve` prints after `improve: `, and `code`
+    is its exit status."""
+
+    def __init__(self, message: str, code: int = 2):
+        super().__init__(message)
+        self.code = code
 
 
 class Seen(NamedTuple):
@@ -71,6 +105,7 @@ class Session(NamedTuple):
     hung: list
     failed: list
     start: float
+    late: list
 
 
 class Review(NamedTuple):
@@ -155,18 +190,33 @@ def by_length(shas: list) -> dict:
     return groups
 
 
-def attribute(commit: sessiongit.Commit, session_id: str, printed: dict, email: str | None) -> str:
-    """Return `model`, `user` or `other` (7.4, in this order). The model commits under the user's own address, so what
-    shows it comes first. A sha is only compared with the shas the transcript printed, which may be abbreviated."""
-    is_printed = any(commit.sha[:length] in group for length, group in printed.items())
-    if commit.claude or session_id.lower() in commit.sessions or is_printed:
+def is_printed(commit: sessiongit.Commit, printed: dict) -> bool:
+    """A sha is only compared with the shas a transcript printed, which may be abbreviated."""
+    return any(commit.sha[:length] in group for length, group in printed.items())
+
+
+def attribute(commit: sessiongit.Commit, session_id: str, printed: dict, email: str | None, elsewhere: dict,
+              others: set) -> str:
+    """Return `model`, `user`, `other` or `another-session` (7.4, R3-3, in this order). The model commits under the
+    user's own address, so what shows it comes first, and what ties a commit to a transcript read in this run before
+    the rest. `printed` and `elsewhere` group by length the shas this session's transcript and the other transcripts
+    printed; `others` holds those transcripts' ids in lower case."""
+    if session_id.lower() in commit.sessions:
+        return "model"
+    if any(name in others for name in commit.sessions):
+        return "another-session"
+    if is_printed(commit, printed):
+        return "model"
+    if is_printed(commit, elsewhere):
+        return "another-session"
+    if commit.claude:
         return "model"
     return "user" if email and commit.email == email else "other"
 
 
 def counts(pairs: list) -> tuple:
-    """Return how many of the (commit, by) pairs are the model's, the user's and other people's."""
-    return tuple(sum(1 for _, by in pairs if by == kind) for kind in ("model", "user", "other"))
+    """Return how many of the (commit, by) pairs are the model's, the user's, other people's and other sessions'."""
+    return tuple(sum(1 for _, by in pairs if by == kind) for kind in ("model", "user", "other", "another-session"))
 
 
 class Selector:
@@ -176,29 +226,65 @@ class Selector:
         self.state, self.now = state, now
         self.installed = installed_at(settings)
         self.configured = loop_config.repos(settings)
-        self.git = Git(common.seconds_from_environment("IMPROVEMENT_LOOP_SCAN_TIMEOUT", DEFAULT_SCAN_SECONDS))
+        budget = common.seconds_from_environment("IMPROVEMENT_LOOP_SELECT_TIMEOUT", sessiongit.SELECTION_SECONDS)
+        self.deadline = time.monotonic() + budget
+        self.git = Git(common.seconds_from_environment("IMPROVEMENT_LOOP_SCAN_TIMEOUT", DEFAULT_SCAN_SECONDS),
+                       self.deadline)
+        self.printed, self.printed_by = {}, Counter()  # The shas each transcript read printed, and how many did.
         self.notes = read_notes(state)
         self.own_directories = [str(each) for each in common.both_forms(state)]
         self.keys, self.plugin, self.unidentified = None, None, []
 
     # Reading transcripts
 
-    def read(self, discovery: sessions.Discovery, cache: dict) -> tuple[list, list, dict, int]:
-        """Read each candidate. Return the sessions to judge, the unreadable ones, the new cache entries, and the number
-        of the loop's own runs."""
+    def find(self, candidates: list, argument: str) -> sessions.Candidate:
+        """Return the candidate a session argument names: the whole id, or its first 8 characters, in any case."""
+        wanted = argument.lower()
+        found = [each for each in candidates if each.session_id.lower() == wanted] or sorted(
+            (each for each in candidates if each.session_id.lower().startswith(wanted)),
+            key=lambda each: -each.activity)
+        if not found:
+            raise SessionRefused(f"no session {argument} was active in the last seven days")
+        if len({each.session_id.lower() for each in found}) > 1:
+            raise SessionRefused(f"{argument} matches more than one session; give the whole id")
+        return found[0]
+
+    def read(self, discovery: sessions.Discovery, cache: dict, named: sessions.Candidate | None) -> tuple:
+        """Read the named candidate, outside the limits, then the most recently active others: at most
+        `sessions.MAX_CANDIDATES` of them while the selection's time lasts. Return the sessions to judge, the unreadable
+        ones, the new cache entries, the number of the loop's own runs and the number of candidates left unread."""
+        others = sorted((each for each in discovery.candidates if each is not named),
+                        key=lambda each: (-each.activity, each.session_id))
+        reading = [*([named] if named else []), *others[:sessions.MAX_CANDIDATES]]
         seen, unreadable, entries, loop_runs = [], list(discovery.unreadable), {}, 0
-        for candidate in discovery.candidates:
+        unread = len(others) - (len(reading) - (1 if named else 0))
+        for position, candidate in enumerate(reading):
+            if candidate is not named and time.monotonic() > self.deadline:
+                unread += len(reading) - position
+                break
             try:
                 scan, entry = sessions.read_transcript(candidate, cache)
             except transcripts.Unreadable as error:
+                if candidate is named:
+                    raise SessionRefused(f"can't read session {candidate.session_id[:8]}: {error}", 1) from None
                 unreadable.append((candidate.session_id[:8], str(error)))
                 continue
             entries[candidate.path] = entry
+            self.printed[candidate.session_id.lower()] = scan.shas
+            self.printed_by.update(set(scan.shas))
             if scan.folders and is_in(scan.folders[0], self.own_directories):
+                if candidate is named:
+                    raise SessionRefused(f"session {candidate.session_id[:8]} is one of the loop's own runs")
                 loop_runs += 1
             else:
                 seen.append(Seen(candidate, scan))
-        return seen, unreadable, entries, loop_runs
+        return seen, unreadable, entries, loop_runs, unread
+
+    def elsewhere(self, session_id: str, scan: transcripts.Scan) -> tuple[dict, set]:
+        """Return the shas the other transcripts read printed, by length, and their ids in lower case."""
+        mine = set(scan.shas)
+        printed = [sha for sha, count in self.printed_by.items() if count > (sha in mine)]
+        return by_length(printed), set(self.printed) - {session_id.lower()}
 
     # Repos
 
@@ -206,10 +292,12 @@ class Selector:
         """Find the repos a session's folders are in, in the order they first appear, and widen each repo's window to
         this session's start. A folder that is gone or in no repo gives none (R2-10)."""
         start = max(transcripts.parse_time(seen.scan.first), 0.0)
-        repos, hung, failed = [], [], []
+        repos, hung, failed, late = [], [], [], []
         for folder in seen.scan.folders:
             found = self.git.repo_at(folder)
-            if isinstance(found, Hung) and found.name not in hung:
+            if isinstance(found, Hung) and found.late and found.name not in late:
+                late.append(found.name)
+            elif isinstance(found, Hung) and not found.late and found.name not in hung:
                 hung.append(found.name)
             elif isinstance(found, Failed) and found.name not in failed:
                 failed.append(found.name)
@@ -217,7 +305,7 @@ class Selector:
                 repos.append(found)
         for repo in repos:
             repo.since = start if repo.since is None else min(repo.since, start)
-        return Session(seen, repos, hung, failed, start)
+        return Session(seen, repos, hung, failed, start, late)
 
     def configured_repos(self) -> dict:
         """Return {repo: key} for the configured repos git could identify, the first key when two paths are one repo."""
@@ -242,39 +330,51 @@ class Selector:
 
     # Judging
 
-    def judge(self, session: Session) -> Row:
-        seen, now = session.seen, self.now
+    def judge(self, session: Session, named: bool = False) -> Row:
+        """Judge a session. A named one (`review <session>`) skips rules 3 and 4 of 7.2, and the failures rule."""
+        seen = session.seen
+        session_id = seen.candidate.session_id
         printed = by_length(seen.scan.shas)
-        labelled = {repo: self.labelled(repo, session, printed) for repo in session.repos}
-        review = review_of(self.notes.get(seen.candidate.session_id, []))
+        evidence = self.elsewhere(session_id, seen.scan)
+        labelled = {repo: self.labelled(repo, session, printed, evidence) for repo in session.repos}
+        notes = self.notes.get(session_id, [])
+        review = review_of(notes)
         lines = [(self.label_of(repo), *counts(pairs)) for repo, pairs in labelled.items() if pairs]
         checked = []  # The repos whose changed files the verdict asked for.
-        verdict = self.verdict(session, review, labelled, checked)
-        return Row(seen.candidate.session_id[:8], self.project_of(session), seen.candidate.activity, verdict, lines,
-                   seen.scan.post_mortems, seen.scan.discussions, self.notes_of(session, labelled, checked))
+        verdict = self.verdict(session, review, labelled, checked, named)
+        mode = "follow-up" if verdict.startswith(FOLLOW_UP) else "review" if verdict.startswith(WOULD_REVIEW) else None
+        commits = [{"sha": commit.sha, "repo": self.key_of(repo) or repo.top, "by": by, "subject": commit.subject,
+                    "at": commit.authored} for repo, pairs in labelled.items() for commit, by in pairs]
+        folder = seen.scan.folders[0] if seen.scan.folders else ""
+        work = Work(session_id, seen.candidate.path, folder, mode, commits, seen.scan.last_work, notes,
+                    review.failures, seen.scan.post_mortems, seen.scan.discussions)
+        return Row(session_id[:8], self.project_of(session), seen.candidate.activity, verdict, lines,
+                   seen.scan.post_mortems, seen.scan.discussions, self.notes_of(session, labelled, checked), work)
 
-    def labelled(self, repo: Repo, session: Session, printed: dict) -> list:
+    def labelled(self, repo: Repo, session: Session, printed: dict, evidence: tuple) -> list:
         """Return [(commit, by)] for the commits whose author date is from the session's start until now (R2-12)."""
         history = repo.history()
         email = repo.user_email() if history.commits else None
         session_id = session.seen.candidate.session_id
-        return [(commit, attribute(commit, session_id, printed, email)) for commit in history.commits
+        return [(commit, attribute(commit, session_id, printed, email, *evidence)) for commit in history.commits
                 if session.start <= commit.authored <= self.now]
 
-    def verdict(self, session: Session, review: Review, labelled: dict, checked: list) -> str:
+    def verdict(self, session: Session, review: Review, labelled: dict, checked: list, named: bool) -> str:
         candidate = session.seen.candidate
         if candidate.activity < self.installed:
             return BEFORE_INSTALL
-        if review.failures >= 2:
+        if review.failures >= 2 and not named:
             return TWICE_FAILED
         never_reviewed = review.last is None
         new_work = never_reviewed or self.has_new_work(session.seen.scan, review.last)
         follow_up = not new_work and self.follow_up_due(review, labelled, checked)
         if not new_work and not follow_up:
             return NOTHING_NEW
+        if named:
+            return FOLLOW_UP if follow_up else WOULD_REVIEW
         if not session.repos:
             return NO_REPO
-        counted = [repo for repo, pairs in labelled.items() if any(by != "other" for _, by in pairs)]
+        counted = [repo for repo, pairs in labelled.items() if any(by in ("model", "user") for _, by in pairs)]
         if never_reviewed and not counted:
             return NO_COMMITS
         if not self.is_configured_work(counted if never_reviewed else session.repos):
@@ -331,6 +431,8 @@ class Selector:
         """Say that a configured repo wasn't identified, so a repo shown as not configured may be one of its checkouts
         (R2-22)."""
         tail = ", so a repo of this session that isn't known to be configured may be it"
+        if isinstance(found, Hung) and found.late:
+            return f"the selection ran out of time before the configured repo {key} was read{tail}"
         if isinstance(found, Hung):
             return f"git didn't answer in {self.git.seconds} seconds in the configured repo {key}{tail}"
         return f"git couldn't say which repo the configured repo {key} is in{tail}"
@@ -343,31 +445,42 @@ class Selector:
         notes += [f"git didn't answer in {seconds} seconds in {name}; its commits weren't read"
                   for name in session.hung]
         notes += [f"git couldn't say which repo {name} is in; its commits weren't read" for name in session.failed]
+        notes += [f"the selection ran out of time before {name} was read; its commits weren't read"
+                  for name in session.late]
         if any(self.key_of(repo) is None for repo in session.repos):
             notes += [self.unidentified_note(key, found) for key, found in self.unidentified]
         for repo in session.repos:
             history = repo.history()
-            if history.problem:
+            if repo.late:
+                notes.append(f"the selection ran out of time before {repo.name} was read; its commits weren't read")
+            elif history.problem:
                 notes.append(f"{history.problem} for {repo.name}; its commits weren't read")
             elif history.more:
                 notes.append(f"only the newest {COMMIT_LIMIT:,} commits of {repo.name} were read")
-            if repo.email_problem and any(by != "model" for _, by in labelled[repo]):
+            if repo.email_problem and not repo.late and any(by != "model" for _, by in labelled[repo]):
                 notes.append(f"{repo.email_problem} for {repo.name}; user.email wasn't read, so your commits there "
                              "are listed as others'")
-            if repo in checked and repo.changes_problem:
+            if repo in checked and repo.changes_problem and not repo.late:
                 notes.append(f"{repo.changes_problem} for {repo.name}; the files its commits changed weren't read, "
                              "so a follow-up wasn't checked")
         return notes
 
 
-def select(state: Path, settings: dict, now: float) -> Selection:
-    """Return what `improve review --dry-run` lists. Raises ConfigError without a usable `installed_at`. Writes only
-    scan.json, and says in `cache_problem` when it couldn't."""
+def select(state: Path, settings: dict, now: float, only: str | None = None) -> Selection:
+    """Return what `improve review --dry-run` lists, with each session's work. Raises ConfigError without a usable
+    `installed_at`. Writes only scan.json, and says in `cache_problem` when it couldn't.
+
+    With `only`, a session argument (the whole id or its first 8 characters), only that session is judged, by
+    `review <session>`'s rules, and it is read outside the limits. Raises SessionRefused when it can't be reviewed."""
     selector = Selector(state, settings, now)
     discovery = sessions.discover(sessions.claude_directory(state), now)
+    named = selector.find(discovery.candidates, only) if only else None
     cache = sessions.load_cache(state)
-    seen, unreadable, entries, loop_runs = selector.read(discovery, cache)
+    seen, unreadable, entries, loop_runs, unread = selector.read(discovery, cache, named)
     problem = sessions.save_cache(state, entries, cache) or ""
-    resolved = [selector.resolve(each) for each in seen]
-    rows = sorted((selector.judge(each) for each in resolved), key=lambda row: (-row.activity, row.short_id))
-    return Selection(rows, unreadable, discovery.idle, loop_runs, problem)
+    if named and named.activity < selector.installed:
+        raise SessionRefused(f"session {named.session_id[:8]} was last active before the loop was installed")
+    resolved = [selector.resolve(each) for each in seen if named is None or each.candidate is named]
+    rows = sorted((selector.judge(each, named is not None) for each in resolved),
+                  key=lambda row: (-row.activity, row.short_id))
+    return Selection(rows, unreadable, discovery.idle, loop_runs, problem, unread)

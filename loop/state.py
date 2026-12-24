@@ -18,8 +18,10 @@ import os
 from pathlib import Path
 import re
 import secrets
+import time
 
-from loop import common, config as loop_config
+from loop import common, config as loop_config, sessions
+from loop.transcripts import read_regular_file
 
 SCHEMA = 1
 NEWER_MESSAGE = "the loop was updated by a newer plugin version; run improve from a session started after the update"
@@ -31,6 +33,7 @@ BLOCKING_STATUSES = ("privacy", "ci-config")
 # The check statuses, and item reasons, that hold a change back from merging by itself.
 MERGE_CODES = ("protected-path", "outside-allowlist")
 FINISHED_DAYS = 7
+FAILED_RUN_SECONDS = 24 * 3600
 MAX_REPLY_CHARACTERS = 2000
 SAFE_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
 SAFE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -509,14 +512,40 @@ def without_generation(document: dict) -> dict:
     return {name: value for name, value in document.items() if name != "generation"}
 
 
+def failed_runs(notes: list[dict], now: float) -> int:
+    """Count the notes that are `failed` or have `unapplied` and whose `at` is in the 24 hours before `now` (R3-32)."""
+    count = 0
+    for note in notes:
+        stamp = note_time(note)
+        if stamp is not None and now - stamp.timestamp() <= FAILED_RUN_SECONDS and (
+                note.get("verdict") == "failed" or "unapplied" in note):
+            count += 1
+    return count
+
+
+def claude_dir_mismatch(state: Path) -> tuple[Path, Path] | None:
+    """Return the directory a session reported in claude_config_dir and the one the loop reads, when they differ
+    after realpath (R3-7). A value that isn't one absolute path, and a missing file, are compared with nothing."""
+    content = read_regular_file(state / "claude_config_dir")
+    if content is None:
+        return None
+    text = content.decode("utf-8", "replace").removesuffix("\n")
+    if text and not common.is_one_absolute_path(text):
+        return None
+    seen, directory = Path(text) if text else common.home_claude_directory(), sessions.claude_directory(state)
+    return None if os.path.realpath(seen) == os.path.realpath(directory) else (seen, directory)
+
+
 def status_document(loaded: Loaded) -> dict:
     state, document = loaded.state, loaded.document
     messages = ["repo-unreadable"] if loaded.unreadable else []
+    if claude_dir_mismatch(state):
+        messages.append("claude-dir-mismatch")
     return {
         "schema": 1, "generation": 0, "paused": False, "running": running_status(state),
         "items": [status_item(item) for item in all_items(document) if is_listed(item)], "upgrades": [],
         "finished": finished_sessions(state, document),
-        "warnings": {"unreadable_sessions": 0, "failed_runs": common.failed_run_count(state),
+        "warnings": {"unreadable_sessions": 0, "failed_runs": failed_runs(common_notes(state), time.time()),
                      "skipped_repos": common.skipped_count(state), "messages": messages},
     }
 

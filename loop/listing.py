@@ -5,12 +5,14 @@ bidirectional character reaches the terminal. Nothing here reads or writes state
 """
 
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 
 from loop import common, selection, state as loop_state
 
 INDENT = "    "
-DRY_RUN_HEADER = "Dry run: nothing is reviewed. Reviews still start when a session ends."
+DRY_RUN_HEADER = ("Dry run: nothing is reviewed. Run improve review to review these now; a session is also reviewed "
+                  "when it ends.")
 NOTHING_LISTED = "No sessions were active in the last seven days."
 STARTERS = {"timer": "the timer", "session-end": "a session that ended", "user": "you"}
 
@@ -41,12 +43,47 @@ def running_line(running: dict | None) -> list[str]:
             "is running."]
 
 
+STRAY_HOLDER = "A process started by an earlier run still holds the run lock. Try again when it ends."
+
+
+def process_runs(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def held_text(state: Path) -> str:
+    """Say who holds the run lock (R3-13, 6.8), from the file's last content, read without the flock. A holder that
+    ended normally emptied the file, so an empty or unreadable one means a process an earlier run started still holds
+    the lock."""
+    holder = common.read_lock_holder(state)
+    if holder is None:
+        return STRAY_HOLDER
+    started = datetime.fromisoformat(holder["started_at"])
+    started = (started if started.tzinfo else started.replace(tzinfo=timezone.utc)).astimezone()
+    when = started.strftime("%H:%M" if started.date() == datetime.now().astimezone().date() else "%Y-%m-%d %H:%M")
+    text = (f"A {holder['what']} started at {when} by {STARTERS[holder['started_by']]} is running. "
+            "Try again when it ends; run improve to see it.")
+    return text if process_runs(holder["pid"]) else f"{text} A process started by the agent may still hold the lock."
+
+
 def warning_lines(state: Path, warnings: dict) -> list[str]:
     lines = []
     if warnings["failed_runs"] > 0:
         lines.append(clean(common.failed_runs_message(state, warnings["failed_runs"])))
     if warnings["skipped_repos"] > 0:
         lines.append(clean(common.skipped_message(state, warnings["skipped_repos"])))
+    mismatch = loop_state.claude_dir_mismatch(state) if "claude-dir-mismatch" in warnings["messages"] else None
+    if mismatch:
+        seen, directory = clean(mismatch[0]), clean(mismatch[1])
+        lines.append(f"A Claude Code session used {seen}, but the loop reads sessions from {directory}. If {seen} is "
+                     "where your sessions are, rerun install.py with CLAUDE_CONFIG_DIR set to it.")
     return lines
 
 
@@ -184,8 +221,11 @@ def activity_text(seconds: float) -> str:
 def row_lines(row: selection.Row) -> list[str]:
     """Return the lines of one listed session (R2-15): the row, then what it did and what was left out."""
     lines = [f"{row.short_id}  {one_line(row.project) or 'unknown'}  {activity_text(row.activity)}  {row.verdict}"]
-    for name, model, user, other in row.repos:
-        lines.append(f"{INDENT}{one_line(name)}: {model} by the model, {user} by you, {other} by others")
+    for name, model, user, other, another in row.repos:
+        counts = f"{model} by the model, {user} by you, {other} by others"
+        if another:
+            counts += ", 1 by another session" if another == 1 else f", {another} by other sessions"
+        lines.append(f"{INDENT}{one_line(name)}: {counts}")
     if row.post_mortems:
         label = "line" if len(row.post_mortems) == 1 else "lines"
         lines.append(f"{INDENT}post-mortem: {label} {', '.join(str(number) for number in row.post_mortems)}")
@@ -206,6 +246,12 @@ def count_lines(idle: int, loop_runs: int) -> list[str]:
     return lines
 
 
+def unread_line(unread: int) -> str:
+    """Say how many sessions a limit left unread (R3-21)."""
+    return (f"{unread} sessions active in the last seven days weren't read{selection.UNREAD_REASON}" if unread != 1
+            else f"1 session active in the last seven days wasn't read{selection.UNREAD_REASON}")
+
+
 def dry_run(found: selection.Selection) -> str:
     """Return the text of `improve review --dry-run`: the sessions newest first, the ones that can't be read, and the
     counts of those left out. Blocks are separated by a blank line."""
@@ -216,4 +262,5 @@ def dry_run(found: selection.Selection) -> str:
     blocks = blocks or [[NOTHING_LISTED]]
     counts = count_lines(found.idle, found.loop_runs)
     blocks += [counts] if counts else []
+    blocks += [[unread_line(found.unread)]] if found.unread else []
     return DRY_RUN_HEADER + "\n\n" + "\n\n".join("\n".join(block) for block in blocks) + "\n"

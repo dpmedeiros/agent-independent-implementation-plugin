@@ -106,6 +106,7 @@ def run(stream, state: Path) -> None:
     sys.path.insert(0, str(PLUGIN_ROOT))
     from loop import common
 
+    common.drop_git_variables()
     if common.load_config() is None:
         return
     payload = read_payload(stream, common)

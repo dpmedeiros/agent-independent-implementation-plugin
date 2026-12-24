@@ -44,7 +44,7 @@ import tempfile  # noqa: E402
 from typing import Collection, Mapping, NamedTuple  # noqa: E402
 
 from loop import (  # noqa: E402
-    commands, common, config as loop_config, listing, reconcile, shiplog, state as loop_state,
+    commands, common, config as loop_config, listing, reconcile, runner, shiplog, state as loop_state,
 )
 from loop.checks import (  # noqa: E402,F401
     ShipFailure, branch_status, changed_files, deny_regressions, merge_reason, privacy_hits, protected_paths,
@@ -237,7 +237,7 @@ def marketplace_problem(config: dict) -> str | None:
 
 
 def unpushed_commits_problem(path: Path) -> str | None:
-    fetched = common.git(path, "fetch", "--quiet", "origin")
+    fetched = common.git(path, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin")
     if fetched.returncode != 0:
         return f"git fetch origin failed in {path}: {fetched.stderr.strip()}"
     ahead = common.git_output(path, "rev-list", "--count", "refs/remotes/origin/main..refs/heads/main")
@@ -606,7 +606,8 @@ def run_test_command(wrapped: list[str], command: list[str], checkout: Path, env
 
 def prepare_branch(repo: Path, branch: str) -> str:
     """Rebase the branch, settle its version, check the manifests and run the tests. Return its version."""
-    run_step(repo, "fetch", "--quiet", "origin", failure="git fetch origin failed")
+    run_step(repo, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin",
+             failure="git fetch origin failed")
     with ship_worktree(repo, branch) as run:
         rebase_onto_origin_main(run.worktree)
         require_regular_manifests(run.worktree, "HEAD")
@@ -647,7 +648,8 @@ def import_and_prepare(repo: Path, branch: str, quarantined: str) -> tuple[str, 
         # A plain push fails rather than replace a same-named branch already on the origin. Every push in ship passes
         # --no-follow-tags, so push.followTags can't publish a tag that only exists locally.
         refspec = f"refs/heads/{branch}:refs/heads/{branch}"
-        run_step(repo, "push", "--quiet", "--no-follow-tags", "-u", "origin", refspec, failure="git push failed")
+        run_step(repo, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "-u", "origin", refspec,
+                 failure="git push failed")
     except Exception:
         abandon_branch(repo, branch)
         raise
@@ -726,8 +728,8 @@ def ship_to_marketplace(marketplace: Path, repo: Path, sha: str, version: str) -
 
     An entry whose sha already descends from the merge commit is left as it is and counts as bumped.
     """
-    run_step(marketplace, "pull", "--quiet", "--ff-only", "origin", "main",
-             failure="marketplace git pull --ff-only failed")
+    run_step(marketplace, *common.NO_BUNDLE_URI, "pull", "--quiet", "--ff-only", "--no-recurse-submodules", "origin",
+             "main", failure="marketplace git pull --ff-only failed")
     repo_url = run_step(repo, "remote", "get-url", "origin", failure="could not read the origin URL")
     target = common.normalize_repo_url(repo_url)
     document = json.loads((marketplace / MARKETPLACE_FILE).read_text(encoding="utf-8"))
@@ -735,7 +737,8 @@ def ship_to_marketplace(marketplace: Path, repo: Path, sha: str, version: str) -
     if not entries:
         return f"no marketplace entry matches {repo_url}; marketplace not bumped"
 
-    run_step(repo, "fetch", "--quiet", "origin", failure="git fetch origin failed")
+    run_step(repo, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin",
+             failure="git fetch origin failed")
     forward, included = split_by_ancestry(repo, entries, sha)
     notes = [f"marketplace already includes {sha[:12]} ({entry.get('name')})" for entry in included]
     names = bump_marketplace(marketplace, repo_url, sha, keep={entry["source"]["sha"] for entry in included})
@@ -759,7 +762,7 @@ def publish_marketplace(marketplace: Path, message: str) -> None:
     try:
         run_step(marketplace, "commit", "--quiet", "-m", message, "--", str(MARKETPLACE_FILE),
                  failure="marketplace commit failed")
-        run_step(marketplace, "push", "--quiet", "--no-follow-tags", "origin", "main",
+        run_step(marketplace, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "origin", "main",
                  failure="marketplace push failed")
     except ShipFailure:
         common.git(marketplace, "reset", "--quiet", "--hard", start)
@@ -768,7 +771,8 @@ def publish_marketplace(marketplace: Path, message: str) -> None:
 
 def delete_remote_branch(repo: Path, branch: str) -> str | None:
     """Delete the merged branch on the origin. Return a problem to report, or None."""
-    result = common.git(repo, "push", "--quiet", "--no-follow-tags", "origin", "--delete", branch)
+    result = common.git(repo, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "origin", "--delete",
+                        branch)
     if result.returncode != 0:
         return f"could not delete the origin branch: {result.stderr.strip()}"
     return None
@@ -937,7 +941,8 @@ def ship_published_without_pr(repo: Path, branch: str, marketplace: Path) -> Out
     """
     entry = published_entry(repo, branch)
     pushed = entry.get("pushed_sha")
-    run_step(repo, "fetch", "--quiet", "origin", failure="git fetch origin failed")
+    run_step(repo, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin",
+             failure="git fetch origin failed")
     on_origin = origin_branch_sha(repo, branch)
     if entry.get("pending") and on_origin is None:
         forget_published(repo, branch)
@@ -1019,20 +1024,11 @@ def ship_all(config: dict) -> int:
     return 0 if all(results) else 1
 
 
-def worker_running_message(state: Path) -> str:
-    """Name the pid the run lock's holder wrote, the agent's when it has one, when it can be read."""
-    holder = common.read_lock_holder(state)
-    pid = (holder.get("agent_pid") or holder["pid"]) if holder else None
-    # ship can't tell the agent from a descendant that kept the lock's descriptor, so the clause is always there.
-    return (f"worker running (pid {pid or 'unknown'}); try again later "
-            "(a process started by the agent may still hold the lock)")
-
-
 def ship(config: dict) -> int:
     """Ship every ready branch. Return 0 when each merged or was left for manual merge, else non-zero.
 
     The worker imports into the user repos' quarantine refs, so ship refuses while a review holds the run lock,
-    naming the pid in worker.lock, and holds the lock itself until it is done. A `cleanup` holding it is waited for
+    saying who holds it (R3-13), and holds the lock itself until it is done. A `cleanup` holding it is waited for
     up to five seconds. Ship sweeps the refs of dismissed items first and last, and once more after it lets go of the
     lock, in case a dismissal came in between (R1-33). Then it starts the worker for any session queued meanwhile.
     """
@@ -1048,7 +1044,7 @@ def ship(config: dict) -> int:
     state = common.state_dir()
     lock = common.acquire_worker_lock_after_cleanup(state, "ship", "user")
     if lock is None:
-        print(worker_running_message(state), file=sys.stderr)
+        print(listing.held_text(state), file=sys.stderr)
         return EXIT_WORKER_RUNNING
     try:
         reconcile.sweep(state)
@@ -1082,6 +1078,8 @@ def dispatch(request: cli.Request) -> int:
         return commands.list_items(state, request.as_json)
     if request.command == "dry-run":
         return commands.dry_run(state)
+    if request.command == "review":
+        return runner.review_command(state, request.session)
     if request.command == "show":
         return commands.show_item(state, request.number, request.as_json)
     if request.command == "dismiss":
@@ -1094,6 +1092,7 @@ def main(arguments: list[str]) -> int:
     code = cli.gate(arguments)
     if code is not None:
         return code
+    common.drop_git_variables()
     try:
         return dispatch(cli.parse(arguments))
     except READ_ERRORS as error:

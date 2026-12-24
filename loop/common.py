@@ -21,6 +21,7 @@ import tomllib
 from urllib.parse import urlsplit
 
 from loop import cli
+from loop.transcripts import read_regular_file
 
 LOOP_BRANCH_PREFIX = "auto-improve/"
 # The worker imports the agent's auto-improve/<suffix> branches into the user repo as
@@ -37,6 +38,7 @@ CREDENTIAL_VARIABLES = (
     "SSH_ASKPASS",
 )
 PRIVATE_FILE_MODE = 0o600
+SURROGATES = re.compile(r"[\ud800-\udfff]")
 # Run every git command with repo hooks and fsmonitor off, so a repo's configuration can't run a program.
 HARDENING = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
 # A no-push environment's git configuration: no credential helper or extra header, no signing, and every push URL
@@ -80,6 +82,25 @@ SANDBOX_CHECK_SECONDS = 30
 # The only host directories the Linux ship test sandbox shows, read-only.
 LINUX_SYSTEM_DIRECTORIES = ("/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt")
 GIT_CONFIG_VARIABLE = re.compile(r"GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)")
+# The only GIT_* variables a loop process keeps (R3-21's rule 1): git reads dozens, and a later version adds more.
+KEPT_GIT_VARIABLES = (
+    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT", "GIT_ASKPASS", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
+    "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+)
+# Variables that locate a repo, from `git rev-parse --local-env-vars`. Git sets them for its hooks, and an inherited
+# one would make every folder the same repo (R2-24).
+LOCATING_VARIABLES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE",
+    "GIT_REPLACE_REF_BASE",
+)
+GITHUB_FETCH_SECONDS = 300
+# R3-21's rule 2: no fetch or pull downloads a bundle URI, and none reaches a submodule's remote.
+NO_BUNDLE_URI = ("-c", "fetch.bundleURI=")
+CREDENTIAL_HELPERS = ("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
+LOG_ROTATION_BYTES = 1024 * 1024
+RUN_LOG_DAYS = 14
 # What json.loads raises for text that doesn't parse: a very deep nesting raises RecursionError, not ValueError, and a
 # reader of agent-written or hand-edited text must treat both as "doesn't parse".
 JSON_ERRORS = (ValueError, RecursionError)
@@ -285,8 +306,8 @@ def read_limited(process: subprocess.Popen, seconds: float, limit: int) -> tuple
 
 
 def git_within(repo: Path, *arguments: str, seconds: float, env: dict | None = None, text: bool = True,
-               max_output: int | None = None, memory: int | None = None,
-               drop: tuple = ()) -> subprocess.CompletedProcess:
+               max_output: int | None = None, memory: int | None = None, drop: tuple = (),
+               inherit: bool = True) -> subprocess.CompletedProcess:
     """Run git like `git`, in a process group of its own and for at most `seconds`, and return its output as text.
 
     Whatever the command started, such as the upload-pack of a local fetch, is killed when it ends, however it ends.
@@ -296,11 +317,12 @@ def git_within(repo: Path, *arguments: str, seconds: float, env: dict | None = N
 
     The rest is for a command on a repo nobody vouches for, and is off by default. `max_output` is the most bytes
     stdout and stderr may hold together; past it the group is killed and OutputTooLarge is raised. `memory` limits the
-    command's private writable memory in bytes, on Linux only. `drop` names inherited variables to leave out.
+    command's private writable memory in bytes, on Linux only. `drop` names inherited variables to leave out, and
+    with inherit=False `env` is the command's whole environment, as in git_raw.
     """
     process = subprocess.Popen(
         ["git", "-C", str(repo), *HARDENING, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, env=git_environment(env, drop=drop), start_new_session=True,
+        stderr=subprocess.PIPE, env=git_environment(env, inherit, drop), start_new_session=True,
         preexec_fn=limit_data_memory(memory) if memory and sys.platform.startswith("linux") else None,
     )
     try:
@@ -340,6 +362,91 @@ def seconds_from_environment(name: str, default: int) -> int:
     except ValueError:
         return default
     return seconds if seconds > 0 else default
+
+
+def drop_git_variables() -> None:
+    """Remove every GIT_* variable but KEPT_GIT_VARIABLES from this process's environment (R3-21's rule 1), so no
+    program the loop starts inherits one that points git at another repo or another configuration."""
+    for name in [name for name in os.environ if name.startswith("GIT_") and name not in KEPT_GIT_VARIABLES]:
+        del os.environ[name]
+
+
+def github_environment(base: Mapping[str, str]) -> dict[str, str]:
+    """Return a copy of base for a git command that reaches GitHub (R3-21): no global or system configuration, no
+    prompt, and none of the variables that ask for a password, add configuration or locate another repo."""
+    environment = {
+        name: value for name, value in base.items()
+        if name not in ("GIT_ASKPASS", "SSH_ASKPASS", *LOCATING_VARIABLES) and not GIT_CONFIG_VARIABLE.fullmatch(name)
+    }
+    environment.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0")
+    return environment
+
+
+def fetch_seconds() -> int:
+    return seconds_from_environment("IMPROVEMENT_LOOP_FETCH_SECONDS", GITHUB_FETCH_SECONDS)
+
+
+def github_git(repo: Path, *arguments: str, seconds: int = GITHUB_FETCH_SECONDS) -> subprocess.CompletedProcess:
+    """Run git in a repository against GitHub, with `gh`'s credentials and no other configuration than the repo's
+    own (R3-21), in a process group of its own. After `seconds` the group is killed and subprocess.TimeoutExpired is
+    raised. Returns the output as text."""
+    process = subprocess.Popen(
+        ["git", "-C", str(repo), *CREDENTIAL_HELPERS, *HARDENING, *arguments], stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=git_environment(github_environment(os.environ), False),
+        start_new_session=True,
+    )
+    try:
+        stdout, stderr = process.communicate(timeout=seconds)
+    finally:
+        kill_process_group(process)
+    return as_text(subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr))
+
+
+def fetch_prunes(checkout: Path) -> bool:
+    """Tell whether the user's own `git fetch origin` in the checkout would prune: `remote.origin.prune`, else
+    `fetch.prune`. Anything but `true`, an error included, doesn't."""
+    for key in ("remote.origin.prune", "fetch.prune"):
+        result = git(checkout, "config", "--type=bool", "--get", key)
+        if result.returncode != 1:
+            return result.returncode == 0 and result.stdout.strip() == "true"
+    return False
+
+
+def replace_surrogates(value: object) -> object:
+    """Return value with each lone surrogate in any string of it, dict keys included, replaced by U+FFFD (R3-22)."""
+    if isinstance(value, str):
+        return SURROGATES.sub("\ufffd", value)
+    if isinstance(value, list):
+        return [replace_surrogates(item) for item in value]
+    if isinstance(value, dict):
+        return {replace_surrogates(key): replace_surrogates(item) for key, item in value.items()}
+    return value
+
+
+def is_one_absolute_path(text: str) -> bool:
+    return os.path.isabs(text) and not any(character in text for character in "\n\r\0")
+
+
+def home_claude_directory() -> Path:
+    return Path(os.environ.get("HOME") or Path.home()) / ".claude"
+
+
+def recorded_claude_directory(state: Path) -> Path | None:
+    """Return the directory `install.py` recorded in `claude_dir`, or None when the file is missing, empty, or isn't
+    exactly one absolute path (R3-6)."""
+    content = read_regular_file(state / "claude_dir")
+    text = content.decode("utf-8", "replace").removesuffix("\n") if content is not None else ""
+    return Path(text) if is_one_absolute_path(text) else None
+
+
+def claude_environment(state: Path, base: Mapping[str, str]) -> dict[str, str]:
+    """Return a copy of base for a `claude` the loop starts: with `CLAUDE_CONFIG_DIR` the recorded directory, or none
+    (R3-6)."""
+    environment = {name: value for name, value in base.items() if name != "CLAUDE_CONFIG_DIR"}
+    directory = recorded_claude_directory(state)
+    if directory is not None:
+        environment["CLAUDE_CONFIG_DIR"] = str(directory)
+    return environment
 
 
 def inspection_arguments(subcommand: str, *arguments: str) -> list[str]:
@@ -439,12 +546,6 @@ def published_branches(repo: Path, state: Path) -> list[str]:
 def has_commits_ahead(repo: Path, ref: str) -> bool:
     count = git_output(repo, "rev-list", "--count", f"{BASE_REF}..{ref}")
     return count is not None and count.isdigit() and int(count) > 0
-
-
-def clone_url(origin: str) -> str:
-    """Return https://github.com/<owner>/<name>.git for a GitHub origin, or the origin unchanged otherwise."""
-    normalized = normalize_repo_url(origin)
-    return f"https://{normalized}.git" if normalized else origin
 
 
 def missing_sandbox_tools(platform: str | None = None) -> list[str]:
@@ -929,6 +1030,30 @@ def log_line(state: Path, message: str) -> None:
         log.write(f"{datetime.now(timezone.utc).isoformat()} {message}\n")
 
 
+def keep_logs_small(state: Path) -> None:
+    """Rename worker.log and timer.log to `.1` when they pass 1 MiB, and delete run logs not changed in 14 days (R3-24).
+    A rename or deletion that fails is skipped."""
+    logs = state / "logs"
+    for name in ("worker.log", "timer.log"):
+        try:
+            if (logs / name).stat().st_size > LOG_ROTATION_BYTES:
+                os.replace(logs / name, logs / f"{name}.1")
+        except OSError:
+            pass
+    try:
+        entries = list(os.scandir(logs))
+    except OSError:
+        return
+    cutoff = time.time() - RUN_LOG_DAYS * 24 * 3600
+    for entry in entries:
+        try:
+            if entry.name.endswith(".log") and entry.name not in ("worker.log", "timer.log") \
+                    and entry.stat(follow_symlinks=False).st_mtime < cutoff:
+                os.unlink(entry.path)
+        except OSError:
+            pass
+
+
 def write_atomically(path: Path, content: str) -> None:
     """Replace a file's content in one rename, so a concurrent reader sees the old or the new text, never part."""
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -1157,12 +1282,6 @@ def running_holder(state: Path) -> dict | None:
         return read_lock_holder(state)
     clear_stale_holder(path)
     return None
-
-
-def failed_run_count(state: Path) -> int:
-    """Return how many queued sessions the worker moved to queue/failed/."""
-    failed = state / "queue" / "failed"
-    return sum(1 for path in failed.glob("*.json") if path.is_file()) if failed.is_dir() else 0
 
 
 def failed_runs_message(state: Path, count: int) -> str:

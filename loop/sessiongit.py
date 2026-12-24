@@ -12,6 +12,7 @@ any other separator but not a NUL.
 import os
 import re
 import subprocess
+import time
 from typing import NamedTuple
 
 from loop import common
@@ -20,16 +21,12 @@ GIT_ENVIRONMENT = {
     "GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
 }
 COMMIT_LIMIT = 1000
+# The whole selection, reading transcripts and asking git, gets this long (R3-21).
+SELECTION_SECONDS = 600
+SUBJECT_CHARACTERS = 100
 MIB = 1024 * 1024
 # One command may print 64 MiB and, on Linux, hold 1 GiB of private memory (R2-21).
 OUTPUT_LIMIT, MEMORY_LIMIT = 64 * MIB, 1024 * MIB
-# Variables that locate a repo, from `git rev-parse --local-env-vars`. Git sets them for its hooks, and an inherited
-# one would make every folder the same repo (R2-24).
-LOCATING_VARIABLES = (
-    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE",
-    "GIT_REPLACE_REF_BASE",
-)
 # A plugin or skill has one of these at the top of its checkout (R2-8).
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json", "SKILL.md")
 # Only branches, tags and remote branches are searched, so the loop's own refs, stashes, git notes and the copies that
@@ -45,7 +42,7 @@ MAX_SESSION_VALUES, MAX_SESSION_CHARACTERS, MAX_ADDRESS_BYTES = 10, 100, 1000
 LOOP_COMMITS = ("--basic-regexp", "--regexp-ignore-case", "--grep=^Improvement-Loop:", "--grep=^Improvement-Loop-Item:",
                 "--invert-grep")
 COMMIT_FORMAT = ("--format=%H%x00%ae%x00%at%x00"
-                 "%(trailers:key=Co-authored-by,key=Claude-Session,unfold)%x00")
+                 "%(trailers:key=Co-authored-by,key=Claude-Session,unfold)%x00%s%x00")
 FOLLOW_UP_FORMAT = "--format=%H%x00%at%x00"
 SHA = re.compile(rb"[0-9a-f]{40}|[0-9a-f]{64}")
 # Searched in the bytes of a trailer line, so that a line of any length is never copied or decoded.
@@ -54,6 +51,10 @@ CLAUDE_TRAILER = re.compile(rb"\bclaude\b|noreply@anthropic\.com", re.IGNORECASE
 
 class Slow(Exception):
     """A git command ran out of time and its process group was killed."""
+
+
+class Late(Exception):
+    """The selection's time was up before a git command could finish, or start."""
 
 
 class Commit(NamedTuple):
@@ -65,6 +66,7 @@ class Commit(NamedTuple):
     authored: int
     claude: bool
     sessions: tuple
+    subject: str = ""
 
 
 class History(NamedTuple):
@@ -77,9 +79,11 @@ class History(NamedTuple):
 
 
 class Hung(NamedTuple):
-    """A folder whose repo ran out of time before it could be identified; `name` is the folder the repo is in."""
+    """A folder whose repo ran out of time before it could be identified; `name` is the folder the repo is in. `late`
+    says the selection's time was up, not the command's."""
 
     name: str
+    late: bool = False
 
 
 class Failed(NamedTuple):
@@ -98,7 +102,7 @@ def whole_number(text: bytes) -> int:
 
 
 def parse_commit(fields: list) -> Commit:
-    sha, email, authored, trailers = fields
+    sha, email, authored, trailers, subject = fields
     claude, sessions = False, []
     for line in trailers.split(b"\n"):
         colon = line.find(b":", 0, 40)
@@ -112,15 +116,15 @@ def parse_commit(fields: list) -> Commit:
                 sessions.append(text)
     address = email.decode("utf-8", "replace") if len(email) <= MAX_ADDRESS_BYTES else ""
     return Commit(sha.lstrip(b"\n").decode("ascii", "replace"), address, whole_number(authored), claude,
-                  tuple(sessions))
+                  tuple(sessions), subject.decode("utf-8", "replace")[:SUBJECT_CHARACTERS])
 
 
 def parse_history(output: bytes) -> History | None:
     """Parse the commit format, or return None when the output isn't whole records, which a message can't cause."""
     tokens = output.split(b"\0")
-    if len(tokens) % 4 != 1 or tokens[-1].strip():
+    if len(tokens) % 5 != 1 or tokens[-1].strip():
         return None
-    records = [tokens[index:index + 4] for index in range(0, len(tokens) - 1, 4)]
+    records = [tokens[index:index + 5] for index in range(0, len(tokens) - 1, 5)]
     commits = [parse_commit(fields) for fields in records[:COMMIT_LIMIT]]
     if not all(SHA.fullmatch(commit.sha.encode()) for commit in commits):
         return None
@@ -157,7 +161,7 @@ class Repo:
         self.name = os.path.basename(os.path.dirname(common_dir)) if os.path.basename(common_dir) == ".git" \
             else os.path.basename(top)
         self.since = None
-        self.problem = ""
+        self.problem, self.late = "", False
         self.email, self.email_read, self.email_problem = None, False, ""
         self.history_read, self.changes_problem = None, ""
 
@@ -170,6 +174,9 @@ class Repo:
             return self.git.run(self.top, *arguments, accepted=accepted)
         except Slow:
             self.problem = f"git didn't answer in {self.git.seconds} seconds"
+            return None
+        except Late:
+            self.problem, self.late = "the selection ran out of time", True
             return None
 
     def user_email(self) -> str | None:
@@ -216,20 +223,24 @@ class Repo:
 class Git:
     """Runs git for the selector and knows the repos it found. One instance serves one run."""
 
-    def __init__(self, seconds: int):
-        self.seconds = seconds
+    def __init__(self, seconds: int, deadline: float):
+        self.seconds, self.deadline = seconds, deadline
         self.tops = {}  # folder -> the nearest folder holding `.git`, or None
         self.found = {}  # top -> Repo, Hung, Failed or None
         self.repos = {}  # (device, inode) of the common git directory -> Repo
 
     def run(self, top: str, *arguments: str, accepted: tuple = (0,)) -> bytes | None:
         """Return a command's output, or None when it failed, exited with a status not in `accepted`, or printed more
-        than OUTPUT_LIMIT. Raises Slow when it ran out of time."""
+        than OUTPUT_LIMIT. Raises Slow when it ran out of time, and Late when the selection's time was up."""
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise Late()
         try:
-            result = common.git_within(top, *arguments, seconds=self.seconds, env=GIT_ENVIRONMENT, text=False,
-                                       max_output=OUTPUT_LIMIT, memory=MEMORY_LIMIT, drop=LOCATING_VARIABLES)
+            result = common.git_within(top, *arguments, seconds=min(self.seconds, remaining), env=GIT_ENVIRONMENT,
+                                       text=False, max_output=OUTPUT_LIMIT, memory=MEMORY_LIMIT,
+                                       drop=common.LOCATING_VARIABLES)
         except subprocess.TimeoutExpired:
-            raise Slow() from None
+            raise (Late() if remaining < self.seconds else Slow()) from None
         except common.OutputTooLarge:
             return None
         return result.stdout if result.returncode in accepted else None
@@ -261,6 +272,8 @@ class Git:
             output = self.run(top, "rev-parse", "--git-common-dir")
         except Slow:
             return Hung(os.path.basename(top))
+        except Late:
+            return Hung(os.path.basename(top), late=True)
         if output is None:
             return Failed(os.path.basename(top))
         if not output:

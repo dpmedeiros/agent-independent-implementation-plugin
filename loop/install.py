@@ -39,6 +39,7 @@ STATE_PURPOSE = "state directory: the queue of finished sessions, notes, logs an
 STATE_FILE_PURPOSES = {
     "config.toml": "the repos and marketplace the loop may change",
     "plugin_root": "where this plugin is installed, so the `improve` command finds it",
+    "claude_dir": "where Claude Code keeps your sessions: {directory}",
     "python": "the Python that runs the loop",
 }
 INSTALLED_FILES = tuple(STATE_FILE_PURPOSES)
@@ -78,9 +79,17 @@ def shim_path() -> Path:
     return Path(os.environ.get("HOME") or Path.home()) / ".local" / "bin" / "improve"
 
 
+def own_claude_directory() -> str:
+    """Return this process's `$CLAUDE_CONFIG_DIR` when it is one absolute path, else an empty string (R3-6)."""
+    value = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    return value if common.is_one_absolute_path(value) else ""
+
+
 def installed_paths(state: Path) -> list[InstalledPath]:
     """Return every path an install adds, absolute and in the order the installer lists them."""
-    files = [InstalledPath(state / name, purpose) for name, purpose in STATE_FILE_PURPOSES.items()]
+    directory = own_claude_directory() or str(common.home_claude_directory())
+    files = [InstalledPath(state / name, purpose.format(directory=directory))
+             for name, purpose in STATE_FILE_PURPOSES.items()]
     listed = [InstalledPath(state, STATE_PURPOSE), *files, InstalledPath(shim_path(), SHIM_PURPOSE)]
     return [InstalledPath(entry.path.absolute(), entry.purpose) for entry in listed]
 
@@ -266,8 +275,9 @@ def describe_install(repos: list[Path], marketplace: Path) -> None:
     print()
     print("Installing turns this on:")
     print("  After a Claude Code session with at least two user turns ends, a background")
-    print("  Claude session reviews it. That uses your tokens.")
-    print("  Nothing is pushed until you run `improve ship` in your own terminal.")
+    print("  Claude session reviews it, and improve review reviews your other sessions when")
+    print("  you run it. Reviews use your tokens. Nothing is pushed until you run improve")
+    print("  ship in your own terminal.")
     print()
     print("Repos the loop may change:")
     print("".join(f"  {path}\n" for path in repos), end="")
@@ -284,7 +294,8 @@ def confirm() -> bool:
 
 def state_file_contents() -> dict[str, str]:
     """Return the text of each file in the state directory that doesn't depend on what is already there."""
-    return {"plugin_root": f"{PLUGIN_ROOT}\n", "python": f"{sys.executable}\n"}
+    return {"plugin_root": f"{PLUGIN_ROOT}\n", "python": f"{sys.executable}\n",
+            "claude_dir": f"{own_claude_directory()}\n"}
 
 
 def check_shim_path() -> None:
@@ -382,6 +393,7 @@ def uninstall(purge: bool) -> int:
 
 def main(arguments: list[str]) -> int:
     options = parse_arguments(arguments)
+    common.drop_git_variables()
     if options.uninstall:
         return uninstall(options.purge)
 
@@ -400,7 +412,7 @@ def main(arguments: list[str]) -> int:
             print(f"error: {refusal}; set XDG_STATE_HOME to a directory outside it", file=sys.stderr)
             return 1
         return install(options)
-    except InstallError as error:
+    except (InstallError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 
