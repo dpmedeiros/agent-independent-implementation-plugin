@@ -753,6 +753,26 @@ class HungGitTests(HostileSessionsTestCase):
         self.assertListed(listing, {"folders": transcript})
         self.assertLess(listing.seconds, 8 * self.LIMIT)
 
+    def test_a_repo_whose_log_hangs_is_waited_for_once_however_many_sessions_use_it(self):
+        """R2-19."""
+        # Given a FIFO that git opens to read the branches, and not to say which repo a folder is in.
+        repo = self.make_repo("hung-log", [Commit(self.ago(4))])
+        os.mkfifo(repo / ".git" / "packed-refs")
+        self.assertEqual(self.git(repo, "rev-parse", "--show-toplevel").decode().strip(), str(repo))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            subprocess.run([REAL_GIT, "-C", str(repo), "log", "--all"], env=self.git_environment(),
+                           capture_output=True, timeout=0.3, check=False)
+        transcripts = {number: self.session(repo) for number in range(10)}
+
+        # When
+        listing = self.dry_run(IMPROVEMENT_LOOP_SCAN_TIMEOUT=str(self.LIMIT))
+
+        # Then
+        self.assertListed(listing, transcripts)
+        self.assertLess(listing.seconds, 8 * self.LIMIT)
+        for transcript in transcripts.values():
+            self.assertTrue(self.notes_of(listing, transcript), listing.stdout)
+
     def test_fifos_in_a_worktree_do_not_hold_the_run(self):
         # Given a .mailmap git would read, and manifests a check for a plugin or skill could open.
         mapped = self.make_repo("mapped", [Commit(self.ago(4))])
@@ -859,8 +879,13 @@ class GitCostTests(HostileSessionsTestCase):
         repo = self.reworked_repo("commondir")
         (repo / ".git" / "commondir").symlink_to("/dev/zero")
 
-        # When / Then
-        self.listed_beside_a_healthy_repo({"commondir": self.session(repo)})
+        bad = self.session(repo)
+
+        # When
+        listing = self.listed_beside_a_healthy_repo({"commondir": bad})
+
+        # Then
+        self.assertTrue(self.notes_of(listing, bad), listing.stdout)
         self.assertExhaustsMemory(repo, "rev-parse", "--show-toplevel")
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux enforces R2-21's memory limit")
@@ -900,6 +925,93 @@ class GitCostTests(HostileSessionsTestCase):
         for case, transcript in bad.items():
             with self.subTest(case=case):
                 self.assertTrue(self.notes_of(listing, transcript), listing.stdout)
+
+    def test_a_checkout_git_cannot_identify_leaves_a_note_on_the_repos_other_sessions(self):
+        """R2-22. The repo is shown as not configured, though its other worktree may be."""
+        # Given a configured linked worktree that has lost its way to the repo.
+        repo = self.make_repo("api", [Commit(self.ago(4))])
+        worktree = self.src / "api-worktree"
+        self.git(repo, "worktree", "add", "-q", "--detach", str(worktree))
+        (worktree / ".git").write_text("gitdir: /missing/worktree\n", encoding="utf-8")
+        self.configure(self.control_repo, worktree)
+        transcript = self.session(repo)
+
+        # When
+        listing = self.dry_run()
+
+        # Then
+        self.assertVerdict(listing, transcript, WOULD_REVIEW)
+        self.assertTrue(self.notes_of(listing, transcript), listing.stdout)
+        self.assertEqual(self.notes_of(listing, self.control), [], listing.stdout)
+
+    def test_an_unreadable_user_address_is_noted_only_where_a_count_needed_it(self):
+        """R2-22."""
+        # Given a git that fails or hangs when asked for the address in the repos named for it.
+        fifo = self.root / "fifo"
+        os.mkfifo(fifo)
+        write_executable(self.sandbox.bin / "git", f"""#!/bin/sh
+case "$*" in
+    *address-fails*user.email*) echo "fatal: refused for the test" >&2; exit 128 ;;
+    *address-hangs*user.email*) read -r line < {shlex.quote(str(fifo))} ;;
+esac
+exec {shlex.quote(REAL_GIT)} "$@"
+""")
+        by_user = Commit(self.ago(4))
+        by_model = Commit(self.ago(4), message=b"Add the data" + MODEL_TRAILER)
+        needed = {case: self.session(self.make_repo(f"address-{case}-user", [by_user])) for case in ("fails", "hangs")}
+        unneeded = {case: self.session(self.make_repo(f"address-{case}-model", [by_model]))
+                    for case in ("fails", "hangs")}
+
+        # When
+        listing = self.dry_run(IMPROVEMENT_LOOP_SCAN_TIMEOUT="1")
+
+        # Then
+        self.assertListed(listing, needed)
+        self.assertAllReviewed(listing, unneeded)
+        for case in needed:
+            with self.subTest(case=case):
+                self.assertTrue(self.notes_of(listing, needed[case]), listing.stdout)
+                self.assertEqual(self.notes_of(listing, unneeded[case]), [], listing.stdout)
+
+    def test_unreadable_changed_files_are_not_noted_where_no_verdict_asked_for_them(self):
+        """R2-22."""
+        # Given a repo whose changed files can't be listed, a session never reviewed and one with new work.
+        repo = self.reworked_repo("order", f"[diff]\n\torderFile = {self.root / 'missing'}\n")
+        new, resumed, reviewed = self.session(repo), self.session(repo), self.reviewed_session(repo)
+        self.add_note({"session": resumed.session_id, "verdict": "clean", "run": "review",
+                       "run_started": self.ago(3.5).isoformat(), "at": self.ago(3.4).isoformat()})
+
+        # When
+        listing = self.dry_run()
+
+        # Then
+        for transcript in (new, resumed):
+            self.assertVerdict(listing, transcript, WOULD_REVIEW)
+            self.assertEqual(self.notes_of(listing, transcript), [], listing.stdout)
+        self.assertTrue(self.notes_of(listing, reviewed), listing.stdout)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the test measures the run's memory through /proc")
+    def test_what_is_kept_from_many_repos_does_not_add_up(self):
+        """R2-26."""
+        # Given repos of a few kilobytes whose one commit has an address of 60 MiB, below the limit for one command.
+        # Decoded as text, its first character makes each of the others take four bytes: 240 MiB for each repo.
+        first = self.make_repo("address-0", [])
+        address = "\U0001f600".encode() + b"\xff" * (60 * MIB)
+        stamp = int(self.ago(4).timestamp())
+        self.git(first, "fast-import", "--quiet", "--force", stdin=(
+            b"commit refs/heads/main\nauthor M <%s> %d +0000\ncommitter M <%s> %d +0000\n%s"
+            % (address, stamp, OTHER.encode(), stamp, data_block(b"Change"))))
+        self.assertLess(sum(path.stat().st_size for path in (first / ".git").rglob("*") if path.is_file()), MIB)
+        repos = [first, *(self.src / f"address-{number}" for number in range(1, 8))]
+        for repo in repos[1:]:
+            shutil.copytree(first, repo)
+
+        def visit_all(transcript):
+            for repo in repos:
+                transcript.user("Look here.", self.ago(4), repo)
+
+        # When / Then
+        self.listed_beside_a_healthy_repo({"addresses": self.session(first, visit_all)})
 
     def test_inherited_variables_that_name_a_repo_change_nothing(self):
         """R2-24."""
@@ -971,6 +1083,34 @@ class TranscriptFileTests(HostileSessionsTestCase):
 
         # Then
         self.assertUnreadable(listing, locked, "permission denied")
+        self.assertIn("-home-user-hidden  permission denied", listing.unreadable, listing.stdout)
+
+    def test_a_linked_project_folder_is_named_and_not_followed(self):
+        """R2-28."""
+        # Given a qualifying session in a folder outside `projects/`, which a link there leads to.
+        transcript = self.session(self.repo, project="-home-user-linked")
+        elsewhere = self.root / "elsewhere"
+        transcript.folder.rename(elsewhere)
+        transcript.folder.symlink_to(elsewhere, target_is_directory=True)
+
+        # When
+        listing = self.dry_run()
+
+        # Then
+        self.assertIn("-home-user-linked  a link to a folder", listing.unreadable, listing.stdout)
+        self.assertNotIn(transcript.short_id, listing.stdout)
+
+    def test_a_long_project_name_is_cut_at_80_characters(self):
+        """R2-29."""
+        # Given a session whose first folder is gone, so its name is the project's.
+        transcript = self.session(self.root / ("x" * 200))
+
+        # When
+        listing = self.dry_run()
+
+        # Then
+        self.assertVerdict(listing, transcript, NO_REPO)
+        self.assertEqual(listing.rows[transcript.short_id][0], "x" * 80)
 
     @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
     def test_a_projects_folder_that_cannot_be_read_is_listed_and_a_missing_one_is_not(self):
@@ -1147,13 +1287,11 @@ class TranscriptFileTests(HostileSessionsTestCase):
         not_times = {"number": 7, "infinite": float("inf"), "huge": 10 ** 4000, "list": [good], "null": None,
                      "true": True, "empty": "", "words": "yesterday", "long": "2" * 100000,
                      "offset of 99 hours": "2026-12-23T10:00:00+99:99", "month 13": "2026-13-41T25:61:61Z"}
-        far_times = {"year 1": "0001-01-01T00:00:00.000Z", "before year 1": "0001-01-01T00:00:00+14:00",
-                     "year 9999": "9999-12-31T23:59:59.999Z", "after year 9999": "9999-12-31T23:59:59-14:00",
+        far_times = {"year 9999": "9999-12-31T23:59:59.999Z", "after year 9999": "9999-12-31T23:59:59-14:00",
                      "no zone": good[:-1], "nanoseconds": good[:-1] + "456789Z", "odd offset": good[:-1] + "+23:59",
                      "other digits": good.replace("2", "\u0662")}
-        first_lines = {case: {"type": "user", "timestamp": value, "cwd": str(self.repo), "message": {"content": "Hi."}}
+        transcripts = {case: self.with_first_time(value, self.repo)
                        for case, value in {**not_times, **far_times}.items()}
-        transcripts = {case: self.with_first_line(line) for case, line in first_lines.items()}
 
         # When
         listing = self.dry_run()
@@ -1161,6 +1299,34 @@ class TranscriptFileTests(HostileSessionsTestCase):
         # Then
         self.assertAllReviewed(listing, {case: transcripts[case] for case in not_times})
         self.assertListed(listing, {case: transcripts[case] for case in far_times})
+
+    def with_first_time(self, value, repo):
+        transcript = self.session(repo)
+        line = {"type": "user", "timestamp": value, "cwd": str(repo), "message": {"content": "Hi."}}
+        transcript.lines.insert(0, json.dumps(line).encode())
+        transcript.write(self.ago(3))
+        return transcript
+
+    def test_a_very_early_time_hides_no_commit_on_any_day_of_the_month(self):
+        """R2-27. git reads `--since=@5` as the 5th of this month, so on the 5th it means now."""
+        # Given the first second of 1970, one second for each day a month can have, and times before it, each in a repo
+        # of its own that a session with ordinary times used too.
+        epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+        times = {f"second {number}": transcript_time(epoch + timedelta(seconds=number)) for number in range(32)}
+        times |= {"1969": "1969-12-31T23:59:59.000Z", "year 1": "0001-01-01T00:00:00.000Z",
+                  "before year 1": "0001-01-01T00:00:00+14:00"}
+        early, ordinary = {}, {}
+        for case, value in times.items():
+            repo = self.make_repo(case.replace(" ", "-"), [Commit(self.ago(4))])
+            early[case], ordinary[case] = self.with_first_time(value, repo), self.session(repo)
+
+        # When
+        listing = self.dry_run()
+
+        # Then
+        hidden = [case for sessions in (early, ordinary) for case, transcript in sessions.items()
+                  if listing.rows[transcript.short_id][1] != WOULD_REVIEW]
+        self.assertEqual(hidden, [], "these times hid the commit of a session in their repo")
 
     def test_a_transcript_that_grows_while_it_is_read_does_not_hold_the_run(self):
         # Given a writer that adds about 1 MiB at a time, up to 48 MiB, until the run ends.
@@ -1559,6 +1725,45 @@ class DamagedStateTests(HostileSessionsTestCase):
             # When / Then
             with self.subTest(first=first):
                 self.assertEqual(self.dry_run().stdout, healthy.stdout)
+
+    def test_transcripts_that_are_no_longer_listed_leave_the_scan(self):
+        # Given a saved scan of three sessions, of which one is then deleted and one is older than seven days.
+        kept, deleted, aged = self.healthy_sessions(3)
+        self.dry_run()
+        saved = json.loads(self.scan.read_text(encoding="utf-8"))
+        for transcript in (kept, deleted, aged):
+            saved_entry(saved, transcript)
+        deleted.path.unlink()
+        set_mtime(aged.path, self.ago(8 * 24))
+
+        # When
+        listing = self.dry_run()
+
+        # Then
+        self.assertEqual(listing.rows.keys(), {self.control.short_id, kept.short_id})
+        text = self.scan.read_text(encoding="utf-8")
+        saved_entry(json.loads(text), kept)
+        for transcript in (deleted, aged):
+            self.assertNotIn(transcript.session_id, text)
+
+    def test_an_unusable_install_time_counts_as_missing(self):
+        """R2-29, with the message of R2-2."""
+        config = self.state / "config.toml"
+        healthy = config.read_text(encoding="utf-8")
+        for value in ("0001-01-01T00:00:00", "10:00:00", "7", '"yesterday"', "[]"):
+            with self.subTest(installed_at=value):
+                # Given a TOML value: the first is a date and time that Python can't convert, the others are none.
+                config.write_text(re.sub("installed_at = .*", f"installed_at = {value}", healthy), encoding="utf-8")
+
+                # When
+                result, _ = self.checked_run(RUN_SECONDS, None, (), {})
+
+                # Then
+                self.assertNotIn(b"Traceback", result.stderr, result.stderr.decode())
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(b"the loop hasn't recorded when it was installed; run improve once, then try again",
+                              result.stderr)
+                self.assertEqual(result.stdout, b"")
 
     def test_hostile_text_in_a_scan_entry_reaches_neither_the_output_nor_a_path(self):
         # Given a saved scan whose strings, except the control's, are options, escapes and rows.

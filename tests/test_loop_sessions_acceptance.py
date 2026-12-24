@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from typing import NamedTuple
 import unittest
@@ -18,7 +19,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import read_json_lines  # noqa: E402
+from loop_sandbox import REAL_GIT, read_json_lines  # noqa: E402
 from session_fixtures import Transcript, set_mtime, transcript_time, typed_command  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
     HOOK_START, IMPROVE, LoopCommandTestCase, directory_entries, status_document, status_items, write_status,
@@ -102,6 +103,8 @@ def commit_counts(repo, model=0, user=0, other=0):
 
 class SessionsTestCase(LoopCommandTestCase):
     """Repos, transcripts and review notes at fixed distances from now, with one configured repo, `api`."""
+
+    maxDiff = None
 
     def setUp(self):
         super().setUp()
@@ -292,10 +295,11 @@ class QualificationTests(SessionsTestCase):
     def test_given_sessions_used_within_two_hours_when_listed_then_those_that_qualify_say_so(self):
         """R2-5."""
         # Given
-        recently = self.ago(hours=1)
+        recently = self.ago(hours=1, minutes=50)
         self.commit(self.api, "By hand", self.ago(minutes=30))
         quiet = self.new_repo("quiet")
-        active, idle = self.saved_session(self.api, end=recently), self.saved_session(self.api)
+        active = self.saved_session(self.api, end=recently)
+        idle = self.saved_session(self.api, end=self.ago(hours=2, minutes=10))
         skipped = self.saved_session(quiet, end=recently)
 
         # When / Then
@@ -406,6 +410,46 @@ class RepoTests(SessionsTestCase):
 
         # When / Then
         self.assertVerdicts(self.dry_run(), sessions)
+
+    def test_given_folders_reached_through_links_when_listed_then_the_repo_is_the_one_they_are_really_in(self):
+        """R2-29."""
+        # Given two repos whose commits differ in number, and links into docs from outside any repo and from api.
+        docs = self.new_repo("docs")
+        self.configure(self.api, docs)
+        (docs / "guide" / "deep").mkdir(parents=True)
+        for repo, count in ((self.api, 1), (docs, 2)):
+            for _ in range(count):
+                self.commit(repo, "By hand", self.end)
+        outside, inside = self.sandbox.root / "shortcut", self.api / "vendor"
+        for link in (outside, inside):
+            link.symlink_to(docs / "guide", target_is_directory=True)
+        folders = {"from outside": outside, "below a link from outside": outside / "deep", "from api": inside,
+                   "below a link from api": inside / "deep", "control: docs": docs / "guide" / "deep"}
+        sessions = {label: self.saved_session(folder) for label, folder in folders.items()}
+        sessions["control: api"] = self.saved_session(self.api)
+
+        # When
+        listing = self.dry_run()
+
+        # Then
+        self.assertEqual({label: (listing.sessions[session.short_id].project, self.details(listing, session))
+                          for label, session in sessions.items()},
+                         {**{label: ("docs", [commit_counts("docs", user=2)]) for label in folders},
+                          "control: api": ("api", [commit_counts("api", user=1)])})
+
+    def test_given_a_key_that_is_not_the_folders_name_when_listed_then_the_project_is_the_key(self):
+        # Given
+        self.configure(self.api, keys={self.api: "service"})
+        linked = self.api.with_name("api-side")
+        self.git(self.api, "worktree", "add", "-q", "-b", "side", str(linked))
+        (self.api / "deep").mkdir()
+        sessions = [self.saved_session(folder) for folder in (self.api, self.api / "deep", linked)]
+
+        # When
+        listing = self.dry_run()
+
+        # Then
+        self.assertEqual([listing.sessions[session.short_id].project for session in sessions], ["service"] * 3)
 
     def test_given_two_repos_when_only_one_has_commits_in_the_window_then_only_that_one_has_a_line(self):
         # Given
@@ -547,6 +591,69 @@ class AttributionTests(SessionsTestCase):
                                              for name, (_, _, counted) in cases.items()})
 
 
+    def test_given_sessions_that_share_a_repo_when_listed_then_each_gets_its_own_full_window(self):
+        # Given a wide and a narrow window on each repo. Which one is listed, found and named first varies.
+        repos, expected, sessions = [], {}, {}
+        for number, (wide_is_newer, wide_is_named_first) in enumerate(
+                ((True, True), (True, False), (False, True), (False, False))):
+            repo = self.new_repo(f"shared-{number}")
+            repos.append(repo)
+            self.commit(repo, "Early", self.ago(hours=20))
+            self.commit(repo, "Late", self.ago(hours=4))
+            for wide in (True, False):
+                name = "a" if wide == wide_is_named_first else "f"
+                case = (number, "wide" if wide else "narrow")
+                sessions[case] = self.saved_session(
+                    repo, start=self.ago(hours=30 if wide else 5),
+                    end=self.ago(hours=3, minutes=0 if wide == wide_is_newer else 20), project=f"-{name}",
+                    session_id=f"{name}{number}{'11' if wide else '22'}0000-1111-4222-8333-444455556666")
+                expected[case] = [commit_counts(repo.name, user=2 if wide else 1)]
+        self.configure(*repos)
+
+        # When
+        listing = self.dry_run()
+
+        # Then
+        self.assertEqual({case: self.details(listing, session) for case, session in sessions.items()}, expected)
+
+    def test_given_a_line_from_before_1973_when_listed_then_no_session_in_the_repo_loses_its_commits(self):
+        """R2-27. Git reads the seconds of these early times as now, whatever the day of the month."""
+        # Given each repo has an ordinary session and one with a line that old.
+        repos, expected = [], {}
+        for year in (1970, 1971, 1980):
+            repo = self.new_repo(f"from-{year}")
+            repos.append(repo)
+            self.commit(repo, "By hand", self.ago(hours=4))
+            old = self.saved_session(repo, start=datetime(year, 6, 1, tzinfo=timezone.utc))
+            expected[f"{year}: with the old line"] = (old, WOULD_REVIEW)
+            expected[f"{year}: ordinary"] = (self.saved_session(repo), WOULD_REVIEW)
+        self.configure(*repos)
+
+        # When / Then
+        self.assertVerdicts(self.dry_run(), expected)
+
+    def test_given_more_than_1000_commits_when_listed_then_only_a_window_that_reaches_past_them_has_a_note(self):
+        """R2-14."""
+        # Given 1,001 commits a second apart. One window starts before them, the other among them.
+        first = self.ago(hours=4)
+        stream = "".join(
+            f"commit refs/heads/many\ncommitter Somebody <{USER}> {int(first.timestamp()) + number} +0000\n"
+            "data 9\nA change\n\n" for number in range(1001))
+        subprocess.run([REAL_GIT, "fast-import", "--quiet"], cwd=self.api, env=self.sandbox.env(), input=stream,
+                       text=True, capture_output=True, timeout=60, check=True)
+        self.assertEqual(self.git(self.api, "rev-list", "--count", "many"), "1001")
+        reaches_past = self.saved_session(self.api)
+        among = self.saved_session(self.api, start=first + timedelta(seconds=600.5))
+
+        # When
+        listing = self.dry_run()
+
+        # Then
+        counts, *notes = self.details(listing, reaches_past)
+        self.assertEqual(counts, commit_counts("api", user=1000))
+        self.assertEqual([note.partition(":")[0] for note in notes], ["note"])
+        self.assertEqual(self.details(listing, among), [commit_counts("api", user=400)])
+
     def test_given_lines_out_of_order_when_listed_then_the_window_starts_at_the_earliest_time(self):
         """R2-17."""
         # Given sessions whose first line is an hour later than their second.
@@ -604,6 +711,19 @@ class LoopWorkTests(SessionsTestCase):
             self.commit_at_ref(repo, ref, "A change", self.at)
             self.assertIn(ref, self.git(repo, "for-each-ref", "--format=%(refname)", "--contains",
                                         self.git(repo, "rev-parse", ref)))
+
+        # When / Then
+        self.assertCases()
+
+    def test_given_a_commit_only_a_copied_ref_holds_when_listed_then_it_does_not_count_and_a_tagged_one_does(self):
+        """R2-20: only branches and tags are searched."""
+        # Given what `git maintenance` prefetches, what `git filter-branch` keeps, and a tag.
+        refs = {"prefetched": ("refs/prefetch/remotes/origin/auto-improve/x", False),
+                "original": ("refs/original/refs/heads/x", False), "tagged": ("refs/tags/v1", True)}
+        for name, (ref, counted) in refs.items():
+            repo = self.add_case(name, counted)
+            self.commit_at_ref(repo, ref, "A change", self.at)
+            self.assertEqual(self.git(repo, "for-each-ref", "--format=%(refname)", "--contains", ref), ref)
 
         # When / Then
         self.assertCases()
@@ -851,6 +971,47 @@ class FollowUpTests(SessionsTestCase):
         self.notes[-1]["reviewed_through"] = transcript_time(later)
         self.add_case("only-started-after-it", NOTHING_NEW, rework, reviewed=later)
         self.add_case("only-started-before-it", FOLLOW_UP, rework, reviewed=earlier)
+
+        # When / Then
+        self.assertCases()
+
+    def test_given_a_model_commit_made_after_the_review_read_when_reworked_then_it_is_not_the_sessions_own(self):
+        # Given Claude adds both.py, before or after the time the review read to, and somebody else changes it later.
+        start = self.ago(days=3)
+        for name, added, verdict in (("added-before", start + timedelta(minutes=90), FOLLOW_UP),
+                                     ("added-after", start + timedelta(minutes=150), NOTHING_NEW)):
+            self.add_case(name, verdict, start=start, reviewed=start + timedelta(hours=2))
+            self.commit(self.repos[-1], f"Add it\n\n{CLAUDE_TRAILER}", added, files={"both.py": "one = 1\n"})
+            self.commit(self.repos[-1], "Rework it", self.ago(days=1), email=OTHER, files={"both.py": "two = 2\n"})
+
+        # When / Then
+        self.assertCases()
+
+    def test_given_a_commit_at_the_second_the_review_read_to_when_listed_then_it_is_not_later(self):
+        # Given
+        rework = ("shared.py", "Rework it")
+        self.add_case("at-that-second", NOTHING_NEW, rework, reviewed=self.ago(days=1))
+        self.add_case("a-second-later", FOLLOW_UP, rework, reviewed=self.ago(days=1, seconds=1))
+
+        # When / Then
+        self.assertCases()
+
+    def test_given_a_failed_follow_up_when_listed_then_the_session_still_gets_its_one_follow_up(self):
+        # Given
+        for name, verdict_of_follow_up, expected in (("failed", "failed", FOLLOW_UP), ("done", "clean", NOTHING_NEW)):
+            session = self.add_case(name, expected, ("shared.py", "Rework it"))
+            self.notes.append(self.note(session, self.ago(hours=20), verdict_of_follow_up, run="follow-up"))
+
+        # When / Then
+        self.assertCases()
+
+    def test_given_a_long_review_when_reworked_then_the_seven_days_count_from_its_end(self):
+        # Given both reviews started more than seven days ago, and only one also ended then.
+        for name, ended, verdict in (("ended-in-time", self.ago(days=6, hours=22), FOLLOW_UP),
+                                     ("ended-too-early", self.ago(days=7, hours=1), NOTHING_NEW)):
+            self.add_case(name, verdict, ("shared.py", "Rework it"), start=self.ago(days=9),
+                          reviewed=self.ago(days=7, hours=2), last_activity=self.ago(days=1))
+            self.notes[-1]["at"] = ended.isoformat()
 
         # When / Then
         self.assertCases()
