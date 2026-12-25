@@ -8,6 +8,7 @@ before the marketplace is changed, just before one of ship's git calls, or in a 
 S-n names a rule of release 0.5.4 in docs/design/improvement-loop-redesign.md.
 """
 
+import http.server
 import itertools
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ import re
 import shlex
 import signal
 import sys
+import threading
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
@@ -32,6 +34,7 @@ KEPT_NAMES = SUPPORT / "kept_names"
 CATALOG_FOLDER, CATALOG_NAME = MARKETPLACE_FILE.split("/")
 TITLE_LIMIT = 256
 BODY_LIMIT = 32_000
+GH_READS = {("auth", "status"), ("pr", "list"), ("pr", "view")}
 SECOND_BRANCH = loop_branch(PLUGIN, 1)
 SECOND_CHANGE = {fixtures.GUIDE_PATH: "# Widget\n\nFirst line, improved.\nSecond line.\n"}
 # What a checkout's user can see change, apart from the files' contents: where HEAD is, every local branch, what is
@@ -208,6 +211,8 @@ exec {shlex.quote(REAL_GIT)} "$@"
             if not self.acted.exists():
                 break
             yield number, result
+        self.assertTrue(self.late.exists(), f"at git call {number} the pin wasn't out, and what the user did failed or "
+                                            "ship never got there")
         self.assertGreater(number, 2, "nothing was done between the marketplace's fetch and its push")
 
     # What is there afterwards
@@ -648,6 +653,76 @@ class MarketplaceBranchTests(KeepsWorkTestCase):
         self.assertEqual(self.origin_main_of(MARKETPLACE), upstream)
         self.assertCheckoutLeft(result, self.NOT_ON_MAIN)
 
+    def sign_after(self, *lines):
+        """Sign the marketplace's commits with a program that first does this as the user."""
+        act = shlex.join(self.user_command(*lines))
+        self.sign_marketplace_commits_with(f"#!/bin/sh\n{act} < /dev/null >&2\n{SIGN}")
+
+    def test_given_a_signing_program_that_returns_to_main_when_shipped_then_no_pin_has_another_branchs_address(self):
+        # Given
+        switch = self.prepare_switch()
+        self.sign_after(git_line(self.marketplace, "switch", "-q", "main"))
+
+        # When
+        result, _ = self.ship_while_user(self.marketplace, *switch)
+
+        # Then
+        self.assertSwitchStoppedThePin(result)
+        self.assertNoBranchMoved()
+
+        # And the next ship's pin has the address for main.
+        self.assertPinsBackOnMain()
+        self.assertPinHasScopedAddress()
+
+    def test_given_a_signing_program_that_leaves_main_when_shipped_then_nothing_is_pinned_until_main_is_back(self):
+        # Given
+        self.prepared_branch()
+        self.sign_after(git_line(self.marketplace, "switch", "-q", "-C", "my-work"))
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSwitchStoppedThePin(result)
+        self.assertNoBranchMoved()
+
+        # And the next ship pins, with a program that stays on main.
+        self.sign_marketplace_commits_with(f"#!/bin/sh\n{SIGN}")
+        self.assertPinsBackOnMain()
+
+    def test_given_a_main_that_is_gone_from_the_origin_when_shipped_then_none_is_made_and_the_pin_waits(self):
+        renamed = [("branch", "-m", "main", "trunk")], [("branch", "-m", "trunk", "main")]
+        deleted = [("update-ref", "-d", "refs/heads/main")], [("update-ref", "refs/heads/main", "{before}")]
+        for way, (remove, restore) in {"renamed": renamed, "deleted": deleted}.items():
+            with self.subTest(way):
+                # Given a checkout that still has the origin/main of before.
+                self.setUp()
+                self.prepared_branch()
+                self.on_origin(remove)
+                bare = fixtures.bare_path(self.sandbox, MARKETPLACE)
+                refs, left = fixtures.local_refs(self.sandbox, bare), self.state_of(self.marketplace)
+
+                # When
+                result = self.improve("ship")
+
+                # Then
+                self.assertEqual(fixtures.local_refs(self.sandbox, bare), refs)
+                self.assertNotPinned(result, None)
+                self.assertIn("failed to push some refs", result.stdout)
+                self.assertIn(f"{PLUGIN}/{BRANCH}", fixtures.read_published(self.sandbox))
+                self.assertEqual(self.state_of(self.marketplace), left)
+
+                # And the next ship pins once main is back.
+                self.on_origin(restore)
+                self.assertShipped(self.improve("ship"))
+                self.assertPinAlone(self.before, self.document)
+
+    def on_origin(self, commands):
+        """Run git commands in the marketplace's origin; {before} stands for the main it had."""
+        for command in commands:
+            fixtures.git(self.sandbox, fixtures.bare_path(self.sandbox, MARKETPLACE),
+                         *(word.format(before=self.before) for word in command))
+
     def prepare_switch(self):
         """Prepare a fix, and an address for main alone. Return the lines that check out another branch."""
         self.prepared_branch()
@@ -894,23 +969,87 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
                 self.assertEqual({path: (self.marketplace / path).read_text(encoding="utf-8") for path in changes},
                                  changes)
 
-    def test_given_a_marketplace_in_a_subdirectory_when_shipped_then_no_other_file_of_the_repository_is_lost(self):
+    def serve_bundle(self):
+        """Serve a bundle of the marketplace over HTTP on this computer. Return its address and a list that gets the
+        path of each request."""
+        bundle = self.sandbox.root / "marketplace.bundle"
+        fixtures.git(self.sandbox, fixtures.bare_path(self.sandbox, MARKETPLACE), "bundle", "create", "--quiet",
+                     str(bundle), "main")
+        content, requests = bundle.read_bytes(), []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+                self.wfile.write(content)
+
+            def log_message(self, *arguments):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{server.server_port}/marketplace.bundle", requests
+
+    def test_given_a_partial_clone_with_a_bundle_address_when_pinned_then_nothing_asks_for_the_bundle(self):
+        # Given a checkout that lacks the tree of origin/main, so git gets it whenever a command reads it.
+        self.use_partial_clone("tree:0")
+        upstream = fixtures.push_upstream_commit(self.sandbox, MARKETPLACE, {README: "# Plugins\n\nNews.\n"})
+        fixtures.git(self.sandbox, self.marketplace, "fetch", "-q", "origin")
+        self.assertEqual(self.missing_objects(),
+                         {fixtures.origin_ref(self.sandbox, MARKETPLACE, f"{upstream}^{{tree}}")})
+        self.prepared_branch()
+        address, requests = self.serve_bundle()
+        fixtures.git(self.sandbox, self.marketplace, "config", "fetch.bundleURI", address)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(requests, [])
+        self.assertNotIn("refs/bundles/", fixtures.local_refs(self.sandbox, self.marketplace))
+        self.assertShipped(result)
+        self.assertPinAlone(upstream, self.document)
+
+    def test_given_a_marketplace_in_a_subdirectory_when_shipped_then_ship_stops_before_it_publishes_anything(self):
         # Given a repository with a catalog at its root and another in the configured subdirectory.
-        nested = f"nested/{MARKETPLACE_FILE}"
-        self.add_to_marketplace({nested: self.catalog.decode("utf-8"), "nested/notes.md": "Nested.\n"})
-        self.sandbox.write_config([self.repo], self.marketplace / "nested")
-        before = self.entries_on_origin("main")
+        nested = self.marketplace / "nested"
+        self.add_to_marketplace({f"nested/{MARKETPLACE_FILE}": self.catalog.decode("utf-8")})
+        self.sandbox.write_config([self.repo], nested)
+        fix = self.prepared_branch()
+        before = self.origin_main_of(PLUGIN), self.origin_main_of(MARKETPLACE), self.state_of(self.marketplace)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"cannot ship: the marketplace checkout {nested} is not the root of a git checkout",
+                      result.stderr)
+        self.assertNotShipped(sha=fix)
+        self.assertLessEqual({tuple(call["argv"][:2]) for call in self.sandbox.gh_calls()}, GH_READS)
+        self.assertEqual((self.origin_main_of(PLUGIN), self.origin_main_of(MARKETPLACE),
+                          self.state_of(self.marketplace)), before)
+
+    def test_given_a_marketplace_in_a_linked_worktree_when_shipped_then_the_pin_goes_out(self):
+        # Given a worktree with main, whose .git is a file, while the repository's first folder has another branch.
+        worktree = self.sandbox.root / "elsewhere" / "marketplace-main"
+        fixtures.git(self.sandbox, self.marketplace, "switch", "-q", "-c", "my-work")
+        fixtures.git(self.sandbox, self.marketplace, "worktree", "add", "-q", str(worktree), "main")
+        self.sandbox.write_config([self.repo], worktree)
+        before = self.origin_main_of(MARKETPLACE)
         self.prepared_branch()
 
         # When
         result = self.improve("ship")
 
         # Then
-        self.assertStates("MERGED")
-        after = self.entries_on_origin("main")
-        self.assertEqual(sorted(after), sorted(before))
-        changed = {path for path in before if after[path] != before[path]}
-        self.assertLessEqual(changed, {MARKETPLACE_FILE, nested}, result.stdout)
+        self.assertShipped(result)
+        self.assertPinAlone(before, self.document)
+        self.assertEqual(self.state_of(worktree).splitlines()[0], self.origin_main_of(MARKETPLACE))
 
 
 class MarketplaceSettingsTests(KeepsWorkTestCase):
