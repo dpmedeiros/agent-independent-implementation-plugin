@@ -14,7 +14,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import tracemalloc
 import unittest
 from unittest import mock
 
@@ -59,19 +58,6 @@ def make_temp_dir(test_case):
 def name_status_z(*lines):
     """Return `git diff -z --name-status` output for entries written with tabs: a status, then one path or two."""
     return "".join(line.replace("\t", "\0") + "\0" for line in lines)
-
-
-def user_line(content):
-    return json.dumps({"type": "user", "message": {"role": "user", "content": content}})
-
-
-def assistant_line(text):
-    content = [{"type": "text", "text": text}]
-    return json.dumps({"type": "assistant", "message": {"role": "assistant", "content": content}})
-
-
-def tool_result_block():
-    return {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}
 
 
 def write_lines(path, lines):
@@ -154,36 +140,6 @@ class StateDirTests(unittest.TestCase):
         self.assertEqual(Path(second), other_home / ".local/state/improvement-loop")
 
 
-class LoadConfigTests(unittest.TestCase):
-    def setUp(self):
-        self.root = make_temp_dir(self)
-        self.state = self.root / "xdg" / "improvement-loop"
-        isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"))
-
-    def test_given_no_config_file_when_loaded_then_none_is_returned_and_nothing_is_created(self):
-        # Given no state directory at all.
-
-        # When
-        result = load("common").load_config()
-
-        # Then
-        self.assertIsNone(result)
-        self.assertFalse(self.state.exists())
-
-    def test_given_a_config_file_when_loaded_then_its_parsed_values_are_returned(self):
-        # Given
-        self.state.mkdir(parents=True)
-        (self.state / "config.toml").write_text(
-            'repos = ["/work/plugin-a", "/work/plugin-b"]\nmarketplace = "/work/marketplace"\n', encoding="utf-8"
-        )
-
-        # When
-        result = load("common").load_config()
-
-        # Then
-        self.assertEqual(result, {"repos": ["/work/plugin-a", "/work/plugin-b"], "marketplace": "/work/marketplace"})
-
-
 class NormalizeRepoUrlTests(unittest.TestCase):
     def setUp(self):
         isolated_environment(self, make_temp_dir(self))
@@ -222,100 +178,6 @@ class NormalizeRepoUrlTests(unittest.TestCase):
 
                 # Then
                 self.assertIsNone(result)
-
-
-class CountUserTurnsTests(unittest.TestCase):
-    def setUp(self):
-        self.root = make_temp_dir(self)
-        isolated_environment(self, self.root)
-        self.transcript = self.root / "transcript.jsonl"
-
-    def count(self, stop_at):
-        return load("common").count_user_turns(self.transcript, stop_at=stop_at)
-
-    def test_given_user_turns_in_each_counted_form_when_counted_then_each_is_counted(self):
-        # Given a string turn, a text-block turn and a mixed tool_result + text turn.
-        write_lines(self.transcript, [
-            user_line("first request"),
-            user_line([{"type": "text", "text": "second request"}]),
-            user_line([tool_result_block(), {"type": "text", "text": "third request"}]),
-        ])
-
-        # When
-        result = self.count(stop_at=10)
-
-        # Then
-        self.assertEqual(result, 3)
-
-    def test_given_lines_that_are_not_user_turns_when_counted_then_they_are_ignored(self):
-        # Given one real turn mixed with lines the definition excludes, including unparseable ones.
-        write_lines(self.transcript, [
-            user_line([tool_result_block()]),
-            user_line([tool_result_block(), tool_result_block()]),
-            user_line(""),
-            user_line([]),
-            assistant_line("an assistant reply"),
-            "this is not json",
-            '{"type": "user", "message": {"content": "truncated',
-            "null",
-            "[1, 2]",
-            '{"type": "user", "message": "not an object"}',
-            user_line("the only real request"),
-        ])
-        with self.transcript.open("ab") as handle:
-            handle.write(b"\xff\xfe invalid utf-8 \x80\n")
-
-        # When
-        result = self.count(stop_at=10)
-
-        # Then
-        self.assertEqual(result, 1)
-
-    def test_given_no_transcript_file_when_counted_then_zero_is_returned(self):
-        # Given the transcript path does not exist.
-
-        # When
-        result = self.count(stop_at=2)
-
-        # Then
-        self.assertEqual(result, 0)
-
-    def test_given_more_turns_than_stop_at_when_counted_then_exactly_stop_at_is_returned(self):
-        for stop_at in (2, 3):
-            with self.subTest(stop_at=stop_at):
-                # Given
-                write_lines(self.transcript, [user_line(f"request {index}") for index in range(5)])
-
-                # When
-                result = self.count(stop_at=stop_at)
-
-                # Then
-                self.assertEqual(result, stop_at)
-
-    def test_given_a_large_transcript_when_counted_with_the_default_stop_then_reading_stops_early(self):
-        # Given two user turns, one short spacer line, then a single line of about 24 MB.
-        # Counting past the stop would have to allocate that line; stopping never reads it.
-        chunk = "x" * (1024 * 1024)
-        with self.transcript.open("w", encoding="utf-8") as handle:
-            handle.write(user_line("first request") + "\n" + user_line("second request") + "\n")
-            handle.write(assistant_line("spacer") + "\n")
-            handle.write('{"type": "user", "message": {"content": "')
-            for _ in range(24):
-                handle.write(chunk)
-            handle.write('"}}\n')
-        common = load("common")
-
-        # When
-        tracemalloc.start()
-        try:
-            result = common.count_user_turns(self.transcript)
-            _, peak = tracemalloc.get_traced_memory()
-        finally:
-            tracemalloc.stop()
-
-        # Then
-        self.assertEqual(result, 2)
-        self.assertLess(peak, 8 * 1024 * 1024)
 
 
 class PrivacyScanTests(unittest.TestCase):
@@ -714,7 +576,7 @@ def deferred_import_names(node):
 
 
 class HookSourceTests(unittest.TestCase):
-    HOOKS = ("hooks/hook_end.py", "hooks/hook_start.py")
+    HOOKS = ("hooks/hook_start.py",)
 
     def test_given_each_hook_when_parsed_with_python_3_8_grammar_then_it_parses(self):
         for relative in self.HOOKS:
@@ -1246,8 +1108,8 @@ def parse_utc(text):
 
 
 class ClaudeArgumentsTests(unittest.TestCase):
-    """A49/A65/A67: worker.claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: str)
-    -> list[str]."""
+    """A49/A65/A67: worker.claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: str,
+    claude_directory: Path, home: Path) -> list[str], with Release 3's last two parameters."""
 
     DENIED_COMMANDS = ("git push", "gh pr", "gh api", "gh issue", "gh release", "gh repo")
     BACKGROUND_TOOLS = ("ScheduleWakeup", "CronCreate", "CronDelete", "Monitor", "RemoteTrigger", "PushNotification")
@@ -1259,18 +1121,20 @@ class ClaudeArgumentsTests(unittest.TestCase):
         isolated_environment(self, self.root)
         self.run_dir = self.root / "state" / "runs" / "session-1"
         self.run_dir.mkdir(parents=True)
+        self.home = Path(os.path.realpath(self.root)) / "real-home"
+        self.claude_directory = self.home / "claude"
+        self.claude_directory.mkdir(parents=True)
 
     def arguments(self):
-        return load("worker").claude_arguments("the prompt text", self.run_dir, self.MODEL, self.MARKETPLACE)
+        return load("worker").claude_arguments("the prompt text", self.run_dir, self.MODEL, self.MARKETPLACE,
+                                               self.claude_directory, self.home)
 
     def test_given_a_run_dir_when_arguments_are_built_then_they_use_dont_ask_mode_with_sandbox_settings(self):
         # Given HOME names the user's home through a symlink (A81 resolves it).
-        real_home = self.root / "real-home"
-        real_home.mkdir()
         linked_home = self.root / "linked-home"
-        linked_home.symlink_to(real_home, target_is_directory=True)
+        linked_home.symlink_to(self.home, target_is_directory=True)
         os.environ["HOME"] = str(linked_home)
-        home = str(real_home.resolve()).lstrip("/")
+        home = str(self.home).lstrip("/")
 
         # When
         result = self.arguments()
@@ -1286,6 +1150,9 @@ class ClaudeArgumentsTests(unittest.TestCase):
         self.assertCountEqual(deny or [], [
             f"Read(//{home}/.ssh/**)", f"Read(//{home}/.config/gh/**)", f"Read(//{home}/.git-credentials)",
             f"Read(//{home}/.netrc)", f"Read(//{home}/.config/git/credentials)", f"Read(//{home}/.aws/**)",
+            # R3-14: Claude Code's own login.
+            f"Read(//{home}/claude/.credentials.json)", f"Read(//{home}/claude/.claude.json)",
+            f"Read(//{home}/.claude/.credentials.json)", f"Read(//{home}/.claude.json)",
         ])
         expected = {
             "sandbox": {
@@ -1314,6 +1181,7 @@ class ClaudeArgumentsTests(unittest.TestCase):
         # Then
         self.assertEqual(values_after(result, "--setting-sources"), [""])
         self.assertEqual(values_after(result, "--model"), [self.MODEL])
+        self.assertIn("--strict-mcp-config", result)  # R3-14.
 
     def test_given_a_run_dir_when_arguments_are_built_then_publishing_and_background_tools_are_disallowed(self):
         # Given A7's patterns, then A16's rtk-prefixed copies, then A62's deferred and background tools.
@@ -1487,37 +1355,6 @@ class MissingSandboxToolsTests(unittest.TestCase):
         self.assertEqual(result, [])
 
 
-class CloneUrlTests(unittest.TestCase):
-    """A52: common.clone_url(origin: str) -> str."""
-
-    def setUp(self):
-        isolated_environment(self, make_temp_dir(self))
-
-    def test_given_a_github_origin_when_converted_then_the_https_url_is_returned(self):
-        for origin in (
-            "git@github.com:Owner/Name.git",
-            "ssh://git@github.com/owner/name.git",
-            "https://github.com/owner/name",
-            "https://github.com/owner/name.git/",
-        ):
-            with self.subTest(origin=origin):
-                # When
-                result = load("common").clone_url(origin)
-
-                # Then
-                self.assertEqual(result, "https://github.com/owner/name.git")
-
-    def test_given_a_non_github_origin_when_converted_then_the_origin_is_returned_unchanged(self):
-        origins = ("https://gitlab.com/Owner/Name.git", "git@git.example.com:owner/name.git", "/srv/repos/name.git")
-        for origin in origins:
-            with self.subTest(origin=origin):
-                # When
-                result = load("common").clone_url(origin)
-
-                # Then
-                self.assertEqual(result, origin)
-
-
 class InspectionArgumentsTests(unittest.TestCase):
     """A50/A51: common.inspection_arguments(subcommand: str, *arguments: str) -> list[str], the arguments after
     `git -C <repo>` for a diff or log that reads branch content."""
@@ -1603,17 +1440,19 @@ class GitObjectTests(unittest.TestCase):
         self.assertEqual(result.stdout, "real\n")
 
     def user_repo(self):
-        """The user's checkout, which shares no commit with the clone it imports from."""
+        """The user's checkout, which shares no commit with the clone it imports from, and has an origin/main."""
         user = self.root / "user"
         user.mkdir()
         git(user, "init", "-q", "-b", "main")
         (user / "mine.txt").write_text("mine\n", encoding="utf-8")
         commit_all(user, "mine")
+        git(user, "update-ref", "refs/remotes/origin/main", "HEAD")
         return user
 
     def stage(self, clone):
         """Import auto-improve/widget-1 from a clone. Return git's message and the refs the import left."""
         user = self.user_repo()
+        (load("common").state_dir() / "runs").mkdir(parents=True)
         refs = load("refs")
         return refs.stage(user, clone, "run1", "widget", "widget-1"), refs.staged(user, "run1", "widget")
 
@@ -1635,8 +1474,9 @@ class GitObjectTests(unittest.TestCase):
         # When
         problem, staged = self.stage(partial)
 
-        # Then
-        self.assertIsNotNone(problem)
+        # Then the fetch ran, and failed there
+        self.assertFalse((problem or "").startswith("git rev-parse failed"), problem)
+        self.assertTrue(problem)
         self.assertEqual(staged, {})
         self.assertFalse(marker.exists(), "the clone fetched the missing file")
 
@@ -1697,55 +1537,6 @@ class QuarantineReadyBranchesTests(unittest.TestCase):
 
         # Then
         self.assertEqual(set(result), {f"auto-improve/{name}" for name in names})
-
-
-class AlreadyNotedTests(unittest.TestCase):
-    """A54: worker.already_noted(notes_history: Path, session_id: str, queued_at: str) -> bool, using run_started."""
-
-    SESSION = "session-9"
-    QUEUED_AT = "2026-12-17T10:00:00.500000+00:00"
-
-    def setUp(self):
-        self.root = make_temp_dir(self)
-        isolated_environment(self, self.root)
-        self.history = self.root / "notes.jsonl"
-
-    def check(self):
-        return load("worker").already_noted(self.history, self.SESSION, self.QUEUED_AT)
-
-    def note(self, session=SESSION, **fields):
-        return json.dumps({"session": session, "verdict": "clean", **fields})
-
-    def test_given_a_note_for_the_session_whose_run_started_after_queueing_when_checked_then_it_is_a_duplicate(self):
-        # Given the note was written before queueing, but its run started after.
-        write_lines(self.history, [
-            "not json",
-            self.note(run_started="2026-12-17T10:00:01Z", at="2026-12-17T09:00:00Z"),
-        ])
-
-        # When / Then
-        self.assertTrue(self.check())
-
-    def test_given_no_note_whose_run_started_after_queueing_when_checked_then_the_item_is_not_a_duplicate(self):
-        cases = {
-            "earlier run, later as text": [self.note(run_started="2026-12-17T10:00:00Z")],
-            "same instant": [self.note(run_started=self.QUEUED_AT)],
-            "later at, earlier run": [self.note(run_started="2026-12-17T09:00:00Z", at="2026-12-17T11:00:00Z")],
-            "missing run_started": [self.note(at="2026-12-17T11:00:00Z")],
-            "unparseable run_started": [self.note(run_started="yesterday", at="2026-12-17T11:00:00Z")],
-            "other session later": [self.note("other-session", run_started="2026-12-18T00:00:00Z")],
-            "garbage only": ["not json", "[]"],
-            "missing file": None,
-        }
-        for name, lines in cases.items():
-            with self.subTest(case=name):
-                # Given
-                self.history.unlink(missing_ok=True)
-                if lines is not None:
-                    write_lines(self.history, lines)
-
-                # When / Then
-                self.assertFalse(self.check())
 
 
 class AwaitingManualMergeMessageTests(unittest.TestCase):
@@ -2765,7 +2556,7 @@ def release_fifo_reader(path):
 
 
 class LockStillHeldTests(unittest.TestCase):
-    """A67: worker.lock_still_held(lock_path: Path) -> bool, a non-blocking flock attempt on a fresh descriptor."""
+    """A67: common.lock_still_held(lock_path: Path) -> bool, a non-blocking flock attempt on a fresh descriptor."""
 
     def setUp(self):
         self.root = make_temp_dir(self)
@@ -2779,14 +2570,14 @@ class LockStillHeldTests(unittest.TestCase):
             fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
             # When
-            result = load("worker").lock_still_held(self.lock_path)
+            result = load("common").lock_still_held(self.lock_path)
 
         # Then
         self.assertTrue(result)
 
     def test_given_no_holder_when_checked_then_it_is_free_and_left_unlocked(self):
         # When
-        result = load("worker").lock_still_held(self.lock_path)
+        result = load("common").lock_still_held(self.lock_path)
 
         # Then
         self.assertFalse(result)
@@ -3000,22 +2791,19 @@ def deepest_control_nesting(node, depth=0):
 
 
 class ControlNestingTests(unittest.TestCase):
-    """A72: temp_state_reason and already_noted follow the one-level nesting rule; their behavior is pinned by
-    TempStateReasonTests and AlreadyNotedTests."""
+    """A72: temp_state_reason follows the one-level nesting rule; TempStateReasonTests pins its behavior."""
 
-    def test_given_the_refactored_functions_when_their_nesting_is_measured_then_it_is_at_most_one_level(self):
-        for relative, name in (("loop/common.py", "temp_state_reason"), ("loop/worker.py", "already_noted")):
-            with self.subTest(function=name):
-                # Given
-                tree = ast.parse((PLUGIN_ROOT / relative).read_text(encoding="utf-8"))
-                function = next(node for node in ast.walk(tree)
-                                if isinstance(node, ast.FunctionDef) and node.name == name)
+    def test_given_the_refactored_function_when_its_nesting_is_measured_then_it_is_at_most_one_level(self):
+        # Given
+        tree = ast.parse((PLUGIN_ROOT / "loop" / "common.py").read_text(encoding="utf-8"))
+        function = next(node for node in ast.walk(tree)
+                        if isinstance(node, ast.FunctionDef) and node.name == "temp_state_reason")
 
-                # When
-                depth = deepest_control_nesting(function)
+        # When
+        depth = deepest_control_nesting(function)
 
-                # Then
-                self.assertLessEqual(depth, 2)
+        # Then
+        self.assertLessEqual(depth, 2)
 
 
 CI_BLOCK_PREFIX = "blocked: changes CI configuration under .github/"
@@ -3279,11 +3067,11 @@ class GitCommonDirTests(unittest.TestCase):
                 self.assertEqual(str(result), str(expected))
 
 
-class WorkerBwrapCheckTests(unittest.TestCase):
-    """A82: on Linux, before running an item, the worker runs `bwrap --ro-bind / / true`; a failure refuses the item
-    with `sandbox not working: bwrap failed (<first stderr line>)` and never starts claude."""
+class BwrapCheckTests(unittest.TestCase):
+    """A82: on Linux, before a review, `improve review` runs `bwrap --ro-bind / / true`. After a failure it never
+    starts claude, says why, exits 2 and writes no note (R3-5)."""
 
-    SESSION = "session-82"
+    SESSION = "0b6c2f1e-0000-4000-8000-000000000082"
 
     def setUp(self):
         self.root = make_temp_dir(self)
@@ -3291,8 +3079,9 @@ class WorkerBwrapCheckTests(unittest.TestCase):
         self.state.mkdir(parents=True)
         isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"),
                              IMPROVEMENT_LOOP_ALLOW_TEMP_STATE="1")
-        (self.state / "config.toml").write_text(f'repos = []\nmarketplace = "{self.root / "marketplace"}"\n',
-                                                encoding="utf-8")
+        (self.state / "config.toml").write_text(
+            f'installed_at = "2026-01-01T00:00:00+00:00"\nrepos = []\nmarketplace = "{self.root / "marketplace"}"\n',
+            encoding="utf-8")
         self.bin = self.root / "bin"
         self.bin.mkdir()
         self.record = self.root / "bwrap-argv.txt"
@@ -3313,51 +3102,67 @@ class WorkerBwrapCheckTests(unittest.TestCase):
         )
         tool.chmod(0o755)
 
-    def run_worker(self, run_claude):
-        """Queue one session and run the worker over it, with the agent's process replaced by run_claude."""
-        worker = load("worker")
-        item = {"session_id": self.SESSION, "transcript_path": str(self.root / "t.jsonl"), "cwd": str(self.root),
-                "reason": "exit", "queued_at": "2026-12-22T10:00:00+00:00"}
-        queue = self.state / "queue"
-        queue.mkdir()
-        (queue / f"{self.SESSION}.json").write_text(json.dumps(item), encoding="utf-8")
-        with mock.patch.object(sys, "platform", "linux"), mock.patch.object(worker, "run_claude", run_claude):
-            return worker.main()
+    def stub_claude(self):
+        """Have the review start a claude that writes no note. Return the file it adds a line to each time."""
+        starts = self.root / "claude-starts.txt"
+        claude = self.bin / "claude"
+        claude.write_text(f"#!/bin/sh\necho started >> '{starts}'\n", encoding="utf-8")
+        claude.chmod(0o755)
+        os.environ["IMPROVEMENT_LOOP_CLAUDE"] = str(claude)
+        return starts
 
-    def failed_items(self):
-        return [path.name for path in (self.state / "queue").glob("failed/*.json")]
+    def write_transcript(self):
+        """The session's transcript, with work done just now, under the directory reviews read (R3-1)."""
+        path = Path(os.environ["HOME"]) / ".claude" / "projects" / "-work" / f"{self.SESSION}.jsonl"
+        path.parent.mkdir(parents=True)
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+        line = {"type": "user", "timestamp": now, "cwd": str(self.root), "sessionId": self.SESSION,
+                "message": {"role": "user", "content": "Fix it."}}
+        path.write_text(json.dumps(line) + "\n", encoding="utf-8")
+        return path
 
-    def notes(self):
-        path = self.state / "notes.jsonl"
-        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    def review(self):
+        """Run `improve review <session>`, as on Linux. Return its exit code and what it printed to stderr."""
+        self.write_transcript()
+        errors = io.StringIO()
+        with mock.patch.object(sys, "platform", "linux"), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(errors):
+            code = load("improve").main(["review", self.SESSION])
+        return code, errors.getvalue()
 
-    def test_given_a_bwrap_that_fails_when_an_item_runs_then_it_is_refused_and_claude_never_starts(self):
+    def verdicts(self):
+        lines = (self.state / "notes.jsonl").read_text(encoding="utf-8").splitlines()
+        return [json.loads(line)["verdict"] for line in lines]
+
+    def test_given_a_bwrap_that_fails_when_a_session_is_reviewed_then_claude_never_starts(self):
         # Given
         self.stub_bwrap(1)
-        run_claude = mock.Mock(return_value=0)
+        starts = self.stub_claude()
 
         # When
-        self.run_worker(run_claude)
+        code, errors = self.review()
 
         # Then
-        self.assertEqual(self.failed_items(), [f"{self.SESSION}.json"])
-        run_claude.assert_not_called()
+        self.assertEqual(code, 2, errors)
+        self.assertFalse(starts.exists(), "claude was started")
         self.assertEqual(self.record.read_text(encoding="utf-8").splitlines(), ["--ro-bind", "/", "/", "true"])
-        causes = [note.get("cause") for note in self.notes() if note.get("session") == self.SESSION]
-        self.assertEqual(causes, ["sandbox not working: bwrap failed (bwrap: setting up uid map: Permission denied)"])
+        self.assertEqual(self.verdicts(), [])
+        self.assertRegex(errors, r"(?m)^improve: the review sandbox can't start: .*"
+                                 r"bwrap: setting up uid map: Permission denied")
 
-    def test_given_a_bwrap_that_works_when_an_item_runs_then_the_worker_proceeds_to_claude(self):
+    def test_given_a_bwrap_that_works_when_a_session_is_reviewed_then_claude_starts(self):
         # Given
         self.stub_bwrap(0)
-        run_claude = mock.Mock(return_value=0)
+        starts = self.stub_claude()
 
         # When
-        self.run_worker(run_claude)
+        code, errors = self.review()
 
-        # Then
+        # Then claude ran once, and its review failed only because it left no note (R3-6).
+        self.assertEqual(code, 1, errors)
         self.assertEqual(self.record.read_text(encoding="utf-8").splitlines(), ["--ro-bind", "/", "/", "true"])
-        run_claude.assert_called_once()
-        self.assertEqual(self.failed_items(), [])
+        self.assertEqual(starts.read_text(encoding="utf-8"), "started\n")
+        self.assertEqual(self.verdicts(), ["failed"])
 
 
 class InstallSandboxCheckTests(unittest.TestCase):
@@ -3404,6 +3209,7 @@ class ShipInAgentSessionTests(unittest.TestCase):
                              IMPROVEMENT_LOOP_ALLOW_TEMP_STATE="1")
         (self.state / "config.toml").write_text(f'repos = []\nmarketplace = "{self.root / "marketplace"}"\n',
                                                 encoding="utf-8")
+        (self.state / "claude_dir").write_text("\n", encoding="utf-8")  # So the no-timer text isn't due (R3-25).
 
     def run_main(self, arguments):
         improve = load("improve")

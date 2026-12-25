@@ -6,12 +6,15 @@ runs them again before anything leaves the machine. Every git command runs with 
 """
 
 from collections.abc import Callable
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import re
+import subprocess
+import time
 from typing import NamedTuple
 
-from loop import common, privacy
+from loop import common, privacy, sessiongit
 
 MANIFESTS = privacy.MANIFEST_FILES
 # Manifest keys whose string values name files Claude Code runs or loads.
@@ -36,6 +39,9 @@ RESOLUTION_LIMIT = 16
 NON_NAME_CHARACTER = re.compile(r"[^\w.+@%~-]")
 MISSING = object()
 UNREADABLE = object()
+# What the git commands that check a branch's commits may use (R3-20): each one, and all of one fix's together.
+COMMAND_SECONDS, COMMAND_BYTES = 30, 64 * 1024 * 1024
+FIX_SECONDS, FIX_BYTES = 60, 128 * 1024 * 1024
 READY = "ready"
 PROTECTED = "protected-path"
 OUTSIDE_ALLOWLIST = "outside-allowlist"
@@ -46,11 +52,73 @@ class ShipFailure(Exception):
     """A step failed, so the branch is kept and `improve ship` exits 1."""
 
 
+class TooLarge(Exception):
+    """A check reached a limit (R3-20). The text says which, and is what the item's `detail` shows."""
+
+
+class Budget:
+    """What is left of one fix's time and output; each command takes what it used from it."""
+
+    def __init__(self, fetch_missing: bool) -> None:
+        self.seconds, self.size = float(FIX_SECONDS), FIX_BYTES
+        self.fetch_missing = fetch_missing
+
+
+# The budget of the fix being checked, or None between fixes: a command run then gets one of its own.
+active: Budget | None = None
+
+
+@contextmanager
+def budget(fetch_missing: bool = False):
+    """Open the budget of one fix: every inspect_git inside it shares FIX_SECONDS and FIX_BYTES. One already open
+    stays, so a check run inside another counts against the same fix. `fetch_missing` lets the fix's commands download
+    objects the checkout lacks, which `improve ship` allows and the listing and reviews don't (R3-20)."""
+    global active
+    if active is not None:
+        yield active
+        return
+    active = Budget(fetch_missing)
+    try:
+        yield active
+    finally:
+        active = None
+
+
+def seconds_text(count: int) -> str:
+    return f"{count} second" if count == 1 else f"{count} seconds"
+
+
+def inspect_git(checkout: Path, *arguments: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+    """Run a git command that reads a branch's commits, within R3-20's limits, and return its output as bytes. Raises
+    TooLarge when a limit is reached. A command that fails any other way is the result's, as in common.git_raw."""
+    with budget() as fix:
+        seconds, size = min(COMMAND_SECONDS, fix.seconds), min(COMMAND_BYTES, fix.size)
+        started = time.monotonic()
+        try:
+            result = common.git_within(checkout, *arguments, seconds=seconds, text=False, max_output=size,
+                                       memory=sessiongit.MEMORY_LIMIT, stdin=stdin,
+                                       env=None if fix.fetch_missing else common.BOUNDED_ENVIRONMENT,
+                                       drop=common.LOCATING_VARIABLES)
+        except subprocess.TimeoutExpired:
+            raise TooLarge(f"git ran out of time after {seconds_text(COMMAND_SECONDS)}" if seconds == COMMAND_SECONDS
+                           else f"the checks ran out of time after {seconds_text(FIX_SECONDS)}") from None
+        except common.OutputTooLarge:
+            raise TooLarge(f"git printed more than {COMMAND_BYTES // 2**20} MiB" if size == COMMAND_BYTES
+                           else f"the checks read more than {FIX_BYTES // 2**20} MiB from git") from None
+        finally:
+            fix.seconds -= time.monotonic() - started
+    fix.size -= len(result.stdout) + len(result.stderr)
+    if result.returncode != 0 and b"Out of memory" in result.stderr:
+        raise TooLarge("git ran out of memory")
+    return result
+
+
 class Check(NamedTuple):
     """What the listing checks found for a change at one commit. `status` is `ready`, `protected-path`,
-    `outside-allowlist`, `privacy` or `ci-config`; `detail` names the paths or terms behind a status other than
-    `ready`; `github_only` says the change touches this plugin's own loop files, and is None for a status that stopped
-    the checks before they looked; `rules` is the version of the merge rules that made the result."""
+    `outside-allowlist`, `privacy`, `ci-config` or `too-large`; `detail` names the paths or terms behind a status other
+    than `ready`, or the limit a `too-large` check reached; `github_only` says the change touches this plugin's own
+    loop files, and is None for a status that stopped the checks before they looked; `rules` is the version of the
+    merge rules that made the result."""
 
     sha: str
     status: str
@@ -61,14 +129,23 @@ class Check(NamedTuple):
 
 def run_inspection(checkout: Path, subcommand: str, *arguments: str, failure: str) -> str:
     """Run a diff or log of branch content with common.inspection_arguments, raising ShipFailure on failure."""
-    result = common.git(checkout, *common.inspection_arguments(subcommand, *arguments))
+    result = common.as_text(inspect_git(checkout, *common.inspection_options(subcommand, *arguments)))
+    if result.returncode != 0:
+        raise ShipFailure(f"{failure}: {(result.stderr or result.stdout).strip()}")
+    return result.stdout.strip()
+
+
+def inspect_step(checkout: Path, *arguments: str, failure: str) -> str:
+    """Run a read of a branch's commits with inspect_git and return its stdout, raising ShipFailure on failure."""
+    result = common.as_text(inspect_git(checkout, *arguments))
     if result.returncode != 0:
         raise ShipFailure(f"{failure}: {(result.stderr or result.stdout).strip()}")
     return result.stdout.strip()
 
 
 def run_step(repo: Path, *arguments: str, failure: str, env: dict | None = None) -> str:
-    """Run git in a checkout and return its stdout, raising ShipFailure with git's message on failure."""
+    """Run git in a checkout and return its stdout, raising ShipFailure with git's message on failure. It has no limit:
+    it is for `improve.py`'s own steps, such as `push`; the checks of a branch's commits use inspect_step (R3-20)."""
     result = common.git(repo, *arguments, env=env)
     if result.returncode != 0:
         raise ShipFailure(f"{failure}: {(result.stderr or result.stdout).strip()}")
@@ -100,7 +177,7 @@ def privacy_hits(checkout: Path, branch: str, head: str) -> list[str]:
 
 def published_commits(checkout: Path, head: str) -> list[str]:
     """Return the ids of the commits from origin/main to head, which are the ones a push of head sends."""
-    listed = common.git_raw(checkout, "rev-list", f"{common.BASE_REF}..{head}")
+    listed = inspect_git(checkout, "rev-list", f"{common.BASE_REF}..{head}")
     if listed.returncode != 0:
         raise ShipFailure(f"{UNREADABLE_BRANCH}: {listed.stderr.decode('utf-8', errors='replace').strip()}")
     return listed.stdout.decode("ascii", errors="replace").split()
@@ -110,7 +187,7 @@ def raw_commits(checkout: Path, shas: list[str]) -> list[tuple[str, bytes]]:
     """Return (id, the commit object's bytes) for each id, read in one `cat-file --batch`, in the order given."""
     if not shas:
         return []
-    result = common.git_raw(checkout, "cat-file", "--batch", stdin="".join(f"{sha}\n" for sha in shas).encode())
+    result = inspect_git(checkout, "cat-file", "--batch", stdin="".join(f"{sha}\n" for sha in shas).encode())
     contents, offset = [], 0
     for sha in shas:
         end = result.stdout.find(b"\n", offset)
@@ -128,9 +205,9 @@ def changed_paths(checkout: Path, shas: list[str]) -> list[str]:
     own, and a merge's changes against every parent."""
     if not shas:
         return []
-    result = common.git_raw(
-        checkout, *common.inspection_arguments("diff-tree", "--stdin", "-r", "-m", "--root", "--no-renames",
-                                               "--no-commit-id", "--name-only", "-z"),
+    result = inspect_git(
+        checkout, *common.inspection_options("diff-tree", "--stdin", "-r", "-m", "--root", "--no-renames",
+                                             "--no-commit-id", "--name-only", "-z"),
         stdin="".join(f"{sha}\n" for sha in shas).encode())
     if result.returncode != 0:
         raise ShipFailure(f"{UNREADABLE_BRANCH}: {result.stderr.decode('utf-8', errors='replace').strip()}")
@@ -150,8 +227,8 @@ def changed_files(checkout: Path, base: str, head: str) -> list[tuple[str, str]]
     holds a tab or a newline is read exactly (R1-68).
     """
     failure = "could not list the changed files"
-    result = common.git_raw(checkout, *common.inspection_arguments("diff", "--no-color", "-z", "--name-status", "-M",
-                                                                    base, head))
+    result = inspect_git(checkout, *common.inspection_options("diff", "--no-color", "-z", "--name-status", "-M", base,
+                                                              head))
     if result.returncode != 0:
         raise ShipFailure(f"{failure}: {result.stderr.decode('utf-8', errors='replace').strip()}")
     try:
@@ -165,7 +242,7 @@ def require_no_ci_changes(checkout: Path, head: str) -> None:
 
     A workflow runs on push with the branch's token, so this check must come before any push.
     """
-    base = run_step(checkout, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
+    base = inspect_step(checkout, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
     status = privacy.ci_block_reason(changed_files(checkout, base, head))
     if status:
         raise ShipFailure(status)
@@ -174,7 +251,7 @@ def require_no_ci_changes(checkout: Path, head: str) -> None:
 def merge_reason(checkout: Path, head: str) -> str | None:
     """Return why the change from origin/main to head needs a manual merge, or None: the older rules' reason, else the
     allowed kinds' reason."""
-    base = run_step(checkout, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
+    base = inspect_step(checkout, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
     return merge_reason_over(checkout, base, head, changed_files(checkout, base, head))
 
 
@@ -206,7 +283,7 @@ def protected_reason(checkout: Path, base: str, head: str, changed: list[tuple[s
 def tree_names(checkout: Path, ref: str) -> set[str]:
     """Return every path of a commit's full tree and every directory above one, listed once, in time proportional to
     the tree."""
-    result = common.git_raw(checkout, "ls-tree", "-r", "-z", "--name-only", "--full-tree", ref)
+    result = inspect_git(checkout, "ls-tree", "-r", "-z", "--name-only", "--full-tree", ref)
     if result.returncode != 0:
         reason = result.stderr.decode("utf-8", errors="replace").strip()
         raise ShipFailure(f"could not list the files of {ref}: {reason}")
@@ -259,7 +336,7 @@ def tree_entry_mode(checkout: Path, ref: str, path: str) -> str | None:
     The mode comes from the tree, not from a checked-out file, because a branch decides what its files are: a
     `120000` entry is a symbolic link whatever text it holds. Git doesn't follow links in the path it is given.
     """
-    listing = run_step(checkout, "ls-tree", "-z", "--full-tree", ref, "--", path, failure=f"could not list {path}")
+    listing = inspect_step(checkout, "ls-tree", "-z", "--full-tree", ref, "--", path, failure=f"could not list {path}")
     entry = listing.split("\0")[0]
     return entry.split(" ", 1)[0] if entry else None
 
@@ -478,7 +555,7 @@ def weakens_deny_at(checkout: Path, base: str, head: str, base_path: str, head_p
     if before is MISSING:
         return False
     if before is UNREADABLE:
-        return mentions_deny(common.git_raw(checkout, "cat-file", "-p", f"{base}:{base_path}").stdout)
+        return mentions_deny(inspect_git(checkout, "cat-file", "-p", f"{base}:{base_path}").stdout)
     if not deny_values(before):
         return False
     return base_path != head_path or weakens_deny(before, json_at(checkout, head, head_path))
@@ -491,7 +568,7 @@ def json_at(checkout: Path, ref: str, path: str) -> object:
     The file is read strictly (R1-55): its exact bytes, which must be UTF-8, with no character removed but JSON's own
     white space, and without `NaN` or `Infinity`. A reader that is more lenient than the one that uses the file would
     otherwise see rules the other doesn't."""
-    result = common.git_raw(checkout, "cat-file", "-p", f"{ref}:{path}")
+    result = inspect_git(checkout, "cat-file", "-p", f"{ref}:{path}")
     if result.returncode != 0:
         return MISSING
     try:
@@ -667,7 +744,7 @@ def text_reason(checkout: Path, base: str, head: str, path: str) -> str | None:
 def read_blob(checkout: Path, ref: str, path: str) -> bytes:
     """Return a file's stored bytes at ref, with no filter or textconv. The listing has just shown the file on both
     sides, so a failed read is a git failure: it raises ShipFailure."""
-    result = common.git_raw(checkout, "cat-file", "blob", f"{ref}:{path}")
+    result = inspect_git(checkout, "cat-file", "blob", f"{ref}:{path}")
     if result.returncode != 0:
         raise ShipFailure(f"could not read {path}")
     return result.stdout
@@ -768,8 +845,7 @@ def list_entries(checkout: Path, base: str, head: str) -> list[Entry] | None:
 
     One `git diff --raw -z --no-renames`, so a rename is a deletion and an addition. The caller sorts the entries, so no
     git setting, `diff.orderFile` included, can change which one comes first."""
-    result = common.git_raw(checkout, *common.inspection_arguments("diff", "--raw", "-z", "--no-renames", base, head,
-                                                                    "--"))
+    result = inspect_git(checkout, *common.inspection_options("diff", "--raw", "-z", "--no-renames", base, head, "--"))
     if result.returncode != 0:
         error = result.stderr.decode("utf-8", errors="replace").strip()
         raise ShipFailure(f"could not list the changed files: {error}")
@@ -853,20 +929,28 @@ def evaluate(repo: Path, branch: str, head: str) -> Check | None:
     """Run the privacy scan, the `.github/` block and the manual-merge rules on a commit, in that order, and return
     what they found, or None when a git read failed: a check that can't run says nothing, and the next listing retries.
 
-    `github_only` looks at every changed path, so a loop file behind another protected file still counts.
+    `github_only` looks at every changed path, so a loop file behind another protected file still counts. A limit of
+    R3-20 gives `too-large`, with the limit's text.
     """
     try:
-        hits = privacy_hits(repo, branch, head)
-        if hits:
-            return Check(head, "privacy", ", ".join(hits), None)
-        base = run_step(repo, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
-        changed = changed_files(repo, base, head)
-        path = privacy.ci_path(changed)
-        if path:
-            return Check(head, "ci-config", path, None)
-        status, reason = merge_status(repo, base, head, changed)
+        with budget():
+            return evaluate_within(repo, branch, head)
+    except TooLarge as stopped:
+        return Check(head, "too-large", str(stopped), None)
     except (ShipFailure, RecursionError):
         return None
+
+
+def evaluate_within(repo: Path, branch: str, head: str) -> Check:
+    hits = privacy_hits(repo, branch, head)
+    if hits:
+        return Check(head, "privacy", ", ".join(hits), None)
+    base = inspect_step(repo, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
+    changed = changed_files(repo, base, head)
+    path = privacy.ci_path(changed)
+    if path:
+        return Check(head, "ci-config", path, None)
+    status, reason = merge_status(repo, base, head, changed)
     return Check(head, status, reason, privacy.touches_loop_files(changed))
 
 

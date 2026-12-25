@@ -1,6 +1,10 @@
 """Install, discover or uninstall the opt-in improvement loop, which works with Claude Code on macOS, Linux and WSL2.
 
-install.py [--repos PATH ...] [--marketplace PATH] [--search DIR] [--yes] [--discover] [--uninstall [--purge]]
+install.py [--repos PATH ...] [--marketplace PATH] [--search DIR] [--timer] [--yes] [--discover]
+           [--uninstall [--purge]]
+
+`--timer` also installs the timer that reviews sessions every 15 minutes (Linux only). `--uninstall` turns the timer
+off first.
 """
 
 import argparse
@@ -11,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 from typing import NamedTuple
 
 sys.dont_write_bytecode = True
@@ -29,16 +34,17 @@ if sys.version_info < (3, 11):
     print("improvement loop needs Python 3.11+", file=sys.stderr)
     sys.exit(1)
 
-from loop import common, config as loop_config, privacy, state as loop_state  # noqa: E402
+from loop import common, config as loop_config, privacy, state as loop_state, timer  # noqa: E402
 
 REQUIRED_TOOLS = ("git", "jq", "claude", "gh")
 MARKETPLACE_FILE = Path(".claude-plugin") / "marketplace.json"
 SHIM_MODE = 0o755
 IDENTITY_FIELDS = ("user.name", "user.email")
-STATE_PURPOSE = "state directory: the queue of finished sessions, notes, logs and review runs"
+STATE_PURPOSE = "state directory: notes, logs and review runs"
 STATE_FILE_PURPOSES = {
     "config.toml": "the repos and marketplace the loop may change",
     "plugin_root": "where this plugin is installed, so the `improve` command finds it",
+    "claude_dir": "where Claude Code keeps your sessions: {directory}",
     "python": "the Python that runs the loop",
 }
 INSTALLED_FILES = tuple(STATE_FILE_PURPOSES)
@@ -63,6 +69,8 @@ def parse_arguments(arguments: list[str]) -> argparse.Namespace:
     parser.add_argument("--repos", nargs="+", metavar="PATH", help="plugin checkouts the loop may change")
     parser.add_argument("--marketplace", metavar="PATH", help="checkout containing .claude-plugin/marketplace.json")
     parser.add_argument("--search", metavar="DIR", help="directory to discover checkouts in (default: cwd)")
+    parser.add_argument("--timer", action="store_true",
+                        help="also install the timer that reviews sessions every 15 minutes (Linux only)")
     parser.add_argument("--yes", action="store_true", help="print what will be installed, then skip the question")
     parser.add_argument("--discover", action="store_true",
                         help="print the discovered checkouts and what an install adds, as JSON")
@@ -74,13 +82,20 @@ def parse_arguments(arguments: list[str]) -> argparse.Namespace:
     return options
 
 
-def shim_path() -> Path:
-    return Path(os.environ.get("HOME") or Path.home()) / ".local" / "bin" / "improve"
+shim_path = common.shim_path
+
+
+def own_claude_directory() -> str:
+    """Return this process's `$CLAUDE_CONFIG_DIR` when it is one absolute path, else an empty string (R3-1)."""
+    value = os.environ.get("CLAUDE_CONFIG_DIR", "")
+    return value if common.is_one_absolute_path(value) else ""
 
 
 def installed_paths(state: Path) -> list[InstalledPath]:
     """Return every path an install adds, absolute and in the order the installer lists them."""
-    files = [InstalledPath(state / name, purpose) for name, purpose in STATE_FILE_PURPOSES.items()]
+    directory = own_claude_directory() or str(common.home_claude_directory())
+    files = [InstalledPath(state / name, purpose.format(directory=directory))
+             for name, purpose in STATE_FILE_PURPOSES.items()]
     listed = [InstalledPath(state, STATE_PURPOSE), *files, InstalledPath(shim_path(), SHIM_PURPOSE)]
     return [InstalledPath(entry.path.absolute(), entry.purpose) for entry in listed]
 
@@ -258,21 +273,29 @@ def write_if_changed(path: Path, content: str, mode: int | None = None) -> bool:
     return changed
 
 
-def describe_install(repos: list[Path], marketplace: Path) -> None:
-    """Print everything the install adds, what it turns on, and the repos and marketplace it may change."""
-    print("The installer will add:")
+def say(text: str = "", stream=None, multiline: bool = False) -> None:
+    """Print a line through the sanitizer, so no path or value from the environment can carry a control character to the
+    terminal."""
+    print(loop_state.sanitize(text, multiline), file=stream or sys.stdout)
+
+
+def describe_install(repos: list[Path], marketplace: Path, units: list) -> None:
+    """Print everything the install adds, what it turns on, and the repos and marketplace it may change. `units` are the
+    timer's files, when it is to be installed."""
+    say("The installer will add:")
     for entry in installed_paths(common.state_dir()):
-        print(f"  {entry.path}\n      {entry.purpose}")
-    print()
-    print("Installing turns this on:")
-    print("  After a Claude Code session with at least two user turns ends, a background")
-    print("  Claude session reviews it. That uses your tokens.")
-    print("  Nothing is pushed until you run `improve ship` in your own terminal.")
-    print()
-    print("Repos the loop may change:")
-    print("".join(f"  {path}\n" for path in repos), end="")
-    print(f"Marketplace: {marketplace}")
-    print()
+        say(f"  {entry.path}")
+        say(f"      {entry.purpose}")
+    say()
+    say(textwrap.fill(timer.consent_text(), width=88, initial_indent="  ", subsequent_indent="  "), multiline=True)
+    say()
+    say("Repos the loop may change:")
+    for path in repos:
+        say(f"  {path}")
+    say(f"Marketplace: {marketplace}")
+    say()
+    if units:
+        say(f"The timer's files:\n\n{timer.describe(units)}", multiline=True)
 
 
 def confirm() -> bool:
@@ -284,7 +307,8 @@ def confirm() -> bool:
 
 def state_file_contents() -> dict[str, str]:
     """Return the text of each file in the state directory that doesn't depend on what is already there."""
-    return {"plugin_root": f"{PLUGIN_ROOT}\n", "python": f"{sys.executable}\n"}
+    return {"plugin_root": f"{PLUGIN_ROOT}\n", "python": f"{sys.executable}\n",
+            "claude_dir": f"{own_claude_directory()}\n"}
 
 
 def check_shim_path() -> None:
@@ -300,6 +324,7 @@ def write_install(repos: list[Path], marketplace: Path) -> None:
     install before anything is written."""
     check_shim_path()
     state = common.make_private_directory(common.state_dir())
+    replace_queue(state)
     with loop_state.state_lock(state):
         existing = existing_config()
         config = config_text(existing, repos, marketplace)
@@ -309,9 +334,17 @@ def write_install(repos: list[Path], marketplace: Path) -> None:
         files += [(state / name, contents[name], None) for name in INSTALLED_FILES if name in contents]
         files.append((shim_path(), shim_text(state), SHIM_MODE))
         for path, content, mode in files:
-            print(f"{'written' if write_if_changed(path, content, mode) else 'unchanged'}: {path.absolute()}")
+            say(f"{'written' if write_if_changed(path, content, mode) else 'unchanged'}: {path.absolute()}")
         if not changed:
-            print(f"unchanged: {(state / 'config.toml').absolute()}")
+            say(f"unchanged: {(state / 'config.toml').absolute()}")
+
+
+def replace_queue(state: Path) -> None:
+    """Stop 0.4.1's hooks and workers, and say so when that fails: the next session start tries again (R3-26)."""
+    try:
+        common.replace_queue(state)
+    except OSError as error:
+        say(f"warning: couldn't replace {state / 'queue'}: {error}; the next session start does", sys.stderr)
 
 
 def print_next_commands() -> None:
@@ -324,7 +357,21 @@ def print_next_commands() -> None:
 def warn_if_shim_unreachable() -> None:
     directories = [Path(entry) for entry in os.environ.get("PATH", "").split(os.pathsep) if entry]
     if shim_path().parent not in directories:
-        print(f"warning: {shim_path().parent} is not on your PATH; add it to run `improve`", file=sys.stderr)
+        say(f"warning: {shim_path().parent} is not on your PATH; add it to run `improve`", sys.stderr)
+
+
+def install_timer() -> int:
+    """Turn the timer on after the install, with no further question. The install stays when that fails."""
+    try:
+        failure = timer.manager_failure() or timer.enable(timer.unit_files())
+    except timer.UnitTextError as error:
+        failure = timer.Failure(str(error), 1)
+    if failure:
+        print(f"the loop is installed, but the timer isn't: {failure.text}; run improve timer on later",
+              file=sys.stderr)
+        return 1
+    print(timer.TIMER_ON)
+    return 0
 
 
 def install(options: argparse.Namespace) -> int:
@@ -333,14 +380,25 @@ def install(options: argparse.Namespace) -> int:
     validate(repos, marketplace, [Path(path) for path in loop_config.repo_paths(existing)])
     config_text(existing, repos, marketplace)
     listed = all_repos(existing, repos)
-    describe_install(listed, marketplace)
+    describe_install(listed, marketplace, timer_files(options))
     if not options.yes and not confirm():
         print("Cancelled; nothing was written.")
         return 1
     write_install(repos, marketplace)
     warn_if_shim_unreachable()
     print_next_commands()
-    return 0
+    return install_timer() if options.timer else 0
+
+
+def timer_files(options: argparse.Namespace) -> list:
+    """Return the timer's unit files when `--timer` asks for it, else none. Raises InstallError for a value they can't
+    hold."""
+    if not options.timer:
+        return []
+    try:
+        return timer.unit_files()
+    except timer.UnitTextError as error:
+        raise InstallError(str(error)) from error
 
 
 def remove_state(state: Path) -> bool:
@@ -359,9 +417,10 @@ def remove_state(state: Path) -> bool:
 
 
 def uninstall(purge: bool) -> int:
-    """Remove the shim, config.toml, plugin_root and python, keeping history unless purge is set. A purge that is
-    refused removes nothing."""
+    """Turn the timer off, then remove the shim, config.toml, plugin_root, python and claude_dir, keeping history unless
+    purge is set. A purge that is refused removes nothing. Return 1 when the timer may still run, else 0."""
     state = common.state_dir()
+    code = timer.timer_off(state) if timer.has_files() else 0
     try:
         purged = remove_state(state) if purge else True
     except common.UnsafeDirectory as refusal:
@@ -370,20 +429,24 @@ def uninstall(purge: bool) -> int:
     shim_path().unlink(missing_ok=True)
     if purge:
         if not purged:
-            print(f"could not remove everything in {state}; remove what is left yourself", file=sys.stderr)
+            say(f"could not remove everything in {state}; remove what is left yourself", sys.stderr)
             return 1
-        print(f"removed {state}")
-        return 0
+        say(f"removed {state}")
+        return code
     for name in INSTALLED_FILES:
         (state / name).unlink(missing_ok=True)
-    print(f"uninstalled; kept notes, logs and queue in {state}")
-    return 0
+    say(f"uninstalled; kept notes and logs in {state}")
+    return code
 
 
 def main(arguments: list[str]) -> int:
     options = parse_arguments(arguments)
+    common.drop_git_variables()
     if options.uninstall:
         return uninstall(options.purge)
+    if options.timer and timer.is_macos():
+        print(f"improve: {timer.NOT_ON_MACOS}", file=sys.stderr)
+        return 2
 
     try:
         refuse_codex_session()
@@ -400,7 +463,7 @@ def main(arguments: list[str]) -> int:
             print(f"error: {refusal}; set XDG_STATE_HOME to a directory outside it", file=sys.stderr)
             return 1
         return install(options)
-    except InstallError as error:
+    except (InstallError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 

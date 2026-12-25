@@ -1,9 +1,9 @@
-"""SessionStart hook: record the plugin root and the Claude directory, and tell the user how many items wait for them.
+"""SessionStart hook: record the plugin root, and tell the user how many items wait for them.
 
 It reads status.json, which the loop writes, and prints a fixed-format line from its counts and warnings. It runs no
-git, reads no transcript and writes nothing but plugin_root and claude_config_dir. It always exits 0. Without
-config.toml, or in a session the worker started, it prints and writes nothing. With a config but a Python older
-than 3.11, it says so instead of failing silently.
+git or other program, reads no transcript and writes nothing but plugin_root and the empty file `queue` that replaces
+0.4.1's directory. It always exits 0. Without config.toml, or in a session a review started, it prints and writes
+nothing. With a config but a Python older than 3.11, it says so instead of failing silently.
 
 Claude Code runs this hook for everyone who installs the plugin, under whatever `python3` is on PATH. So this file
 must parse and run on Python 3.8, and it checks for config.toml with os and pathlib alone before importing the loop
@@ -26,6 +26,10 @@ STATUS_SCHEMA = 1
 NO_STATUS_MESSAGE = "run improve to see the loop's items"
 UNREADABLE_MESSAGE = "can't read every configured repo - run `improve`"
 UNREADABLE_CODE = "repo-unreadable"
+DIRECTORY_MISMATCH_MESSAGE = ("the loop reads sessions from another Claude Code directory than this one - to have this "
+                              "one's reviewed, ask Claude in a new session that uses this CLAUDE_CONFIG_DIR to set up "
+                              "the improvement loop again")
+PAUSED_MESSAGE = "automatic reviews are paused - run improve resume to start them"
 
 
 def state_directory() -> Path:
@@ -48,16 +52,34 @@ def old_interpreter_message() -> str:
 # The plugin root
 
 
-def claude_plugins_directory() -> Path:
-    config = os.environ.get("CLAUDE_CONFIG_DIR")
-    base = Path(config) if config else Path(os.environ.get("HOME") or Path.home()) / ".claude"
-    return base / "plugins"
+def plugins_directory(environment, state: Path) -> Path:
+    """Return where a plugin root may be (R3-1): `plugins` in the directory `claude_dir` records, once the installer
+    has written that file, else in Release 2's directory, this session's `$CLAUDE_CONFIG_DIR` or `~/.claude`."""
+    from loop import common
+
+    home = Path(environment.get("HOME") or Path.home()) / ".claude"
+    if (state / "claude_dir").is_file():
+        return (common.recorded_claude_directory(state) or home) / "plugins"
+    config = environment.get("CLAUDE_CONFIG_DIR")
+    return (Path(config) if config else home) / "plugins"
 
 
-def is_installed_plugin(root: Path) -> bool:
+def directory_mismatch(environment, state: Path) -> bool:
+    """Tell whether this session's Claude directory differs, after realpath, from the one the loop reads (R3-1). A
+    `$CLAUDE_CONFIG_DIR` that isn't one absolute line is compared with nothing."""
+    from loop import common, sessions
+
+    value = environment.get("CLAUDE_CONFIG_DIR", "")
+    if value and not common.is_one_absolute_path(value):
+        return False
+    own = Path(value) if value else Path(environment.get("HOME") or Path.home()) / ".claude"
+    return os.path.realpath(own) != os.path.realpath(sessions.claude_directory(state))
+
+
+def is_installed_plugin(root: Path, state: Path) -> bool:
     """Tell whether a plugin root is strictly inside Claude Code's plugins directory, so a checkout the user runs
     from, or a directory beside it, is never recorded as where the plugin is installed."""
-    plugins = Path(os.path.realpath(claude_plugins_directory()))
+    plugins = Path(os.path.realpath(plugins_directory(os.environ, state)))
     resolved = Path(os.path.realpath(root))
     return resolved != plugins and plugins in resolved.parents
 
@@ -87,22 +109,12 @@ def should_record(path: Path, candidate: Path) -> bool:
     return own is not None and recorded < own
 
 
-def record_claude_directory(state: Path, common) -> None:
-    """Write claude_config_dir atomically: `$CLAUDE_CONFIG_DIR` as this session saw it, or an empty line when it is
-    unset or empty, which means `~/.claude`. A value that isn't an absolute path of one line is not written and the file
-    stays as it was, so the selector never finds transcripts under a name it can't trust (R2-4)."""
-    value = os.environ.get("CLAUDE_CONFIG_DIR", "")
-    if value and not (os.path.isabs(value) and "\n" not in value and "\r" not in value and "\0" not in value):
-        return
-    common.write_atomically(state / "claude_config_dir", value + "\n")
-
-
 def record_plugin_root(state: Path, common) -> None:
-    """Write plugin_root atomically from CLAUDE_PLUGIN_ROOT, or this hook's own root, when that is an installed
-    plugin and plugin_root needs it."""
-    named = os.environ.get("CLAUDE_PLUGIN_ROOT") or str(PLUGIN_ROOT)
+    """Write plugin_root atomically from this hook's own location, never `CLAUDE_PLUGIN_ROOT`, which a repo's settings
+    might set (R3-1), when that is an installed plugin and plugin_root needs it."""
+    named = str(PLUGIN_ROOT)
     path = state / "plugin_root"
-    if not is_installed_plugin(Path(named)) or not should_record(path, Path(named)):
+    if not is_installed_plugin(PLUGIN_ROOT, state) or not should_record(path, PLUGIN_ROOT):
         return
     content = named + "\n"
     if not path.is_file() or path.read_text(encoding="utf-8") != content:
@@ -164,19 +176,56 @@ def status_message(status: dict, state: Path, common) -> str:
     return "; ".join(part for part in parts if part)
 
 
+def session_count(count: int, one: str, many: str) -> str:
+    return f"{count} session {one}" if count == 1 else f"{count} sessions {many}"
+
+
+def last_run_message(warnings: dict) -> str:
+    """Return what the last run left (R3-25): the sessions that wait for a review, and those it couldn't read."""
+    parts = []
+    waiting, unreadable = warning_count(warnings, "waiting_sessions"), warning_count(warnings, "unreadable_sessions")
+    if waiting:
+        parts.append(session_count(waiting, "waits for a review", "wait for a review") + " - run improve")
+    if unreadable:
+        parts.append(session_count(unreadable, "couldn't be read", "couldn't be read"))
+    return "; ".join(parts)
+
+
+def message_parts(status: dict | None, state: Path, common) -> list:
+    """Return the parts of the message, in order (R3-25): the status's, the last run's, the no-timer text and the
+    pause. While paused, the pause stands in for the waiting sessions."""
+    from loop import timer
+
+    paused = common.is_paused(state)
+    warnings = status.get("warnings") if status is not None and isinstance(status.get("warnings"), dict) else {}
+    parts = [NO_STATUS_MESSAGE if status is None else status_message(status, state, common)]
+    parts.append(last_run_message({**warnings, "waiting_sessions": 0} if paused else warnings))
+    parts.append(timer.no_timer_text(state, hook=True) or "")
+    parts.append(PAUSED_MESSAGE if paused else "")
+    return parts
+
+
+def attempt(record, *arguments) -> None:
+    """Make one record and go on whatever happens: a record that can't be written never costs the user the message."""
+    try:
+        record(*arguments)
+    except Exception:  # noqa: BLE001 - see above.
+        pass
+
+
 def run(state: Path) -> None:
-    """Record the plugin root and the Claude directory, and print the message. Imports the loop only once it is known to
-    be configured."""
+    """Replace the queue, record the plugin root and print the message. Imports the loop only once it is known to be
+    configured."""
     sys.path.insert(0, str(PLUGIN_ROOT))
     from loop import common
 
-    for record in (record_plugin_root, record_claude_directory):
-        try:
-            record(state, common)
-        except Exception:  # noqa: BLE001 - a record that can't be written never costs the user the message.
-            pass
-    status = read_status(state)
-    message = NO_STATUS_MESSAGE if status is None else status_message(status, state, common)
+    common.drop_git_variables()
+    attempt(common.replace_queue, state)  # 0.4.1's `queue/` becomes an empty file, which stops its hooks (R3-26).
+    attempt(record_plugin_root, state, common)
+    parts = message_parts(read_status(state), state, common)
+    if directory_mismatch(os.environ, state):
+        parts.append(DIRECTORY_MISMATCH_MESSAGE)
+    message = "; ".join(part for part in parts if part)
     if message:
         print(json.dumps({"systemMessage": message}))
 

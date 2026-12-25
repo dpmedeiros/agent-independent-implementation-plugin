@@ -31,7 +31,9 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
-from loop_sandbox import PLUGIN_ROOT, REAL_GIT, write_executable  # noqa: E402
+from loop_sandbox import (  # noqa: E402
+    PLUGIN_ROOT, REAL_GIT, install_stub_git, read_json_lines, write_executable,
+)
 from session_fixtures import Transcript, set_mtime, transcript_time, typed_command  # noqa: E402
 from test_loop_acceptance import IMPROVE, LoopCommandTestCase  # noqa: E402
 
@@ -61,15 +63,17 @@ FORGED_ROW = f"\n{FORGED_ID}  control  2026-12-23 13:05  would review\n"
 UNSAFE = "\x1b[31m\r\x07\x7f\x9b\u202e\u2066\u200b\u200d\ufeff\U000e0041"
 
 VERDICT = (r"would review(?:: follow-up)?(?: \(active in the last two hours\))?"
-           r"|skipped: (?:last active before the loop was installed|its last two reviews failed"
+           r"|skipped: (?:last active before the loop was installed|its last two reviews failed or were stopped"
            r"|nothing new since its review|no git repo found in its folders"
            r"|no commits by you or the model since it started|no configured repo involved)")
 ROW = re.compile(rf"(\S+)  (?:(.*)  )?\d{{4}}-\d\d-\d\d \d\d:\d\d  ({VERDICT})")
-DETAIL = re.compile(r"    (?:.+: \d+ by the model, \d+ by you, \d+ by others|post-mortem: lines? [\d, ]+"
+DETAIL = re.compile(r"    (?:.+: \d+ by the model, \d+ by you, \d+ by others"
+                    r"|post-mortem: lines? [\d, ]+"
                     r"|left out: lines? [\d, -]+ \(discussion of an item\)|note: .+)")
 COUNT = re.compile(r"\d+ (?:sessions? idle|of the loop's own) .+ listed\.")
 UNREADABLE_HEADING = "Can't read:"
-FIXED_LINES = ("", "Dry run: nothing is reviewed. Reviews still start when a session ends.", UNREADABLE_HEADING)
+FIXED_LINES = ("", "Dry run: nothing is reviewed. Run improve review to review these now.", UNREADABLE_HEADING,
+               "Automatic reviews need the timer: run improve timer on.")
 
 
 @dataclass
@@ -234,6 +238,7 @@ class HostileSessionsTestCase(LoopCommandTestCase):
         for folder in (self.src, self.markers, self.programs):
             folder.mkdir()
         self.state.mkdir(mode=0o700)
+        self.use_claude_directory(self.claude)
         self.short_ids = set()
         self.addCleanup(self.kill_leftovers)
         shutil.copy(self.program("claude"), self.sandbox.bin / "claude")
@@ -256,6 +261,10 @@ class HostileSessionsTestCase(LoopCommandTestCase):
         for repo in repos:
             lines += [f"[repo.{json.dumps(str(repo))}]", f"key = {json.dumps(repo.name)}", 'ship = "prepare"']
         (self.state / "config.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    def use_claude_directory(self, directory):
+        """Record where sessions are, as install.py does; the environment no longer decides it (R3-1)."""
+        (self.state / "claude_dir").write_text(f"{directory}\n", encoding="utf-8")
 
     def git_environment(self):
         """The sandbox's environment without its ssh command, which would win over any core.sshCommand."""
@@ -689,15 +698,9 @@ class RepoProgramTests(HostileSessionsTestCase):
         self.git(repo, "status")
         self.assertNotEqual(tree_state(repo), before, "git status had nothing to write")
 
-    def test_a_dry_run_never_starts_the_worker_or_claude(self):
-        # Given a queued session and the variable that lets a command start the worker; `dry_run` sees any change.
-        queue = self.state / "queue"
-        queue.mkdir()
-        entry = {"session_id": self.control.session_id, "transcript_path": str(self.control.path)}
-        (queue / f"{self.control.session_id}.json").write_text(json.dumps(entry), encoding="utf-8")
-
-        # When / Then
-        self.dry_run(IMPROVEMENT_LOOP_SPAWN=None)
+    def test_a_dry_run_starts_no_review(self):
+        # When / Then: `dry_run` sees any change.
+        self.dry_run()
         self.assertFalse((self.state / "worker.lock").exists())
 
 
@@ -781,6 +784,44 @@ class HungGitTests(HostileSessionsTestCase):
         self.assertLess(listing.seconds, 8 * self.LIMIT)
         for transcript in transcripts.values():
             self.assertTrue(self.notes_of(listing, transcript), listing.stdout)
+
+    def repo_whose_changed_files_hang(self, name):
+        """A repo whose list of changed files is ordered by a FIFO nobody writes to, though its history reads fine."""
+        order = self.root / f"{name}-order"
+        os.mkfifo(order)
+        return self.make_repo(name, [
+            Commit(self.ago(4), files={"data.txt": b"one\n"}, message=b"Add the data" + MODEL_TRAILER),
+            Commit(self.ago(1), OTHER, files={"data.txt": b"two\n"}),
+        ], f"[diff]\n\torderFile = {order}\n")
+
+    def test_a_repo_whose_changed_files_hang_is_asked_once_however_many_sessions_check_it(self):
+        """R2-26, R3-2: a repo that was configured, and one that wasn't, each with reviewed sessions to follow up."""
+        # Given
+        repos = {"configured": self.repo_whose_changed_files_hang("configured-order"),
+                 "unconfigured": self.repo_whose_changed_files_hang("plain-order")}
+        self.configure(self.control_repo, repos["configured"])
+        sessions = {case: [self.reviewed_session(repo) for _ in range(6)] for case, repo in repos.items()}
+        work = self.root / "stub-git"
+        work.mkdir()
+        log = install_stub_git(self.sandbox.bin, work)
+
+        # When
+        listing = self.dry_run(volatile=(work, log), IMPROVEMENT_LOOP_SCAN_TIMEOUT=str(self.LIMIT))
+
+        # Then each repo's changed files were asked for once, and every session says they weren't read.
+        for case, repo in repos.items():
+            with self.subTest(case=case):
+                asked = [call["argv"] for call in read_json_lines(log) if self.folder_of(call) == str(repo)]
+                self.assertEqual(len([argv for argv in asked if "--raw" in argv]), 1)
+                note = (f"    note: git didn't answer in {self.LIMIT} seconds for {repo.name}; the files its commits "
+                        "changed weren't read, so a follow-up wasn't checked")
+                for transcript in sessions[case]:
+                    self.assertIn(note, listing.rows[transcript.short_id][2])
+
+    @staticmethod
+    def folder_of(call):
+        argv = call["argv"]
+        return argv[argv.index("-C") + 1] if "-C" in argv else call["cwd"]
 
     def test_fifos_in_a_worktree_do_not_hold_the_run(self):
         # Given a .mailmap git would read, and manifests a check for a plugin or skill could open.
@@ -1256,7 +1297,9 @@ class TranscriptFileTests(HostileSessionsTestCase):
         # Given
         empty = self.root / "no-sessions"
         empty.mkdir()
-        missing, _ = self.checked_run(RUN_SECONDS, None, (), {"CLAUDE_CONFIG_DIR": str(empty)})
+        self.use_claude_directory(empty)
+        missing, _ = self.checked_run(RUN_SECONDS, None, (), {})
+        self.use_claude_directory(self.claude)
         self.assertEqual(missing.returncode, 0, missing.stderr)
         self.assertIn(b"No sessions were active in the last seven days.\n", missing.stdout)
         self.assertNotIn(UNREADABLE_HEADING.encode(), missing.stdout)
@@ -1627,7 +1670,7 @@ class HostileValueTests(HostileSessionsTestCase):
                    "[a 0000000] " * 20000, "\n[" * (many // 2)]
         typed = ["<command-name>" * 20000, "<command-name>/" + "a" * many, "<command-name>/" + "a:" * (many // 2),
                  "<command-name>" + " " * many, "<command-message>x</command-message>" * 8000]
-        trailer = b"Change\n\n" + b"Co-Authored-By: " * 15000 + b"\n" + b" " * many + b"\nClaude-Session:" + b"a" * many
+        trailer = b"Change\n\n" + b"Co-Authored-By: " * 15000 + b"\n" + b" " * many + b"\nCo-Authored-By:" + b"a" * many
         repo = self.make_repo("api", [Commit(self.ago(4)), Commit(self.ago(4), OTHER, message=trailer)])
 
         def fill(transcript):

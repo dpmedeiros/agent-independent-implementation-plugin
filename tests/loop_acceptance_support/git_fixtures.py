@@ -5,6 +5,7 @@ Origins use `git@github.com:acme/<name>.git` URLs. The sandbox's GIT_SSH_COMMAND
 """
 
 import json
+import os
 from pathlib import Path
 import shlex
 import shutil
@@ -113,14 +114,22 @@ def create_origin(sandbox, name):
     return bare
 
 
-def create_checkout(sandbox, name, files, parent="work"):
+def serve_github_from(sandbox, checkout, base=None):
+    """Make this checkout's own configuration send https://github.com/ to the local bare repositories.
+
+    The global configuration has the same rule, but a git command that ignores that file doesn't see it."""
+    git(sandbox, checkout, "config", f"url.{base or sandbox.remotes.as_uri() + '/'}.insteadOf", "https://github.com/")
+
+
+def create_checkout(sandbox, name, files, parent="work", extra_env=None):
     """Create an origin and a checkout of it whose first commit on main holds the given files."""
     create_origin(sandbox, name)
     checkout = sandbox.root / parent / name
     checkout.mkdir(parents=True)
     git(sandbox, checkout, "init", "-q", "-b", "main")
     write_files(checkout, files)
-    commit_all(sandbox, checkout, "Initial commit")
+    commit_all(sandbox, checkout, "Initial commit", extra_env=extra_env)
+    serve_github_from(sandbox, checkout)
     git(sandbox, checkout, "remote", "add", "origin", ssh_url(name))
     git(sandbox, checkout, "push", "-q", "-u", "origin", "main")
     return checkout
@@ -266,6 +275,74 @@ def create_branch_without_origin(sandbox, checkout, branch):
     sha = commit_all(sandbox, checkout, "Local change")
     git(sandbox, checkout, "switch", "-q", "main")
     return sha
+
+
+SUBMODULE_PATH = "lib"
+ALLOW_FILE = ("-c", "protocol.file.allow=always")
+
+
+def commit_to_submodule_host(sandbox, text):
+    """Add a commit to the submodule's own host and return its sha. No checkout has it until something fetches it."""
+    clone = sandbox.root / "elsewhere" / "lib-clone"
+    write_files(clone, {"lib.txt": text})
+    sha = commit_all(sandbox, clone, "Change the library")
+    git(sandbox, clone, "push", "-q", "origin", "main")
+    return sha
+
+
+def add_submodule(sandbox, checkout):
+    """Commit and push a populated submodule whose remote is a local repository outside the stub GitHub.
+
+    Return the file that gets a line whenever git reads from that remote through the populated submodule."""
+    host = sandbox.root / "elsewhere" / "lib.git"
+    if not host.exists():
+        git(sandbox, sandbox.root, "init", "-q", "--bare", "-b", "main", str(host))
+        clone = sandbox.root / "elsewhere" / "lib-clone"
+        git(sandbox, sandbox.root, "clone", "-q", str(host), str(clone))
+        git(sandbox, clone, "switch", "-q", "-C", "main")
+        commit_to_submodule_host(sandbox, "first\n")
+    # `git submodule` is a shell script, which needs programs the sandbox's own PATH leaves out.
+    git(sandbox, checkout, *ALLOW_FILE, "submodule", "--quiet", "add", str(host), SUBMODULE_PATH,
+        extra_env={"PATH": os.environ["PATH"]})
+    commit_all(sandbox, checkout, "Add the library")
+    git(sandbox, checkout, "push", "-q", "origin", "main")
+    populated = checkout / SUBMODULE_PATH
+    for directory in (checkout, populated):
+        git(sandbox, directory, "config", "protocol.file.allow", "always")
+    contacts = sandbox.root / f"{checkout.name}.submodule-contacts"
+    git(sandbox, populated, "config", "remote.origin.uploadpack", recording_upload_pack(sandbox, contacts))
+    return contacts
+
+
+def recording_upload_pack(sandbox, contacts):
+    """A program for `remote.<name>.uploadpack` that adds a line to `contacts` and then serves the fetch."""
+    program = contacts.with_suffix(".upload-pack")
+    write_executable(program, f"#!/bin/sh\necho contacted >> {shlex.quote(str(contacts))}\n"
+                              f'exec {shlex.quote(REAL_GIT)} upload-pack "$@"\n')
+    return str(program)
+
+
+def move_gitlink(sandbox, checkout, sha):
+    """Point the submodule's entry in the index at a commit, which this checkout doesn't need to have."""
+    git(sandbox, checkout, "update-index", "--cacheinfo", f"160000,{sha},{SUBMODULE_PATH}")
+
+
+def push_upstream_gitlink(sandbox, name, sha):
+    """Advance the origin's main by a commit that only moves the submodule to another commit."""
+    clone = Path(tempfile.mkdtemp(prefix=f"{name}-", dir=sandbox.root)) / name
+    git(sandbox, sandbox.root, "clone", "-q", ssh_url(name), str(clone))
+    move_gitlink(sandbox, clone, sha)
+    git(sandbox, clone, "commit", "-q", "-m", "Move the library")
+    git(sandbox, clone, "push", "-q", "origin", "HEAD:main")
+    return git(sandbox, clone, "rev-parse", "HEAD")
+
+
+def has_commit(sandbox, checkout, sha):
+    result = subprocess.run(
+        [REAL_GIT, "cat-file", "-e", f"{sha}^{{commit}}"], cwd=checkout,
+        env=sandbox.env(GIT_NO_LAZY_FETCH="1"), capture_output=True, text=True, timeout=60, check=False,
+    )
+    return result.returncode == 0
 
 
 def push_upstream_commit(sandbox, name, files, message="Upstream change"):

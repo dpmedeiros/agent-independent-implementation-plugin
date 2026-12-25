@@ -129,12 +129,6 @@ def tests_of(note: dict) -> dict | None:
 # The session
 
 
-def session_info(queued: dict, repos: list[Repo]) -> SessionInfo:
-    """Name a queued session's project and date: the key of the configured repo sharing its cwd's common git
-    directory (so a linked worktree counts as its repo), else the basename of the repo root; the date is UTC."""
-    return SessionInfo(queued["session_id"], project_of(queued.get("cwd"), repos), utc_date(queued.get("queued_at")))
-
-
 def utc_date(text: object) -> str:
     try:
         moment = datetime.fromisoformat(text)
@@ -142,26 +136,6 @@ def utc_date(text: object) -> str:
         return datetime.now(timezone.utc).date().isoformat()
     moment = moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
     return moment.astimezone(timezone.utc).date().isoformat()
-
-
-def git_path(directory: Path, option: str) -> Path | None:
-    """Return the absolute, resolved path git prints for a `rev-parse` option. Git prints it relative to the directory
-    for some options, so it is resolved against the directory, which avoids `--path-format` (git 2.31)."""
-    text = common.git_output(directory, "rev-parse", option)
-    return (directory / text).resolve() if text else None
-
-
-def project_of(cwd: object, repos: list[Repo]) -> str:
-    """Name a session's project; a directory that can't be reached is `unknown`, and never an error (R1-29)."""
-    directory = Path(cwd) if isinstance(cwd, str) and cwd else None
-    if directory is None or not common.is_directory(directory):
-        return "unknown"
-    common_directory = git_path(directory, "--git-common-dir")
-    for repo in repos:
-        if common_directory is not None and common_directory == git_path(repo.path, "--git-common-dir"):
-            return repo.key
-    top = git_path(directory, "--show-toplevel")
-    return (top or directory.resolve()).name or "unknown"
 
 
 # Staging
@@ -355,8 +329,10 @@ def run_transactions(state: Path, commands: dict[str, tuple[Repo, list[str]]]) -
 
 
 def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session: SessionInfo,
-                   inspected: dict[tuple[str, str], Inspected], tests: dict | None, imported: set[str]) -> None:
+                   inspected: dict[tuple[str, str], Inspected], tests: dict | None, imported: set[str]) -> list[int]:
+    """Apply each finding. Return the ids of the items it created or joined, in order, each once."""
     entries = common.published_state(loaded.state)
+    touched = []
     for entry in resolved:
         ref_done = entry.repo is not None and entry.repo.key in imported
         branch = entry.branch if ref_done else None
@@ -365,10 +341,13 @@ def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session:
         change = new_change_for(branch, found, tests)
         if target is not None:
             join_target(target, session)
+            touched.append(target["id"])
         if target is not None and change is not None and not target.get("change"):
             attach(target, change, found.check)
         elif target is None or change is not None:
-            add_item(loaded.document, entry, session, change, found.check if found else None, target or related)
+            touched.append(add_item(loaded.document, entry, session, change, found.check if found else None,
+                                    target or related)["id"])
+    return list(dict.fromkeys(touched))
 
 
 def joined_target(entry: Resolved, entries: dict | None) -> tuple[dict | None, dict | None]:
@@ -413,7 +392,7 @@ def attach(target: dict, change: dict, check: dict | None) -> None:
 
 
 def add_item(document: dict, entry: Resolved, session: SessionInfo, change: dict | None, check: dict | None,
-             related: dict | None) -> None:
+             related: dict | None) -> dict:
     finding = entry.finding
     question = None
     if finding.question:
@@ -426,10 +405,11 @@ def add_item(document: dict, entry: Resolved, session: SessionInfo, change: dict
         loop_state.set_state(item, "waiting", "ready-to-ship")
         if check is not None:
             loop_state.apply_check(item, check, False)
+    return item
 
 
-def apply_note(state_dir: Path, note: dict, session: SessionInfo, staged: dict[str, dict[str, str]]) -> None:
-    """Apply a note by the rules of the design's 6.5.
+def apply_note(state_dir: Path, note: dict, session: SessionInfo, staged: dict[str, dict[str, str]]) -> list[int]:
+    """Apply a note by the rules of the design's 6.5. Return the ids of the items it created or joined.
 
     Outside the state lock the candidate branches are checked and dated. Inside one hold of it, state is loaded and
     reconciled, each finding is resolved, the refs change in one transaction per repo, and the items follow. Raises
@@ -444,14 +424,14 @@ def apply_note(state_dir: Path, note: dict, session: SessionInfo, staged: dict[s
     with loop_state.transaction(state_dir) as loaded:
         published_readable = reconcile.apply(loaded)
         if not findings:
-            return
+            return []
         if not published_readable:
             raise loop_state.StateFileError(f"{state_dir / 'published.json'} does not parse; fix or move it away")
         repos = loop_config.repos(loaded.settings)
         accepted = accepted_branches(repos, candidates, common.published_state(state_dir) or {})
         resolved = resolve(loaded.document, findings, repos, accepted)
         imported = run_transactions(state_dir, ref_commands(resolved, candidates))
-        apply_resolved(loaded, resolved, session, inspected, tests, imported)
+        return apply_resolved(loaded, resolved, session, inspected, tests, imported)
 
 
 def readable_document(state_dir: Path) -> dict | None:

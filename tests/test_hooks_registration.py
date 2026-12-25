@@ -22,15 +22,9 @@ EXISTING_ROUTES = (
     ("PreToolUse", "Bash", "shell_guard.py"),
 )
 REVIEW_COMMAND_ROUTE = ("UserPromptExpansion", None, "review_command.py")
-# The improvement loop's session hooks, with their own timeouts.
-LOOP_ROUTES = (
-    ("SessionEnd", None, "hook_end.py"),
-    ("SessionStart", None, "hook_start.py"),
-)
-LOOP_TIMEOUTS = {"hook_end.py": 5, "hook_start.py": 10}
-LOOP_EVENTS = tuple(event for event, _, _ in LOOP_ROUTES)
-EXPECTED_ROUTES = EXISTING_ROUTES + (REVIEW_COMMAND_ROUTE,) + LOOP_ROUTES
-EXPECTED_SCRIPTS = ("record.py", "read_gate.py", "shell_guard.py", "review_command.py", "hook_end.py", "hook_start.py")
+LOOP_ROUTE = ("SessionStart", None, "hook_start.py")  # The improvement loop's only hook.
+EXPECTED_ROUTES = EXISTING_ROUTES + (REVIEW_COMMAND_ROUTE, LOOP_ROUTE)
+EXPECTED_SCRIPTS = ("record.py", "read_gate.py", "shell_guard.py", "review_command.py", "hook_start.py")
 
 Registration = collections.namedtuple("Registration", ["event", "matcher", "type", "command", "timeout"])
 
@@ -76,7 +70,7 @@ def script_of(command):
 
 def expected_registrations():
     return [
-        Registration(event, matcher, "command", command_for(script), LOOP_TIMEOUTS.get(script, COMMAND_TIMEOUT))
+        Registration(event, matcher, "command", command_for(script), COMMAND_TIMEOUT)
         for event, matcher, script in EXPECTED_ROUTES
     ]
 
@@ -104,7 +98,7 @@ class HooksRegistrationTest(unittest.TestCase):
 
         # When
         registrations = [
-            r for r in registrations_of(config) if r.event not in (REVIEW_COMMAND_ROUTE[0], *LOOP_EVENTS)
+            r for r in registrations_of(config) if r.event not in (REVIEW_COMMAND_ROUTE[0], LOOP_ROUTE[0])
         ]
 
         # Then
@@ -131,20 +125,6 @@ class HooksRegistrationTest(unittest.TestCase):
         # Then
         self.assertCountEqual(EXPECTED_ROUTES, routes)
 
-    def test_given_the_hook_config_when_read_then_each_loop_session_event_has_one_unmatched_hook(self):
-        # Given
-        config = load_config()
-
-        # When
-        registrations = [r for r in registrations_of(config) if r.event in LOOP_EVENTS]
-
-        # Then
-        expected = [
-            Registration(event, matcher, "command", command_for(script), LOOP_TIMEOUTS[script])
-            for event, matcher, script in LOOP_ROUTES
-        ]
-        self.assertCountEqual(expected, registrations)
-
     def test_given_the_hook_config_when_read_then_no_hook_beyond_the_expected_routes_is_registered(self):
         # Given
         config = load_config()
@@ -168,15 +148,11 @@ class HooksRegistrationTest(unittest.TestCase):
                 # Then
                 self.assertTrue(os.path.isfile(path), path)
 
-    def test_given_the_split_when_the_hooks_directory_is_listed_then_the_combined_script_is_gone(self):
-        # Given
-        combined_script = support.script_path("harness_gate.py")
-
-        # When
-        exists = os.path.exists(combined_script)
-
-        # Then
-        self.assertFalse(exists)
+    def test_given_the_hooks_directory_when_listed_then_the_retired_scripts_are_gone(self):
+        for script in ("harness_gate.py", "hook_end.py"):
+            with self.subTest(script=script):
+                # When / Then
+                self.assertFalse(os.path.exists(support.script_path(script)))
 
 
 if __name__ == "__main__":

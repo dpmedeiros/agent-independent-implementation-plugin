@@ -26,18 +26,24 @@ import threading
 import time
 import tomllib
 import unittest
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import PLUGIN_ROOT, REAL_GIT, SUPPORT, Sandbox, run, write_executable  # noqa: E402
+from loop_sandbox import (  # noqa: E402
+    PLUGIN_ROOT, REAL_GIT, SUPPORT, Sandbox, install_git_call_logger, run, write_executable,
+)
 
 SESSION_CWD = PLUGIN_ROOT
-HOOK_END = "hooks/hook_end.py"
 HOOK_START = "hooks/hook_start.py"
-WORKER = "loop/worker.py"
 IMPROVE = "loop/improve.py"
 INSTALL = "loop/install.py"
+# Entry points up to 0.4.1, which the upgrade tests run from that version.
+HOOK_END = "hooks/hook_end.py"
+WORKER = "loop/worker.py"
+
+
 def loop_branch(repo_dir_name, second=0):
     """Name a loop branch the way A17 does: auto-improve/<repo-dir-name>-<UTC yyyymmddHHMMSS>."""
     return f"auto-improve/{repo_dir_name}-202612171200{second:02d}"
@@ -45,12 +51,11 @@ def loop_branch(repo_dir_name, second=0):
 
 BRANCH = loop_branch("widget-plugin")
 PLUGIN = "widget-plugin"
-QUEUE_KEYS = {"session_id", "transcript_path", "cwd", "reason", "queued_at"}
-PROMPT_KEYS = {
-    "session_id", "transcript_path", "cwd", "reason", "notes_path", "notes_history", "repos", "user_repos",
-    "marketplace", "plugin_root",
+INPUT_KEYS = {
+    "session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "notes_history", "repos", "user_repos",
+    "marketplace", "plugin_root", "post_mortem", "exclude", "commits", "open_items", "reasons",
+    "left_out",
 }
-FENCED_PROMPT_TAIL = re.compile(r"\n[ \t]*\n\s*```json\n(.*)\n```\s*", re.DOTALL)
 DENIED_COMMANDS = ["git push", "gh pr", "gh api", "gh issue", "gh release", "gh repo"]
 DEFERRED_SESSION_TOOLS = ["ScheduleWakeup", "CronCreate", "CronDelete", "Monitor", "RemoteTrigger", "PushNotification"]
 DISALLOWED_TOOLS = [
@@ -129,18 +134,6 @@ ENVIRONMENT_PROBE_TEST = (
     "            log.write(json.dumps(record) + '\\n')\n"
 )
 LOOP_WORKER_STAND_IN = "".join(f"STEP_{index} = {index}\n" for index in range(20))
-MAX_HOOK_SECONDS = 1.0
-MAX_HOOK_RSS_BYTES = 40 * 1024 * 1024
-MEASURE_CHILD = (
-    "import json, resource, subprocess, sys, time\n"
-    "payload = sys.stdin.buffer.read()\n"
-    "start = time.monotonic()\n"
-    "result = subprocess.run(sys.argv[1:], input=payload, capture_output=True)\n"
-    "seconds = time.monotonic() - start\n"
-    "rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss\n"
-    "rss = rss if sys.platform == 'darwin' else rss * 1024\n"
-    "print(json.dumps({'returncode': result.returncode, 'seconds': seconds, 'rss': rss}))\n"
-)
 
 
 def jira_style_key():
@@ -162,12 +155,51 @@ def user_line(content):
     return {"type": "user", "message": {"role": "user", "content": content}}
 
 
-def tool_result_line():
-    return user_line([{"type": "tool_result", "tool_use_id": "toolu_1", "content": "done"}])
-
-
 def assistant_line(text="Working on it."):
     return {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
+
+
+def session_id(name):
+    """The id of the session a test calls `name`: a UUID, as every transcript the loop reads is named (7.1)."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
+
+
+def transcript_path(sandbox, session):
+    """Where Claude Code keeps this session's transcript, in the only directory reviews read (R3-1)."""
+    return sandbox.home / ".claude" / "projects" / "-home-user-src" / f"{session}.jsonl"
+
+
+def add_session_work(sandbox, session, cwd):
+    """Let a session go on by one turn, so that a review of it finds new work. Return its transcript."""
+    path = transcript_path(sandbox, session)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stamp = {"timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+             "cwd": str(cwd), "sessionId": session}
+    with path.open("a", encoding="utf-8") as transcript:
+        for line in (user_line("Fix the bug"), assistant_line()):
+            transcript.write(json.dumps({**line, **stamp}) + "\n")
+    return path
+
+
+def write_failed_notes(sandbox, count):
+    """Record this many reviews that failed just now, which is what the failed count counts (6.3)."""
+    at = datetime.now(timezone.utc).isoformat()
+    notes = [{"session": session_id(f"failed-{index}"), "verdict": "failed", "cause": "no valid note", "at": at,
+              "run_started": at} for index in range(count)]
+    (sandbox.state / "notes.jsonl").write_text("".join(json.dumps(note) + "\n" for note in notes), encoding="utf-8")
+
+
+def record_install_time(sandbox):
+    """Give the config an install time before any session here, as install.py does; else the next load says now."""
+    config = sandbox.state / "config.toml"
+    text = config.read_text(encoding="utf-8")
+    if not re.search(r"(?m)^installed_at\b", text):
+        config.write_text(f'installed_at = "2026-01-01T00:00:00+00:00"\n{text}', encoding="utf-8")
+
+
+def record_claude_directory(sandbox):
+    """Record that sessions are under ~/.claude, as install.py does; without it, each listing asks for the timer."""
+    (sandbox.state / "claude_dir").write_text("\n", encoding="utf-8")
 
 
 def wait_until(predicate, timeout):
@@ -265,7 +297,8 @@ def held_worker_lock(sandbox, content, modified=None):
 
 
 def lock_content(what, started_by, started_at="2026-12-23T13:05:00-08:00"):
-    return json.dumps({"pid": 4242, "agent_pid": None, "what": what, "started_at": started_at,
+    """What a running holder writes, this process being the holder."""
+    return json.dumps({"pid": os.getpid(), "agent_pid": None, "what": what, "started_at": started_at,
                        "started_by": started_by}) + "\n"
 
 
@@ -431,6 +464,18 @@ class LoopCommandTestCase(unittest.TestCase):
     def enable_loop(self, sandbox=None, repos=(), marketplace=None):
         sandbox = sandbox or self.sandbox
         sandbox.write_config(list(repos), marketplace or (sandbox.root / "marketplace"))
+        record_claude_directory(sandbox)
+
+    def add_session(self, session, cwd):
+        """Give a session work that no review has seen, in a loop installed before it. Return its transcript."""
+        record_install_time(self.sandbox)
+        return add_session_work(self.sandbox, session, cwd)
+
+    def review_command(self, session, timeout=60, **env):
+        """Run `improve review <session>`. Its stub agent leaves a clean note unless STUB_CLAUDE_NOTE says otherwise."""
+        environment = {"IMPROVEMENT_LOOP_CLAUDE": self.sandbox.stub_claude_command(),
+                       "STUB_CLAUDE_NOTE": json.dumps({session: [{"session": session, "verdict": "clean"}]}), **env}
+        return self.run_command(IMPROVE, ["review", session], env=self.sandbox.env(**environment), timeout=timeout)
 
     def assertNoPushEnvironment(self, env, gh_config_entries, own_gh_config):
         for name in REMOVED_CREDENTIALS:
@@ -469,326 +514,76 @@ class LoopCommandTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
 
 
-class HookEndTestCase(LoopCommandTestCase):
-    def write_transcript(self, lines, name="transcript.jsonl"):
-        path = self.sandbox.root / name
-        text = "".join((line if isinstance(line, str) else json.dumps(line)) + "\n" for line in lines)
-        path.write_text(text, encoding="utf-8")
-        return path
-
-    def two_turn_transcript(self):
-        return self.write_transcript([user_line("Fix the bug"), assistant_line(), user_line("Thanks, ship it")])
-
-    def payload(self, session_id="session-1", transcript=None, cwd=SESSION_CWD, **extra):
-        transcript = transcript or self.two_turn_transcript()
-        fields = {"session_id": session_id, "transcript_path": str(transcript), "cwd": str(cwd), "reason": "exit"}
-        return json.dumps({**fields, **extra})
-
-    def end_session(self, payload, **env):
-        return self.run_command(HOOK_END, stdin=payload, env=self.hook_env(**env))
-
-    def queue_files(self):
-        queue = self.sandbox.state / "queue"
-        return sorted(path.name for path in queue.iterdir() if path.is_file()) if queue.is_dir() else []
-
-
-class HookEndQueueTests(HookEndTestCase):
-    def setUp(self):
-        super().setUp()
-        self.enable_loop()
-
-    def test_given_an_eligible_session_when_it_ends_then_one_queue_file_holds_the_session_fields(self):
-        # Given
-        transcript = self.two_turn_transcript()
-        before = datetime.now(timezone.utc)
-
-        # When
-        result = self.end_session(self.payload("session-7", transcript, reason="prompt_input_exit"))
-
-        # Then
-        after = datetime.now(timezone.utc)
-        self.assertSucceeded(result)
-        self.assertEqual(result.stdout, "")
-        self.assertEqual(self.queue_files(), ["session-7.json"])
-        queued = json.loads((self.sandbox.state / "queue" / "session-7.json").read_text(encoding="utf-8"))
-        self.assertEqual(set(queued), QUEUE_KEYS)
-        self.assertEqual(queued["session_id"], "session-7")
-        self.assertEqual(queued["transcript_path"], str(transcript))
-        self.assertEqual(queued["cwd"], str(SESSION_CWD))
-        self.assertEqual(queued["reason"], "prompt_input_exit")
-        queued_at = datetime.fromisoformat(queued["queued_at"])
-        self.assertEqual(queued_at.utcoffset(), timedelta(0))
-        self.assertLessEqual(before - timedelta(seconds=1), queued_at)
-        self.assertLessEqual(queued_at, after + timedelta(seconds=1))
-
-    def test_given_an_eligible_session_when_it_ends_then_no_partial_or_temporary_file_is_left_in_the_queue(self):
-        # Given
-        payload = self.payload("session-atomic")
-
-        # When
-        result = self.end_session(payload)
-
-        # Then
-        self.assertSucceeded(result)
-        queue = self.sandbox.state / "queue"
-        entries = sorted(path.name for path in queue.iterdir() if path.name != "failed")
-        self.assertEqual(entries, ["session-atomic.json"])
-        json.loads((queue / "session-atomic.json").read_text(encoding="utf-8"))
-
-    def test_given_no_queue_directory_when_a_session_is_queued_then_the_hook_creates_it_private(self):
-        # Given the state directory holds only config.toml.
-
-        # When
-        result = self.end_session(self.payload("session-private"))
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual((self.sandbox.state / "queue").stat().st_mode & 0o777, 0o700)
-
-    def test_given_the_worker_environment_flag_when_a_session_ends_then_nothing_is_queued(self):
-        # Given
-        payload = self.payload("session-worker")
-
-        # When
-        result = self.end_session(payload, IMPROVEMENT_LOOP_WORKER="1")
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(result.stdout, "")
-        self.assertEqual(self.queue_files(), [])
-
-    def test_given_a_cwd_inside_a_temp_directory_when_a_session_ends_then_nothing_is_queued(self):
-        project = self.sandbox.root / "project"
-        project.mkdir()
-        scratchpad = PLUGIN_ROOT / "tests"
-        cases = {
-            "tempfile.gettempdir()": {"cwd": project},
-            "/tmp": {"cwd": "/tmp/improvement-loop-acceptance/project"},
-            "/private/tmp": {"cwd": "/private/tmp/improvement-loop-acceptance/project"},
-            "scratchpad_dir": {"cwd": scratchpad / "loop_acceptance_support", "scratchpad_dir": str(scratchpad)},
-        }
-        for label, fields in cases.items():
-            with self.subTest(temp_directory=label):
-                # Given
-                payload = self.payload(f"session-temp-{len(label)}", **fields)
-
-                # When
-                result = self.end_session(payload)
-
-                # Then
-                self.assertSucceeded(result)
-                self.assertEqual(self.queue_files(), [])
-
-    def test_given_a_cwd_outside_the_scratchpad_when_a_session_ends_then_it_is_queued(self):
-        scratchpad = PLUGIN_ROOT / "tests"
-        cases = {
-            "no scratchpad": ("session-no-pad", {"cwd": scratchpad / "loop_acceptance_support"}),
-            "cwd beside the scratchpad": ("session-beside", {"cwd": PLUGIN_ROOT, "scratchpad_dir": str(scratchpad)}),
-        }
-        for label, (session_id, fields) in cases.items():
-            with self.subTest(case=label):
-                # Given
-                payload = self.payload(session_id, **fields)
-
-                # When
-                result = self.end_session(payload)
-
-                # Then
-                self.assertSucceeded(result)
-                self.assertIn(f"{session_id}.json", self.queue_files())
-
-    def test_given_transcripts_around_the_two_turn_limit_when_a_session_ends_then_only_two_real_turns_queue(self):
-        cases = {
-            "two string turns": ([user_line("one"), assistant_line(), user_line("two")], True),
-            "text list and string": ([user_line([{"type": "text", "text": "one"}]), user_line("two")], True),
-            "unparseable line between": ([user_line("one"), "{not json", user_line("two")], True),
-            "one turn and tool results": ([user_line("one"), tool_result_line(), tool_result_line()], False),
-            "empty string content": ([user_line(""), user_line("two")], False),
-            "only assistant lines": ([assistant_line(), assistant_line()], False),
-            "non-object lines and one turn": ([user_line("one"), "[1]", '{"type": "user", "message": "hi"}'], False),
-            "non-object lines and two turns": ([user_line("one"), "[1]", '{"type": "user", "message": "hi"}',
-                                               user_line("two")], True),
-        }
-        for label, (lines, queued) in cases.items():
-            with self.subTest(case=label):
-                # Given
-                session_id = "session-" + label.replace(" ", "-")
-                transcript = self.write_transcript(lines, f"{session_id}.jsonl")
-
-                # When
-                result = self.end_session(self.payload(session_id, transcript))
-
-                # Then
-                self.assertSucceeded(result)
-                self.assertEqual(f"{session_id}.json" in self.queue_files(), queued)
-
-    def test_given_a_missing_transcript_when_a_session_ends_then_nothing_is_queued(self):
-        # Given
-        missing = self.sandbox.root / "missing.jsonl"
-
-        # When
-        result = self.end_session(self.payload("session-missing", missing))
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(self.queue_files(), [])
-
-    def test_given_unusable_input_when_a_session_ends_then_the_hook_exits_zero_silently(self):
-        for stdin in ("", "not json", "[1, 2]", "null", '{"session_id": 5}', '{"cwd": "/"}'):
-            with self.subTest(stdin=stdin):
-                # When
-                result = self.end_session(stdin)
-
-                # Then
-                self.assertSucceeded(result)
-                self.assertEqual(result.stdout, "")
-                self.assertEqual(self.queue_files(), [])
-
-    def test_given_a_50_mb_transcript_when_a_session_ends_then_the_hook_is_fast_and_does_not_load_the_file(self):
-        # Given
-        transcript = self.sandbox.root / "large.jsonl"
-        filler = json.dumps(assistant_line("x" * 10_000)) + "\n"
-        with transcript.open("w", encoding="utf-8") as handle:
-            handle.write(json.dumps(user_line("one")) + "\n" + json.dumps(user_line("two")) + "\n")
-            handle.write(filler * (50 * 1024 * 1024 // len(filler) + 1))
-        script = str(PLUGIN_ROOT / HOOK_END)
-        if not (PLUGIN_ROOT / HOOK_END).is_file():
-            self.fail(f"{HOOK_END} does not exist under {PLUGIN_ROOT}")
-
-        # When
-        result = run(
-            [sys.executable, "-c", MEASURE_CHILD, sys.executable, script],
-            env=self.hook_env(), stdin=self.payload("session-large", transcript), timeout=60,
-        )
-
-        # Then
-        self.assertSucceeded(result)
-        measured = json.loads(result.stdout)
-        self.assertEqual(measured["returncode"], 0)
-        self.assertEqual(self.queue_files(), ["session-large.json"])
-        self.assertLess(measured["seconds"], MAX_HOOK_SECONDS)
-        self.assertLess(measured["rss"], MAX_HOOK_RSS_BYTES)
-
-
-class HookEndSpawnTests(HookEndTestCase):
-    def setUp(self):
-        super().setUp()
-        self.enable_loop()
-
-    def test_given_spawning_is_enabled_when_a_session_ends_then_a_detached_worker_runs_claude_as_a_worker(self):
-        # Given the stub keeps the worker busy longer than the hook may take.
-        env = self.hook_env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(), STUB_CLAUDE_SLEEP="3")
-        del env["IMPROVEMENT_LOOP_SPAWN"]
-
-        # When
-        started = time.monotonic()
-        result = self.run_command(HOOK_END, stdin=self.payload("session-spawn"), env=env)
-        hook_seconds = time.monotonic() - started
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(result.stdout, "")
-        self.assertLess(hook_seconds, 2.0)
-        self.assertTrue(wait_until(lambda: self.sandbox.claude_runs(), 20), "the worker never ran claude")
-        runs = self.sandbox.claude_runs()
-        self.assertEqual(runs[0]["session"], "session-spawn")
-        self.assertEqual(runs[0]["env"].get("IMPROVEMENT_LOOP_WORKER"), "1")
-        lock = self.sandbox.state / "worker.lock"
-        self.assertTrue(wait_until(lambda: lock_is_free(lock), 30), "the worker never released its lock")
-        self.assertEqual(self.queue_files(), [])
-
-    def test_given_spawning_is_disabled_when_a_session_ends_then_no_worker_runs(self):
-        # Given
-        env = self.hook_env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command())
-
-        # When
-        result = self.run_command(HOOK_END, stdin=self.payload("session-no-spawn"), env=env)
-
-        # Then: a fixed wait, because a wrongly spawned worker would be detached and give no signal.
-        self.assertSucceeded(result)
-        time.sleep(1.0)
-        self.assertEqual(self.sandbox.claude_runs(), [])
-        self.assertEqual(self.queue_files(), ["session-no-spawn.json"])
-
-
 class HookRegistrationTests(unittest.TestCase):
-    def test_given_the_plugin_hooks_file_when_claude_code_loads_it_then_both_loop_hooks_are_registered(self):
-        # Given
-        path = PLUGIN_ROOT / "hooks" / "hooks.json"
-        if not path.is_file():
-            self.fail("hooks/hooks.json does not exist")
+    """A39: the loop registers one hook, and only `improve` runs reviews."""
 
+    def registered(self):
+        return json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+
+    def test_given_the_plugin_hooks_file_when_claude_code_loads_it_then_only_session_start_serves_the_loop(self):
         # When
-        hooks = json.loads(path.read_text(encoding="utf-8"))["hooks"]
+        hooks = self.registered()
 
         # Then
-        expected = {"SessionEnd": ("hook_end", 5), "SessionStart": ("hook_start", 10)}
-        for event, (name, timeout) in expected.items():
-            # A76: main's command form, superseding A1's `command -v python3 ... || true` guard.
-            command = f'python3 "${{CLAUDE_PLUGIN_ROOT}}/hooks/{name}.py"'
-            registered = [hook for group in hooks.get(event, []) for hook in group["hooks"]]
-            self.assertIn({"type": "command", "command": command, "timeout": timeout}, registered)
+        # A76: main's command form, superseding A1's `command -v python3 ... || true` guard.
+        command = 'python3 "${CLAUDE_PLUGIN_ROOT}/hooks/hook_start.py"'
+        self.assertIn({"type": "command", "command": command, "timeout": 10},
+                      [hook for group in hooks.get("SessionStart", []) for hook in group["hooks"]])
+        self.assertNotIn("SessionEnd", hooks)
+        self.assertFalse((PLUGIN_ROOT / "hooks" / "hook_end.py").exists())
 
     def test_given_the_plugin_hooks_file_when_read_then_mains_guard_hooks_stay_alongside_the_loops(self):
         # A75: hooks.json holds main's PostToolUse, UserPromptExpansion and PreToolUse hooks too.
-        hooks = json.loads((PLUGIN_ROOT / "hooks" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
-        for event in ("PostToolUse", "UserPromptExpansion", "PreToolUse", "SessionEnd", "SessionStart"):
+        hooks = self.registered()
+        for event in ("PostToolUse", "UserPromptExpansion", "PreToolUse", "SessionStart"):
             self.assertTrue(hooks.get(event), f"{event} has no hooks")
 
-    def test_given_the_hook_scripts_when_parsed_as_python_3_8_then_they_are_valid(self):
-        for name in ("hook_end.py", "hook_start.py"):
-            with self.subTest(hook=name):
-                # Given
-                source = (PLUGIN_ROOT / "hooks" / name).read_text(encoding="utf-8")
+    def test_given_the_hook_script_when_parsed_as_python_3_8_then_it_is_valid(self):
+        # Given
+        source = (PLUGIN_ROOT / HOOK_START).read_text(encoding="utf-8")
 
-                # When / Then: a SyntaxError here fails the test.
-                ast.parse(source, filename=name, feature_version=(3, 8))
+        # When / Then: a SyntaxError here fails the test.
+        ast.parse(source, filename=HOOK_START, feature_version=(3, 8))
+
+    def test_given_the_worker_module_when_parsed_then_it_has_no_entry_point(self):
+        # Given
+        tree = ast.parse((PLUGIN_ROOT / "loop" / "worker.py").read_text(encoding="utf-8"))
+
+        # When
+        functions = {node.name for node in tree.body if isinstance(node, ast.FunctionDef)}
+        guards = [node.lineno for node in tree.body if isinstance(node, ast.If)
+                  and any(isinstance(part, ast.Name) and part.id == "__name__" for part in ast.walk(node.test))]
+
+        # Then
+        self.assertNotIn("main", functions)
+        self.assertEqual(guards, [])
 
 
 class HookImportTests(LoopCommandTestCase):
-    """The hooks must survive interpreters without tomllib and must not load the loop when it is off."""
+    """The hook must survive interpreters without tomllib and must not load the loop when it is off."""
 
-    def trap_env(self, **extra):
+    def start_session(self, **extra):
         self.import_log = self.sandbox.root / "imports.log"
         trap = Path(__file__).resolve().parent / "loop_acceptance_support" / "import_trap"
-        return self.hook_env(PYTHONPATH=str(trap), IMPORT_TRAP_LOG=str(self.import_log), **extra)
+        payload = json.dumps({"session_id": "s", "source": "startup", "cwd": str(SESSION_CWD)})
+        return self.run_command(HOOK_START, stdin=payload, env=self.hook_env(
+            PYTHONPATH=str(trap), IMPORT_TRAP_LOG=str(self.import_log), **extra))
 
-    def imported(self):
-        return self.import_log.read_text(encoding="utf-8").split() if self.import_log.exists() else []
+    def test_given_no_config_when_the_hook_runs_then_neither_tomllib_nor_loop_is_imported(self):
+        # When
+        result = self.start_session()
 
-    def hook_inputs(self):
-        transcript = self.sandbox.root / "transcript.jsonl"
-        transcript.write_text(json.dumps(user_line("one")) + "\n" + json.dumps(user_line("two")) + "\n")
-        end = {"session_id": "s", "transcript_path": str(transcript), "cwd": str(SESSION_CWD), "reason": "exit"}
-        start = {"session_id": "s", "source": "startup", "cwd": str(SESSION_CWD)}
-        return {HOOK_END: json.dumps(end), HOOK_START: json.dumps(start)}
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.import_log.read_text(encoding="utf-8").split() if self.import_log.exists() else [], [])
 
-    def test_given_no_config_when_each_hook_runs_then_neither_tomllib_nor_loop_is_imported(self):
-        for hook, payload in self.hook_inputs().items():
-            with self.subTest(hook=hook):
-                # Given
-                env = self.trap_env()
-
-                # When
-                result = self.run_command(hook, stdin=payload, env=env)
-
-                # Then
-                self.assertSucceeded(result)
-                self.assertEqual(result.stdout, "")
-                self.assertEqual(self.imported(), [])
-
-    def test_given_a_config_and_no_usable_tomllib_when_each_hook_runs_then_it_exits_zero(self):
+    def test_given_a_config_and_no_usable_tomllib_when_the_hook_runs_then_it_exits_zero(self):
+        # Given an interpreter whose tomllib import fails.
         self.enable_loop()
-        for hook, payload in self.hook_inputs().items():
-            with self.subTest(hook=hook):
-                # Given an interpreter whose tomllib import fails.
-                env = self.trap_env(IMPORT_TRAP_RAISE="1")
 
-                # When
-                result = self.run_command(hook, stdin=payload, env=env)
-
-                # Then
-                self.assertSucceeded(result)
+        # When / Then
+        self.assertSucceeded(self.start_session(IMPORT_TRAP_RAISE="1"))
 
 
 class HookStartTests(LoopCommandTestCase):
@@ -857,7 +652,7 @@ class HookStartTests(LoopCommandTestCase):
         self.enable_loop()
         for label, (items, warnings, parts) in cases.items():
             with self.subTest(warnings=label):
-                # Given status.json alone names the warnings; queue/failed/ and skipped.json don't exist.
+                # Given status.json alone names the warnings; notes.jsonl and skipped.json don't exist.
                 write_status(self.sandbox, status_document(items, **warnings))
 
                 # When
@@ -883,15 +678,13 @@ class HookStartTests(LoopCommandTestCase):
                 # Then
                 self.assertMessage(result, "run improve to see the loop's items")
 
-    def test_given_a_configured_repo_with_fixes_when_a_session_starts_then_no_git_runs_and_no_state_changes(self):
-        # Given a quarantined fix the status doesn't list yet, a failed run and a skipped repo.
+    def test_given_a_configured_repo_with_fixes_when_a_session_starts_then_only_the_queue_file_is_added(self):
+        # Given a quarantined fix the status doesn't list yet, a failed review and a skipped repo.
         widget = fixtures.create_plugin_repo(self.sandbox)
         fixtures.create_branch(self.sandbox, fixtures.create_clone(self.sandbox, PLUGIN), BRANCH, {"README.md": "x\n"})
         self.enable_loop(repos=[widget])
         write_status(self.sandbox, status_document())
-        failed = self.sandbox.state / "queue" / "failed"
-        failed.mkdir(parents=True)
-        (failed / "failed-1.json").write_text("{}", encoding="utf-8")
+        write_failed_notes(self.sandbox, 1)
         (self.sandbox.state / "skipped.json").write_text('{"repos": ["/one"]}', encoding="utf-8")
         before = directory_entries(self.sandbox.state_home)
         logging, log = install_git_call_logger(self.sandbox)
@@ -902,10 +695,8 @@ class HookStartTests(LoopCommandTestCase):
         # Then
         self.assertMessage(result, None)
         self.assertEqual(git_calls_naming(log, None), [])
-        after = directory_entries(self.sandbox.state_home)
-        for recorded in ("plugin_root", "claude_config_dir"):
-            after.pop(str(self.sandbox.state / recorded), None)
-        self.assertEqual(after, before)
+        # The empty file that stops 0.4.1's hooks is all it adds (R3-26): this checkout is no installed plugin.
+        self.assertEqual(directory_entries(self.sandbox.state_home), {**before, str(self.sandbox.state / "queue"): b""})
 
     def test_given_a_worker_session_when_it_starts_then_the_hook_does_nothing(self):
         # Given
@@ -1031,7 +822,8 @@ class HookStartPluginRootTests(LoopCommandTestCase):
                         self.assertFalse(self.recorded.exists(), "plugin_root points outside the plugins directory")
 
     def test_given_claude_config_dir_when_a_session_starts_then_only_roots_under_its_plugins_are_recorded(self):
-        # Given
+        # Given an install from before 0.5.0, so no claude_dir says where plugins are (R3-1).
+        (self.sandbox.state / "claude_dir").unlink()
         config_dir = self.sandbox.root / "claude-config"
         default_root = self.plugin_copy(self.plugins / "plugin", "0.3.0")
         configured_root = self.plugin_copy(config_dir / "plugins" / "plugin", "0.3.0")
@@ -1070,70 +862,36 @@ class HookStartPluginRootTests(LoopCommandTestCase):
                 self.assertRecorded(own if replaced else earlier)
 
 
-GIT_CALL_LOGGER = (
-    "import json, os, sys\n"
-    "with open(os.environ['GIT_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
-    "    log.write(json.dumps({'argv': sys.argv[1:], 'cwd': os.getcwd(), 'env': dict(os.environ)}) + '\\n')\n"
-    "os.execv(os.environ['FAKE_SSH_GIT'], ['git', *sys.argv[1:]])\n"
-)
-
-
-def install_git_call_logger(sandbox):
-    """Replace the sandbox git with one that records each call's arguments, cwd and environment."""
-    logger = sandbox.root / "git_call_logger.py"
-    logger.write_text(GIT_CALL_LOGGER, encoding="utf-8")
-    log = sandbox.root / "git-calls.jsonl"
-    (sandbox.bin / "git").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{logger}" "$@"\n')
-    return {"GIT_CALL_LOG": str(log)}, log
-
-
 def git_calls_naming(log, subcommand):
     calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
     return [call for call in calls if subcommand is None or subcommand in call["argv"]]
 
 
 class WorkerTestCase(LoopCommandTestCase):
+    """Reviews one session with `improve review <session>` and the claude stub."""
+
     def setUp(self):
         super().setUp()
         self.repo = fixtures.create_plugin_repo(self.sandbox, PLUGIN)
         self.repo_paths = [str(self.repo)]
         self.marketplace = str(self.sandbox.root / "work" / "agent-marketplace")
         self.sandbox.write_config(self.repo_paths, self.marketplace)
-        self.queue = self.sandbox.state / "queue"
-        self.queue.mkdir(parents=True, exist_ok=True)
 
-    def run_dir(self, session_id):
-        """A49: each queue item runs in <state>/runs/<session_id>/."""
-        return self.sandbox.state / "runs" / session_id
+    def run_dir(self, session):
+        """A49: each review runs in <state>/runs/<session id>/."""
+        return self.sandbox.state / "runs" / session
 
-    def queue_item(self, session_id, queued_at="2026-01-01T00:00:00+00:00", directory=None):
-        item = {
-            "session_id": session_id,
-            "transcript_path": str(self.sandbox.root / f"{session_id}.jsonl"),
-            "cwd": str(SESSION_CWD),
-            "reason": "exit",
-            "queued_at": queued_at,
-        }
-        path = (directory or self.queue) / f"{session_id}.json"
-        path.write_text(json.dumps(item), encoding="utf-8")
-        return path
+    def review(self, session, **env):
+        """Review a session that has work no review has seen."""
+        self.add_session(session, self.repo)
+        return self.review_command(session, **env)
 
-    def run_worker(self, claude=None, **env):
-        command = claude if claude is not None else self.sandbox.stub_claude_command()
-        return self.run_command(WORKER, env=self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=command, **env))
-
-    def run_sessions(self):
-        return [entry["session"] for entry in self.sandbox.claude_runs()]
-
-    def session_block(self, run_entry):
-        """The fenced json block after prompt.md, parsed the way the prompt test does."""
-        argv = run_entry["argv"]
-        prompt = argv[argv.index("-p") + 1]
-        instructions = (PLUGIN_ROOT / "loop" / "prompt.md").read_text(encoding="utf-8").rstrip()
-        self.assertTrue(prompt.startswith(instructions), "the prompt does not start with loop/prompt.md")
-        tail = FENCED_PROMPT_TAIL.fullmatch(prompt[len(instructions):])
-        self.assertIsNotNone(tail, "prompt.md is not followed by a blank line and one fenced json block")
-        return json.loads(tail.group(1))
+    def assertFailed(self, result, session, cause):
+        """The review failed for this cause, and its only note says so."""
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{session[:8]}  failed: {cause}", result.stdout)
+        self.assertEqual([(note.get("verdict"), note.get("cause")) for note in self.notes()
+                          if note.get("session") == session], [("failed", cause)])
 
     def notes(self):
         """<state>/notes.jsonl, with any line that isn't a JSON object kept as {"unparseable": line}."""
@@ -1177,35 +935,37 @@ class WorkerInvocationTests(WorkerTestCase):
         chosen, rest = without_option(rest, "--model")
         self.assertEqual(sources, "")
         self.assertEqual(chosen, model)
+        self.assertIn("--strict-mcp-config", rest)  # R3-14.
+        rest.remove("--strict-mcp-config")
         self.assertEqual(rest[:3], ["--permission-mode", "dontAsk", "--settings"], rest)
         self.assertWorkerSettings(rest[3], run_dir, fixtures.MARKETPLACE_NAME)
         self.assertEqual(rest[4:], ["--disallowedTools", *DISALLOWED_TOOLS])
         for unwanted in ("auto", "--permission-prompts", "--add-dir"):
             self.assertNotIn(unwanted, argv)
 
-    def test_given_a_queued_session_when_the_worker_runs_then_claude_gets_the_required_arguments(self):
+    def test_given_a_session_when_reviewed_then_claude_gets_the_required_arguments(self):
         # Given a real marketplace checkout, whose name the settings name the plugins after.
+        session = session_id("session-args")
         fixtures.create_marketplace(self.sandbox, [])
-        self.queue_item("session-args")
         claude = self.sandbox.stub_claude_command("--stub-extra", "two words")
 
         # When
-        result = self.run_worker(claude)
+        result = self.review(session, IMPROVEMENT_LOOP_CLAUDE=claude)
 
         # Then
         self.assertSucceeded(result)
         argv = self.sandbox.claude_runs()[0]["argv"]
         self.assertEqual(argv[:3], ["--stub-extra", "two words", "-p"])
-        self.assertWorkerArguments(argv, self.run_dir("session-args"), DEFAULT_MODEL)
+        self.assertWorkerArguments(argv, self.run_dir(session), DEFAULT_MODEL)
 
-    def test_given_a_model_in_config_when_the_worker_runs_then_claude_gets_that_model(self):
+    def test_given_a_model_in_config_when_a_session_is_reviewed_then_claude_gets_that_model(self):
         # Given
+        session = session_id("session-model")
         fixtures.create_marketplace(self.sandbox, [])
         self.sandbox.write_config(self.repo_paths, self.marketplace, model="claude-test-model")
-        self.queue_item("session-model")
 
         # When
-        result = self.run_worker()
+        result = self.review(session)
 
         # Then
         self.assertSucceeded(result)
@@ -1213,56 +973,65 @@ class WorkerInvocationTests(WorkerTestCase):
         model, _ = without_option(argv, "--model")
         self.assertEqual(model, "claude-test-model")
 
-    def test_given_credentials_in_the_environment_when_the_worker_runs_claude_then_it_gets_a_no_push_environment(self):
+    def test_given_credentials_in_the_environment_when_claude_starts_then_it_gets_a_no_push_environment(self):
         # Given
-        self.queue_item("session-no-push")
+        session = session_id("session-no-push")
         own_gh_config = self.sandbox.root / "gh-config"
         own_gh_config.mkdir()
         (own_gh_config / "hosts.yml").write_text("github.com: {}\n", encoding="utf-8")
 
         # When
-        result = self.run_worker(**credential_environment(self.sandbox, own_gh_config), CLAUDECODE="1")
+        result = self.review(session, **credential_environment(self.sandbox, own_gh_config))
 
         # Then
         self.assertSucceeded(result)
         recorded = self.sandbox.claude_runs()[0]
         self.assertNoPushEnvironment(recorded["env"], recorded["gh_config_entries"], own_gh_config)
-        self.assertEqual(recorded["env"].get("CLAUDECODE"), "1")
 
-    def test_given_claude_outlives_the_timeout_when_the_worker_runs_then_the_item_moves_to_failed(self):
+    def test_given_claude_outlives_the_timeout_when_a_session_is_reviewed_then_the_review_fails(self):
         # Given
-        self.queue_item("slow-session")
+        session = session_id("slow-session")
 
         # When
         started = time.monotonic()
-        result = self.run_worker(IMPROVEMENT_LOOP_TIMEOUT="1", STUB_CLAUDE_SLEEP="5")
+        result = self.review(session, IMPROVEMENT_LOOP_TIMEOUT="1", STUB_CLAUDE_SLEEP="5", STUB_CLAUDE_NOTE="{}")
         seconds = time.monotonic() - started
 
         # Then
-        self.assertSucceeded(result)
+        self.assertFailed(result, session, "no valid note")
         self.assertLess(seconds, 4.5)
-        self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
-        self.assertTrue((self.queue / "failed" / "slow-session.json").is_file())
 
-    def test_given_a_queued_session_when_the_worker_runs_then_logs_are_private_to_the_user(self):
+    def test_given_a_claude_command_that_cannot_start_when_a_session_is_reviewed_then_the_review_fails(self):
         # Given
-        self.queue_item("session-private")
+        session = session_id("unstartable-session")
 
         # When
-        result = self.run_worker()
+        result = self.review(session, IMPROVEMENT_LOOP_CLAUDE=str(self.sandbox.root / "no-such-claude"))
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual([(note["session"], note["verdict"]) for note in self.notes()], [(session, "failed")])
+
+    def test_given_a_session_when_reviewed_then_logs_are_private_to_the_user(self):
+        # Given
+        session = session_id("session-private")
+
+        # When
+        result = self.review(session)
 
         # Then
         self.assertSucceeded(result)
         logs = self.sandbox.state / "logs"
         self.assertEqual(logs.stat().st_mode & 0o777, 0o700)
-        self.assertEqual((logs / "session-private.log").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((logs / f"{session}.log").stat().st_mode & 0o777, 0o600)
 
-    def test_given_a_queued_session_when_the_worker_runs_then_claude_runs_as_a_worker_in_its_run_directory(self):
+    def test_given_a_session_when_reviewed_then_claude_runs_as_a_worker_in_its_run_directory(self):
         # Given
-        self.queue_item("session-env")
+        session = session_id("session-env")
 
         # When
-        result = self.run_worker(LOOP_ACCEPTANCE_PASSTHROUGH="kept")
+        result = self.review(session, LOOP_ACCEPTANCE_PASSTHROUGH="kept")
 
         # Then the agent ran in <state>/runs/<session_id>/, which is gone afterwards.
         self.assertSucceeded(result)
@@ -1270,52 +1039,60 @@ class WorkerInvocationTests(WorkerTestCase):
         self.assertEqual(recorded["env"].get("IMPROVEMENT_LOOP_WORKER"), "1")
         self.assertEqual(recorded["env"].get("LOOP_ACCEPTANCE_PASSTHROUGH"), "kept")
         self.assertNotIn("IMPROVEMENT_LOOP_ALLOW_TEMP_STATE", recorded["env"])
-        self.assertEqual(Path(recorded["cwd"]).resolve(), self.run_dir("session-env"))
-        self.assertFalse(self.run_dir("session-env").exists())
+        self.assertEqual(Path(recorded["cwd"]).resolve(), self.run_dir(session))
+        self.assertFalse(self.run_dir(session).exists())
 
-    def test_given_a_queued_session_when_the_worker_runs_then_the_prompt_is_prompt_md_plus_the_session_block(self):
+    def test_given_a_session_when_reviewed_then_the_prompt_names_the_input_file_that_describes_it(self):
+        """A16."""
         # Given
-        queued = json.loads(self.queue_item("session-prompt").read_text(encoding="utf-8"))
-        prompt_md = PLUGIN_ROOT / "loop" / "prompt.md"
-        run = self.run_dir("session-prompt")
+        session = session_id("session-prompt")
+        instructions = (PLUGIN_ROOT / "loop" / "prompt.md").read_text(encoding="utf-8").rstrip()
+        run = self.run_dir(session)
 
         # When
-        result = self.run_worker()
+        result = self.review(session)
+
+        # Then the prompt is prompt.md, a blank line and the sentence, so it holds no JSON block.
+        self.assertSucceeded(result)
+        recorded = self.sandbox.claude_runs()[0]
+        self.assertEqual(recorded["prompt"].rstrip("\n"),
+                         f"{instructions}\n\nThe review's input is the JSON file {run / 'input.json'}.")
+        self.assertTrue(recorded["input_file"], "the agent found no input.json in its run directory")
+
+        # And the file holds these fields.
+        given = recorded["input"]
+        self.assertEqual(set(given), INPUT_KEYS)
+        self.assertEqual((given["session_id"], given["transcript_path"], given["cwd"]),
+                         (session, str(transcript_path(self.sandbox, session)), str(self.repo)))
+        self.assertEqual((given["mode"], given["since"], given["left_out"]),
+                         ("review", None, {"commits": 0, "open_items": 0, "reasons": 0}))
+        self.assertEqual(Path(given["notes_path"]), run / "note.jsonl")
+        self.assertEqual(Path(given["notes_history"]), self.sandbox.state / "notes.jsonl")
+        self.assertEqual([Path(repo) for repo in given["repos"]], [run / "clones" / PLUGIN])
+        self.assertEqual([Path(repo).resolve() for repo in given["user_repos"]], [Path(p) for p in self.repo_paths])
+        self.assertEqual(Path(given["plugin_root"]).resolve(), PLUGIN_ROOT)
+        self.assertEqual(Path(given["marketplace"]).resolve(), Path(self.marketplace))
+
+    def test_given_claude_writes_output_when_a_session_is_reviewed_then_both_streams_go_to_the_session_log(self):
+        # Given
+        session = session_id("session-log")
+
+        # When
+        result = self.review(session)
 
         # Then
         self.assertSucceeded(result)
-        self.assertTrue(prompt_md.is_file(), "loop/prompt.md does not exist")
-        block = self.session_block(self.sandbox.claude_runs()[0])
-        self.assertEqual(set(block), PROMPT_KEYS)
-        for key in ("session_id", "transcript_path", "cwd", "reason"):
-            self.assertEqual(block[key], queued[key], key)
-        self.assertEqual(Path(block["notes_path"]), run / "note.jsonl")
-        self.assertEqual(Path(block["notes_history"]), self.sandbox.state / "notes.jsonl")
-        self.assertEqual([Path(repo) for repo in block["repos"]], [run / "clones" / PLUGIN])
-        self.assertEqual([Path(repo).resolve() for repo in block["user_repos"]], [Path(p) for p in self.repo_paths])
-        self.assertEqual(Path(block["plugin_root"]).resolve(), PLUGIN_ROOT)
-        self.assertEqual(Path(block["marketplace"]).resolve(), Path(self.marketplace))
-
-    def test_given_claude_writes_output_when_the_worker_runs_then_both_streams_go_to_the_session_log(self):
-        # Given
-        self.queue_item("session-log")
-
-        # When
-        result = self.run_worker()
-
-        # Then
-        self.assertSucceeded(result)
-        log = (self.sandbox.state / "logs" / "session-log.log").read_text(encoding="utf-8")
-        self.assertIn("stub-claude-stdout session-log", log)
-        self.assertIn("stub-claude-stderr session-log", log)
+        log = (self.sandbox.state / "logs" / f"{session}.log").read_text(encoding="utf-8")
+        self.assertIn(f"stub-claude-stdout {session}", log)
+        self.assertIn(f"stub-claude-stderr {session}", log)
 
     def test_given_claude_leaves_a_background_child_when_it_exits_then_the_worker_kills_its_process_group(self):
         # Given an agent that leaves a sleeping child behind in its process group.
-        self.queue_item("session-group")
+        session = session_id("session-group")
         pid_file = self.sandbox.root / "child.pid"
 
         # When
-        result = self.run_worker(STUB_CLAUDE_CHILD_PID_FILE=str(pid_file))
+        result = self.review(session, STUB_CLAUDE_CHILD_PID_FILE=str(pid_file))
 
         # Then
         self.assertSucceeded(result)
@@ -1327,114 +1104,110 @@ class WorkerInvocationTests(WorkerTestCase):
 class WorkerTempStateTests(WorkerTestCase):
     """A59: without the test-only permission, a state directory under $TMPDIR is refused."""
 
-    def test_given_state_under_tmpdir_without_permission_when_the_worker_runs_then_claude_does_not_start(self):
+    def test_given_state_under_tmpdir_without_permission_when_reviewed_then_claude_does_not_start(self):
         # Given
-        item = self.queue_item("session-temp-state")
-        content = item.read_text(encoding="utf-8")
+        session = session_id("session-temp-state")
+        self.add_session(session, self.repo)
         env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command())
         del env["IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"]
+        self.assertTrue(str(self.sandbox.state).startswith(os.path.realpath(env["TMPDIR"])))
 
         # When
-        result = self.run_command(WORKER, env=env)
+        result = self.run_command(IMPROVE, ["review", session], env=env)
 
         # Then
-        self.assertTrue(str(self.sandbox.state).startswith(os.path.realpath(env["TMPDIR"])))
-        self.assertEqual(self.sandbox.claude_runs(), [])
-        self.assertEqual(item.read_text(encoding="utf-8"), content)
-        self.assertEqual(sorted(path.name for path in self.queue.rglob("*.json")), ["session-temp-state.json"])
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn(str(self.sandbox.state), result.stderr)
+        self.assertEqual((self.sandbox.claude_runs(), self.notes()), ([], []))
         self.assertFalse((self.sandbox.state / "runs").exists(), result.stdout + result.stderr)
 
 
 class WorkerReviewFiveTests(WorkerTestCase):
     """A67: hostile note files, a lock a stray descendant keeps, and SSH only for the worker's own git."""
 
-    def test_given_an_unusual_note_file_when_the_worker_finishes_then_it_counts_as_no_valid_note(self):
+    def test_given_an_unusual_note_file_when_reviewed_then_it_counts_as_no_valid_note(self):
         for kind in ("symlink", "fifo", "large"):
             with self.subTest(kind=kind):
                 # Given an agent whose note file is a symlink, a FIFO with no writer, or over 64 KiB.
-                session = f"note-{kind}"
-                self.queue_item(session)
-                env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(),
-                                       STUB_CLAUDE_NOTE_KIND=json.dumps({session: kind}))
+                session = session_id(f"note-{kind}")
 
-                # When, bounded so a worker blocked on the FIFO fails the test instead of hanging it.
+                # When, bounded so a review blocked on the FIFO fails the test instead of hanging it.
                 try:
-                    result = self.run_command(WORKER, env=env, timeout=30)
+                    result = self.review(session, timeout=30, STUB_CLAUDE_NOTE="{}",
+                                         STUB_CLAUDE_NOTE_KIND=json.dumps({session: kind}))
                 except subprocess.TimeoutExpired:
-                    self.fail(f"the worker hung on a {kind} note file")
+                    self.fail(f"the review hung on a {kind} note file")
 
                 # Then
-                self.assertSucceeded(result)
-                notes = [note for note in self.notes() if note.get("session") == session]
-                self.assertEqual([(note.get("verdict"), note.get("cause")) for note in notes],
-                                 [("failed", "no valid note")])
+                self.assertFailed(result, session, "no valid note")
 
-    def test_given_a_descendant_that_keeps_the_lock_when_the_agent_exits_then_it_is_logged_and_ship_says_so(self):
+    def test_given_a_descendant_that_keeps_the_lock_when_the_agent_exits_then_ship_waits(self):
         # Given an agent that leaves a child outside its process group, holding every descriptor it inherited.
-        self.queue_item("session-stray")
+        session = session_id("session-stray")
         pid_file = self.sandbox.root / "escaped.pid"
 
         # When
-        result = self.run_worker(STUB_CLAUDE_ESCAPED_CHILD_PID_FILE=str(pid_file))
+        result = self.review(session, STUB_CLAUDE_ESCAPED_CHILD_PID_FILE=str(pid_file))
 
-        # Then the worker finished normally and logged the stray holder.
+        # Then the review finished normally, and the stray holds the lock.
         self.assertSucceeded(result)
         stray = int(pid_file.read_text(encoding="utf-8"))
         self.addCleanup(stop_process, stray)
         self.assertFalse(lock_is_free(self.sandbox.state / "worker.lock"), "the stray child did not keep the lock")
-        logs = "".join(path.read_text(encoding="utf-8", errors="replace")
-                       for path in (self.sandbox.state / "logs").rglob("*") if path.is_file())
-        self.assertIn("lock still held after the agent exited", logs)
 
-        # And ship's exit-3 message mentions it.
+        # And ship says so in R3-4's words for a lock file that its last holder emptied.
         shipped = self.run_command(IMPROVE, ["ship"], env=self.sandbox.env(), timeout=60)
-        self.assertEqual(shipped.returncode, 3, shipped.stdout + shipped.stderr)
-        self.assertIn("(a process started by the agent may still hold the lock)", shipped.stdout + shipped.stderr)
+        self.assertEqual((self.sandbox.state / "worker.lock").read_text(encoding="utf-8"), "")
+        self.assertRefusedWith(
+            shipped, "A process started by an earlier run still holds the run lock. Try again when it ends.", code=3)
+        self.assertNotIn("is running", shipped.stderr)
 
-    def test_given_an_ssh_agent_when_the_worker_runs_then_only_its_clone_command_sees_the_socket(self):
+    def test_given_an_ssh_agent_when_a_session_is_reviewed_then_no_clone_step_and_no_agent_sees_the_socket(self):
         # Given
-        self.queue_item("session-ssh")
+        session = session_id("session-ssh")
         own_gh_config = self.sandbox.root / "gh-config"
         own_gh_config.mkdir()
-        credentials = credential_environment(self.sandbox, own_gh_config)
         logging, log = install_git_call_logger(self.sandbox)
 
         # When
-        result = self.run_worker(**credentials, **logging)
+        result = self.review(session, **credential_environment(self.sandbox, own_gh_config), **logging)
 
-        # Then
+        # Then no clone step uses the network, so none gets the agent (R3-11).
         self.assertSucceeded(result)
-        clones = git_calls_naming(log, "clone")
-        self.assertNotEqual(clones, [], "the worker ran no git clone")
-        self.assertEqual([call["env"].get("SSH_AUTH_SOCK") for call in clones],
-                         [credentials["SSH_AUTH_SOCK"]] * len(clones))
+        clone = str(self.run_dir(session) / "clones" / PLUGIN)
+        self.assertEqual(git_calls_naming(log, "clone"), [])
+        steps = [call for name in ("init", "fetch", "checkout") for call in git_calls_naming(log, name)
+                 if call["argv"][-1] == clone or call["argv"][:2] == ["-C", clone]]
+        self.assertGreaterEqual(len(steps), 3, "the worker made no run clone")
+        self.assertEqual([call["argv"] for call in steps if "SSH_AUTH_SOCK" in call["env"]], [])
         self.assertNotIn("SSH_AUTH_SOCK", self.sandbox.claude_runs()[0]["env"])
 
 
 class WorkerNoteTests(WorkerTestCase):
     """A49: the trusted worker, not the agent, appends to <state>/notes.jsonl."""
 
-    def test_given_a_run_note_with_noise_when_the_worker_finishes_then_the_first_valid_line_is_kept_with_at(self):
+    def test_given_a_run_note_with_noise_when_reviewed_then_the_first_valid_line_is_kept_with_at(self):
         # Given a note file with a non-object line, another session's note, a bad verdict, then two valid lines.
-        self.queue_item("session-note")
+        session = session_id("session-note")
         lines = [
             "not json at all",
             ["a", "list"],
             {"session": "other-session", "verdict": "clean", "cause": "other"},
-            {"session": "session-note", "verdict": "invented", "cause": "bad verdict"},
-            {"session": "session-note", "verdict": "note-only", "cause": "first valid", "at": "1999-01-01T00:00:00Z"},
-            {"session": "session-note", "verdict": "clean", "cause": "second valid"},
+            {"session": session, "verdict": "invented", "cause": "bad verdict"},
+            {"session": session, "verdict": "note-only", "cause": "first valid",
+             "at": "1999-01-01T00:00:00Z"},
+            {"session": session, "verdict": "clean", "cause": "second valid"},
         ]
         started = datetime.now(timezone.utc)
 
         # When
-        result = self.run_worker(STUB_CLAUDE_NOTE=json.dumps({"session-note": lines}))
+        result = self.review(session, STUB_CLAUDE_NOTE=json.dumps({session: lines}))
 
         # Then
         self.assertSucceeded(result)
         notes = self.notes()
         self.assertEqual([(note.get("session"), note.get("verdict"), note.get("cause")) for note in notes],
-                         [("session-note", "note-only", "first valid")])
+                         [(session, "note-only", "first valid")])
         at = datetime.fromisoformat(notes[0]["at"].replace("Z", "+00:00"))
         self.assertGreaterEqual(at, started - timedelta(seconds=1))
         self.assertLessEqual(at, datetime.now(timezone.utc) + timedelta(seconds=1))
@@ -1444,111 +1217,79 @@ class WorkerNoteTests(WorkerTestCase):
         self.assertGreaterEqual(run_started, started - timedelta(seconds=1))
         self.assertLessEqual(run_started, at)
 
-    def test_given_no_valid_note_line_when_the_worker_finishes_then_it_appends_a_failed_note(self):
+    def test_given_no_valid_note_line_when_reviewed_then_it_appends_a_failed_note(self):
         # Given only a note for a different session.
-        self.queue_item("session-silent")
+        session = session_id("session-silent")
         other = [{"session": "other-session", "verdict": "clean", "cause": "not mine"}]
 
         # When
-        result = self.run_worker(STUB_CLAUDE_NOTE=json.dumps({"session-silent": other}))
+        result = self.review(session, STUB_CLAUDE_NOTE=json.dumps({session: other}))
 
         # Then
-        self.assertSucceeded(result)
-        notes = self.notes()
-        self.assertEqual([(note.get("session"), note.get("verdict"), note.get("cause")) for note in notes],
-                         [("session-silent", "failed", "no valid note")])
-        self.assertIn("at", notes[0])
-        self.assertIn("run_started", notes[0])
-
-    def test_given_a_later_note_for_the_session_when_the_worker_runs_then_the_item_is_dropped_unrun(self):
-        # Given one session whose run started after it was queued, and one requeued during its run: its run
-        # started before it was queued again, though the note was written after (A54 compares run_started).
-        self.queue_item("done-session", "2026-01-01T00:00:00+00:00")
-        self.queue_item("requeued-session", "2026-01-02T00:00:00+00:00")
-        history = [
-            {"session": "done-session", "verdict": "clean", "run_started": "2026-01-01T00:04:00+00:00",
-             "at": "2026-01-01T00:05:00+00:00"},
-            {"session": "requeued-session", "verdict": "clean", "run_started": "2026-01-01T23:00:00+00:00",
-             "at": "2026-01-02T01:00:00+00:00"},
-        ]
-        (self.sandbox.state / "notes.jsonl").write_text("".join(json.dumps(n) + "\n" for n in history))
-
-        # When
-        result = self.run_worker()
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(self.run_sessions(), ["requeued-session"])
-        self.assertEqual(sorted(path.name for path in self.queue.rglob("done-session.json")), [])
+        self.assertFailed(result, session, "no valid note")
+        self.assertLessEqual({"at", "run_started"}, set(self.notes()[0]))
 
 
 class WorkerLinuxPreflightTests(WorkerTestCase):
-    """A49: on Linux the sandbox needs bwrap and socat; without them the worker records and skips the item."""
+    """A49: on Linux the sandbox needs bwrap and socat; without them nothing is reviewed and nothing is noted."""
 
-    def test_given_linux_without_bwrap_or_socat_when_the_worker_runs_then_claude_does_not_start(self):
+    def test_given_linux_without_bwrap_or_socat_when_a_session_is_reviewed_then_claude_does_not_start(self):
         for missing in ("bwrap", "socat"):
             with self.subTest(missing=missing):
-                # Given a fresh queue item, and a PATH that has the other tool but not this one.
-                session = f"linux-without-{missing}"
-                self.queue_item(session)
+                # Given a PATH that has the other tool but not this one.
                 tools = self.sandbox.install_tools(directory=self.sandbox.root / f"bin-without-{missing}")
                 (tools / missing).unlink()
-                runs_before = len(self.sandbox.claude_runs())
 
                 # When
-                result = self.run_command(WORKER, env=self.sandbox.env(
-                    path=str(tools), IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(),
-                    PYTHONPATH=str(PLATFORM_FAKE), FAKE_PLATFORM="linux",
-                ))
+                result = self.review(session_id(f"linux-without-{missing}"), PATH=str(tools),
+                                     PYTHONPATH=str(PLATFORM_FAKE), FAKE_PLATFORM="linux")
 
                 # Then
-                self.assertSucceeded(result)
-                self.assertEqual(len(self.sandbox.claude_runs()), runs_before)
-                notes = [note for note in self.notes() if note.get("session") == session]
-                self.assertEqual([note.get("verdict") for note in notes], ["failed"])
-                skipped = self.sandbox.state / "skipped.json"
-                self.assertTrue(skipped.is_file(), "skipped.json was not written")
-                self.assertIn(session, skipped.read_text(encoding="utf-8"))
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(f"missing required tools: {missing}", result.stderr)
+                self.assertEqual((self.sandbox.claude_runs(), self.notes()), ([], []))
 
 
 class WorkerCloneTests(WorkerTestCase):
     """A50 and A52: a fresh clone per run, whose noted branch is imported into the user repo's quarantine refs."""
 
-    def test_given_a_queued_session_when_the_worker_runs_then_the_clone_comes_from_https_github_and_is_removed(self):
+    def test_given_a_session_when_reviewed_then_the_clone_has_no_remote_and_is_removed(self):
         # Given a user repo whose origin is an ssh URL.
-        self.queue_item("session-clone")
+        session = session_id("session-clone")
         own_gh_config = self.sandbox.root / "gh-config"
         own_gh_config.mkdir()
 
         # When
-        result = self.run_worker(**credential_environment(self.sandbox, own_gh_config))
+        result = self.review(session, **credential_environment(self.sandbox, own_gh_config))
 
-        # Then the agent saw a clone at <run>/clones/<repo> whose origin is the https URL, and no clone outlived it.
+        # Then the agent saw a clone at <run>/clones/<repo>, made from the checkout and detached at its origin/main
+        # (R3-11), and no clone outlived the run.
         self.assertSucceeded(result)
-        clone = self.run_dir("session-clone") / "clones" / PLUGIN
+        run_dir = self.run_dir(session)
         clones = self.sandbox.claude_runs()[0]["clones"]
-        self.assertEqual(list(clones), [str(clone)])
-        self.assertTrue(clones[str(clone)]["exists"])
-        self.assertEqual(clones[str(clone)]["origin_url"], f"https://github.com/{fixtures.OWNER}/{PLUGIN}.git")
-        self.assertEqual(clones[str(clone)]["refs"].get("refs/remotes/origin/main"),
-                         fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"))
-        self.assertFalse(self.run_dir("session-clone").exists())
+        self.assertEqual(list(clones), [str(run_dir / "clones" / PLUGIN)])
+        clone = clones[str(run_dir / "clones" / PLUGIN)]
+        main = fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main")
+        self.assertEqual((clone["exists"], clone["origin_url"], clone["remotes"]), (True, None, []))
+        self.assertEqual((clone["refs"].get("refs/remotes/origin/main"), clone["head_ref"], clone["head_sha"]),
+                         (main, None, main))
+        self.assertFalse(run_dir.exists())
         self.assertFalse((self.sandbox.state / "clones").exists())
 
-    def test_given_a_quarantined_branch_when_the_worker_runs_then_the_clone_lacks_it_and_the_noted_one_comes_back(self):
+    def test_given_a_quarantined_branch_when_a_session_is_reviewed_then_only_the_noted_one_comes_back(self):
         # Given a branch an earlier run left in the user repo's quarantine refs.
+        session = session_id("session-quarantine")
         earlier = loop_branch(PLUGIN, 1)
         scratch = fixtures.create_clone(self.sandbox, PLUGIN)
         earlier_sha = fixtures.create_branch(self.sandbox, scratch, earlier, {"README.md": "earlier\n"})
         new_branch = loop_branch(PLUGIN, 2)
-        self.queue_item("session-quarantine")
         commit = {"branch": new_branch, "files": {"NEW.md": "from the agent\n"}}
-        note = {"session": "session-quarantine", "verdict": "changed", "cause": "A step was unclear",
+        note = {"session": session, "verdict": "changed", "cause": "A step was unclear",
                 "source": "README.md", "target": str(self.repo), "branch": new_branch, "tests": "passed"}
 
         # When
-        result = self.run_worker(STUB_CLAUDE_COMMIT=json.dumps(commit),
-                                 STUB_CLAUDE_NOTE=json.dumps({"session-quarantine": [note]}))
+        result = self.review(session, STUB_CLAUDE_COMMIT=json.dumps(commit),
+                             STUB_CLAUDE_NOTE=json.dumps({session: [note]}))
 
         # Then the agent's clone held no earlier run's branch.
         self.assertSucceeded(result)
@@ -1561,212 +1302,48 @@ class WorkerCloneTests(WorkerTestCase):
         self.assertEqual(fixtures.quarantine_sha(self.sandbox, PLUGIN, new_branch), commits[0]["sha"])
         self.assertEqual(fixtures.quarantine_sha(self.sandbox, PLUGIN, earlier), earlier_sha)
         self.assertIsNone(fixtures.branch_sha(self.sandbox, self.repo, new_branch))
-        self.assertFalse(self.run_dir("session-quarantine").exists())
+        self.assertFalse(self.run_dir(session).exists())
 
-    def test_given_a_repo_local_identity_when_the_worker_clones_then_the_clone_carries_it(self):
+    def test_given_a_repo_local_identity_when_reviewed_then_the_clone_carries_it(self):
         # Given a repo-local identity that differs from the global one.
+        session = session_id("session-identity")
         for key, value in (("user.name", "Repo Person"), ("user.email", "repo-person@example.org")):
             fixtures.git(self.sandbox, self.repo, "config", key, value)
-        self.queue_item("session-identity")
 
         # When
-        result = self.run_worker()
+        result = self.review(session)
 
         # Then
         self.assertSucceeded(result)
         clone = next(iter(self.sandbox.claude_runs()[0]["clones"].values()))
         self.assertEqual([clone["user_name"], clone["user_email"]], ["Repo Person", "repo-person@example.org"])
 
-    def test_given_a_repo_without_any_identity_when_the_worker_runs_then_it_is_logged_and_left_out(self):
+    def test_given_a_repo_without_any_identity_when_a_session_is_reviewed_then_it_is_logged_and_left_out(self):
         # Given a second repo with no identity at all, beside the first one with a repo-local identity.
+        session = session_id("session-anonymous")
         anonymous = fixtures.create_plugin_repo(self.sandbox, "anonymous-plugin")
         for key, value in (("user.name", "Repo Person"), ("user.email", "repo-person@example.org")):
             fixtures.git(self.sandbox, self.repo, "config", key, value)
         self.sandbox.write_git_identity(identity=False)
         self.sandbox.write_config([self.repo, anonymous], self.marketplace)
-        self.queue_item("session-anonymous")
 
         # When
-        result = self.run_worker()
+        result = self.review(session)
 
         # Then
         self.assertSucceeded(result)
         worker_log = self.sandbox.state / "logs" / "worker.log"
         self.assertTrue(worker_log.is_file(), "logs/worker.log was not written")
         self.assertIn("anonymous-plugin", worker_log.read_text(encoding="utf-8"))
-        block = self.session_block(self.sandbox.claude_runs()[0])
+        block = self.sandbox.claude_runs()[0]["input"]
         self.assertEqual([Path(repo).resolve() for repo in block["user_repos"]], [self.repo])
-        self.assertEqual([Path(repo) for repo in block["repos"]],
-                         [self.run_dir("session-anonymous") / "clones" / PLUGIN])
+        self.assertEqual([Path(repo) for repo in block["repos"]], [self.run_dir(session) / "clones" / PLUGIN])
         skipped = json.loads((self.sandbox.state / "skipped.json").read_text(encoding="utf-8"))
         self.assertEqual([Path(repo).resolve() for repo in skipped["repos"]], [anonymous])
 
 
-class WorkerQueueTests(WorkerTestCase):
-    def lock_holder(self):
-        """worker.lock's JSON line, or {} while it holds anything else."""
-        try:
-            holder = json.loads((self.sandbox.state / "worker.lock").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return holder if isinstance(holder, dict) else {}
-
-    def test_given_queued_sessions_when_the_worker_runs_then_they_run_oldest_first_with_filename_ties(self):
-        # Given filename order a, b, c disagrees with queued_at order, and b and c tie.
-        self.queue_item("a-session", "2026-01-01T00:00:03+00:00")
-        self.queue_item("b-session", "2026-01-01T00:00:01+00:00")
-        self.queue_item("c-session", "2026-01-01T00:00:01+00:00")
-
-        # When
-        result = self.run_worker()
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(self.run_sessions(), ["b-session", "c-session", "a-session"])
-
-    def test_given_a_session_queued_during_a_run_when_the_worker_finishes_then_it_is_processed_too(self):
-        # Given
-        self.queue_item("first-session")
-        staged = self.sandbox.root / "staged"
-        staged.mkdir()
-        source = self.queue_item("second-session", "2026-01-01T00:00:05+00:00", directory=staged)
-        enqueue = {"on": "first-session", "source": str(source), "target": str(self.queue / "second-session.json")}
-
-        # When
-        result = self.run_worker(STUB_CLAUDE_ENQUEUE=json.dumps(enqueue))
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(self.run_sessions(), ["first-session", "second-session"])
-        self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
-
-    def test_given_mixed_claude_exit_codes_when_the_worker_runs_then_failures_move_to_failed(self):
-        # Given
-        self.queue_item("ok-session", "2026-01-01T00:00:01+00:00")
-        failing = self.queue_item("bad-session", "2026-01-01T00:00:02+00:00")
-        failing_content = failing.read_text(encoding="utf-8")
-
-        # When
-        result = self.run_worker(STUB_CLAUDE_EXIT_CODES=json.dumps({"bad-session": 3}))
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
-        self.assertEqual(sorted(path.name for path in (self.queue / "failed").iterdir()), ["bad-session.json"])
-        self.assertEqual((self.queue / "failed" / "bad-session.json").read_text(encoding="utf-8"), failing_content)
-
-    def test_given_a_claude_command_that_cannot_start_when_the_worker_runs_then_the_item_moves_to_failed(self):
-        # Given
-        self.queue_item("unstartable-session")
-
-        # When
-        result = self.run_worker(str(self.sandbox.root / "no-such-claude"))
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
-        self.assertTrue((self.queue / "failed" / "unstartable-session.json").is_file())
-
-    def test_given_the_worker_lock_is_held_when_a_second_worker_starts_then_it_exits_without_running(self):
-        # Given
-        self.queue_item("locked-session")
-        with open(self.sandbox.state / "worker.lock", "a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-
-            # When
-            result = self.run_worker()
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(self.sandbox.claude_runs(), [])
-        self.assertTrue((self.queue / "locked-session.json").is_file())
-
-        # And once the lock is free, the next worker drains the queue.
-        self.assertSucceeded(self.run_worker())
-        self.assertEqual(self.run_sessions(), ["locked-session"])
-
-
-    def test_given_an_item_left_in_processing_by_a_crash_when_the_worker_starts_then_it_is_claimed_and_run(self):
-        # Given a crashed worker left its claimed item behind.
-        processing = self.queue / "processing"
-        processing.mkdir()
-        self.queue_item("crashed-session", directory=processing)
-
-        # When
-        result = self.run_worker()
-
-        # Then the item ran from queue/processing/, and nothing is left in either directory.
-        self.assertSucceeded(result)
-        runs = self.sandbox.claude_runs()
-        self.assertEqual([entry["session"] for entry in runs], ["crashed-session"])
-        self.assertEqual(runs[0]["processing_entries"], ["crashed-session.json"])
-        self.assertNotIn("crashed-session.json", runs[0]["queue_entries"] or [])
-        self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
-        self.assertEqual(sorted(path.name for path in processing.glob("*.json")), [])
-        self.assertFalse((self.queue / "failed" / "crashed-session.json").exists())
-
-    def test_given_a_session_requeued_while_it_is_processed_when_the_worker_finishes_then_it_runs_again(self):
-        # Given the same session is queued again while its first run is in progress.
-        self.queue_item("same-session")
-        staged = self.sandbox.root / "staged"
-        staged.mkdir()
-        source = self.queue_item("same-session", "2026-01-01T00:00:05+00:00", directory=staged)
-        # The requeue happens during the run, so its queued_at is the time of the requeue (A54 compares run_started).
-        enqueue = {"on": "same-session", "source": str(source), "target": str(self.queue / "same-session.json"),
-                   "stamp": True}
-
-        # When
-        result = self.run_worker(STUB_CLAUDE_ENQUEUE=json.dumps(enqueue))
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(self.run_sessions(), ["same-session", "same-session"])
-        self.assertEqual(sorted(path.name for path in self.queue.glob("*.json")), [])
-        self.assertEqual(sorted(path.name for path in (self.queue / "processing").glob("*.json")), [])
-
-    def test_given_the_worker_is_killed_mid_run_when_claude_is_still_running_then_claude_keeps_the_lock(self):
-        # Given a worker whose claude child runs for a while.
-        self.queue_item("long-session")
-        env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(), STUB_CLAUDE_SLEEP="20")
-        worker = subprocess.Popen([sys.executable, str(PLUGIN_ROOT / WORKER)], env=env, cwd=self.sandbox.root,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(worker.wait)
-        self.addCleanup(worker.kill)
-        self.assertTrue(wait_until(lambda: self.sandbox.claude_runs(), 20), "the worker never ran claude")
-        child = self.sandbox.claude_runs()[0]["pid"]
-        self.addCleanup(stop_process, child)
-        # A53: the lock file names the agent while it runs, beside the worker and what it does.
-        self.assertTrue(wait_until(lambda: self.lock_holder().get("agent_pid") == child, 5),
-                        f"worker.lock holds {(self.sandbox.state / 'worker.lock').read_text()!r}, not {child}")
-        holder = self.lock_holder()
-        self.assertEqual((holder.get("pid"), holder.get("what"), holder.get("started_by")),
-                         (worker.pid, "review", "session-end"))
-        self.assertIsNotNone(datetime.fromisoformat(holder["started_at"]).tzinfo)
-
-        # When
-        worker.kill()
-        worker.wait(timeout=10)
-
-        # Then
-        self.assertFalse(lock_is_free(self.sandbox.state / "worker.lock"), "the lock died with the worker")
-
-
 class OptInTests(LoopCommandTestCase):
     """Without config.toml every loop command changes nothing."""
-
-    def test_given_no_config_when_a_session_ends_then_nothing_is_written_or_printed(self):
-        # Given
-        transcript = self.sandbox.root / "transcript.jsonl"
-        transcript.write_text(json.dumps(user_line("one")) + "\n" + json.dumps(user_line("two")) + "\n")
-        payload = {"session_id": "s", "transcript_path": str(transcript), "cwd": str(SESSION_CWD), "reason": "exit"}
-
-        # When
-        result = self.run_command(HOOK_END, stdin=json.dumps(payload), env=self.hook_env())
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(result.stdout, "")
-        self.assertFalse(self.sandbox.state.exists())
 
     def test_given_no_config_and_a_ready_branch_when_a_session_starts_then_nothing_is_written_or_printed(self):
         # Given
@@ -1782,29 +1359,13 @@ class OptInTests(LoopCommandTestCase):
         self.assertEqual(result.stdout, "")
         self.assertFalse(self.sandbox.state.exists())
 
-    def test_given_no_config_and_a_queued_session_when_the_worker_runs_then_nothing_changes(self):
-        # Given
-        queue = self.sandbox.state / "queue"
-        queue.mkdir(parents=True)
-        (queue / "s.json").write_text(json.dumps({"session_id": "s", "queued_at": "2026-01-01T00:00:00+00:00"}))
-        before = self.sandbox.snapshot(self.sandbox.state)
-        env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command())
-
-        # When
-        result = self.run_command(WORKER, env=env)
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(self.sandbox.claude_runs(), [])
-        self.assertEqual(self.sandbox.snapshot(self.sandbox.state), before)
-
     def test_given_no_config_and_a_ready_branch_when_improve_runs_then_exit_is_2_and_nothing_changes(self):
         # Given
         widget = fixtures.create_plugin_repo(self.sandbox)
         fixtures.create_branch(self.sandbox, widget, BRANCH, manifests_and_guide("1.2.4"))
         refs_before = fixtures.local_refs(self.sandbox, widget)
 
-        for arguments in ((), ("--json",), ("show", "1"), ("dismiss", "1"), ("ship",)):
+        for arguments in ((), ("--json",), ("show", "1"), ("dismiss", "1"), ("ship",), ("review",)):
             with self.subTest(arguments=arguments):
                 # When
                 result = self.run_command(IMPROVE, arguments, cwd=widget)
@@ -1882,9 +1443,9 @@ class InstallTestCase(LoopCommandTestCase):
         return ["--repos", str(repo), "--marketplace", str(marketplace), *extra]
 
     def installed_paths(self, state=None):
-        """The five paths an install adds, in the order the installer lists them."""
+        """The six paths an install adds, in the order the installer lists them."""
         state = state or self.sandbox.state
-        return [state, state / "config.toml", state / "plugin_root", state / "python", self.shim]
+        return [state, state / "config.toml", state / "plugin_root", state / "claude_dir", state / "python", self.shim]
 
     def user_files(self):
         """Every entry under HOME and XDG_STATE_HOME, where the loop writes."""
@@ -2005,11 +1566,13 @@ class InstallConsentTests(InstallTestCase):
             with self.subTest(path=path.name):
                 index = next((number for number, line in enumerate(lines) if names_path(line, path)), None)
                 self.assertIsNotNone(index, f"{path} is not listed in:\n{result.stdout}")
-                following = [line for line in lines[index + 1:index + 2] if str(self.sandbox.root) not in line]
+                # The next line is the purpose, which may itself hold a path, unless it is the next listed path.
+                following = [line for line in lines[index + 1:index + 2]
+                             if not line.strip().startswith(str(self.sandbox.root))]
                 description = " ".join([lines[index].replace(str(path), ""), *following])
                 self.assertRegex(description, r"[A-Za-z]{3}", f"{path} is listed without a purpose")
 
-    def test_given_an_install_when_it_asks_then_it_says_what_installing_turns_on(self):
+    def test_given_an_install_when_it_asks_then_it_says_when_reviews_run_and_what_they_spend(self):
         # Given
         arguments = self.install_arguments()
 
@@ -2017,11 +1580,7 @@ class InstallConsentTests(InstallTestCase):
         result = self.run_command(INSTALL, arguments, stdin="n\n")
 
         # Then
-        text = " ".join(self.consent_text(result).split())
-        for fact in (r"(?i)\b(two|2)\b[^.]*\bturns?\b", r"(?i)\bbackground\b", r"(?i)\btokens?\b", r"(?i)\bpush",
-                     r"\bimprove ship\b"):
-            with self.subTest(fact=fact):
-                self.assertRegex(text, fact)
+        self.assertIn(CONSENT_SENTENCES, " ".join(self.consent_text(result).split()))
 
     def test_given_an_install_when_it_asks_then_the_repos_and_marketplace_are_still_listed(self):
         # Given
@@ -2434,29 +1993,31 @@ class InstallTests(InstallTestCase):
         self.assertFalse(self.sandbox.state.exists())
 
 
-CONSENT_TEXT = """\
-The installer will add:
-  {state}
-      state directory: the queue of finished sessions, notes, logs and review runs
+# What the installer lists, but for what it says the state directory holds, which the design doesn't fix.
+CONSENT_FILES = """\
   {state}/config.toml
       the repos and marketplace the loop may change
   {state}/plugin_root
       where this plugin is installed, so the `improve` command finds it
+  {state}/claude_dir
+      where Claude Code keeps your sessions: {claude_directory}
   {state}/python
       the Python that runs the loop
   {shim}
       the `improve` command
-
-Installing turns this on:
-  After a Claude Code session with at least two user turns ends, a background
-  Claude session reviews it. That uses your tokens.
-  Nothing is pushed until you run `improve ship` in your own terminal.
-
+"""
+CONSENT_REPOS = """
 Repos the loop may change:
 {repos}
 Marketplace: {marketplace}
 
 """
+CONSENT_SENTENCES = (
+    "If you install the timer, every 15 minutes it starts a background Claude session to review each Claude Code "
+    "session you have left for two hours whose repos got commits, at most 2 each time and 10 a day. Without the "
+    "timer, reviews run only when you run improve review. Reviews use your tokens. Nothing is pushed until you run "
+    "improve ship."
+)
 
 
 class InstallMergeTests(InstallTestCase):
@@ -2491,9 +2052,15 @@ class InstallMergeTests(InstallTestCase):
         return files
 
     def assertConsentLists(self, result, *repos):
-        expected = CONSENT_TEXT.format(state=self.sandbox.state, shim=self.shim, marketplace=self.marketplace,
-                                       repos="\n".join(f"  {repo}" for repo in repos))
-        self.assertTrue(result.stdout.startswith(expected), result.stdout)
+        values = {"state": self.sandbox.state, "shim": self.shim, "marketplace": self.marketplace,
+                  "claude_directory": self.sandbox.home / ".claude", "repos": "\n".join(f"  {repo}" for repo in repos)}
+        opening, files, rest = result.stdout.partition(CONSENT_FILES.format(**values))
+        self.assertTrue(files, result.stdout)
+        self.assertRegex(opening, rf"\AThe installer will add:\n  {re.escape(str(self.sandbox.state))}\n      \S.*\n\Z")
+        self.assertNotIn("queue", opening)
+        turned_on, listed, _ = rest.partition(CONSENT_REPOS.format(**values))
+        self.assertTrue(listed, result.stdout)
+        self.assertIn(CONSENT_SENTENCES, " ".join(turned_on.split()))
 
     def test_given_a_first_install_when_installed_then_the_repo_gets_its_key_and_the_prepare_setting(self):
         # When
@@ -2679,8 +2246,6 @@ class InstallUninstallTests(InstallTestCase):
         (self.sandbox.state / "notes.jsonl").write_text('{"session": "s"}\n', encoding="utf-8")
         (self.sandbox.state / "logs").mkdir(exist_ok=True)
         (self.sandbox.state / "logs" / "s.log").write_text("log\n", encoding="utf-8")
-        (self.sandbox.state / "queue").mkdir(exist_ok=True)
-        (self.sandbox.state / "queue" / "q.json").write_text("{}", encoding="utf-8")
         write_state(self.sandbox, item_document(1))
 
     def test_given_an_install_when_uninstalled_without_tools_then_history_is_kept(self):
@@ -2695,9 +2260,9 @@ class InstallUninstallTests(InstallTestCase):
         # Then
         self.assertSucceeded(result)
         self.assertNothingInstalled()
+        self.assertFalse((self.sandbox.state / "claude_dir").exists(), "claude_dir was left")
         self.assertTrue((self.sandbox.state / "notes.jsonl").is_file())
         self.assertTrue((self.sandbox.state / "logs" / "s.log").is_file())
-        self.assertTrue((self.sandbox.state / "queue" / "q.json").is_file())
         self.assertEqual(self.stored_items(), {1: item_document(1)})
 
     def test_given_an_install_when_uninstalled_with_purge_then_the_state_directory_is_removed(self):
@@ -2757,7 +2322,7 @@ class InstallDiscoveryTests(InstallTestCase):
         self.assertDiscovered(result, marketplace, [widget])
         self.assertFalse(self.sandbox.state.exists())
 
-    def test_given_each_state_location_when_discovering_then_installs_lists_the_five_paths_in_order(self):
+    def test_given_each_state_location_when_discovering_then_installs_lists_the_six_paths_in_order(self):
         search, _, _ = self.build_search_directory()
         empty = self.sandbox.root / "nothing-here"
         empty.mkdir()
@@ -2783,8 +2348,9 @@ class InstallDiscoveryTests(InstallTestCase):
                 found = json.loads(result.stdout)
                 self.assertLessEqual({"marketplace", "repos"}, set(found))
                 installs = found.get("installs", [])
-                self.assertEqual([entry.get("path") for entry in installs],
-                                 [str(path) for path in self.installed_paths(state)])
+                listed = [entry.get("path") for entry in installs]
+                paths = [str(path) for path in self.installed_paths(state)]
+                self.assertEqual(listed, paths)
                 for entry in installs:
                     self.assertIsInstance(entry.get("purpose"), str)
                     self.assertTrue(entry["purpose"].strip(), entry)
@@ -2801,14 +2367,15 @@ class InstallDiscoveryTests(InstallTestCase):
         # When
         result = self.run_command(INSTALL, arguments)
 
-        # Then: anything new is listed, or is a directory that had to exist to hold something listed. The state lock is
-        # the exception: the installer writes config.toml under it, and the consent text stays as it was.
+        # Then: anything new is listed, or is a directory that had to exist to hold something listed. The exceptions
+        # are the state lock, under which the installer writes config.toml, and the empty `queue` file, which stops
+        # 0.4.1's hooks (R3-26). The consent text stays as it was.
         self.assertSucceeded(result)
         added = set(self.user_files()) - set(before)
         parents = {str(parent) for path in listed for parent in Path(path).parents}
         self.assertEqual(listed - added, set(), "listed but not written")
-        lock = {str(self.sandbox.state / "state.lock")}
-        self.assertEqual(added - listed - parents - lock, set(), "written but not listed")
+        unlisted = {str(self.sandbox.state / name) for name in ("state.lock", "queue")}
+        self.assertEqual(added - listed - parents - unlisted, set(), "written but not listed")
 
 
 class ImproveTestCase(LoopCommandTestCase):
@@ -2836,6 +2403,7 @@ class ImproveTestCase(LoopCommandTestCase):
         chosen = entries if entries is not None else default_entries
         marketplace = fixtures.create_marketplace(sandbox, [with_base_sha(entry, base_sha) for entry in chosen])
         sandbox.write_config([repo], marketplace)
+        record_claude_directory(sandbox)
         return repo, marketplace
 
     def set_upstream_entry_sha(self, sha, sandbox=None):
@@ -2924,10 +2492,7 @@ class ImproveListingTests(ImproveTestCase):
 
     def test_given_failed_loop_runs_when_listed_then_the_failed_count_is_shown(self):
         # Given
-        failed = self.sandbox.state / "queue" / "failed"
-        failed.mkdir(parents=True)
-        for index in range(3):
-            (failed / f"failed-{index}.json").write_text("{}", encoding="utf-8")
+        write_failed_notes(self.sandbox, 3)
 
         # When
         result = self.improve()
@@ -2950,7 +2515,8 @@ class ImproveListingTests(ImproveTestCase):
 
         # Then
         self.assertEqual(shipped.returncode, 3, shipped.stdout + shipped.stderr)
-        self.assertIn("worker running (pid 4242); try again later", shipped.stdout + shipped.stderr)
+        self.assertRegex(shipped.stderr, r"\bA review started at \d\d:\d\d by a session that ended is running\."
+                                         r" Try again when it ends; run improve to see it\.")
         self.assertEqual(self.sandbox.gh_calls(), [])
         self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
         self.assertSucceeded(listed)
@@ -3029,9 +2595,7 @@ class ImproveItemListingTests(ItemCommandTestCase):
         self.write_items(item_document(1, question=review_question()), item_document(3, "dismissed"),
                          item_document(2, "merged", reason="marketplace-not-updated", change=merged_change(head),
                                        pr=pull_request))
-        failed = self.sandbox.state / "queue" / "failed"
-        failed.mkdir(parents=True)
-        (failed / "failed-1.json").write_text("{}", encoding="utf-8")
+        write_failed_notes(self.sandbox, 1)
 
         # When
         result = self.improve("--json")
@@ -3044,7 +2608,8 @@ class ImproveItemListingTests(ItemCommandTestCase):
         self.assertEqual((document["schema"], document["paused"], document["running"], document["upgrades"]),
                          (1, False, None, []))
         self.assertEqual(document["warnings"], {"unreadable_sessions": 0, "failed_runs": 1, "skipped_repos": 0,
-                                                "messages": []})
+                                                "sessions_not_read": 0, "waiting_sessions": 0,
+                                                "waiting_reason": None, "messages": []})
         shared = {"repo": PLUGIN, "via_agent": False, "project": "api", "date": "2026-12-20"}
         listed = {item["id"]: item for item in document["items"]}
         self.assertEqual(set(listed), {1, 2})
@@ -3573,19 +3138,14 @@ class ImproveOutputSafetyTests(ItemCommandTestCase):
 
     def test_given_hostile_text_in_a_reviews_note_when_listed_shown_and_dismissed_then_none_is_printed(self):
         # Given a review whose note holds control characters in every field it can write.
-        queue = self.sandbox.state / "queue"
-        queue.mkdir()
-        (queue / "hostile.json").write_text(json.dumps({
-            "session_id": "hostile", "transcript_path": str(self.sandbox.root / "hostile.jsonl"),
-            "cwd": str(self.repo), "reason": "exit", "queued_at": "2026-01-01T00:00:00+00:00"}), encoding="utf-8")
-        note = {"session": "hostile", "verdict": "changed", "cause": f"first cause{HOSTILE}\n\tsecond cause",
+        session = session_id("hostile")
+        self.add_session(session, self.repo)
+        note = {"session": session, "verdict": "changed", "cause": f"first cause{HOSTILE}\n\tsecond cause",
                 "source": f"skills{HOSTILE}/SKILL.md", "target": str(self.repo), "branch": BRANCH,
                 "tests": f"failed: {HOSTILE}"}
         commit = {"branch": BRANCH, "files": {"README.md": "Clearer\n"}}
-        worker = self.run_command(WORKER, env=self.sandbox.env(
-            IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command(), STUB_CLAUDE_COMMIT=json.dumps(commit),
-            STUB_CLAUDE_NOTE=json.dumps({"hostile": [note]})))
-        self.assertSucceeded(worker)
+        self.assertSucceeded(self.review_command(session, STUB_CLAUDE_COMMIT=json.dumps(commit),
+                                                 STUB_CLAUDE_NOTE=json.dumps({session: [note]})))
 
         # When / Then
         self.assertEqual(set(listed_rows(self.assertSafeOutput(()))), {1})
@@ -4122,7 +3682,6 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         self.assertCleanedUp(branch=later)
         self.assertEqual(fixtures.read_published(sandbox), {})
 
-
     def test_given_a_ready_branch_when_pushed_then_a_pending_entry_was_recorded_before_the_push(self):
         # Given an origin hook that copies published.json when the branch arrives.
         sandbox = self.sandbox
@@ -4199,6 +3758,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
         self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
         self.assertCleanedUp()
+
 
 class ImproveShipPreflightTests(ImproveTestCase):
     def assertPreflightStopped(self, result, sandbox, repo):
@@ -4481,26 +4041,6 @@ class ImproveShipHardeningTests(ImproveTestCase):
         self.assertSucceeded(result)
         self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
         self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, "refs/tags/loop-tag"))
-
-    def test_given_a_queued_session_when_ship_finishes_then_it_starts_the_worker(self):
-        # Given nothing to ship, and a session waiting in the queue.
-        queue = self.sandbox.state / "queue"
-        queue.mkdir(parents=True, exist_ok=True)
-        item = {"session_id": "after-ship", "transcript_path": str(self.sandbox.root / "after-ship.jsonl"),
-                "cwd": str(SESSION_CWD), "reason": "exit", "queued_at": "2026-01-01T00:00:00+00:00"}
-        (queue / "after-ship.json").write_text(json.dumps(item), encoding="utf-8")
-        env = self.sandbox.env(IMPROVEMENT_LOOP_CLAUDE=self.sandbox.stub_claude_command())
-        del env["IMPROVEMENT_LOOP_SPAWN"]
-
-        # When
-        result = self.run_command(IMPROVE, ["ship"], env=env, timeout=180)
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertTrue(wait_until(lambda: self.sandbox.claude_runs(), 30), "no worker ran after ship")
-        self.assertEqual([entry["session"] for entry in self.sandbox.claude_runs()], ["after-ship"])
-        lock = self.sandbox.state / "worker.lock"
-        self.assertTrue(wait_until(lambda: lock_is_free(lock), 30), "the worker never released its lock")
 
 
 class ImproveShipSandboxTests(ImproveTestCase):
@@ -5441,9 +4981,9 @@ Everything that needs you is one numbered list of items:
 
 Commands:
   improve                       List the items, what is running, and any warnings.
-  improve review --dry-run      List the sessions a review would cover, and why. Reviews
-                                nothing. Only --dry-run exists yet: reviews start when a
-                                session ends.
+  improve review [<session>]    Review now every session with new work and new commits in
+                                its repos, or only <session> (its id, or its first 8
+                                characters).
   improve show <id>             Show one item in full: what was found, the change and its
                                 test results, its pull request, and earlier replies.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
@@ -5452,36 +4992,50 @@ Commands:
   improve dismiss <id> [<reason>]
                                 Take an item off the list and delete its prepared change. The
                                 reason is kept with the item.
+  improve pause                 Stop the loop's automatic reviews on this computer. A running
+                                review finishes. Commands you run yourself still work.
+  improve resume                Start it again.
+  improve timer on|off          Install or remove the background timer that does the loop's
+                                automatic work every 15 minutes. Asks first. Without it,
+                                nothing happens until you run review or ship.
   improve help                  Show this help.
 
 Options:
   --json             With no command: print the list as JSON (the guide lists its fields).
                      With show: print the stored item.
+  --dry-run          With review: list the sessions it would review and why, and the ones
+                     it skips and why. Spends nothing and changes nothing.
+  --auto             With review: run as the timer does. Does nothing while paused, without
+                     the timer, or while another run holds the lock, reviews only sessions
+                     nobody has used for two hours, and starts at most 2 reviews each time
+                     and 10 a day.
   -h, --help         Show help. Works anywhere and changes nothing.
 
-Inside a Claude Code session, improve only lists and shows items and runs review --dry-run.
-Run everything else in your own terminal.
+Inside a Claude Code session, improve only lists and shows items and previews reviews with
+--dry-run. Run everything else in your own terminal.
 
 Examples:
   improve                         see what needs you
   improve review --dry-run        see which sessions a review would cover
+  improve review                  review them now
   improve show 7                  read item 7 and its change
   improve ship                    ship every prepared fix
   improve dismiss 7 "not a real problem"
+  improve pause
 
 Exit codes:
   0  done, or nothing to do
-  1  a ship step failed; the message says which
+  1  a review or a ship step failed; the message says which
   2  usage error, unknown item, not allowed here, or a missing tool
-  3  a review or another ship is running; try again later
+  3  another review or ship is running; the message says since when and what started it
 
 State: {state}
 Guide: {guide}
 """
 SHIP_HELP_MANUAL_MERGES = re.compile(r"(?ms)^Changes you merge yourself:\n.*?\n\n")
 # SHA-256 of `improve ship --help` without its section on manual merges, which says since Release 1.1 that only fixes of
-# the allowed kinds merge by themselves. The rest is 0.2.81's text.
-SHIP_HELP_DIGEST = "4c8ecaae0e6380daa4aedd5685e3ed427af7a46ca1e7f5c1065e81a007c22fd3"
+# the allowed kinds merge by themselves. The rest is 0.2.81's text, but for exit code 3's line, which is Release 3's.
+SHIP_HELP_DIGEST = "684e418b9d0a178541b148a07896d3035f30a87445773614f49325633afc7d13"
 
 
 class ImproveHelpTests(ImproveTestCase):
@@ -5490,7 +5044,8 @@ class ImproveHelpTests(ImproveTestCase):
     FIRST_LINE = "improve - propose and ship fixes to your code"
     HELP_FORMS = (("-h",), ("--help",), ("help",), ("show", "--help"), ("show", "-h"), ("dismiss", "--help"),
                   ("dismiss", "-h"), ("review", "--help"), ("review", "-h"), ("review", "--dry-run", "--help"),
-                  ("review", "--auto", "-h"))
+                  ("review", "--auto", "-h"), ("pause", "--help"), ("resume", "-h"), ("timer", "--help"),
+                  ("timer", "on", "-h"), ("timer", "off", "--help"))
     SHIP_HELP_FORMS = (("ship", "-h"), ("ship", "--help"))
 
     def setUp(self):
@@ -5513,6 +5068,11 @@ class ImproveHelpTests(ImproveTestCase):
         result = self.improve(*arguments, **env)
         self.assertSucceeded(result)
         return result.stdout
+
+    @staticmethod
+    def unwrapped(text):
+        """The help with each entry on one line, since the design fixes its words but not where they wrap."""
+        return re.sub(r"\n {19,}(?=\S)", " ", text)
 
     def test_given_a_ready_branch_when_help_is_requested_then_it_is_printed_and_nothing_is_shipped(self):
         for arguments in (*self.HELP_FORMS, *self.SHIP_HELP_FORMS):
@@ -5554,7 +5114,8 @@ class ImproveHelpTests(ImproveTestCase):
                 with self.subTest(arguments=arguments, location=label):
                     # When / Then
                     expected = MAIN_HELP.format(state=state, guide=PLUGIN_ROOT / "docs" / "improvement-loop.md")
-                    self.assertEqual(self.help_text(*arguments, **variables), expected)
+                    text = self.help_text(*arguments, **variables)
+                    self.assertEqual(self.unwrapped(text), self.unwrapped(expected))
 
     def test_given_each_ship_help_form_when_run_then_all_but_its_manual_merges_section_is_the_exact_text(self):
         for arguments in self.SHIP_HELP_FORMS:
@@ -5575,8 +5136,8 @@ class ImproveHelpTests(ImproveTestCase):
         self.assertRegex(section, r"(?i)\bopens (the|its|a) pull request\b")
 
     def test_given_the_help_when_read_then_it_names_no_later_command_or_option(self):
-        later = (r"\bimprove (answer|approve|config|discuss|pause|repos?|resume|status|timer)\b|<session>"
-                 r"|\b(answer <|discuss|pause|resume|timer)\b|--(auto|commit|detach|hold|no-hold|ship)\b")
+        later = (r"\bimprove (answer|approve|config|discuss|repos?|status)\b"
+                 r"|\b(answer <|discuss)\b|--(commit|detach|hold|no-hold|ship)\b")
         for arguments in (("--help",), ("ship", "--help")):
             with self.subTest(arguments=arguments):
                 # When / Then
@@ -5602,7 +5163,8 @@ class ImproveHelpTests(ImproveTestCase):
         cases = ((("bogus",), "bogus"), (("--bogus",), "--bogus"), (("ship", "extra"), "extra"),
                  (("ship", "--force"), "--force"), (("--json", "extra"), "extra"),
                  (("show", "1", "extra"), "extra"), (("show", "1", "--bogus"), "--bogus"),
-                 (("dismiss", "1", "a reason", "extra"), "extra"))
+                 (("dismiss", "1", "a reason", "extra"), "extra"), (("pause", "extra"), "extra"),
+                 (("resume", "--bogus"), "--bogus"), (("timer", "on", "extra"), "extra"))
         for arguments, unknown in cases:
             for label, variables in {"terminal": {}, "agent session": {"CLAUDECODE": "1"}}.items():
                 with self.subTest(arguments=arguments, environment=label):
@@ -6592,7 +6154,6 @@ class GuideItemTests(unittest.TestCase):
 
     def test_given_the_guide_when_read_then_it_says_comments_in_the_config_are_not_kept(self):
         self.assertExplained(r"config\.toml", r"(?i)\bcomments?\b", r"(?i)\b(not|n't|lost|lose|drop|remov)")
-
 
     def test_given_the_guide_when_read_then_it_says_how_a_fix_outside_the_allowed_kinds_lists(self):
         self.assertIn("waiting: changes files you merge yourself", " ".join(self.guide.split()))

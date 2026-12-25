@@ -12,6 +12,7 @@ The prompt hook loads the installed Independent Implementation skill before the 
 - Before edits to skills, prompts, or hooks, it checks that the agent read the [authoring guide](../guides/independent-implementation/SKILL_AUTHORING.md). It also covers agent instructions such as `AGENTS.md` and `CLAUDE.md`.
 - Coding-agent dispatch checks that the coordinator read the independent implementation guide. Review skill calls check that the reviewer read both review guides.
 - A recognized commit that adds a script without a staged or indexed test asks for approval. A staged file whose extension is in `CODE_EXTENSIONS` (which includes `.plist`) or in `TEST_EXTENSIONS` in [`shell_guard.py`](../hooks/shell_guard.py) also counts as a test when it has a conventional test name or sits under a `test/` or `tests/` directory with a matching stem and location, so `tests/job.plist` credits `scripts/job.sh`.
+- At the start of a session, the improvement loop's `SessionStart` hook prints a one-line summary of what needs you, such as fixes waiting for approval, sessions waiting for a review or paused automatic reviews. It does nothing until you install the loop, runs no git, and always lets the session start. It is the only loop hook: ending a session starts no review. [Improvement loop guide](improvement-loop.md#the-sessionstart-hook)
 
 The hooks cover specific native tool calls. Follow the written procedures for other operations. An internal read-check error prints a warning and lets the action continue. [Hook verification](../evals/claude-hooks.md)
 

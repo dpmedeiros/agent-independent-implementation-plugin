@@ -16,15 +16,23 @@ GUIDE = PLUGIN_ROOT / "docs" / "improvement-loop.md"
 SUPPORTED_PLATFORMS = ("linux", "darwin")
 HELP_WORDS = ("-h", "--help", "help")
 HELP_FLAGS = ("-h", "--help")
-COMMAND_WORDS = ("show", "dismiss", "ship", "review")
+COMMAND_WORDS = ("show", "dismiss", "ship", "review", "pause", "resume", "timer")
 EXIT_USAGE = 2
+REVIEW_REFUSAL = ("run improve review in your own terminal; it spends tokens, and agent sessions only preview it "
+                  "with --dry-run")
 AGENT_REFUSALS = {
     "ship": "run `improve ship` in your own terminal; it pushes, and agent sessions must not push",
     "dismiss": "run `improve dismiss` in your own terminal; it changes the list, and agent sessions only read it",
+    "review": REVIEW_REFUSAL,
+    "pause": "run improve pause in your own terminal; agent sessions only read the loop's state",
+    "resume": "run improve resume in your own terminal; agent sessions only read the loop's state",
+    "timer": "run improve timer in your own terminal; it installs or removes a background service",
 }
+AGENT_COMMANDS = {"review": "review", "auto": "review", "pause": "pause", "resume": "resume", "timer-on": "timer",
+                  "timer-off": "timer", "ship": "ship", "dismiss": "dismiss"}
+LINUX_ONLY = " Linux only for now."
 UNSUPPORTED_PLATFORM = ("improvement loop isn't supported on this platform; it supports macOS, Linux and Windows "
                         "through WSL2")
-ONLY_DRY_RUN = "improve: only improve review --dry-run exists yet; reviews start when a session ends"
 ITEM_ID = re.compile(r"#?(\d+)")
 HELP = """\
 improve - propose and ship fixes to your code
@@ -44,9 +52,9 @@ Everything that needs you is one numbered list of items:
 
 Commands:
   improve                       List the items, what is running, and any warnings.
-  improve review --dry-run      List the sessions a review would cover, and why. Reviews
-                                nothing. Only --dry-run exists yet: reviews start when a
-                                session ends.
+  improve review [<session>]    Review now every session with new work and new commits in
+                                its repos, or only <session> (its id, or its first 8
+                                characters).
   improve show <id>             Show one item in full: what was found, the change and its
                                 test results, its pull request, and earlier replies.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
@@ -55,28 +63,43 @@ Commands:
   improve dismiss <id> [<reason>]
                                 Take an item off the list and delete its prepared change. The
                                 reason is kept with the item.
+  improve pause                 Stop the loop's automatic reviews on this computer. A
+                                running review finishes. Commands you run yourself still
+                                work.
+  improve resume                Start it again.
+  improve timer on|off          Install or remove the background timer that does the
+                                loop's automatic work every 15 minutes. Asks first.
+                                Without it, nothing happens until you run review or ship.{linux}
   improve help                  Show this help.
 
 Options:
   --json             With no command: print the list as JSON (the guide lists its fields).
                      With show: print the stored item.
+  --dry-run          With review: list the sessions it would review and why, and the ones
+                     it skips and why. Spends nothing and changes nothing.
+  --auto             With review: run as the timer does. Does nothing while paused,
+                     without the timer, or while another run holds the lock, reviews only
+                     sessions nobody has used for two hours, and starts at most 2 reviews
+                     each time and 10 a day.
   -h, --help         Show help. Works anywhere and changes nothing.
 
-Inside a Claude Code session, improve only lists and shows items and runs review --dry-run.
-Run everything else in your own terminal.
+Inside a Claude Code session, improve only lists and shows items and previews reviews with
+--dry-run. Run everything else in your own terminal.
 
 Examples:
   improve                         see what needs you
   improve review --dry-run        see which sessions a review would cover
+  improve review                  review them now
   improve show 7                  read item 7 and its change
   improve ship                    ship every prepared fix
   improve dismiss 7 "not a real problem"
+  improve pause
 
 Exit codes:
   0  done, or nothing to do
-  1  a ship step failed; the message says which
+  1  a review or a ship step failed; the message says which
   2  usage error, unknown item, not allowed here, or a missing tool
-  3  a review or another ship is running; try again later
+  3  another review or ship is running; the message says since when and what started it
 
 State: {state}
 Guide: {guide}
@@ -122,7 +145,7 @@ Exit codes:
   1  A branch failed or was blocked, or the marketplace can't take a bump.
   2  Not run in your own terminal, git or gh is missing, the test sandbox
      doesn't work, or the arguments are wrong.
-  3  The background worker is running. Try again later.
+  3  Another review or ship is running. Try again later.
 
 Example:
   improve ship        Publish every ready branch.
@@ -133,12 +156,14 @@ class UsageError(Exception):
 
 
 class Request(NamedTuple):
-    """A parsed command line. `command` is help, ship-help, list, dry-run, show, dismiss or ship."""
+    """A parsed command line. `command` is help, ship-help, list, dry-run, review, auto, show, dismiss, ship, pause,
+    resume, timer-on or timer-off. `session` is the argument of a `review`, as typed."""
 
     command: str
     number: int | None = None
     as_json: bool = False
     reason: str | None = None
+    session: str | None = None
 
 
 def state_dir() -> Path:
@@ -188,14 +213,38 @@ def parse_dismiss(arguments: list[str]) -> Request:
 
 
 def parse_review(arguments: list[str]) -> Request:
-    """Parse the arguments after `review`. Only `--dry-run` exists yet (R2-16): without it, whatever else follows, the
-    answer is the same refusal; with it, the first other argument is the unknown one."""
-    if "--dry-run" not in arguments:
-        raise UsageError(ONLY_DRY_RUN)
-    rest = [argument for argument in arguments if argument != "--dry-run"]
-    if rest or len(arguments) > 1:
-        raise unknown(rest[0] if rest else "--dry-run")
-    return Request("dry-run")
+    """Parse the arguments after `review`: nothing, `--dry-run` or `--auto` alone, or one session. Any other argument
+    is the unknown one. With a flag among them, the first of `--dry-run` and `--auto` by appearance is the flag, and
+    the unknown argument is the first other one (the second copy when there is none). Without one, it is the first
+    that starts with `-`, else the second. A session is checked later, against the sessions that exist."""
+    if arguments in (["--dry-run"], ["--auto"]):
+        return Request("dry-run" if arguments == ["--dry-run"] else "auto")
+    if not arguments or len(arguments) == 1 and not arguments[0].startswith("-"):
+        return Request("review", session=arguments[0] if arguments else None)
+    flag = next((argument for argument in arguments if argument in ("--dry-run", "--auto")), None)
+    if flag is not None:
+        others = [argument for argument in arguments if argument != flag]
+        raise unknown(others[0] if others else arguments[1])
+    options = [argument for argument in arguments if argument.startswith("-")]
+    raise unknown(options[0] if options else arguments[1])
+
+
+def parse_timer(arguments: list[str]) -> Request:
+    """Parse the arguments after `timer`: `on` or `off`, and nothing more."""
+    if not arguments:
+        raise UsageError("improve: timer needs on or off; run `improve --help` for usage")
+    if arguments[0] not in ("on", "off"):
+        raise unknown(arguments[0])
+    if len(arguments) > 1:
+        raise unknown(arguments[1])
+    return Request(f"timer-{arguments[0]}")
+
+
+def parse_plain(command: str, arguments: list[str]) -> Request:
+    """Parse the arguments after a command that takes none."""
+    if arguments:
+        raise unknown(arguments[0])
+    return Request(command)
 
 
 def parse(arguments: list[str]) -> Request:
@@ -213,6 +262,10 @@ def parse(arguments: list[str]) -> Request:
         return parse_dismiss(arguments[1:])
     if arguments[0] == "review":
         return parse_review(arguments[1:])
+    if arguments[0] == "timer":
+        return parse_timer(arguments[1:])
+    if arguments[0] in ("pause", "resume"):
+        return parse_plain(arguments[0], arguments[1:])
     if arguments == ["ship"]:
         return Request("ship")
     unknown_at = 1 if arguments[0] in ("ship", "--json") else 0
@@ -222,7 +275,7 @@ def parse(arguments: list[str]) -> Request:
 def help_text(request: Request) -> str:
     if request.command == "ship-help":
         return SHIP_HELP
-    return HELP.format(state=state_dir().absolute(), guide=GUIDE)
+    return HELP.format(state=state_dir().absolute(), guide=GUIDE, linux=LINUX_ONLY if sys.platform == "darwin" else "")
 
 
 def gate(arguments: list[str]) -> int | None:
@@ -236,10 +289,10 @@ def gate(arguments: list[str]) -> int | None:
     if request.command in ("help", "ship-help"):
         print(help_text(request), end="")
         return 0
-    if request.command in AGENT_REFUSALS and os.environ.get("CLAUDECODE"):
-        # This prevents an agent from running ship or dismiss by accident. It is not a barrier: removing the variable
-        # gets past it.
-        print(AGENT_REFUSALS[request.command], file=sys.stderr)
+    if request.command in AGENT_COMMANDS and os.environ.get("CLAUDECODE"):
+        # This prevents an agent from running ship, dismiss, a review, a pause or the timer by accident. It is not a
+        # barrier: removing the variable gets past it.
+        print(AGENT_REFUSALS[AGENT_COMMANDS[request.command]], file=sys.stderr)
         return EXIT_USAGE
     if sys.platform not in SUPPORTED_PLATFORMS:
         print(UNSUPPORTED_PLATFORM, file=sys.stderr)

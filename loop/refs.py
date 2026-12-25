@@ -10,21 +10,19 @@ A failed git read is None here, never "nothing found": a caller that reads None 
 from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
+import tempfile
+import time
 from typing import NamedTuple
 
 from loop import common
 from loop.config import Repo
 
 STAGING = "refs/improvement-loop/incoming"
-# The program that serves a fetch from an agent's clone. It never fetches a missing object from the clone's remote,
-# whatever the user's environment says, and runs in the clone where the agent controls its configuration (R1-58).
-# Git runs the string in a shell, which sets the variable for this program alone, so the user's own checkout keeps its
-# behavior and no program has to be on PATH besides the shell.
-UPLOAD_PACK = "GIT_NO_LAZY_FETCH=1 git-upload-pack"
+# The import's git commands read no configuration file, and a lazy fetch is off, whatever the user's environment says
+# (R3-11).
+IMPORT_ENVIRONMENT = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_NO_LAZY_FETCH": "1"}
 IMPORT_TIMEOUT_VARIABLE = "IMPROVEMENT_LOOP_IMPORT_TIMEOUT"
 DEFAULT_IMPORT_SECONDS = 300
-# Object checks off for the staging fetch, whatever the user's own configuration says (R1-72, R1-77).
-NO_OBJECT_CHECKS = ("-c", "fetch.fsckObjects=false", "-c", "transfer.fsckObjects=false")
 
 
 class ImportTimedOut(Exception):
@@ -38,6 +36,15 @@ class QuarantinedRef(NamedTuple):
     ahead: bool
 
 
+def checkout_read(repo_path: Path, *arguments: str, text: bool = True) -> subprocess.CompletedProcess | None:
+    """Run a read in a configured checkout within R3-19's limits. A read that ran out of time or printed too much is a
+    failed read: None, as the module says above."""
+    try:
+        return common.checkout_git(repo_path, *arguments, text=text)
+    except common.CheckoutUnreadable:
+        return None
+
+
 def listing(repo_path: Path, prefix: str) -> dict[str, str] | None:
     """Return {ref name without the prefix: sha} for the refs under a prefix ending in "/", or None when git failed.
 
@@ -45,8 +52,8 @@ def listing(repo_path: Path, prefix: str) -> dict[str, str] | None:
     split on newlines only (R1-35). A byte of a name that isn't UTF-8 comes back as a lone surrogate, so deleting the ref
     by this name reaches the ref (R1-45); `is_plain_text` tells such a name apart.
     """
-    result = common.git_raw(repo_path, "for-each-ref", "--format=%(objectname) %(refname)", prefix)
-    if result.returncode != 0:
+    result = checkout_read(repo_path, "for-each-ref", "--format=%(objectname) %(refname)", prefix, text=False)
+    if result is None or result.returncode != 0:
         return None
     text = result.stdout.decode("utf-8", errors="surrogateescape")
     entries = (line.split(" ", 1) for line in text.split("\n") if line)
@@ -65,9 +72,9 @@ def is_plain_text(name: str) -> bool:
 def commits_ahead(repo_path: Path, sha: str) -> bool | None:
     """Tell whether a commit is ahead of the base ref, or None when git couldn't count: a failed count is a failed
     read, never "not ahead"."""
-    result = common.git(repo_path, "rev-list", "--count", f"{common.BASE_REF}..{sha}")
-    count = result.stdout.strip()
-    return int(count) > 0 if result.returncode == 0 and count.isdigit() else None
+    result = checkout_read(repo_path, "rev-list", "--count", f"{common.BASE_REF}..{sha}")
+    count = result.stdout.strip() if result else ""
+    return int(count) > 0 if result and result.returncode == 0 and count.isdigit() else None
 
 
 def read_repo(repo: Repo) -> dict[str, QuarantinedRef] | None:
@@ -86,20 +93,21 @@ def read_repo(repo: Repo) -> dict[str, QuarantinedRef] | None:
 
 
 def ref_sha(repo_path: Path, ref: str) -> str | None:
-    return common.git_output(repo_path, "rev-parse", "--verify", "--quiet", ref)
+    result = checkout_read(repo_path, "rev-parse", "--verify", "--quiet", ref)
+    return result.stdout.strip() if result and result.returncode == 0 else None
 
 
 def commit_subject(repo_path: Path, sha: str) -> str | None:
-    result = common.git(repo_path, *common.inspection_arguments("log", "-1", "--format=%s", sha))
-    return result.stdout.strip() or None if result.returncode == 0 else None
+    result = checkout_read(repo_path, *common.inspection_options("log", "-1", "--format=%s", sha))
+    return result.stdout.strip() or None if result and result.returncode == 0 else None
 
 
 def commit_date(repo_path: Path, sha: str) -> str | None:
     """Return the UTC date of a commit's committer time, as YYYY-MM-DD, or None when it has none Python can hold (a
     year 9999 date in a late time zone has no UTC form)."""
-    result = common.git(repo_path, *common.inspection_arguments("log", "-1", "--format=%cI", sha))
+    result = checkout_read(repo_path, *common.inspection_options("log", "-1", "--format=%cI", sha))
     try:
-        stamp = datetime.fromisoformat(result.stdout.strip())
+        stamp = datetime.fromisoformat(result.stdout.strip() if result else "")
         return stamp.astimezone(timezone.utc).date().isoformat()
     except (ValueError, OverflowError):
         return None
@@ -123,31 +131,92 @@ def update_refs(repo_path: Path, commands: list[str]) -> bool:
 
 
 def import_seconds() -> int:
-    """Return how long reading an agent's clone may take: IMPROVEMENT_LOOP_IMPORT_TIMEOUT when it is a positive integer,
-    else five minutes. Only the import reads it."""
+    """Return how long importing from an agent's clone may take, all its steps together:
+    IMPROVEMENT_LOOP_IMPORT_TIMEOUT when it is a positive integer, else five minutes. Only the import reads it."""
     return common.seconds_from_environment(IMPORT_TIMEOUT_VARIABLE, DEFAULT_IMPORT_SECONDS)
 
 
+def import_step(directory: Path, deadline: float, common_dir: Path, *arguments: str) -> subprocess.CompletedProcess:
+    """Run one git command of the import in its bare repository, in the time left before `deadline`. Its objects go
+    into the checkout's store, and it has the checkout's shallow boundary. Raises subprocess.TimeoutExpired when no time
+    is left or the command runs out of it."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(arguments, 0)
+    return common.git_within(
+        directory, *arguments, seconds=remaining, drop=common.LOCATING_VARIABLES,
+        env={**IMPORT_ENVIRONMENT, "GIT_OBJECT_DIRECTORY": str(common_dir / "objects"),
+             "GIT_SHALLOW_FILE": str(common_dir / "shallow")})
+
+
+def import_steps(base: str, clone: Path, suffix: str) -> list[tuple[str, ...]]:
+    """Return the arguments of the import's first three git commands: make the bare repository, tell it what the
+    checkout has, and fetch the branch."""
+    fetch = ("-c", "fetch.fsckObjects=false", "-c", "transfer.fsckObjects=false", *common.NO_BUNDLE_URI,
+             "-c", "core.alternateRefsCommand=true", "-c", "fetch.unpackLimit=1", "fetch", "--quiet", "--no-tags",
+             "--no-recurse-submodules", "--no-auto-maintenance", str(clone),
+             f"+refs/heads/{common.LOOP_BRANCH_PREFIX}{suffix}:refs/import")
+    return [("init", "--quiet", "--bare", "--template=", "."), ("update-ref", "refs/base", base), fetch]
+
+
+def run_import(directory: Path, deadline: float, common_dir: Path,
+               steps: list[tuple[str, ...]]) -> tuple[str | None, str]:
+    """Run the import's steps in its bare repository, then read refs/import. Return (the fetched sha, "") or (None,
+    a fixed text naming the step that failed: git's own text is never kept). Raises subprocess.TimeoutExpired when the
+    time runs out."""
+    for arguments in steps:
+        result = import_step(directory, deadline, common_dir, *arguments)
+        if result.returncode != 0:
+            return None, f"git {common.subcommand_of(arguments)} failed (exit {result.returncode})"
+    result = import_step(directory, deadline, common_dir, "rev-parse", "--verify", "--quiet", "refs/import")
+    fetched = result.stdout.strip()
+    if result.returncode != 0 or not fetched:
+        return None, "the fetch left no branch"
+    return fetched, ""
+
+
 def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> str | None:
-    """Fetch one auto-improve/<suffix> branch of a run clone into the run's staging namespace. Return git's message
-    when it failed, else None. The caller passes only names it checked. The clone is only a source: upload-pack runs
-    there, and it runs no hooks.
+    """Fetch one auto-improve/<suffix> branch of a run clone into the run's staging namespace. Return a message
+    when it failed, else None. A step after the first read fails with a fixed text, never git's: the agent controls
+    what git would say about its clone. The caller passes only names it checked. The clone is only a source: the
+    import reads it and runs no hook there.
+
+    The import runs in a bare repository made under <state>/runs/, with empty global and system configuration files
+    and git's own defaults, so no setting of the checkout or the user applies (R3-11). Its objects go straight into
+    the checkout's store, and it knows the checkout's origin/main, so only the fix's objects come. A fix naming an
+    object neither side has isn't imported. Only the staging ref is written in the checkout, and the directory is
+    removed however this ends.
 
     The fetch doesn't check the objects it receives: in a partial clone that check fails and the fix is lost (R1-72).
-    It says so itself, so the user's `fetch.fsckObjects` or `transfer.fsckObjects` can't turn the check on (R1-77).
-    The agent controls the clone's files, and a FIFO in place of one would make git wait for ever, so the fetch runs
-    in a process group of its own with a time limit, and nothing it started survives it (R1-60). Raises
-    ImportTimedOut when the limit passes.
+    It says so itself, so no `fetch.fsckObjects` or `transfer.fsckObjects` can turn the check on (R1-77). It fetches no
+    submodule and no bundle (R3-16), runs no automatic maintenance and no `core.alternateRefsCommand`. The agent
+    controls the clone's files, and a FIFO in place of one would make git wait for ever, so each step runs in a process
+    group of its own, all within one time limit, and nothing a step started survives it (R1-60). Raises ImportTimedOut
+    when the limit passes.
     """
-    refspec = f"+refs/heads/{common.LOOP_BRANCH_PREFIX}{suffix}:{STAGING}/{run_id}/{key}/{suffix}"
     seconds = import_seconds()
+    deadline = time.monotonic() + seconds
     try:
-        result = common.git_within(
-            repo_path, *NO_OBJECT_CHECKS, "fetch", "--quiet", "--no-tags", f"--upload-pack={UPLOAD_PACK}", str(clone),
-            refspec, seconds=seconds)
+        read = common.checkout_git(
+            repo_path, "rev-parse", "--path-format=absolute", "--git-common-dir", common.BASE_REF)
+    except common.CheckoutUnreadable as error:
+        return f"git rev-parse failed: {error}"
+    common_dir, _, base = read.stdout.strip().partition("\n")
+    if read.returncode != 0 or not base:
+        return f"git rev-parse failed: {read.stderr.strip() or 'no ' + common.BASE_REF}"
+
+    directory = Path(tempfile.mkdtemp(prefix="import-", dir=common.state_dir() / "runs"))
+    try:
+        fetched, problem = run_import(directory, deadline, Path(common_dir),
+                                      import_steps(base, clone, suffix))
     except subprocess.TimeoutExpired as error:
         raise ImportTimedOut(f"reading {clone} took more than {seconds} seconds") from error
-    return None if result.returncode == 0 else result.stderr.strip() or "git fetch failed"
+    finally:
+        common.remove_tree(directory)
+    if fetched is None:
+        return problem
+    staging_ref = f"{STAGING}/{run_id}/{key}/{suffix}"
+    return None if update_refs(repo_path, [f"update {staging_ref} {fetched}"]) else "git update-ref failed"
 
 
 def staged(repo_path: Path, run_id: str, key: str) -> dict[str, str]:

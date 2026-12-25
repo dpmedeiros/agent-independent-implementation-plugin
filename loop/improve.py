@@ -1,18 +1,19 @@
-"""The `improve` command: list the loop's items, show or dismiss one, or ship the prepared fixes.
+"""The `improve` command: list the loop's items, show or dismiss one, review sessions, or ship the prepared fixes.
 
-`improve`, `improve show` and `improve dismiss` live in loop/commands.py; this module holds `improve ship`, which
+`improve`, `improve show`, `improve dismiss`, `improve pause` and `improve resume` live in loop/commands.py, `improve
+review` in loop/runner.py and `improve timer` in loop/timer.py; this module holds `improve ship`, which
 pushes each ready branch, opens and merges its pull request, and bumps the marketplace entry. It is the only part of
 the loop that pushes or calls a GitHub write API. It records each branch's outcome on its item (loop/shiplog.py)
 before 0.2.81's cleanup deletes the refs, and stops before it publishes a branch whose item was dismissed.
 
-The worker's agent commits on auto-improve/* branches in per-run clones, and the worker imports them into the user
+A review's agent commits on auto-improve/* branches in per-run clones, and the review imports them into the user
 repo as quarantine refs, refs/improvement-loop/quarantine/<repo>/<suffix>. A ready branch is a quarantine ref ahead of
 origin/main whose branch has no published.json entry. Ship creates the branch from its quarantine ref with
 update-ref, prepares it in a temporary worktree under <state>/ship-tmp/<run>/, runs its tests there inside the OS
 sandbox (sandbox-exec with loop/ship-tests.sb on macOS, bwrap on Linux), records a pending published.json entry,
 pushes it and clears the pending flag. A published branch is settled from its pull request's state: an open one is
 left for the user to merge, a merged one gets the marketplace bump and cleanup, and a closed one's local refs are
-deleted. Nothing here reads or runs git in a worker run directory.
+deleted. Nothing here reads or runs git in a review's run directory.
 
 Every git command runs with repo hooks and fsmonitor disabled (common.HARDENING), and diffs and logs pass
 --no-ext-diff, so no checkout's configuration runs a program during a ship.
@@ -44,14 +45,13 @@ import tempfile  # noqa: E402
 from typing import Collection, Mapping, NamedTuple  # noqa: E402
 
 from loop import (  # noqa: E402
-    commands, common, config as loop_config, listing, reconcile, shiplog, state as loop_state,
+    commands, common, config as loop_config, listing, reconcile, runner, shiplog, state as loop_state, timer,
 )
-from loop.checks import (  # noqa: E402,F401
-    ShipFailure, branch_status, changed_files, deny_regressions, merge_reason, privacy_hits, protected_paths,
-    require_no_ci_changes, require_private_text_free, require_regular_manifests, run_inspection, run_step,
+from loop.checks import (  # noqa: E402
+    ShipFailure, TooLarge, budget, merge_reason, require_no_ci_changes, require_private_text_free,
+    require_regular_manifests, run_step,
 )
-from loop.cli import HELP, SHIP_HELP  # noqa: E402,F401
-from loop.commands import start_worker_if_queued  # noqa: E402,F401
+from loop.checks import branch_status  # noqa: E402,F401  (only the tests call it, as improve.branch_status)
 from loop.shiplog import Dismissed  # noqa: E402
 
 
@@ -69,10 +69,9 @@ MAX_REBASE_STOPS = 50
 SHIP_TOOLS = ("git", "gh")
 PR_FIELDS = "number,state,mergeCommit,url,headRefOid,isCrossRepository"
 EXIT_MISSING_TOOLS = 2
-EXIT_AGENT_SESSION = 2
 EXIT_USAGE = 2
 SHIP_TEST_PROFILE = PLUGIN_ROOT / "loop" / "ship-tests.sb"
-EXIT_WORKER_RUNNING = 3
+EXIT_LOCK_HELD = 3
 # What a ship run directory is renamed to when files stay behind, inside <state>/ship-tmp/ (R1-75).
 LEFT_BEHIND = "left-behind-"
 
@@ -237,7 +236,7 @@ def marketplace_problem(config: dict) -> str | None:
 
 
 def unpushed_commits_problem(path: Path) -> str | None:
-    fetched = common.git(path, "fetch", "--quiet", "origin")
+    fetched = common.git(path, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin")
     if fetched.returncode != 0:
         return f"git fetch origin failed in {path}: {fetched.stderr.strip()}"
     ahead = common.git_output(path, "rev-list", "--count", "refs/remotes/origin/main..refs/heads/main")
@@ -350,7 +349,7 @@ class ShipRun(NamedTuple):
 def ship_layout(state: Path, run: str) -> tuple[Path, Path, Path]:
     """Return (worktree, tmp, home) for a ship run: siblings under <state>/ship-tmp/<run>/.
 
-    The worktree is never inside the temp directory, because hook_end skips sessions whose cwd is under TMPDIR.
+    The worktree is never inside the temp directory, because a review skips sessions whose cwd is under TMPDIR.
     """
     base = Path(state) / "ship-tmp" / run
     return base / "worktree", base / "tmp", base / "home"
@@ -364,7 +363,7 @@ def ship_worktree(repo: Path, ref: str, detach: bool = False):
     on any of its directories: the tests may have replaced one with a link, and git would act on the link's target
     (R1-61). The branch is freed and the worktree's entry dropped even when files stay behind (R1-67).
     """
-    parent = common.make_private_directory(common.state_dir().resolve() / "ship-tmp")
+    parent = common.own_directory(common.state_dir().resolve() / "ship-tmp")
     remove_left_behind(parent)
     base = Path(tempfile.mkdtemp(prefix="run-", dir=parent))
     run = ShipRun(*ship_layout(parent.parent, base.name))
@@ -606,7 +605,8 @@ def run_test_command(wrapped: list[str], command: list[str], checkout: Path, env
 
 def prepare_branch(repo: Path, branch: str) -> str:
     """Rebase the branch, settle its version, check the manifests and run the tests. Return its version."""
-    run_step(repo, "fetch", "--quiet", "origin", failure="git fetch origin failed")
+    run_step(repo, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin",
+             failure="git fetch origin failed")
     with ship_worktree(repo, branch) as run:
         rebase_onto_origin_main(run.worktree)
         require_regular_manifests(run.worktree, "HEAD")
@@ -647,7 +647,8 @@ def import_and_prepare(repo: Path, branch: str, quarantined: str) -> tuple[str, 
         # A plain push fails rather than replace a same-named branch already on the origin. Every push in ship passes
         # --no-follow-tags, so push.followTags can't publish a tag that only exists locally.
         refspec = f"refs/heads/{branch}:refs/heads/{branch}"
-        run_step(repo, "push", "--quiet", "--no-follow-tags", "-u", "origin", refspec, failure="git push failed")
+        run_step(repo, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "-u", "origin", refspec,
+                 failure="git push failed")
     except Exception:
         abandon_branch(repo, branch)
         raise
@@ -726,8 +727,8 @@ def ship_to_marketplace(marketplace: Path, repo: Path, sha: str, version: str) -
 
     An entry whose sha already descends from the merge commit is left as it is and counts as bumped.
     """
-    run_step(marketplace, "pull", "--quiet", "--ff-only", "origin", "main",
-             failure="marketplace git pull --ff-only failed")
+    run_step(marketplace, *common.NO_BUNDLE_URI, "pull", "--quiet", "--ff-only", "--no-recurse-submodules", "origin",
+             "main", failure="marketplace git pull --ff-only failed")
     repo_url = run_step(repo, "remote", "get-url", "origin", failure="could not read the origin URL")
     target = common.normalize_repo_url(repo_url)
     document = json.loads((marketplace / MARKETPLACE_FILE).read_text(encoding="utf-8"))
@@ -735,7 +736,8 @@ def ship_to_marketplace(marketplace: Path, repo: Path, sha: str, version: str) -
     if not entries:
         return f"no marketplace entry matches {repo_url}; marketplace not bumped"
 
-    run_step(repo, "fetch", "--quiet", "origin", failure="git fetch origin failed")
+    run_step(repo, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin",
+             failure="git fetch origin failed")
     forward, included = split_by_ancestry(repo, entries, sha)
     notes = [f"marketplace already includes {sha[:12]} ({entry.get('name')})" for entry in included]
     names = bump_marketplace(marketplace, repo_url, sha, keep={entry["source"]["sha"] for entry in included})
@@ -759,7 +761,7 @@ def publish_marketplace(marketplace: Path, message: str) -> None:
     try:
         run_step(marketplace, "commit", "--quiet", "-m", message, "--", str(MARKETPLACE_FILE),
                  failure="marketplace commit failed")
-        run_step(marketplace, "push", "--quiet", "--no-follow-tags", "origin", "main",
+        run_step(marketplace, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "origin", "main",
                  failure="marketplace push failed")
     except ShipFailure:
         common.git(marketplace, "reset", "--quiet", "--hard", start)
@@ -768,7 +770,8 @@ def publish_marketplace(marketplace: Path, message: str) -> None:
 
 def delete_remote_branch(repo: Path, branch: str) -> str | None:
     """Delete the merged branch on the origin. Return a problem to report, or None."""
-    result = common.git(repo, "push", "--quiet", "--no-follow-tags", "origin", "--delete", branch)
+    result = common.git(repo, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "origin", "--delete",
+                        branch)
     if result.returncode != 0:
         return f"could not delete the origin branch: {result.stderr.strip()}"
     return None
@@ -813,6 +816,7 @@ def remove_linked_worktree(checkout: Path, worktree: Path) -> list[str]:
     """
     area = common.state_dir().resolve() / "ship-tmp"
     if worktree.is_relative_to(area) and worktree != area:
+        common.own_directory(area)
         release_run(checkout, area / worktree.relative_to(area).parts[0])
         return []
     removed = common.git(checkout, "worktree", "remove", str(worktree))
@@ -937,7 +941,8 @@ def ship_published_without_pr(repo: Path, branch: str, marketplace: Path) -> Out
     """
     entry = published_entry(repo, branch)
     pushed = entry.get("pushed_sha")
-    run_step(repo, "fetch", "--quiet", "origin", failure="git fetch origin failed")
+    run_step(repo, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin",
+             failure="git fetch origin failed")
     on_origin = origin_branch_sha(repo, branch)
     if entry.get("pending") and on_origin is None:
         forget_published(repo, branch)
@@ -982,13 +987,19 @@ def unpushed_note(repo: Path, branch: str, published_sha: str | None) -> str:
 def attempt(ship_one, repo: Path, branch: str, marketplace: Path) -> bool:
     """Ship one branch with ship_one and report the outcome. Return whether it ended as intended."""
     try:
-        outcome = ship_one(repo, branch, marketplace)
+        with budget(fetch_missing=True):
+            outcome = ship_one(repo, branch, marketplace)
     except Dismissed as stopped:
         report(repo, branch, f"skipped: {stopped}")
         return True
     except ShipFailure as failure:
         report(repo, branch, f"failed: {failure}")
         return False
+    except TooLarge as stopped:
+        report(repo, branch, f"failed: the checks stopped: {stopped}")
+        return False
+    except common.LinkedDirectory:
+        raise  # A linked ship-tmp/ stops ship, whatever branch is next (R3-21); `main` prints it and exits 1.
     except Exception as error:  # noqa: BLE001 - one broken branch must not stop the others.
         report(repo, branch, f"failed: unexpected error: {error!r}")
         return False
@@ -997,7 +1008,7 @@ def attempt(ship_one, repo: Path, branch: str, marketplace: Path) -> bool:
 
 
 def ship_all(config: dict) -> int:
-    """With the worker locked out: check the marketplace, then settle every published branch and ship every ready
+    """With reviews locked out: check the marketplace, then settle every published branch and ship every ready
     one. Published branches go first, so an earlier merge is bumped before a newer one. Both lists are taken
     first, so a branch this run pushes isn't settled again in the same run."""
     problem = marketplace_problem(config)
@@ -1019,22 +1030,13 @@ def ship_all(config: dict) -> int:
     return 0 if all(results) else 1
 
 
-def worker_running_message(state: Path) -> str:
-    """Name the pid the run lock's holder wrote, the agent's when it has one, when it can be read."""
-    holder = common.read_lock_holder(state)
-    pid = (holder.get("agent_pid") or holder["pid"]) if holder else None
-    # ship can't tell the agent from a descendant that kept the lock's descriptor, so the clause is always there.
-    return (f"worker running (pid {pid or 'unknown'}); try again later "
-            "(a process started by the agent may still hold the lock)")
-
-
 def ship(config: dict) -> int:
     """Ship every ready branch. Return 0 when each merged or was left for manual merge, else non-zero.
 
-    The worker imports into the user repos' quarantine refs, so ship refuses while a review holds the run lock,
-    naming the pid in worker.lock, and holds the lock itself until it is done. A `cleanup` holding it is waited for
+    A review imports into the user repos' quarantine refs, so ship refuses while a review holds the run lock,
+    saying who holds it (R3-4), and holds the lock itself until it is done. A `cleanup` holding it is waited for
     up to five seconds. Ship sweeps the refs of dismissed items first and last, and once more after it lets go of the
-    lock, in case a dismissal came in between (R1-33). Then it starts the worker for any session queued meanwhile.
+    lock, in case a dismissal came in between (R1-33).
     """
     missing = [tool for tool in SHIP_TOOLS if shutil.which(tool) is None]
     if missing:
@@ -1048,8 +1050,8 @@ def ship(config: dict) -> int:
     state = common.state_dir()
     lock = common.acquire_worker_lock_after_cleanup(state, "ship", "user")
     if lock is None:
-        print(worker_running_message(state), file=sys.stderr)
-        return EXIT_WORKER_RUNNING
+        print(listing.held_text(state), file=sys.stderr)
+        return EXIT_LOCK_HELD
     try:
         reconcile.sweep(state)
         result = ship_all(config)
@@ -1058,7 +1060,6 @@ def ship(config: dict) -> int:
         common.release_worker_lock(lock)
     if reconcile.has_dismissed_refs(state):
         reconcile.sweep_if_free(state, "user")
-    start_worker_if_queued(state)
     return result
 
 
@@ -1082,6 +1083,19 @@ def dispatch(request: cli.Request) -> int:
         return commands.list_items(state, request.as_json)
     if request.command == "dry-run":
         return commands.dry_run(state)
+    if request.command == "review":
+        commands.require_configured(state)
+        return runner.review_command(state, request.session)
+    if request.command == "auto":
+        commands.require_installed(state)
+        return runner.auto_command(state)
+    if request.command == "pause":
+        return commands.pause(state)
+    if request.command == "resume":
+        return commands.resume(state)
+    if request.command in ("timer-on", "timer-off"):
+        commands.require_configured(state)
+        return timer.timer_on(state) if request.command == "timer-on" else timer.timer_off(state)
     if request.command == "show":
         return commands.show_item(state, request.number, request.as_json)
     if request.command == "dismiss":
@@ -1094,6 +1108,7 @@ def main(arguments: list[str]) -> int:
     code = cli.gate(arguments)
     if code is not None:
         return code
+    common.drop_git_variables()
     try:
         return dispatch(cli.parse(arguments))
     except READ_ERRORS as error:

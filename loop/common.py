@@ -17,10 +17,10 @@ import sys
 import tempfile
 import time
 from typing import Mapping
-import tomllib
 from urllib.parse import urlsplit
 
 from loop import cli
+from loop.transcripts import read_regular_file
 
 LOOP_BRANCH_PREFIX = "auto-improve/"
 # The worker imports the agent's auto-improve/<suffix> branches into the user repo as
@@ -30,6 +30,7 @@ BASE_REF = "refs/remotes/origin/main"
 SCP_URL = re.compile(r"[^@/\s]+@([^:/\s]+):(.+)")
 URL_SCHEMES = {"http", "https", "ssh", "git"}
 SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+CONTROL_CHARACTER = re.compile("[\x00-\x1f\x7f]")
 PRIVATE_DIRECTORY_MODE = 0o700
 # Variables through which a process could authenticate a push or a GitHub API call.
 CREDENTIAL_VARIABLES = (
@@ -37,8 +38,18 @@ CREDENTIAL_VARIABLES = (
     "SSH_ASKPASS",
 )
 PRIVATE_FILE_MODE = 0o600
+# git's githooks(5) events (git 2.56). Configuration can define a hook by name, which core.hooksPath doesn't turn off,
+# so each event's configured hooks are switched off too (R3-17). A later git's new event isn't in the list until added.
+HOOK_EVENTS = (
+    "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg",
+    "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update",
+    "proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc",
+    "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist",
+    "p4-post-changelist", "p4-pre-submit", "post-index-change",
+)
 # Run every git command with repo hooks and fsmonitor off, so a repo's configuration can't run a program.
-HARDENING = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false")
+HARDENING = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+             *(part for event in HOOK_EVENTS for part in ("-c", f"hook.{event}.enabled=false")))
 # A no-push environment's git configuration: no credential helper or extra header, no signing, and every push URL
 # rewritten to a scheme git can't reach. An empty credential.helper resets the list the global configuration builds.
 NO_PUSH_URL = "url.no-push-by-improvement-loop:///.pushInsteadOf"
@@ -52,8 +63,8 @@ NO_PUSH_CONFIG = (
 # worker removes it from the agent's environment.
 ALLOW_TEMP_STATE = "IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"
 # Set for every git command the loop runs, and for no other program (R1-58): a replace ref can't swap one commit's
-# content for another's. A missing object is never fetched on demand only where an agent's clone is read, and the
-# user's own checkout, a partial clone included, keeps git's behavior (see refs.UPLOAD_PACK).
+# content for another's. A missing object is fetched on demand only where BOUNDED_ENVIRONMENT isn't used: `improve
+# ship`'s own commands and its checks (R3-20), in the user's own checkout, a partial clone included.
 GIT_OBJECT_VARIABLES = {"GIT_NO_REPLACE_OBJECTS": "1"}
 # Settings and flags for every diff or log that a check or `show` relies on (R1-51), so neither the user's git
 # settings nor the checkout's files can run a program, hide a change, or change how paths and lines are written: the
@@ -80,6 +91,31 @@ SANDBOX_CHECK_SECONDS = 30
 # The only host directories the Linux ship test sandbox shows, read-only.
 LINUX_SYSTEM_DIRECTORIES = ("/usr", "/etc", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/opt")
 GIT_CONFIG_VARIABLE = re.compile(r"GIT_CONFIG_(?:COUNT|PARAMETERS|KEY_\d+|VALUE_\d+)")
+# The only GIT_* variables a loop process keeps (R3-15): git reads dozens, and a later version adds more.
+KEPT_GIT_VARIABLES = (
+    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT", "GIT_ASKPASS", "GIT_SSL_CAINFO", "GIT_SSL_CAPATH",
+    "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL",
+    "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL",
+)
+# Variables that locate a repo, from `git rev-parse --local-env-vars`. Git sets them for its hooks, and an inherited
+# one would make every folder the same repo (R2-24).
+LOCATING_VARIABLES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_IMPLICIT_WORK_TREE", "GIT_PREFIX", "GIT_GRAFT_FILE", "GIT_SHALLOW_FILE",
+    "GIT_REPLACE_REF_BASE",
+)
+# What a read in a transcript's folder or in a configured checkout is allowed (R2-14, R2-21, R3-19): no transport, no
+# lazy fetch, no lock, no prompt; at most 64 MiB of output and, on Linux, 1 GiB of private memory.
+BOUNDED_ENVIRONMENT = {
+    "GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
+}
+MIB = 1024 * 1024
+OUTPUT_LIMIT, MEMORY_LIMIT = 64 * MIB, 1024 * MIB
+SCAN_TIMEOUT_VARIABLE, DEFAULT_SCAN_SECONDS = "IMPROVEMENT_LOOP_SCAN_TIMEOUT", 20
+# R3-16: no fetch or pull downloads a bundle URI, and none reaches a submodule's remote.
+NO_BUNDLE_URI = ("-c", "fetch.bundleURI=")
+LOG_ROTATION_BYTES = 1024 * 1024
+RUN_LOG_DAYS = 14
 # What json.loads raises for text that doesn't parse: a very deep nesting raises RecursionError, not ValueError, and a
 # reader of agent-written or hand-edited text must treat both as "doesn't parse".
 JSON_ERRORS = (ValueError, RecursionError)
@@ -139,13 +175,9 @@ def sandbox_tmp_area(path: Path) -> str | None:
     return None
 
 
-def load_config() -> dict | None:
-    """Return the parsed config.toml, or None when the loop is not configured."""
-    path = state_dir() / "config.toml"
-    if not path.is_file():
-        return None
-    with path.open("rb") as handle:
-        return tomllib.load(handle)
+def shim_path() -> Path:
+    """Return where the installer puts the `improve` command, which the timer's service runs."""
+    return Path(os.environ.get("HOME") or Path.home()) / ".local" / "bin" / "improve"
 
 
 def normalize_repo_url(url: str) -> str | None:
@@ -166,43 +198,6 @@ def normalize_repo_url(url: str) -> str | None:
     if len(segments) != 2 or not all(segments):
         return None
     return f"github.com/{segments[0]}/{segments[1]}"
-
-
-def is_user_turn(line: bytes) -> bool:
-    """Tell whether one transcript line is a user turn with text, not only tool results."""
-    if b'"user"' not in line:
-        return False
-    try:
-        entry = json.loads(line)
-    except JSON_ERRORS:
-        return False
-    if not isinstance(entry, dict) or entry.get("type") != "user":
-        return False
-
-    message = entry.get("message")
-    content = message.get("content") if isinstance(message, dict) else None
-    if isinstance(content, str):
-        return bool(content)
-    if isinstance(content, list):
-        return any(isinstance(item, dict) and item.get("type") == "text" for item in content)
-    return False
-
-
-def count_user_turns(transcript: Path, stop_at: int = 2) -> int:
-    """Count user turns in a JSONL transcript, streaming lines and returning as soon as stop_at is reached.
-
-    A missing or unreadable file counts as zero turns read so far.
-    """
-    count = 0
-    try:
-        with Path(transcript).open("rb") as handle:
-            for line in handle:
-                count += is_user_turn(line)
-                if count >= stop_at:
-                    return count
-    except OSError:
-        return count
-    return count
 
 
 def is_safe_session_id(value: object) -> bool:
@@ -285,33 +280,81 @@ def read_limited(process: subprocess.Popen, seconds: float, limit: int) -> tuple
 
 
 def git_within(repo: Path, *arguments: str, seconds: float, env: dict | None = None, text: bool = True,
-               max_output: int | None = None, memory: int | None = None,
-               drop: tuple = ()) -> subprocess.CompletedProcess:
+               max_output: int | None = None, memory: int | None = None, drop: tuple = (),
+               inherit: bool = True, stdin: bytes | None = None) -> subprocess.CompletedProcess:
     """Run git like `git`, in a process group of its own and for at most `seconds`, and return its output as text.
 
-    Whatever the command started, such as the upload-pack of a local fetch, is killed when it ends, however it ends.
+    Whatever the command started, such as the program a fetch runs, is killed when it ends, however it ends.
     This is for a command that opens a file an agent controls, which can be a FIFO that never ends. Raises
     subprocess.TimeoutExpired when the limit passes; the group is dead by then. `env` adds variables for this one
     command, as in git_raw. With text=False the output stays bytes, for a path or a message that may not be UTF-8.
 
     The rest is for a command on a repo nobody vouches for, and is off by default. `max_output` is the most bytes
     stdout and stderr may hold together; past it the group is killed and OutputTooLarge is raised. `memory` limits the
-    command's private writable memory in bytes, on Linux only. `drop` names inherited variables to leave out.
+    command's private writable memory in bytes, on Linux only. `drop` names inherited variables to leave out, and
+    with inherit=False `env` is the command's whole environment, as in git_raw. `stdin` is the command's input, which
+    it reads from a temporary file, so a command that stops reading never blocks this one (R3-20).
     """
-    process = subprocess.Popen(
-        ["git", "-C", str(repo), *HARDENING, *arguments], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, env=git_environment(env, drop=drop), start_new_session=True,
-        preexec_fn=limit_data_memory(memory) if memory and sys.platform.startswith("linux") else None,
-    )
-    try:
-        if max_output is None:
-            stdout, stderr = process.communicate(timeout=seconds)
-        else:
-            stdout, stderr = read_limited(process, seconds, max_output)
-    finally:
-        kill_process_group(process)
+    with tempfile.TemporaryFile() as input_file:
+        if stdin is not None:
+            input_file.write(stdin)
+            input_file.seek(0)
+        process = subprocess.Popen(
+            ["git", "-C", str(repo), *HARDENING, *arguments],
+            stdin=input_file if stdin is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=git_environment(env, inherit, drop),
+            start_new_session=True,
+            preexec_fn=limit_data_memory(memory) if memory and sys.platform.startswith("linux") else None,
+        )
+        try:
+            if max_output is None:
+                stdout, stderr = process.communicate(timeout=seconds)
+            else:
+                stdout, stderr = read_limited(process, seconds, max_output)
+        finally:
+            kill_process_group(process)
     result = subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
     return as_text(result) if text else result
+
+
+class CheckoutUnreadable(Exception):
+    """A read in a configured checkout ran out of time or printed too much (R3-19). The text says which."""
+
+
+def checkout_seconds() -> int:
+    """Return how long one read in a configured checkout may take: IMPROVEMENT_LOOP_SCAN_TIMEOUT when it is a positive
+    integer, else 20, as for the selector's reads (R3-19)."""
+    return seconds_from_environment(SCAN_TIMEOUT_VARIABLE, DEFAULT_SCAN_SECONDS)
+
+
+def checkout_git(repo: Path, *arguments: str, text: bool = True) -> subprocess.CompletedProcess:
+    """Run git in a configured checkout like the selector runs it in a transcript's folder (R3-19): no transport and no
+    lazy fetch, within `checkout_seconds()`, 64 MiB of output and, on Linux, 1 GiB of memory. Raises CheckoutUnreadable
+    when it runs out of time or prints too much. Anything else, a failing exit included, is the result's."""
+    seconds = checkout_seconds()
+    try:
+        return git_within(repo, *arguments, seconds=seconds, env=BOUNDED_ENVIRONMENT, text=text,
+                          max_output=OUTPUT_LIMIT, memory=MEMORY_LIMIT, drop=LOCATING_VARIABLES)
+    except subprocess.TimeoutExpired:
+        unit = "second" if seconds == 1 else "seconds"
+        raise CheckoutUnreadable(f"git {subcommand_of(arguments)} ran out of time after {seconds} {unit}") from None
+    except OutputTooLarge:
+        raise CheckoutUnreadable(
+            f"git {subcommand_of(arguments)} printed more than {OUTPUT_LIMIT // MIB} MiB") from None
+
+
+def subcommand_of(arguments: tuple) -> str:
+    """Return the git subcommand in arguments: the first one that isn't a `-c <setting>` pair."""
+    rest = list(arguments)
+    while rest[0] == "-c":
+        del rest[:2]
+    return rest[0]
+
+
+def checkout_output(repo: Path, *arguments: str) -> str | None:
+    """Return the stripped stdout of checkout_git, or None when the command fails."""
+    result = checkout_git(repo, *arguments)
+    return result.stdout.strip() if result.returncode == 0 else None
 
 
 def kill_process_group(process: subprocess.Popen) -> None:
@@ -342,11 +385,51 @@ def seconds_from_environment(name: str, default: int) -> int:
     return seconds if seconds > 0 else default
 
 
+def drop_git_variables() -> None:
+    """Remove every GIT_* variable but KEPT_GIT_VARIABLES from this process's environment (R3-21's rule 1), so no
+    program the loop starts inherits one that points git at another repo or another configuration."""
+    for name in [name for name in os.environ if name.startswith("GIT_") and name not in KEPT_GIT_VARIABLES]:
+        del os.environ[name]
+
+
+def is_one_absolute_path(text: str) -> bool:
+    """Tell whether text is one absolute path with no control character: none below U+0020, so no line break, and no
+    U+007F (R3-1)."""
+    return os.path.isabs(text) and CONTROL_CHARACTER.search(text) is None
+
+
+def home_claude_directory() -> Path:
+    return Path(os.environ.get("HOME") or Path.home()) / ".claude"
+
+
+def recorded_claude_directory(state: Path) -> Path | None:
+    """Return the directory `install.py` recorded in `claude_dir`, or None when the file is missing, empty, or isn't
+    exactly one absolute path (R3-1)."""
+    content = read_regular_file(state / "claude_dir")
+    text = content.decode("utf-8", "replace").removesuffix("\n") if content is not None else ""
+    return Path(text) if is_one_absolute_path(text) else None
+
+
+def claude_environment(state: Path, base: Mapping[str, str]) -> dict[str, str]:
+    """Return a copy of base for a `claude` the loop starts: with `CLAUDE_CONFIG_DIR` the recorded directory, or none
+    (R3-1)."""
+    environment = {name: value for name, value in base.items() if name != "CLAUDE_CONFIG_DIR"}
+    directory = recorded_claude_directory(state)
+    if directory is not None:
+        environment["CLAUDE_CONFIG_DIR"] = str(directory)
+    return environment
+
+
 def inspection_arguments(subcommand: str, *arguments: str) -> list[str]:
     """Return the arguments after `git -C <repo>` for a diff or log of branch content: HARDENING and
     INSPECTION_OVERRIDES, the subcommand, INSPECTION_FLAGS, then the caller's arguments."""
+    return [*HARDENING, *inspection_options(subcommand, *arguments)]
+
+
+def inspection_options(subcommand: str, *arguments: str) -> list[str]:
+    """Return inspection_arguments without HARDENING, for a call that adds it itself, as git_within does."""
     log_flags = LOG_FLAGS if subcommand == "log" else ()
-    return [*HARDENING, *INSPECTION_OVERRIDES, subcommand, *INSPECTION_FLAGS, *log_flags, *arguments]
+    return [*INSPECTION_OVERRIDES, subcommand, *INSPECTION_FLAGS, *log_flags, *arguments]
 
 
 def is_directory(path: Path) -> bool:
@@ -439,12 +522,6 @@ def published_branches(repo: Path, state: Path) -> list[str]:
 def has_commits_ahead(repo: Path, ref: str) -> bool:
     count = git_output(repo, "rev-list", "--count", f"{BASE_REF}..{ref}")
     return count is not None and count.isdigit() and int(count) > 0
-
-
-def clone_url(origin: str) -> str:
-    """Return https://github.com/<owner>/<name>.git for a GitHub origin, or the origin unchanged otherwise."""
-    normalized = normalize_repo_url(origin)
-    return f"https://{normalized}.git" if normalized else origin
 
 
 def missing_sandbox_tools(platform: str | None = None) -> list[str]:
@@ -602,6 +679,58 @@ def make_private_directory(path: Path) -> Path:
         path.mkdir(parents=True, exist_ok=True)
         path.chmod(PRIVATE_DIRECTORY_MODE)
     return path
+
+
+class LinkedDirectory(NotADirectoryError):
+    """A directory the loop deletes things in is a link, or isn't a directory (R3-21)."""
+
+
+def own_directory(path: Path) -> Path:
+    """Return a directory the loop deletes things in, made like make_private_directory when it is missing. Raises
+    LinkedDirectory, a NotADirectoryError, when `path` is a link or anything but a directory, so nothing is deleted
+    through it (R3-21)."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return make_private_directory(path)
+    if not stat.S_ISDIR(mode):
+        raise LinkedDirectory(f"{path} is a link or not a directory; the loop deletes nothing through it")
+    return path
+
+
+def replace_queue(state: Path) -> None:
+    """Leave an empty regular file at <state>/queue, where 0.4.1 kept a directory of queued sessions, so 0.4.1's hooks
+    and workers find nothing to do (R3-26). A regular file there stays. Anything else is removed, a link without its
+    target, and the file is made even when that fails, with no link followed. Raises OSError when it can't be made."""
+    queue = state / "queue"
+    try:
+        if stat.S_ISREG(os.lstat(queue).st_mode):
+            return
+    except FileNotFoundError:
+        pass
+    remove_tree(queue)
+    try:
+        os.close(os.open(queue, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, PRIVATE_FILE_MODE))
+    except FileExistsError:
+        if not stat.S_ISREG(os.lstat(queue).st_mode):
+            raise
+
+
+def paused_at(state: Path) -> str | None:
+    """Return the `at` of the pause file, or None when it isn't a file that holds one."""
+    try:
+        descriptor = os.open(state / "paused", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as paused:
+            document = json.loads(paused.read(4096))
+    except (OSError, ValueError):
+        return None
+    at = document.get("at") if isinstance(document, dict) else None
+    return at if isinstance(at, str) else None
+
+
+def is_paused(state: Path) -> bool:
+    """Tell whether automatic reviews are paused: anything at <state>/paused, whatever it holds (R3-24)."""
+    return os.path.lexists(state / "paused")
 
 
 # Removing a tree
@@ -929,6 +1058,52 @@ def log_line(state: Path, message: str) -> None:
         log.write(f"{datetime.now(timezone.utc).isoformat()} {message}\n")
 
 
+def is_own_run_log(name: str) -> bool:
+    """Tell whether a file name in logs/ is one the loop makes and may delete: `<session id>.log`, `hook_end.log` or a
+    ship log, never `worker.log` (R3-21)."""
+    stem = name.removesuffix(".log")
+    return name.endswith(".log") and stem != "worker" and is_safe_session_id(stem)
+
+
+def rotate_log(logs: int, name: str) -> None:
+    """Rename a regular `name` over `name.1` through the descriptor of logs/ when it passes 1 MiB."""
+    try:
+        status = os.stat(name, dir_fd=logs, follow_symlinks=False)
+        if stat.S_ISREG(status.st_mode) and status.st_size > LOG_ROTATION_BYTES:
+            os.rename(name, f"{name}.1", src_dir_fd=logs, dst_dir_fd=logs)
+    except OSError:
+        pass
+
+
+def delete_old_log(logs: int, name: str, cutoff: float) -> None:
+    """Delete a run log through the descriptor of logs/ when it is a regular file last changed before `cutoff`."""
+    try:
+        status = os.stat(name, dir_fd=logs, follow_symlinks=False)
+        if stat.S_ISREG(status.st_mode) and status.st_mtime < cutoff:
+            os.unlink(name, dir_fd=logs)
+    except OSError:
+        pass
+
+
+def keep_logs_small(state: Path) -> None:
+    """Rename worker.log to `.1` when it passes 1 MiB, and delete run logs not changed in 14 days (R3-13). It acts
+    only through the descriptor of an ordinary logs/ and on regular files the loop names (R3-21): when logs/ is a
+    link, it does nothing. A rename or deletion that fails is skipped."""
+    try:
+        logs = os.open(state / "logs", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return
+    try:
+        rotate_log(logs, "worker.log")
+        cutoff = time.time() - RUN_LOG_DAYS * 24 * 3600
+        for name in [name for name in os.listdir(logs) if is_own_run_log(name)]:
+            delete_old_log(logs, name, cutoff)
+    except OSError:
+        pass
+    finally:
+        os.close(logs)
+
+
 def write_atomically(path: Path, content: str) -> None:
     """Replace a file's content in one rename, so a concurrent reader sees the old or the new text, never part."""
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
@@ -976,7 +1151,7 @@ def acquire_worker_lock(state: Path, what: str, started_by: str):
     """Return the open worker.lock holding an exclusive flock, its content naming the holder, or None when another
     process holds it.
 
-    `what` is `review`, `ship` or `cleanup`; `started_by` is `timer`, `session-end` or `user`. The lock lasts until
+    `what` is `review`, `ship` or `cleanup`; `started_by` is `timer` or `user`. The lock lasts until
     release_worker_lock is called or the process exits.
     """
     handle = open_lock_file(state / "worker.lock")
@@ -991,7 +1166,7 @@ def acquire_worker_lock(state: Path, what: str, started_by: str):
 
 def name_holder(lock, what: str, started_by: str) -> None:
     """Write this process as the holder of a lock it has just taken."""
-    started_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+    started_at = datetime.now(timezone.utc).astimezone().isoformat(timespec="microseconds")
     write_lock_holder(lock, {"pid": os.getpid(), "agent_pid": None, "what": what, "started_at": started_at,
                              "started_by": started_by})
 
@@ -1046,8 +1221,9 @@ def write_lock_holder(lock, holder: dict) -> None:
 def set_agent_pid(lock, pid: int) -> None:
     """Name the headless agent in the lock file, beside the process that holds the lock."""
     lock.seek(0)
-    holder = parse_lock_holder(lock.read()) or {"pid": os.getpid(), "what": "review", "started_by": "session-end",
-                                                "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    holder = parse_lock_holder(lock.read()) or {
+        "pid": os.getpid(), "what": "review", "started_by": "user",
+        "started_at": datetime.now(timezone.utc).isoformat(timespec="microseconds")}
     write_lock_holder(lock, {**holder, "agent_pid": pid})
 
 
@@ -1157,12 +1333,6 @@ def running_holder(state: Path) -> dict | None:
         return read_lock_holder(state)
     clear_stale_holder(path)
     return None
-
-
-def failed_run_count(state: Path) -> int:
-    """Return how many queued sessions the worker moved to queue/failed/."""
-    failed = state / "queue" / "failed"
-    return sum(1 for path in failed.glob("*.json") if path.is_file()) if failed.is_dir() else 0
 
 
 def failed_runs_message(state: Path, count: int) -> str:

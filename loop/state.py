@@ -18,8 +18,10 @@ import os
 from pathlib import Path
 import re
 import secrets
+import time
 
-from loop import common, config as loop_config
+from loop import common, config as loop_config, transcripts
+from loop.transcripts import read_regular_file
 
 SCHEMA = 1
 NEWER_MESSAGE = "the loop was updated by a newer plugin version; run improve from a session started after the update"
@@ -27,10 +29,11 @@ NOT_CONFIGURED = "improvement loop not configured; run install.py (see the guide
 LISTED_STATES = ("open", "revising", "waiting", "blocked", "approved", "shipping", "merged")
 CHECKED_STATES = ("waiting", "approved", "blocked")
 FIX_STATES = ("revising", "approved", "shipping", "merged", "done")
-BLOCKING_STATUSES = ("privacy", "ci-config")
+BLOCKING_STATUSES = ("privacy", "ci-config", "too-large")
 # The check statuses, and item reasons, that hold a change back from merging by itself.
 MERGE_CODES = ("protected-path", "outside-allowlist")
 FINISHED_DAYS = 7
+FAILED_RUN_SECONDS = 24 * 3600
 MAX_REPLY_CHARACTERS = 2000
 SAFE_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
 SAFE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -73,6 +76,7 @@ REASON_TEXTS = {
     "held": "held by the repo's hold window",
     "privacy": "contains private text",
     "ci-config": "changes .github/",
+    "too-large": "too large to check",
     "no-github-repo": "no GitHub repo: apply it yourself",
     "marketplace-not-updated": "merged; marketplace not updated",
     "marketplace-protected": "merged; the marketplace branch is protected",
@@ -509,16 +513,75 @@ def without_generation(document: dict) -> dict:
     return {name: value for name, value in document.items() if name != "generation"}
 
 
+def read_starts(state: Path) -> list[dict]:
+    """Return the lines of starts.jsonl that parse as a start, in file order (R3-7). A line cut short by a power
+    loss, an empty line and a file that isn't a regular one give none."""
+    content = read_regular_file(state / "starts.jsonl")
+    lines = content.decode("utf-8", "replace").split("\n") if content else []
+    starts = (parse_line(line) for line in lines)
+    return [start for start in starts if isinstance(start, dict)
+            and all(isinstance(start.get(name), str) for name in ("session", "run_started", "at"))]
+
+
+def failed_start_times(notes: list[dict], starts: list[dict], lock_started: str | None) -> list[tuple[str, float]]:
+    """Return the session and time of each start that is a failed try (R3-7): no note matches it by session and
+    `run_started`, and the run that holds the run lock may not have made it, which one at or after `lock_started` could
+    have. A start whose time isn't a time is left out. 6.5's rule 1 and `failed_runs` both count these."""
+    noted = {(note.get("session"), transcripts.parse_time(note.get("run_started"))) for note in notes}
+    locked = transcripts.parse_time(lock_started)
+    tries = []
+    for start in starts:
+        at = transcripts.parse_time(start.get("at"))
+        began = transcripts.parse_time(start.get("run_started"))
+        matched = began is not None and (start.get("session"), began) in noted
+        if at is not None and not matched and (locked is None or at < locked):
+            tries.append((start.get("session"), at))
+    return tries
+
+
+def failed_runs(notes: list[dict], starts: list[dict], now: float, lock_started: str | None) -> int:
+    """Count what failed in the 24 hours before `now`, a later time included (6.3): the notes that are `failed` or
+    have `unapplied`, and the failed tries among the starts (R3-7)."""
+    def recent(moment: float | None) -> bool:
+        return moment is not None and now - moment <= FAILED_RUN_SECONDS
+
+    count = sum(1 for note in notes if recent(transcripts.parse_time(note.get("at")))
+                and (note.get("verdict") == "failed" or "unapplied" in note))
+    return count + sum(1 for _, at in failed_start_times(notes, starts, lock_started) if recent(at))
+
+
+def moment_of(text: object) -> datetime | None:
+    try:
+        stamp = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return None
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+
+
 def status_document(loaded: Loaded) -> dict:
     state, document = loaded.state, loaded.document
     messages = ["repo-unreadable"] if loaded.unreadable else []
     return {
-        "schema": 1, "generation": 0, "paused": False, "running": running_status(state),
+        "schema": 1, "generation": 0, "paused": common.is_paused(state), "running": running_status(state),
         "items": [status_item(item) for item in all_items(document) if is_listed(item)], "upgrades": [],
-        "finished": finished_sessions(state, document),
-        "warnings": {"unreadable_sessions": 0, "failed_runs": common.failed_run_count(state),
-                     "skipped_repos": common.skipped_count(state), "messages": messages},
+        "finished": finished_sessions(state, document), "warnings": warnings_of(state, document, messages),
     }
+
+
+def warnings_of(state: Path, document: dict, messages: list[str]) -> dict:
+    """Return status.json's warnings: what the last run left in `last_run` (R3-25), and the failed runs."""
+    last = document.get("last_run") if isinstance(document.get("last_run"), dict) else {}
+    holder = common.running_holder(state)
+    failed = failed_runs(common_notes(state), read_starts(state), time.time(), holder["started_at"] if holder else None)
+    reason = last.get("reason")
+    return {"unreadable_sessions": count_of(last.get("unreadable")), "failed_runs": failed,
+            "skipped_repos": common.skipped_count(state), "sessions_not_read": count_of(last.get("not_read")),
+            "waiting_sessions": count_of(last.get("waiting")),
+            "waiting_reason": reason if isinstance(reason, str) else None, "messages": messages}
+
+
+def count_of(value: object) -> int:
+    return value if is_integer(value) and value > 0 else 0
 
 
 def running_status(state: Path) -> dict | None:
@@ -622,11 +685,7 @@ def parse_line(line: str) -> object:
 
 
 def note_time(note: dict) -> datetime | None:
-    try:
-        stamp = datetime.fromisoformat(note.get("at"))
-    except (TypeError, ValueError):
-        return None
-    return stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
+    return moment_of(note.get("at"))
 
 
 def items_by_session(document: dict) -> dict[str, list[int]]:

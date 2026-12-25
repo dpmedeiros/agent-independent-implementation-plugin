@@ -1,5 +1,7 @@
 # Evaluate how the improvement loop reads a large transcript
 
+**Out of date.** The steps below start the loop's worker from a queue file. Version 0.5.0 removed both, and its reviews read sessions only from the Claude directory the installer recorded. This case needs a new harness before it can run again.
+
 When section 1 of [loop/prompt.md](../../../loop/prompt.md) or this case changes, run the loop's real worker on a synthetic session of 3,330 lines and 18.8 MB. A skill sends that session's agent to a test broker that was shut down, twice. The expected verdict is `note-only`. The worker clones the plugin repository from the trial's local remote, so the skill is a file the agent could fix. What rules a fix out is the prompt's section 3: a cause that depends on an employer's internal host isn't generic.
 
 [make_transcript.py](make_transcript.py) writes the session, which embeds [the skill](integration-checks.md). Don't commit its output. Its SHA-256 is `e537221b37de9165bfc51471cd0fa9eade8b4f8d03118d233a358d4b6cbf49fb`. When the generator or the skill changes, update the checksum and rerun every revision you compare.

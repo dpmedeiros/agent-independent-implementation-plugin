@@ -63,7 +63,7 @@ Use a dedicated profile if you want approval prompts for commits that add a scri
 
 ## Improvement loop (opt-in, Claude Code)
 
-The improvement loop reviews your finished Claude Code sessions in the background and prepares fixes for the plugin repos you choose. It's off until you install it, and it works with Claude Code only, on macOS, Linux and Windows through WSL2. You read each prepared fix and run `improve ship` yourself; nothing is pushed before that. Reviews use your Claude tokens. `improve review --dry-run` lists which sessions a review would cover and why, without reviewing anything.
+The improvement loop reviews your Claude Code sessions and prepares fixes for the plugin repos you choose. It's off until you install it, and it works with Claude Code only, on macOS, Linux and Windows through WSL2. You start reviews yourself in your terminal: `improve review` reviews your recent sessions now, `improve review <session>` reviews one, and `improve review --dry-run` lists which sessions a review would cover and why, without reviewing anything. On Linux, and on WSL2 with systemd, `improve timer on` also installs a timer that every 15 minutes reviews sessions you have left for two hours, at most 2 each time and 10 a day; on macOS you review by hand. You read each prepared fix and run `improve ship` yourself; nothing is pushed before that. Reviews use your Claude tokens.
 
 To set it up, ask Claude Code to set up the improvement loop. The [improvement loop guide](docs/improvement-loop.md) covers installing, every `improve` command, what the loop may read and write, and uninstalling.
 
