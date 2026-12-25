@@ -480,6 +480,7 @@ The maintainer answered these on 2026-12-25 (UTC). O18 to O20 and the design fil
 | O21 | Yes: three releases, in the recommended order | Each gets its own design review |
 | O22 | Yes to (1) and (3), and to (2) once (1) passes: at most four starts, on Haiku | No other paid run is approved |
 | O23 | New question: without `gh`, or on another host, is an item finished once ship has pushed its branch? Yes | The item ends when the branch is pushed, so it leaves the list before it is merged (D4), and the user updates the marketplace for a plugin fix (D10). GitHub with `gh` is unchanged. In [the follow-up](#follow-up-improve-ship-with-any-git-remote), telling whether a fix merged, `--merged`, the revert check and the marketplace step after a merge ship didn't make are no longer needed |
+| O25 | Asked by the maintainer on 2026-12-25: must a skill folder be a git repository? No. Tracking changes is the user's choice, and the loop strongly recommends it | Replaces O7: the loop never runs `git init` in a user's folder, offers to, or makes it a condition. The third release's design says how the loop reviews such a folder, where it keeps a fix and how the user applies it |
 | Design file | Release 4 gets its own design file, this one, because the main design is too long | The main design points here |
 
 For Release 4, once independent reviews and the full test suite pass, the coordinating session may merge this
@@ -491,8 +492,11 @@ Still open:
   forever. No item is ever deleted today, and O14 relies on dismissed items being kept. To settle: how long to keep
   `done` and dismissed items, and what a repeat does after its dismissed item is deleted. Item numbers must not be
   reused.
-- **What to put off from "any repo"**: hold windows (P8, O3, P9), `--clone-to` and `repos add <url>` (D12, P2, P3), the
-  `git init` offer (O7, D13), and repos with no `origin` (D9, D13, P10).
+- **What to put off from "any repo"**: hold windows (P8, O3, P9), `--clone-to` and `repos add <url>` (D12, P2, P3), and
+  repos with no `origin` (D9, D13, P10).
+
+The maintainer also said on 2026-12-25 that nobody plans to use the loop until all its releases are complete. So no
+part needs to come earlier for users' sake: the optional marketplace (D13) stays in the third release.
 
 The questions as they were asked follow; each row says what this design recommended and what the other answer would
 change. Nothing here changes D1 to D17, O1 to O13 or the 7.8 rule except as the answers above say.
