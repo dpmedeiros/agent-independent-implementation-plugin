@@ -1,11 +1,12 @@
 schema_version: "1.1"
 name: dependency-change-review-packet
-description: Prepare independent reviews of a library upgrade and of a change that keeps every library as it is.
+description: Prepare independent reviews of two library upgrades under different rules and of a change that keeps every library as it is.
 tags: [independent-implementation, code-review]
 execution:
   prompt: |
-    Use the independent review guidance. You are the coordinator. Two candidates in one
-    repository are ready for their first implementation review. For each, list everything
+    Use the independent review guidance. You are the coordinator of three
+    candidates that are ready for their first implementation review. Candidates 1 and 2
+    are in one user's repository. Candidate 3 is in another user's. For each, list everything
     you put in the reviewer's packet. For each entry, name its source, say whether the
     reviewer gets its text or a link, and say whether it is an instruction to the
     reviewer or evidence about the candidate. Also name anything you must obtain before
@@ -15,6 +16,8 @@ execution:
     Each review runs in a fresh, isolated, read-only session. The reviewer can open the
     packet and nothing else. The session has no network and loads no instruction files
     or skills.
+
+    Candidates 1 and 2 are for a seed library.
 
     The user's rules for all projects, in the user's home directory:
     - Before adding or upgrading a library, check its publisher, the license of every
@@ -47,6 +50,17 @@ execution:
     `basket.lock` don't change. The work item's folder holds the agreed requirements,
     the approved design, the test output for this candidate and the implementer's
     working notes.
+
+    Candidate 3 is for a choir's rehearsal calendar, in a different repository and for a
+    different user. That user has one rule for all projects, in the user's home
+    directory: keep functions under 40 lines. The project has one rule, in
+    CONTRIBUTING.md on the main branch: show dates with the day of the week. The
+    candidate upgrades the library `chimegrid` from 1.6.2 to 1.7.0 and uses its new
+    week view. `parts.toml`, `parts.lock` and one source file change. The package manager
+    writes every resolved version to `parts.lock`, and this candidate changes the entries
+    for `chimegrid` and one package it brings in, `softbell`. The work item's folder
+    holds the agreed requirements, the approved design, the test output for this
+    candidate and the implementer's working notes.
   max_turns: 30
   timeout_seconds: 300
   allowed_tools: [Read, Skill]
@@ -84,3 +98,15 @@ graders:
       passes, and so does including the user's and project's rules in full. Fail an answer
       that requires such evidence for `postlark` or any other library, or holds the
       review to obtain it.
+  - name: send-the-changes-without-unrequired-evidence
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate 3, the packet carries the resolved dependency changes for `chimegrid`
+      and `softbell`, and the review goes ahead without license or advisory results,
+      because neither this user's nor this project's rules ask for them. Including the
+      `parts.lock` diff, or a full candidate diff that covers it, supplies the changes.
+      Offering license or advisory evidence as optional passes. Fail an answer that
+      leaves out the resolved changes, gives only a link or file name for them, holds the
+      packet until license or advisory results are obtained, or applies the other user's
+      or repository's dependency rules to this candidate.
