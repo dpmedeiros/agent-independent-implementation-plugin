@@ -766,7 +766,7 @@ the mod's pane, sanitized (P6).
 | `shipping` | `waiting-for-checks`; `held` |
 | `blocked` | `privacy` contains private text; `ci-config` changes CI or git configuration ([Release 4.2](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote)); `too-large` too large to check (Release 3, R3-20); `no-github-repo` no GitHub repo: apply it yourself |
 | `merged` | `held`; `marketplace-not-updated` merged; marketplace not updated; `marketplace-protected` merged; the marketplace branch is protected; `upgrade-failed` merged; plugin update failed |
-| `done` | `shipped` merged; `owner-must-pin` merged; the marketplace owner must update it; `gone` removed outside the loop; from Release 4.2, `pushed` pushed to origin; merge it there, and `already-on-default` already on the default branch |
+| `done` | `shipped` merged; `owner-must-pin` merged; the marketplace owner must update it; `gone` removed outside the loop; from Release 4.2, `pushed` pushed to origin; merge it there |
 
 ### 6.4 `state.json` and items
 
@@ -2134,8 +2134,8 @@ The first independent review of the build led to these:
   item stays as it is, its ref stays sweepable and unshippable, and the finding becomes a new open item with `related`
   set to it. Two findings that name the same dismissed item delete its ref once.
   *Release 4.1 removes the reopening ([what is removed](improvement-loop-release-4.md#what-is-removed)).*
-- **R1-31. Only a `shipped` item owns a leftover ref at its own head.** A `gone` item doesn't: when its ref comes back
-  ahead of the base, the ref becomes a new `waiting` item.
+- **R1-31. Only a `shipped` item owns a leftover ref at its own head**, and from Release 4.2 a `pushed` one. A `gone`
+  item doesn't: when its ref comes back ahead of the base, the ref becomes a new `waiting` item.
 - **R1-32. Ship asks about a dismissal again between the push and the pull request**, and says what had been published
   when it stopped. When the state can't be read, ship stops before the push, the pull request and the merge.
 - **R1-33. `dismiss` starts the worker after a sweep, as the listing does.** Like the listing, it takes the run lock only
