@@ -5565,19 +5565,6 @@ class ImproveShipGateTests(ImproveTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr merge"), [])
 
-    def test_given_gh_is_not_on_path_when_shipping_then_it_is_named_and_nothing_is_pushed(self):
-        # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        without_gh = self.sandbox.install_tools(("git", "python3"), self.sandbox.root / "bin-without-gh")
-
-        # When
-        result = self.improve("ship", PATH=str(without_gh))
-
-        # Then
-        self.assertNotEqual(result.returncode, 0)
-        self.assertRegex(result.stdout + result.stderr, r"\bgh\b")
-        self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
-
 
 class ImproveShipManualMergeTests(ImproveTestCase):
     def manual_merge_cases(self):

@@ -383,9 +383,9 @@ class PushPathTests(AnyRemoteTestCase):
         return self.improve("ship")
 
     def test_given_links_in_the_hosts_reply_when_pushed_then_the_first_with_the_branchs_name_is_printed_alone(self):
-        # Given a padded reply: a link without the name, one with it encoded and a control character, and another.
+        # Given a padded reply: a link without the name, one with it encoded, and another.
         encoded = BRANCH.replace("/", "%2F")
-        wanted = f"{LINK_SITE}/-/merge_requests/new?vi\aew=1&merge_request%5Bsource_branch%5D={encoded}"
+        wanted = f"{LINK_SITE}/-/merge_requests/new?view=1&merge_request%5Bsource_branch%5D={encoded}"
         reply = ("\n   This repository moved. Please use its new location:   \n"
                  f"     {LINK_SITE}-renamed.git   \n\n"
                  f"   To create a merge request for {BRANCH}, visit:   \n     {wanted}   \n"
@@ -395,7 +395,27 @@ class PushPathTests(AnyRemoteTestCase):
         result = self.ship_with_reply(reply)
 
         # Then
-        self.assertPushed(result, link=wanted.replace("\a", ""))
+        self.assertPushed(result, link=wanted)
+
+    def test_given_a_raw_control_character_in_the_link_when_pushed_then_the_link_is_printed_without_it(self):
+        # Given a git that shows ship the host's raw character, which some versions of git write as `^G`.
+        write_executable(self.sandbox.bin / "git", f"""#!{sys.executable} -I
+import os, subprocess, sys
+command = [{REAL_GIT!r}, *sys.argv[1:]]
+if "push" not in command:
+    os.execv(command[0], command)
+result = subprocess.run(command, stderr=subprocess.PIPE)
+sys.stderr.buffer.write(result.stderr.replace(b"^G", bytes([7])))
+sys.exit(result.returncode)
+""")
+        self.prepared_branch()
+        self.host_replies(f"{LINK_SITE}/new?vi\aew=1&source={BRANCH}\n")
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertPushed(result, link=f"{LINK_SITE}/new?view=1&source={BRANCH}")
 
     def test_given_an_encoded_control_character_in_the_link_when_pushed_then_it_stays_encoded(self):
         # Given

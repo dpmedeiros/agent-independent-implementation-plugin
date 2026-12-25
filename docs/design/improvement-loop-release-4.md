@@ -3,8 +3,8 @@
 **Status.** Release 4 is three releases (O21), in this order:
 
 1. [Release 4.1](#release-41-repeats-and-counting), repeats and counting: designed here and built in version 0.6.0.
-2. [Release 4.2](#release-42-improve-ship-with-any-git-remote), `improve ship` with any git remote: designed here,
-   to be built in version 0.7.0.
+2. [Release 4.2](#release-42-improve-ship-with-any-git-remote), `improve ship` with any git remote: designed here and
+   built in version 0.7.0.
 3. [Release 4.3](#release-43-any-repo), any repo: planned.
 
 The plans of 4.2 and 4.3 moved here from

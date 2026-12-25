@@ -1426,7 +1426,8 @@ class PrintedTextTests(RecoveryTestCase):
             self.assertIn(text, shown.stdout)
 
     def test_given_control_characters_in_a_fetch_error_when_ship_cannot_start_then_they_are_not_printed(self):
-        # Given
+        # Given a fix for GitHub, without which ship doesn't read the marketplace (H9 of Release 4.2).
+        self.prepared_branch()
         self.status()
         write_executable(self.sandbox.bin / "git", f"""#!/bin/sh
 if [ "$2" = {shlex.quote(str(self.marketplace))} ]; then

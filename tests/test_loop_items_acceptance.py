@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -21,7 +22,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import PLUGIN_ROOT, read_json_lines, run  # noqa: E402
+from loop_sandbox import PLUGIN_ROOT, REAL_GIT, read_json_lines, run, write_executable  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
     BRANCH, EARLIER_SESSION, IMPROVE, PLUGIN, ImproveTestCase, calls_named, jira_style_key, loop_branch, seed_finding,
     session_entry, session_id, stop_process, wait_until,
@@ -1319,11 +1320,17 @@ class CountingTests(ReviewTestCase):
         # Given
         self.seed()
         first, second = loop_branch(PLUGIN, 0), loop_branch(PLUGIN, 1)
-        when = {"GIT_AUTHOR_DATE": "2026-12-20T12:00:00+00:00", "GIT_COMMITTER_DATE": "2026-12-20T12:00:00+00:00"}
+        # The agent's git sets the dates itself: the loop drops GIT_*_DATE from its environment (R3-15).
+        when = "2026-12-20T12:00:00+00:00"
+        dated_git = self.sandbox.root / "dated-git"
+        write_executable(dated_git, f"""#!/bin/sh
+export GIT_AUTHOR_DATE={when} GIT_COMMITTER_DATE={when}
+exec {shlex.quote(REAL_GIT)} "$@"
+""")
 
         # When
         self.review(S1, self.changed(self.repeat(1, first), self.repeat(1, second)), [commit(first), commit(second)],
-                    **when)
+                    FAKE_SSH_GIT=str(dated_git))
 
         # Then
         self.assertEqual(self.committed(first), self.committed(second), "the agent made two commits")

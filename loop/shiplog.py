@@ -64,6 +64,17 @@ def record(repo: Path, branch: str, **outcome) -> None:
         print(loop_state.sanitize(f"could not record the outcome of {branch} on its item: {error}"), file=sys.stderr)
 
 
+def item_number(repo: Path, branch: str) -> int | None:
+    """Return the id of the item that holds the branch, or None when none does or the state can't be read: the id is
+    only advice for the user, so it never stops a ship."""
+    try:
+        with items() as loaded:
+            item = holder(loaded, repo, branch)
+            return item["id"] if item is not None else None
+    except Exception:  # noqa: BLE001 - a state that can't be read leaves the advice without an id.
+        return None
+
+
 def pull_request_opened(repo: Path, branch: str, url: str) -> None:
     record(repo, branch, state="waiting", reason="pull-request-open", pr_state="OPEN", url=url)
 
@@ -81,6 +92,15 @@ def pinned(repo: Path, branch: str, kept_head: str | None) -> None:
         record(repo, branch, state="done", reason="shipped", delivery={"pinned": True})
     else:
         record(repo, branch, state="waiting", reason="commit-changed", delivery={"pinned": True}, head=kept_head)
+
+
+def pushed(repo: Path, branch: str, kept_head: str | None) -> None:
+    """The branch is on origin and ship opens no pull request for it (H3). The item is done, unless commits came after
+    the pushed one: those haven't been pushed, so the item waits again at the branch's new head (R1-11)."""
+    if kept_head is None:
+        record(repo, branch, state="done", reason="pushed")
+    else:
+        record(repo, branch, state="waiting", reason="commit-changed", head=kept_head)
 
 
 def closed_unmerged(repo: Path, branch: str, url: str | None) -> None:

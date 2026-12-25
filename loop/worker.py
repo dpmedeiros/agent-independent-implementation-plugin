@@ -179,7 +179,8 @@ def prepare_clones(config: dict, state: Path, run_dir: Path, unreadable: dict) -
     clones = common.make_private_directory(run_dir / "clones")
     workspace = Workspace([], [], [])
     skipped = []
-    environment = {**common.no_push_environment(os.environ, PLUGIN_ROOT), "GIT_CONFIG_GLOBAL": "/dev/null"}
+    environment = {**common.no_push_environment(os.environ, PLUGIN_ROOT), "GIT_CONFIG_GLOBAL": "/dev/null",
+                   "GIT_ALLOW_PROTOCOL": "file"}
     try:
         for repo in loop_config.repos(loop_config.with_defaults(config)):
             problem = unreadable.get(repo.path) or clone_repo(repo, clones / repo.path.name, environment, unreadable)
@@ -206,22 +207,30 @@ def clone_repo(repo: Repo, clone: Path, environment: dict, unreadable: dict) -> 
 
 
 def create_clone(repo: Path, clone: Path, environment: dict) -> str | None:
-    """Make a clone of the checkout's `origin/*` refs, checked out at origin/main, with the checkout's identity. Return
-    the problem met, or None. The clone holds no branch of the agent's, and no step reaches the network (R3-11). Raises
-    CheckoutUnreadable when reading the identity ran out of time or printed too much (R3-19).
+    """Make a clone of the checkout's `origin/*` refs, checked out at its default branch, which the clone calls
+    origin/main whatever its name. Return the problem met, or None. The clone holds no branch of the agent's, and no
+    step reaches the network (R3-11). Raises CheckoutUnreadable when reading the identity or the default branch ran out
+    of time or printed too much (R3-19).
 
-    The identity is checked first, so no clone is made for a repo that can't commit under the user's identity.
+    The identity is checked first, so no clone is made for a repo that can't commit under the user's identity. The
+    first fetch leaves out the checkout's own `main` and the branches below it, which the second fetch's `main` could
+    not live beside; the other branches stay, since the commits the prompt lists may be on them (H7).
     """
     identity = {key: common.checkout_output(repo, "config", "--get", key) for key in IDENTITY_KEYS}
     missing = [key for key, value in identity.items() if not value]
     if missing:
         return f"{' and '.join(missing)} not set in the repo"
+    base = common.base_ref(repo)
+    if base is None:
+        return common.NO_DEFAULT_BRANCH
+    fetch_options = ("--quiet", "--no-tags", "--no-recurse-submodules", "--update-shallow", str(repo))
     steps = (
         ("init", clone.parent, ("--quiet", "--template=", str(clone))),
         *(("config", clone, (key, value)) for key, value in identity.items()),
-        ("fetch", clone, ("--quiet", "--no-tags", "--no-recurse-submodules", "--update-shallow", str(repo),
-                          "+refs/remotes/origin/*:refs/remotes/origin/*")),
-        ("checkout", clone, ("--quiet", "--no-recurse-submodules", "--detach", common.BASE_REF)),
+        ("fetch", clone, (*fetch_options, f"+{common.ORIGIN_REFS}*:{common.ORIGIN_REFS}*", f"^{common.FALLBACK_BASE}",
+                          f"^{common.FALLBACK_BASE}/*")),
+        ("fetch", clone, (*fetch_options, f"+{base}:{common.FALLBACK_BASE}")),
+        ("checkout", clone, ("--quiet", "--no-recurse-submodules", "--detach", common.FALLBACK_BASE)),
     )
     for name, directory, arguments in steps:
         try:
