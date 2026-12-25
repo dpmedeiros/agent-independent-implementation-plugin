@@ -8,15 +8,17 @@ before 0.2.81's cleanup deletes the refs, and stops before it publishes a branch
 
 A review's agent commits on auto-improve/* branches in per-run clones, and the review imports them into the user
 repo as quarantine refs, refs/improvement-loop/quarantine/<repo>/<suffix>. A ready branch is a quarantine ref ahead of
-origin/main whose branch has no published.json entry. Ship creates the branch from its quarantine ref with
-update-ref, prepares it in a temporary worktree under <state>/ship-tmp/<run>/, runs its tests there inside the OS
-sandbox (sandbox-exec with loop/ship-tests.sb on macOS, bwrap on Linux), records a pending published.json entry,
-pushes it and clears the pending flag. A published branch is settled from its pull request's state: an open one is
-left for the user to merge, a merged one gets the marketplace bump and cleanup, and a closed one's local refs are
-deleted. Nothing here reads or runs git in a review's run directory.
+origin/main whose branch has no published.json entry. Ship makes, moves and deletes no local branch of the user's
+repos. It prepares the quarantine ref in a detached worktree under <state>/ship-tmp/<run>/, runs the tests there inside
+the OS sandbox (sandbox-exec with loop/ship-tests.sb on macOS, bwrap on Linux), records a pending published.json
+entry, pushes the commit it prepared to the branch on origin and clears the pending flag. A published branch is settled
+from its pull request's state: an open one is left for the user to merge, a merged one gets the marketplace pin and
+cleanup, and a closed one's quarantine ref is deleted. The pin is committed on the marketplace's origin/main in another
+detached worktree; the marketplace checkout then only moves forward. Nothing here reads or runs git in a review's run
+directory.
 
-Every git command runs with repo hooks and fsmonitor disabled (common.HARDENING), and diffs and logs pass
---no-ext-diff, so no checkout's configuration runs a program during a ship.
+Every git command runs with repo hooks and fsmonitor disabled (common.HARDENING), and diffs and logs use no external
+diff.
 """
 
 import sys
@@ -49,7 +51,7 @@ from loop import (  # noqa: E402
 )
 from loop.checks import (  # noqa: E402
     ShipFailure, TooLarge, budget, merge_reason, require_no_ci_changes, require_private_text_free,
-    require_regular_manifests, run_step,
+    require_regular_manifests, run_inspection, run_step,
 )
 from loop.checks import branch_status  # noqa: E402,F401  (only the tests call it, as improve.branch_status)
 from loop.shiplog import Dismissed  # noqa: E402
@@ -68,6 +70,8 @@ REBASE_OPTIONS = ("-c", "rebase.updateRefs=false")
 MAX_REBASE_STOPS = 50
 SHIP_TOOLS = ("git", "gh")
 PR_FIELDS = "number,state,mergeCommit,url,headRefOid,isCrossRepository"
+# The longest title GitHub takes.
+TITLE_LIMIT = 256
 EXIT_MISSING_TOOLS = 2
 EXIT_USAGE = 2
 SHIP_TEST_PROFILE = PLUGIN_ROOT / "loop" / "ship-tests.sb"
@@ -216,8 +220,7 @@ def is_ancestor(repo: Path, older: str, newer: str) -> bool:
 def marketplace_problem(config: dict) -> str | None:
     """Return why the marketplace checkout can't take a bump, or None when it can.
 
-    It must exist, be on main with nothing uncommitted or unpushed, and hold a parseable marketplace.json, so a
-    bump never publishes the user's own edits or commits, or lands on another branch.
+    It must exist, be on main with nothing uncommitted or unpushed, and hold a parseable marketplace.json.
     """
     value = config.get("marketplace")
     if not isinstance(value, str) or not value:
@@ -314,28 +317,7 @@ def pull_request_from(document: dict) -> PullRequest:
                        document.get("headRefOid") or None)
 
 
-def branch_tip(repo: Path, branch: str) -> str | None:
-    return common.git_output(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
-
-
 # Checkouts, rebase and checks
-
-
-def find_worktree(repo: Path, branch: str) -> Path | None:
-    """Return the worktree that has the branch checked out, or None."""
-    listing = common.git_output(repo, "worktree", "list", "--porcelain") or ""
-    current = None
-    for line in listing.split("\n"):
-        current = Path(line.removeprefix("worktree ")) if line.startswith("worktree ") else current
-        if line == f"branch refs/heads/{branch}":
-            return current
-    return None
-
-
-def main_worktree(repo: Path) -> Path | None:
-    listing = common.git_output(repo, "worktree", "list", "--porcelain") or ""
-    first = next((line for line in listing.split("\n") if line.startswith("worktree ")), None)
-    return Path(first.removeprefix("worktree ")) if first else None
 
 
 class ShipRun(NamedTuple):
@@ -356,12 +338,12 @@ def ship_layout(state: Path, run: str) -> tuple[Path, Path, Path]:
 
 
 @contextmanager
-def ship_worktree(repo: Path, ref: str, detach: bool = False):
-    """Yield a ShipRun whose worktree of the user repo has ref checked out, in a fresh <state>/ship-tmp/<run>/.
+def ship_worktree(repo: Path, ref: str):
+    """Yield a ShipRun whose detached worktree of the repo has ref checked out, in a fresh <state>/ship-tmp/<run>/.
 
     The whole run directory is removed afterwards, whatever happens, by ship's own file removal and without running git
     on any of its directories: the tests may have replaced one with a link, and git would act on the link's target
-    (R1-61). The branch is freed and the worktree's entry dropped even when files stay behind (R1-67).
+    (R1-61).
     """
     parent = common.own_directory(common.state_dir().resolve() / "ship-tmp")
     remove_left_behind(parent)
@@ -370,8 +352,7 @@ def ship_worktree(repo: Path, ref: str, detach: bool = False):
     try:
         common.make_private_directory(run.tmp)
         common.make_private_directory(run.home)
-        result = common.git(repo, "worktree", "add", "--quiet", *(["--detach"] if detach else []), str(run.worktree),
-                            ref)
+        result = common.git(repo, "worktree", "add", "--quiet", "--detach", str(run.worktree), ref)
         if result.returncode != 0:
             raise ShipFailure(f"could not check out {ref}: {result.stderr.strip()}")
         yield run
@@ -380,24 +361,25 @@ def ship_worktree(repo: Path, ref: str, detach: bool = False):
 
 
 def release_run(repo: Path, base: Path) -> None:
-    """Remove a ship run's directory and drop its worktree's entry, so the branch it held can be deleted again.
+    """Remove a ship run's directory, then drop the entry of its own worktree.
 
     `common.remove_tree` restores the permissions the tests took away and follows no link. When it leaves files behind,
     the run directory is renamed inside ship-tmp/, which ship owns and the tests can't write, so the path git recorded
-    for the worktree is gone whatever the tests do to the worktree or what is set on it; pruning then drops the entry,
-    and nothing more is run on a directory the tests could have changed (R1-61, R1-67, R1-75). The renamed directory is
-    removed again by the next ship.
+    for the worktree is gone whatever the tests do to the worktree or what is set on it (R1-61, R1-67, R1-75). The
+    renamed directory is removed again by the next ship. When it can be neither removed nor renamed, git is run on
+    nothing and the entry stays.
     """
-    if not common.remove_tree(base):
-        move_aside(base)
-    common.git(repo, "worktree", "prune")
+    if common.remove_tree(base) or move_aside(base):
+        common.git(repo, "worktree", "remove", str(base / "worktree"))
 
 
-def move_aside(base: Path) -> None:
+def move_aside(base: Path) -> bool:
+    """Rename a run directory that stayed behind. Return whether it was renamed."""
     try:
         os.rename(base, base.with_name(f"{LEFT_BEHIND}{secrets.token_hex(4)}"))
     except OSError:
-        pass
+        return False
+    return True
 
 
 def remove_left_behind(area: Path) -> None:
@@ -603,25 +585,26 @@ def run_test_command(wrapped: list[str], command: list[str], checkout: Path, env
         raise ShipFailure(f"tests failed: {description}\n{stderr.strip()[-2000:]}")
 
 
-def prepare_branch(repo: Path, branch: str) -> str:
-    """Rebase the branch, settle its version, check the manifests and run the tests. Return its version."""
+def prepare_branch(repo: Path, quarantined: str) -> str:
+    """Rebase the quarantined commit, settle its version, check the manifests and run the tests. Return the prepared
+    commit, read before the tests run, so a commit they make is never pushed."""
     run_step(repo, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin",
              failure="git fetch origin failed")
-    with ship_worktree(repo, branch) as run:
+    with ship_worktree(repo, quarantined) as run:
         rebase_onto_origin_main(run.worktree)
         require_regular_manifests(run.worktree, "HEAD")
         raise_version_if_needed(run.worktree)
         error = check_manifests(run.worktree)
         if error:
             raise ShipFailure(f"manifest check failed: {error}")
-        version = version_at(run.worktree, "HEAD")
+        prepared = run_step(run.worktree, "rev-parse", "HEAD", failure="could not read the prepared commit")
         run_tests(run)
-    return version
+    return prepared
 
 
 def rerun_published_tests(repo: Path, sha: str) -> None:
     """Rerun the tests on a commit an earlier ship pushed, in a detached ship worktree."""
-    with ship_worktree(repo, sha, detach=True) as run:
+    with ship_worktree(repo, sha) as run:
         run_tests(run)
 
 
@@ -629,40 +612,29 @@ def rerun_published_tests(repo: Path, sha: str) -> None:
 
 
 def import_and_prepare(repo: Path, branch: str, quarantined: str) -> tuple[str, str | None]:
-    """Create the branch from its quarantine ref, prepare it, scan it again and push it.
+    """Prepare the commit of the quarantine ref, scan the result and push it to the branch on origin.
 
-    Return its version and its manual-merge reason. Before the push, published.json gets a pending entry for the
-    sha being pushed; after it, the pending flag is cleared. When a step fails before the push succeeds, the branch
-    and the pending entry are removed again, so the user repo keeps nothing from a failed ship.
+    Return the pushed commit and its manual-merge reason. Before the push, published.json gets a pending entry for the
+    commit being pushed; after it, the pending flag is cleared. A failed push removes the entry, so the next ship
+    finds the branch ready again.
     """
-    run_step(repo, "update-ref", f"refs/heads/{branch}", quarantined, failure="could not create the branch")
-    head = f"refs/heads/{branch}"
+    imported = run_step(repo, "rev-parse", "--verify", quarantined, failure="could not read the quarantine ref")
+    prepared = prepare_branch(repo, imported)
+    reason = merge_reason(repo, prepared)
+    require_private_text_free(repo, branch, prepared)
+    require_no_ci_changes(repo, prepared)
+    shiplog.stop_if_dismissed(repo, branch)
+    record_published(repo, branch, prepared, imported, pending=True)
     try:
-        version = prepare_branch(repo, branch)
-        reason = merge_reason(repo, head)
-        require_private_text_free(repo, branch, head)
-        require_no_ci_changes(repo, head)
-        shiplog.stop_if_dismissed(repo, branch)
-        record_published(repo, branch, common.git_output(repo, "rev-parse", "--verify", quarantined), pending=True)
         # A plain push fails rather than replace a same-named branch already on the origin. Every push in ship passes
         # --no-follow-tags, so push.followTags can't publish a tag that only exists locally.
-        refspec = f"refs/heads/{branch}:refs/heads/{branch}"
-        run_step(repo, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "-u", "origin", refspec,
-                 failure="git push failed")
+        run_step(repo, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "origin",
+                 f"{prepared}:refs/heads/{branch}", failure="git push failed")
     except Exception:
-        abandon_branch(repo, branch)
-        raise
-    record_published(repo, branch, published_entry(repo, branch).get("imported_sha"))
-    return version, reason
-
-
-def abandon_branch(repo: Path, branch: str) -> None:
-    """Remove the branch and its published.json entry after a step failed before the push succeeded. The branch goes
-    even when the entry can't be removed because the file doesn't parse."""
-    try:
         forget_published(repo, branch)
-    finally:
-        common.git(repo, "branch", "-D", branch)
+        raise
+    record_published(repo, branch, prepared, imported)
+    return prepared, reason
 
 
 def published_for_update(state: Path) -> dict[str, dict]:
@@ -674,12 +646,12 @@ def published_for_update(state: Path) -> dict[str, dict]:
     return entries
 
 
-def record_published(repo: Path, branch: str, imported: str | None, pending: bool = False) -> None:
+def record_published(repo: Path, branch: str, pushed: str, imported: str | None, pending: bool = False) -> None:
     """Record the branch in published.json with the sha pushed, or about to be pushed, and the quarantine tip it
     came from."""
     state = common.state_dir()
     entries = published_for_update(state)
-    entry = {"repo": str(repo), "branch": branch, "pushed_sha": branch_tip(repo, branch)}
+    entry = {"repo": str(repo), "branch": branch, "pushed_sha": pushed}
     if imported:
         entry["imported_sha"] = imported
     if pending:
@@ -699,8 +671,16 @@ def published_entry(repo: Path, branch: str) -> dict:
     return common.read_published(common.state_dir()).get(common.published_key(repo, branch), {})
 
 
-def open_pull_request(repo: Path, branch: str) -> str:
-    return run_gh(repo, "pr", "create", "--fill", "--base", "main", "--head", branch, failure="gh pr create failed")
+def open_pull_request(repo: Path, branch: str, pushed: str) -> str:
+    """Open the branch's pull request with the subject and body of the fix's first commit, the oldest of the pushed
+    commits that origin/main lacks, which are the ones the privacy scan read."""
+    messages = run_inspection(repo, "log", "--reverse", "--topo-order", "--format=%s%x00%b%x00",
+                              f"{common.BASE_REF}..{pushed}", failure="could not read the commit message")
+    if not messages:
+        raise ShipFailure(f"{pushed} is already on origin/main; there is nothing to open")
+    title, body = messages.split("\0")[:2]
+    return run_gh(repo, "pr", "create", "--title", title[:TITLE_LIMIT], "--body", body, "--base", "main", "--head",
+                  branch, failure="gh pr create failed")
 
 
 def merge_pull_request(repo: Path, branch: str, url: str | None) -> PullRequest:
@@ -722,16 +702,28 @@ def merge_pull_request(repo: Path, branch: str, url: str | None) -> PullRequest:
     return merged
 
 
-def ship_to_marketplace(marketplace: Path, repo: Path, sha: str, version: str) -> str:
-    """Point the matching marketplace entries at the merge commit, then commit and push. Return a summary.
+def ship_to_marketplace(marketplace: Path, repo: Path, sha: str) -> str:
+    """Point the marketplace entries for the repo at the merge commit, on the marketplace's origin/main, then move its
+    checkout forward. Return a summary.
 
-    An entry whose sha already descends from the merge commit is left as it is and counts as bumped.
+    The pin is made in a detached worktree, so a failure changes nothing of the user's.
     """
-    run_step(marketplace, *common.NO_BUNDLE_URI, "pull", "--quiet", "--ff-only", "--no-recurse-submodules", "origin",
-             "main", failure="marketplace git pull --ff-only failed")
+    run_step(marketplace, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin",
+             failure="marketplace git fetch failed")
+    with ship_worktree(marketplace, common.BASE_REF) as run:
+        summary = pin_entries(run.worktree, repo, sha)
+    left = advance_checkout(marketplace)
+    return f"{summary}; {left}" if left else summary
+
+
+def pin_entries(worktree: Path, repo: Path, sha: str) -> str:
+    """Change the matching entries in the marketplace worktree, then commit and push. Return a summary.
+
+    An entry whose sha already descends from the merge commit is left as it is and counts as pinned.
+    """
     repo_url = run_step(repo, "remote", "get-url", "origin", failure="could not read the origin URL")
     target = common.normalize_repo_url(repo_url)
-    document = json.loads((marketplace / MARKETPLACE_FILE).read_text(encoding="utf-8"))
+    document = json.loads((worktree / MARKETPLACE_FILE).read_text(encoding="utf-8"))
     entries = matching_entries(document, target) if target else []
     if not entries:
         return f"no marketplace entry matches {repo_url}; marketplace not bumped"
@@ -740,32 +732,38 @@ def ship_to_marketplace(marketplace: Path, repo: Path, sha: str, version: str) -
              failure="git fetch origin failed")
     forward, included = split_by_ancestry(repo, entries, sha)
     notes = [f"marketplace already includes {sha[:12]} ({entry.get('name')})" for entry in included]
-    names = bump_marketplace(marketplace, repo_url, sha, keep={entry["source"]["sha"] for entry in included})
+    names = bump_marketplace(worktree, repo_url, sha, keep={entry["source"]["sha"] for entry in included})
     if not names:
         return "; ".join(notes)
-    if not common.git_output(marketplace, "status", "--porcelain", "--", str(MARKETPLACE_FILE)):
+    if not common.git_output(worktree, "status", "--porcelain", "--", str(MARKETPLACE_FILE)):
         return "; ".join([*notes, f"marketplace already points at {sha}"])
 
-    message = f"Ship {', '.join(names)} {version}"
-    publish_marketplace(marketplace, message)
+    message = f"Ship {', '.join(names)} {version_at(repo, sha)}"
+    publish_marketplace(worktree, message)
     return "; ".join([*notes, f"marketplace committed and pushed: {message}"])
 
 
-def publish_marketplace(marketplace: Path, message: str) -> None:
-    """Commit marketplace.json and push main. On failure, reset the checkout to its pre-bump HEAD.
+def publish_marketplace(worktree: Path, message: str) -> None:
+    """Commit marketplace.json in the detached worktree and push the commit to main."""
+    run_step(worktree, "commit", "--quiet", "-m", message, "--", str(MARKETPLACE_FILE),
+             failure="marketplace commit failed")
+    run_step(worktree, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "origin",
+             "HEAD:refs/heads/main", failure="marketplace push failed")
 
-    The preflight found the checkout clean and level with origin, so the reset discards only this bump, and a
-    re-run passes the preflight again.
+
+def advance_checkout(checkout: Path) -> str | None:
+    """Fast-forward the marketplace checkout to origin/main when main is checked out. Return why it was left as it
+    was, or None.
+
+    Git refuses rather than overwrite an edit or an ignored file, or merge commits of the user's.
     """
-    start = run_step(marketplace, "rev-parse", "HEAD", failure="could not read the marketplace HEAD")
-    try:
-        run_step(marketplace, "commit", "--quiet", "-m", message, "--", str(MARKETPLACE_FILE),
-                 failure="marketplace commit failed")
-        run_step(marketplace, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "origin", "main",
-                 failure="marketplace push failed")
-    except ShipFailure:
-        common.git(marketplace, "reset", "--quiet", "--hard", start)
-        raise
+    left = f"left the marketplace checkout {checkout} as it was"
+    if common.git_output(checkout, "symbolic-ref", "--quiet", "--short", "HEAD") != "main":
+        return f"{left}: it is not on branch main"
+    merged = common.git(checkout, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", common.BASE_REF)
+    if merged.returncode != 0:
+        return f"{left}: {(merged.stderr or merged.stdout).strip()}"
+    return None
 
 
 def delete_remote_branch(repo: Path, branch: str) -> str | None:
@@ -777,50 +775,18 @@ def delete_remote_branch(repo: Path, branch: str) -> str | None:
     return None
 
 
-def clean_up(repo: Path, branch: str) -> list[str]:
-    """Delete the branch in the user repo, after removing a worktree that holds it, and its quarantine ref.
+def clean_up(repo: Path, branch: str) -> str | None:
+    """Delete the branch's quarantine ref, then its published.json entry. Return a problem to report, or None.
 
-    The published.json entry is removed once the quarantine ref is gone; while it exists, the entry keeps the branch
-    from counting as ready again. Return the problems met, each with git's message.
+    While the quarantine ref exists, the entry keeps the branch from counting as ready again.
     """
-    problems = delete_local_branch(repo, branch)
     quarantined = common.quarantine_ref(repo, branch)
     if common.git_output(repo, "rev-parse", "--verify", "--quiet", quarantined) is not None:
         deleted = common.git(repo, "update-ref", "-d", quarantined)
         if deleted.returncode != 0:
-            return [*problems, f"could not delete {quarantined}: {deleted.stderr.strip()}"]
+            return f"could not delete {quarantined}: {deleted.stderr.strip()}"
     forget_published(repo, branch)
-    return problems
-
-
-def delete_local_branch(checkout: Path, branch: str) -> list[str]:
-    """Remove the worktree holding the branch, unless it is the main checkout, then delete the branch."""
-    if branch_tip(checkout, branch) is None:
-        return []
-    problems = []
-    worktree = find_worktree(checkout, branch)
-    if worktree is not None and worktree != main_worktree(checkout):
-        problems += remove_linked_worktree(checkout, worktree)
-    deleted = common.git(checkout, "branch", "-D", branch)
-    if deleted.returncode != 0:
-        problems.append(f"could not delete {branch} in {checkout}: {deleted.stderr.strip()}")
-    return problems
-
-
-def remove_linked_worktree(checkout: Path, worktree: Path) -> list[str]:
-    """Remove a linked worktree that holds a branch and return the problems met.
-
-    One under ship's own test area is what a run that couldn't be cleaned left. It is removed as the run's own is, with
-    no git on its path, which a surviving test process could swap for a link (R1-67). Any other is the user's, and git
-    removes it.
-    """
-    area = common.state_dir().resolve() / "ship-tmp"
-    if worktree.is_relative_to(area) and worktree != area:
-        common.own_directory(area)
-        release_run(checkout, area / worktree.relative_to(area).parts[0])
-        return []
-    removed = common.git(checkout, "worktree", "remove", str(worktree))
-    return [f"could not remove worktree {worktree}: {removed.stderr.strip()}"] if removed.returncode != 0 else []
+    return None
 
 
 def quarantine_tip(repo: Path, branch: str) -> str | None:
@@ -828,22 +794,22 @@ def quarantine_tip(repo: Path, branch: str) -> str | None:
 
 
 def imported_sha(repo: Path, branch: str, pull_request: PullRequest) -> str | None:
-    """Return the quarantine tip the published branch was created from, or the pull request's head when
+    """Return the quarantine tip the published branch was prepared from, or the pull request's head when
     unrecorded."""
     return published_entry(repo, branch).get("imported_sha") or pull_request.head_oid
 
 
-def finish_merged(repo: Path, branch: str, marketplace: Path, merged: PullRequest, version: str) -> Outcome:
-    """Bump the marketplace for a merged pull request, then delete the branch on the origin and locally.
+def finish_merged(repo: Path, branch: str, marketplace: Path, merged: PullRequest) -> Outcome:
+    """Pin the marketplace to a merged pull request, then delete the branch on the origin and its quarantine ref.
 
-    When the bump fails, the branch is kept, so a re-run finds the merged pull request and retries the bump.
-    A failed origin deletion is only reported. The local refs are deleted only when the quarantine tip is still the
-    one that was published; otherwise it holds later work from the agent, so it is kept and the outcome is
-    unintended, as is a failed local cleanup.
+    When the pin fails, the published.json entry is kept, so a re-run finds the merged pull request and retries it.
+    A failed origin deletion is only reported. The quarantine ref is deleted only when its tip is still the one that
+    was published; otherwise it holds later work from the agent, so it is kept and the outcome is unintended, as is a
+    failed cleanup.
     """
     shiplog.merged(repo, branch, merged.merge_commit, merged.url)
     try:
-        summary = ship_to_marketplace(marketplace, repo, merged.merge_commit, version)
+        summary = ship_to_marketplace(marketplace, repo, merged.merge_commit)
     except (ShipFailure, OSError, *common.JSON_ERRORS) as failure:
         raise ShipFailure(f"merged; marketplace bump failed (sha {merged.merge_commit}): {failure}") from failure
 
@@ -856,12 +822,12 @@ def finish_merged(repo: Path, branch: str, marketplace: Path, merged: PullReques
     shiplog.pinned(repo, branch, tip if kept else None)
     if kept:
         return Outcome(False, "; ".join([*notes, "kept: local commits after the merged PR"]))
-    local_problems = clean_up(repo, branch)
-    return Outcome(not local_problems, "; ".join(notes + local_problems))
+    problem = clean_up(repo, branch)
+    return Outcome(problem is None, "; ".join([*notes, problem] if problem else notes))
 
 
 def ship_ready(repo: Path, branch: str, marketplace: Path) -> Outcome:
-    """Ship a quarantined branch: scan it, check it has no PR, create, prepare and push it with a pending
+    """Ship a quarantined branch: scan it, check it has no PR, prepare and push it with a pending
     published.json entry, open its pull request and maybe merge it. The scan and the `.github/` block come before
     any gh call names the branch, and the block is checked again on the rebased branch before it is pushed."""
     quarantined = common.quarantine_ref(repo, branch)
@@ -873,16 +839,16 @@ def ship_ready(repo: Path, branch: str, marketplace: Path) -> Outcome:
         raise ShipFailure(f"unexpected existing PR for an unpublished branch: {existing[0].url}")
 
     shiplog.stop_if_dismissed(repo, branch)
-    version, reason = import_and_prepare(repo, branch, quarantined)
+    pushed, reason = import_and_prepare(repo, branch, quarantined)
     shiplog.stop_if_dismissed(repo, branch, shiplog.PUSHED)
-    url = open_pull_request(repo, branch)
+    url = open_pull_request(repo, branch, pushed)
     shiplog.pull_request_opened(repo, branch, url)
     if reason:
         return Outcome(True, f"{awaiting_manual_merge_message(url, reason)}; the change needs a manual merge")
-    return merge_and_finish(repo, branch, marketplace, url, version)
+    return merge_and_finish(repo, branch, marketplace, url)
 
 
-def merge_and_finish(repo: Path, branch: str, marketplace: Path, url: str | None, version: str) -> Outcome:
+def merge_and_finish(repo: Path, branch: str, marketplace: Path, url: str | None) -> Outcome:
     """Merge the branch's pull request and settle the marketplace, unless the item was dismissed before the merge, or
     its state can't be read (R1-32).
 
@@ -891,7 +857,7 @@ def merge_and_finish(repo: Path, branch: str, marketplace: Path, url: str | None
     """
     if shiplog.is_dismissed(repo, branch, shiplog.PULL_REQUEST_OPEN):
         return Outcome(True, f"dismissed while it shipped; the pull request stays open: {url}")
-    return finish_merged(repo, branch, marketplace, merge_pull_request(repo, branch, url), version)
+    return finish_merged(repo, branch, marketplace, merge_pull_request(repo, branch, url))
 
 
 def ship_published(repo: Path, branch: str, marketplace: Path) -> Outcome:
@@ -909,8 +875,7 @@ def ship_published(repo: Path, branch: str, marketplace: Path) -> Outcome:
     if pull_request.state == "CLOSED":
         return closed_outcome(repo, branch)
     if pull_request.state == "MERGED" and pull_request.merge_commit:
-        version = version_at(repo, pull_request.head_oid or f"refs/heads/{branch}")
-        return finish_merged(repo, branch, marketplace, pull_request, version)
+        return finish_merged(repo, branch, marketplace, pull_request)
     raise ShipFailure(f"pull request {pull_request.url} is in an unexpected state: {pull_request.state}")
 
 
@@ -920,7 +885,9 @@ def awaiting_manual_merge_message(url: str, reason: str | None) -> str:
 
 def published_merge_reason(repo: Path, branch: str, pull_request: PullRequest) -> str | None:
     """Return the manual-merge reason for the published branch, or None when none applies or it can't be read."""
-    head = f"refs/heads/{branch}" if branch_tip(repo, branch) else pull_request.head_oid
+    head = pull_request.head_oid
+    if not head or common.git(repo, "cat-file", "-e", f"{head}^{{commit}}").returncode != 0:
+        head = published_entry(repo, branch).get("pushed_sha")
     try:
         return merge_reason(repo, head) if head else None
     except ShipFailure:
@@ -946,7 +913,6 @@ def ship_published_without_pr(repo: Path, branch: str, marketplace: Path) -> Out
     on_origin = origin_branch_sha(repo, branch)
     if entry.get("pending") and on_origin is None:
         forget_published(repo, branch)
-        common.git(repo, "branch", "-D", branch)
         # A dismissal has deleted the quarantine ref that ship_ready's scan would read, so ask about it first.
         shiplog.stop_if_dismissed(repo, branch)
         return ship_ready(repo, branch, marketplace)
@@ -954,25 +920,24 @@ def ship_published_without_pr(repo: Path, branch: str, marketplace: Path) -> Out
         raise ShipFailure("published branch has no PR")
 
     shiplog.stop_if_dismissed(repo, branch, shiplog.PUSHED)
-    record_published(repo, branch, entry.get("imported_sha"))
+    record_published(repo, branch, pushed, entry.get("imported_sha"))
     require_private_text_free(repo, branch, pushed)
     rerun_published_tests(repo, pushed)
     reason = merge_reason(repo, pushed)
     shiplog.stop_if_dismissed(repo, branch, shiplog.PUSHED)
-    url = open_pull_request(repo, branch)
+    url = open_pull_request(repo, branch, pushed)
     shiplog.pull_request_opened(repo, branch, url)
     if reason:
         return Outcome(True, f"{awaiting_manual_merge_message(url, reason)}; the change needs a manual merge")
-    return merge_and_finish(repo, branch, marketplace, url, version_at(repo, pushed))
+    return merge_and_finish(repo, branch, marketplace, url)
 
 
 def closed_outcome(repo: Path, branch: str) -> Outcome:
-    """Delete the local branch and the quarantine ref of a branch whose pull request closed unmerged. The origin
-    branch is left alone."""
+    """Delete the quarantine ref of a branch whose pull request closed unmerged. The origin branch is left alone."""
     shiplog.closed_unmerged(repo, branch, None)
-    problems = clean_up(repo, branch)
-    message = "closed without merge; deleted the local branch and its quarantine ref; the origin branch is kept"
-    return Outcome(not problems, "; ".join([message, *problems]))
+    problem = clean_up(repo, branch)
+    message = "closed without merge; deleted its quarantine ref; the origin branch is kept"
+    return Outcome(problem is None, "; ".join([message, problem] if problem else [message]))
 
 
 def unpushed_note(repo: Path, branch: str, published_sha: str | None) -> str:

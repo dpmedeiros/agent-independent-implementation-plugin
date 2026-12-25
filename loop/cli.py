@@ -123,7 +123,7 @@ For each ready branch, in this order:
   4. Push the branch and open a pull request.
   5. Merge the pull request with a squash merge.
   6. Point the marketplace entry at the merge commit, push the marketplace,
-     and delete the branch on origin and in your repo.
+     and delete the branch on origin.
 
 Before it starts, ship checks that the marketplace checkout is on main with
 nothing uncommitted or unpushed. It first settles branches an earlier ship
