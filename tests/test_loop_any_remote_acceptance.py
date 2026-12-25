@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 import shlex
+import subprocess
 import sys
 import tomllib
 
@@ -280,6 +281,22 @@ class PushPathTests(AnyRemoteTestCase):
         self.assertReported(result, PUSHED)
         self.assertIsNotNone(self.on_origin())
         self.assertCleanedUp()
+
+    def test_given_a_dismissal_while_its_tests_run_when_only_pushing_then_nothing_is_pushed(self):
+        # Given
+        dismiss = self.user_command(shlex.join(self.improve_command("dismiss", "1")))
+        self.fix_whose_tests(f"subprocess.run({dismiss!r}, check=True)")
+        self.assertEqual(set(self.listed()), {1})
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertIn(f"{PLUGIN} {BRANCH}: skipped: dismissed while it shipped; ", result.stdout)
+        self.assertEqual(self.item(1)["state"], "dismissed")
+        self.assertIsNone(self.on_origin())
+        self.assertEqual(fixtures.read_published(self.sandbox), {})
 
     # github.com without a login
 
@@ -782,6 +799,31 @@ exec {shlex.quote(REAL_GIT)} "$@"
         self.assertFailedWith(result, "blocked: privacy")
         self.assertIsNone(self.on_origin())
 
+    def test_given_a_default_branch_rewritten_without_a_ci_file_when_shipped_again_then_the_commit_is_not_pushed(self):
+        """H4 checks the recorded commit against H8 again before the second push."""
+        # Given a refused push of a fix on top of a default branch that had a CI file.
+        before = self.origin_main_of(PLUGIN)
+        fixtures.push_upstream_commit(self.sandbox, PLUGIN, {".circleci/config.yml": "x: 1\n"})
+        fixtures.git(self.sandbox, self.repo, "fetch", "-q", "origin")
+        fixtures.git(self.sandbox, self.clone, "fetch", "-q", fixtures.ssh_url(PLUGIN),
+                     "+refs/heads/main:refs/remotes/origin/main")
+        self.prepared_branch()
+        flag = self.refuse_pushes(PLUGIN)
+        self.assertFailedWith(self.improve("ship"), f"{PLUGIN} {BRANCH}: failed: ")
+        self.assertItem(self.entry(), pending=True, push_only=True)
+
+        # And an origin that takes pushes again, whose default branch no longer has that commit.
+        flag.unlink()
+        fixtures.git(self.sandbox, fixtures.bare_path(self.sandbox, PLUGIN), "update-ref", "refs/heads/main", before)
+
+        # When
+        result, calls = self.ship_logged()
+
+        # Then
+        self.assertFailedWith(result, "changes CI or git configuration")
+        self.assertEqual([argv for argv in calls if "push" in argv], [])
+        self.assertIsNone(self.on_origin())
+
     # A push that is refused for good
 
     def refuse_the_fix(self):
@@ -897,6 +939,27 @@ done
         self.assertSkipped(self.improve("ship"))
         self.assertEqual(self.on_origin(), other)
 
+    def test_given_a_recorded_commit_that_only_the_origin_has_when_shipped_then_that_commit_is_pushed(self):
+        """H4 settles an entry after a fetch, which brings the commit."""
+        # Given
+        fix = self.prepared_branch()
+        self.assertEqual(set(self.listed()), {1})
+        bare = fixtures.bare_path(self.sandbox, PLUGIN)
+        fixtures.git(self.sandbox, bare, "fetch", "-q", str(self.repo), f"{self.ref(BRANCH)}:refs/tests/fix")
+        pushed = fixtures.git(self.sandbox, bare, "commit-tree", f"{fix}^{{tree}}", "-p", fix, "-m", "Bump")
+        fixtures.git(self.sandbox, bare, "update-ref", f"refs/heads/{BRANCH}", pushed)
+        self.record_push(fix, pushed)
+        with self.assertRaises(RuntimeError, msg="the checkout has the commit"):
+            fixtures.git(self.sandbox, self.repo, "cat-file", "-e", pushed)
+
+        # When
+        result, calls = self.ship_logged()
+
+        # Then
+        self.assertPushed(result)
+        self.assertPushedAgain(calls, pushed)
+        self.assertEqual(self.on_origin(), pushed)
+
     # A recorded commit that is gone
 
     def test_given_a_recorded_commit_that_is_gone_when_shipped_then_the_refs_tip_ships_on_todays_path(self):
@@ -921,6 +984,58 @@ done
                     self.assertPushed(result)
                     self.assertIn("Prefer the shorter form.", fixtures.origin_file(
                         self.sandbox, PLUGIN, fixtures.SKILL_PATH, BRANCH))
+
+
+class RefusedPushTextTests(AnyRemoteTestCase):
+    """H10: how much of a failed command's text ship prints, and what of a URL in it."""
+
+    TEXT_LIMIT = 2000
+    OWN_WORDS = 500  # More than ship's own words around git's text take.
+    LONG_LINE = 240_000
+    SECONDS = 30
+
+    def refuse_with(self, text):
+        """Make the origin refuse the fix's push with this text."""
+        self.prepared_branch()
+        reply = self.sandbox.root / "reply.txt"
+        reply.write_text(text, encoding="utf-8")
+        self.origin_hook("pre-receive", f"#!/bin/sh\ncat > /dev/null\ncat {shlex.quote(str(reply))} >&2\nexit 1\n")
+
+    def assertShortened(self, result):
+        self.assertFailedWith(result, f"{PLUGIN} {BRANCH}: failed: git push failed: ")
+        self.assertLessEqual(len(result.stdout + result.stderr), self.TEXT_LIMIT + self.OWN_WORDS)
+
+    def test_given_a_very_long_line_in_the_reply_when_a_push_is_refused_then_ship_ends_soon_and_prints_a_part(self):
+        # Given
+        self.refuse_with("q" * self.LONG_LINE + "\n")
+
+        # When
+        try:
+            result = run(self.improve_command("ship"), env=self.sandbox.env(), cwd=self.sandbox.root,
+                         timeout=self.SECONDS)
+        except subprocess.TimeoutExpired:
+            self.fail(f"ship took more than {self.SECONDS} seconds")
+
+        # Then
+        self.assertShortened(result)
+        self.assertLessEqual(result.stdout.count("q"), self.TEXT_LIMIT)
+
+    def test_given_a_url_across_the_limit_when_a_push_is_refused_then_no_part_of_its_user_is_printed(self):
+        # Given a user part that lies across the limit, counted from the start of the text and from its end. It is long
+        # enough for that whatever git writes before and after the reply.
+        url = f"https://{'SECRET' * 300}@git.example.invalid/{fixtures.OWNER}/{PLUGIN}.git"
+        filler = "word " * ((self.TEXT_LIMIT - len(url) // 2) // len("word "))
+        for before, after in ((filler, ""), ("", filler), (filler, filler)):
+            with self.subTest(before=len(before), after=len(after)):
+                self.setUp()
+                self.refuse_with(f"{before}{url} {after}\n")
+
+                # When
+                result = self.improve("ship")
+
+                # Then
+                self.assertShortened(result)
+                self.assertNotRegex(result.stdout + result.stderr, "SECRE|ECRET")
 
 
 class AlreadyOnDefaultTests(AnyRemoteTestCase):
@@ -959,6 +1074,39 @@ class AlreadyOnDefaultTests(AnyRemoteTestCase):
                 # When / Then
                 self.assertNothingLeft(fix)
                 self.assertNothingLeft(fix)
+
+    def test_given_commits_that_together_change_nothing_on_the_default_branch_when_shipped_then_it_fails(self):
+        """H5 compares the files of the rebased fix with the base's, however many commits it holds."""
+        text = fixtures.BASE_TEXTS[fixtures.GUIDE_PATH]
+        draft, final = {fixtures.GUIDE_PATH: text + "A draft line.\n"}, {
+            fixtures.GUIDE_PATH: text.replace("# Widget", "# The widget")}
+        bump = fixtures.manifests(PLUGIN, "1.2.4")
+        cases = {"no bump": ({}, {}), "its own bump": (bump, {}), "a bump both have": (bump, bump)}
+        for (label, (own, upstream)), on_github in itertools.product(cases.items(), (False, True)):
+            with self.subTest(version=label, on_github=on_github):
+                # Given
+                self.start_on(on_github)
+                self.prepared_branch(files={**draft, **own})
+                fix = fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, final)
+                self.assertEqual(set(self.listed()), {1})
+                fixtures.push_upstream_commit(self.sandbox, PLUGIN, {**final, **upstream})
+
+                # When / Then
+                self.assertNothingLeft(fix)
+
+    def test_given_a_cherry_picked_fix_with_an_empty_commit_when_pushed_then_it_fails(self):
+        # Given
+        self.prepared_branch(files=GUIDE_FIX)
+        fixtures.git(self.sandbox, self.clone, "switch", "-q", BRANCH)
+        fixtures.git(self.sandbox, self.clone, "commit", "-q", "--allow-empty", "-m", "Empty")
+        fix = fixtures.git(self.sandbox, self.clone, "rev-parse", "HEAD")
+        fixtures.git(self.sandbox, self.clone, "switch", "-q", "main")
+        fixtures.import_if_agent_clone(self.sandbox, self.clone, BRANCH)
+        self.assertEqual(set(self.listed()), {1})
+        fixtures.push_upstream_commit(self.sandbox, PLUGIN, GUIDE_FIX)
+
+        # When / Then
+        self.assertNothingLeft(fix)
 
     def test_given_a_fix_without_a_bump_that_is_on_the_default_branch_when_shipped_then_it_fails(self):
         for on_github in (False, True):
@@ -1137,6 +1285,19 @@ class DefaultBranchTests(AnyRemoteTestCase):
                 self.assertEqual(self.pinned_sha(), merged)
                 self.assertState(1, "done", "shipped")
                 self.assertNotIn("uid=", result.stdout + result.stderr)
+
+    def test_given_another_default_branch_when_a_fix_is_shown_then_the_diff_is_against_it(self):
+        # Given a default branch with a commit that the stale origin/main lacks.
+        tip = self.rename_default_branch("trunk", keep_tracking_main=True)
+        self.prepare_on(tip, SKILL_CHANGE)
+
+        # When
+        shown = self.improve("show", "1")
+
+        # Then
+        self.assertSucceeded(shown)
+        self.assertIn("+Prefer the shorter form.", shown.stdout)
+        self.assertNotIn("BASE.md", shown.stdout)
 
     def test_given_a_name_a_shell_would_run_when_ship_prints_it_then_it_is_printed_as_it_is(self):
         # Given a fix that the default branch already has, which ship's message says by name.

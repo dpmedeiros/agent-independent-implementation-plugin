@@ -9,6 +9,7 @@ import ast
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
+import itertools
 import json
 import os
 from pathlib import Path
@@ -5055,6 +5056,99 @@ class ImproveCiConfigurationTests(ImproveTestCase):
                     self.assertFalse(pushes.exists() and pushes.read_text(encoding="utf-8").strip(),
                                      "the plugin origin received a push")
                     self.assertEqual(fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main"), origin_main)
+
+    def pass_through_commits(self, path, kind="commit", text="x: 1\n"):
+        """A world whose fix has one commit, or merge commit, that adds a file and a later one that removes it. Return
+        the sandbox, the repo, and the commits that add and remove it."""
+        sandbox, repo, first = self.ci_world({} if kind == "merge" else {path: text})
+        clone = clone_of(sandbox)
+        if kind == "merge":
+            fixtures.git(sandbox, clone, "switch", "-q", "-c", "side", "origin/main")
+            fixtures.write_files(clone, {"docs/second.md": "# About second things\n"})
+            fixtures.commit_all(sandbox, clone, "Side change")
+            fixtures.git(sandbox, clone, "switch", "-q", BRANCH)
+            fixtures.git(sandbox, clone, "merge", "-q", "--no-ff", "--no-commit", "side")
+            fixtures.write_files(clone, {path: text})
+            first = fixtures.commit_all(sandbox, clone, "Merge the side change")
+            fixtures.git(sandbox, clone, "switch", "-q", "main")
+        return sandbox, repo, first, fixtures.add_branch_commit(sandbox, clone, BRANCH, {path: None})
+
+    def assertBlockedBeforeCheckout(self, sandbox, repo, sha, path):
+        """Ship blocks the fix without making a worktree or running a push."""
+        git_log = install_stub_git(sandbox.bin, sandbox.root)
+        result = self.improve("ship", sandbox=sandbox)
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 1, output)
+        self.assertIn(self.BLOCKED, output)
+        self.assertIn(path, output)
+        self.assertNotShipped(sandbox, sha=sha, repo=repo)
+        for command in ("worktree", "push"):
+            self.assertEqual(git_calls_naming(git_log, command), [])
+
+    def test_given_a_fix_of_which_one_commit_changes_such_a_file_when_listed_and_shipped_then_it_is_blocked(self):
+        """H8 of Release 4.2 reads each commit of a fix as well as the whole."""
+        files = (".circleci/config.yml", ".gitattributes", "a/.gitattributes", ".lfsconfig")
+        cases = [*((path, "commit") for path in files), (".circleci/config.yml", "merge")]
+        for (path, kind), (path_name, url) in itertools.product(cases, self.PATHS.items()):
+            with self.subTest(path=path, added_by=kind, ship_path=path_name):
+                # Given
+                sandbox, repo, _, sha = self.pass_through_commits(path, kind)
+                if url:
+                    fixtures.git(sandbox, repo, "remote", "set-url", "origin", url)
+
+                # When
+                listed = self.improve(sandbox=sandbox)
+
+                # Then
+                self.assertSucceeded(listed)
+                self.assertEqual([row[:2] for row in listed_rows(listed.stdout).values()],
+                                 [["finding", f"blocked: {self.BLOCKED}"]])
+                self.assertBlockedBeforeCheckout(sandbox, repo, sha, path)
+
+    def test_given_a_commit_that_names_the_users_filter_when_shipped_then_the_filter_never_runs(self):
+        """H8 of Release 4.2 comes before the first checkout, also when the default branch has moved."""
+        for (path_name, url), moved in itertools.product(self.PATHS.items(), (False, True)):
+            with self.subTest(ship_path=path_name, default_branch_moved=moved):
+                # Given a filter in the user's configuration, which a checkout of the first commit runs.
+                sandbox, repo, first, sha = self.pass_through_commits(".gitattributes", text="* filter=mark\n")
+                if url:
+                    fixtures.git(sandbox, repo, "remote", "set-url", "origin", url)
+                ran, program = sandbox.root / "filter-ran", sandbox.root / "filter"
+                write_executable(program, f"#!/bin/sh\necho ran >> {shlex.quote(str(ran))}\nexec /bin/cat\n")
+                with open(sandbox.home / ".gitconfig", "a", encoding="utf-8") as configuration:
+                    configuration.write(f'[filter "mark"]\n\tclean = {program}\n\tsmudge = {program}\n')
+                fixtures.git(sandbox, clone_of(sandbox), "checkout", "-q", "--detach", first)
+                self.assertTrue(ran.exists(), "the filter isn't in use")
+                ran.unlink()
+                if moved:
+                    fixtures.push_upstream_commit(sandbox, PLUGIN, {"UPSTREAM.md": "upstream\n"})
+
+                # When / Then
+                self.assertBlockedBeforeCheckout(sandbox, repo, sha, ".gitattributes")
+                self.assertFalse(ran.exists(), "the filter ran")
+
+    def test_given_an_edited_file_the_default_branch_moved_into_a_ci_folder_when_shipped_then_it_is_not_pushed(self):
+        """H8 of Release 4.2 is checked again on the rebased fix."""
+        moved_to = ".circleci/guide.md"
+        for path_name, url in self.PATHS.items():
+            with self.subTest(ship_path=path_name):
+                # Given
+                sandbox, repo, sha = self.ci_world({})
+                if url:
+                    fixtures.git(sandbox, repo, "remote", "set-url", "origin", url)
+                fixtures.push_upstream_commit(sandbox, PLUGIN, {
+                    fixtures.GUIDE_PATH: None, moved_to: fixtures.BASE_TEXTS[fixtures.GUIDE_PATH]})
+                git_log = install_stub_git(sandbox.bin, sandbox.root)
+
+                # When
+                result = self.improve("ship", sandbox=sandbox)
+
+                # Then
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(self.BLOCKED, result.stdout)
+                self.assertIn(moved_to, result.stdout)
+                self.assertNotShipped(sandbox, sha=sha, repo=repo)
+                self.assertEqual(git_calls_naming(git_log, "push"), [])
 
     def test_given_ci_files_of_another_folder_when_shipped_then_the_fix_goes_out(self):
         for path in ("Docs/.gitlab-ci.yml", "sub/Jenkinsfile"):
