@@ -1254,8 +1254,7 @@ table of the changes that merge by themselves instead of repeating it (O9).
 **Decision.** One helper, `common.github_git(repo, *arguments)`, makes every network git call the loop makes from
 Release 5 (Release 3 makes none, and Release 4 adds the clones), from a terminal or from the
 timer: fetch, `ls-remote`, push and push `--delete`. A pull is a `github_git` fetch followed by `git merge --ff-only`
-under the user's normal configuration, for the marketplace checkout as for a folder update
-([8.1](#81-repo-kinds-and-delivery-kinds)).
+under the user's normal configuration, for a folder update alone ([8.1](#81-repo-kinds-and-delivery-kinds)).
 
 - It names `https://github.com/<owner>/<name>.git` (from the normalized origin, `common.normalize_repo_url`) instead
   of `origin`, and fetches give explicit refspecs that write `refs/remotes/origin/*`.
@@ -1604,10 +1603,11 @@ running plugin's own files.
    force pushes or deletions doesn't stop a plain push; an unreadable answer counts as protected. If protected, the item
    stays `merged` with `marketplace-protected` and `improve show` prints how to pin through a pull request. Otherwise
    `ship_to_marketplace` runs as in [0.5.4](#054-ship-keeps-the-users-work) (preflight, fetch, point entries at
-   the merge commit, never backwards, commit on `origin/main` with `Improvement-Loop: pin`, push, then the
-   fast-forward of the checkout, [8.3](#83-git-and-network)). A push whose output reports a bypassed
-   rule marks the branch protected from then on. A failed preflight leaves `marketplace-not-updated`, retried each run.
-2. **Refresh.** `claude plugin marketplace update <market>`.
+   the merge commit, never backwards, commit on `origin/main` with `Improvement-Loop: pin`, push). A push whose output
+   reports a bypassed rule marks the branch protected from then on. A failed preflight leaves
+   `marketplace-not-updated`, retried each run.
+2. **Refresh.** `claude plugin marketplace update <market>`. When Claude loads the marketplace from the checkout's own
+   folder instead of GitHub, this step waits until the user has pulled the pin there, and `improve` says so.
 3. **Upgrade.** `claude plugin update <plugin>@<market>`. Its help says a restart is required to apply. When the
    plugin is `independent-implementation` itself, `improve` then rewrites `plugin_root` from that plugin's
    `installPath` in `claude plugin list --json`, so the timer runs the new version.
@@ -3510,9 +3510,7 @@ delegation, through Release 3's reviews; the maintainer hasn't approved it line 
 - A note that can't be applied isn't reviewed again: its findings stay in `notes.jsonl`, and its branches as quarantine
   refs outside the item list (R3-8).
 - R3-15 also removes a user's other `GIT_*` settings, such as `GIT_TRACE` or `GIT_SSL_NO_VERIFY`, from `ship`'s
-  commands; the same settings in the user's git configuration still apply. With `submodule.recurse=true` in the
-  marketplace checkout, ship's fast-forward (S-5) leaves a submodule that moved showing as changed, so the next `ship`
-  stops there until the user updates it.
+  commands; the same settings in the user's git configuration still apply.
 - `ship`'s own git reads, `show`'s diff, `install.py` and `update-ref` have no time limit (R3-19), and `show` and the
   diff `ship <id>` prints read the whole diff without R3-20's limits: a cut diff would hide what the user approves, and
   the user starts all of them. Like its rebase, `ship`'s checks may download an object a partial clone lacks (R3-20).
@@ -3865,7 +3863,7 @@ roll back.
 On 2026-12-25 (UTC) the maintainer asked for this fix before Release 4, and agreed that ship leaves every local branch
 alone, also after a merge or close. Independent reviews of the revised S-4 and S-5 and of their code found further gaps
 (links, identity and signing settings, partial clones, a branch switched during the ship, a moved or missing `main`,
-bundle downloads, merge options); all are corrected here. That real `gh` opens the pull request with no local branch
+bundle downloads); all are corrected here. That real `gh` opens the pull request with no local branch
 isn't tested yet.
 
 - **S-1. Ship makes, moves and deletes no local branch.** It prepares each fix in a detached worktree of the quarantine
@@ -3892,21 +3890,18 @@ isn't tested yet.
   the push, because a signing program can wait for the user; otherwise the pin fails. `commit-tree` ignores
   `commit.gpgSign`, so ship reads it and passes `-S`; a value git can't read fails the pin. A marketplace folder without
   its own `.git` is refused at the start, as the installer does, because these paths start at the repository's root.
-- **S-5. The checkout only moves forward.** After S-4 without a failure, also when nothing needed a pin, ship checks
-  again that `main` is checked out, because a merge moves whichever branch is, and runs `git -c
-  branch.main.mergeOptions= merge --ff-only --no-autostash --no-overwrite-ignore refs/remotes/origin/main` there;
-  without the first setting, a `--squash` or `-s ours` of the user's staged the pin or made a merge commit. When it
-  isn't, or git refuses, ship changes nothing there, adds a note and still counts the branch as shipped.
+- **S-5. Ship never touches the marketplace checkout's files, index or branches.** It stays behind `origin/main` until
+  the user pulls. Nothing in ship needs it level: the pin starts from `refs/remotes/origin/main`, and the checks at the
+  start pass while it is behind.
 - **S-6. Cleanup keeps 0.5.3's rules for everything but the local branch.** The origin branch, the quarantine ref and
   the `published.json` entry go when they did, also when the user pushed more commits to the pull request. A local
   branch that 0.5.3 made stays; the guide says how to delete it.
 
-**Messages.** The note of S-5 follows `; ` in the outcome: `left the marketplace checkout <path> as it was: it is not on
-branch main`, or git's own message after the colon. A closed pull request reads `closed without merge; deleted its
-quarantine ref; the origin branch is kept`. A failed pin reads as in 0.5.3, `merged; marketplace bump failed (sha
-<sha>): …`, ending for a failed fetch `marketplace git fetch failed: <git's message>`, for a link
-`.claude-plugin/marketplace.json is not a regular file on the marketplace's origin/main`, and off `main` the same words
-as the note. The checks at the start of ship and their messages stay, with one more: `cannot ship: the marketplace
+**Messages.** A closed pull request reads `closed without merge; deleted its quarantine ref; the origin branch is kept`.
+A failed pin reads as in 0.5.3, `merged; marketplace bump failed (sha <sha>): …`, ending for a failed fetch `marketplace
+git fetch failed: <git's message>`, for a link `.claude-plugin/marketplace.json is not a regular file on the
+marketplace's origin/main`, and off `main` as the check at the start does, `the marketplace checkout <path> is not on
+branch main`. The checks at the start of ship and their messages stay, with one more: `cannot ship: the marketplace
 checkout <path> is not the root of a git checkout`.
 
 **Rejected**, each probed on git 2.43:
@@ -3915,15 +3910,17 @@ checkout <path> is not the root of a git checkout`.
 - `git reset --keep`: after a failed commit it left the pin in the file; with that file edited it refused, exit 128.
 - A detached worktree for the pin: a link in `origin/main` led the write out of it, and `includeIf` settings for the
   checkout's path or branch didn't apply. Refusing links and passing the identity on still lost the signing settings.
-- A plain `git merge --ff-only`: it overwrote an ignored file, and `merge.autostash` left conflict markers in an edit.
+- Moving the marketplace checkout forward with `git merge --ff-only`: it followed the user's configuration.
+  `merge.autostash` left conflict markers in an edit, and `branch.main.mergeOptions` or `pull.twohead` staged the pin or
+  made a merge commit. A list of settings to switch off would keep growing, and `main` there is the user's branch.
 - Making the local branch only if there is none, and deleting it only when the pull request holds its commits: a ship
   cut off after making it blocked the next one, and with commits pushed from another clone the second check exited 128.
 
 **Files.** `loop/improve.py`: `ship_worktree` (always detached), `release_run`, `move_aside`, `prepare_branch`,
 `import_and_prepare`, `record_published`, `open_pull_request`, `ship_to_marketplace`, `clean_up`, `ship_published`,
 `published_merge_reason`, `ship_published_without_pr`, `bump_marketplace` (text in and out), `pin_entries` and
-`publish_marketplace` change; `advance_checkout`, `catalog_at` and `tree_with` are new; `branch_tip`, `find_worktree`,
-`main_worktree`, `abandon_branch`, `delete_local_branch` and `remove_linked_worktree` go.
+`publish_marketplace` change; `catalog_at` and `tree_with` are new; `branch_tip`, `find_worktree`, `main_worktree`,
+`abandon_branch`, `delete_local_branch` and `remove_linked_worktree` go.
 `marketplace_problem` checks for `.git` with `is_checkout`, which moves from `loop/install.py` to `loop/common.py`.
 `common.HARDENING` takes the bundle setting, and `NO_BUNDLE_URI` goes, also from `loop/refs.py`.
 `loop/cli.py`: step 6 of ship's help ends `and delete the branch on origin.` Also `docs/improvement-loop.md`.
@@ -3937,17 +3934,16 @@ checkout <path> is not the root of a git checkout`.
 | The marketplace's `origin/main` holds `marketplace.json` as a link, to a file outside the repository or in it; or `.claude-plugin` as a link to a folder that has one | Nothing is written through the link or pushed; the outcome says it is not a regular file; exit 1 |
 | The global configuration sets one address, and an `includeIf` for the checkout's `.git` or for branch `main` another | The pin's author and committer have the scoped address |
 | Such an `includeIf` sets `commit.gpgSign`, `user.signingKey` and `gpg.program` | The pin is signed by that program with that key |
-| During a ship the user edits `marketplace.json` | The edit stays and isn't in the pushed commit, which holds the pin alone; the note gives git's message; exit 0 |
-| During a ship the user commits on the marketplace's `main` | Their commit isn't pushed and `main` stays at it; the pin is on origin; the note gives git's message; exit 0 |
+| During a ship the user edits `marketplace.json` | The edit stays and isn't in the pushed commit, which holds the pin alone; exit 0 |
+| During a ship the user commits on the marketplace's `main` | Their commit isn't pushed and `main` stays at it; the pin is on origin; exit 0 |
 | During a ship the user switches the marketplace checkout to another branch, or detaches it, before the pin's push | Nothing is pushed and no branch moves; the pin fails as not on `main`; exit 1; the `published.json` entry stays; once `main` is checked out, the next ship pins |
-| The same when nothing needs a pin, or during the pin's push | No branch moves; the note says it is not on `main`; exit 0 |
-| The marketplace is a partial clone (`blob:none` or `tree:0`), and `origin/main` gained a file whose content it lacks | The pin is pushed and changes `marketplace.json` alone; the checkout moves forward |
+| The same when nothing needs a pin, or during the pin's push | No branch moves; the outcome doesn't mention it; exit 0 |
+| The marketplace is a partial clone (`blob:none` or `tree:0`), and `origin/main` gained a file whose content it lacks | The pin is pushed and changes `marketplace.json` alone |
 | The user is off `main` when the pin starts, and back on it while the signing program waits | As the row on switching before the pin's push: no pin with settings of another branch goes out |
 | The marketplace's `main` was renamed or deleted on its origin, and the checkout still has the old `origin/main` | No `main` is made there; the pin fails with git's message; exit 1; the `published.json` entry stays |
 | The marketplace is a `tree:0` clone with `fetch.bundleURI` set | Nothing asks the bundle's server, and no `refs/bundles/*` appears |
-| The user's configuration has `branch.main.mergeOptions` set to `--squash`, `--no-ff` or `-s ours` | The checkout's `main` moves to the pin, with nothing staged and no merge commit; the next ship starts |
 | `config.toml` names a subdirectory of the marketplace's repository | Ship stops at the start, before anything is pushed or merged; exit 1 |
-| `origin/main` of the marketplace adds a file that is ignored and present in the checkout | The user's file is unchanged; the note names it |
+| `origin/main` of the marketplace adds a file that is ignored and present in the checkout | The user's file is unchanged; the pin is on origin; exit 0 |
 | A local `<branch>` exists before the ship, checked out in a worktree or not | The fix ships; the branch, its worktree and that worktree's ignored files are unchanged |
 | The tests fail, or the push is refused | No local branch, no `published.json` entry; the quarantine ref stays; the next ship can ship it |
 | A ship was killed in its tests, leaving its run directory and entry; or a pending entry whose push never arrived | The next ship ships the fix |
@@ -4175,7 +4171,7 @@ behavior is the maintainer's; the rest are this design's proposals. O23 in
   version <v>, which the marketplace already has; raise the version on <default>, then run improve ship <id> --merged
   <that commit>`. On a `merged` item, `--merged` also checks that the named commit contains the recorded one. Each ship
   checks again, so a later release the user pins also settles it. The marketplace checkout must be on its own default
-  branch, clean and fast-forward from `origin`; the pin is a plain push in the ship the user runs, as in 0.5.0, and
+  branch, clean and without unpushed commits; the pin is a plain push in the ship the user runs, as in 0.5.0, and
   Release 6 adds the rule reading on GitHub only. Then ship deletes the quarantine ref as 0.5.4's
   cleanup does. A repo with no marketplace step ends `done` with `shipped`.
 - **CI files.** A pushed branch runs the host's CI with the project's secrets, so the main hosts' CI configuration is
