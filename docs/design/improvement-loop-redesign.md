@@ -3060,17 +3060,18 @@ dry run, `review`, `review <session>` and `--auto`.
   made the clone steps change the repo it named, and an exported `GIT_CONFIG` made `git config` write the clone's
   identity to its file. The acceptance tests' stub git logs to `STUB_GIT_CALL_LOG`.
 - **R3-16. No fetch, pull or push reaches a submodule's remote or a bundle URI.** Every fetch and pull the loop runs
-  passes `--no-recurse-submodules` and `-c fetch.bundleURI=`, and every push `--recurse-submodules=no`: the clone's
+  passes `--no-recurse-submodules`, every git command `-c fetch.bundleURI=` (in `common.HARDENING` since 0.5.4, because
+  a partial clone fetches in other commands too), and every push `--recurse-submodules=no`: the clone's
   fetch, the staging fetch, and `ship`'s and the marketplace's `origin` commands, which keep the user's configuration
   until Release 5. Since 0.5.4 ship fetches the marketplace where it pulled, so no pull is left (S-4). Under git 2.56, a
   fetch or pull fetched a populated submodule from its own remote when the fetched commits moved its gitlink, a push
   under `submodule.recurse=true` pushed the submodule's new commit, and `fetch.bundleURI` downloaded a bundle and wrote
   `refs/bundles/*`.
 - **R3-17. No git command of the loop runs a hook.** `common.HARDENING` is `-c core.hooksPath=/dev/null -c
-  core.fsmonitor=false`, then `-c hook.<event>.enabled=false` for each of `common.HOOK_EVENTS`, the 28 events of git
-  2.56's githooks(5). Every git command the loop starts passes it, through `common.git_raw`, `git`, `git_output`,
-  `git_within` and `refs.update_refs`; only `ship`'s repo tests, `gh`'s own git and the agent's don't. Checked on git
-  2.56.1: `core.hooksPath` doesn't turn off a hook defined in configuration (`hook.<name>.command` with
+  core.fsmonitor=false -c fetch.bundleURI=`, then `-c hook.<event>.enabled=false` for each of `common.HOOK_EVENTS`, the
+  28 events of git 2.56's githooks(5). Every git command the loop starts passes it, through `common.git_raw`, `git`,
+  `git_output`, `git_within` and `refs.update_refs`; only `ship`'s repo tests, `gh`'s own git and the agent's don't.
+  Checked on git 2.56.1: `core.hooksPath` doesn't turn off a hook defined in configuration (`hook.<name>.command` with
   `hook.<name>.event`), and the event switches stop it even against the repo's own `enabled=true`, but not a hook in
   `.git/hooks`, so both stay. A local push's receiving repository still runs its own hooks; the loop pushes only to
   `origin`.
@@ -3882,12 +3883,14 @@ isn't tested yet.
   marketplace and reads once which commit `refs/remotes/origin/main` names. It reads `marketplace.json` there, refuses
   anything but a regular file, writes the new text (`git hash-object`), its two trees with the file's mode kept (`git
   mktree --missing`, because a partial clone lacks objects) and the commit (`git commit-tree`), and pushes
-  `<commit>:refs/heads/main`. No link is followed, no filter runs, and a failure or a kill leaves only unreferenced
-  objects. An empty object id stops ship: an empty commit id would make that push a deletion. Git runs in the user's
-  checkout, so the identity and signing settings are those that apply there, some perhaps only on `main`. So between
-  `commit-tree` and the push ship checks that `main` is checked out, and otherwise the pin fails. `commit-tree` ignores
-  `commit.gpgSign`, so ship reads it and passes `-S`; a value git can't read fails the pin. Every `ls-tree` uses
-  `--full-tree`, so a marketplace configured as a subdirectory can't lose the files outside it.
+  `<commit>:refs/heads/main` with `--force-with-lease=refs/heads/main:<the commit read>`, so a `main` that moved, or was
+  renamed or deleted there, refuses the pin instead of being made again. No link is followed, no filter runs, and a
+  failure or a kill leaves only unreferenced objects. An empty object id stops ship: an empty commit id would make that
+  push a deletion. Git runs in the user's checkout, so the identity and signing settings are those that apply there,
+  some perhaps only on `main`. So ship checks that `main` is checked out before it makes these objects and again before
+  the push, because a signing program can wait for the user; otherwise the pin fails. `commit-tree` ignores
+  `commit.gpgSign`, so ship reads it and passes `-S`; a value git can't read fails the pin. A marketplace folder without
+  its own `.git` is refused at the start, as the installer does, because these paths start at the repository's root.
 - **S-5. The checkout only moves forward.** After S-4 without a failure, also when nothing needed a pin, ship checks
   again that `main` is checked out, because a merge moves whichever branch is, and runs `git merge --ff-only
   --no-autostash --no-overwrite-ignore refs/remotes/origin/main` there. When it isn't, or git refuses, ship changes
@@ -3901,7 +3904,8 @@ branch main`, or git's own message after the colon. A closed pull request reads 
 quarantine ref; the origin branch is kept`. A failed pin reads as in 0.5.3, `merged; marketplace bump failed (sha
 <sha>): …`, ending for a failed fetch `marketplace git fetch failed: <git's message>`, for a link
 `.claude-plugin/marketplace.json is not a regular file on the marketplace's origin/main`, and off `main` the same words
-as the note. The checks at the start of ship and their messages stay.
+as the note. The checks at the start of ship and their messages stay, with one more: `cannot ship: the marketplace
+checkout <path> is not the root of a git checkout`.
 
 **Rejected**, each probed on git 2.43:
 
@@ -3934,6 +3938,10 @@ as the note. The checks at the start of ship and their messages stay.
 | During a ship the user switches the marketplace checkout to another branch, or detaches it, before the pin's push | Nothing is pushed and no branch moves; the pin fails as not on `main`; exit 1; the `published.json` entry stays; once `main` is checked out, the next ship pins |
 | The same when nothing needs a pin, or during the pin's push | No branch moves; the note says it is not on `main`; exit 0 |
 | The marketplace is a partial clone (`blob:none` or `tree:0`), and `origin/main` gained a file whose content it lacks | The pin is pushed and changes `marketplace.json` alone; the checkout moves forward |
+| The user is off `main` when the pin starts, and back on it while the signing program waits | As the row on switching before the pin's push: no pin with settings of another branch goes out |
+| The marketplace's `main` was renamed or deleted on its origin, and the checkout still has the old `origin/main` | No `main` is made there; the pin fails with git's message; exit 1; the `published.json` entry stays |
+| The marketplace is a `tree:0` clone with `fetch.bundleURI` set | Nothing asks the bundle's server, and no `refs/bundles/*` appears |
+| `config.toml` names a subdirectory of the marketplace's repository | Ship stops at the start, before anything is pushed or merged; exit 1 |
 | `origin/main` of the marketplace adds a file that is ignored and present in the checkout | The user's file is unchanged; the note names it |
 | A local `<branch>` exists before the ship, checked out in a worktree or not | The fix ships; the branch, its worktree and that worktree's ignored files are unchanged |
 | The tests fail, or the push is refused | No local branch, no `published.json` entry; the quarantine ref stays; the next ship can ship it |
