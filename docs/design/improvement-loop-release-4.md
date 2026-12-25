@@ -7,6 +7,10 @@ with [an answer](#163-open-questions-of-revision-11), the answer holds. The main
 (D, P), the earlier decisions (O1 to O13) and the rules of earlier releases (R1 to R3); a section number without a link
 means a section there. "R4-1" in the later parts means the first release.
 
+**Names.** The three are Release 4.1 (repeats and counting), Release 4.2 (any git remote) and Release 4.3 (any repo).
+Where this file says the first, second or third release, it means these. "Release 4.1" is never section 4.1 of the main
+design.
+
 Parts: [the first release](#first-release-repeats-and-counting), [any repo](#release-4-any-repo) (the third),
 [any git remote](#follow-up-improve-ship-with-any-git-remote) (the second), [the split](#splitting-release-4) and
 [the questions and answers](#163-open-questions-of-revision-11).
