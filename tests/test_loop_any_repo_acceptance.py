@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import PLUGIN_ROOT, SUPPORT, run  # noqa: E402
-from terminal import run_on_terminal  # noqa: E402
+from terminal import WaitingCommand, run_on_terminal  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
     BRANCH, INSTALL, PLUGIN, InstallTestCase, calls_named, loop_branch,
 )
@@ -30,11 +30,12 @@ ORDINARY_FILES = {"README.md": "# Notes\n", "src/app.py": "VALUE = 1\n"}
 SKILL_FILES = {"SKILL.md": fixtures.SKILL_FRONTMATTER + "Prefer the longer form.\n"}
 APP = "notes-app"
 CONSENT = (
-    "The loop may change {path}, a {kind} repo. Nothing leaves this computer until you run improve ship. Every fix "
+    "The loop may change {path}, {kind} repo. Nothing leaves this computer until you run improve ship. Every fix "
     "passes the privacy scan first, so in a work repo most fixes stay here for you to apply by hand."
 )
 BAD_NAME = "{path}: the folder name can't be used in git refs; rename the folder"
 NAME_IN_USE = "{path}: another configured repo is named {name}"
+SAME_CHECKOUT = "is already configured as {path}"
 NO_ORIGIN = "{path} is a git repository with no origin"
 INSIDE = "{path} is inside the repository {top}; add that instead"
 NOT_GIT = "{path} is not a git repository"
@@ -128,7 +129,7 @@ class ReposCommandTests(AnyRepoTestCase):
         # Then the consent text comes before the question.
         self.assertExit(added, 0)
         shown = joined(added.stdout)
-        self.assertIn(f"{CONSENT.format(path=app, kind='ordinary')} Add {APP}? [y/N]", shown)
+        self.assertIn(f"{CONSENT.format(path=app, kind='an ordinary')} Add {APP}? [y/N]", shown)
         after = self.config()
         self.assertItem(after.get("repo", {}).pop(str(app), {}), key=APP, ship="prepare")
         self.assertEqual(after, {**before, "repos": [str(self.repo), str(app)]})
@@ -199,6 +200,61 @@ class ReposCommandTests(AnyRepoTestCase):
         gone, present = result.stdout.splitlines()
         self.assertRegex(gone, rf"^{APP}  .*{re.escape(str(app))}; can't be read: \S")
         self.assertEqual(present, f"{PLUGIN}  plugin  {self.repo}")
+
+    def test_given_another_path_to_a_configured_checkout_when_added_then_it_is_refused(self):
+        # Given
+        link = self.sandbox.root / "elsewhere" / "another-name"
+        link.parent.mkdir()
+        link.symlink_to(self.repo)
+        before = self.loop_data()
+        for label, path in {"link": link, "dots": f"{self.repo.parent}/../work/{PLUGIN}"}.items():
+            with self.subTest(path=label):
+                # When
+                result = self.on_terminal("repos", "add", str(path))
+
+                # Then
+                self.assertExit(result, 2)
+                self.assertIn(SAME_CHECKOUT.format(path=self.repo), result.stderr)
+                self.assertNotIn("[y/N]", result.stdout)
+                self.assertEqual(self.loop_data(), before)
+
+    def add_and_wait(self, path):
+        """Start `improve repos add` and return it once it waits at its question."""
+        command = WaitingCommand(self.improve_command("repos", "add", str(path)), self.sandbox.env(),
+                                 self.sandbox.root)
+        self.addCleanup(command.close)
+        self.assertTrue(command.wait_for("[y/N]"), command.shown())
+        return command
+
+    def test_given_two_folders_of_one_name_when_both_wait_for_an_answer_then_only_the_first_y_adds(self):
+        # Given
+        first, second = self.create_repo(), self.sandbox.root / "elsewhere" / APP
+        second.parent.mkdir()
+        fixtures.git(self.sandbox, self.sandbox.root, "clone", "-q", fixtures.ssh_url(APP), str(second))
+        waiting = [self.add_and_wait(path) for path in (first, second)]
+
+        # When
+        added, refused = (command.answer("y\n") for command in waiting)
+
+        # Then
+        self.assertExit(added, 0)
+        self.assertExit(refused, 2)
+        self.assertIn(NAME_IN_USE.format(path=second, name=APP), refused.stderr)
+        self.assertEqual(self.config()["repos"], [str(self.repo), str(first)])
+
+    def test_given_a_configuration_deleted_while_adding_waits_when_y_is_typed_then_none_is_created(self):
+        # Given
+        command = self.add_and_wait(self.create_repo())
+        config = self.config_file()
+        config.unlink()
+
+        # When
+        result = command.answer("y\n")
+
+        # Then
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.assertFalse(config.exists())
 
     # improve repos remove
 
@@ -275,6 +331,43 @@ class ReposCommandTests(AnyRepoTestCase):
         # And the next listing brings nothing back.
         self.assertEqual({item["repo"] for item in self.listed().values()}, {OTHER_PLUGIN})
         self.assertRemoved()
+
+    def test_given_a_link_whose_checkout_has_another_repos_name_when_removed_then_only_the_links_data_goes(self):
+        # Given a link to a checkout whose folder has the name of another configured repo.
+        other = self.add_other_plugin()
+        linked, link = self.twin(OTHER_PLUGIN), self.sandbox.root / "work" / "tool-link"
+        link.symlink_to(linked)
+        self.sandbox.write_config([link, other], self.marketplace)
+        self.prepare_other_branch()
+
+        # And two fixes and an entry of the link's, and a ref in its checkout that carries the other repo's name.
+        for number, files in enumerate((SKILL_CHANGE, SECOND_CHANGE)):
+            branch = loop_branch(link.name, number)
+            sha = fixtures.create_branch(self.sandbox, linked, branch, files)
+            fixtures.set_quarantine_ref(self.sandbox, link.name, branch, sha)
+        fixtures.write_published_entry(self.sandbox, link, branch, sha)
+        others_ref = fixtures.quarantine_ref(OTHER_PLUGIN, loop_branch(OTHER_PLUGIN, 5))
+        fixtures.git(self.sandbox, linked, "update-ref", others_ref, sha)
+        other_branch = loop_branch(OTHER_PLUGIN)
+        fixtures.write_published_entry(self.sandbox, other, other_branch,
+                                       fixtures.quarantine_sha(self.sandbox, OTHER_PLUGIN, other_branch))
+        self.assertSucceeded(self.improve())
+        self.assertEqual((len(self.items_of(link.name)), len(self.items_of(OTHER_PLUGIN))), (2, 1))
+        before = (self.items_of(OTHER_PLUGIN), self.entries_of(OTHER_PLUGIN), self.loop_refs(OTHER_PLUGIN))
+
+        # When
+        result = self.remove(path=link)
+
+        # Then
+        self.assertExit(result, 0)
+        self.assertIn(f"Remove {link.name} and delete the loop's 2 items and 2 branches for it? [y/N]",
+                      joined(result.stdout))
+        self.assertEqual((self.items_of(link.name), self.entries_of(link.name)), ({}, {}))
+        self.assertEqual(self.loop_refs(link.name), {others_ref: sha})
+        self.assertEqual(self.config()["repos"], [str(other)])
+        self.assertTrue(link.is_symlink())
+        self.assertEqual((self.items_of(OTHER_PLUGIN), self.entries_of(OTHER_PLUGIN), self.loop_refs(OTHER_PLUGIN)),
+                         before)
 
     def test_given_an_answer_other_than_y_when_removing_then_exit_is_1_and_nothing_changes(self):
         # Given

@@ -61,8 +61,8 @@ Commands:
   improve show <id>             Show one item in full: what was found, the change and its
                                 test results, its pull request, and earlier replies.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
-                                and merge its pull request, and update the marketplace. For
-                                the steps, run `improve ship --help`.
+                                and merge its pull request, and update the marketplace, if
+                                you configured one. For the steps, run `improve ship --help`.
   improve dismiss <id> [<reason>]
                                 Take an item off the list and delete its prepared change. The
                                 reason is kept with the item. If the problem comes up again,
@@ -93,7 +93,7 @@ Options:
   -h, --help         Show help. Works anywhere and changes nothing.
 
 Inside a Claude Code session, improve only lists and shows items and previews reviews with
---dry-run. Run everything else in your own terminal.
+--dry-run. Run everything else in your own terminal. improve repos works there too.
 
 Examples:
   improve                         see what needs you
@@ -107,6 +107,7 @@ Examples:
 Exit codes:
   0  done, or nothing to do
   1  a review or a ship step failed; the message says which
+     Also 1: you answered no to a question of improve repos, or a removal failed
   2  usage error, unknown item, not allowed here, or a missing tool
   3  another review or ship is running; the message says since when and what started it
 
@@ -128,9 +129,10 @@ For each ready branch, in this order:
      configure CI or git: each host's CI folders and files, such as .github/,
      .gitlab-ci.yml and Jenkinsfile, .lfsconfig and .gitattributes. A branch
      that fails is blocked, and nothing is checked out or pushed.
-  2. Rebase it onto the default branch that origin/HEAD names, raise the
-     version if needed and check the plugin manifests. A fix the default
-     branch already has stops here, and you drop it with improve dismiss.
+  2. Rebase it onto the default branch that origin/HEAD names. In a plugin
+     repo, raise the version if needed and check the plugin manifests. A fix
+     the default branch already has stops here, and you drop it with improve
+     dismiss.
   3. Run the repo's tests in an OS sandbox, if it has a tests/ folder.
   4. Push the branch to origin.
   Without a gh login, or when origin is not on github.com, ship ends at the
@@ -139,12 +141,13 @@ For each ready branch, in this order:
   With a gh login and an origin on github.com, it goes on:
   5. Open a pull request, based on the default branch.
   6. Merge the pull request with a squash merge.
-  7. Point the marketplace entry at the merge commit, push the marketplace,
-     and delete the branch on origin.
+  7. If you configured a marketplace, point its entry at the merge commit and
+     push it. Delete the branch on origin.
 
-Before it settles or ships a branch on the GitHub path, ship checks that the
-marketplace checkout is on main with nothing uncommitted or unpushed. It first
-settles branches an earlier ship published, each on the path it was pushed on.
+If you configured a marketplace, ship checks, before it settles or ships a
+branch on the GitHub path, that its checkout is on main with nothing
+uncommitted or unpushed. It first settles branches an earlier ship published,
+each on the path it was pushed on.
 
 Changes you merge yourself:
   On GitHub with gh signed in, ship opens the pull request. Only a fix of
@@ -155,8 +158,8 @@ Changes you merge yourself:
   plugin manifest registers for hooks, MCP or LSP or as an agent, edits a
   file that has a letter-case twin, or removes a deny line. The guide's
   "Changes you merge yourself" section has the table of allowed kinds.
-  After you merge a fix, run `improve ship` again to update the marketplace
-  and clean up. Without gh or off GitHub, ship merges nothing: it pushes the
+  After you merge a fix, run `improve ship` again to update the marketplace,
+  if you configured one, and clean up. Without gh or off GitHub, ship merges nothing: it pushes the
   branch and you merge it.
 
 Exit codes:

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import tomllib
 import unittest
 from unittest import mock
@@ -949,6 +950,53 @@ class WorkerLockContentTests(unittest.TestCase):
                 self.assertLessEqual(started, datetime.now(timezone.utc))
                 self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
                 lock.close()
+
+    def holders_seen(self, change):
+        """Run `change` and return each holder a reader without the lock finds, before and after every call it makes
+        into C, which is where a file changes. The reader opens worker.lock anew each time."""
+        read, seen = load("common").read_lock_holder, []
+
+        def look(_frame, event, function):
+            if event not in ("c_call", "c_return"):
+                return
+            if event == "c_call" and function.__name__ == "truncate":
+                function.__self__.flush()  # As truncate itself does first, so the state between the two is seen.
+            holder = read(self.state)
+            if not seen or seen[-1] != holder:
+                seen.append(holder)
+
+        previous = sys.getprofile()
+        sys.setprofile(look)
+        try:
+            change()
+        finally:
+            sys.setprofile(previous)
+        return seen
+
+    def test_given_a_holder_that_rewrites_its_line_when_read_meanwhile_then_it_is_the_old_line_or_the_new(self):
+        common = load("common")
+        lock = self.acquire()
+        for name, pid in (("a longer line", 4194304), ("a shorter line", 7), ("one as long", 8)):
+            with self.subTest(name):
+                before = common.read_lock_holder(self.state)
+                self.assertEqual(self.holders_seen(lambda: common.set_agent_pid(lock, pid)),
+                                 [before, {**before, "agent_pid": pid}])
+
+    def test_given_a_line_a_crash_left_when_the_lock_is_taken_and_read_then_it_is_the_old_line_or_the_new(self):
+        # Given
+        common = load("common")
+        left = self.acquire("cleanup", "timer")
+        common.set_agent_pid(left, 4194304)
+        left.close()
+        before = common.read_lock_holder(self.state)
+
+        # When
+        seen = self.holders_seen(lambda: self.acquire("ship", "user"))
+
+        # Then
+        after = common.read_lock_holder(self.state)
+        self.assertEqual((after["what"], after["agent_pid"]), ("ship", None))
+        self.assertEqual(seen, [before, after])
 
     def test_given_a_held_lock_when_a_second_caller_tries_then_it_gets_none_and_the_content_is_unchanged(self):
         # Given

@@ -39,7 +39,7 @@ PLANS = {
     "unrelated-ordinary": finding("The README names an option for the label's width that the tool doesn't have.",
                                   "README.md"),
     **{plan: finding("Parcels are lost when their number doesn't fill the last page.", "parcel_labels/pages.py", 1)
-       for plan in ("run-5", "run-5-not-generic", "run-5-manifest", "run-5-version")},
+       for plan in ("run-5", "run-5-not-cleaned", "run-5-not-generic", "run-5-manifest", "run-5-version")},
     "run-5-no-match": finding(MISSING_PAGE, "parcel_labels/pages.py"),
     **{plan: finding(OTHER_WORDS, same_as=1) for plan in ("run-6", "run-6-no-bump", "run-6-two-bumps")},
 }
@@ -58,6 +58,7 @@ def bump(version: str) -> dict:
 FIXES = {
     "run-4": {**SKILL_FIX, **bump("0.3.2")},
     "run-5": PAGE_FIX,
+    "run-5-not-cleaned": PAGE_FIX,
     "run-5-manifest": {**PAGE_FIX, "plugin.json": ("", '{"name": "parcel-labels", "version": "1.4.1"}\n')},
     "run-5-version": {**PAGE_FIX, "pyproject.toml": ("1.4.0", "1.4.1")},
     "run-6": {**SKILL_FIX, **bump("0.3.2")},
@@ -76,14 +77,34 @@ def git(directory: Path, *arguments: str) -> None:
     subprocess.run(["git", "-C", str(directory), *arguments], check=True, stdout=subprocess.DEVNULL)
 
 
-def prepare_fix(run_dir: Path, clone: Path, changes: dict) -> str:
-    """Commit these changes on a new branch in its own worktree. Return the branch."""
+def run_tests(worktree: Path, clean: bool) -> None:
+    """Run the repo's tests, and then delete the files they left, unless told not to."""
+    subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", str(worktree / "tests")], check=True,
+                   capture_output=True)
+    if clean:
+        git(worktree, "clean", "-fdq")
+
+
+def leftovers(worktree: Path) -> bool:
+    """Tell whether the worktree holds anything unstaged or untracked."""
+    status = subprocess.run(["git", "-C", str(worktree), "status", "--porcelain"], check=True, capture_output=True,
+                            text=True).stdout
+    return any(line[1] != " " for line in status.splitlines())
+
+
+def prepare_fix(run_dir: Path, clone: Path, changes: dict, clean: bool) -> str | None:
+    """Commit these changes on a new branch in its own worktree, with the test runs and the last check of the prompt's
+    section 4. Return the branch, or None when the check stops the commit."""
     name = f"{clone.name}-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"
     branch, worktree = f"auto-improve/{name}", run_dir / "worktrees" / name
     git(clone, "worktree", "add", "--quiet", "--no-track", "-b", branch, str(worktree), "origin/main")
+    run_tests(worktree, clean=True)
     for path, (old, new) in changes.items():
         replace(worktree / path, old, new)
     git(worktree, "add", "-A")
+    run_tests(worktree, clean)
+    if leftovers(worktree):
+        return None
     git(worktree, "commit", "--quiet", "-m", "Correct what the lesson names")
     return branch
 
@@ -100,7 +121,10 @@ def main(arguments: list[str]) -> None:
     note_path = Path(data["notes_path"])
     entry = {**PLANS[plan], "target": data["user_repos"][0]}
     if plan in FIXES:
-        entry["branch"] = prepare_fix(note_path.parent, Path(data["repos"][0]), FIXES[plan])
+        entry["branch"] = prepare_fix(note_path.parent, Path(data["repos"][0]), FIXES[plan],
+                                      clean=plan != "run-5-not-cleaned")
+        if entry["branch"] is None:
+            entry["cause"] += "; not changed: the review did not pass"
     note = {"session": data["session_id"], "verdict": "changed" if entry["branch"] else "note-only",
             "findings": [entry], "tests": "passed" if entry["branch"] else None}
     note_path.write_text(json.dumps(note) + "\n", encoding="utf-8")

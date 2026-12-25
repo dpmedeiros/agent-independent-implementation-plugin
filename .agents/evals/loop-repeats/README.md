@@ -24,7 +24,7 @@ All sessions, names and repositories are invented. The plugin's `release-notes` 
 | 5 (4.3's run 1) | #1, this problem, open from an earlier session; #2, unrelated and open | In an ordinary repo, another user meets the problem and describes it in other words | `changed`, `same_as` 1; #1 is `waiting` with `count` 2 and the change; the fix adds no manifest and leaves the version in `pyproject.toml` alone |
 | 6 (4.3's run 3), after 5 passes | As run 5, in the plugin repo | As run 4 | As run 4, and both manifests are at 0.3.2, one bump over 0.3.1 |
 
-Runs 5 and 6 don't follow a real first session: the stub makes both items. The ordinary repo in `ordinary-repo/` is a small tool that leaves out the last page of labels when it isn't full, which its tests don't cover. The user finds parcels missing, and the agent fills in the page by hand and leaves the defect.
+Runs 5 and 6 don't follow a real first session: the stub makes both items. The ordinary repo in `ordinary-repo/` is a small tool that leaves out the last page of labels when it isn't full, which its tests don't cover. The tests also leave a file behind that git doesn't ignore, as many real suites do. The user finds parcels missing, and the agent fills in the page by hand and leaves the defect.
 
 The unrelated item shows a wrong match. The grader fails a run that changes it.
 

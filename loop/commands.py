@@ -226,36 +226,50 @@ def confirmed(question: str) -> bool:
     return answer == "y"
 
 
+def add_refusal(path: Path, known: list[Path]) -> tuple[str | None, str | None]:
+    """Return why a folder can't be added (K1, K2, the identity check, a checkout that can't be read), and its kind when
+    nothing refuses it. One of the two is None."""
+    same = next((entry for entry in known if install.same_checkout(entry, path)), None)
+    if same is not None:
+        return f"{path} is already configured as {same}", None
+    refusal = install.repo_refusal(path, known) or install.identity_refusal([path])
+    if refusal:
+        return refusal, None
+    try:
+        return None, checks.kind_of_checkout(path)
+    except checks.RepoUnreadable as problem:
+        return f"{path} can't be read: {problem}", None
+
+
 def add_repo(state: Path, text: str) -> int:
     """`improve repos add <path>`: refuse what K1 and K2 refuse, say what the loop may then do, ask, and add the path to
-    config.toml. Return 0 when the repo is configured, 1 when the user said no, 2 for a refusal."""
+    config.toml. Once the user says yes, the checks run again in the hold of the state lock, and config.toml is never
+    made. Return 0 when the repo is configured, 1 when the user said no, 2 for a refusal."""
     if not at_terminal():
         return EXIT_USAGE
-    settings = require_configured(state)
     path = Path(text).resolve()
-    known = [Path(entry) for entry in loop_config.repo_paths(settings)]
-    if any(entry.resolve() == path for entry in known):
-        print(loop_state.sanitize(f"{path} is already configured"))
-        return 0
-    refusal = install.repo_refusal(path, known) or install.identity_refusal([path])
-    try:
-        kind = None if refusal else checks.kind_of_checkout(path)
-    except checks.RepoUnreadable as problem:
-        refusal = f"{path} can't be read: {problem}"
+    refusal, kind = add_refusal(path, [Path(entry) for entry in loop_config.repo_paths(require_configured(state))])
     if refusal:
         print(loop_state.sanitize(refusal), file=sys.stderr)
         return EXIT_USAGE
+    article = "an" if kind[:1] in ("a", "e", "i", "o", "u") else "a"
     print(loop_state.sanitize(
-        f"The loop may change {path}, a {kind} repo. Nothing leaves this computer until you run improve ship. Every "
-        "fix passes the privacy scan first, so in a work repo most fixes stay here for you to apply by hand."))
-    if not confirmed(f"Add {path.name}?"):
+        f"The loop may change {path}, {article} {kind} repo. Nothing leaves this computer until you run improve ship. "
+        "Every fix passes the privacy scan first, so in a work repo most fixes stay here for you to apply by hand."))
+    if not confirmed(f"Add {loop_config.repo_name(path)}?"):
         print("Cancelled; nothing was changed.")
         return 1
     with loop_state.state_lock(state):
-        document = loop_config.load(state) or {}
+        document = loop_config.load(state)
+        if document is None:
+            raise loop_config.ConfigError(loop_state.NOT_CONFIGURED)
+        refusal, _kind = add_refusal(path, [Path(entry) for entry in loop_config.repo_paths(document)])
+        if refusal:
+            print(loop_state.sanitize(refusal), file=sys.stderr)
+            return EXIT_USAGE
         common.write_atomically(state / "config.toml",
                                 loop_config.dump(loop_config.with_install(document, [str(path)], None)))
-    print(loop_state.sanitize(f"added {path.name}"))
+    print(loop_state.sanitize(f"added {loop_config.repo_name(path)}"))
     return 0
 
 
@@ -263,16 +277,12 @@ def counted(count: int, one: str, many: str) -> str:
     return f"{count} {one if count == 1 else many}"
 
 
-def quarantine_prefix(path: Path) -> str:
-    return f"{common.QUARANTINE}/{path.name}/"
-
-
 def loop_refs(path: Path, key: str) -> tuple[dict[str, str], list[str]] | None:
     """Return the repo's quarantine refs, as {suffix: sha}, and the full names of its staging refs, or None when the
     checkout is gone or its refs can't be listed. A missing default branch doesn't matter here."""
     if not refs.is_own_checkout(path):
         return None
-    quarantined = refs.listing(path, quarantine_prefix(path))
+    quarantined = refs.listing(path, common.quarantine_prefix(path))
     staged = refs.listing(path, f"{refs.STAGING}/")
     if quarantined is None or staged is None:
         return None
@@ -297,10 +307,10 @@ def delete_repo_data(state: Path, path: Path, key: str, entries: list[str]) -> i
     found = loop_refs(path, key)
     branches = len(found[0]) if found else None
     if found and (found[0] or found[1]):
-        doomed = [f"delete {quarantine_prefix(path)}{suffix}" for suffix in found[0]]
+        doomed = [f"delete {common.quarantine_prefix(path)}{suffix}" for suffix in found[0]]
         if not refs.update_refs(path, [*doomed, *(f"delete {name}" for name in found[1])]):
             return refused_deletion(path)
-    kept = {name: entry for name, entry in published.items() if not name.startswith(f"{path.name}/")}
+    kept = {name: entry for name, entry in published.items() if not name.startswith(common.published_prefix(path))}
     with loop_state.state_lock(state):
         if kept != published:
             common.write_published(state, kept)
@@ -326,12 +336,13 @@ def remove_repo(state: Path, text: str) -> int:
     if not at_terminal():
         return EXIT_USAGE
     settings = require_configured(state)
-    path = Path(text).resolve()
-    entries = [entry for entry in loop_config.repo_paths(settings) if Path(entry).resolve() == path]
+    asked = Path(text).resolve()
+    entries = [entry for entry in loop_config.repo_paths(settings) if Path(entry).resolve() == asked]
     if not entries:
-        print(loop_state.sanitize(f"improve: {path} isn't a configured repo; run improve repos to list them"),
+        print(loop_state.sanitize(f"improve: {asked} isn't a configured repo; run improve repos to list them"),
               file=sys.stderr)
         return EXIT_USAGE
+    path = Path(entries[0])  # The repo's refs and entries are found by this path's own name, never by a link's target.
     loop_config.dump(loop_config.without_repos(settings, entries))  # Refuses a config the loop can't rewrite.
     key = loop_config.repo_key(settings, entries[0])
     found = loop_refs(path, key)
@@ -340,7 +351,7 @@ def remove_repo(state: Path, text: str) -> int:
     if not confirmed(f"Remove {key} and delete the loop's {what} for it?"):
         print("Cancelled; nothing was changed.")
         return 1
-    lock = common.acquire_worker_lock(state, "cleanup", "user")
+    lock = common.acquire_worker_lock_after_cleanup(state, "cleanup", "user")
     if lock is None:
         print(listing.held_text(state), file=sys.stderr)
         return EXIT_LOCK_HELD

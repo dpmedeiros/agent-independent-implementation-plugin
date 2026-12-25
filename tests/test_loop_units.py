@@ -3268,6 +3268,38 @@ class RepoNameTests(InstallerTestCase):
         self.assertIsNone(self.refusal([self.checkout("widget"), self.checkout("gadget")]))
 
 
+class ConfiguredRepoTests(InstallerTestCase):
+    """A repo the installer is given is checked each time, whether config.toml names it already or not."""
+
+    def test_given_a_repo_that_is_gone_or_has_no_origin_when_installed_again_then_it_is_refused(self):
+        for name in ("no-origin", "gone"):
+            for configured in (False, True):
+                with self.subTest(repo=name, configured=configured):
+                    # Given
+                    install, config = load("install"), load("config")
+                    repo = self.checkout(name, parent=f"work-{configured}")
+                    path = self.root / ".local" / "state" / "improvement-loop" / "config.toml"
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(config.dump(config.with_install({}, [str(repo)] if configured else [], None)),
+                                    encoding="utf-8")
+                    if name == "gone":
+                        repo.rename(repo.with_name("moved"))
+                    else:
+                        git(repo, "remote", "remove", "origin")
+                    before, errors = path.read_bytes(), io.StringIO()
+
+                    # When
+                    with mock.patch.object(install, "missing_requirements", return_value=[]), \
+                            mock.patch.dict(os.environ, {"IMPROVEMENT_LOOP_ALLOW_TEMP_STATE": "1"}), \
+                            contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
+                        code = install.main(["--repos", str(repo), "--marketplace", str(self.marketplace), "--yes"])
+
+                    # Then
+                    self.assertEqual(code, 1, errors.getvalue())
+                    self.assertIn(str(repo), errors.getvalue())
+                    self.assertEqual(path.read_bytes(), before)
+
+
 class InstallerErrorTextTests(InstallerTestCase):
     """An error the installer prints holds no control character of a path or of a command's output."""
 

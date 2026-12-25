@@ -119,7 +119,7 @@ def read_repo(repo: Repo) -> dict[str, QuarantinedRef] | None:
     base = checkout_base(repo.path) if common.is_directory(repo.path) else None
     if base is None:
         return None
-    present = listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/")
+    present = listing(repo.path, common.quarantine_prefix(repo.path))
     if present is None:
         return None
     present = {suffix: sha for suffix, sha in present.items() if is_plain_text(suffix)}
@@ -148,9 +148,11 @@ def commit_date(repo_path: Path, sha: str) -> str | None:
 def update_refs(repo_path: Path, commands: list[str]) -> bool:
     """Apply `create`, `update` and `delete` commands in one `git update-ref --stdin` transaction. Return whether it
     succeeded; a transaction that fails leaves every ref as it was. A name read by `listing` is written back byte for
-    byte."""
+    byte. A `delete` removes the ref itself and never what a symbolic ref points to."""
     if not commands:
         return True
+    commands = [line for command in commands for line in (["option no-deref", command] if command.startswith("delete ")
+                                                          else [command])]
     result = subprocess.run(
         ["git", "-C", str(repo_path), *common.HARDENING, "update-ref", "--stdin"],
         input="".join(f"{line}\n" for line in commands).encode("utf-8", errors="surrogateescape"),

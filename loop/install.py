@@ -177,20 +177,39 @@ def resolve_targets(options: argparse.Namespace, configured: str | None = None) 
     return repos, Path(marketplace).resolve() if marketplace else None
 
 
-def repo_refusal(path: Path, others: list[Path]) -> str | None:
-    """Return why a folder can't be a configured repo, or None (K1, K2). `others` are the repos already configured or
-    taken: no two names may differ only in letter case. The folder is a git checkout with its own `.git` and an
-    origin."""
-    name = path.name
+def same_checkout(first: Path, second: Path) -> bool:
+    """Tell whether two paths lead to one folder."""
+    return first.resolve() == second.resolve()
+
+
+def name_refusal(path: Path, others: list[Path]) -> str | None:
+    """Return why a folder's name can't be a configured repo's (K1), or None. `others` are the repos already configured
+    or taken. A repo's name is its folder's name, so no two may differ only in letter case, and no two may be one
+    checkout, however a link spells its path."""
+    name = loop_config.repo_name(path)
     if REPO_NAME.fullmatch(name) is None or ".." in name or name.endswith(".lock"):
         return f"{path}: the folder name can't be used in git refs; rename the folder"
-    twin = next((other for other in others if other != path and other.name.lower() == name.lower()), None)
+    same = next((other for other in others if other != path and same_checkout(other, path)), None)
+    if same is not None:
+        return f"{path} is already configured as {same}"
+    twin = next((other for other in others if other != path and loop_config.repo_name(other).lower() == name.lower()),
+                None)
     if twin is not None:
-        return f"{path}: another configured repo is named {twin.name}"
+        return f"{path}: another configured repo is named {loop_config.repo_name(twin)}"
+    return None
+
+
+def checkout_refusal(path: Path) -> str | None:
+    """Return why a folder isn't a checkout the loop can use (K2), or None. It needs its own `.git` and an origin."""
     if not common.is_checkout(path):
-        top = common.git_output(path, "rev-parse", "--show-toplevel") if path.is_dir() else None
+        top = common.git_output(path, "rev-parse", "--show-toplevel") if common.is_directory(path) else None
         return f"{path} is inside the repository {top}; add that instead" if top else f"{path} is not a git repository"
     return None if origin_url(path) else f"{path} is a git repository with no origin"
+
+
+def repo_refusal(path: Path, others: list[Path]) -> str | None:
+    """Return why a folder can't be added as a repo, or None: K1's refusals, then K2's."""
+    return name_refusal(path, others) or checkout_refusal(path)
 
 
 def identity_refusal(checkouts: list[Path]) -> str | None:
@@ -204,16 +223,18 @@ def identity_refusal(checkouts: list[Path]) -> str | None:
 
 
 def validate(repos: list[Path], marketplace: Path | None, configured: list[Path]) -> None:
-    """Refuse a new repo that repo_refusal refuses, and check the marketplace when there is one. A configured repo isn't
-    checked again: it was valid when it was installed."""
+    """Refuse a new repo whose name K1 refuses, and a repo, new or configured, that K2 refuses. Check the marketplace
+    when there is one, and every git identity."""
     taken = list(configured)
     for repo in repos:
-        if repo in configured:
-            continue
-        problem = repo_refusal(repo, taken)
+        if repo not in configured:
+            problem = name_refusal(repo, taken)
+            if problem:
+                raise InstallError(problem)
+            taken.append(repo)
+        problem = checkout_refusal(repo)
         if problem:
             raise InstallError(problem)
-        taken.append(repo)
     if marketplace is not None:
         if not origin_url(marketplace):
             raise InstallError(f"not a git checkout with an origin: {marketplace}")

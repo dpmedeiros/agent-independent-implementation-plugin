@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tomllib
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -39,11 +40,28 @@ class ReposTestCase(ItemsTestCase):
         self.assertNotIn("unknown argument", result.stderr)
         return result
 
+    def add(self, repo, typed="n\n"):
+        command = [sys.executable, str(PLUGIN_ROOT / IMPROVE), "repos", "add", str(repo)]
+        return run_on_terminal(command, self.sandbox.env(), self.sandbox.root, typed)
+
     def settings(self):
         return tomllib.loads((self.sandbox.state / "config.toml").read_text(encoding="utf-8"))
 
     def configured(self):
         return [Path(path) for path in self.settings()["repos"]]
+
+
+class ReposAddTests(ReposTestCase):
+    """K4."""
+
+    def test_given_a_repo_of_each_kind_when_added_then_the_article_fits_the_kind(self):
+        cases = {"an ordinary repo": {"README.md": "Notes.\n"}, "a skill repo": SKILL_FILE,
+                 "a plugin repo": fixtures.manifests("sample", "1.0.0")}
+        for number, (words, files) in enumerate(cases.items()):
+            with self.subTest(words):
+                repo = fixtures.create_checkout(self.sandbox, f"new-{number}", files)
+                result = self.add(repo)
+                self.assertIn(f"The loop may change {repo}, {words}. ", " ".join(result.stdout.split()), result.stderr)
 
 
 class ReposListTests(ReposTestCase):
@@ -115,6 +133,89 @@ class ReposRemoveTests(ReposTestCase):
         self.assertEqual((settings["repos"], list(settings["repo"])), ([str(other)], [str(other)]))
         self.assertEqual((settings["marketplace"], settings["model"]), (str(self.marketplace), "a-model"))
 
+    def refs_of(self, repo):
+        listing = fixtures.git(self.sandbox, repo, "for-each-ref", "--format=%(refname)")
+        return set(listing.split("\n")) - {""}
+
+    def test_given_a_linked_worktree_whose_name_begins_alike_when_a_repo_is_removed_then_what_is_its_own_stays(self):
+        """A checkout and its worktree share their refs, so only the name in a ref tells whose it is."""
+        # Given
+        other = self.repo.with_name(f"{PLUGIN}-two")
+        fixtures.git(self.sandbox, self.repo, "worktree", "add", "-q", "--detach", str(other))
+        self.sandbox.write_config([self.repo, other], self.marketplace)
+        sha = fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH)
+        staged = {repo.name: {f"{fixtures.INCOMING}/{run}/{repo.name}/{suffix}" for run, suffix in
+                              (("run-1", "fix"), (PLUGIN, "fix"), ("run-2", PLUGIN), ("run-3", f"{PLUGIN}/fix"))}
+                  for repo in (self.repo, other)}
+        others = {f"{fixtures.QUARANTINE}/{other.name}/fix", *staged[other.name]}
+        for ref in others | staged[PLUGIN]:
+            fixtures.git(self.sandbox, self.repo, "update-ref", ref, sha)
+        for repo in (self.repo, other):
+            fixtures.write_published_entry(self.sandbox, repo, "auto-improve/pushed", "a" * 40)
+        self.seed()
+        self.seed(other.name)
+        before = self.refs_of(self.repo)
+        kept_items = {number: item for number, item in self.items().items() if item["repo"] == other.name}
+
+        # When
+        result = self.remove(self.repo)
+
+        # Then
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        own = {fixtures.quarantine_ref(PLUGIN, BRANCH), *staged[PLUGIN]}
+        self.assertEqual(self.refs_of(self.repo), before - own)
+        self.assertEqual(self.items(), kept_items)
+        self.assertEqual(list(fixtures.read_published(self.sandbox)), [f"{other.name}/auto-improve/pushed"])
+        self.assertEqual(self.configured(), [other])
+
+    def test_given_a_symbolic_ref_among_the_loops_when_removed_then_the_branch_it_names_stays(self):
+        # Given
+        for number, ref in enumerate((f"{fixtures.QUARANTINE}/{PLUGIN}/linked",
+                                      f"{fixtures.INCOMING}/run-1/{PLUGIN}/linked")):
+            fixtures.git(self.sandbox, self.repo, "branch", f"topic-{number}", "HEAD")
+            fixtures.git(self.sandbox, self.repo, "symbolic-ref", ref, f"refs/heads/topic-{number}")
+
+        # When
+        result = self.remove(self.repo)
+
+        # Then
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        left = self.refs_of(self.repo)
+        self.assertLessEqual({"refs/heads/topic-0", "refs/heads/topic-1"}, left)
+        self.assertEqual([ref for ref in left if "improvement-loop" in ref], [])
+
+    def test_given_a_damaged_git_folder_inside_another_repository_when_removed_then_that_ones_refs_stay(self):
+        # Given a checkout whose .git git doesn't take for one, so that git reads the repository above it
+        inner = self.repo / "inner"
+        (inner / ".git").mkdir(parents=True)
+        self.sandbox.write_config([self.repo, inner], self.marketplace)
+        fixtures.git(self.sandbox, self.repo, "update-ref", f"{fixtures.QUARANTINE}/inner/fix", "HEAD")
+        before = self.refs_of(self.repo)
+
+        # When
+        result = self.remove(inner)
+
+        # Then
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"; couldn't delete its branches in {inner}", result.stdout)
+        self.assertEqual((self.refs_of(self.repo), self.configured()), (before, [self.repo]))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads every folder")
+    def test_given_a_checkout_under_a_folder_that_cannot_be_read_when_removed_then_the_line_says_so(self):
+        # Given
+        folder = self.repo.parent
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o755)
+
+        # When
+        result = self.remove(self.repo)
+
+        # Then
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, rf"(?m)^removed {PLUGIN}; deleted 1 items?; couldn't delete its branches in "
+                                        rf"{self.repo}$")
+        self.assertEqual((self.items(), self.configured()), ({}, []))
+
     def test_given_no_default_branch_when_removed_then_its_branches_are_counted_and_deleted(self):
         # Given a checkout whose refs can be listed and whose default branch is missing
         fixtures.git(self.sandbox, self.repo, "update-ref", "-d", "refs/remotes/origin/main")
@@ -158,6 +259,26 @@ class ReposRemoveTests(ReposTestCase):
         lock.parent.mkdir(parents=True, exist_ok=True)
         lock.touch()
         self.assertStopsThenFinishes(lock.unlink)
+
+
+class DismissedRefTests(ReposTestCase):
+    """K5: a dismissed fix loses its own ref, and never what a symbolic ref points to."""
+
+    def test_given_a_symbolic_quarantine_ref_when_its_item_is_dismissed_then_the_branch_it_names_stays(self):
+        # Given
+        self.prepared_branch()
+        ref, sha = fixtures.quarantine_ref(PLUGIN, BRANCH), fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH)
+        fixtures.git(self.sandbox, self.repo, "branch", "topic", sha)
+        fixtures.git(self.sandbox, self.repo, "symbolic-ref", ref, "refs/heads/topic")
+        number = self.only_listed_item()["id"]
+
+        # When
+        self.dismiss(number)
+        self.listed()
+
+        # Then
+        self.assertEqual(self.quarantined(), {})
+        self.assertEqual(fixtures.ref_sha(self.sandbox, self.repo, "refs/heads/topic"), sha)
 
 
 class PrepareByKindTests(unittest.TestCase):
@@ -211,6 +332,88 @@ class PrepareByKindTests(unittest.TestCase):
         write_manifests(repo, None, None)
         commit_all(repo, "Fix")
         self.assertIn("refused: manifest check failed: ", self.prepared(repo))
+
+    def test_given_an_ordinary_repo_whose_fix_links_a_manifests_name_when_shipped_then_no_manifest_check_runs(self):
+        # Given
+        repo, improve = self.make_repo("linked", {"README.md": "Base.\n"}), load("improve")
+        (repo / "plugin.json").symlink_to("README.md")
+        commit_all(repo, "Fix")
+        git(repo, "update-ref", fixtures.quarantine_ref(repo.name, self.BRANCH), "HEAD")
+
+        # When
+        with mock.patch.object(improve, "takes_github_path", return_value=False), \
+                mock.patch.object(improve, "push_ready", return_value="pushed"):
+            try:
+                outcome = improve.ship_ready(repo, self.BRANCH, None)
+            except load("checks").ShipFailure as refused:
+                outcome = f"refused: {refused}"
+
+        # Then
+        self.assertEqual(outcome, "pushed")
+        self.assertEqual(self.prepared(repo), self.read(repo, "rev-parse", "HEAD"))
+
+    def test_given_an_ordinary_repo_with_a_conflict_in_a_manifests_name_when_prepared_then_it_is_like_any_other(self):
+        # Given a base that drops a file the fix changes, and so holds no manifest
+        repo = self.make_repo("conflict", {"README.md": "Base.\n", **fixtures.manifests("sample", "1.0.0")})
+        git(repo, "checkout", "-q", "-b", "fix")
+        write_manifests(repo, "1.0.1", "1.0.1")
+        commit_all(repo, "Fix")
+        git(repo, "checkout", "-q", "main")
+        write_manifests(repo, None, None)
+        commit_all(repo, "No plugin any more")
+        git(repo, "push", "-q", "origin", "main")
+        git(repo, "checkout", "-q", "fix")
+
+        # When / Then
+        self.assertRegex(self.prepared(repo), r"^refused: rebase onto origin/main failed "
+                                              r"\(conflicts: .*plugin\.json.*\); rebase aborted: ")
+
+
+class RefHelperTests(unittest.TestCase):
+    """K5: whose refs a folder's are, and what deleting one reaches."""
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        self.repo = self.make_repo(self.root / "outer")
+
+    def make_repo(self, path):
+        path.mkdir()
+        git(path, "init", "-q", "-b", "main")
+        commit_all(path, "Base")
+        return path
+
+    def refs(self):
+        return subprocess.run(["git", "-C", str(self.repo), "for-each-ref", "--format=%(refname)"], check=True,
+                              capture_output=True, text=True, timeout=30).stdout.split()
+
+    def test_given_a_folder_when_asked_whether_it_is_a_checkout_of_its_own_then_git_has_to_read_it_as_one(self):
+        worktree, link = self.root / "worktree", self.root / "link"
+        git(self.repo, "worktree", "add", "-q", "--detach", str(worktree))
+        link.symlink_to(self.repo)
+        own = {"a checkout": self.repo, "one inside another": self.make_repo(self.repo / "inner"),
+               "a linked worktree": worktree, "one reached through a link": link}
+        damaged = self.make_repo(self.repo / "damaged")
+        (damaged / ".git" / "HEAD").unlink()
+        (self.repo / "folder").mkdir()
+        others = {"a damaged one": damaged, "a folder in a checkout": self.repo / "folder",
+                  "nothing": self.root / "none"}
+        for expected, folders in ((True, own), (False, others)):
+            for name, folder in folders.items():
+                with self.subTest(name):
+                    self.assertIs(load("refs").is_own_checkout(folder), expected)
+
+    def test_given_a_symbolic_staging_ref_when_staging_is_deleted_then_the_branch_it_names_stays(self):
+        git(self.repo, "branch", "topic")
+        git(self.repo, "symbolic-ref", f"{fixtures.INCOMING}/run-1/outer/fix", "refs/heads/topic")
+        load("refs").delete_staging(self.repo, "run-1")
+        self.assertEqual(self.refs(), ["refs/heads/main", "refs/heads/topic"])
+
+    def test_given_a_symbolic_quarantine_ref_when_a_shipped_fix_is_cleaned_up_then_the_branch_it_names_stays(self):
+        git(self.repo, "branch", "topic")
+        git(self.repo, "symbolic-ref", f"{fixtures.QUARANTINE}/outer/fix", "refs/heads/topic")
+        self.assertIsNone(load("improve").clean_up(self.repo, "auto-improve/fix"))
+        self.assertEqual(self.refs(), ["refs/heads/main", "refs/heads/topic"])
 
 
 if __name__ == "__main__":

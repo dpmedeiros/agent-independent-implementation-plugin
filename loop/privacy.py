@@ -1,6 +1,7 @@
 """The privacy scan and the manual-merge rules that gate `improve ship`."""
 
 from collections.abc import Callable
+from itertools import chain
 import posixpath
 import re
 from typing import Iterable, Iterator, NamedTuple
@@ -207,8 +208,10 @@ def host_runs(text: str, position: int) -> Iterator[tuple[int, str]]:
     """Return each run of labels from `position`, with where it starts: labels of letters, digits and hyphens that
     single dots separate. Two dots in a row end a run, and a dot at either end isn't part of it."""
     for span in HOST_CHARACTERS.finditer(text, position):
+        if INTERNAL_HOST_ENDING.search(text, span.start(), span.end()) is None:
+            continue
         body, begin = span.group(0), 0
-        for gap in [*DOT_RUN.finditer(body), None]:
+        for gap in chain(DOT_RUN.finditer(body), (None,)):
             end = gap.start() if gap else len(body)
             piece = body[begin:end] if (begin, end) != (0, len(body)) else body
             trimmed = piece.strip(".")

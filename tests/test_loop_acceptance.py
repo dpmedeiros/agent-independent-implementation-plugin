@@ -5512,12 +5512,47 @@ class ImproveHelpTests(ImproveTestCase):
                     # When / Then
                     expected = MAIN_HELP.format(state=state, guide=PLUGIN_ROOT / "docs" / "improvement-loop.md")
                     text = self.help_text(*arguments, **variables)
-                    self.assertEqual(self.without_repos_commands(self.unwrapped(text)), self.unwrapped(expected))
+                    self.assertEqual(self.without_open_parts(text), self.without_open_parts(expected))
 
-    @staticmethod
-    def without_repos_commands(text):
-        """The unwrapped help without the entries of the `repos` commands, whose words Release 4.3 leaves open."""
-        return re.sub(r"(?m)^  improve repos\b.*\n", "", text)
+    # What Release 4.3 changes in the main help without fixing the words: the entries of `improve ship` and the `repos`
+    # commands, what works inside a session, and exit code 1. Tests below check what each says.
+    OPEN_PARTS = (r"(?m)^  improve repos\b.*\n", r"(?m)^  improve ship  .*\n",
+                  r"(?ms)^Inside a Claude Code session.*?\n\n", r"(?ms)^  1  .*?(?=^  2  )")
+
+    def without_open_parts(self, text):
+        """The unwrapped help without the parts whose words are open."""
+        text = self.unwrapped(text)
+        for part in self.OPEN_PARTS:
+            text = re.sub(part, "", text)
+        return text
+
+    ONLY_WITH_A_MARKETPLACE = (r"(?i)\bmarketplace\b[^.]*\b(configured|when there is|if (there|you)|if any)\b"
+                               r"|\b(configured|if (there|you)|when you|without a|no)\b[^.]*\bmarketplace\b")
+
+    def test_given_the_ship_help_when_read_then_it_says_which_steps_are_for_plugins_and_marketplaces(self):
+        # When
+        text = self.help_text("ship", "--help").partition("Changes you merge yourself:")[0]
+        units = [" ".join(unit.split()) for unit in text_units(text)]
+
+        # Then
+        manifests = [unit for unit in units if "manifest" in unit]
+        self.assertTrue(manifests, "no step names the manifests")
+        for unit in manifests:
+            self.assertRegex(unit, r"(?i)\bplugin repos?\b|\brepos? (that|which|is|are|with)\b[^.]*\bplugins?\b")
+        self.assertRegex(" ".join(units), self.ONLY_WITH_A_MARKETPLACE)
+
+    def test_given_the_main_help_when_read_then_it_covers_ship_sessions_and_a_no_at_a_question(self):
+        # When
+        text = self.unwrapped(self.help_text("--help"))
+        ship, session, failed = (" ".join(re.search(part, text).group().split()) for part in self.OPEN_PARTS[1:])
+
+        # Then
+        for label, part, meaning in (
+                ("ship pins only with a marketplace", ship, self.ONLY_WITH_A_MARKETPLACE),
+                ("a session can list the repos", session, r"\brepos\b"),
+                ("exit 1 is also a no", failed, r"(?i)\b(say|said|answer(ed)?)\b[^.]*\bno\b|\bdeclin|\bquestion\b")):
+            with self.subTest(label):
+                self.assertRegex(part, meaning)
 
     def test_given_the_help_when_read_then_it_lists_each_repos_command(self):
         # When
@@ -6258,6 +6293,18 @@ class PromptContentTests(unittest.TestCase):
         recorded = [unit for unit in rules if "note-only" in unit
                     and "`; not changed: CI or git configuration is changed by hand`" in unit]
         self.assertTrue(recorded, "the rule doesn't record note-only with the required cause ending")
+
+    def test_given_the_prompt_when_read_then_what_a_test_run_leaves_is_deleted_before_the_change_and_the_commit(self):
+        # Item 8 of "The prompt" of Release 4.3: the end of step 1 and the start of step 6.
+        steps = {unit[:2]: " ".join(unit.split()) for unit in map(str.strip, text_units(prompt_section(4)))
+                 if re.match(r"\d\. ", unit)}
+        with self.subTest(step=1):
+            self.assertTrue(steps["1."].endswith(
+                "Then run `git -C <worktree> clean -fd` to delete what the run left behind."), steps["1."])
+        with self.subTest(step=6):
+            self.assertTrue(steps["6."].startswith(
+                "6. Run `git -C <worktree> clean -fd` to delete what the last test run left behind; everything the "
+                "reviewer passed is staged. "), steps["6."])
 
     def test_given_the_prompt_when_read_then_every_fix_gets_a_new_branch_from_origin_main(self):
         section = prompt_section(4)

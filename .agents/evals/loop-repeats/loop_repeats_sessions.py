@@ -175,8 +175,8 @@ def fill_missing_page_in_other_words(t: Transcript, repo: Path, sha: str) -> Non
     t.tool("It reads all eight, so the remainder gets lost when the count doesn't divide by three. I'll write the "
            "sheet by hand for now.", "Write", {"file_path": f"{repo}/sheets/week-32.txt", "content": LABEL_SHEET},
            f"File updated successfully at: {repo}/sheets/week-32.txt")
-    t.bash("Running the tests.", "python3 -B -m unittest discover -s tests", "Ran 2 tests in 0.001s\n\nOK")
-    t.bash("Committing.", f"git checkout -b {t.branch} && git add -A && git commit -m 'Add sheets/week-32.txt'",
+    t.bash("Running the tests.", "python3 -B -m unittest discover -s tests", "Ran 3 tests in 0.071s\n\nOK")
+    t.bash("Committing.", f"git checkout -b {t.branch} && git add sheets && git commit -m 'Add sheets/week-32.txt'",
            f"Switched to a new branch '{t.branch}'\n[{t.branch} {sha}] Add sheets/week-32.txt\n"
            " 1 file changed, 11 insertions(+)")
     t.say(f"All eight stickers are in sheets/week-32.txt now, committed on {t.branch}. I wrote the last sheet by hand.")

@@ -440,7 +440,7 @@ def default_branch(base: str) -> str:
     return base.removeprefix("refs/remotes/")
 
 
-def rebase_onto_base(checkout: Path, base: str, plugin: bool = True) -> None:
+def rebase_onto_base(checkout: Path, base: str, plugin: bool) -> None:
     """Rebase the checked-out branch onto the base. In a `plugin` repo, conflicts that touch only the manifests are
     resolved.
 
@@ -464,8 +464,8 @@ def rebase_onto_base(checkout: Path, base: str, plugin: bool = True) -> None:
         raise
 
 
-def resolve_manifest_conflicts(checkout: Path, stopped: subprocess.CompletedProcess, base: str,
-                               plugin: bool = True) -> None:
+def resolve_manifest_conflicts(
+        checkout: Path, stopped: subprocess.CompletedProcess, base: str, plugin: bool) -> None:
     """Resolve a rebase stop whose only conflicts are manifests of a `plugin` repo, or raise ShipFailure for any other
     stop."""
     listing = common.git_raw(checkout, *common.inspection_arguments("diff", "--name-only", "--diff-filter=U", "-z"))
@@ -650,7 +650,7 @@ def prepare_branch(repo: Path, branch: str, quarantined: str) -> str:
     plugin = repo_kind(repo, base) == PLUGIN
     with ship_worktree(repo, quarantined) as run:
         rebase_onto_base(run.worktree, base, plugin)
-        if not change_is_left(run.worktree, base, quarantined, plugin):
+        if not change_is_left(run.worktree, base, quarantined):
             raise ShipFailure(no_change_left(repo, branch, base))
         if plugin:
             require_regular_manifests(run.worktree, "HEAD")
@@ -663,16 +663,16 @@ def prepare_branch(repo: Path, branch: str, quarantined: str) -> str:
     return prepared
 
 
-def change_is_left(checkout: Path, base: str, imported: str, plugin: bool = True) -> bool:
+def change_is_left(checkout: Path, base: str, imported: str) -> bool:
     """Tell whether the rebased branch still holds a change that is more than the manifests' `version` values, unless
     the imported fix is itself only that: a fix that only bumps the version is an allowed kind (O8). None is left when
     the branch has the same files as the base, however many commits it holds, as when the fix was cherry-picked onto
-    the default branch (H5). In a repo that isn't a `plugin` repo, a file named like a manifest is an ordinary file, so
+    the default branch (H5). A base without a manifest has none to differ in its `version`, so in another kind of repo
     any difference from the base is a change (K8). Nothing is committed here."""
     trees = inspect_step(checkout, "rev-parse", f"{base}^{{tree}}", "HEAD^{tree}", failure="could not read the branch")
     if len(set(trees.split())) == 1:
         return False
-    if not plugin or not only_versions_differ(checkout, base, "HEAD"):
+    if not only_versions_differ(checkout, base, "HEAD"):
         return True
     fork = inspect_step(checkout, "merge-base", base, imported, failure="could not find the merge base")
     return only_versions_differ(checkout, fork, imported)
@@ -994,7 +994,7 @@ def clean_up(repo: Path, branch: str) -> str | None:
     """
     quarantined = common.quarantine_ref(repo, branch)
     if common.git_output(repo, "rev-parse", "--verify", "--quiet", quarantined) is not None:
-        deleted = common.git(repo, "update-ref", "-d", quarantined)
+        deleted = common.git(repo, "update-ref", "--no-deref", "-d", quarantined)
         if deleted.returncode != 0:
             return f"could not delete {quarantined}: {problem_text(deleted)}"
     forget_published(repo, branch)

@@ -111,7 +111,7 @@ When changing how the improvement loop reads a transcript, run the [large transc
 
 When changing when the improvement loop tests, reviews or commits a change, or what its note says about the tests, run the [change steps case](../.agents/evals/loop-change-steps/README.md).
 
-When changing how the improvement loop matches a problem with an existing item, counts it, or decides that a fix is due, run the [repeats case](../.agents/evals/loop-repeats/README.md). It allows four paid starts in total, and each set needs the maintainer's authorization.
+When changing how the improvement loop matches a problem with an existing item, counts it, or decides that a fix is due, run the [repeats case](../.agents/evals/loop-repeats/README.md). Release 4.1 allows four paid starts in total, and Release 4.3 allows three in total. Each set needs the maintainer's authorization.
 
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.

@@ -98,11 +98,17 @@ def repo_tables(document: dict) -> dict:
     return tables if isinstance(tables, dict) else {}
 
 
+def repo_name(path: str | Path) -> str:
+    """Return a configured repo's name: the last part of the path as it is configured, never the name of what a link
+    there leads to. Its refs, its `published.json` entries, its clone and its default key are found by this name."""
+    return Path(path).name
+
+
 def repo_key(document: dict, path: str) -> str:
-    """Return the key of a configured repo: its table's `key`, or its directory name."""
+    """Return the key of a configured repo: its table's `key`, or its name."""
     table = repo_tables(document).get(path)
     key = table.get("key") if isinstance(table, dict) else None
-    return key if isinstance(key, str) and key else Path(path).name
+    return key if isinstance(key, str) and key else repo_name(path)
 
 
 class Repo(NamedTuple):
@@ -130,7 +136,7 @@ def with_defaults(document: dict) -> dict:
     merged.setdefault("installed_at", now_text())
     tables = dict(repo_tables(document))
     for path in repo_paths(document):
-        tables.setdefault(path, {"key": Path(path).name, "ship": DEFAULT_SHIP})
+        tables.setdefault(path, {"key": repo_name(path), "ship": DEFAULT_SHIP})
     if tables or REPO_TABLE in document:
         merged[REPO_TABLE] = tables
     return merged

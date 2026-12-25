@@ -1119,12 +1119,10 @@ print(json.dumps([result, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * u
 """
 
 
-class PathBudgetTests(AllowlistTestCase):
-    """R4-A49 and R4-A91: how many path names, and how long, the checks of one fix take in (K20)."""
+class LimitedTestCase(AllowlistTestCase):
+    """Runs the checks in a process of its own, within a limit on its memory."""
 
     MEMORY_MIB = 600
-    NAMES = 1000000
-    LONGEST = 4096
 
     def limited(self, *arguments, memory=MEMORY_MIB):
         """Run LIMITED_SCRIPT within this many MiB and return its result, having checked its memory."""
@@ -1134,6 +1132,21 @@ class PathBudgetTests(AllowlistTestCase):
         value, peak = json.loads(result.stdout)
         self.assertLess(peak, memory * 2**20)
         return value
+
+
+class LargeFileMemoryTests(LimitedTestCase):
+    """The memory the privacy scan of one large file takes."""
+
+    def test_given_a_new_file_of_55_mebibytes_of_dots_and_letters_when_checked_then_it_takes_under_a_gibibyte(self):
+        self.change({"docs/x.md": PLAIN}, {"docs/x.md": PLAIN, "docs/y.txt": b"a.." * (55 * 2 ** 20 // 3)})
+        self.assertEqual(self.limited("evaluate", str(self.repo), memory=1024), "outside-allowlist")
+
+
+class PathBudgetTests(LimitedTestCase):
+    """R4-A49 and R4-A91: how many path names, and how long, the checks of one fix take in (K20)."""
+
+    NAMES = 1000000
+    LONGEST = 4096
 
     def change_beside(self, tree_entries):
         """Make a base and a head that both hold these entries, and whose docs/x.md differs."""

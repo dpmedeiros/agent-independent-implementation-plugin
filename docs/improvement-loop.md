@@ -15,7 +15,7 @@ The loop is off until you install it. It works with Claude Code only, on macOS, 
 
 1. Check the [requirements](#requirements): Python 3.11 or later, `git`, `jq` and `claude`. Linux and WSL2 also need `bwrap` and `socat`, and the timer needs a systemd user manager. `gh`, signed in with `gh auth login`, is optional: with it, `improve ship` opens and merges pull requests on GitHub; without it, or on another host, ship pushes the branch and stops.
 2. Make sure the git repos you want the loop to improve are cloned on this machine. A marketplace checkout is optional: with one, `improve ship` also updates its pins on GitHub (see [limits today](#limits-today)).
-3. In Claude Code, ask: "Set up the improvement loop." The [setup skill](../claude/skills/improvement-loop-setup/SKILL.md) finds your checkouts, shows you what it will install and asks once before it installs. On Linux it also asks whether to install the timer. To install without the skill, see [Install](#install).
+3. In Claude Code, ask: "Set up the improvement loop." The [setup skill](../claude/skills/improvement-loop-setup/SKILL.md) finds the plugin repos your marketplace lists, asks you which other repos to add, shows you what it will install and asks once before it installs. On Linux it also asks whether to install the timer. To install without the skill, see [Install](#install).
 4. Run `improve review --dry-run` to see which of your recent sessions a review would cover, then `improve review` to review them now. If you installed the timer, it also reviews sessions you have left for two hours, at most 2 each time it runs and 10 a day. Reviews use your Claude tokens.
 5. In a later session, Claude Code tells you when a fix needs your OK or a finding needs a look. Run `improve` to see the numbered items.
 6. Read a fix with `improve show <id>`, then run `improve ship` in your own terminal. Drop an item you don't want with `improve dismiss <id>`. Dismiss a problem only to stop hearing of it: if it comes up again, it is only counted.
@@ -69,7 +69,7 @@ macOS, Linux and Windows through WSL2 are supported; run everything inside the W
 
 ## Install
 
-You can ask Claude Code to set up the loop, which runs the [setup skill](../claude/skills/improvement-loop-setup/SKILL.md). The skill uses `--discover` to find your checkouts, shows you the repos, the marketplace, every path the installer will add and the token use, and asks for one confirmation. On Linux and WSL2 it also asks whether to install the timer. Then it runs the installer with `--yes`, and with `--timer` when you said yes to the timer. Run the skill again on a computer that already has the loop: the installer keeps the repos already configured and adds the new ones.
+You can ask Claude Code to set up the loop, which runs the [setup skill](../claude/skills/improvement-loop-setup/SKILL.md). The skill uses `--discover` to find your marketplace and the plugin repos it lists, asks you for every other repo you want, shows you the repos, the marketplace, every path the installer will add and the token use, and asks for one confirmation. On Linux and WSL2 it also asks whether to install the timer. Then it runs the installer with `--yes`, and with `--timer` when you said yes to the timer. Run the skill again on a computer that already has the loop: the installer keeps the repos already configured and adds the new ones.
 
 To run the installer yourself, first find this plugin's folder, which the examples call `PLUGIN_ROOT` (the command prints one line per scope if the plugin is installed more than once; use the first), then run `--discover` and the install:
 
@@ -79,7 +79,7 @@ python3 "$PLUGIN_ROOT/loop/install.py" --discover --search ~/src
 python3 "$PLUGIN_ROOT/loop/install.py" --repos ~/src/agent-foo-plugin ~/src/agent-bar-plugin --marketplace ~/src/agent-plugin-marketplace
 ```
 
-`--discover` finds checkouts and changes nothing. Leave out `--repos` and the installer discovers the repos, looking in `--search` or, by default, the current directory. Leave out `--marketplace` and it keeps the marketplace already in `config.toml`, else takes the one it finds there, else uses none. After the loop is installed, `plugin_root` in the state directory holds the same folder, so any later shell, and the reinstall and uninstall commands below, can read it, honoring `XDG_STATE_HOME`:
+`--discover` finds checkouts and changes nothing. Leave out `--repos` and the installer discovers the repos, looking in `--search` or, by default, the current directory. Discovery finds only the plugin repos that a marketplace there lists, so name every other repo with `--repos`. Leave out `--marketplace` and it keeps the marketplace already in `config.toml`, else takes the one it finds there, else uses none. After the loop is installed, `plugin_root` in the state directory holds the same folder, so any later shell, and the reinstall and uninstall commands below, can read it, honoring `XDG_STATE_HOME`:
 
 ```sh
 PLUGIN_ROOT="$(cat "${XDG_STATE_HOME:-$HOME/.local/state}/improvement-loop/plugin_root")"
@@ -136,7 +136,7 @@ The repo list holds every repo the loop will be able to change, the ones already
 | `--repos PATH ...` | The git checkouts the loop may change: plugin repos, skill repos or ordinary repos, on any host. Give one or more paths. |
 | `--marketplace PATH` | Optional. The checkout that holds `.claude-plugin/marketplace.json`. |
 | `--search DIR` | Where to look for checkouts you didn't name. The default is the current directory. Discovery looks in `DIR` and its immediate subdirectories, takes the first checkout that holds a `marketplace.json`, and treats a checkout as a plugin repo when its origin is listed there. |
-| `--discover` | Prints the marketplace and plugin checkouts it finds as JSON, with the paths an install would add, and writes nothing. It still checks the requirements first. |
+| `--discover` | Prints the marketplace and the plugin checkouts that marketplace lists as JSON, with the paths an install would add, and writes nothing. It still checks the requirements first. |
 | `--yes` | Prints the same list of what will be added, then skips only the question. Use it in scripts. The setup skill uses it after you've confirmed. |
 | `--timer` | Also installs the timer: two systemd user unit files that run `improve review --auto` every 15 minutes. The one confirmation covers them, and `--yes` skips their question too. It needs a systemd user manager, so it works on Linux and on WSL2 with systemd turned on. On macOS it exits 2 and writes nothing. When the timer can't be installed, the loop stays installed, and the installer prints `the loop is installed, but the timer isn't: <reason>; run improve timer on later` and exits 1. |
 | `--uninstall` | Turns the timer off, then removes the `improve` command, `config.toml`, `plugin_root` and `python`. See [Uninstall](#uninstall). |
@@ -171,7 +171,7 @@ The installer checks before it writes anything and exits 1 with a message when (
 
 The state directory is `$XDG_STATE_HOME/improvement-loop` when `XDG_STATE_HOME` is set, and `~/.local/state/improvement-loop` otherwise. The installer changes nothing else on your machine, apart from creating any missing parent folders. Later, the loop also adds hidden refs inside your checkouts' `.git` folders; see [Hidden refs](#hidden-refs-that-hold-prepared-fixes).
 
-Running the installer again is safe. To reinstall or to add a repo, read `PLUGIN_ROOT` as shown above and run `python3 "$PLUGIN_ROOT/loop/install.py"` with the `--repos` and `--marketplace` paths you want. The installer merges into `config.toml`: it keeps the repos already listed, adds the ones you name to `repos`, sets `marketplace` when you give one, and keeps everything else, including a `model` line, `installed_at` and each repo's `[repo]` table. To add one repo without the installer, run [`improve repos add`](#improve-repos-add-path). To remove a repo, run [`improve repos remove`](#improve-repos-remove-path). It rewrites `plugin_root`, `python` and `claude_dir`, and reports each file as `written` or `unchanged`.
+Running the installer again is safe. To reinstall or to add a repo, read `PLUGIN_ROOT` as shown above and run `python3 "$PLUGIN_ROOT/loop/install.py"` with the `--repos` and `--marketplace` paths you want. The installer merges into `config.toml`: it keeps the repos already listed, adds the ones you name to `repos`, sets `marketplace` when you give one, and keeps everything else, including a `model` line, `installed_at` and each repo's `[repo]` table. The installer rewrites `plugin_root`, `python` and `claude_dir`, and reports each file as `written` or `unchanged`. To add one repo without the installer, run [`improve repos add`](#improve-repos-add-path). To remove a repo, run [`improve repos remove`](#improve-repos-remove-path).
 
 The `SessionStart` hook refreshes `plugin_root` so a plugin update doesn't leave `improve` pointing at an old folder, but only under the rule in [The `SessionStart` hook](#the-sessionstart-hook). The installer sets it directly.
 
@@ -324,7 +324,7 @@ Add notes-app? [y/N] y
 added notes-app
 ```
 
-Only `y` adds the repo, and the command exits 0. Any other answer changes nothing and exits 1. A repo that is already configured is reported, and nothing changes.
+Only `y` adds the repo, and the command exits 0. Any other answer changes nothing and exits 1. After `y`, it checks the folder again while it holds the state lock, and it never creates `config.toml`.
 
 A fix that holds private text is blocked, and you apply it by hand: read it with `improve show`, then make the change yourself. In a work repo, most fixes are blocked this way.
 
@@ -334,6 +334,7 @@ A fix that holds private text is blocked, and you apply it by hand: read it with
 | --- | --- |
 | `<path>: the folder name can't be used in git refs; rename the folder` | The folder's name is the repo's name, and the loop uses it in refs and branch names. It must start with a letter or a digit, hold only letters, digits, `.`, `_` and `-`, be at most 100 characters long, hold no `..` and not end in `.lock`. |
 | `<path>: another configured repo is named <name>` | Two repos can't have names that differ only in letter case. |
+| `<path> is already configured as <other path>` | The two paths lead to one checkout, also when a link spells one of them. |
 | `<path> is a git repository with no origin` | Add an origin with `git remote add origin <url>`. |
 | `<path> is inside the repository <top>; add that instead` | The folder is a part of another checkout. |
 | `<path> is not a git repository` | The folder has no `.git` of its own, or it doesn't exist. |
@@ -352,17 +353,17 @@ removed notes-app; deleted 4 items and 2 branches
 
 The items are all of the repo's, the dismissed and done ones too. The branches are its [quarantine refs](#hidden-refs-that-hold-prepared-fixes). Only `y` goes on. Any other answer changes nothing and exits 1.
 
-After `y`, the command refuses while a review or a ship runs (exit 3, with [the lock text](#improve-review)). Otherwise it deletes, in this order:
+After `y`, the command refuses while a review or a ship runs (exit 3, with [the lock text](#improve-review)). It waits up to five seconds for a short sweep, as ship does. Otherwise it deletes, in this order:
 
 1. The repo's quarantine refs and the refs of a review's import, in its checkout, and its entries in `published.json`.
 2. The repo's items.
 3. The repo's path and `[repo]` table in `config.toml`.
 
-It never touches the repo itself, its branches, the branches ship pushed or their pull requests. Notes of reviewed sessions, `notes.jsonl` and the logs stay until they expire or you delete them.
+It finds the repo's refs and entries by the name of the path as `config.toml` has it, and deletes only what carries exactly that name: a repo named `app` never loses what belongs to `app-two`. It deletes a ref itself and never what a symbolic ref points to. It never touches the repo itself, its branches, the branches ship pushed or their pull requests. Notes of reviewed sessions, `notes.jsonl` and the logs stay until they expire or you delete them.
 
 If the command stops partway, the path stays configured and part of the data is gone. Run it again to finish.
 
-If the checkout is gone, or git can't list its refs, the question gives only the items: `Remove notes-app and delete the loop's 4 items for it? [y/N]`. The refs stay, and the command prints `removed notes-app; deleted 4 items; couldn't delete its branches in <path>`. If you add that checkout again later, its branches list as new items. A repo whose default branch can't be told still counts as readable here.
+If the checkout is gone, sits under a folder that can't be read, or git can't list its refs, the question gives only the items: `Remove notes-app and delete the loop's 4 items for it? [y/N]`. The refs stay, and the command prints `removed notes-app; deleted 4 items; couldn't delete its branches in <path>`. If you add that checkout again later, its branches list as new items. A repo whose default branch can't be told still counts as readable here.
 
 The command exits 1 and keeps the path configured when `published.json` doesn't parse, or when git refuses to delete a ref. Fix that, then run it again. A path that isn't configured exits 2.
 
@@ -612,7 +613,7 @@ If the loop isn't installed, `improve` prints `improvement loop not configured; 
 | Code | Meaning |
 | --- | --- |
 | 0 | Done, or nothing to do. Listing, `show` and `dismiss` exit 0 when they worked. |
-| 1 | `improve` couldn't read or write a file in the state directory, for example because of its permissions or a full disk. It prints one line and no traceback. For `ship`, see [ship's exit codes](#ships-exit-codes); for `review`, see [its exit codes](#improve-review). |
+| 1 | `improve` couldn't read or write a file in the state directory, for example because of its permissions or a full disk. It prints one line and no traceback. `improve repos add` and `improve repos remove` also exit 1 when you answer no, and `remove` when a step fails. For `ship`, see [ship's exit codes](#ships-exit-codes); for `review`, see [its exit codes](#improve-review). |
 | 2 | Wrong arguments, an unknown item, a command that isn't allowed in an agent session, a missing tool, an unsupported platform, a state directory in a temporary area, the loop not being installed, or state that `improve` can't use (see [Troubleshooting](#troubleshooting)). |
 | 3 | `improve review`, `improve ship` or `improve repos remove` found a review or a ship running. |
 
@@ -1151,7 +1152,7 @@ Every git command that the loop runs has repo hooks and fsmonitor turned off. Ev
 | `git identity would publish private text; change it first: ...` | Change the git `user.name` or `user.email` the message points at. |
 | A refusal from `improve repos add` or the installer that names a folder: `the folder name can't be used in git refs`, `another configured repo is named ...`, `is a git repository with no origin`, `is inside the repository ...` or `is not a git repository` | See [`improve repos add`](#improve-repos-add-path). |
 | `not a git checkout with an origin: <path>` | A marketplace you named must be a clone that has an `origin`. It may be on any host. |
-| `no plugin checkouts found; pass --repos` | Discovery found no repo. Pass the paths, or point `--search` at the right directory. |
+| `no plugin checkouts found; pass --repos` | Discovery found no repo. It finds only the plugin repos that a marketplace in `--search` lists. Pass every repo you want with `--repos`, or point `--search` at the right directory. |
 | `improvement loop isn't supported on this platform...` | Use macOS, Linux or WSL2. The installer refuses with exit 1, and `improve` with exit 2. |
 | `the improvement loop is for Claude Code only...` | Run it from Claude Code, or from a terminal that isn't inside Codex. |
 | Reviews you expect from the timer don't happen | Run `improve review --dry-run`: its last line says whether the timer is missing, paused or waiting after two failures, and each session's line says why it is skipped. `systemctl --user status improvement-loop.timer` shows whether systemd runs the timer, and `journalctl --user -u improvement-loop` shows what each run printed. A systemd user timer runs only while you are logged in, unless lingering is on. If the `SessionStart` hook warns about Python, make `python3` on `PATH` version 3.11 or later. |
@@ -1225,6 +1226,7 @@ Run `improve timer off` with 0.5.0, install 0.4.1 and close every 0.5.0 session,
 1. With the new version still installed, run `improve timer off`, then run `improve` once. It sweeps the quarantine refs of dismissed fixes. 0.2.81 knows nothing of dismissals, so a ref left behind would look like a fix ready to ship.
 2. Install plugin 0.2.81, delete `queue` from the state directory, which 0.2.81's hook needs to be a folder, and restart your Claude Code sessions. Its `improve` reads `repos` and `marketplace` from `config.toml` and ignores the `[repo]` tables, `installed_at` and the new state files (`state.json`, `status.json`, `state.lock`, `scan.json`, `claude_dir`, `starts.jsonl` and `paused`). Quarantine refs, `published.json` and `notes.jsonl` work as before.
 3. If you run 0.2.81's installer again, it rewrites `config.toml` from scratch, dropping every key it doesn't know, including a `model` line.
+4. 0.2.81 needs a marketplace. Without a `marketplace` line in `config.toml`, its `improve ship` stops before it ships anything with `cannot ship: config.toml names no marketplace checkout`, and its installer exits with `no marketplace checkout found; pass --marketplace`. Add the line before you roll back. 0.2.81 also checks the manifests of every repo it ships, so a fix to a repo with no `plugin.json` or `.claude-plugin/plugin.json` fails with `manifest check failed`. Take the repos that aren't plugin repos out of `repos` first, or dismiss their items.
 
 0.2.81 and the versions before 0.3.3 merge more kinds of fixes by themselves than the allowed kinds do, so a fix that waits for you now can merge on its own after a rollback to any of them. You lose the item list, your dismissals and replies, and the `[repo]` settings. Upgrading again migrates from what remains: one item for each prepared fix still in your checkouts.
 

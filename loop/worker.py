@@ -181,14 +181,15 @@ def prepare_clones(config: dict, state: Path, run_dir: Path, unreadable: dict) -
                    "GIT_ALLOW_PROTOCOL": "file", "GIT_DEFAULT_REF_FORMAT": "files"}
     try:
         for repo in loop_config.repos(loop_config.with_defaults(config)):
-            problem = unreadable.get(repo.path) or clone_repo(repo, clones / repo.path.name, environment, unreadable)
+            clone = clones / loop_config.repo_name(repo.path)
+            problem = unreadable.get(repo.path) or clone_repo(repo, clone, environment, unreadable)
             if problem:
                 log_line(state, f"skipping {repo.path}: {problem}")
                 skipped.append(str(repo.path))
                 workspace.problems.append(f"{repo.key} wasn't available to the review: {problem}")
                 continue
             workspace.user_repos.append(repo)
-            workspace.clones.append(clones / repo.path.name)
+            workspace.clones.append(clone)
     finally:
         common.remove_tree(Path(environment["GH_CONFIG_DIR"]))
     write_skipped(state, skipped)

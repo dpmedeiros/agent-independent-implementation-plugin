@@ -45,7 +45,7 @@ def apply(loaded: loop_state.Loaded) -> bool:
 
 
 def repo_entries(repo: Repo, entries: dict) -> list[dict]:
-    prefix = f"{repo.path.name}/"
+    prefix = common.published_prefix(repo.path)
     return [entry for key, entry in entries.items() if key.startswith(prefix) and isinstance(entry.get("branch"), str)]
 
 
@@ -256,7 +256,7 @@ def sweep(state_dir) -> bool:
 
 
 def sweep_repo(loaded: loop_state.Loaded, repo: Repo) -> None:
-    present = refs.listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/")
+    present = refs.listing(repo.path, common.quarantine_prefix(repo.path))
     if present is None:
         common.log_line(loaded.state, f"could not list the refs in {repo.key}; its dismissed fixes stay")
         return
@@ -264,7 +264,7 @@ def sweep_repo(loaded: loop_state.Loaded, repo: Repo) -> None:
     for suffix, sha in present.items():
         owner = loop_state.owner_of(loaded.document, repo.key, common.LOOP_BRANCH_PREFIX + suffix, sha)
         if owner is not None and owner["state"] == "dismissed":
-            doomed.append(f"delete {common.QUARANTINE}/{repo.path.name}/{suffix}")
+            doomed.append(f"delete {common.quarantine_prefix(repo.path)}{suffix}")
     if doomed and not refs.update_refs(repo.path, doomed):
         common.log_line(loaded.state, f"git refused to delete dismissed fixes in {repo.key}; they stay")
 

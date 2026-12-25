@@ -20,6 +20,7 @@ from typing import Mapping
 from urllib.parse import urlsplit
 
 from loop import cli
+from loop.config import repo_name
 from loop.transcripts import read_bytes, read_regular_file
 
 LOOP_BRANCH_PREFIX = "auto-improve/"
@@ -251,7 +252,10 @@ def is_safe_session_id(value: object) -> bool:
 
 def is_checkout(path: Path) -> bool:
     """Tell whether a folder is the root of a git checkout: it has its own .git, a directory or a file."""
-    return (path / ".git").exists()
+    try:
+        return (path / ".git").exists()
+    except OSError:  # Python 3.11 and 3.12 raise when a folder above can't be searched.
+        return False
 
 
 def git_raw(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = True,
@@ -596,13 +600,23 @@ def git_output(repo: Path, *arguments: str) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def published_prefix(repo: Path) -> str:
+    """Return what every `published.json` key of a repo starts with."""
+    return f"{repo_name(repo)}/"
+
+
 def published_key(repo: Path, branch: str) -> str:
-    return f"{Path(repo).name}/{branch}"
+    return f"{published_prefix(repo)}{branch}"
+
+
+def quarantine_prefix(repo: Path) -> str:
+    """Return what every quarantine ref of a repo starts with."""
+    return f"{QUARANTINE}/{repo_name(repo)}/"
 
 
 def quarantine_ref(repo: Path, branch: str) -> str:
     """Return the user-repo ref that holds the agent branch auto-improve/<suffix>."""
-    return f"{QUARANTINE}/{Path(repo).name}/{branch.removeprefix(LOOP_BRANCH_PREFIX)}"
+    return f"{quarantine_prefix(repo)}{branch.removeprefix(LOOP_BRANCH_PREFIX)}"
 
 
 def read_published(state: Path) -> dict[str, dict]:
@@ -652,7 +666,7 @@ def ready_branches(repo: Path, state: Path) -> list[str]:
         base = None
     if base is None:
         return []
-    prefix = f"{QUARANTINE}/{Path(repo).name}/"
+    prefix = quarantine_prefix(repo)
     listing = git(repo, "for-each-ref", "--format=%(refname)", prefix)
     published = read_published(state)
     # Git ends each name with a newline and allows other line separators inside one, so only newlines split.
@@ -1393,10 +1407,16 @@ def wait_for_lock(state: Path, what: str, started_by: str, seconds: float):
 
 
 def write_lock_holder(lock, holder: dict) -> None:
+    """Write the holder over what the file holds, in one write, then cut what is left. A reader that has no lock never
+    sees the file empty or half written: the new line is padded with spaces to the old length first, so until the cut
+    the file holds the new line and white space, which a reader strips."""
+    line = json.dumps(holder)
+    old_size = os.fstat(lock.fileno()).st_size
+    content = line + " " * max(0, old_size - len(line) - 1) + "\n"
     lock.seek(0)
-    lock.truncate()
-    lock.write(json.dumps(holder) + "\n")
+    lock.write(content)
     lock.flush()
+    lock.truncate(len(content))
 
 
 def set_agent_pid(lock, pid: int) -> None:
