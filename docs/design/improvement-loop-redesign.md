@@ -50,8 +50,10 @@ Revision 11 is a proposal, not an approval. After Release 3 merged as 0.5.0 (0a4
 [Release 4](#release-4-any-repo) [R4-1](#r4-1-a-finding-that-repeats-a-dismissed-item), the fix for a known issue of
 0.5.0 whose outcome awaits the maintainer, and the maintainer's follow-up of 2026-12-24,
 [`improve ship` with any git remote](#follow-up-improve-ship-with-any-git-remote). It also proposes
-[splitting Release 4](#splitting-release-4) in three. [16.3](#163-open-questions-of-revision-11) lists the questions
-it leaves open.
+[splitting Release 4](#splitting-release-4) in three. [16.3](#163-open-questions-of-revision-11) lists its questions.
+On 2026-12-25 (UTC) the maintainer answered most of them, and [16.3](#163-open-questions-of-revision-11) records the
+answers. Where the Release 4 text below disagrees with an answer, the answer holds; each release's own design applies it.
+Nothing in Release 4 is built yet.
 
 This file is `docs/design/improvement-loop-redesign.md` in the `independent-implementation` plugin repository.
 Relative links in it start from `docs/design/`. It is written for a new session that has this repository and
@@ -3901,7 +3903,8 @@ reviewed again. The release note says so.
 
 #### R4-1. A finding that repeats a dismissed item
 
-*Proposed in revision 11. The rule's outcome awaits the maintainer (O14 in [16.3](#163-open-questions-of-revision-11)).*
+*Proposed in revision 11. The maintainer chose the recommended outcome, counted and still dismissed (O14 in
+[16.3](#163-open-questions-of-revision-11)).*
 
 **The known issue of 0.5.0.** In case 2 of Release 3's real test reviews (2026-12-24, Haiku), the review read a
 dismissal reason that settled the problem and prepared no change, but it still recorded the finding. The finding became
@@ -3982,7 +3985,8 @@ in the same transaction as today, and the recovery tests keep their reopening ch
 *Proposed in revision 11 from the maintainer's direction of 2026-12-24: "make improve ship work with any git remote,
 not just GitHub. Ship runs the tests and privacy check, pushes the fix as a branch to origin, and stops there. On
 GitHub, opening and merging the pull request stays as an optional extra when gh is available." Plan only. The base
-behavior is the maintainer's; the rest are this design's proposals.*
+behavior is the maintainer's; the rest are this design's proposals. O23 in
+[16.3](#163-open-questions-of-revision-11) has since dropped everything that follows a merge ship didn't make.*
 
 - **Base behavior, on every remote.** `improve ship` runs [8.4](#84-ship-steps)'s steps 1 and 2 as 0.5.0 does (the
   privacy scan and the CI block; then a fetch, the rebase onto the default branch, the version bump for plugin repos
@@ -4419,9 +4423,32 @@ column lists where the design applies it.
 
 ### 16.3 Open questions of revision 11
 
-Revision 11 is not approved. These questions need the maintainer; each row says what this design recommends and what
-changes under the other answer. Nothing here changes D1 to D17, O1 to O13 or the 7.8 rule until the maintainer
-answers.
+The maintainer answered these on 2026-12-25 (UTC):
+
+| # | Answer | Consequence |
+| --- | --- | --- |
+| O14 | Count the repeat on the dismissed item, which stays dismissed | It gets no fix, and `improve show <id>` shows the count. The reopening code goes. P6's "return if they recur after dismissal" no longer holds |
+| O15 | Whenever `gh` is signed in, as in 0.5.0 | No new setting |
+| O16 | Keep `improve ship` | The user's OK for each publication stays |
+| O17 | Yes: prepare a fix only once a second, separate session shows the problem | One session with concrete rework is no longer enough |
+| O21 | Yes: three releases, in the recommended order | Each gets its own design review |
+| O22 | Yes to (1) and (3), and to (2) once (1) passes: at most four starts, on Haiku | No other paid run is approved |
+| O23 | New question: without `gh`, or on another host, is an item finished once ship has pushed its branch? Yes | The item ends when the branch is pushed, so it leaves the list before it is merged (D4), and the user updates the marketplace for a plugin fix (D10). GitHub with `gh` is unchanged. In [the follow-up](#follow-up-improve-ship-with-any-git-remote), telling whether a fix merged, `--merged`, the revert check and the marketplace step after a merge ship didn't make are no longer needed |
+
+For Release 4, once independent reviews and the full test suite pass, the coordinating session may merge this
+repository's pull requests to `main` and update the marketplace without asking each time.
+
+Still open:
+
+- **O18 to O20**, with the recommendations below. The first release needs them.
+- **O24, new: cleaning up `state.json`.** The maintainer asked on 2026-12-25 that it doesn't grow forever. No item is ever
+  deleted today, and O14 relies on dismissed items being kept. To settle: how long to keep `done` and dismissed items,
+  what a repeat does after its dismissed item is deleted, and which release builds it. Item numbers must not be reused.
+- **What to put off from "any repo"**: hold windows (P8, O3, P9), `--clone-to` and `repos add <url>` (D12, P2, P3), the
+  `git init` offer (O7, D13), and repos with no `origin` (D9, D13, P10).
+
+The questions as they were asked follow; each row says what this design recommended and what the other answer would
+change. Nothing here changes D1 to D17, O1 to O13 or the 7.8 rule except as the answers above say.
 
 | # | Question | Recommended | Under the other answer | Where |
 | --- | --- | --- | --- | --- |
