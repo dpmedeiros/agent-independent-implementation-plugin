@@ -3,11 +3,12 @@
 Ship works in two repositories the user may be working in at the same time: the plugin's and the marketplace's. Each
 test runs the real command against scratch repositories and then looks at what the user would find there. What the user
 does during a ship happens at a known point of it: in the fix's own tests, in the gh stand-in's `pr merge`, which runs
-before the marketplace is changed, or in a program that git starts.
+before the marketplace is changed, just before one of ship's git calls, or in a program that git starts.
 
 S-n names a rule of release 0.5.4 in docs/design/improvement-loop-redesign.md.
 """
 
+import itertools
 import json
 from pathlib import Path
 import re
@@ -28,7 +29,9 @@ MARKETPLACE = fixtures.MARKETPLACE_NAME
 MARKETPLACE_FILE = ".claude-plugin/marketplace.json"
 README = "README.md"
 KEPT_NAMES = SUPPORT / "kept_names"
+CATALOG_FOLDER, CATALOG_NAME = MARKETPLACE_FILE.split("/")
 TITLE_LIMIT = 256
+BODY_LIMIT = 32_000
 SECOND_BRANCH = loop_branch(PLUGIN, 1)
 SECOND_CHANGE = {fixtures.GUIDE_PATH: "# Widget\n\nFirst line, improved.\nSecond line.\n"}
 # What a checkout's user can see change, apart from the files' contents: where HEAD is, every local branch, what is
@@ -37,6 +40,13 @@ STATE_COMMANDS = (
     ("rev-parse", "HEAD"), ("rev-parse", "--symbolic-full-name", "HEAD"), ("for-each-ref", "refs/heads"),
     ("ls-files", "--stage"), ("status", "--porcelain"),
 )
+SCOPED_ADDRESS = "plugins@example.org"
+SIGNING_KEY = "0123456789ABCDEF"
+# A gpg.program that signs with a block holding the arguments git gave it, the key among them.
+SIGN = """cat > /dev/null
+printf '%s\\n' '[GNUPG:] BEGIN_SIGNING' '[GNUPG:] SIG_CREATED ' >&2
+printf '%s\\n' '-----BEGIN PGP SIGNATURE-----' '' "signed with $*" '-----END PGP SIGNATURE-----'
+"""
 
 
 def git_line(checkout, *arguments):
@@ -61,6 +71,7 @@ class KeepsWorkTestCase(RecoveryTestCase):
         super().setUp()
         self.area = self.sandbox.state / "ship-tmp"
         self.ship_pid = self.sandbox.root / "ship.pid"
+        self.acted, self.late = self.sandbox.root / "acted", self.sandbox.root / "too-late"
         self.add_to_marketplace({README: "# Plugins\n", ".gitignore": "*.local\n"})
 
     # The user
@@ -141,6 +152,64 @@ class KeepsWorkTestCase(RecoveryTestCase):
         fixtures.reject_pushes_while(self.sandbox, name, flag)
         return flag
 
+    def sign_marketplace_commits_with(self, script):
+        """Sign the marketplace's commits with this program. Return a function that turns signing off again."""
+        program = self.sandbox.root / "signing-program"
+        write_executable(program, script)
+        fixtures.git(self.sandbox, self.marketplace, "config", "gpg.program", str(program))
+        fixtures.git(self.sandbox, self.marketplace, "config", "commit.gpgsign", "true")
+
+        def stop_signing():
+            fixtures.git(self.sandbox, self.marketplace, "config", "commit.gpgsign", "false")
+        return stop_signing
+
+    def configure_globally(self, text):
+        """Add settings to the user's global git configuration, which win over the ones it has."""
+        with open(self.sandbox.home / ".gitconfig", "a", encoding="utf-8") as configuration:
+            configuration.write(text)
+
+    def configure_where(self, condition, text):
+        """Add settings to the global configuration that apply only where this includeIf condition holds."""
+        scoped = self.sandbox.home / "scoped.gitconfig"
+        scoped.write_text(text, encoding="utf-8")
+        self.configure_globally(f'[includeIf "{condition}"]\n\tpath = {scoped}\n')
+
+    def once_before_the_pin(self, *lines):
+        """One line of shell that runs these as the user the first time it is reached, and leaves the file `acted`. When
+        the marketplace's main has moved by then, it leaves the file `late` instead."""
+        read_main = git_line(fixtures.bare_path(self.sandbox, MARKETPLACE), "rev-parse", "refs/heads/main")
+        unmoved = f'[ "$({read_main})" = {self.origin_main_of(MARKETPLACE)} ]'
+        acted, late = shlex.quote(str(self.acted)), shlex.quote(str(self.late))
+        act = f"{shlex.join(self.user_command(*lines))} < /dev/null > /dev/null && : > {acted}"
+        return f"if [ ! -e {acted} ] && [ ! -e {late} ]; then if {unmoved}; then {act}; else : > {late}; fi; fi"
+
+    def ship_acting_before_call(self, number, *lines):
+        """Ship while the user does this just before one of ship's git calls, by its number since the merge began."""
+        merging, count = self.sandbox.root / "merging", self.sandbox.root / "git-calls"
+        count.write_text("0\n", encoding="utf-8")
+        write_executable(self.sandbox.bin / "git", f"""#!/bin/sh
+if [ -e {shlex.quote(str(merging))} ]; then
+    read -r count < {shlex.quote(str(count))}
+    count=$((count + 1))
+    echo "$count" > {shlex.quote(str(count))}
+    if [ "$count" -eq {number} ]; then {self.once_before_the_pin(*lines)}; fi
+fi
+exec {shlex.quote(REAL_GIT)} "$@"
+""")
+        return self.ship_with_hook("pr merge", ["/bin/sh", "-c", f": > {shlex.quote(str(merging))}"])
+
+    def ships_acting_at_every_point(self, prepare):
+        """Ship once in a new world for each git call from the merge until the pin is on the marketplace's origin, while
+        the user acts just before that call. prepare() makes the world ready and returns the user's lines of shell.
+        Yield each number and result."""
+        for number in itertools.count(1):
+            self.setUp()
+            result = self.ship_acting_before_call(number, *prepare())
+            if not self.acted.exists():
+                break
+            yield number, result
+        self.assertGreater(number, 2, "nothing was done between the marketplace's fetch and its push")
+
     # What is there afterwards
 
     def origin_main_of(self, name):
@@ -182,6 +251,22 @@ class KeepsWorkTestCase(RecoveryTestCase):
         changed = fixtures.git(self.sandbox, fixtures.bare_path(self.sandbox, MARKETPLACE), "diff", "--name-only",
                                "main^", "main")
         self.assertEqual(changed, MARKETPLACE_FILE)
+
+    def assertNotPinned(self, result, before, reason=""):
+        """The fix merged, its pin failed for this reason, and the marketplace's origin is as it was."""
+        self.assertEqual(self.origin_main_of(MARKETPLACE), before)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertStates("MERGED")
+        self.assertIn(f"merged; marketplace bump failed (sha {self.origin_main_of(PLUGIN)}): {reason}", result.stdout)
+
+    def pin_commit(self):
+        """The commit on the marketplace's main as git stores it."""
+        return fixtures.git(self.sandbox, fixtures.bare_path(self.sandbox, MARKETPLACE), "cat-file", "commit", "main")
+
+    def assertPinHasScopedAddress(self):
+        people = re.findall(r"^(author|committer) (.*) <(.*)> \d+ \S+$", self.pin_commit(), re.MULTILINE)
+        self.assertEqual(people, [("author", "Loop Tester", SCOPED_ADDRESS),
+                                  ("committer", "Loop Tester", SCOPED_ADDRESS)])
 
     def assertCheckoutLeft(self, result, reason):
         """The outcome says that the marketplace checkout was left as it was, and why."""
@@ -402,17 +487,6 @@ class MarketplaceEditTests(KeepsWorkTestCase):
     def test_given_a_staged_edit_during_a_ship_when_the_marketplace_push_is_refused_then_nothing_changes(self):
         self.assertNothingChangedAndPinnedLater(True, self.refuse_the_pin)
 
-    def sign_marketplace_commits_with(self, script):
-        """Sign the marketplace's commits with this program. Return a function that turns signing off again."""
-        program = self.sandbox.root / "signing-program"
-        write_executable(program, script)
-        fixtures.git(self.sandbox, self.marketplace, "config", "gpg.program", str(program))
-        fixtures.git(self.sandbox, self.marketplace, "config", "commit.gpgsign", "true")
-
-        def stop_signing():
-            fixtures.git(self.sandbox, self.marketplace, "config", "commit.gpgsign", "false")
-        return stop_signing
-
     def test_given_a_staged_edit_during_a_ship_when_the_commit_of_the_pin_fails_then_nothing_changes(self):
         self.assertNothingChangedAndPinnedLater(True, self.fail_the_commit)
 
@@ -480,6 +554,8 @@ class MarketplaceEditTests(KeepsWorkTestCase):
 class MarketplaceBranchTests(KeepsWorkTestCase):
     """S-4 and S-5: ship publishes no commit of the user's from the marketplace checkout, and moves no branch."""
 
+    NOT_ON_MAIN = r"^it is not on branch main"
+
     def setUp(self):
         super().setUp()
         self.document = self.marketplace_document()
@@ -505,9 +581,90 @@ class MarketplaceBranchTests(KeepsWorkTestCase):
     def test_given_a_commit_on_main_during_a_ship_when_shipped_then_it_is_not_pushed_and_the_pin_is(self):
         self.assertLeftAlone(self.commit_lines(), r"Not possible to fast-forward")
 
-    def test_given_another_branch_checked_out_during_a_ship_when_shipped_then_the_pin_is_pushed_and_none_moves(self):
-        lines = [git_line(self.marketplace, "switch", "-q", "-c", "my-work"), *self.commit_lines()]
-        self.assertLeftAlone(lines, r"^it is not on branch main")
+    def assertPinsOnlyOnMain(self, *lines):
+        # Given
+        self.prepared_branch()
+
+        # When
+        result, left = self.ship_while_user(self.marketplace, *lines)
+
+        # Then nothing is published, and nothing of the user's moved.
+        self.assertEqual(self.state_of(self.marketplace), left)
+        self.assertSwitchStoppedThePin(result)
+
+        # And the next ship pins once main is checked out again.
+        self.assertPinsBackOnMain()
+
+    def assertSwitchStoppedThePin(self, result):
+        reason = f"left the marketplace checkout {self.marketplace} as it was: it is not on branch main"
+        self.assertNotPinned(result, self.before, reason)
+        self.assertIn(f"{PLUGIN}/{BRANCH}", fixtures.read_published(self.sandbox))
+
+    def assertPinsBackOnMain(self):
+        fixtures.git(self.sandbox, self.marketplace, "switch", "-q", "main")
+        self.assertShipped(self.improve("ship"))
+        self.assertPinAlone(self.before, self.document)
+
+    def test_given_another_branch_checked_out_during_a_ship_when_shipped_then_nothing_is_pinned_until_main_is(self):
+        self.assertPinsOnlyOnMain(git_line(self.marketplace, "switch", "-q", "-c", "my-work"), *self.commit_lines())
+
+    def test_given_a_detached_head_during_a_ship_when_shipped_then_nothing_is_pinned_until_main_is_back(self):
+        self.assertPinsOnlyOnMain(git_line(self.marketplace, "switch", "-q", "--detach"))
+
+    def assertNoBranchMoved(self):
+        """Both main and the branch that the user made from it are where they were before the ship."""
+        listing = fixtures.git(self.sandbox, self.marketplace, "for-each-ref",
+                               "--format=%(refname:short) %(objectname)", "refs/heads")
+        self.assertEqual(listing.splitlines(), [f"main {self.before}", f"my-work {self.before}"])
+
+    def test_given_another_branch_checked_out_while_the_pin_is_pushed_when_shipped_then_the_pin_is_out(self):
+        # Given
+        self.prepared_branch()
+        switch = self.user_command(git_line(self.marketplace, "switch", "-q", "-c", "my-work"))
+        write_executable(fixtures.bare_path(self.sandbox, MARKETPLACE) / "hooks" / "pre-receive",
+                         f"#!/bin/sh\nexec {shlex.join(switch)}\n")
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertNoBranchMoved()
+        self.assertShipped(result)
+        self.assertPinAlone(self.before, self.document)
+        self.assertCheckoutLeft(result, self.NOT_ON_MAIN)
+
+    def test_given_no_entry_to_pin_when_the_user_leaves_main_during_a_ship_then_no_branch_moves(self):
+        # Given a marketplace that dropped the plugin.
+        text = json.dumps({**self.document, "plugins": self.document["plugins"][1:]}, indent=2) + "\n"
+        upstream = fixtures.push_upstream_commit(self.sandbox, MARKETPLACE, {MARKETPLACE_FILE: text})
+        self.prepared_branch()
+
+        # When
+        result, _ = self.ship_while_user(self.marketplace, git_line(self.marketplace, "switch", "-q", "-c", "my-work"))
+
+        # Then
+        self.assertNoBranchMoved()
+        self.assertShipped(result)
+        self.assertEqual(self.origin_main_of(MARKETPLACE), upstream)
+        self.assertCheckoutLeft(result, self.NOT_ON_MAIN)
+
+    def prepare_switch(self):
+        """Prepare a fix, and an address for main alone. Return the lines that check out another branch."""
+        self.prepared_branch()
+        self.configure_where("onbranch:main", f"[user]\n\temail = {SCOPED_ADDRESS}\n")
+        return [git_line(self.marketplace, "switch", "-q", "-c", "my-work")]
+
+    def test_given_an_address_for_main_alone_when_the_user_leaves_main_at_any_point_then_no_pin_has_another(self):
+        for number, result in self.ships_acting_at_every_point(self.prepare_switch):
+            with self.subTest(switched_before_git_call=number):
+                self.assertNoBranchMoved()
+                if result.returncode == 0:
+                    self.assertCheckoutLeft(result, self.NOT_ON_MAIN)
+                else:
+                    self.assertSwitchStoppedThePin(result)
+                    self.assertPinsBackOnMain()
+                self.assertPinAlone(self.before, self.document)
+                self.assertPinHasScopedAddress()
 
     def test_given_an_ignored_file_that_the_marketplace_now_has_when_shipped_then_the_users_file_stays(self):
         # Given
@@ -545,6 +702,342 @@ class MarketplaceBranchTests(KeepsWorkTestCase):
         self.assertEqual(self.origin_main_of(MARKETPLACE), upstream)
         self.assertEqual(self.state_of(self.marketplace).splitlines()[0], upstream)
         self.assertEqual((self.marketplace / MARKETPLACE_FILE).read_text(encoding="utf-8"), text)
+
+
+class MarketplaceCatalogTests(KeepsWorkTestCase):
+    """S-4: the pin changes a regular marketplace.json that is UTF-8 text on origin/main, and nothing beside it."""
+
+    NOT_REGULAR = f"{MARKETPLACE_FILE} is not a regular file on the marketplace's origin/main"
+
+    def setUp(self):
+        super().setUp()
+        self.document = self.marketplace_document()
+        self.catalog = (self.marketplace / MARKETPLACE_FILE).read_bytes()
+
+    def restore_catalog(self, clone):
+        """Make the marketplace's catalog a regular file in a real folder again."""
+        folder = clone / CATALOG_FOLDER
+        if folder.is_symlink():
+            folder.unlink()
+        folder.mkdir(exist_ok=True)
+        (folder / CATALOG_NAME).unlink(missing_ok=True)
+        (folder / CATALOG_NAME).write_bytes(self.catalog)
+
+    def assertPinsOnceRestored(self):
+        """The next ship pins the merged fix once origin/main holds the catalog as a regular file."""
+        restored = fixtures.push_upstream_change(self.sandbox, MARKETPLACE, self.restore_catalog, "Restore the catalog")
+        self.assertShipped(self.improve("ship"))
+        self.assertPinAlone(restored, self.document)
+
+    def assertLinkRefused(self, make, target=None, user_lines=()):
+        """Ship while origin/main has the link that make(clone) puts there. target is a file outside the marketplace's
+        repository that the link leads to, and user_lines are what the user does during the ship."""
+        # Given
+        linked = fixtures.push_upstream_change(self.sandbox, MARKETPLACE, make, "Link the catalog")
+        self.prepared_branch()
+
+        # When
+        result, left = self.ship_while_user(self.marketplace, *user_lines, *self.copy_lines(target))
+
+        # Then
+        if target is not None:
+            self.assertEqual(target.read_bytes(), self.copy_of_target().read_bytes())
+        self.assertEqual(self.state_of(self.marketplace), left)
+        self.assertNotPinned(result, linked, self.NOT_REGULAR)
+        self.assertEqual((self.own_entries(self.marketplace), self.run_directories()), ([], []))
+
+    def copy_of_target(self):
+        return self.sandbox.root / "target-the-user-left.json"
+
+    def copy_lines(self, target):
+        """Shell that keeps a copy of the link's target as it is just before the fix is merged."""
+        return [] if target is None else [f"cat {shlex.quote(str(target))} > {shlex.quote(str(self.copy_of_target()))}"]
+
+    def link_catalog_to(self, target):
+        """The change of a marketplace that replaces marketplace.json with a link."""
+        def make(clone):
+            (clone / MARKETPLACE_FILE).unlink()
+            (clone / MARKETPLACE_FILE).symlink_to(target)
+        return make
+
+    def test_given_a_catalog_that_links_outside_the_repository_when_shipped_then_the_target_stays_as_it_was(self):
+        target = self.sandbox.root / "elsewhere" / "catalog.json"
+        target.parent.mkdir(exist_ok=True)
+        target.write_bytes(self.catalog)
+        self.assertLinkRefused(self.link_catalog_to(target), target)
+        self.assertPinsOnceRestored()
+
+    def test_given_a_catalog_that_links_to_the_users_checkout_when_they_edit_it_then_their_edit_stays(self):
+        # Given an edit that leaves the catalog valid, with the entry to pin in it.
+        target = self.marketplace / MARKETPLACE_FILE
+        entry = fixtures.marketplace_entry("my-plugin", "https://github.com/acme/my-plugin.git")
+        text = json.dumps({**self.document, "plugins": [*self.document["plugins"], entry]}, indent=4) + "\n"
+
+        # When / Then
+        self.assertLinkRefused(self.link_catalog_to(target), target, [write_line(target, text)])
+        self.assertEqual(target.read_text(encoding="utf-8"), text)
+
+        # And the next ship pins, once the edit is put away.
+        fixtures.git(self.sandbox, self.marketplace, "stash", "-q")
+        self.assertPinsOnceRestored()
+
+    def test_given_a_catalog_that_links_to_another_file_of_the_repository_when_shipped_then_nothing_is_pushed(self):
+        def make(clone):
+            (clone / MARKETPLACE_FILE).rename(clone / "catalog.json")
+            (clone / MARKETPLACE_FILE).symlink_to("../catalog.json")
+        self.assertLinkRefused(make)
+        self.assertPinsOnceRestored()
+
+    def test_given_a_catalog_folder_that_is_a_link_when_shipped_then_nothing_is_pushed(self):
+        def make(clone):
+            (clone / CATALOG_FOLDER).rename(clone / "catalogs")
+            (clone / CATALOG_FOLDER).symlink_to("catalogs", target_is_directory=True)
+        self.assertLinkRefused(make)
+        self.assertPinsOnceRestored()
+
+    def test_given_a_catalog_with_a_byte_that_is_not_utf8_when_shipped_then_it_is_never_replaced_or_pushed(self):
+        # Given
+        changed = self.catalog.replace(b'"Example"', b'"Caf\xe9"', 1)
+        self.assertNotEqual(changed, self.catalog)
+        upstream = fixtures.push_upstream_change(
+            self.sandbox, MARKETPLACE, lambda clone: (clone / MARKETPLACE_FILE).write_bytes(changed))
+        self.prepared_branch()
+        before = self.state_of(self.marketplace)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertNotPinned(result, upstream)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.assertEqual(self.state_of(self.marketplace), before)
+        self.assertPinsOnceRestored()
+
+    def entries_on_origin(self, commit):
+        """The mode, type and object of every file and link in a commit of the marketplace, by its unquoted path."""
+        bare = fixtures.bare_path(self.sandbox, MARKETPLACE)
+        listing = fixtures.git(self.sandbox, bare, "ls-tree", "-r", "-z", commit)
+        pairs = (line.split("\t", 1) for line in listing.split("\0") if line)
+        return {path: entry.split(" ") for entry, path in pairs}
+
+    def add_odd_entries(self, clone):
+        """Files that are easy to lose or change while a tree is rewritten, at the root and beside the catalog, which
+        becomes executable itself."""
+        odd_name = "ø name with spaces\tand a tab.txt"
+        fixtures.write_files(clone, {
+            "tools/check.sh": "#!/bin/sh\n", odd_name: "root\n", f"{CATALOG_FOLDER}/{odd_name}": "beside\n",
+            f"{CATALOG_FOLDER}/run.sh": "#!/bin/sh\n", f"{CATALOG_FOLDER}/marketplace/deep/notes.md": "Nested.\n",
+        })
+        for path in ("tools/check.sh", f"{CATALOG_FOLDER}/run.sh", MARKETPLACE_FILE):
+            (clone / path).chmod(0o755)
+        (clone / "elsewhere").symlink_to("/nowhere/at all")
+        (clone / CATALOG_FOLDER / "readme").symlink_to("../README.md")
+
+    def test_given_other_entries_of_every_kind_when_pinned_then_only_the_catalogs_content_changes(self):
+        # Given
+        upstream = fixtures.push_upstream_change(self.sandbox, MARKETPLACE, self.add_odd_entries)
+        before = self.entries_on_origin(upstream)
+        self.assertEqual({entry[0] for entry in before.values()}, {"100644", "100755", "120000"})
+        self.assertEqual(before[MARKETPLACE_FILE][0], "100755")
+        self.prepared_branch()
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertShipped(result)
+        self.assertPinAlone(upstream, self.document)
+        after = self.entries_on_origin("main")
+        self.assertEqual(after[MARKETPLACE_FILE][:2], before[MARKETPLACE_FILE][:2])
+        self.assertNotEqual(after.pop(MARKETPLACE_FILE), before.pop(MARKETPLACE_FILE))
+        self.assertEqual(after, before)
+
+    def use_partial_clone(self, objects):
+        """Replace the marketplace checkout with a clone that gets the objects this filter names when git needs them."""
+        bare = fixtures.bare_path(self.sandbox, MARKETPLACE)
+        for setting in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant"):
+            fixtures.git(self.sandbox, bare, "config", setting, "true")
+        self.marketplace.rename(self.sandbox.root / "full-clone")
+        fixtures.git(self.sandbox, self.sandbox.root, "clone", "-q", f"--filter={objects}",
+                     fixtures.ssh_url(MARKETPLACE), str(self.marketplace))
+        fixtures.serve_github_from(self.sandbox, self.marketplace)
+
+    def missing_objects(self):
+        """The objects of origin/main that the marketplace checkout knows of and doesn't have."""
+        listing = fixtures.git(self.sandbox, self.marketplace, "rev-list", "--no-walk", "--objects",
+                               "--missing=print", "refs/remotes/origin/main")
+        return {line.removeprefix("?") for line in listing.splitlines() if line.startswith("?")}
+
+    def test_given_a_partial_clone_that_lacks_other_files_new_contents_when_pinned_then_their_changes_stay(self):
+        changes = {README: "# Plugins\n\nNews.\n", f"{CATALOG_FOLDER}/notes.md": "Beside the catalog.\n"}
+        for objects in ("blob:none", "tree:0"):
+            with self.subTest(filter=objects):
+                # Given changes at the root and beside the catalog, of which the checkout has only the commit.
+                self.setUp()
+                self.use_partial_clone(objects)
+                upstream = fixtures.push_upstream_commit(self.sandbox, MARKETPLACE, changes)
+                fixtures.git(self.sandbox, self.marketplace, "fetch", "-q", "origin")
+                entries = self.entries_on_origin(upstream)
+                lacking = {entries[path][2] for path in changes}
+                if objects == "tree:0":
+                    lacking = {fixtures.origin_ref(self.sandbox, MARKETPLACE, f"{upstream}^{{tree}}")}
+                self.assertEqual(self.missing_objects(), lacking)
+                self.prepared_branch()
+
+                # When
+                result = self.improve("ship")
+
+                # Then
+                self.assertShipped(result)
+                self.assertPinAlone(upstream, self.document)
+                self.assertEqual(self.state_of(self.marketplace).splitlines()[0], self.origin_main_of(MARKETPLACE))
+                self.assertEqual({path: (self.marketplace / path).read_text(encoding="utf-8") for path in changes},
+                                 changes)
+
+    def test_given_a_marketplace_in_a_subdirectory_when_shipped_then_no_other_file_of_the_repository_is_lost(self):
+        # Given a repository with a catalog at its root and another in the configured subdirectory.
+        nested = f"nested/{MARKETPLACE_FILE}"
+        self.add_to_marketplace({nested: self.catalog.decode("utf-8"), "nested/notes.md": "Nested.\n"})
+        self.sandbox.write_config([self.repo], self.marketplace / "nested")
+        before = self.entries_on_origin("main")
+        self.prepared_branch()
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertStates("MERGED")
+        after = self.entries_on_origin("main")
+        self.assertEqual(sorted(after), sorted(before))
+        changed = {path for path in before if after[path] != before[path]}
+        self.assertLessEqual(changed, {MARKETPLACE_FILE, nested}, result.stdout)
+
+
+class MarketplaceSettingsTests(KeepsWorkTestCase):
+    """S-4: the pin has the identity and the signature of a commit the user would make in the marketplace checkout."""
+
+    OTHER_KEY = "FEDCBA9876543210"
+
+    def setUp(self):
+        super().setUp()
+        self.document = self.marketplace_document()
+        self.before = self.origin_main_of(MARKETPLACE)
+        # The includeIf conditions that hold in the marketplace checkout, by what they look at.
+        self.conditions = {"folder": f"gitdir:{self.marketplace}/.git", "branch": "onbranch:main"}
+        self.prepared_branch()
+
+    def ship_the_pin(self):
+        self.assertShipped(self.improve("ship"))
+        self.assertPinAlone(self.before, self.document)
+        return self.pin_commit()
+
+    def signing_settings(self, key, script, sign):
+        """Settings that sign with this key and program when `sign`, a value as git writes them, says so."""
+        program = self.sandbox.root / f"sign-with-{key}"
+        write_executable(program, "#!/bin/sh\n" + script)
+        return f"[user]\n\tsigningKey = {key}\n[gpg]\n\tprogram = {program}\n[commit]\n\tgpgSign = {sign}\n"
+
+    def assertAddressUsedWhere(self, condition):
+        self.configure_where(self.conditions[condition], f"[user]\n\temail = {SCOPED_ADDRESS}\n")
+        self.ship_the_pin()
+        self.assertPinHasScopedAddress()
+
+    def test_given_an_address_for_the_checkouts_folder_when_pinned_then_author_and_committer_have_it(self):
+        self.assertAddressUsedWhere("folder")
+
+    def test_given_an_address_for_the_branch_main_when_pinned_then_author_and_committer_have_it(self):
+        self.assertAddressUsedWhere("branch")
+
+    def assertSigned(self, pin, key):
+        self.assertRegex(pin, r"(?m)^gpgsig -----BEGIN PGP SIGNATURE-----$")
+        self.assertRegex(pin, rf"(?m)^ signed with .*\b{key}$")
+
+    def assertPinSignedWhere(self, condition):
+        """The checkout's own settings sign, with another key and program than the global ones, which don't."""
+        # Given
+        self.configure_globally(self.signing_settings(self.OTHER_KEY, "exit 1\n", "false"))
+        self.configure_where(self.conditions[condition], self.signing_settings(SIGNING_KEY, SIGN, "true"))
+
+        # When / Then
+        self.assertSigned(self.ship_the_pin(), SIGNING_KEY)
+
+    def test_given_signing_for_the_checkouts_folder_when_pinned_then_its_program_signs_with_its_key(self):
+        self.assertPinSignedWhere("folder")
+
+    def test_given_signing_for_the_branch_main_when_pinned_then_its_program_signs_with_its_key(self):
+        self.assertPinSignedWhere("branch")
+
+    def test_given_signing_everywhere_when_pinned_then_the_pin_is_signed(self):
+        self.configure_globally(self.signing_settings(SIGNING_KEY, SIGN, "yes"))
+        self.assertSigned(self.ship_the_pin(), SIGNING_KEY)
+
+    def test_given_a_key_and_signing_off_when_pinned_then_the_pin_is_not_signed(self):
+        self.configure_globally(self.signing_settings(SIGNING_KEY, SIGN, "no"))
+        self.assertNotIn("gpgsig", self.ship_the_pin())
+
+    def test_given_signing_everywhere_but_in_the_checkout_when_pinned_then_the_pin_is_not_signed(self):
+        self.configure_globally(self.signing_settings(SIGNING_KEY, SIGN, "true"))
+        self.configure_where(self.conditions["folder"], "[commit]\n\tgpgSign = false\n")
+        self.assertNotIn("gpgsig", self.ship_the_pin())
+
+    def test_given_a_signing_setting_that_is_neither_on_nor_off_when_shipped_then_no_unsigned_pin_goes_out(self):
+        # Given
+        fixtures.git(self.sandbox, self.marketplace, "config", "commit.gpgSign", "maybe")
+
+        # When / Then
+        self.assertNotPinned(self.improve("ship"), self.before)
+
+        # And the next ship pins once the setting is mended.
+        fixtures.git(self.sandbox, self.marketplace, "config", "commit.gpgSign", "false")
+        self.ship_the_pin()
+
+
+class MarketplaceRaceTests(KeepsWorkTestCase):
+    """S-4: a commit that someone else publishes in the marketplace while ship makes the pin stays on main."""
+
+    def prepare_race(self, fetched=True):
+        """Prepare a fix, and someone else's commit that adds an entry to the catalog and a file. Return the lines that
+        publish it, and with `fetched` bring it to the user's checkout."""
+        self.prepared_branch()
+        someone = self.sandbox.root / "elsewhere" / "their-marketplace"
+        someone.parent.mkdir(exist_ok=True)
+        fixtures.git(self.sandbox, self.sandbox.root, "clone", "-q", fixtures.ssh_url(MARKETPLACE), str(someone))
+        document = self.marketplace_document()
+        entry = fixtures.marketplace_entry("their-plugin", "https://github.com/acme/their-plugin.git")
+        self.document = {**document, "plugins": [*document["plugins"], entry]}
+        fixtures.write_files(someone, {
+            MARKETPLACE_FILE: json.dumps(self.document, indent=2) + "\n", "NEWS.md": "Another plugin.\n"})
+        self.theirs = fixtures.commit_all(self.sandbox, someone, "Add their plugin")
+        publish = git_line(someone, "push", "-q", "origin", "HEAD:refs/heads/main")
+        return [publish, git_line(self.marketplace, "fetch", "-q", "origin")] if fetched else [publish]
+
+    def assertBothPublished(self, result):
+        """Their commit is on main, with the pin alone on top of it now or after the next ship."""
+        if result.returncode != 0:
+            self.assertNotPinned(result, self.theirs)
+            result = self.improve("ship")
+        self.assertShipped(result)
+        self.assertPinAlone(self.theirs, self.document)
+
+    def test_given_a_commit_published_while_the_pin_is_signed_when_shipped_then_it_stays_under_the_pin(self):
+        for fetched in (False, True):
+            with self.subTest(fetched_into_the_checkout=fetched):
+                # Given
+                self.setUp()
+                race = self.once_before_the_pin(*self.prepare_race(fetched))
+                self.sign_marketplace_commits_with(f"#!/bin/sh\n{race}\n{SIGN}")
+
+                # When
+                result = self.improve("ship")
+
+                # Then
+                self.assertTrue(self.acted.exists(), "their commit was never published")
+                self.assertBothPublished(result)
+
+    def test_given_a_commit_published_at_any_point_of_the_pin_when_shipped_then_it_stays_under_the_pin(self):
+        for number, result in self.ships_acting_at_every_point(self.prepare_race):
+            with self.subTest(published_before_git_call=number):
+                self.assertBothPublished(result)
 
 
 class LocalBranchTests(KeepsWorkTestCase):
@@ -789,6 +1282,37 @@ class CommitsAfterThePushTests(KeepsWorkTestCase):
         self.assertEqual(self.pinned_sha(), self.origin_main_of(PLUGIN))
 
 
+class OpenPullRequestTests(KeepsWorkTestCase):
+    """The outcome of an open pull request gives the reason its newest known commit has for a manual merge."""
+
+    def assertAwaitsManualMerge(self, reason):
+        result = self.improve("ship")
+        self.assertSucceeded(result)
+        self.assertStates("OPEN")
+        self.assertRegex(result.stdout, rf"awaiting manual merge: {re.escape(self.sandbox.prs()[0]['url'])}; "
+                                        rf"reason: [^;\n]*{re.escape(reason)}")
+
+    def test_given_a_commit_added_to_a_pull_request_when_shipped_then_the_reason_is_of_the_newest_commit_there(self):
+        # Given a commit that someone added elsewhere, which leaves the pull request with another reason.
+        self.prepared_branch(files=AGENT_CHANGE)
+        self.assertAwaitsManualMerge("agents/helper.md")
+        fixtures.git(self.sandbox, self.clone, "fetch", "-q", "origin", BRANCH)
+        fixtures.git(self.sandbox, self.clone, "switch", "-q", "--detach", "FETCH_HEAD")
+        fixtures.write_files(self.clone, {"agents/helper.md": None, "loop/helper.py": "VALUE = 1\n"})
+        head = fixtures.commit_all(self.sandbox, self.clone, "Add a helper")
+        fixtures.git(self.sandbox, self.clone, "push", "-q", "origin", f"HEAD:refs/heads/{BRANCH}")
+        entry = {**self.sandbox.prs()[0], "headRefOid": head}
+        self.sandbox.gh_log.with_suffix(".prs.json").write_text(json.dumps([entry]), encoding="utf-8")
+
+        # When / Then the user's clone doesn't have it, so the reason is that of the commit ship pushed.
+        self.assertAwaitsManualMerge("agents/helper.md")
+        self.assertFalse(fixtures.has_commit(self.sandbox, self.repo, head))
+
+        # And once the clone has it, the reason is that commit's.
+        fixtures.git(self.sandbox, self.repo, "fetch", "-q", "origin", BRANCH)
+        self.assertAwaitsManualMerge("loop/helper.py")
+
+
 class PullRequestTextTests(KeepsWorkTestCase):
     """S-2: the pull request's title and body are those of the fix's first commit."""
 
@@ -842,3 +1366,23 @@ class PullRequestTextTests(KeepsWorkTestCase):
         subject = "é" * TITLE_LIMIT + "x"
         self.prepared_branch(files={**SKILL_CHANGE, **self.RAISED}, message=f"{subject}\n\n{self.BODY}")
         self.assertPullRequestText("é" * TITLE_LIMIT, self.BODY, [subject, "Initial commit"])
+
+    def prepare_fix_with_body(self, body):
+        """Prepare a fix with a message that is too long for a command's argument."""
+        self.prepared_branch()
+        message = self.sandbox.root / "message.txt"
+        message.write_text(f"{self.SUBJECT}\n\n{body}\n", encoding="utf-8")
+        fixtures.git(self.sandbox, self.clone, "switch", "-q", BRANCH)
+        fixtures.git(self.sandbox, self.clone, "commit", "-q", "--amend", "-F", str(message))
+        fixtures.import_quarantine(self.sandbox, PLUGIN)
+
+    def test_given_a_body_of_40000_four_byte_characters_when_shipped_then_it_is_cut_and_the_fix_ships(self):
+        body = "".join(chr(0x1F600 + index % 64) for index in range(40_000))
+        self.prepare_fix_with_body(body)
+        self.assertPullRequestText(self.SUBJECT, body[:BODY_LIMIT], ["Bump version to 1.2.4", self.SUBJECT])
+        self.assertStates("MERGED")
+
+    def test_given_a_body_of_the_longest_length_when_shipped_then_it_is_whole(self):
+        body = "é" * (BODY_LIMIT - 1) + "x"
+        self.prepare_fix_with_body(body)
+        self.assertPullRequestText(self.SUBJECT, body, ["Bump version to 1.2.4", self.SUBJECT])

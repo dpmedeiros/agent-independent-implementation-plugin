@@ -3884,10 +3884,10 @@ isn't tested yet.
   mktree --missing`, because a partial clone lacks objects) and the commit (`git commit-tree`), and pushes
   `<commit>:refs/heads/main`. No link is followed, no filter runs, and a failure or a kill leaves only unreferenced
   objects. An empty object id stops ship: an empty commit id would make that push a deletion. Git runs in the user's
-  checkout, so the identity and signing settings are those that apply there, some perhaps only on `main`. So just before
-  `commit-tree` ship checks that `main` is checked out, and otherwise the pin fails. `commit-tree` ignores
-  `commit.gpgSign`, so ship reads it and passes `-S`; a value git can't read fails the pin.
-  Every `ls-tree` uses `--full-tree`, so a marketplace configured as a subdirectory can't lose the files outside it.
+  checkout, so the identity and signing settings are those that apply there, some perhaps only on `main`. So between
+  `commit-tree` and the push ship checks that `main` is checked out, and otherwise the pin fails. `commit-tree` ignores
+  `commit.gpgSign`, so ship reads it and passes `-S`; a value git can't read fails the pin. Every `ls-tree` uses
+  `--full-tree`, so a marketplace configured as a subdirectory can't lose the files outside it.
 - **S-5. The checkout only moves forward.** After S-4 without a failure, also when nothing needed a pin, ship checks
   again that `main` is checked out, because a merge moves whichever branch is, and runs `git merge --ff-only
   --no-autostash --no-overwrite-ignore refs/remotes/origin/main` there. When it isn't, or git refuses, ship changes
@@ -3931,8 +3931,8 @@ as the note. The checks at the start of ship and their messages stay.
 | Such an `includeIf` sets `commit.gpgSign`, `user.signingKey` and `gpg.program` | The pin is signed by that program with that key |
 | During a ship the user edits `marketplace.json` | The edit stays and isn't in the pushed commit, which holds the pin alone; the note gives git's message; exit 0 |
 | During a ship the user commits on the marketplace's `main` | Their commit isn't pushed and `main` stays at it; the pin is on origin; the note gives git's message; exit 0 |
-| During a ship the user switches the marketplace checkout to another branch, or detaches it, before the pin | Nothing is pushed and no branch moves; the pin fails as not on `main`; exit 1; the `published.json` entry stays; once `main` is checked out, the next ship pins |
-| The same when nothing needs a pin, or after the pin's commit is made | No branch moves; the note says it is not on `main`; exit 0 |
+| During a ship the user switches the marketplace checkout to another branch, or detaches it, before the pin's push | Nothing is pushed and no branch moves; the pin fails as not on `main`; exit 1; the `published.json` entry stays; once `main` is checked out, the next ship pins |
+| The same when nothing needs a pin, or during the pin's push | No branch moves; the note says it is not on `main`; exit 0 |
 | The marketplace is a partial clone (`blob:none` or `tree:0`), and `origin/main` gained a file whose content it lacks | The pin is pushed and changes `marketplace.json` alone; the checkout moves forward |
 | `origin/main` of the marketplace adds a file that is ignored and present in the checkout | The user's file is unchanged; the note names it |
 | A local `<branch>` exists before the ship, checked out in a worktree or not | The fix ships; the branch, its worktree and that worktree's ignored files are unchanged |
