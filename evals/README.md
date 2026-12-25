@@ -113,6 +113,8 @@ When changing when the improvement loop tests, reviews or commits a change, or w
 
 When changing how the improvement loop matches a problem with an existing item, counts it, or decides that a fix is due, run the [repeats case](../.agents/evals/loop-repeats/README.md). It allows four paid starts in total, and each set needs the maintainer's authorization.
 
+When changing [the loop's roadmap](../docs/design/improvement-loop-roadmap.md) or how `CLAUDE.md` sends agents to it, replay the [next release case](../.agents/evals/loop-next-release/case.yaml) with the replay procedure below. Use a checkout of the revision under test with `.agents/evals/loop-next-release/` removed, and discard a run that read the case. Update its expected answers when the roadmap's next step changes.
+
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
 When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml), the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml) and the [review packet case](../.agents/evals/authoring-review/packet-at-the-limit.yaml).

@@ -1985,6 +1985,8 @@ release note says so.
 
 ## 14. Delivery plan
 
+[The roadmap](improvement-loop-roadmap.md) holds the current order and status of the releases.
+
 Each release leaves a working loop, keeps the full offline suite green, bumps both manifest versions, carries its
 own migration ([13](#13-migration-and-rollback)), ships the help lines of [5.1](#51-help-text), updates the guide,
 and has the consent text and acceptance tests listed. Versions are chosen at release time from the remote default
