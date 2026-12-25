@@ -14,8 +14,8 @@ the OS sandbox (sandbox-exec with loop/ship-tests.sb on macOS, bwrap on Linux), 
 entry, pushes the commit it prepared to the branch on origin and clears the pending flag. A published branch is settled
 from its pull request's state: an open one is left for the user to merge, a merged one gets the marketplace pin and
 cleanup, and a closed one's quarantine ref is deleted. The pin is a commit on the marketplace's origin/main, made from
-git objects without a working tree; the marketplace checkout then only moves forward. Nothing here reads or runs git in
-a review's run directory.
+git objects without a working tree, so ship touches none of the marketplace checkout's files, index or branches.
+Nothing here reads or runs git in a review's run directory.
 
 Every git command runs with repo hooks, fsmonitor and bundle downloads disabled (common.HARDENING), and diffs and logs
 use no external diff.
@@ -233,14 +233,21 @@ def marketplace_problem(config: dict) -> str | None:
         return f"the marketplace checkout {path} does not exist"
     if not common.is_checkout(path):
         return f"the marketplace checkout {path} is not the root of a git checkout"
-    if common.git_output(path, "symbolic-ref", "--quiet", "--short", "HEAD") != "main":
-        return f"the marketplace checkout {path} is not on branch main"
+    problem = off_main_problem(path)
+    if problem:
+        return problem
     status = common.git(path, "status", "--porcelain")
     if status.returncode != 0:
         return f"git status failed in {path}: {status.stderr.strip()}"
     if status.stdout.strip():
         return f"the marketplace checkout {path} has uncommitted changes"
     return unpushed_commits_problem(path) or marketplace_document_problem(path / MARKETPLACE_FILE)
+
+
+def off_main_problem(path: Path) -> str | None:
+    if common.git_output(path, "symbolic-ref", "--quiet", "--short", "HEAD") == "main":
+        return None
+    return f"the marketplace checkout {path} is not on branch main"
 
 
 def unpushed_commits_problem(path: Path) -> str | None:
@@ -708,19 +715,18 @@ def merge_pull_request(repo: Path, branch: str, url: str | None) -> PullRequest:
 
 
 def ship_to_marketplace(marketplace: Path, repo: Path, sha: str) -> str:
-    """Point the marketplace entries for the repo at the merge commit, on the marketplace's origin/main, then move its
-    checkout forward. Return a summary.
+    """Point the marketplace entries for the repo at the merge commit, on the marketplace's origin/main. Return a
+    summary.
 
-    The pin is made without a working tree, so a failure changes nothing of the user's.
+    The pin is made without a working tree. The checkout's files, index and branches stay as they are, so it is behind
+    origin/main until the user pulls.
     """
     run_step(marketplace, "fetch", "--quiet", "--no-recurse-submodules", "origin",
              failure="marketplace git fetch failed")
     # Read once: the catalog and the pin's parent are of one commit, whatever moves the ref meanwhile.
     base = object_id(marketplace, "rev-parse", "--verify", f"{common.BASE_REF}^{{commit}}",
                      failure="could not read the marketplace's origin/main")
-    summary = pin_entries(marketplace, base, repo, sha)
-    left = advance_checkout(marketplace)
-    return f"{summary}; {left}" if left else summary
+    return pin_entries(marketplace, base, repo, sha)
 
 
 def pin_entries(marketplace: Path, base: str, repo: Path, sha: str) -> str:
@@ -816,10 +822,10 @@ def publish_marketplace(checkout: Path, base: str, trees: tuple[dict, dict], tex
 
 
 def require_on_main(checkout: Path) -> None:
-    """Raise ShipFailure with off_main_note's words unless the checkout has main checked out."""
-    off_main = off_main_note(checkout)
-    if off_main:
-        raise ShipFailure(off_main)
+    """Raise ShipFailure unless the checkout has main checked out."""
+    problem = off_main_problem(checkout)
+    if problem:
+        raise ShipFailure(problem)
 
 
 def signing_options(checkout: Path) -> tuple[str, ...]:
@@ -846,34 +852,6 @@ def object_id(checkout: Path, *arguments: str, failure: str, stdin: bytes | None
     if not printed:
         raise ShipFailure(f"{failure}: git printed no object id")
     return printed
-
-
-def advance_checkout(checkout: Path) -> str | None:
-    """Fast-forward the marketplace checkout to origin/main when main is checked out. Return why it was left as it
-    was, or None.
-
-    Git refuses rather than overwrite an edit or an ignored file, or merge commits of the user's. Their merge options
-    for main are emptied, so none can squash or make a merge commit.
-    """
-    off_main = off_main_note(checkout)
-    if off_main:
-        return off_main
-    merged = common.git(checkout, "-c", "branch.main.mergeOptions=", "merge", "--ff-only", "--no-autostash",
-                        "--no-overwrite-ignore", common.BASE_REF)
-    if merged.returncode != 0:
-        return left_as_it_was(checkout, (merged.stderr or merged.stdout).strip())
-    return None
-
-
-def off_main_note(checkout: Path) -> str | None:
-    """Return the note for a marketplace checkout that doesn't have main checked out, or None when it does."""
-    if common.git_output(checkout, "symbolic-ref", "--quiet", "--short", "HEAD") == "main":
-        return None
-    return left_as_it_was(checkout, "it is not on branch main")
-
-
-def left_as_it_was(checkout: Path, reason: str) -> str:
-    return f"left the marketplace checkout {checkout} as it was: {reason}"
 
 
 def delete_remote_branch(repo: Path, branch: str) -> str | None:
