@@ -826,7 +826,7 @@ exec {shlex.quote(REAL_GIT)} "$@"
         result = self.improve("ship")
 
         # Then
-        self.assertFailedWith(result, "blocked: privacy (term zorblax in docs/notes.md)")  # K21 of Release 4.3.
+        self.assertFailedWith(result, "blocked: privacy (private term in docs/notes.md)")  # K21 of Release 4.3.
         self.assertIsNone(self.on_origin())
 
     def test_given_a_default_branch_rewritten_without_a_ci_file_when_shipped_again_then_the_commit_is_not_pushed(self):

@@ -932,8 +932,8 @@ class CloneFileTests(StagingTestCase):
             config.write("[core]\n\trepositoryFormatVersion = 99\n\tcompression = none\n\tbare = neither\n")
         self.assertImported(self.stage())
 
-    def test_given_a_fix_that_lacks_an_object_when_staged_then_no_remote_of_the_clone_is_asked(self):
-        # Given a clone that names a remote which has the object
+    def test_given_a_fix_that_lacks_an_object_when_staged_then_it_is_not_imported(self):
+        # Given
         self.git(self.root, "clone", "-q", "--bare", str(self.clone), "whole.git")
         for name, value in (("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "whole"),
                             ("remote.whole.url", str(self.root / "whole.git"))):

@@ -617,8 +617,9 @@ and C change the prompt, so B carries paid runs 1 and 3 and C run 2 (O31).
   pack-objects failed`, else 0.7.0's text.
 - **K20.** Checks have a limit on path names: 1,000,000 names, 64 MiB of text, and 4,096 bytes for a changed path. Past
   one, the fix is `too-large`.
-- **K21 and K29.** Results name a kind and place, at a fixed length: `credential in <place>` or `term <word> in
-  <place>`, at most ten matches, and at most 500 characters of `detail`. `CHECK_RULES` is 4.
+- **K21 and K29.** Results name a kind and place, at a fixed length, and none of the text found: `<kind> in <place>`,
+  where the kind is `credential`, `company term`, `internal host`, `ticket key` or `private term`. At most ten matches,
+  and at most 500 characters of `detail`. `CHECK_RULES` is 4.
 - **K22.** `notes.jsonl` and `starts.jsonl` are opened by one helper, and must be regular files; otherwise a run ends
   before any session, exit 1.
 - **K23.** Test output in ship is kept to the last 64 KiB of standard error.

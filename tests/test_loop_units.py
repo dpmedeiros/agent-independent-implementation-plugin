@@ -375,15 +375,16 @@ class PrivacyScanTests(unittest.TestCase):
                 # Then
                 self.assertNotEqual(result, [], text)
 
-    def test_given_a_ticket_key_when_scanned_then_the_key_is_among_the_matches(self):
-        # Given
-        text = f"Work tracked in {TICKET_KEY}."
-
-        # When
-        result = self.scan(text)
-
-        # Then
-        self.assertTrue([hit for hit in result if TICKET_KEY in str(hit)], result)
+    def test_given_each_kind_of_private_text_when_scanned_in_a_place_then_the_result_is_its_kind_and_place(self):
+        """R4-A80, K21."""
+        texts = {"credential": "pass" + "word: hunter22", "company term": f"The {PRODUCT.upper()} app",
+                 "ticket key": f"Fixes {TICKET_KEY}", "private term": "About zorblax"}
+        for kind, text in texts.items():
+            with self.subTest(kind=kind):
+                self.assertEqual(load("privacy").scan_in("a place", text, ["zorblax"]), [f"{kind} in a place"])
+        with self.subTest(kind="internal host"):
+            found = load("privacy").scan_in("a place", f"See build.{DEV_DOMAIN}.com", [])
+            self.assertEqual(sorted(found), ["company term in a place", "internal host in a place"])
 
     def test_given_benign_text_resembling_a_pattern_when_scanned_then_nothing_matches(self):
         cases = {
@@ -566,7 +567,7 @@ class CredentialFormTests(PublishedFixTestCase):
 
 
 class PrivacyPlaceTests(PublishedFixTestCase):
-    """R4-A80: a match is kept as its kind and place, never as a credential's text (K21). In a patch, the place is the
+    """R4-A80: a match is kept as its kind and place, never any of the text found (K21). In a patch, the place is the
     file."""
 
     FILE = "docs/x.txt"
@@ -579,33 +580,32 @@ class PrivacyPlaceTests(PublishedFixTestCase):
                 self.fix({self.FILE: f"One.\nTwo.\n{line}\n"})
                 self.assertPrivate("credential in docs/x.txt")
 
-    def test_given_a_private_word_when_checked_then_the_result_names_the_word_and_its_file(self):
+    def test_given_private_text_of_each_kind_when_checked_then_the_result_holds_none_of_it(self):
         (self.home / "vaultdev" / "zorblax").mkdir(parents=True)
-        for word in ("zorblax", TICKET_KEY):
-            with self.subTest(word=word):
-                self.fix({self.FILE: f"One.\nAbout {word} here.\n"})
-                self.assertPrivate(f"term {word} in docs/x.txt")
-
-    def test_given_a_private_word_on_a_line_with_a_credential_when_checked_then_the_word_is_not_shown(self):
-        (self.home / "vaultdev" / "zorblax").mkdir(parents=True)
+        ticket, host = TICKET_KEY + "45678", f"build.{DEV_DOMAIN}.com"
+        password, token = "pass" + "word:", "to" + "ken:"
         cases = {
-            "a term in a token": "to" + "ken=zorblax." + LETTERS[:10],
-            "a ticket in a URL's password": f"https://user:{TICKET_KEY}" + "@example.com",
-            "a token as a host's label": "gl" + f"pat-{LETTERS[:20]}.{DEV_DOMAIN}.com",
-            "a term after a password's colon": "pass" + "word: zorblax",
-            "a term before a credential": f"The zorblax one: {self.SECRET}",
+            "a credential": (self.SECRET, ["credential"]),
+            "a company term": (f"The {PRODUCT.upper()} app", ["company term"]),
+            "an internal host": (host, ["internal host", "company term"]),
+            "a ticket key": (ticket, ["ticket key"]),
+            "a private term": ("About zorblax here", ["private term"]),
+            "a term in a token": ("to" + "ken=zorblax." + LETTERS[:10], ["credential", "private term"]),
+            "a token as a host's label": ("gl" + f"pat-{LETTERS[:20]}.{DEV_DOMAIN}.com",
+                                          ["credential", "internal host", "company term"]),
+            "a term after a password's colon": (f"{password} zorblax", ["credential", "private term"]),
+            "a ticket key below a password's colon": (f"{password}\n\n\n{ticket}", ["credential", "ticket key"]),
+            "a ticket key below a token's colon": (f"{token}\n\n\n{ticket}", ["credential", "ticket key"]),
         }
-        for name, text in cases.items():
-            with self.subTest(name):
+        for name, (text, kinds) in cases.items():
+            with self.subTest(name, place="the message"):
+                sha = self.fix(message=f"Fix\n\n{text}")
+                self.assertPrivate(*(f"{kind} in the message of {sha}" for kind in kinds))
+            with self.subTest(name, place="a file"):
                 self.fix({self.FILE: f"One.\n{text}\n"})
-                self.assertPrivate("credential in docs/x.txt", "term in docs/x.txt")
-
-    def test_given_a_private_word_on_the_line_after_a_credential_when_checked_then_the_word_is_shown(self):
-        (self.home / "vaultdev" / "zorblax").mkdir(parents=True)
-        for name, line in {"a password": "pass" + "word: hunter22", "another form": self.SECRET}.items():
-            with self.subTest(name):
-                self.fix({self.FILE: f"{line}\nAbout zorblax here.\n"})
-                self.assertPrivate("credential in docs/x.txt", "term zorblax in docs/x.txt")
+                # In a patch, the marks of the added blank lines come between the colon and the key.
+                expected = ["ticket key"] if text.startswith(token) else kinds
+                self.assertPrivate(*(f"{kind} in docs/x.txt" for kind in expected))
 
     def test_given_a_credential_in_a_commits_own_text_when_checked_then_the_result_names_that_part(self):
         with self.subTest("message"):
@@ -642,9 +642,11 @@ class PrivacyPlaceTests(PublishedFixTestCase):
         self.assertPrivate(f"credential in a path in {sha}", "credential in a path")
 
     def test_given_a_name_git_prints_in_its_own_way_when_its_file_holds_a_credential_then_the_place_is_right(self):
-        """Git quotes a name with a quote or a tab in it, and with core.quotePath=false no other letter."""
+        """Git quotes a name with a quote or a tab in it, and with core.quotePath=false no letter. A name with a control
+        or a bidirectional character isn't shown either."""
         for path, place in {'docs/a"b.txt': "a path", "docs/a\tb.txt": "a path", "docs/\u00e9.txt": "docs/\u00e9.txt",
-                            "docs/two words.txt": "docs/two words.txt"}.items():
+                            "docs/two words.txt": "docs/two words.txt", "docs/a\u009bb.txt": "a path",
+                            "docs/a\u202eb.txt": "a path", "docs/a\u2066b.txt": "a path"}.items():
             with self.subTest(path=path):
                 self.fix({path: f"One.\n{self.SECRET}\n"})
                 self.assertPrivate(f"credential in {place}")
@@ -674,6 +676,15 @@ class PrivacyPlaceTests(PublishedFixTestCase):
             self.fix({self.FILE: f"Two.\n{self.SECRET}\n"})
             self.assertTokenKeptOut()
 
+    def test_given_a_line_that_reads_as_a_files_name_when_checked_then_the_place_is_the_files_own_name(self):
+        """The first `+++ ` line of the file's part names it."""
+        self.fix({self.FILE: f"++ b/wrong.txt\n{self.SECRET}\n"})
+        self.assertPrivate("credential in docs/x.txt")
+
+    def test_given_a_binary_file_when_checked_then_its_text_is_scanned_and_the_file_named(self):
+        self.fix({"z.bin": f"One\0two\n{self.SECRET}\n"})
+        self.assertPrivate("credential in z.bin")
+
     def assertTokenKeptOut(self):
         check = self.evaluate()
         self.assertEqual(check.status, "privacy", check.detail)
@@ -691,6 +702,24 @@ class PrivacyPlaceTests(PublishedFixTestCase):
             kept = set(detail.split(", "))
             self.assertEqual(len(kept), 10, detail)
             self.assertLessEqual(kept, {f"credential in {path}" for path in files})
+
+    def test_given_commits_that_cannot_be_read_when_checked_then_they_count_among_the_ten(self):
+        for files, unreadable in ((8, 3), (0, 11), (11, 1)):
+            with self.subTest(files=files, unreadable=unreadable):
+                # Given commits that say their message is in another character set
+                self.fix({f"docs/{number:02}.txt": f"{self.SECRET}\n" for number in range(files)})
+                for _ in range(unreadable):
+                    git(self.repo, "-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q", "--allow-empty",
+                        "-m", "Next")
+
+                # When
+                found = load("checks").privacy_hits(self.repo, self.BRANCH, "HEAD")
+
+                # Then
+                self.assertEqual(len(found), 10, found)
+                self.assertEqual(len(set(found)), 10, found)
+                if files <= 10:
+                    self.assertTrue([result for result in found if result.startswith("unreadable commit ")], found)
 
 
 class MergeScanTests(PublishedFixTestCase):
@@ -731,7 +760,7 @@ class MergeScanTests(PublishedFixTestCase):
         return "".join(f"{line}\n" for line in lines)
 
     def assertFound(self, name, place):
-        kind = "term zorblax" if name == "private term" else "credential"
+        kind = "private term" if name == "private term" else "credential"
         self.assertPrivate(f"{kind} in {place}")
 
     def test_given_a_merge_that_drops_a_line_of_main_when_it_adds_private_text_below_then_it_is_found(self):
@@ -765,7 +794,7 @@ import json, sys
 sys.path.insert(0, sys.argv[1])
 from loop import privacy
 request = json.load(sys.stdin)
-print(json.dumps(privacy.scan(request["text"], request["terms"])))
+print(json.dumps(privacy.scan_in("the text", request["text"], request["terms"])))
 """
 
 
@@ -820,30 +849,42 @@ class LongTextScanTests(unittest.TestCase):
             with self.subTest(text=name):
                 self.scan(text)
 
-    def test_given_a_megabyte_of_any_text_when_scanned_then_it_takes_at_most_two_seconds(self):
-        """R4-A87, K28."""
+    def assertTimely(self, call, text):
+        """This call of the module, on `text`, takes at most two seconds."""
         script = textwrap.dedent("""
             import sys, time
             sys.path.insert(0, sys.argv[1])
             from loop import privacy
             text = sys.stdin.read()
             started = time.perf_counter()
-            privacy.scan(text, [])
+            CALL
             print(time.perf_counter() - started)
-        """)
+        """).replace("CALL", call)
+        try:
+            result = subprocess.run([sys.executable, "-B", "-c", script, str(PLUGIN_ROOT)], input=text,
+                                    capture_output=True, text=True, timeout=10, check=False)
+        except subprocess.TimeoutExpired:
+            self.fail("the scan took more than 10 seconds")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertLessEqual(float(result.stdout), 2)
+
+    def test_given_a_megabyte_of_any_text_when_scanned_then_it_takes_at_most_two_seconds(self):
+        """R4-A87, K28."""
         units = ("ey" + "Jaaaaaaaaaa.", "ey" + "J", "a", "A", "-", "://", "://a:", "://a:b", "access" + "_key=",
                  "access" + "_key=" + "a" * 300 + " ", "pass" + 'word"', "to" + 'ken" : ', "xo" + "xb-", "AS" + "IA",
                  "sk" + "-ant-", "py" + "pi-a")
         for unit in units:
             with self.subTest(repeated=unit[:20]):
-                text = unit * (1000000 // len(unit))
-                try:
-                    result = subprocess.run([sys.executable, "-B", "-c", script, str(PLUGIN_ROOT)], input=text,
-                                            capture_output=True, text=True, timeout=10, check=False)
-                except subprocess.TimeoutExpired:
-                    self.fail("the scan took more than 10 seconds")
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertLessEqual(float(result.stdout), 2)
+                self.assertTimely("privacy.scan(text, [])", unit * (1000000 // len(unit)))
+
+    def test_given_a_megabyte_line_of_matches_when_its_results_are_made_then_they_take_at_most_two_seconds(self):
+        """R4-A80, K21: through a patch and through a message."""
+        line = "pass" + "word: " + " ".join("AB" + f"-{number}" for number in range(100000, 200000))
+        header = "diff --git a/x.txt b/x.txt\n--- a/x.txt\n+++ b/x.txt\n@@ -0,0 +1 @@\n+"
+        with self.subTest("a patch"):
+            self.assertTimely("privacy.scan_patch(text, [])", f"{header}{line}\n")
+        with self.subTest("a message"):
+            self.assertTimely("privacy.scan_in('the message', text, [])", f"{line}\n")
 
     def test_given_private_words_in_a_long_line_when_scanned_then_each_is_found_wherever_it_is(self):
         words = " ".join((self.HOST, self.TERM, TICKET_KEY))
@@ -857,8 +898,8 @@ class LongTextScanTests(unittest.TestCase):
                     hits = self.scan(text)
 
                     # Then
-                    for word in (self.HOST, self.TERM, TICKET_KEY):
-                        self.assertTrue([hit for hit in hits if word in str(hit)], word)
+                    self.assertLessEqual({f"{kind} in the text" for kind in ("internal host", "private term",
+                                                                             "ticket key")}, set(hits))
 
     def test_given_a_host_joined_to_a_long_line_when_scanned_then_it_is_found(self):
         for name, unit in {"letters": "a", "labels": "ab."}.items():
@@ -867,8 +908,7 @@ class LongTextScanTests(unittest.TestCase):
                 hits = self.scan(f"{self.filler(unit)}.{self.HOST}")
 
                 # Then
-                self.assertTrue([hit for hit in hits if DEV_DOMAIN + ".com" in str(hit)],
-                                [str(hit)[-80:] for hit in hits])
+                self.assertIn("internal host in the text", hits)
 
 
 class ManualMergeReasonTests(unittest.TestCase):

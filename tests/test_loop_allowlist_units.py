@@ -12,7 +12,9 @@ import unittest
 from unittest import mock
 import zlib
 
-from test_loop_units import PLUGIN_ROOT, commit_all, git, isolated_environment, load, make_temp_dir
+from test_loop_units import (
+    DEV_DOMAIN, PLUGIN_ROOT, TICKET_KEY, commit_all, git, isolated_environment, load, make_temp_dir,
+)
 
 
 ROOT_MANIFEST = "plugin.json"
@@ -1158,15 +1160,27 @@ class PathBudgetTests(AllowlistTestCase):
             with self.subTest(names=names):
                 self.assertEqual(self.limited("candidates", str(names)), expected)
 
-    def test_given_a_file_of_2000000_blank_lines_at_15_paths_when_checked_then_it_takes_under_a_gibibyte(self):
-        """R4-A80: the scan keeps nothing for each line of a patch (K21)."""
-        blob = store_object(self.repo, "blob", b"\n" * 2000000)
+    def add_docs(self, content, count):
+        """Make a fix that adds this many files with the content."""
+        blob = store_object(self.repo, "blob", content)
         base = self.commit(store_tree(self.repo, {"kept.txt": store_object(self.repo, "blob", PLAIN)}), [])
-        docs = store_tree(self.repo, {f"{number:02}.md": blob for number in range(15)})
+        docs = store_tree(self.repo, {f"{number:02}.md": blob for number in range(count)})
         head = self.commit(store_tree(self.repo, {"docs": (docs,)}), [base])
         git(self.repo, "update-ref", "refs/remotes/origin/main", base)
         git(self.repo, "update-ref", "refs/heads/main", head)
+
+    def test_given_a_file_of_2000000_blank_lines_at_15_paths_when_checked_then_it_takes_under_a_gibibyte(self):
+        """R4-A80: the scan keeps nothing for each line of a patch (K21)."""
+        self.add_docs(b"\n" * 2000000, 15)
         self.assertIsNotNone(self.limited("evaluate", str(self.repo), memory=1024))
+
+    def test_given_63_megabytes_of_one_match_when_checked_then_it_takes_under_a_gibibyte(self):
+        """R4-A80: the scan builds no list of all matches (K21)."""
+        for name, word in {"ticket key": TICKET_KEY, "internal host": f"x.{DEV_DOMAIN}.com"}.items():
+            with self.subTest(repeated=name):
+                unit = f"{word} ".encode()
+                self.add_docs(unit * (63000000 // len(unit)) + b"\n", 1)
+                self.assertEqual(self.limited("evaluate", str(self.repo), memory=1024), "privacy")
 
     def path_of(self, size, character="a", ending=".json"):
         """A path of this many bytes, in folders of at most 200 bytes."""

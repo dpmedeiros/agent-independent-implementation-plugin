@@ -206,14 +206,26 @@ def privacy_hits(checkout: Path, branch: str, head: str) -> list[str]:
     problems = [f"unreadable commit {sha[:12]} ({problem})" for sha, raw in commits
                 if (problem := privacy.commit_problem(raw))]
     terms = common.private_terms()
-    matches = privacy.scan_in("the branch name", branch, terms)
+    limit = privacy.MATCH_LIMIT
+    found = dict.fromkeys(problems[:limit])
+    for place, text in published_texts(checkout, branch, commits):
+        if len(found) >= limit:
+            break
+        found.update(dict.fromkeys(privacy.scan_in(place, text, terms, limit - len(found))))
+    if len(found) < limit:
+        found.update(dict.fromkeys(privacy.scan_patch(patch, terms, limit - len(found))))
+    return list(found)
+
+
+def published_texts(checkout: Path, branch: str, commits: list[tuple[str, bytes]]) -> Iterator[tuple[str, str]]:
+    """Return each text a scan reads besides the patch, with its place: the branch name, and for each commit its header,
+    its message and the paths it changes, which are read when they are asked for."""
+    yield "the branch name", branch
     for sha, raw in commits:
         header, _, message = raw.decode("utf-8", errors="replace").partition("\n\n")
-        matches += privacy.scan_in(f"the header of {sha[:12]}", header, terms)
-        matches += privacy.scan_in(f"the message of {sha[:12]}", message, terms)
-        matches += privacy.scan_in(f"a path in {sha[:12]}", "\n".join(changed_paths(checkout, [sha])), terms)
-    matches += privacy.scan_patch(patch, terms)
-    return [*dict.fromkeys(matches)][:privacy.MATCH_LIMIT] + problems
+        yield f"the header of {sha[:12]}", header
+        yield f"the message of {sha[:12]}", message
+        yield f"a path in {sha[:12]}", "\n".join(changed_paths(checkout, [sha]))
 
 
 def published_commits(checkout: Path, base: str, head: str) -> list[str]:
