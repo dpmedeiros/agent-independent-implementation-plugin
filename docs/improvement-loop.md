@@ -230,7 +230,9 @@ git -C <your checkout> update-ref -d refs/improvement-loop/quarantine/<repo>/<su
 
 No other ref needs to go, because ship makes no branch in your checkout. The next `improve` finds the ref gone and marks the item `done`, with the reason `removed outside the loop`. A session that shows the problem later starts a new item with that one session, and a review prepares a fix only after a second session shows it. So a new fix takes two more sessions. If a ref with that name comes back later, ahead of `origin/main`, it becomes a new item.
 
-Once ship has pushed the fix, deleting the ref does nothing: the item stays `waiting: pull request open`, and a later session's fix isn't kept, only counted. Close the pull request on GitHub without merging it and run `improve ship`. The item then becomes an open finding that keeps its sessions, so the next review that shows the problem may prepare a new fix. For a branch pushed with no pull request, follow [the repair below](#repairing-published-branch-has-no-pr) first.
+Once ship has pushed the fix, deleting the ref does nothing: the item stays `waiting`, and a later session's fix isn't kept, only counted. If the fix has a pull request, close it on GitHub without merging it and run `improve ship`, which also publishes every other prepared fix you haven't dismissed, so read them first. The item then becomes an open finding that keeps its sessions, so the next review that shows the problem may prepare a new fix.
+
+A fix pushed with no pull request can't be restarted this way. If you don't want it, dismiss it, because `improve ship` would otherwise finish it. After a dismissal, ship publishes and merges nothing for that fix. While its branch is on the origin, each run prints `skipped: dismissed while it shipped; its branch is pushed to origin and no pull request was opened` and exits 0. Once the branch is gone from the origin, each run prints `failed: published branch has no PR` and exits 1, until you remove its entry from `published.json` as the second bullet of [the repair](#repairing-published-branch-has-no-pr) says.
 
 ### Items and their states
 
