@@ -923,8 +923,8 @@ class SignalTests(ManualReviewTestCase):
         self.addCleanup(self.stop_git)
         process = self.launch(IMPROVE, "review", **settings, **blocked)
         reading = wait_until(lambda: process.poll() is not None or any(
-            "refs/improvement-loop/incoming/" in word for call in read_json_lines(log) for word in call["argv"]
-            if "fetch" in call["argv"]), 20)
+            "fetch" in call["argv"] and any(word.endswith(":refs/import") for word in call["argv"])
+            for call in read_json_lines(log)), 20)
         self.assertTrue(reading and process.poll() is None, "the review never read the agent's branch")
 
         # When

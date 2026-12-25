@@ -25,8 +25,10 @@ It prints a marker to stdout and to stderr. Optional behavior, all from the envi
   the clone with that directory name instead, "gitlinks" ({path: sha}) also points submodules at commits,
   "absent_blobs" ({path: sha}) adds files whose blob the clone only seems to have, so that whoever fetches the branch
   gets a tree that names a blob it was never given, "shallow_tip" (true) lists the new commit in the clone's
-  `.git/shallow`, as an agent that wrote its own tip there would, "session" limits the commit to that session's run,
-  and empty "files" leave the new branch at origin/main.
+  `.git/shallow`, as an agent that wrote its own tip there would, "packfile_uri" ({"path": <a file of the commit>,
+  "uri": <url>}) sets the clone's `uploadpack.blobPackfileUri` so that its upload-pack offers that file's blob as a
+  packfile at the URL to a fetch that asks for one, "session" limits the commit to that session's run, and empty
+  "files" leave the new branch at origin/main.
 - STUB_CLAUDE_GATE: a JSON object {"ready": <file>, "release": <file>}, with an optional "on": <session id>. After
   its other work the stub creates the ready file, then waits until the release file exists, for at most
   GATE_SECONDS, so a caller can act at a known point of the run.
@@ -205,6 +207,13 @@ def pretend_to_have(clone, sha):
     target.write_bytes((objects / other[:2] / other[2:]).read_bytes())
 
 
+def offer_blob_as_packfile_uri(clone, path, uri):
+    """Have the clone's upload-pack name a URL for a file's blob, as an agent that edits its own configuration could."""
+    blob = git(clone, "rev-parse", f"HEAD:{path}")
+    git(clone, "config", "uploadpack.allowSidebandAll", "true")
+    git(clone, "config", "uploadpack.blobPackfileUri", f"{blob} {'1' * 40} {uri}")
+
+
 def commit_branch(clone, request):
     git(clone, "switch", "-q", "-c", request["branch"], "origin/main")
     for relative, content in request["files"].items():
@@ -222,6 +231,8 @@ def commit_branch(clone, request):
     git(clone, "-c", "commit.gpgsign=false", "commit", "-q", "-F", str(message))
     with open(os.environ["STUB_CLAUDE_RECORD"] + ".commits", "a", encoding="utf-8") as record:
         record.write(json.dumps({"branch": request["branch"], "sha": git(clone, "rev-parse", "HEAD")}) + "\n")
+    if request.get("packfile_uri"):
+        offer_blob_as_packfile_uri(clone, request["packfile_uri"]["path"], request["packfile_uri"]["uri"])
     if request.get("shallow_tip"):
         with open(clone / ".git" / "shallow", "a", encoding="utf-8") as shallow:
             shallow.write(git(clone, "rev-parse", "HEAD") + "\n")

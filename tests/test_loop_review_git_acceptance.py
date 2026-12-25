@@ -7,12 +7,14 @@ otherwise is in tests/test_loop_review_acceptance.py.
 """
 
 import hashlib
+import http.server
 import json
 from pathlib import Path
 import re
 import shlex
 import subprocess
 import sys
+import threading
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
@@ -37,6 +39,28 @@ def subcommand(argv):
     while index < len(argv) and argv[index].startswith("-"):
         index += 2 if argv[index] in ("-C", "-c", "--git-dir", "--work-tree") else 1
     return argv[index] if index < len(argv) else None
+
+
+def listen_on_localhost(test_case):
+    """Start a server on 127.0.0.1 that records the path of each request and answers 404. Return the list of paths."""
+    requests = []
+
+    class Recorder(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append(self.path)
+            self.send_error(404)
+
+        def log_message(self, *arguments):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Recorder)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    test_case.addCleanup(thread.join)
+    test_case.addCleanup(server.server_close)
+    test_case.addCleanup(server.shutdown)
+    test_case.listener_url = f"http://127.0.0.1:{server.server_port}"
+    return requests
 
 
 class ReviewGitTestCase(ManualReviewTestCase):
@@ -248,6 +272,34 @@ class UnusualCheckoutBase(ReviewGitTestCase):
         del environment["GIT_SSH_COMMAND"]
         return environment
 
+    def partial_checkout_lacking_a_blob(self):
+        """Replace the user's checkout by a blob:none clone that lacks a blob only a tag of the repo holds, and whose
+        SSH command records each use in `self.contacts` before it answers. The blob is `self.blob`."""
+        self.git(self.api, "switch", "-q", "--detach")
+        fixtures.write_files(self.api, {"old.md": "Only the tag has this.\n"})
+        fixtures.commit_all(self.sandbox, self.api, "Old")
+        self.git(self.api, "tag", "v0")
+        self.git(self.api, "push", "-q", "origin", "v0")
+        self.blob = self.git(self.api, "rev-parse", "v0:old.md")
+        self.api = self.clone_with("api", "--filter=blob:none")
+        self.configure(self.api)
+        self.contacts = self.sandbox.root / "ssh-contacts"
+        ssh = self.sandbox.root / "recording-ssh"
+        write_executable(ssh, f'#!/bin/sh\necho "$@" >> {shlex.quote(str(self.contacts))}\n'
+                              f'exec {shlex.quote(str(self.sandbox.bin / "ssh"))} "$@"\n')
+        self.git(self.api, "config", "core.sshCommand", shlex.quote(str(ssh)))
+        self.assertTrue(self.lacks_the_blob())
+
+    def lacks_the_blob(self):
+        return f"?{self.blob}" in self.git(self.api, "rev-list", "--objects", "--all", "--missing=print").splitlines()
+
+    def assertFixtureWouldContactTheRemote(self):
+        """The fixture would show a download: a command that needs the blob fetches it over the recording SSH
+        command."""
+        subprocess.run([REAL_GIT, "-C", str(self.api), "cat-file", "blob", self.blob], env=self.without_ssh_command(),
+                       capture_output=True, timeout=60, check=True)
+        self.assertTrue(self.contacts.exists())
+
 
 class UnusualCheckoutTests(UnusualCheckoutBase):
     """A26: shallow and partial checkouts."""
@@ -319,12 +371,20 @@ class UnusualCheckoutTests(UnusualCheckoutBase):
 
 
 class StagingFetchTests(UnusualCheckoutBase):
-    """A25: the staging fetch runs in the checkout, so nothing its `.git/config` names runs or reaches a remote
-    (R3-11, T1, T14)."""
+    """A25: the staging fetch runs under no configuration of the checkout's or the user's, so nothing they name runs or
+    reaches a remote, the fix is staged and the checkout's FETCH_HEAD stays as it was (R3-11, T1, T14)."""
 
-    # What a setting of the checkout would do to the fetch of the clone's path. A rewrite sends it to another transport.
-    REWRITES = ("ext:: rewrite", "ssh:// rewrite")
-    SETTINGS = (*REWRITES, "alternate refs command", "recent objects hook")
+    SETTINGS = ("ext:: rewrite", "ssh:// rewrite", "file:: rewrite", "packfile URI", "alternate refs command",
+                "recent objects hook")
+    # Each setting sits in the checkout's `.git/config`. The `file::` rewrite and the packfile URI also sit in a file
+    # the checkout includes and in the user's global file.
+    IN_MORE_PLACES = ("file:: rewrite", "packfile URI")
+    VARIANTS = (*((setting, "checkout") for setting in SETTINGS),
+                *((setting, place) for setting in IN_MORE_PLACES for place in ("include", "global")))
+
+    def setUp(self):
+        super().setUp()
+        self.requests = listen_on_localhost(self)
 
     def make_recorder(self):
         """A program that adds a line to `self.recorded` when anything runs it, and then fails."""
@@ -332,13 +392,24 @@ class StagingFetchTests(UnusualCheckoutBase):
         self.recorder = self.sandbox.root / "recorder"
         write_executable(self.recorder, f'#!/bin/sh\necho "$0 $*" >> {shlex.quote(str(self.recorded))}\nexit 1\n')
 
-    def configure_ext_rewrite(self, checkout):
-        self.git(checkout, "config", "protocol.ext.allow", "always")
-        self.git(checkout, "config", f"url.ext::{self.recorder} .insteadOf", "/")
+    def settings_of(self, setting):
+        """The configuration that makes this setting: [(name, value)]."""
+        program = shlex.quote(str(self.recorder))
+        return {
+            "ext:: rewrite": [("protocol.ext.allow", "always"), (f"url.ext::{self.recorder} .insteadOf", "/")],
+            "ssh:// rewrite": [("core.sshCommand", program), ("url.ssh://git@example.invalid/.insteadOf", "/")],
+            "file:: rewrite": [("url.file::x.insteadOf", "/"), ("alias.remote-file", f"!{program}")],
+            "packfile URI": [("fetch.uriProtocols", "http")],
+        }[setting]
 
-    def configure_ssh_rewrite(self, checkout):
-        self.git(checkout, "config", "core.sshCommand", shlex.quote(str(self.recorder)))
-        self.git(checkout, "config", "url.ssh://git@example.invalid/.insteadOf", "/")
+    def write_settings(self, checkout, place, settings):
+        """Write the settings into the checkout's own configuration, a file it includes or the user's global file."""
+        included, user_global = self.sandbox.root / "included.config", self.sandbox.home / ".gitconfig"
+        if place == "include":
+            self.git(checkout, "config", "include.path", str(included))
+        files = {"checkout": (), "include": ("--file", str(included)), "global": ("--file", str(user_global))}
+        for name, value in settings:
+            self.git(checkout, "config", *files[place], name, value)
 
     def configure_alternate_refs(self, checkout):
         alternate = self.sandbox.root / "alternate"
@@ -368,10 +439,17 @@ class StagingFetchTests(UnusualCheckoutBase):
                 return
         self.fail("no blob lands under objects/17/")
 
-    def apply_setting(self, setting, checkout):
-        {"ext:: rewrite": self.configure_ext_rewrite, "ssh:// rewrite": self.configure_ssh_rewrite,
-         "alternate refs command": self.configure_alternate_refs,
-         "recent objects hook": self.configure_recent_objects_hook}[setting](checkout)
+    def apply_setting(self, setting, place, checkout):
+        if setting == "alternate refs command":
+            self.configure_alternate_refs(checkout)
+        elif setting == "recent objects hook":
+            self.configure_recent_objects_hook(checkout)
+        else:
+            self.write_settings(checkout, place, self.settings_of(setting))
+
+    def offer_packfile_uri(self):
+        """Have the agent set its clone's `uploadpack.blobPackfileUri` to a URL on the listener."""
+        self.agent_commits[-1]["packfile_uri"] = {"path": "docs/fix.md", "uri": f"{self.listener_url}/pack?stolen=text"}
 
     def two_sessions_the_first_with_a_fix(self):
         """Two sessions that qualify, the first reviewed first. Return the first's branch and both sessions."""
@@ -383,113 +461,166 @@ class StagingFetchTests(UnusualCheckoutBase):
     def review_everything(self):
         return self.run_command(IMPROVE, ["review"], env=self.without_ssh_command())
 
-    def assertNothingRecorded(self, what):
-        ran = self.recorded.read_text() if self.recorded.exists() else ""
-        self.assertEqual(ran, "", f"{what} ran a program or reached a remote that the checkout's settings name")
+    def fetch_head(self, checkout):
+        """What the checkout's FETCH_HEAD holds, or None when it has none."""
+        path = Path(self.git(checkout, "rev-parse", "--path-format=absolute", "--git-path", "FETCH_HEAD"))
+        return path.read_bytes() if path.exists() else None
 
-    def test_given_a_setting_that_names_a_program_when_a_fix_is_staged_then_nothing_runs_and_a_rewrite_loses_it(self):
-        for setting in self.SETTINGS:
-            with self.in_new_world(setting):
-                # Given
+    def fetch_origin(self, checkout):
+        """Fetch as the user does, so the checkout has a FETCH_HEAD for the review to leave alone, and return it."""
+        self.git(checkout, "fetch", "-q", "origin")
+        head = self.fetch_head(checkout)
+        self.assertIsNotNone(head, "the user's fetch left no FETCH_HEAD to compare")
+        return head
+
+    def assertNothingRan(self, what):
+        ran = self.recorded.read_text() if self.recorded.exists() else ""
+        self.assertEqual(ran, "", f"{what} ran a program or reached a remote that a setting names")
+        self.assertEqual(self.requests, [], f"{what} asked the listener for what the agent's clone offered")
+
+    def assertFixStaged(self, checkout, branch):
+        kept = self.ref(checkout, fixtures.quarantine_ref("api", branch))
+        self.assertIsNotNone(kept, self.worker_log())
+        self.assertEqual(self.git(checkout, "show", f"{kept}:docs/fix.md"), "Fixed.")
+
+    def test_given_a_setting_that_names_a_program_or_a_url_when_a_fix_is_staged_then_nothing_runs(self):
+        for setting, place in self.VARIANTS:
+            with self.in_new_world(setting, place):
+                # Given a checkout the user has fetched in, and a setting in it, in a file it includes or in the
+                # user's global file
                 self.make_recorder()
+                self.requests.clear()
                 branch, sessions = self.two_sessions_the_first_with_a_fix()
-                self.apply_setting(setting, self.api)
+                if setting == "packfile URI":
+                    self.offer_packfile_uri()
+                fetch_head = self.fetch_origin(self.api)
+                self.apply_setting(setting, place, self.api)
 
                 # When
                 result = self.review_everything()
 
-                # Then nothing ran, though two clones were made and the staging was swept.
+                # Then two clones were made and the staging was swept
                 self.assertSucceeded(result)
                 self.assertEqual(self.runs(), [each.session_id for each in sessions], self.worker_log())
-                self.assertNothingRecorded("the review")
 
-                # And without a rewrite the fix was staged, and with one it was lost and the log says so.
-                kept = self.ref(self.api, fixtures.quarantine_ref("api", branch))
-                if setting in self.REWRITES:
-                    self.assertIsNone(kept)
-                    self.assertIn(f"could not import {branch} into {self.api}", self.worker_log())
-                else:
-                    self.assertIsNotNone(kept, self.worker_log())
+                # And nothing ran or was asked for
+                with self.subTest(f"{setting} in {place}", check="the review ran nothing"):
+                    self.assertNothingRan("the review")
 
-                # And the next listing, which sweeps, runs nothing either.
-                self.assertSucceeded(self.run_command(IMPROVE, [], env=self.without_ssh_command()))
-                self.assertNothingRecorded("the listing")
+                # And the fix was staged, whatever the setting rewrites
+                with self.subTest(f"{setting} in {place}", check="the fix is staged"):
+                    self.assertFixStaged(self.api, branch)
 
-    def test_given_a_partial_checkout_and_a_shallow_tip_in_the_clone_when_staged_then_no_remote_is_asked(self):
-        # Given the user's blob:none checkout, whose origin is an SSH URL whose command records each use.
-        self.make_recorder()
-        self.api = self.clone_with("api", "--filter=blob:none")
-        self.configure(self.api)
-        self.git(self.api, "config", "core.sshCommand", shlex.quote(str(self.recorder)))
-        transcript = self.session_with_work(repo=self.api)
-        branch = self.agent_makes_a_fix(transcript)
-        self.agent_commits[-1]["shallow_tip"] = True
+                # And the next listing, which sweeps, runs nothing either
+                self.recorded.unlink(missing_ok=True)
+                self.requests.clear()
+                with self.subTest(f"{setting} in {place}", check="the listing ran nothing"):
+                    self.assertSucceeded(self.run_command(IMPROVE, [], env=self.without_ssh_command()))
+                    self.assertNothingRan("the listing")
 
-        # When
-        result = self.run_command(IMPROVE, ["review"], env=self.without_ssh_command())
+                # And the user's FETCH_HEAD is as it was
+                with self.subTest(f"{setting} in {place}", check="FETCH_HEAD is unchanged"):
+                    self.assertEqual(self.fetch_head(self.api), fetch_head)
 
-        # Then the fetch asked no remote for what the shallow file left out, and the fix wasn't staged.
-        self.assertSucceeded(result)
-        self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
-        self.assertNothingRecorded("the review")
-        self.assertIsNone(self.ref(self.api, fixtures.quarantine_ref("api", branch)))
+    def checkout_of_kind(self, kind):
+        """A checkout of the repo that the user has made as a linked worktree of another one, or with `--reference`."""
+        if kind == "alternates":
+            reference = self.sandbox.root / "reference.git"
+            self.git(self.sandbox.root, "clone", "-q", "--bare", fixtures.bare_path(self.sandbox, "api").as_uri(),
+                     str(reference))
+            return self.clone_with("api", "--reference", str(reference))
+        linked = self.sandbox.root / "linked" / "api"
+        self.git(self.api, "worktree", "add", "-q", "-b", "linked", str(linked))
+        return linked
+
+    def test_given_a_linked_worktree_or_an_alternates_checkout_when_a_fix_is_staged_then_it_is_staged_and_nothing_runs(
+            self):
+        for kind in ("linked worktree", "alternates"):
+            with self.in_new_world(kind):
+                # Given a checkout of that kind, which the user has fetched in, and a rewrite that names a program
+                self.make_recorder()
+                self.api = self.checkout_of_kind(kind)
+                self.configure(self.api)
+                transcript = self.session_with_work(repo=self.api)
+                branch = self.agent_makes_a_fix(transcript)
+                fetch_head = self.fetch_origin(self.api)
+                self.apply_setting("file:: rewrite", "checkout", self.api)
+
+                # When
+                result = self.review_everything()
+
+                # Then the fix was staged, nothing ran and the user's FETCH_HEAD is as it was
+                self.assertSucceeded(result)
+                self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
+                with self.subTest(kind, check="the review ran nothing"):
+                    self.assertNothingRan("the review")
+                with self.subTest(kind, check="the fix is staged"):
+                    self.assertFixStaged(self.api, branch)
+                with self.subTest(kind, check="FETCH_HEAD is unchanged"):
+                    self.assertEqual(self.fetch_head(self.api), fetch_head)
+
+    def test_given_a_fix_a_partial_checkout_cannot_hold_when_staged_then_no_remote_is_asked_and_nothing_is_staged(self):
+        for fix in ("shallow tip", "missing blob"):
+            with self.in_new_world(fix):
+                # Given the user's blob:none checkout, whose origin is an SSH URL whose command records each use, and
+                # a fix that lists its tip in the clone's .git/shallow, or names a blob neither it nor the clone has
+                self.partial_checkout_lacking_a_blob()
+                transcript = self.session_with_work(repo=self.api)
+                branch = self.agent_makes_a_fix(transcript)
+                self.agent_commits[-1].update({"shallow_tip": True} if fix == "shallow tip"
+                                              else {"absent_blobs": {"docs/crafted.md": self.blob}})
+
+                # When
+                result = self.review_everything()
+
+                # Then the fetch asked no remote, the fix wasn't staged and the log says so
+                self.assertSucceeded(result)
+                self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
+                self.assertFalse(self.contacts.exists(), "the staging fetch asked the remote")
+                self.assertIsNone(self.ref(self.api, fixtures.quarantine_ref("api", branch)))
+                self.assertIn(f"could not import {branch} into {self.api}", self.worker_log())
+                self.assertTrue(self.lacks_the_blob())
+                self.assertFixtureWouldContactTheRemote()
 
 
 class MissingBlobTests(UnusualCheckoutBase):
     """A30: the checks fetch no object that a partial checkout lacks (R3-20)."""
 
+    BRANCH = "auto-improve/api-20261217120000"
+
     def setUp(self):
         super().setUp()
-        # Given a file that only a tag of the repo holds, so a run clone, which has origin/* alone, can be made.
-        self.git(self.api, "switch", "-q", "--detach")
-        fixtures.write_files(self.api, {"old.md": "Only the tag has this.\n"})
-        fixtures.commit_all(self.sandbox, self.api, "Old")
-        self.git(self.api, "tag", "v0")
-        self.git(self.api, "push", "-q", "origin", "v0")
-        self.blob = self.git(self.api, "rev-parse", "v0:old.md")
+        self.partial_checkout_lacking_a_blob()
 
-        # And the user's partial checkout, whose SSH command records each use before it answers.
-        self.api = self.clone_with("api", "--filter=blob:none")
-        self.configure(self.api)
-        self.contacts = self.sandbox.root / "ssh-contacts"
-        ssh = self.sandbox.root / "recording-ssh"
-        write_executable(ssh, f'#!/bin/sh\necho "$@" >> {shlex.quote(str(self.contacts))}\n'
-                              f'exec {shlex.quote(str(self.sandbox.bin / "ssh"))} "$@"\n')
-        self.git(self.api, "config", "core.sshCommand", shlex.quote(str(ssh)))
-        self.assertTrue(self.lacks_the_blob())
+    def quarantine_a_fix_naming_the_blob(self):
+        """Write the quarantine ref that 0.4's fetch, run in the partial checkout itself, could leave: a commit whose
+        tree names a blob the checkout lacks. The review's staging fetch refuses such a fix (A25)."""
+        entries = self.git(self.api, "ls-tree", f"{ORIGIN_REFS}main") + f"\n100644 blob {self.blob}\tcrafted.md\n"
+        tree = subprocess.run([REAL_GIT, "-C", str(self.api), "mktree", "--missing"], input=entries,
+                              env=self.sandbox.env(), capture_output=True, text=True, timeout=60,
+                              check=True).stdout.strip()
+        commit = self.git(self.api, "-c", "user.name=Agent", "-c", "user.email=agent@example.com", "commit-tree",
+                          tree, "-p", f"{ORIGIN_REFS}main", "-m", "Agent change")
+        self.git(self.api, "update-ref", fixtures.quarantine_ref("api", self.BRANCH), commit)
 
-    def lacks_the_blob(self):
-        return f"?{self.blob}" in self.git(self.api, "rev-list", "--objects", "--all", "--missing=print").splitlines()
-
-    def assertUncheckedAndUnfetched(self, branch):
+    def assertUncheckedAndUnfetched(self):
         self.assertFalse(self.contacts.exists(), "a check asked the remote for the missing blob")
         self.assertTrue(self.lacks_the_blob())
-        self.assertIsNone(self.stored_item_of(branch)["change"]["check"])
+        self.assertIsNone(self.stored_item_of(self.BRANCH)["change"]["check"])
 
-    def test_given_a_fix_that_names_a_missing_blob_when_reviewed_and_listed_then_no_remote_is_asked(self):
+    def test_given_a_quarantined_fix_that_names_a_missing_blob_when_listed_then_no_remote_is_asked(self):
         # Given
-        transcript = self.session_with_work(repo=self.api)
-        branch = self.agent_makes_a_fix(transcript)
-        self.agent_commits[-1]["absent_blobs"] = {"docs/crafted.md": self.blob}
+        self.quarantine_a_fix_naming_the_blob()
+        self.assertFalse(self.contacts.exists(), "writing the ref asked the remote")
 
-        # When
-        result = self.run_command(IMPROVE, ["review"], env=self.without_ssh_command())
-
-        # Then the fix was staged, and its checks gave no result.
-        self.assertSucceeded(result)
-        head = self.ref(self.api, fixtures.quarantine_ref("api", branch))
-        self.assertIsNotNone(head, result.stdout + self.worker_log())
-        self.assertEqual(self.git(self.api, "rev-parse", f"{head}:docs/crafted.md"), self.blob)
-        self.assertUncheckedAndUnfetched(branch)
-
-        # When / Then the listing, which tries again, asks nobody either.
-        self.assertSucceeded(self.run_command(IMPROVE, [], env=self.without_ssh_command()))
-        self.assertUncheckedAndUnfetched(branch)
+        # When / Then each listing, which runs the checks again, asks nobody and gets no result.
+        for listing in ("first", "second"):
+            with self.subTest(listing):
+                self.assertSucceeded(self.run_command(IMPROVE, [], env=self.without_ssh_command()))
+                self.assertUncheckedAndUnfetched()
 
         # And the fixture would show it: a command that needs the blob fetches it over that SSH command.
-        subprocess.run([REAL_GIT, "-C", str(self.api), "cat-file", "blob", self.blob], env=self.without_ssh_command(),
-                       capture_output=True, timeout=60, check=True)
-        self.assertTrue(self.contacts.exists())
+        self.assertFixtureWouldContactTheRemote()
 
 
 class InheritedVariableTests(ReviewGitTestCase):

@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import time
+from typing import NamedTuple
 import unittest
 from unittest import mock
 
@@ -392,73 +393,218 @@ class HardeningTests(unittest.TestCase):
                                           *(f"hook.{event}.enabled=false" for event in self.EVENTS)}, given)
 
 
+class GitCall(NamedTuple):
+    """A call of the stub git as it logged it: the folder of its `-C`, the settings of its `-c`s, its command, the
+    arguments after the command and its environment."""
+
+    folder: str
+    settings: set
+    command: str
+    arguments: list
+    env: dict
+
+
+def parsed(call):
+    argv, folder, settings, index = call["argv"], None, set(), 0
+    while argv[index] in ("-C", "-c"):
+        if argv[index] == "-C":
+            folder = argv[index + 1]
+        else:
+            settings.add(argv[index + 1])
+        index += 2
+    return GitCall(folder, settings, argv[index], argv[index + 1:], call["env"])
+
+
 class StagingCommandTests(unittest.TestCase):
-    """A25, the unit half: the command and environment of `refs.stage` (R3-11)."""
+    """A25, the unit half: the commands and environments of `refs.stage` (R3-11)."""
 
     # Besides R1-77's and R3-16's settings, which stay.
     KEPT_SETTINGS = {"fetch.fsckObjects=false", "transfer.fsckObjects=false", "fetch.bundleURI="}
+    BRANCH_REF = "refs/improvement-loop/incoming/run1/widget/widget-1"
+    # The words of the command of each step that follows the first read, to make it fail or hang.
+    STEPS = {"init": ["init"], "update-ref": ["update-ref", "refs/base"], "fetch": ["fetch"],
+             "rev-parse": ["rev-parse", "refs/import"]}
 
     def setUp(self):
         self.root = make_temp_dir(self)
         isolated_environment(self, self.root)
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        self.log = install_stub_git(self.bin, self.root)
         self.user, self.clone = self.root / "user", self.root / "clone"
         self.git(self.root, "init", "-q", "-b", "main", str(self.user))
         self.git(self.user, "commit", "-q", "--allow-empty", "-m", "Start")
+        self.git(self.user, "update-ref", "refs/remotes/origin/main", "HEAD")
         self.git(self.root, "clone", "-q", str(self.user), str(self.clone))
         self.git(self.clone, "switch", "-q", "-c", "auto-improve/widget-1")
         self.git(self.clone, "commit", "-q", "--allow-empty", "-m", "Fix")
+        # A review has made its run directory by the time it stages.
+        self.runs = load("common").state_dir() / "runs"
+        self.runs.mkdir(parents=True)
 
     def git(self, folder, *arguments):
         identity = ("-c", "user.name=Tester", "-c", "user.email=tester@example.com", "-c", "commit.gpgsign=false")
-        subprocess.run([REAL_GIT, "-C", str(folder), *identity, *arguments], check=True, capture_output=True,
-                       timeout=30)
+        return subprocess.run([REAL_GIT, "-C", str(folder), *identity, *arguments], check=True, capture_output=True,
+                              text=True, timeout=30).stdout.strip()
 
-    def staging_fetch(self, **environment):
-        """Stage the clone's branch with the stub git, and return the fetch's call as the stub logged it."""
+    def stage(self, *rules, **environment):
+        """Stage the clone's branch with the stub git, which follows these rules, and return what `refs.stage` does."""
+        self.log = install_stub_git(self.bin, self.root, *rules)
+        self.log.unlink(missing_ok=True)
         with mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", **environment}):
-            problem = load("refs").stage(self.user, self.clone, "run1", "widget", "widget-1")
+            return load("refs").stage(self.user, self.clone, "run1", "widget", "widget-1")
+
+    def calls(self):
+        """The calls the stub logged, in order."""
+        return [parsed(call) for call in read_json_lines(self.log)]
+
+    def in_checkout(self, calls):
+        return [call for call in calls if call.folder == str(self.user)]
+
+    def in_import(self, calls):
+        return [call for call in calls if call.folder != str(self.user)]
+
+    def staged_tip(self):
+        result = subprocess.run([REAL_GIT, "-C", str(self.user), "rev-parse", "--verify", "--quiet", self.BRANCH_REF],
+                                capture_output=True, text=True, timeout=30, check=False)
+        return result.stdout.strip() or None
+
+    def assertNoImportDirectory(self):
+        """Every directory the import used is gone, and `runs/` holds nothing."""
+        for directory in {Path(call.folder) for call in self.in_import(self.calls())}:
+            self.assertFalse(directory.exists(), f"{directory} was left")
+        self.assertEqual(list(self.runs.iterdir()), [])
+
+    def test_given_the_import_environment_when_read_then_it_has_no_files_and_no_lazy_fetch(self):
+        self.assertEqual(needed(self, "refs", "IMPORT_ENVIRONMENT"), {
+            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_NO_LAZY_FETCH": "1"})
+
+    def test_given_the_names_the_design_removes_when_the_module_is_read_then_they_are_gone(self):
+        for name in ("STAGING_ENVIRONMENT", "UPLOAD_PACK"):
+            with self.subTest(name):
+                self.assertFalse(hasattr(load("refs"), name))
+
+    def test_given_a_branch_when_it_is_staged_then_the_staging_ref_holds_the_clones_tip(self):
+        # When
+        problem = self.stage()
+
+        # Then
         self.assertIsNone(problem)
-        (call,) = [each for each in read_json_lines(self.log) if "fetch" in each["argv"]]
-        return call
+        self.assertEqual(self.staged_tip(), self.git(self.clone, "rev-parse", "auto-improve/widget-1"))
 
-    def test_given_the_staging_environment_when_read_then_it_allows_local_paths_and_no_lazy_fetch(self):
-        self.assertEqual(needed(self, "refs", "STAGING_ENVIRONMENT"), {
-            "GIT_ALLOW_PROTOCOL": "file", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0",
-            "GIT_OPTIONAL_LOCKS": "0"})
-
-    def test_given_the_upload_pack_program_when_the_module_is_read_then_it_is_gone(self):
-        self.assertFalse(hasattr(load("refs"), "UPLOAD_PACK"))
-
-    def test_given_a_staging_fetch_when_it_runs_then_it_turns_off_maintenance_and_alternate_refs(self):
+    def test_given_a_staging_fetch_when_it_runs_then_the_checkout_is_only_read_and_given_the_staging_ref(self):
         # When
-        argv = self.staging_fetch()["argv"]
+        self.stage()
+
+        # Then the checkout is read once before the import and written once after it, and nothing else runs there.
+        calls = self.calls()
+        self.assertEqual([("checkout" if call.folder == str(self.user) else "import", call.command) for call in calls],
+                         [("checkout", "rev-parse"), ("import", "init"), ("import", "update-ref"),
+                          ("import", "fetch"), ("import", "rev-parse"), ("checkout", "update-ref")])
+        self.assertEqual(set(calls[0].arguments),
+                         {"--path-format=absolute", "--git-common-dir", "refs/remotes/origin/main"})
+
+    def test_given_a_staging_fetch_when_it_runs_then_it_runs_in_a_new_bare_repository_under_runs(self):
+        # When
+        self.stage()
+        seen = {Path(call.folder) for call in self.in_import(self.calls())}
 
         # Then
-        configured = {argv[index + 1] for index, word in enumerate(argv[:-1]) if word == "-c"}
-        self.assertIn("core.alternateRefsCommand=true", configured)
-        self.assertLessEqual(self.KEPT_SETTINGS, configured)
-        fetch = argv.index("fetch")
-        self.assertIn("--no-auto-maintenance", argv[fetch:])
-        self.assertLessEqual({"--no-tags", "--no-recurse-submodules"}, set(argv[fetch:]))
+        (directory,) = seen
+        self.assertEqual(directory.parent, self.runs)
+        self.assertTrue(directory.name.startswith("import-"), directory.name)
+        init = self.in_import(self.calls())[0]
+        self.assertLessEqual({"--bare", "--template="}, set(init.arguments))
 
-    def test_given_a_staging_fetch_when_it_runs_then_no_upload_pack_program_is_named(self):
-        argv = self.staging_fetch()["argv"]
-        self.assertEqual([word for word in argv if "upload-pack" in word or "upload_pack" in word], [])
-
-    def test_given_a_staging_fetch_when_it_runs_then_git_has_the_staging_environment_whatever_the_user_set(self):
-        # Given an environment that allows other transports and lazy fetches
-        user = {"GIT_ALLOW_PROTOCOL": "file:ssh:ext", "GIT_NO_LAZY_FETCH": "0", "GIT_TERMINAL_PROMPT": "1",
-                "GIT_OPTIONAL_LOCKS": "1"}
-
+    def test_given_a_staging_fetch_when_it_runs_then_the_import_is_told_what_the_checkout_has_first(self):
         # When
-        environment = self.staging_fetch(**user)["env"]
+        self.stage()
+
+        # Then refs/base is the checkout's origin/main, and the fetch names the clone's branch and one ref for it.
+        init, base, fetch, read = self.in_import(self.calls())
+        self.assertEqual(base.arguments, ["refs/base", self.git(self.user, "rev-parse", "refs/remotes/origin/main")])
+        self.assertIn(str(self.clone), fetch.arguments)
+        self.assertIn("+refs/heads/auto-improve/widget-1:refs/import", fetch.arguments)
+        self.assertIn("refs/import", read.arguments)
+
+    def test_given_a_staging_fetch_when_it_runs_then_it_keeps_its_settings_and_flags(self):
+        # When
+        self.stage()
 
         # Then
-        given = {name: environment.get(name) for name in user}
-        self.assertEqual(given, needed(self, "refs", "STAGING_ENVIRONMENT"))
+        (fetch,) = [call for call in self.calls() if call.command == "fetch"]
+        self.assertLessEqual({*self.KEPT_SETTINGS, "core.alternateRefsCommand=true", "fetch.unpackLimit=1"},
+                             fetch.settings)
+        self.assertLessEqual({"--no-tags", "--no-recurse-submodules", "--no-auto-maintenance"}, set(fetch.arguments))
+        self.assertEqual([word for call in self.calls() for word in (*call.arguments, *call.settings)
+                          if "upload-pack" in word or "upload_pack" in word], [])
+
+    def test_given_the_users_environment_when_a_fetch_is_staged_then_the_import_has_its_own(self):
+        # Given an environment that names other configuration files, allows other transports and lazy fetches, and
+        # locates a repo, as git does for its hooks
+        common = load("common")
+        locating = {name: str(self.root / "elsewhere" / name) for name in common.LOCATING_VARIABLES}
+        user = {"GIT_CONFIG_GLOBAL": str(self.root / "user.config"),
+                "GIT_CONFIG_SYSTEM": str(self.root / "system.config"), "GIT_NO_LAZY_FETCH": "0",
+                "GIT_ALLOW_PROTOCOL": "file:ssh:ext", **locating}
+        import_environment = needed(self, "refs", "IMPORT_ENVIRONMENT")
+
+        # When
+        self.stage(**user)
+
+        # Then every command of the import has the import's environment and its own object directory, and none of the
+        # variables that locate a repo, which the checkout's read drops too
+        calls = self.calls()
+        self.assertEqual(len(self.in_import(calls)), 4)
+        objects = str(self.user / ".git" / "objects")
+        others = [name for name in common.LOCATING_VARIABLES if name != "GIT_OBJECT_DIRECTORY"]
+        for call in self.in_import(calls):
+            with self.subTest(call.command):
+                self.assertEqual({name: call.env.get(name) for name in import_environment}, import_environment)
+                self.assertEqual(call.env.get("GIT_OBJECT_DIRECTORY"), objects)
+                self.assertEqual([name for name in others if name in call.env], [])
+        self.assertEqual([name for name in common.LOCATING_VARIABLES if name in self.in_checkout(calls)[0].env], [])
+
+    def test_given_a_staged_branch_when_it_ends_then_the_import_directory_is_gone(self):
+        # When
+        self.stage()
+
+        # Then
+        self.assertNoImportDirectory()
+        self.assertEqual(len({call.folder for call in self.in_import(self.calls())}), 1)
+
+    def test_given_a_step_that_fails_when_staging_then_nothing_is_staged_and_the_directory_is_gone(self):
+        for step, words in self.STEPS.items():
+            with self.subTest(step):
+                # When
+                problem = self.stage({"words": words, "fail": "boom"})
+
+                # Then git's message is returned, but for the last read's, which has none when the ref is missing.
+                self.assertTrue(problem)
+                if step != "rev-parse":
+                    self.assertEqual(problem, "boom")
+                self.assertIsNone(self.staged_tip())
+                self.assertEqual([call.command for call in self.in_checkout(self.calls())], ["rev-parse"])
+                self.assertNoImportDirectory()
+
+    def test_given_a_first_read_that_fails_when_staging_then_it_says_so_and_makes_no_directory(self):
+        # When
+        problem = self.stage({"words": ["rev-parse", "--git-common-dir"], "fail": "boom"})
+
+        # Then
+        self.assertTrue(problem.startswith("git rev-parse failed"), problem)
+        self.assertEqual(self.in_import(self.calls()), [])
+        self.assertEqual(list(self.runs.iterdir()), [])
+        self.assertIsNone(self.staged_tip())
+
+    def test_given_a_fetch_that_runs_out_of_time_when_staging_then_nothing_is_staged_and_the_directory_is_gone(self):
+        # When
+        with self.assertRaises(needed(self, "refs", "ImportTimedOut")):
+            self.stage({"words": self.STEPS["fetch"], "sleep": 30}, IMPROVEMENT_LOOP_IMPORT_TIMEOUT="1")
+
+        # Then
+        self.assertIsNone(self.staged_tip())
+        self.assertEqual([call.command for call in self.in_checkout(self.calls())], ["rev-parse"])
+        self.assertNoImportDirectory()
 
 
 class CheckLimitTests(unittest.TestCase):

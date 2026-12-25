@@ -1440,17 +1440,19 @@ class GitObjectTests(unittest.TestCase):
         self.assertEqual(result.stdout, "real\n")
 
     def user_repo(self):
-        """The user's checkout, which shares no commit with the clone it imports from."""
+        """The user's checkout, which shares no commit with the clone it imports from, and has an origin/main."""
         user = self.root / "user"
         user.mkdir()
         git(user, "init", "-q", "-b", "main")
         (user / "mine.txt").write_text("mine\n", encoding="utf-8")
         commit_all(user, "mine")
+        git(user, "update-ref", "refs/remotes/origin/main", "HEAD")
         return user
 
     def stage(self, clone):
         """Import auto-improve/widget-1 from a clone. Return git's message and the refs the import left."""
         user = self.user_repo()
+        (load("common").state_dir() / "runs").mkdir(parents=True)
         refs = load("refs")
         return refs.stage(user, clone, "run1", "widget", "widget-1"), refs.staged(user, "run1", "widget")
 
@@ -1472,8 +1474,9 @@ class GitObjectTests(unittest.TestCase):
         # When
         problem, staged = self.stage(partial)
 
-        # Then
-        self.assertIsNotNone(problem)
+        # Then the fetch ran, and failed there
+        self.assertFalse((problem or "").startswith("git rev-parse failed"), problem)
+        self.assertTrue(problem)
         self.assertEqual(staged, {})
         self.assertFalse(marker.exists(), "the clone fetched the missing file")
 
