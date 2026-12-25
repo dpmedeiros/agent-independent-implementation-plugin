@@ -13,9 +13,9 @@ repos. It prepares the quarantine ref in a detached worktree under <state>/ship-
 the OS sandbox (sandbox-exec with loop/ship-tests.sb on macOS, bwrap on Linux), records a pending published.json
 entry, pushes the commit it prepared to the branch on origin and clears the pending flag. A published branch is settled
 from its pull request's state: an open one is left for the user to merge, a merged one gets the marketplace pin and
-cleanup, and a closed one's quarantine ref is deleted. The pin is committed on the marketplace's origin/main in another
-detached worktree; the marketplace checkout then only moves forward. Nothing here reads or runs git in a review's run
-directory.
+cleanup, and a closed one's quarantine ref is deleted. The pin is a commit on the marketplace's origin/main, made from
+git objects without a working tree; the marketplace checkout then only moves forward. Nothing here reads or runs git in
+a review's run directory.
 
 Every git command runs with repo hooks and fsmonitor disabled (common.HARDENING), and diffs and logs use no external
 diff.
@@ -50,8 +50,8 @@ from loop import (  # noqa: E402
     commands, common, config as loop_config, listing, reconcile, runner, shiplog, state as loop_state, timer,
 )
 from loop.checks import (  # noqa: E402
-    ShipFailure, TooLarge, budget, merge_reason, require_no_ci_changes, require_private_text_free,
-    require_regular_manifests, run_inspection, run_step,
+    DIRECTORY_MODE, REGULAR_FILE_MODES, ShipFailure, TooLarge, budget, merge_reason, require_no_ci_changes,
+    require_private_text_free, require_regular_manifests, run_inspection, run_step,
 )
 from loop.checks import branch_status  # noqa: E402,F401  (only the tests call it, as improve.branch_status)
 from loop.shiplog import Dismissed  # noqa: E402
@@ -72,6 +72,8 @@ SHIP_TOOLS = ("git", "gh")
 PR_FIELDS = "number,state,mergeCommit,url,headRefOid,isCrossRepository"
 # The longest title GitHub takes.
 TITLE_LIMIT = 256
+# One argument holds 128 KiB on Linux, at up to four bytes a character, and GitHub takes 65,536 characters.
+BODY_LIMIT = 32_000
 EXIT_MISSING_TOOLS = 2
 EXIT_USAGE = 2
 SHIP_TEST_PROFILE = PLUGIN_ROOT / "loop" / "ship-tests.sb"
@@ -162,24 +164,25 @@ def version_at(repo: Path, ref: str) -> str:
 # Marketplace
 
 
-def bump_marketplace(marketplace: Path, repo_url: str, sha: str, keep: Collection[str] = ()) -> list[str]:
-    """Set source.sha on every marketplace entry whose source.url names the repo. Return the updated names.
+def bump_marketplace(text: str, repo_url: str, sha: str, keep: Collection[str] = ()) -> tuple[str, list[str]]:
+    """Set source.sha on every entry of a marketplace.json text whose source.url names the repo. Return the new text
+    and the updated names.
 
-    Entries whose current sha is in `keep` are left alone. The file is rewritten only when an entry is updated.
+    Entries whose current sha is in `keep` are left alone. The text is returned unchanged when no entry is updated.
     Key order is kept; nothing but source.sha changes.
     """
     target = common.normalize_repo_url(repo_url)
-    path = Path(marketplace) / MARKETPLACE_FILE
-    document = json.loads(path.read_text(encoding="utf-8"))
+    document = json.loads(text)
     if target is None:
-        return []
+        return text, []
 
     updated = [entry for entry in matching_entries(document, target) if entry["source"].get("sha") not in keep]
+    if not updated:
+        return text, []
     for entry in updated:
         entry["source"]["sha"] = sha
-    if updated:
-        path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    return [entry.get("name") for entry in updated]
+    new_text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+    return new_text, [entry.get("name") for entry in updated]
 
 
 def matching_entries(document: object, target: str) -> list[dict]:
@@ -679,8 +682,8 @@ def open_pull_request(repo: Path, branch: str, pushed: str) -> str:
     if not messages:
         raise ShipFailure(f"{pushed} is already on origin/main; there is nothing to open")
     title, body = messages.split("\0")[:2]
-    return run_gh(repo, "pr", "create", "--title", title[:TITLE_LIMIT], "--body", body, "--base", "main", "--head",
-                  branch, failure="gh pr create failed")
+    return run_gh(repo, "pr", "create", "--title", title[:TITLE_LIMIT], "--body", body[:BODY_LIMIT], "--base", "main",
+                  "--head", branch, failure="gh pr create failed")
 
 
 def merge_pull_request(repo: Path, branch: str, url: str | None) -> PullRequest:
@@ -706,25 +709,27 @@ def ship_to_marketplace(marketplace: Path, repo: Path, sha: str) -> str:
     """Point the marketplace entries for the repo at the merge commit, on the marketplace's origin/main, then move its
     checkout forward. Return a summary.
 
-    The pin is made in a detached worktree, so a failure changes nothing of the user's.
+    The pin is made without a working tree, so a failure changes nothing of the user's.
     """
     run_step(marketplace, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin",
              failure="marketplace git fetch failed")
-    with ship_worktree(marketplace, common.BASE_REF) as run:
-        summary = pin_entries(run.worktree, repo, sha)
+    # Read once: the catalog and the pin's parent are of one commit, whatever moves the ref meanwhile.
+    base = object_id(marketplace, "rev-parse", "--verify", f"{common.BASE_REF}^{{commit}}",
+                     failure="could not read the marketplace's origin/main")
+    summary = pin_entries(marketplace, base, repo, sha)
     left = advance_checkout(marketplace)
     return f"{summary}; {left}" if left else summary
 
 
-def pin_entries(worktree: Path, repo: Path, sha: str) -> str:
-    """Change the matching entries in the marketplace worktree, then commit and push. Return a summary.
+def pin_entries(marketplace: Path, base: str, repo: Path, sha: str) -> str:
+    """Change the matching entries of the catalog at the marketplace commit `base`, and publish that. Return a summary.
 
     An entry whose sha already descends from the merge commit is left as it is and counts as pinned.
     """
     repo_url = run_step(repo, "remote", "get-url", "origin", failure="could not read the origin URL")
     target = common.normalize_repo_url(repo_url)
-    document = json.loads((worktree / MARKETPLACE_FILE).read_text(encoding="utf-8"))
-    entries = matching_entries(document, target) if target else []
+    text, trees = catalog_at(marketplace, base)
+    entries = matching_entries(json.loads(text), target) if target else []
     if not entries:
         return f"no marketplace entry matches {repo_url}; marketplace not bumped"
 
@@ -732,23 +737,105 @@ def pin_entries(worktree: Path, repo: Path, sha: str) -> str:
              failure="git fetch origin failed")
     forward, included = split_by_ancestry(repo, entries, sha)
     notes = [f"marketplace already includes {sha[:12]} ({entry.get('name')})" for entry in included]
-    names = bump_marketplace(worktree, repo_url, sha, keep={entry["source"]["sha"] for entry in included})
+    new_text, names = bump_marketplace(text, repo_url, sha, keep={entry["source"]["sha"] for entry in included})
     if not names:
         return "; ".join(notes)
-    if not common.git_output(worktree, "status", "--porcelain", "--", str(MARKETPLACE_FILE)):
+    if new_text == text:
         return "; ".join([*notes, f"marketplace already points at {sha}"])
 
     message = f"Ship {', '.join(names)} {version_at(repo, sha)}"
-    publish_marketplace(worktree, message)
+    publish_marketplace(marketplace, base, trees, new_text, message)
     return "; ".join([*notes, f"marketplace committed and pushed: {message}"])
 
 
-def publish_marketplace(worktree: Path, message: str) -> None:
-    """Commit marketplace.json in the detached worktree and push the commit to main."""
-    run_step(worktree, "commit", "--quiet", "-m", message, "--", str(MARKETPLACE_FILE),
-             failure="marketplace commit failed")
-    run_step(worktree, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "origin",
-             "HEAD:refs/heads/main", failure="marketplace push failed")
+def catalog_at(checkout: Path, commit: str) -> tuple[str, tuple[dict, dict]]:
+    """Return the text of marketplace.json in a commit, and the entries of the root tree and of the tree that holds it.
+
+    The file is read from git's objects, so no link is followed and no filter runs. Raise ShipFailure unless it is a
+    regular file in a directory, and UTF-8 text.
+    """
+    folder_name, file_name = (os.fsencode(part) for part in MARKETPLACE_FILE.parts)
+    root = tree_entries(checkout, commit)
+    folder = tree_entries(checkout, catalog_object(root, folder_name, (DIRECTORY_MODE,)))
+    blob = catalog_object(folder, file_name, REGULAR_FILE_MODES)
+
+    data = read_git(checkout, "cat-file", "blob", blob, failure=f"could not read {MARKETPLACE_FILE}")
+    try:
+        return data.decode("utf-8"), (root, folder)
+    except UnicodeDecodeError as error:
+        raise ShipFailure(f"{MARKETPLACE_FILE} on the marketplace's origin/main is not UTF-8: {error}") from error
+
+
+def tree_entries(checkout: Path, tree: str) -> dict[bytes, list[bytes]]:
+    """Return {name: [mode, type, object id]} for the entries of a tree, in git's order, names as git stores them."""
+    listing = read_git(checkout, "ls-tree", "-z", "--full-tree", tree, failure="could not list the marketplace's tree")
+    pairs = (entry.split(b"\t", 1) for entry in listing.split(b"\0") if entry)
+    return {name: details.split(b" ") for details, name in pairs}
+
+
+def catalog_object(entries: dict[bytes, list[bytes]], name: bytes, modes: tuple[str, ...]) -> str:
+    """Return the object id of a tree entry on the way to marketplace.json, raising ShipFailure when it is missing or
+    has another mode."""
+    mode, _, found = entries.get(name, (b"", b"", b""))
+    if mode.decode() not in modes:
+        raise ShipFailure(f"{MARKETPLACE_FILE} is not a regular file on the marketplace's origin/main")
+    return found.decode()
+
+
+def tree_with(checkout: Path, entries: dict[bytes, list[bytes]], name: bytes, new_object: str) -> str:
+    """Write a tree with these entries, the one called `name` naming `new_object`. Return the tree's id."""
+    mode, kind, _ = entries[name]
+    changed = {**entries, name: [mode, kind, new_object.encode()]}
+    listing = b"".join(b" ".join(details) + b"\t" + path + b"\0" for path, details in changed.items())
+    # --missing: a partial clone doesn't have every object that the other entries name.
+    return object_id(checkout, "mktree", "-z", "--missing", stdin=listing, failure="marketplace commit failed")
+
+
+def publish_marketplace(checkout: Path, base: str, trees: tuple[dict, dict], text: str, message: str) -> None:
+    """Commit the new marketplace.json text on top of `base` and push the commit to main.
+
+    Only unreferenced objects are written in the checkout. Git runs there, so that its identity and signing settings
+    apply; some may hold only on main, so nothing is pushed unless main is still checked out after the commit.
+    """
+    root, folder = trees
+    folder_name, file_name = (os.fsencode(part) for part in MARKETPLACE_FILE.parts)
+    blob = object_id(checkout, "hash-object", "-w", "--stdin", stdin=text.encode("utf-8"),
+                     failure="marketplace commit failed")
+    tree = tree_with(checkout, root, folder_name, tree_with(checkout, folder, file_name, blob))
+    commit = object_id(checkout, "commit-tree", *signing_options(checkout), "-p", base, "-m", message, tree,
+                       failure="marketplace commit failed")
+
+    off_main = off_main_note(checkout)
+    if off_main:
+        raise ShipFailure(off_main)
+    run_step(checkout, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "origin",
+             f"{commit}:refs/heads/main", failure="marketplace push failed")
+
+
+def signing_options(checkout: Path) -> tuple[str, ...]:
+    """Return commit-tree's option for the checkout's commit.gpgSign, which it doesn't read itself. Raise ShipFailure
+    for a value git can't read, rather than make an unsigned commit."""
+    value = read_git(checkout, "config", "--type=bool", "--default=false", "--get", "commit.gpgSign",
+                     failure="marketplace commit failed")
+    return ("-S",) if value.strip() == b"true" else ()
+
+
+def read_git(checkout: Path, *arguments: str, failure: str, stdin: bytes | None = None) -> bytes:
+    """Run git in a checkout and return its output as bytes, raising ShipFailure with git's message on failure."""
+    result = common.git_raw(checkout, *arguments, stdin=stdin)
+    if result.returncode != 0:
+        message = (result.stderr or result.stdout).decode("utf-8", errors="replace").strip()
+        raise ShipFailure(f"{failure}: {message}")
+    return result.stdout
+
+
+def object_id(checkout: Path, *arguments: str, failure: str, stdin: bytes | None = None) -> str:
+    """Return the object id that a git command prints, raising ShipFailure when it prints none: an empty commit id
+    would turn a push into a deletion."""
+    printed = read_git(checkout, *arguments, failure=failure, stdin=stdin).strip().decode()
+    if not printed:
+        raise ShipFailure(f"{failure}: git printed no object id")
+    return printed
 
 
 def advance_checkout(checkout: Path) -> str | None:
@@ -757,13 +844,24 @@ def advance_checkout(checkout: Path) -> str | None:
 
     Git refuses rather than overwrite an edit or an ignored file, or merge commits of the user's.
     """
-    left = f"left the marketplace checkout {checkout} as it was"
-    if common.git_output(checkout, "symbolic-ref", "--quiet", "--short", "HEAD") != "main":
-        return f"{left}: it is not on branch main"
+    off_main = off_main_note(checkout)
+    if off_main:
+        return off_main
     merged = common.git(checkout, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", common.BASE_REF)
     if merged.returncode != 0:
-        return f"{left}: {(merged.stderr or merged.stdout).strip()}"
+        return left_as_it_was(checkout, (merged.stderr or merged.stdout).strip())
     return None
+
+
+def off_main_note(checkout: Path) -> str | None:
+    """Return the note for a marketplace checkout that doesn't have main checked out, or None when it does."""
+    if common.git_output(checkout, "symbolic-ref", "--quiet", "--short", "HEAD") == "main":
+        return None
+    return left_as_it_was(checkout, "it is not on branch main")
+
+
+def left_as_it_was(checkout: Path, reason: str) -> str:
+    return f"left the marketplace checkout {checkout} as it was: {reason}"
 
 
 def delete_remote_branch(repo: Path, branch: str) -> str | None:
