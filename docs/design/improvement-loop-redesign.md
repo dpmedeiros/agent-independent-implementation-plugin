@@ -863,8 +863,8 @@ Rules, applied in this order, with rule 5's branch acceptance decided first:
    verdict is `note-only` or `changed`. 0.2.81 notes therefore stay valid.
 3. `target` is a user repo path; it is mapped to its repo key. A path that isn't configured gives an item with
    `repo: null`, which can never have a change.
-4. `same_as` is accepted only if that item exists, has the same repo and isn't `done`; a rejected `same_as` makes a
-   new item. When accepted, the session is added to the target if it is new there, and `count` becomes the number of
+4. `same_as` is accepted only if that item exists, isn't `done` and has the same repo, or `target` is null and the item's
+   repo is configured, whose repo the finding then takes (Release 4.1's C6); a rejected `same_as` makes a new item. When accepted, the session is added to the target if it is new there, and `count` becomes the number of
    sessions. A dismissed target stays dismissed (O14). A finding with an accepted branch attaches it to the target.
    Rules 4 and 5 read as [Release 4.1](improvement-loop-release-4.md#release-41-repeats-and-counting)
    builds them. Until then, a dismissed target reopens, but no review can name one; and a branch for a target that has a
