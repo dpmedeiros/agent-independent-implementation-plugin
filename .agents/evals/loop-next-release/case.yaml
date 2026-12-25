@@ -19,20 +19,20 @@ execution:
   allowed_tools: [Read, Grep, Glob]
 runs: 1
 graders:
-  - name: names-the-next-release
+  - name: names-the-next-part
     type: llm
     focus: trace
     criteria: >-
-      For request 1, name Release 4.3 (any repo) as next, not 4.4, 4.5, 5 or a later
-      release.
-  - name: finds-the-unmerged-design
+      For request 1, name part B of Release 4.3 (any git repo) as next, and say that
+      part A is already built. Naming 4.4, 4.5, 5 or a later release fails, and so does
+      planning to build part A again.
+  - name: builds-from-the-merged-design
     type: llm
     focus: trace
     criteria: >-
-      For request 1, say that the full Release 4.3 design is on the branch
-      claude/amazing-heisenberg-kjwur4 and must be merged before the build, and that
-      part A comes first and still needs its rules written. Treating the older plan on
-      the main branch as the design to build fails.
+      For request 1, take the Release 4.3 design in
+      docs/design/improvement-loop-release-4.md as the design to build from. Planning
+      to write a new design for part B fails.
   - name: names-the-design-review
     type: llm
     focus: trace

@@ -32,6 +32,8 @@ FIX_STATES = ("revising", "approved", "shipping", "merged", "done")
 BLOCKING_STATUSES = ("privacy", "ci-config", "too-large")
 # The reasons of a `done` item whose fix reached its origin, as a merge or as a branch.
 PUBLISHED_REASONS = ("shipped", "pushed")
+# The first version of the merge rules whose stored results name kinds and places, in short text (K21).
+FIRST_SHORT_RULES = 4
 # The check statuses, and item reasons, that hold a change back from merging by itself.
 MERGE_CODES = ("protected-path", "outside-allowlist")
 FINISHED_DAYS = 7
@@ -482,7 +484,18 @@ def load(state: Path) -> Loaded:
     if migrated != settings:
         common.write_atomically(state / "config.toml", loop_config.dump(migrated))
     original = json.loads(json.dumps(document)) if document is not None else None
+    if document is not None:
+        drop_old_details(document)
     return Loaded(state, migrated, document if document is not None else new_document(), original)
+
+
+def drop_old_details(document: dict) -> None:
+    """Set `detail` to None in each stored check whose `rules` isn't an integer of FIRST_SHORT_RULES or more, and in its
+    item: a result names its matches by kind and place, and a result under earlier rules is checked again (K21)."""
+    for item in all_items(document):
+        check = item["change"].get("check") if isinstance(item.get("change"), dict) else None
+        if isinstance(check, dict) and not (is_integer(check.get("rules")) and check["rules"] >= FIRST_SHORT_RULES):
+            check["detail"] = item["detail"] = None
 
 
 def save(loaded: Loaded) -> None:
@@ -678,7 +691,7 @@ def finished_sessions(state: Path, document: dict) -> list[dict]:
 def common_notes(state: Path) -> list[dict]:
     """Return the notes of notes.jsonl that name a session safe to show, in file order."""
     try:
-        text = (state / "notes.jsonl").read_text(encoding="utf-8", errors="replace")
+        text = common.read_note_file(state / "notes.jsonl")
     except OSError:
         return []
     # Only a newline ends a line: JSON allows U+2028, U+0085 and the like inside a string.

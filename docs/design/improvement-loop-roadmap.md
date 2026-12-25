@@ -3,7 +3,7 @@
 This file says what to build next. It is the current record of the order and status of the loop's releases. Older
 design files describe their status when they were written, so use this file where they differ.
 
-**Next: Release 4.3.** Its design has to reach `main` first, as its row says.
+**Next: part B of Release 4.3**, any git repo.
 
 ## Releases
 
@@ -12,7 +12,7 @@ Build them in this order. "Main design" is [the redesign](improvement-loop-redes
 | Release | What it adds | Status | Design | Before its build starts |
 | --- | --- | --- | --- | --- |
 | 1 to 4.2 | Items, session selection, the timer, counting repeats, shipping to any git remote | Built; 4.2 is version 0.7.0 | [Main design](improvement-loop-redesign.md#14-delivery-plan), [Release 4](improvement-loop-release-4.md) | Nothing |
-| 4.3 | Any git repo and skill folders without git; an optional marketplace; cleanup | Designed, not built. The full design isn't on `main` yet | On the branch `claude/amazing-heisenberg-kjwur4`, in `improvement-loop-release-4.md`. [The text here](improvement-loop-release-4.md#release-43-any-repo) is the older plan | Open a pull request for that branch's design, get it reviewed, and ask the maintainer to merge it. It builds in four parts, each its own pull request: A, then B, then C, with D at any time. Part A's rules aren't written yet, so design them first |
+| 4.3 | Any git repo with an `origin`, and skill folders without git; an optional marketplace; cleanup | Part A, the rebuilt import and limits, is built in version 0.8.0. Parts B, C and D aren't built | [Release 4.3](improvement-loop-release-4.md#release-43-any-repo) | Nothing more to design. Build B, then C, with D at any time, each as its own pull request. B carries paid runs 1 and 3 and C run 2, which the design allows (O31) |
 | 4.4 | Merge requests on GitLab | Planned | [Plan](improvement-loop-release-4.md#release-44-merge-requests-on-gitlab) | Write its design. Test the push option on a real GitLab project |
 | 4.5 | A check for problems that return after a fix, and a cost record | Designed, not built | [Release 4.5](improvement-loop-release-4-5.md) | Run its "Verify first" checks |
 | 5 | Approvals, and shipping without the user where a repo allows it | Designed before 4.3 to 4.5 | [Main design](improvement-loop-redesign.md#release-5-approvals-and-automatic-shipping) | Update the design: add what 4.3 moved here (hold windows, `repos set`, `push_reason` and the `github_only` rewording) and the cost record for its gate run. Before `push_reason` is written, settle whether the protected `scripts/` row matches at any depth. Run its "Verify first" checks |
@@ -20,7 +20,7 @@ Build them in this order. "Main design" is [the redesign](improvement-loop-redes
 | 7 | Instructions to the loop, and discussions about an item | Designed before 4.3 to 4.5 | [Main design](improvement-loop-redesign.md#release-7-instructions-and-discussions) | Update the design: add questions in notes, moved from 4.3, and the cost record for its model runs. Run its "Verify first" checks |
 | 8 | The mod, which shows the loop's items inside Claude Code | Designed before 4.3 to 4.5 | [Main design](improvement-loop-redesign.md#release-8-the-mod) | Update the design. Pass the [prototype gate](improvement-loop-redesign.md#106-prototype-gate), which needs the maintainer |
 
-The Release 4.3 design on its branch lists what it moved, under "What is removed" and O30.
+The Release 4.3 design lists what it moved, under "What is removed" and O30.
 
 ## Before any build
 

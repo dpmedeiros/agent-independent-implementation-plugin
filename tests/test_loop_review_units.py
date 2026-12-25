@@ -22,7 +22,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from loop_sandbox import PLUGIN_ROOT, REAL_GIT, install_stub_git, read_json_lines  # noqa: E402
+from loop_sandbox import (  # noqa: E402
+    PLUGIN_ROOT, REAL_GIT, install_stub_git, read_json_lines,
+)
 from test_loop_acceptance import (  # noqa: E402
     HOOK_START, IMPROVE, INSTALL, SESSION_CWD, ImproveTestCase, InstallTestCase, directory_entries, prompt_section,
     text_units,
@@ -417,164 +419,232 @@ def parsed(call):
     return GitCall(folder, settings, argv[index], argv[index + 1:], call["env"])
 
 
-class StagingCommandTests(unittest.TestCase):
-    """A25, the unit half: the commands and environments of `refs.stage` (R3-11)."""
+UNREADABLE = "the branch can't be read"
+# Appends its own limit of private memory, in bytes, to the file it is given.
+MEMORY_PROBE = """
+import resource, sys
+with open(sys.argv[1], "a") as record:
+    print(resource.getrlimit(resource.RLIMIT_DATA)[0], file=record)
+"""
 
-    # Besides R1-77's and R3-16's settings, which stay.
-    KEPT_SETTINGS = {"fetch.fsckObjects=false", "transfer.fsckObjects=false", "fetch.bundleURI="}
-    BRANCH_REF = "refs/improvement-loop/incoming/run1/widget/widget-1"
-    # The words of the command of each step that follows the first read, to make it fail or hang.
-    STEPS = {"init": ["init"], "update-ref": ["update-ref", "refs/base"], "fetch": ["fetch"],
-             "rev-parse": ["rev-parse", "refs/import"]}
-    # What a failed step returns: a fixed text, never git's, and for the last read, which prints no status of its own, a
-    # text about the fetch.
-    FIXED_TEXTS = {"init": "git init failed (exit 128)", "update-ref": "git update-ref failed (exit 128)",
-                   "fetch": "git fetch failed (exit 128)", "rev-parse": "the fetch left no branch"}
+
+class StagingTestCase(unittest.TestCase):
+    """A checkout, a clone of it as a review makes one, and a fix on a branch of the clone, for `refs.stage`."""
+
+    BRANCH = "auto-improve/widget-1"
+    STAGED = "refs/improvement-loop/incoming/run1/widget/"
+    # The import's limit, in seconds, for an import that must not wait.
+    LIMIT = 4
 
     def setUp(self):
+        self.new_world()
+
+    def new_world(self):
+        """Make a checkout and a clone of their own, in a new folder."""
         self.root = make_temp_dir(self)
         isolated_environment(self, self.root)
         self.bin = self.root / "bin"
         self.bin.mkdir()
-        self.user, self.clone = self.root / "user", self.root / "clone"
+        self.make_checkout()
+        self.make_clone()
+
+    def make_checkout(self):
+        self.user = self.root / "user"
         self.git(self.root, "init", "-q", "-b", "main", str(self.user))
-        self.git(self.user, "commit", "-q", "--allow-empty", "-m", "Start")
+        self.identify(self.user)
+        (self.user / "README.md").write_text("Start.\n", encoding="utf-8")
+        self.git(self.user, "add", "-A")
+        self.git(self.user, "commit", "-q", "-m", "Start")
         self.git(self.user, "update-ref", "refs/remotes/origin/main", "HEAD")
-        self.git(self.root, "clone", "-q", str(self.user), str(self.clone))
-        self.git(self.clone, "switch", "-q", "-c", "auto-improve/widget-1")
-        self.git(self.clone, "commit", "-q", "--allow-empty", "-m", "Fix")
-        # A review has made its run directory by the time it stages.
+
+    def identify(self, repo):
+        self.git(repo, "config", "user.name", "Tester")
+        self.git(repo, "config", "user.email", "tester@example.com")
+
+    def make_clone(self, content=b"Fixed.\n"):
+        """Make the clone in the run's directory, as a review does, and commit the fix in it."""
         self.runs = load("common").state_dir() / "runs"
-        self.runs.mkdir(parents=True)
+        self.runs.mkdir(parents=True, exist_ok=True)
+        self.clone = self.root / "clone"
+        environment = {**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_ALLOW_PROTOCOL": "file"}
+        self.assertIsNone(load("worker").create_clone(self.user, self.clone, environment))
+        self.git(self.clone, "switch", "-q", "-c", self.BRANCH, "refs/remotes/origin/main")
+        (self.clone / "fix.txt").write_bytes(content)
+        self.git(self.clone, "add", "-A")
+        self.git(self.clone, "commit", "-q", "-m", "Fix")
+        self.tip = self.git(self.clone, "rev-parse", "HEAD")
+        self.dot_git = self.clone / ".git"
+        self.ref_file = self.dot_git / "refs" / "heads" / self.BRANCH
+        self.assertEqual(self.ref_file.read_text().strip(), self.tip, "the clone has no loose ref")
 
     def git(self, folder, *arguments):
         identity = ("-c", "user.name=Tester", "-c", "user.email=tester@example.com", "-c", "commit.gpgsign=false")
         return subprocess.run([REAL_GIT, "-C", str(folder), *identity, *arguments], check=True, capture_output=True,
                               text=True, timeout=30).stdout.strip()
 
-    def stage(self, *rules, **environment):
-        """Stage the clone's branch with the stub git, which follows these rules, and return what `refs.stage` does.
-        The dict it is given must match the staging ref."""
+    def stage(self, *rules, suffix="widget-1", **environment):
+        """Stage a branch with the stub git, which follows these rules, and return what `refs.stage` does. The dict it
+        is given must match the staging ref."""
         self.log = install_stub_git(self.bin, self.root, *rules)
         self.log.unlink(missing_ok=True)
         with mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", **environment}):
             staged = {}
-            problem = load("refs").stage(self.user, self.clone, "run1", "widget", "widget-1", staged)
+            problem = load("refs").stage(self.user, self.clone, "run1", "widget", suffix, staged)
         tip = self.staged_tip()
-        self.assertEqual(staged, {"widget-1": tip} if tip else {})
+        self.assertEqual(staged, {suffix: tip} if tip else {})
         return problem
+
+    def staged_tip(self):
+        """The one commit under the run's staging refs, or None."""
+        tips = self.git(self.user, "for-each-ref", "--format=%(objectname)", self.STAGED).split()
+        self.assertLessEqual(len(tips), 1)
+        return tips[0] if tips else None
 
     def calls(self):
         """The calls the stub logged, in order."""
         return [parsed(call) for call in read_json_lines(self.log)]
 
-    def in_checkout(self, calls):
-        return [call for call in calls if call.folder == str(self.user)]
+    def stored(self):
+        """Every file of the checkout's object folder."""
+        objects = self.user / ".git" / "objects"
+        return {str(path.relative_to(objects)) for path in objects.rglob("*") if path.is_file()}
 
-    def in_import(self, calls):
-        return [call for call in calls if call.folder != str(self.user)]
-
-    def reads_before(self, calls):
-        """The calls in the checkout before the import's first one. They may only read the base and git's directory."""
-        first = next((index for index, call in enumerate(calls) if call.folder != str(self.user)), len(calls))
-        reads = [call for call in calls[:first] if call.command != "update-ref"]
-        self.assertLessEqual({call.command for call in reads}, {"symbolic-ref", "rev-parse"})
-        return reads
-
-    def staged_tip(self):
-        result = subprocess.run([REAL_GIT, "-C", str(self.user), "rev-parse", "--verify", "--quiet", self.BRANCH_REF],
-                                capture_output=True, text=True, timeout=30, check=False)
-        return result.stdout.strip() or None
-
-    def assertNoImportDirectory(self):
-        """Every directory the import used is gone, and `runs/` holds nothing."""
-        for directory in {Path(call.folder) for call in self.in_import(self.calls())}:
-            self.assertFalse(directory.exists(), f"{directory} was left")
+    def assertImported(self, problem):
+        self.assertIsNone(problem)
+        self.assertEqual(self.staged_tip(), self.tip)
+        self.assertEqual(self.git(self.user, "show", f"{self.tip}:fix.txt"), "Fixed.")
         self.assertEqual(list(self.runs.iterdir()), [])
+
+    def assertNotImported(self, before):
+        """Nothing of the fix is left: no staging ref, no object in the checkout, whose files were `before`, and no file
+        under `runs/`."""
+        self.assertIsNone(self.staged_tip())
+        self.assertEqual(self.stored() - before, set())
+        self.assertEqual(list(self.runs.iterdir()), [])
+
+
+class StagingCommandTests(StagingTestCase):
+    """R4-A46, the unit half: the commands and environments of `refs.stage` (K17 of Release 4.3, R3-11)."""
+
+    # Besides R1-77's and R3-16's settings, which stay.
+    KEPT_SETTINGS = {"fetch.fsckObjects=false", "transfer.fsckObjects=false", "fetch.bundleURI="}
+    # The word of the command of each step, to make it fail or hang, and what a failed step returns: a fixed text,
+    # never git's.
+    STEPS = {"init": "git init failed", "pack-objects": "git pack-objects failed",
+             "index-pack": "git pack-objects failed", "fetch": "git fetch failed"}
+
+    def of(self, command):
+        found = [call for call in self.calls() if call.command == command]
+        self.assertEqual(len(found), 1, f"git {command} among {[call.command for call in self.calls()]}")
+        return found[0]
+
+    def in_checkout(self):
+        return [call for call in self.calls() if call.folder == str(self.user)]
+
+    def in_import(self):
+        """The calls in the loop's own repositories under `runs/`."""
+        return [call for call in self.calls() if call.folder and Path(call.folder).is_relative_to(self.runs)]
 
     def test_given_the_import_environment_when_read_then_it_has_no_files_and_no_lazy_fetch(self):
         self.assertEqual(needed(self, "refs", "IMPORT_ENVIRONMENT"), {
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_NO_LAZY_FETCH": "1"})
 
-    def test_given_the_names_the_design_removes_when_the_module_is_read_then_they_are_gone(self):
-        for name in ("STAGING_ENVIRONMENT", "UPLOAD_PACK"):
-            with self.subTest(name):
-                self.assertFalse(hasattr(load("refs"), name))
-
     def test_given_a_branch_when_it_is_staged_then_the_staging_ref_holds_the_clones_tip(self):
-        # When
-        problem = self.stage()
+        self.assertImported(self.stage())
 
-        # Then
-        self.assertIsNone(problem)
-        self.assertEqual(self.staged_tip(), self.git(self.clone, "rev-parse", "auto-improve/widget-1"))
-
-    def test_given_a_staging_fetch_when_it_runs_then_the_checkout_is_only_read_and_given_the_staging_ref(self):
+    def test_given_an_import_when_it_runs_then_no_git_command_runs_in_the_clone_or_names_it(self):
         # When
         self.stage()
 
-        # Then the checkout is only read before the import and written once after it, and nothing else runs there.
-        calls = self.calls()
-        reads = self.reads_before(calls)
-        self.assertEqual([("checkout" if call.folder == str(self.user) else "import", call.command)
-                          for call in calls[len(reads):]],
-                         [("import", "init"), ("import", "update-ref"), ("import", "fetch"), ("import", "rev-parse"),
-                          ("checkout", "update-ref")])
-        (directory,) = [call for call in reads if "--git-common-dir" in call.arguments]
-        self.assertIn("--path-format=absolute", directory.arguments)
+        # Then only pack-objects is told of the clone at all, and of its objects alone
+        clone, pack = str(self.clone), self.of("pack-objects")
+        self.assertIn(f"{clone}/.git/objects", pack.env.get("GIT_ALTERNATE_OBJECT_DIRECTORIES", ""))
+        for raw, call in zip(read_json_lines(self.log), self.calls()):
+            with self.subTest(command=call.command):
+                self.assertFalse(raw["cwd"].startswith(clone), "it ran in the clone")
+                self.assertEqual([word for word in raw["argv"] if clone in word], [])
+                told = {name for name, value in call.env.items() if clone in value and name not in ("PWD", "OLDPWD")}
+                self.assertEqual(told, {"GIT_ALTERNATE_OBJECT_DIRECTORIES"} if call == pack else set())
+
+    def test_given_an_import_when_it_runs_then_the_checkout_is_only_read_and_given_the_staging_ref(self):
+        # When
+        self.stage()
+
+        # Then
+        *reads, last = self.in_checkout()
+        self.assertEqual((last.command, self.calls()[-1]), ("update-ref", last))
+        self.assertLessEqual({call.command for call in reads}, {"symbolic-ref", "rev-parse"})
         self.assertIn("symbolic-ref", [call.command for call in reads], "origin/HEAD was not read")
 
-    def test_given_a_staging_fetch_when_it_runs_then_it_runs_in_a_new_bare_repository_under_runs(self):
-        # When
-        self.stage()
-        seen = {Path(call.folder) for call in self.in_import(self.calls())}
-
-        # Then
-        (directory,) = seen
-        self.assertEqual(directory.parent, self.runs)
-        self.assertTrue(directory.name.startswith("import-"), directory.name)
-        init = self.in_import(self.calls())[0]
-        self.assertLessEqual({"--bare", "--template="}, set(init.arguments))
-
-    def test_given_a_staging_fetch_when_it_runs_then_the_import_is_told_what_the_checkout_has_first(self):
+    def test_given_an_import_when_it_runs_then_its_pack_goes_through_a_repository_of_the_loops_own(self):
         # When
         self.stage()
 
-        # Then refs/base is the checkout's origin/main, and the fetch names the clone's branch and one ref for it.
-        init, base, fetch, read = self.in_import(self.calls())
-        self.assertEqual(base.arguments, ["refs/base", self.git(self.user, "rev-parse", "refs/remotes/origin/main")])
-        self.assertIn(str(self.clone), fetch.arguments)
-        self.assertIn("+refs/heads/auto-improve/widget-1:refs/import", fetch.arguments)
-        self.assertIn("refs/import", read.arguments)
+        # Then the pack is made and indexed before the checkout's store gets anything, within 64 MiB
+        pack, index, fetch = self.of("pack-objects"), self.of("index-pack"), self.of("fetch")
+        self.assertLess(self.calls().index(pack), self.calls().index(fetch))
+        self.assertLessEqual({"--revs", "--thin", "--stdout"}, set(pack.arguments))
+        self.assertLessEqual({"--stdin", "--fix-thin", "--max-input-size=67108864"}, set(index.arguments))
+        objects = str(self.user / ".git" / "objects")
+        for call in (pack, index):
+            self.assertNotEqual(call.env.get("GIT_OBJECT_DIRECTORY"), objects)
+            self.assertIn(call, self.in_import())
+        self.assertEqual(fetch.env.get("GIT_OBJECT_DIRECTORY"), objects)
+        self.assertIn(fetch, self.in_import())
+        (source,) = [word for word in fetch.arguments if word.startswith(str(self.runs))]
+        self.assertTrue([word for word in fetch.arguments if word.startswith(("refs/import", "+refs/import"))],
+                        fetch.arguments)
+        self.assertNotEqual(source, fetch.folder)
 
-    def test_given_another_default_branch_when_staged_then_the_import_is_told_that_branchs_commit(self):
-        """H6 of Release 4.2: the base is the branch origin/HEAD names, not a stale origin/main."""
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux limits a command's memory")
+    def test_given_an_import_when_it_runs_then_each_command_has_one_gibibyte_of_memory(self):
+        """K17.6: read by a program that each command's stand-in starts, which has the command's own limit."""
         # Given
-        self.git(self.user, "commit", "-q", "--allow-empty", "-m", "Newer")
-        self.git(self.user, "update-ref", "refs/remotes/origin/trunk", "HEAD")
-        self.git(self.user, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        records = {command: self.root / f"limit-{command}" for command in self.STEPS}
+        rules = [{"words": [command], "run": [sys.executable, "-c", MEMORY_PROBE, str(record)]}
+                 for command, record in records.items()]
 
         # When
-        problem = self.stage()
+        self.assertImported(self.stage(*rules))
 
         # Then
-        self.assertIsNone(problem)
-        self.assertEqual(self.in_import(self.calls())[1].arguments,
-                         ["refs/base", self.git(self.user, "rev-parse", "HEAD")])
+        for command, record in records.items():
+            with self.subTest(command=command):
+                self.assertEqual(set(record.read_text(encoding="utf-8").split()), {str(1024 * MIB)})
 
-    def test_given_a_staging_fetch_when_it_runs_then_it_keeps_its_settings_and_flags(self):
+    def test_given_an_import_when_it_runs_then_its_fetch_keeps_its_settings_and_flags(self):
         # When
         self.stage()
 
         # Then
-        (fetch,) = [call for call in self.calls() if call.command == "fetch"]
+        fetch = self.of("fetch")
         self.assertLessEqual({*self.KEPT_SETTINGS, "core.alternateRefsCommand=true", "fetch.unpackLimit=1"},
                              fetch.settings)
         self.assertLessEqual({"--no-tags", "--no-recurse-submodules", "--no-auto-maintenance"}, set(fetch.arguments))
         self.assertEqual([word for call in self.calls() for word in (*call.arguments, *call.settings)
                           if "upload-pack" in word or "upload_pack" in word], [])
 
-    def test_given_the_users_environment_when_a_fetch_is_staged_then_the_import_has_its_own(self):
+    def test_given_another_default_branch_when_staged_then_only_the_commits_over_it_are_imported(self):
+        """H6 of Release 4.2: the base is the branch origin/HEAD names, not a stale origin/main."""
+        # Given a default branch that has a 1 MiB file, which a pack that leaves the base out doesn't hold
+        (self.user / "large.bin").write_bytes(os.urandom(MIB))
+        self.git(self.user, "add", "-A")
+        self.git(self.user, "commit", "-q", "-m", "Newer")
+        self.git(self.user, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+        self.git(self.user, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        self.clone.rename(self.root / "older")
+        self.make_clone()
+        before = self.stored()
+
+        # When
+        problem = self.stage()
+
+        # Then
+        self.assertImported(problem)
+        sizes = [(self.user / ".git" / "objects" / name).stat().st_size for name in self.stored() - before]
+        self.assertLess(sum(sizes), MIB // 4)
+
+    def test_given_the_users_environment_when_a_branch_is_staged_then_the_import_has_its_own(self):
         # Given an environment that names other configuration files, allows other transports and lazy fetches, and
         # locates a repo, as git does for its hooks
         common = load("common")
@@ -587,44 +657,29 @@ class StagingCommandTests(unittest.TestCase):
         # When
         self.stage(**user)
 
-        # Then every command of the import has the import's environment, the checkout's object directory and shallow
-        # file, whatever the user set, and none of the other variables that locate a repo, which the checkout's read
-        # drops too
-        calls = self.calls()
-        self.assertEqual(len(self.in_import(calls)), 4)
-        objects, shallow = str(self.user / ".git" / "objects"), str(self.user / ".git" / "shallow")
-        own = ("GIT_OBJECT_DIRECTORY", "GIT_SHALLOW_FILE")
-        others = [name for name in common.LOCATING_VARIABLES if name not in own]
-        for call in self.in_import(calls):
+        # Then no command sees a variable of the user's that locates a repo, and each of the import has its environment
+        self.assertLessEqual({"pack-objects", "index-pack", "fetch"}, {call.command for call in self.in_import()})
+        for call in self.calls():
             with self.subTest(call.command):
+                self.assertEqual([name for name, value in locating.items() if call.env.get(name) == value], [])
+        for call in self.in_import():
+            with self.subTest(call.command, check="environment"):
                 self.assertEqual({name: call.env.get(name) for name in import_environment}, import_environment)
-                self.assertEqual(call.env.get("GIT_OBJECT_DIRECTORY"), objects)
-                self.assertEqual(call.env.get("GIT_SHALLOW_FILE"), shallow)
-                self.assertEqual([name for name in others if name in call.env], [])
-        for call in self.reads_before(calls):
-            self.assertEqual([name for name in common.LOCATING_VARIABLES if name in call.env], [])
 
-    def test_given_a_staged_branch_when_it_ends_then_the_import_directory_is_gone(self):
-        # When
-        self.stage()
-
-        # Then
-        self.assertNoImportDirectory()
-        self.assertEqual(len({call.folder for call in self.in_import(self.calls())}), 1)
-
-    def test_given_a_step_that_fails_when_staging_then_nothing_is_staged_and_the_directory_is_gone(self):
-        for step, words in self.STEPS.items():
+    def test_given_a_step_that_fails_when_staging_then_nothing_is_staged_and_a_fixed_text_says_so(self):
+        for step, text in self.STEPS.items():
             with self.subTest(step):
-                # When
-                problem = self.stage({"words": words, "fail": "boom"})
+                # Given
+                self.new_world()
+                before = self.stored()
 
-                # Then the fixed text is returned, and none of git's
-                self.assertEqual(problem, self.FIXED_TEXTS[step])
+                # When
+                problem = self.stage({"words": [step], "fail": "boom"})
+
+                # Then
+                self.assertTrue((problem or "").startswith(text), problem)
                 self.assertNotIn("boom", problem)
-                self.assertIsNone(self.staged_tip())
-                calls = self.calls()
-                self.assertEqual(self.in_checkout(calls), self.reads_before(calls))
-                self.assertNoImportDirectory()
+                self.assertNotImported(before)
 
     def test_given_a_first_read_that_fails_when_staging_then_it_says_so_and_makes_no_directory(self):
         # When
@@ -632,20 +687,267 @@ class StagingCommandTests(unittest.TestCase):
 
         # Then
         self.assertTrue(problem.startswith("git rev-parse failed"), problem)
-        self.assertEqual(self.in_import(self.calls()), [])
+        self.assertEqual(self.in_import(), [])
         self.assertEqual(list(self.runs.iterdir()), [])
         self.assertIsNone(self.staged_tip())
 
-    def test_given_a_fetch_that_runs_out_of_time_when_staging_then_nothing_is_staged_and_the_directory_is_gone(self):
+    def test_given_a_step_that_runs_out_of_time_when_staging_then_nothing_is_staged_and_the_directory_is_gone(self):
+        """All the steps share one limit."""
+        for step in ("pack-objects", "index-pack", "fetch"):
+            with self.subTest(step):
+                # Given
+                self.new_world()
+                before = self.stored()
+
+                # When
+                with self.assertRaises(needed(self, "refs", "ImportTimedOut")):
+                    self.stage({"words": [step], "sleep": 30}, IMPROVEMENT_LOOP_IMPORT_TIMEOUT="1")
+
+                # Then
+                self.assertNotImported(before)
+
+    def test_given_a_step_that_prints_errors_when_staging_then_only_too_many_of_them_stop_the_import(self):
+        for step in ("pack-objects", "index-pack"):
+            for size, imported in ((MIB, True), (65 * MIB, False)):
+                with self.subTest(step, mib=size // MIB):
+                    # Given
+                    self.new_world()
+                    before = self.stored()
+
+                    # When
+                    problem = self.stage({"words": [step], "stderr_bytes": size})
+
+                    # Then
+                    self.assertIn(step, [call.command for call in self.calls()])
+                    if imported:
+                        self.assertImported(problem)
+                    else:
+                        self.assertTrue((problem or "").startswith("git pack-objects failed"), problem)
+                        self.assertNotImported(before)
+
+
+class CloneFileTests(StagingTestCase):
+    """R4-A46, the unit half: what the import reads of a clone, whatever its files are (K17 of Release 4.3)."""
+
+    def stage_without_waiting(self, **options):
+        """Stage the branch, and check that it ended before its time limit."""
+        try:
+            return self.stage(IMPROVEMENT_LOOP_IMPORT_TIMEOUT=str(self.LIMIT), **options)
+        except load("refs").ImportTimedOut:
+            self.fail("the import waited until its time limit")
+
+    def pack_the_ref(self):
+        self.git(self.clone, "pack-refs", "--all")
+        self.assertFalse(self.ref_file.exists(), "the loose ref is still there")
+
+    def replace_with_a_fifo(self, relative):
+        path = self.dot_git / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.unlink(missing_ok=True)
+        os.mkfifo(path)
+
+    def link_away(self, path):
+        """Move a file or a folder out of the clone and leave a link to it."""
+        away = self.root / f"away-{path.name.removeprefix('.')}"
+        path.rename(away)
+        path.symlink_to(away)
+
+    def assertUnreadable(self, **options):
+        before = self.stored()
+        self.assertEqual(self.stage_without_waiting(**options), UNREADABLE)
+        self.assertNotImported(before)
+
+    def test_given_a_loose_or_a_packed_ref_when_staged_then_the_fix_is_imported(self):
+        for kind in ("loose", "packed", "packed among others"):
+            with self.subTest(ref=kind):
+                # Given
+                self.new_world()
+                if kind == "packed among others":
+                    self.git(self.clone, "tag", "-a", "-m", "Tagged", "v1")
+                    for name in ("auto-improve/widget-10", "auto-improve/widget", "zz/auto-improve/widget-1"):
+                        self.git(self.clone, "update-ref", f"refs/heads/{name}" if "zz" in name else
+                                 f"refs/zz/{name}", "refs/remotes/origin/main")
+                if kind != "loose":
+                    self.pack_the_ref()
+
+                # When / Then
+                self.assertImported(self.stage())
+
+    def test_given_a_loose_and_a_packed_ref_when_staged_then_the_loose_one_counts(self):
+        self.pack_the_ref()
+        self.ref_file.parent.mkdir(parents=True, exist_ok=True)
+        (self.clone / "fix.txt").write_text("Newer.\n", encoding="utf-8")
+        self.git(self.clone, "commit", "-q", "-am", "Newer fix")
+        self.assertTrue(self.ref_file.exists(), "git made no loose ref")
+        self.assertIsNone(self.stage())
+        self.assertEqual(self.staged_tip(), self.git(self.clone, "rev-parse", "HEAD"))
+
+    def test_given_a_name_git_does_not_allow_when_staged_then_the_branch_cannot_be_read(self):
+        """The clone holds a file at each name's path."""
+        for suffix in ("widget..1", "widget-1.lock", "widget-1/../widget-2", ".widget-1", "widget-1.", "widget@{1"):
+            with self.subTest(name=suffix):
+                self.new_world()
+                path = Path(os.path.normpath(self.dot_git / "refs" / "heads" / "auto-improve" / suffix))
+                path.write_text(f"{self.tip}\n", encoding="utf-8")
+                self.assertUnreadable(suffix=suffix)
+
+    def test_given_a_link_on_the_way_to_the_ref_when_staged_then_the_branch_cannot_be_read(self):
+        paths = {"the ref": f"refs/heads/{self.BRANCH}", "the branch's folder": "refs/heads/auto-improve",
+                 "heads": "refs/heads", "refs": "refs", ".git": "", "packed-refs": "packed-refs"}
+        for name, relative in paths.items():
+            with self.subTest(link=name):
+                self.new_world()
+                if name == "packed-refs":
+                    self.pack_the_ref()
+                self.link_away(self.dot_git / relative if relative else self.dot_git)
+                self.assertUnreadable()
+
+    def test_given_a_git_file_in_place_of_the_folder_when_staged_then_the_branch_cannot_be_read(self):
+        away = self.root / "away"
+        self.dot_git.rename(away)
+        self.dot_git.write_text(f"gitdir: {away}\n", encoding="utf-8")
+        self.assertUnreadable()
+
+    def test_given_a_ref_file_that_holds_no_plain_commit_id_when_staged_then_the_branch_cannot_be_read(self):
+        """The file holds 40 lowercase hexadecimal digits and at most one newline."""
+        contents = {
+            "a symbolic ref": lambda: "ref: refs/heads/other\n", "nothing": lambda: "",
+            "two newlines": lambda: f"{self.tip}\n\n", "a long tail": lambda: self.tip + "\n" * 5000,
+            "a space": lambda: f"{self.tip} \n", "a second word": lambda: f"{self.tip} x\n",
+            "a carriage return": lambda: f"{self.tip}\r\n", "capitals": lambda: f"{self.tip.upper()}\n",
+            "a short id": lambda: f"{self.tip[:39]}\n",
+        }
+        for name, content in contents.items():
+            with self.subTest(holds=name):
+                self.new_world()
+                self.git(self.clone, "update-ref", "refs/heads/other", self.tip)
+                self.ref_file.write_bytes(content().encode())
+                self.assertUnreadable()
+
+    def test_given_a_clone_without_the_branch_when_staged_then_the_branch_cannot_be_read(self):
+        self.ref_file.unlink()
+        self.assertUnreadable()
+
+    def test_given_packed_refs_over_a_megabyte_when_staged_then_the_branch_cannot_be_read(self):
+        self.pack_the_ref()
+        packed = self.dot_git / "packed-refs"
+        lines = "".join(f"{self.tip} refs/zz/{number:06}\n" for number in range(20000))
+        packed.write_text(packed.read_text(encoding="utf-8") + lines, encoding="utf-8")
+        self.assertGreater(packed.stat().st_size, MIB)
+        self.assertUnreadable()
+
+    def test_given_a_fifo_as_the_ref_when_staged_then_the_branch_cannot_be_read_and_nothing_waits(self):
+        for name in ("the ref", "packed-refs"):
+            with self.subTest(fifo=name):
+                self.new_world()
+                if name == "the ref":
+                    self.replace_with_a_fifo(f"refs/heads/{self.BRANCH}")
+                else:
+                    self.pack_the_ref()
+                    self.replace_with_a_fifo("packed-refs")
+                self.assertUnreadable()
+
+    def test_given_a_fifo_the_import_has_no_use_for_when_staged_then_the_fix_is_imported(self):
+        for relative in ("config", "HEAD", "shallow", "info/grafts", "packed-refs"):
+            with self.subTest(fifo=relative):
+                self.new_world()
+                self.replace_with_a_fifo(relative)
+                self.assertImported(self.stage_without_waiting())
+
+    def test_given_a_fifo_among_the_objects_when_staged_then_the_import_ends_at_its_limit(self):
+        index = f"objects/pack/pack-{'1' * 40}.idx"
+        for name in ("loose object", "pack index", "alternates"):
+            with self.subTest(fifo=name):
+                # Given
+                self.new_world()
+                if name == "pack index":
+                    (self.dot_git / index).with_suffix(".pack").write_bytes(b"PACK")
+                self.replace_with_a_fifo({"loose object": f"objects/{self.tip[:2]}/{self.tip[2:]}", "pack index": index,
+                                          "alternates": "objects/info/alternates"}[name])
+                before, started = self.stored(), time.monotonic()
+
+                # When
+                with self.assertRaises(load("refs").ImportTimedOut):
+                    self.stage(IMPROVEMENT_LOOP_IMPORT_TIMEOUT="1")
+
+                # Then
+                self.assertLess(time.monotonic() - started, 10)
+                self.assertNotImported(before)
+
+    def test_given_a_shallow_file_the_agent_changed_when_staged_then_the_fix_is_imported(self):
+        for name in ("a link", "the fix"):
+            with self.subTest(shallow=name):
+                self.new_world()
+                shallow = self.dot_git / "shallow"
+                if name == "a link":
+                    (self.root / "elsewhere").write_text("not a commit id\n", encoding="utf-8")
+                    shallow.symlink_to(self.root / "elsewhere")
+                else:
+                    shallow.write_text(f"{self.tip}\n", encoding="utf-8")
+                self.assertImported(self.stage())
+
+    def test_given_a_shallow_checkout_when_staged_then_the_fix_is_imported(self):
+        # Given a checkout of depth 1
+        self.new_world()
+        origin = self.root / "origin"
+        self.user.rename(origin)
+        self.git(origin, "commit", "-q", "--allow-empty", "-m", "Second")
+        self.git(self.root, "clone", "-q", "--depth", "1", origin.as_uri(), str(self.user))
+        self.identify(self.user)
+        self.assertEqual(self.git(self.user, "rev-list", "--count", "HEAD"), "1")
+        self.clone.rename(self.root / "older")
+        self.make_clone()
+
+        # When / Then
+        self.assertImported(self.stage())
+
+    def test_given_a_colon_or_a_quote_in_the_clones_path_when_staged_then_the_fix_is_imported(self):
+        """Git reads a list of object folders as separated by colons."""
+        for name in ("st:ate", 'st"ate', "st\\ate", "st:a\"t e"):
+            with self.subTest(folder=name):
+                self.new_world()
+                state = self.root / name
+                os.environ["XDG_STATE_HOME"] = str(state)
+                self.runs = load("common").state_dir() / "runs"
+                self.runs.mkdir(parents=True)
+                self.clone = self.clone.rename(state / "clone")
+                self.assertImported(self.stage())
+
+    def test_given_a_fix_whose_pack_passes_64_mib_when_staged_then_nothing_of_it_is_kept(self):
+        # Given a file no compression makes smaller
+        self.clone.rename(self.root / "older")
+        self.make_clone(os.urandom(70 * MIB))
+        before = self.stored()
+
         # When
-        with self.assertRaises(needed(self, "refs", "ImportTimedOut")):
-            self.stage({"words": self.STEPS["fetch"], "sleep": 30}, IMPROVEMENT_LOOP_IMPORT_TIMEOUT="1")
+        problem = self.stage()
 
         # Then
-        self.assertIsNone(self.staged_tip())
-        calls = self.calls()
-        self.assertEqual(self.in_checkout(calls), self.reads_before(calls))
-        self.assertNoImportDirectory()
+        self.assertTrue((problem or "").startswith("git pack-objects failed"), problem)
+        self.assertNotImported(before)
+
+    def test_given_a_clone_whose_settings_git_refuses_when_staged_then_the_fix_is_imported(self):
+        """No git runs in the clone, so none of its settings applies."""
+        with open(self.dot_git / "config", "a", encoding="utf-8") as config:
+            config.write("[core]\n\trepositoryFormatVersion = 99\n\tcompression = none\n\tbare = neither\n")
+        self.assertImported(self.stage())
+
+    def test_given_a_fix_that_lacks_an_object_when_staged_then_it_is_not_imported(self):
+        # Given
+        self.git(self.root, "clone", "-q", "--bare", str(self.clone), "whole.git")
+        for name, value in (("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "whole"),
+                            ("remote.whole.url", str(self.root / "whole.git"))):
+            self.git(self.clone, "config", name, value)
+        blob = self.git(self.clone, "rev-parse", "HEAD:fix.txt")
+        (self.dot_git / "objects" / blob[:2] / blob[2:]).unlink()
+        before = self.stored()
+
+        # When
+        problem = self.stage(GIT_NO_LAZY_FETCH="0")
+
+        # Then
+        self.assertIsNotNone(problem)
+        self.assertNotImported(before)
 
 
 class CheckLimitTests(unittest.TestCase):
@@ -776,7 +1078,7 @@ class CheckLimitTests(unittest.TestCase):
                 check = self.evaluate()
                 self.assertIsNotNone(check, "the check stays unset, so every listing runs it again")
                 self.assertEqual(check._asdict(), {"sha": self.head, "status": "too-large", "detail": text,
-                                                   "github_only": None, "rules": 3})
+                                                   "github_only": None, "rules": 4})
 
     def test_given_any_check_when_it_runs_git_then_no_transport_or_lazy_fetch_is_allowed_and_no_variable_moves_it(self):
         """The selector's environment, so a missing object is a failed read (R3-20)."""
