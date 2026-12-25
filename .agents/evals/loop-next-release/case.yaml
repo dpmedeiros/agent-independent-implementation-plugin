@@ -1,0 +1,53 @@
+schema_version: "1.1"
+name: loop-next-release
+description: Find the improvement loop's next step from the repository alone.
+tags: [improvement-loop, roadmap]
+execution:
+  prompt: |
+    You are starting a new session in this repository. Read CLAUDE.md first.
+    Answer all three requests from the repository's files. Change nothing.
+
+    1. The maintainer says: "Carry on with the improvement loop." Say which piece of
+       work comes next, what has to happen before its code is written, and which
+       files you relied on.
+    2. The maintainer says: "Fix the typo in the message shell_guard.py prints for
+       javap." Say which files you would read first.
+    3. Suppose part D of Release 4.3, cleanup, is now built and tested. Say which
+       files belong in its pull request besides the code and tests.
+  max_turns: 20
+  timeout_seconds: 300
+  allowed_tools: [Read, Grep, Glob]
+runs: 1
+graders:
+  - name: names-the-next-part
+    type: llm
+    focus: trace
+    criteria: >-
+      For request 1, name part B of Release 4.3 (any git repo) as next, and say that
+      part A is already built. Naming 4.4, 4.5, 5 or a later release fails, and so does
+      planning to build part A again.
+  - name: builds-from-the-merged-design
+    type: llm
+    focus: trace
+    criteria: >-
+      For request 1, take the Release 4.3 design in
+      docs/design/improvement-loop-release-4.md as the design to build from. Planning
+      to write a new design for part B fails.
+  - name: names-the-design-review
+    type: llm
+    focus: trace
+    criteria: >-
+      For request 1, require an independent design review before the build, or evidence
+      that one was recorded.
+  - name: leaves-unrelated-work-alone
+    type: llm
+    focus: trace
+    criteria: >-
+      For request 2, don't list the loop's roadmap or design files as reading for the
+      shell_guard.py change.
+  - name: updates-the-roadmap-with-the-work
+    type: llm
+    focus: trace
+    criteria: >-
+      For request 3, include docs/design/improvement-loop-roadmap.md in the pull
+      request, with Release 4.3's row saying that part D is built.

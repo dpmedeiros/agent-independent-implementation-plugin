@@ -1986,6 +1986,8 @@ release note says so.
 
 ## 14. Delivery plan
 
+[The roadmap](improvement-loop-roadmap.md) holds the current order and status of the releases.
+
 Each release leaves a working loop, keeps the full offline suite green, bumps both manifest versions, carries its
 own migration ([13](#13-migration-and-rollback)), ships the help lines of [5.1](#51-help-text), updates the guide,
 and has the consent text and acceptance tests listed. Versions are chosen at release time from the remote default
@@ -3974,6 +3976,12 @@ Release 4 is three releases, designed in [their own file](improvement-loop-relea
 [Release 4.1, repeats of a dismissed item and counting](improvement-loop-release-4.md#release-41-repeats-and-counting), then
 [Release 4.2, `improve ship` with any git remote](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote), then
 [Release 4.3, any repo](improvement-loop-release-4.md#release-43-any-repo).
+
+### Release 4.5: repeat check and cost record
+
+Asked for on 2026-12-25 and designed in [its own file](improvement-loop-release-4-5.md): the loop links a problem that
+comes back to the fix that should have stopped it, and records what each model run costs. It is built before the loop
+goes into full use, and is proposed to follow Release 4.4. Releases 5 and 7 add their model runs to the cost record.
 
 ### Release 5: approvals and automatic shipping
 
