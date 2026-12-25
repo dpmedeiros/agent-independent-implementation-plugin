@@ -29,8 +29,8 @@ from loop_sandbox import (  # noqa: E402
 )
 from session_fixtures import Transcript, set_mtime  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    IMPROVE, held_worker_lock, item_document, lock_content, lock_is_free, process_alive, stop_process,
-    wait_until, write_state,
+    IMPROVE, held_worker_lock, item_document, lock_content, lock_is_free, process_alive, seed_finding, session_entry,
+    stop_process, wait_until, write_state,
 )
 from test_loop_sessions_acceptance import OTHER, SessionsTestCase  # noqa: E402
 
@@ -115,11 +115,14 @@ class ManualReviewTestCase(SessionsTestCase):
         return {"verdict": "note-only", "findings": list(findings) or [self.finding()]}
 
     def agent_makes_a_fix(self, transcript, cause="The guide repeats a step.", second=0):
-        """Have the agent commit a fix for api on a branch and name it in its note."""
+        """Have the agent commit a fix for api on a branch and name it in its note. It is for a finding with this cause
+        that an earlier session showed, so the fix is due. Return the branch."""
+        number = seed_finding(self.sandbox, "api", summary=cause)
         branch = f"auto-improve/api-202612171200{second:02d}"
         self.agent_commits.append({"branch": branch, "files": {"docs/fix.md": "Fixed.\n"},
                                    "session": transcript.session_id})
-        self.agent_writes(transcript, {"verdict": "changed", "findings": [self.finding(cause, branch=branch)]})
+        self.agent_writes(transcript, {"verdict": "changed", "findings": [
+            self.finding(cause, same_as=number, branch=branch)]})
         return branch
 
     def block_the_import_of(self, transcript):
@@ -1102,9 +1105,8 @@ class UnappliedNoteTests(ManualReviewTestCase):
 class InputFileTests(ManualReviewTestCase):
     """A16."""
 
-    FIELDS = {"session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "notes_history", "repos",
-              "user_repos", "marketplace", "plugin_root", "post_mortem", "exclude", "commits", "open_items", "reasons",
-              "left_out"}
+    FIELDS = {"session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "repos", "user_repos",
+              "marketplace", "plugin_root", "post_mortem", "exclude", "commits", "open_items", "reasons", "left_out"}
 
     def test_given_a_review_when_its_agent_starts_then_the_input_is_a_file_that_the_prompt_names(self):
         for path in BY_HAND:
@@ -1182,39 +1184,85 @@ class InputLimitTests(ManualReviewTestCase):
         self.assertEqual(data["commits"], self.commits_of(*repos)[:100])
         self.assertEqual([entry["id"] for entry in data["open_items"]], list(range(300, 250, -1)))
         self.assertEqual(data["open_items"][0], {"id": 300, "repo": "api", "source": "skills/x/SKILL.md",
-                                                 "cause": "Finding number 300"})
+                                                 "cause": "Finding number 300", "fix_due": True})
         self.assertEqual(data["reasons"], [{"id": number, "via": "dismiss", "text": f"Reason {number}"}
                                            for number in range(360, 310, -1)])
-        self.assertEqual(data["left_out"], {"commits": 4900, "open_items": 250, "reasons": 10})
-        self.assertRegex(result.stdout, rf"(?m)^{transcript.short_id}  note: 4,?900 commits, 250 items and 10 reasons "
+        self.assertEqual(data["left_out"], {"commits": 4900, "open_items": 310, "reasons": 10})
+        self.assertRegex(result.stdout, rf"(?m)^{transcript.short_id}  note: 4,?900 commits, 310 items and 10 reasons "
                                         "were left out of the review's input$")
         self.assertEqual(self.only_note()["commits"],
                          [{name: entry[name] for name in ("sha", "repo", "by")} for entry in data["commits"]])
 
-    def build(self, *items, keys=("api",)):
-        document = {"schema": 1, "next_id": 1000, "items": {str(item["id"]): item for item in items}, "repos": {}}
-        return loop_function(self, "loop.worker", "build_input")(self.fixed_input(), [], [], document, list(keys))
+    def entry(self, number, fix_due, repo="api"):
+        """What `open_items` says about an item of item_document."""
+        return {"id": number, "repo": repo, "source": "skills/x/SKILL.md", "cause": f"Finding number {number}",
+                "fix_due": fix_due}
 
-    def fixed_input(self, **fields):
-        return {"session_id": "s", "transcript_path": "/t", "cwd": "/w", "mode": "review", "notes_path": "/n",
-                "notes_history": "/h", "repos": [], "user_repos": [], "marketplace": "/m", "plugin_root": "/p",
-                "post_mortem": [], "exclude": [], **fields}
-
-    def test_given_items_of_every_kind_when_the_input_is_built_then_only_those_of_the_configured_repos_are_in_it(self):
-        # Given
-        reply = [{"at": "2026-12-20T10:00:00+00:00", "via": "dismiss", "text": "No."}]
-        items = [item_document(1, repo="api", summary="First line.\nSecond line."),
-                 item_document(2, "dismissed", repo="api", replies=reply),
-                 item_document(3, "done", repo="api", replies=reply), item_document(4, repo="other", replies=reply),
-                 item_document(5, repo=None)]
+    def test_given_items_of_every_kind_when_reviewed_then_the_listed_ones_come_first_and_then_the_dismissed_ones(self):
+        """R4-A1, C1."""
+        # Given two configured repos and one that isn't, and dismissed items newer than every listed one.
+        docs = self.new_repo("docs")
+        self.configure(self.api, docs)
+        transcript = self.agent_writes(self.session_with_work())
+        moments = [f"2026-12-{day}T10:00:00+00:00" for day in range(10, 20)]
+        reply = [{"at": moments[0], "via": "dismiss", "text": "No."}]
+        change = {"branch": "auto-improve/api-20261217120050", "head": "5" * 40, "check": None, "shown": None,
+                  "tests": None, "gate": None}
+        own = [session_entry(transcript.session_id, "api")]
+        write_state(
+            self.sandbox,
+            item_document(1, repo="api", updated=moments[1], summary="First line.\nSecond line."),
+            item_document(2, "dismissed", repo="api", updated=moments[8], replies=reply),
+            item_document(3, "done", repo="api", updated=moments[9], reason="shipped", replies=reply),
+            item_document(4, repo="other", updated=moments[9], replies=reply),
+            item_document(5, repo=None, updated=moments[9]),
+            item_document(6, "dismissed", repo="other", updated=moments[9], replies=reply),
+            item_document(7, repo="docs", updated=moments[3]),
+            item_document(8, repo="api", updated=moments[2], sessions=own),
+            item_document(9, repo="api", updated=moments[2], sessions=[*own, session_entry("session-x", "api")]),
+            item_document(10, "merged", repo="api", updated=moments[4], reason="marketplace-not-updated",
+                          change=change),
+            item_document(11, "dismissed", repo="docs", updated=moments[7]),
+            item_document(12, "dismissed", repo="api", updated=moments[8]),
+            item_document(13, repo="api", updated=moments[0], sessions=[]))
 
         # When
-        data = self.build(*items)
+        self.assertSucceeded(self.review(transcript.short_id))
+
+        # Then: equal times go by the higher id, and only an open item another session showed has a fix due.
+        (data,) = self.inputs()
+        self.assertEqual(data["open_items"], [
+            self.entry(10, False), self.entry(7, True, "docs"), self.entry(9, True), self.entry(8, False),
+            {**self.entry(1, True), "cause": "First line."}, self.entry(13, False),
+            self.entry(12, False), self.entry(2, False), self.entry(11, False, "docs")])
+        self.assertEqual(data["reasons"], [{"id": 2, "via": "dismiss", "text": "No."}])
+        self.assertEqual(data["left_out"], {"commits": 0, "open_items": 0, "reasons": 0})
+
+    def test_given_40_listed_and_20_dismissed_items_when_reviewed_then_the_oldest_10_dismissed_are_left_out(self):
+        """R4-A1: the dismissed items are the newer ones, and are cut all the same."""
+        # Given
+        transcript = self.agent_writes(self.session_with_work())
+        first = self.ago(days=20)
+
+        def moment(number):
+            return (first + timedelta(minutes=number)).isoformat()
+
+        write_state(self.sandbox,
+                    *(item_document(number, repo="api", updated=moment(number)) for number in range(1, 41)),
+                    *(item_document(number, "dismissed", repo="api", updated=moment(number))
+                      for number in range(41, 61)))
+
+        # When
+        result = self.review(transcript.short_id)
 
         # Then
-        self.assertEqual(data["open_items"], [{"id": 1, "repo": "api", "source": "skills/x/SKILL.md",
-                                               "cause": "First line."}])
-        self.assertEqual(data["reasons"], [{"id": 2, "via": "dismiss", "text": "No."}])
+        self.assertSucceeded(result)
+        (data,) = self.inputs()
+        self.assertEqual(data["open_items"], [self.entry(number, True) for number in range(40, 0, -1)]
+                         + [self.entry(number, False) for number in range(60, 50, -1)])
+        self.assertEqual(data["left_out"], {"commits": 0, "open_items": 10, "reasons": 0})
+        self.assertIn(f"{transcript.short_id}  note: 0 commits, 10 items and 0 reasons were left out of the review's "
+                      "input", result.stdout.splitlines())
 
     def test_given_every_text_long_and_wide_when_reviewed_then_each_is_cut_and_claude_starts(self):
         """The whole input passes Linux's limit for one argument, 131,072 bytes (R3-12)."""
@@ -1232,8 +1280,8 @@ class InputLimitTests(ManualReviewTestCase):
         # Then: equal times go by the higher id.
         (data,) = self.inputs()
         numbers = range(50, 0, -1)
-        self.assertEqual(data["open_items"], [{"id": number, "repo": "api", "source": wide[:200], "cause": wide[:200]}
-                                              for number in numbers])
+        self.assertEqual(data["open_items"], [{"id": number, "repo": "api", "source": wide[:200], "cause": wide[:200],
+                                               "fix_due": True} for number in numbers])
         self.assertEqual(data["reasons"], [{"id": number, "via": "terminal", "text": wide[:300]} for number in numbers])
         self.assertEqual([commit["subject"] for commit in data["commits"]], [wide[:100]])
         self.assertEqual(data["left_out"], {"commits": 0, "open_items": 0, "reasons": 0})
@@ -1251,8 +1299,8 @@ class InputLimitTests(ManualReviewTestCase):
         result = self.review(transcript.short_id)
 
         # Then
-        self.assertEqual(self.inputs()[0]["left_out"], {"commits": 1, "open_items": 0, "reasons": 1})
-        self.assertIn(f"{transcript.short_id}  note: 1 commit, 0 items and 1 reason were left out of the review's "
+        self.assertEqual(self.inputs()[0]["left_out"], {"commits": 1, "open_items": 1, "reasons": 1})
+        self.assertIn(f"{transcript.short_id}  note: 1 commit, 1 item and 1 reason were left out of the review's "
                       "input", result.stdout.splitlines())
 
     def test_given_lone_surrogates_in_the_state_when_reviewed_then_claude_starts_and_reads_them(self):

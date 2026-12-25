@@ -62,7 +62,8 @@ Commands:
                                 the steps, run `improve ship --help`.
   improve dismiss <id> [<reason>]
                                 Take an item off the list and delete its prepared change. The
-                                reason is kept with the item.
+                                reason is kept with the item. If the problem comes up again,
+                                it is only counted there.
   improve pause                 Stop the loop's automatic reviews on this computer. A
                                 running review finishes. Commands you run yourself still
                                 work.

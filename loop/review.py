@@ -5,8 +5,8 @@ accepted ones outside the state lock, and calls `apply_note`, which does everyth
 lock: items and quarantine refs change together, so a listing never sees a ref without its item. Every value in a
 note comes from an agent and is checked for type, length and shape before it is used.
 
-Everything that can fail on a hostile value is computed before the ref transaction, and a note that can't be applied
-at all (R1-29) still keeps its stateless branches through `quarantine_unapplied`.
+Everything that can fail on a hostile value is computed before the ref transaction. A note that can't be applied keeps
+no branch; the worker logs each branch that wasn't kept.
 """
 
 from datetime import datetime, timezone
@@ -50,15 +50,12 @@ class Finding(NamedTuple):
 
 
 class Resolved(NamedTuple):
-    """What the rules of 6.5 decided about one finding: its repo, the item it joins, the branch it keeps, and the
-    quarantine ref of a dismissed target that the finding reopens, while it still exists."""
+    """What the rules of 6.5 decided about one finding: its repo, the item it joins and the branch it keeps."""
 
     finding: Finding
     repo: Repo | None
     target: dict | None
-    related: dict | None
     branch: str | None
-    stale: str | None
 
 
 class Inspected(NamedTuple):
@@ -157,36 +154,34 @@ def named_branches(note: dict, repos: list[Repo]) -> dict[str, list[str]]:
     return wanted
 
 
-def stage_branches(state: Path, pairs: list[tuple[Repo, Path]], run_id: str, note: dict) -> dict[str, dict[str, str]]:
-    """Fetch the branches the note names from each clone into the run's staging refs, and nothing else. Return
-    {repo key: {suffix: sha}}. The agent controls every other branch, and its name, so none is fetched (R1-45).
+def stage_branches(state: Path, pairs: list[tuple[Repo, Path]], run_id: str, note: dict,
+                   staged: dict[str, dict[str, str]]) -> None:
+    """Fetch the branches the note names from each clone into the run's staging refs, and nothing else. The agent
+    controls every other branch, and its name, so none is fetched (R1-45). Each branch is recorded in `staged`,
+    {repo key: {suffix: sha}}, the moment it is staged, so the caller knows what was staged however this ends.
 
     A clone that can't be read in time fails its repo's import (R1-60): the other repos are still imported, and then
-    ImportTimedOut is raised, so the worker handles the note as one it couldn't apply (R1-29).
+    ImportTimedOut is raised, so the worker handles the note as one it couldn't apply.
     """
     wanted = named_branches(note, [repo for repo, _clone in pairs])
     timed_out = []
     for repo, clone in pairs:
         try:
-            import_branches(state, repo, clone, run_id, wanted.get(repo.key, []))
+            import_branches(state, repo, clone, run_id, wanted.get(repo.key, []), staged.setdefault(repo.key, {}))
         except refs.ImportTimedOut as error:
             common.log_line(state, f"could not import into {repo.path}: {error}")
             timed_out.append(repo.key)
     if timed_out:
         raise refs.ImportTimedOut(f"the clones of {', '.join(timed_out)} could not be read in time")
-    return staged_branches([repo for repo, _clone in pairs], run_id)
 
 
-def import_branches(state: Path, repo: Repo, clone: Path, run_id: str, branches: list[str]) -> None:
+def import_branches(state: Path, repo: Repo, clone: Path, run_id: str, branches: list[str],
+                    staged: dict[str, str]) -> None:
     for branch in branches:
-        problem = refs.stage(repo.path, clone, run_id, repo.key, branch.removeprefix(common.LOOP_BRANCH_PREFIX))
+        suffix = branch.removeprefix(common.LOOP_BRANCH_PREFIX)
+        problem = refs.stage(repo.path, clone, run_id, repo.key, suffix, staged)
         if problem:
             common.log_line(state, f"could not import {branch} into {repo.path}: {problem}")
-
-
-def staged_branches(repos: list[Repo], run_id: str) -> dict[str, dict[str, str]]:
-    """Return {repo key: {suffix: sha}} for what the run has staged so far."""
-    return {repo.key: refs.staged(repo.path, run_id, repo.key) for repo in repos}
 
 
 def delete_staging(repos: list[Repo], run_id: str) -> None:
@@ -241,39 +236,43 @@ def inspect_candidates(candidates: dict, repos: list[Repo]) -> dict[tuple[str, s
     return inspected
 
 
-def usable_target(document: dict, repo: Repo | None, number: int | None) -> dict | None:
-    """Return the item `same_as` names when it exists, is in the finding's repo and isn't `done`."""
+def item_named(document: dict, number: int | None) -> dict | None:
+    """Return the item `same_as` names when it exists and isn't `done`."""
     item = loop_state.item_numbered(document, number) if number is not None else None
-    if item is None or repo is None or item.get("repo") != repo.key or item.get("state") == "done":
-        return None
-    return item
+    return None if item is None or item.get("state") == "done" else item
 
 
-def related_target(document: dict, repo: Repo | None, number: int | None) -> dict | None:
-    item = loop_state.item_numbered(document, number) if number is not None else None
-    same_repo = item is not None and repo is not None and item.get("repo") == repo.key
-    return item if same_repo and item.get("state") == "done" else None
+def repo_and_item(document: dict, finding: Finding, repos: list[Repo]) -> tuple[Repo | None, dict | None]:
+    """Return the repo a finding belongs to and the item it joins, by rule 4 of 6.5: the item is in the finding's repo.
+    A finding with no `target` takes the repo of the item it names when that repo is configured (C6)."""
+    repo = repo_for(finding.target, repos)
+    item = item_named(document, finding.same_as)
+    if item is not None and finding.target is None:
+        repo = next((candidate for candidate in repos if candidate.key == item.get("repo")), None)
+    return repo, item if item is not None and repo is not None and item.get("repo") == repo.key else None
 
 
-def resolve(document: dict, findings: list[Finding], repos: list[Repo],
-            accepted: set[tuple[str, str]]) -> list[Resolved]:
-    """Decide, for each finding, its repo, the item it joins or relates to, and whether its branch is accepted."""
+def resolve(document: dict, findings: list[Finding], repos: list[Repo], accepted: set[tuple[str, str]],
+            session_id: str) -> list[Resolved]:
+    """Decide, for each finding, its repo, the item it joins and the branch it keeps: an accepted one that a dismissed
+    item doesn't hold, for an item a fix is due for, which no earlier finding of the note gave a branch (C3). The
+    caller holds the state lock, so each item is read as it is then."""
     resolved = []
+    given = set()
     for finding in findings:
-        repo = repo_for(finding.target, repos)
-        target = usable_target(document, repo, finding.same_as)
-        related = None if target else related_target(document, repo, finding.same_as)
-        branch = finding.branch if repo is not None and (repo.key, finding.branch) in accepted \
-            and not held_by_dismissed(document, repo, finding.branch) else None
-        resolved.append(Resolved(finding, repo, target, related, branch, stale_ref(repo, target)))
+        repo, target = repo_and_item(document, finding, repos)
+        branch = None
+        if (target is not None and target["id"] not in given and (repo.key, finding.branch) in accepted
+                and loop_state.fix_due(target, session_id) and not held_by_dismissed(document, repo, finding.branch)):
+            branch = finding.branch
+            given.add(target["id"])
+        resolved.append(Resolved(finding, repo, target, branch))
     return resolved
 
 
 def held_by_dismissed(document: dict, repo: Repo, branch: str) -> bool:
     """Tell whether a dismissed item holds the branch name. Such a name isn't imported again, by the rule that a
-    published one follows (R1-53): the finding becomes an item with no change, or joins its item without one. That
-    holds for the item the finding joins too (R1-59): it reopens with its change cleared, and no other item then holds
-    the old name back."""
+    published one follows (R1-53): the finding is recorded without the branch."""
     return any(item["state"] == "dismissed" for item in loop_state.holders_of(document, repo.key, branch))
 
 
@@ -292,29 +291,15 @@ def accepted_branches(repos: list[Repo], candidates: dict, entries: dict) -> set
 
 
 def ref_commands(resolved: list[Resolved], candidates: dict) -> dict[str, tuple[Repo, list[str]]]:
-    """Return, per repo key, the `update-ref --stdin` commands that create each accepted branch's quarantine ref and
-    delete the ref of a dismissed item this note reopens, each ref once however many findings name its item."""
+    """Return, per repo key, the `update-ref --stdin` commands that create each kept branch's quarantine ref. A branch
+    is named by one finding only, so no command repeats."""
     commands: dict[str, tuple[Repo, list[str]]] = {}
     for entry in resolved:
-        if entry.repo is None:
-            continue
-        lines = commands.setdefault(entry.repo.key, (entry.repo, []))[1]
-        wanted = []
         if entry.branch:
-            wanted.append(f"create {common.quarantine_ref(entry.repo.path, entry.branch)} "
-                          f"{candidates[(entry.repo.key, entry.branch)]}")
-        if entry.stale:
-            wanted.append(f"delete {entry.stale}")
-        lines += [line for line in wanted if line not in lines]
-    return {key: value for key, value in commands.items() if value[1]}
-
-
-def stale_ref(repo: Repo | None, target: dict | None) -> str | None:
-    """Return the quarantine ref of a dismissed target that a finding reopens, if it still exists."""
-    if repo is None or target is None or target["state"] != "dismissed" or not isinstance(target.get("change"), dict):
-        return None
-    ref = common.quarantine_ref(repo.path, target["change"]["branch"])
-    return ref if refs.ref_sha(repo.path, ref) else None
+            lines = commands.setdefault(entry.repo.key, (entry.repo, []))[1]
+            lines.append(f"create {common.quarantine_ref(entry.repo.path, entry.branch)} "
+                         f"{candidates[(entry.repo.key, entry.branch)]}")
+    return commands
 
 
 def run_transactions(state: Path, commands: dict[str, tuple[Repo, list[str]]]) -> set[str]:
@@ -331,81 +316,47 @@ def run_transactions(state: Path, commands: dict[str, tuple[Repo, list[str]]]) -
 def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session: SessionInfo,
                    inspected: dict[tuple[str, str], Inspected], tests: dict | None, imported: set[str]) -> list[int]:
     """Apply each finding. Return the ids of the items it created or joined, in order, each once."""
-    entries = common.published_state(loaded.state)
     touched = []
     for entry in resolved:
-        ref_done = entry.repo is not None and entry.repo.key in imported
-        branch = entry.branch if ref_done else None
-        target, related = joined_target(entry, entries)
-        found = inspected.get((entry.repo.key, branch)) if branch else None
-        change = new_change_for(branch, found, tests)
-        if target is not None:
-            join_target(target, session)
-            touched.append(target["id"])
-        if target is not None and change is not None and not target.get("change"):
-            attach(target, change, found.check)
-        elif target is None or change is not None:
-            touched.append(add_item(loaded.document, entry, session, change, found.check if found else None,
-                                    target or related)["id"])
+        if entry.target is None:
+            touched.append(add_item(loaded.document, entry, session)["id"])
+            continue
+        join_target(entry.target, session)
+        if entry.branch and entry.repo.key in imported:
+            attach(entry.target, entry.branch, inspected[(entry.repo.key, entry.branch)], tests)
+        touched.append(entry.target["id"])
     return list(dict.fromkeys(touched))
 
 
-def joined_target(entry: Resolved, entries: dict | None) -> tuple[dict | None, dict | None]:
-    """Return the item a finding joins and the item it only relates to.
-
-    A dismissed item reopens only when the loop has read that its old work is gone, after the ref changes of this run
-    were tried: otherwise it stays as it is, its work stays sweepable and unshippable, and the finding becomes a new
-    item that relates to it (R1-30, R1-38).
-    """
-    target = entry.target
-    if target is not None and target["state"] == "dismissed" and not reconcile.old_work_is_gone(
-            entry.repo, target, entries):
-        return None, target
-    return target, entry.related
-
-
 def join_target(target: dict, session: SessionInfo) -> None:
-    """Count the finding on the item it repeats, and reopen the item when the user had dismissed it."""
+    """Count a repeat on the item it names (C2): the session joins when it isn't there yet, and `count` is then the
+    number of sessions. The item keeps its state, replies and change, a dismissed one too."""
+    if any(isinstance(known, dict) and known.get("id") == session.id for known in target["sessions"]):
+        return
     before = loop_state.snapshot(target)
-    target["count"] += 1
-    if not any(isinstance(known, dict) and known.get("id") == session.id for known in target["sessions"]):
-        target["sessions"].append(session.entry())
-    if target["state"] == "dismissed":
-        loop_state.reopen(target)
+    target["sessions"].append(session.entry())
+    target["count"] = len(target["sessions"])
     loop_state.finish(target, before)
 
 
-def new_change_for(branch: str | None, found: Inspected | None, tests: dict | None) -> dict | None:
-    if branch is None or found is None:
-        return None
-    return loop_state.new_change(branch, found.sha, found.date, tests)
-
-
-def attach(target: dict, change: dict, check: dict | None) -> None:
-    """Give an item that had no change the branch a finding named."""
+def attach(target: dict, branch: str, found: Inspected, tests: dict | None) -> None:
+    """Give an item a fix is due for the branch a finding named."""
     before = loop_state.snapshot(target)
-    target["change"] = change
+    target["change"] = loop_state.new_change(branch, found.sha, found.date, tests)
     loop_state.set_state(target, "waiting", "ready-to-ship")
-    if check is not None:
-        loop_state.apply_check(target, check, False)
+    if found.check is not None:
+        loop_state.apply_check(target, found.check, False)
     loop_state.finish(target, before)
 
 
-def add_item(document: dict, entry: Resolved, session: SessionInfo, change: dict | None, check: dict | None,
-             related: dict | None) -> dict:
+def add_item(document: dict, entry: Resolved, session: SessionInfo) -> dict:
     finding = entry.finding
     question = None
     if finding.question:
         question = {"text": finding.question, "choices": None, "origin": "review", "answered": False}
-    item = loop_state.new_item(
+    return loop_state.new_item(
         document, repo=entry.repo.key if entry.repo else None, source=finding.source, summary=finding.cause,
-        sessions=[session.entry()], question=question, related=related["id"] if related else None)
-    if change is not None:
-        item["change"] = change
-        loop_state.set_state(item, "waiting", "ready-to-ship")
-        if check is not None:
-            loop_state.apply_check(item, check, False)
-    return item
+        sessions=[session.entry()], question=question)
 
 
 def apply_note(state_dir: Path, note: dict, session: SessionInfo, staged: dict[str, dict[str, str]]) -> list[int]:
@@ -413,7 +364,7 @@ def apply_note(state_dir: Path, note: dict, session: SessionInfo, staged: dict[s
 
     Outside the state lock the candidate branches are checked and dated. Inside one hold of it, state is loaded and
     reconciled, each finding is resolved, the refs change in one transaction per repo, and the items follow. Raises
-    when it can't: the worker has recorded the note by then, and keeps the stateless branches (R1-29).
+    when it can't: the worker has recorded the note by then, as `unapplied`, and keeps no branch.
     """
     findings = findings_of(note)
     settings = loop_config.load(state_dir)
@@ -429,36 +380,19 @@ def apply_note(state_dir: Path, note: dict, session: SessionInfo, staged: dict[s
             raise loop_state.StateFileError(f"{state_dir / 'published.json'} does not parse; fix or move it away")
         repos = loop_config.repos(loaded.settings)
         accepted = accepted_branches(repos, candidates, common.published_state(state_dir) or {})
-        resolved = resolve(loaded.document, findings, repos, accepted)
+        resolved = resolve(loaded.document, findings, repos, accepted, session.id)
         imported = run_transactions(state_dir, ref_commands(resolved, candidates))
         return apply_resolved(loaded, resolved, session, inspected, tests, imported)
 
 
-def readable_document(state_dir: Path) -> dict | None:
-    """Return state.json's document, or None when it can't be read: a fix is then kept, as R1-29 says."""
-    try:
-        return loop_state.read_document(state_dir)
-    except (loop_state.NewerStateError, loop_state.StateFileError, OSError):
-        return None
-
-
-def quarantine_unapplied(state_dir: Path, note: dict, repos: list[Repo], staged: dict[str, dict[str, str]]) -> None:
-    """Keep the work of a note that couldn't be applied (R1-29): give each branch it names that passes the rules of
-    6.5 that need no state a quarantine ref, if it has none. Each ref is its own transaction, and `create` fails for a
-    ref that exists, so nothing is replaced. The next load lists the refs as prepared outside the item list. It reads
-    no configuration, only what the worker already holds, published.json and, when it can be read, state.json: a
-    branch name with an entry in the first (R1-48), or that a dismissed item holds in the second (R1-53), is never
-    imported. A file that can't be read (R1-34 for published.json) can't say which names were used, so the branches are
-    kept as R1-29 says; a ref for a name that a dismissed item still holds is swept at the next load, and ship never
-    publishes under a name a dismissed item holds."""
-    entries = common.published_state(state_dir)
-    if entries is None:
-        common.log_line(state_dir, "published.json does not parse; the unapplied note's branches were kept without "
-                                   "checking it for names already pushed")
-        entries = {}
-    document = readable_document(state_dir)
-    for (key, branch), sha in candidate_branches(findings_of(note), repos, staged).items():
-        repo = next(repo for repo in repos if repo.key == key)
-        if branch not in reconcile.published_branches(repo, entries) and not (
-                document is not None and held_by_dismissed(document, repo, branch)):
-            refs.update_refs(repo.path, [f"create {common.quarantine_ref(repo.path, branch)} {sha}"])
+def unkept_branches(repos: list[Repo], staged: dict[str, dict[str, str]]) -> list[tuple[str, str, str]]:
+    """Return (branch, repo key, commit) for each branch that wasn't kept: the run staged it, as `staged` records, and
+    no quarantine ref of its repo holds its commit. A listing git can't give is read as holding nothing: a line that
+    turns out needless costs less than a commit nobody is told of."""
+    found = []
+    for repo in repos:
+        held = set((refs.listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/") or {}).values())
+        for suffix, sha in sorted(staged.get(repo.key, {}).items()):
+            if sha not in held:
+                found.append((f"{common.LOOP_BRANCH_PREFIX}{suffix}", repo.key, sha))
+    return found

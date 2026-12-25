@@ -52,9 +52,8 @@ def loop_branch(repo_dir_name, second=0):
 BRANCH = loop_branch("widget-plugin")
 PLUGIN = "widget-plugin"
 INPUT_KEYS = {
-    "session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "notes_history", "repos", "user_repos",
-    "marketplace", "plugin_root", "post_mortem", "exclude", "commits", "open_items", "reasons",
-    "left_out",
+    "session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "repos", "user_repos", "marketplace",
+    "plugin_root", "post_mortem", "exclude", "commits", "open_items", "reasons", "left_out",
 }
 DENIED_COMMANDS = ["git push", "gh pr", "gh api", "gh issue", "gh release", "gh repo"]
 DEFERRED_SESSION_TOOLS = ["ScheduleWakeup", "CronCreate", "CronDelete", "Monitor", "RemoteTrigger", "PushNotification"]
@@ -164,6 +163,10 @@ def session_id(name):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
 
 
+# The session that showed a seeded finding, which no test reviews.
+EARLIER_SESSION = session_id("earlier")
+
+
 def transcript_path(sandbox, session):
     """Where Claude Code keeps this session's transcript, in the only directory reviews read (R3-1)."""
     return sandbox.home / ".claude" / "projects" / "-home-user-src" / f"{session}.jsonl"
@@ -255,7 +258,7 @@ def item_document(number, state="open", **fields):
     """An item as state.json stores it: by default a finding without a change, from one session."""
     return {
         "id": number, "token": f"{number:08x}", "kind": "finding", "state": state, "reason": None, "detail": None,
-        "repo": PLUGIN, "source": "skills/x/SKILL.md", "count": 1, "related": None,
+        "repo": PLUGIN, "source": "skills/x/SKILL.md", "count": 1,
         "summary": f"Finding number {number}",
         "sessions": [{"id": f"session-{number}", "project": "api", "date": "2026-12-20"}], "question": None,
         "change": None, "approval": None, "pr": None, "delivery": None, "replies": [],
@@ -281,6 +284,26 @@ def write_state(sandbox, *items, schema=1):
         "catalog": {"name": fixtures.MARKETPLACE_NAME, "seen": {}, "declined": []}, "skipped_repos": [],
     }
     (sandbox.state / "state.json").write_text(json.dumps(document), encoding="utf-8")
+
+
+def session_entry(session, project=PLUGIN, date="2026-12-20"):
+    """A session as an item stores it."""
+    return {"id": session, "project": project, "date": date}
+
+
+def seed_finding(sandbox, repo=PLUGIN, **fields):
+    """Add an open finding that only an earlier session showed, and return its number. A fix is due for it (O17), so the
+    next review may name it in `same_as` with a branch. Other items stay as they are."""
+    path = sandbox.state / "state.json"
+    if not path.exists():
+        write_state(sandbox)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    number = document["next_id"]
+    document["items"][str(number)] = item_document(
+        number, **{"repo": repo, "sessions": [session_entry(EARLIER_SESSION, repo)], **fields})
+    document["next_id"] = number + 1
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return number
 
 
 @contextmanager
@@ -1067,7 +1090,6 @@ class WorkerInvocationTests(WorkerTestCase):
         self.assertEqual((given["mode"], given["since"], given["left_out"]),
                          ("review", None, {"commits": 0, "open_items": 0, "reasons": 0}))
         self.assertEqual(Path(given["notes_path"]), run / "note.jsonl")
-        self.assertEqual(Path(given["notes_history"]), self.sandbox.state / "notes.jsonl")
         self.assertEqual([Path(repo) for repo in given["repos"]], [run / "clones" / PLUGIN])
         self.assertEqual([Path(repo).resolve() for repo in given["user_repos"]], [Path(p) for p in self.repo_paths])
         self.assertEqual(Path(given["plugin_root"]).resolve(), PLUGIN_ROOT)
@@ -1284,8 +1306,9 @@ class WorkerCloneTests(WorkerTestCase):
         earlier_sha = fixtures.create_branch(self.sandbox, scratch, earlier, {"README.md": "earlier\n"})
         new_branch = loop_branch(PLUGIN, 2)
         commit = {"branch": new_branch, "files": {"NEW.md": "from the agent\n"}}
-        note = {"session": session, "verdict": "changed", "cause": "A step was unclear",
-                "source": "README.md", "target": str(self.repo), "branch": new_branch, "tests": "passed"}
+        note = {"session": session, "verdict": "changed", "tests": "passed", "findings": [
+            {"same_as": seed_finding(self.sandbox), "cause": "A step was unclear", "source": "README.md",
+             "target": str(self.repo), "branch": new_branch}]}
 
         # When
         result = self.review(session, STUB_CLAUDE_COMMIT=json.dumps(commit),
@@ -2724,6 +2747,9 @@ class ImproveRunningTests(ItemCommandTestCase):
         self.assertEqual(lock.read_text(encoding="utf-8"), "")
 
 
+WAITS_FOR_A_SESSION = "fix: none yet; a review may prepare one when another session shows this problem"
+
+
 class ImproveShowTests(ItemCommandTestCase):
     HOOK = "hooks/shell_guard.py"
 
@@ -2818,6 +2844,44 @@ class ImproveShowTests(ItemCommandTestCase):
         self.assertSucceeded(result)
         self.assertRegex(result.stdout.splitlines()[0], r"^#7 \w+ - dismissed")
         self.assertIn("not a real problem", result.stdout)
+
+    def test_given_items_when_shown_then_only_one_that_waits_for_a_second_session_says_so(self):
+        """R4-A11, O17."""
+        # Given
+        head = fixtures.create_branch(self.sandbox, self.clone, BRANCH, {fixtures.GUIDE_PATH: "Clearer\n"})
+        self.assertSucceeded(self.improve())
+        fix = self.stored_item_of(BRANCH)
+        self.assertEqual(fix["change"]["head"], head)
+        one, two = [session_entry("session-a")], [session_entry("session-a"), session_entry("session-b", "web")]
+        waiting = {
+            "one session": item_document(2, sessions=one),
+            "no session": item_document(3, sessions=[]),
+        }
+        others = {
+            "two sessions": item_document(4, sessions=two, count=2),
+            "a change": {**fix, "sessions": one},
+            "no repo": item_document(5, repo=None, sessions=one),
+            "dismissed": item_document(6, "dismissed", sessions=one),
+            "dismissed with two sessions": item_document(7, "dismissed", sessions=two, count=2),
+            "done": item_document(8, "done", reason="gone", sessions=one),
+        }
+        self.write_items(*waiting.values(), *others.values())
+
+        for name, item in {**waiting, **others}.items():
+            with self.subTest(name):
+                # When
+                result = self.improve("show", str(item["id"]))
+
+                # Then the line, if any, comes right after the sessions, and the count and sessions are always there.
+                self.assertSucceeded(result)
+                lines = result.stdout.splitlines()
+                shown = [index for index, line in enumerate(lines) if line.startswith("session: ")]
+                self.assertEqual(len(shown), len(item["sessions"]), result.stdout)
+                self.assertIn(f"count: {item['count']}", lines)
+                self.assertEqual([line for line in lines if line.startswith("fix:")],
+                                 [WAITS_FOR_A_SESSION] if name in waiting else [])
+                if name in waiting and shown:
+                    self.assertEqual(lines[shown[-1] + 1], WAITS_FOR_A_SESSION)
 
     def test_given_an_item_when_shown_as_json_then_the_stored_item_is_printed(self):
         # Given
@@ -3137,15 +3201,18 @@ class ImproveOutputSafetyTests(ItemCommandTestCase):
                          f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
 
     def test_given_hostile_text_in_a_reviews_note_when_listed_shown_and_dismissed_then_none_is_printed(self):
-        # Given a review whose note holds control characters in every field it can write.
-        session = session_id("hostile")
-        self.add_session(session, self.repo)
-        note = {"session": session, "verdict": "changed", "cause": f"first cause{HOSTILE}\n\tsecond cause",
-                "source": f"skills{HOSTILE}/SKILL.md", "target": str(self.repo), "branch": BRANCH,
-                "tests": f"failed: {HOSTILE}"}
+        # Given two reviews whose notes hold control characters in every field they can write, the second with a fix.
+        cause = {"cause": f"first cause{HOSTILE}\n\tsecond cause", "source": f"skills{HOSTILE}/SKILL.md",
+                 "target": str(self.repo)}
         commit = {"branch": BRANCH, "files": {"README.md": "Clearer\n"}}
-        self.assertSucceeded(self.review_command(session, STUB_CLAUDE_COMMIT=json.dumps(commit),
-                                                 STUB_CLAUDE_NOTE=json.dumps({session: [note]})))
+        first, second = session_id("hostile"), session_id("hostile again")
+        for session, note, environment in (
+                (first, {"verdict": "note-only", "findings": [cause]}, {}),
+                (second, {"verdict": "changed", "findings": [{**cause, "same_as": 1, "branch": BRANCH}],
+                          "tests": f"failed: {HOSTILE}"}, {"STUB_CLAUDE_COMMIT": json.dumps(commit)})):
+            self.add_session(session, self.repo)
+            self.assertSucceeded(self.review_command(
+                session, STUB_CLAUDE_NOTE=json.dumps({session: [{"session": session, **note}]}), **environment))
 
         # When / Then
         self.assertEqual(set(listed_rows(self.assertSafeOutput(()))), {1})
@@ -5022,7 +5089,8 @@ Commands:
                                 the steps, run `improve ship --help`.
   improve dismiss <id> [<reason>]
                                 Take an item off the list and delete its prepared change. The
-                                reason is kept with the item.
+                                reason is kept with the item. If the problem comes up again,
+                                it is only counted there.
   improve pause                 Stop the loop's automatic reviews on this computer. A running
                                 review finishes. Commands you run yourself still work.
   improve resume                Start it again.

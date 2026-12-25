@@ -1447,11 +1447,18 @@ class GitObjectTests(unittest.TestCase):
         return user
 
     def stage(self, clone):
-        """Import auto-improve/widget-1 from a clone. Return git's message and the refs the import left."""
+        """Import auto-improve/widget-1 from a clone. Return git's message and the refs the import left, as
+        {suffix: sha}, which the dict given to the import must match."""
         user = self.user_repo()
         (load("common").state_dir() / "runs").mkdir(parents=True)
-        refs = load("refs")
-        return refs.stage(user, clone, "run1", "widget", "widget-1"), refs.staged(user, "run1", "widget")
+        staged = {}
+        problem = load("refs").stage(user, clone, "run1", "widget", "widget-1", staged)
+        prefix = "refs/improvement-loop/incoming/run1/widget/"
+        listed = subprocess.run(["git", "for-each-ref", "--format=%(refname) %(objectname)", prefix], cwd=user,
+                                check=True, capture_output=True, text=True, timeout=30).stdout
+        left = dict(line.removeprefix(prefix).split(" ") for line in listed.splitlines())
+        self.assertEqual(staged, left, "the dict and the staged refs differ")
+        return problem, left
 
     @unittest.skipIf(tuple(int(part) for part in re.findall(r"\d+", subprocess.run(
         ["git", "--version"], capture_output=True, text=True).stdout)[:2]) < (2, 45),

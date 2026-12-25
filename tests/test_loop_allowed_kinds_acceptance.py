@@ -776,9 +776,11 @@ class OutputTests(AllowedKindsTestCase):
         self.assertItem(self.only_listed_item(), reason="protected-path", protected=True, github_only=True)
 
     def test_given_a_review_that_prepares_such_a_fix_when_it_ends_then_the_worker_stores_the_reason(self):
+        # Given
+        self.seed()
+
         # When
-        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)),
-                    [commit(BRANCH, {APP: "VALUE = 2\n"})])
+        self.review(S1, self.changed(self.repeat(1, BRANCH)), [commit(BRANCH, {APP: "VALUE = 2\n"})])
 
         # Then
         self.assertState(1, "waiting", OUTSIDE)

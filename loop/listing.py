@@ -13,6 +13,7 @@ from loop import common, selection, state as loop_state, timer
 INDENT = "    "
 DRY_RUN_HEADER = "Dry run: nothing is reviewed. Run improve review to review these now."
 NOT_READ_REASON = "a run reads the 1,000 most recently active within 10 minutes."
+WAITS_FOR_A_SESSION = "fix: none yet; a review may prepare one when another session shows this problem"
 NOTHING_LISTED = "No sessions were active in the last seven days."
 STARTERS = {"timer": "the timer", "session-end": "a session that ended", "user": "you"}
 
@@ -144,7 +145,14 @@ def head_lines(item: dict) -> list[str]:
     lines += [f"{name}: {clean(value)}" for name, value in detail if value not in (None, "")]
     sessions = item.get("sessions") if isinstance(item.get("sessions"), list) else []
     lines += [f"session: {session_line(entry)}" for entry in sessions]
+    if waits_for_a_session(item, sessions):
+        lines.append(WAITS_FOR_A_SESSION)
     return lines
+
+
+def waits_for_a_session(item: dict, sessions: list) -> bool:
+    """Tell whether an open item with a repo and no change has fewer than two sessions: a fix waits for another."""
+    return item.get("state") == "open" and bool(item.get("repo")) and not item.get("change") and len(sessions) < 2
 
 
 def indented(text: str) -> str:

@@ -175,9 +175,10 @@ def run_import(directory: Path, deadline: float, common_dir: Path,
     return fetched, ""
 
 
-def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> str | None:
+def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str, staged: dict[str, str]) -> str | None:
     """Fetch one auto-improve/<suffix> branch of a run clone into the run's staging namespace. Return a message
-    when it failed, else None. A step after the first read fails with a fixed text, never git's: the agent controls
+    when it failed, else None, and then record the staged commit in `staged` under the suffix, so the caller needs no
+    second read of the checkout. A step after the first read fails with a fixed text, never git's: the agent controls
     what git would say about its clone. The caller passes only names it checked. The clone is only a source: the
     import reads it and runs no hook there.
 
@@ -216,12 +217,10 @@ def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> s
     if fetched is None:
         return problem
     staging_ref = f"{STAGING}/{run_id}/{key}/{suffix}"
-    return None if update_refs(repo_path, [f"update {staging_ref} {fetched}"]) else "git update-ref failed"
-
-
-def staged(repo_path: Path, run_id: str, key: str) -> dict[str, str]:
-    """Return {suffix: sha} for what a run staged for a repo; a failed read stages nothing."""
-    return listing(repo_path, f"{STAGING}/{run_id}/{key}/") or {}
+    if not update_refs(repo_path, [f"update {staging_ref} {fetched}"]):
+        return "git update-ref failed"
+    staged[suffix] = fetched
+    return None
 
 
 def delete_staging(repo_path: Path, run_id: str | None = None) -> None:

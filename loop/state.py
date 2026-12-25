@@ -164,6 +164,16 @@ def is_listed(item: dict) -> bool:
     return item.get("state") in LISTED_STATES
 
 
+def fix_due(item: dict, session_id: str) -> bool:
+    """Tell whether a review of a session may prepare a fix for an item (Release 4.1): the item is `open`, has no
+    change, and its `sessions` hold a session other than this one. Only `sessions` count, never `count`."""
+    sessions = item.get("sessions")
+    other = isinstance(sessions, list) and any(
+        isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] != session_id
+        for entry in sessions)
+    return item.get("state") == "open" and not item.get("change") and other
+
+
 def reason_text(item: dict) -> str | None:
     """Return the fixed text of an item's reason code, or None when it has no known one."""
     return REASON_TEXTS.get(item.get("reason"))
@@ -197,7 +207,7 @@ def new_item(document: dict, **fields) -> dict:
     now = now_text()
     item = {
         "id": number, "token": secrets.token_hex(4), "kind": "finding", "state": "open", "reason": None, "detail": None,
-        "repo": None, "source": None, "count": 1, "related": None, "summary": "", "sessions": [], "question": None,
+        "repo": None, "source": None, "count": 1, "summary": "", "sessions": [], "question": None,
         "change": None, "approval": None, "pr": None, "delivery": None, "replies": [], "created": now, "updated": now,
         **fields,
     }
@@ -289,7 +299,7 @@ def check_is_due(item: dict) -> bool:
 
 
 def dismiss(item: dict, reason: str | None) -> None:
-    """Move an item to `dismissed`, keeping its change until it reopens (R1-1), and keep the reason as a reply.
+    """Move an item to `dismissed`, keeping its change (R1-1), and keep the reason as a reply.
 
     A `gone` item's change is cleared: nothing is left of it, and its branch name must not hold back a new item that
     has the same one (R1-53)."""
@@ -301,11 +311,6 @@ def dismiss(item: dict, reason: str | None) -> None:
     if reason:
         item["replies"].append({"at": now_text(), "via": "dismiss", "text": reason[:MAX_REPLY_CHARACTERS]})
     finish(item, before)
-
-
-def reopen(item: dict) -> None:
-    """Reopen a dismissed item for a problem that came back: open, with its replies and without its old change."""
-    item.update(state="open", reason=None, detail=None, approval=None, pr=None, delivery=None, change=None)
 
 
 def pr_number(url: object) -> int | None:

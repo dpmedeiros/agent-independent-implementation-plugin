@@ -482,7 +482,7 @@ def make_item(state, *, change=False, question=None, kind="finding"):
     head = "a" * 40
     return {
         "id": 7, "token": "3f9c02ab", "kind": kind, "state": state, "reason": None, "detail": None, "repo": "plugin-a",
-        "source": "skills/x/SKILL.md", "count": 1, "related": None, "summary": "A problem.",
+        "source": "skills/x/SKILL.md", "count": 1, "summary": "A problem.",
         "sessions": [{"id": "session-1", "project": "plugin-a", "date": "2026-12-20"}],
         "question": question,
         "change": {"branch": "auto-improve/plugin-a-1", "head": head, "check": None, "shown": None, "tests": None,
@@ -692,6 +692,82 @@ class IsListedTests(unittest.TestCase):
         for name, item, expected in cases:
             with self.subTest(case=name):
                 self.assertIs(load("state").is_listed(item), expected)
+
+
+class FixDueTests(unittest.TestCase):
+    """R4-A2: state.fix_due(item: dict, session_id: str) -> bool, by the rows of Release 4.1's "Which sessions count".
+
+    A fix is due when the item is open, has no change, and its sessions hold one other than the session under review.
+    """
+
+    BOTH = ("S1", "S2")
+    NEVER = {"S1": False, "S2": False}
+
+    @staticmethod
+    def item(state, sessions, **fields):
+        change = fields.pop("change", False)
+        entries = [{"id": session, "project": "plugin-a", "date": "2026-12-20"} for session in sessions]
+        return {**make_item(state, change=change), "sessions": entries, "count": len(set(sessions)), **fields}
+
+    def assert_due(self, item, expected):
+        for session, due in expected.items():
+            with self.subTest(session=session):
+                self.assertIs(load("state").fix_due(item, session), due)
+
+    def test_given_an_item_of_one_session_when_reviewed_then_a_fix_is_due_only_for_another_session(self):
+        self.assert_due(self.item("open", ["S1"]), {"S1": False, "S2": True})
+
+    def test_given_an_item_that_lists_one_session_twice_when_reviewed_then_that_session_counts_once(self):
+        self.assert_due(self.item("open", ["S1", "S1"], count=2), {"S1": False, "S2": True})
+
+    def test_given_a_count_above_the_sessions_when_reviewed_then_only_the_sessions_decide(self):
+        # 0.5.4 also counted repeats within one session.
+        self.assert_due(self.item("open", ["S1"], count=3), {"S1": False, "S2": True})
+
+    def test_given_two_sessions_and_no_change_when_reviewed_then_a_fix_is_due_for_either_and_for_a_third(self):
+        self.assert_due(self.item("open", self.BOTH), {"S1": True, "S2": True, "S3": True})
+
+    def test_given_an_item_with_a_change_when_reviewed_then_no_fix_is_due(self):
+        cases = {
+            "ready": ("waiting", "ready-to-ship"),
+            "tests failed": ("waiting", "checks-failed"),
+            "blocked": ("blocked", "privacy"),
+            "conflicting": ("waiting", "rebase-conflict"),
+            "pull request open": ("waiting", "pull-request-open"),
+            "merged with a step left": ("merged", "marketplace-not-updated"),
+            "open": ("open", None),
+        }
+        for name, (state, reason) in cases.items():
+            with self.subTest(case=name):
+                self.assert_due(self.item(state, self.BOTH, change=True, reason=reason), self.NEVER)
+
+    def test_given_an_item_in_another_state_without_a_change_when_reviewed_then_no_fix_is_due(self):
+        for state in ("waiting", "merged"):
+            with self.subTest(state=state):
+                self.assert_due(self.item(state, self.BOTH), self.NEVER)
+
+    def test_given_a_pull_request_closed_unmerged_when_reviewed_then_the_kept_sessions_decide(self):
+        closed = {"number": 41, "url": "https://github.com/me/plugin-a/pull/41", "state": "CLOSED", "by_loop": True,
+                  "opened_at": "2026-12-21T10:00:00+00:00"}
+        cases = {("S1",): {"S1": False, "S2": True}, self.BOTH: {"S1": True, "S2": True}}
+        for sessions, expected in cases.items():
+            with self.subTest(sessions=sessions):
+                self.assert_due(self.item("open", sessions, pr=closed), expected)
+
+    def test_given_a_done_item_when_reviewed_then_no_fix_is_due(self):
+        for reason in ("shipped", "gone"):
+            for change in (True, False):
+                with self.subTest(reason=reason, change=change):
+                    self.assert_due(self.item("done", self.BOTH, change=change, reason=reason), self.NEVER)
+
+    def test_given_a_dismissed_item_when_reviewed_then_no_fix_is_due_for_any_session(self):
+        for sessions in (["S1"], self.BOTH):
+            for change in (True, False):
+                with self.subTest(sessions=sessions, change=change):
+                    self.assert_due(self.item("dismissed", sessions, change=change), {**self.NEVER, "S3": False})
+
+    def test_given_an_item_with_no_sessions_when_reviewed_then_no_fix_is_due(self):
+        self.assert_due(self.item("open", []), self.NEVER)
 
 
 class WorkerLockContentTests(unittest.TestCase):

@@ -2,9 +2,11 @@
 git refuses to change, a dismissal in the middle of a ship, one bad repo or ref, and state files nobody can use.
 
 They run the loop's commands as subprocesses, like tests/test_loop_items_acceptance.py. R1-n names a
-choice in section 14 of docs/design/improvement-loop-redesign.md.
+choice in section 14 of docs/design/improvement-loop-redesign.md; C and R4-A numbers are rules and acceptance cases of
+Release 4.1 in docs/design/improvement-loop-release-4.md.
 """
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -20,11 +22,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import PLUGIN_ROOT, REAL_GIT, read_json_lines, write_executable  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    BRANCH, HOOK_START, IMPROVE, PLUGIN, calls_named, item_document, lock_is_free, loop_branch, session_id,
-    status_document, status_items, stop_process, wait_until, write_state, write_status,
+    BRANCH, EARLIER_SESSION, HOOK_START, IMPROVE, PLUGIN, calls_named, item_document, lock_is_free, loop_branch,
+    session_entry, session_id, status_document, status_items, stop_process, wait_until, write_state, write_status,
 )
 from test_loop_items_acceptance import (  # noqa: E402
-    AGENT_CHANGE, FOUND_OUTSIDE, OTHER_PLUGIN, S1, S2, ReviewTestCase, commit, finding,
+    AGENT_CHANGE, FOUND_OUTSIDE, OTHER_PLUGIN, S1, S2, S3, ReviewTestCase, commit, finding,
 )
 
 UNREACHABLE_PATH_HOOK = Path(__file__).resolve().parent / "loop_acceptance_support" / "unreachable_path"
@@ -81,6 +83,11 @@ class RecoveryTestCase(ReviewTestCase):
         lock.touch()
         return lock
 
+    def assertStaged(self, branch, name=PLUGIN):
+        """Wait until the running review has staged this commit of its agent in the checkout."""
+        self.assertTrue(wait_until(lambda: self.committed(branch) in fixtures.refs_under(
+            self.sandbox, name, fixtures.INCOMING).values(), 20), f"the review never staged {branch}")
+
     def make_unreachable(self, path):
         """Take every permission from a directory. Return the environment in which pathlib raises for it."""
         path.chmod(0)
@@ -118,11 +125,14 @@ class RecoveryTestCase(ReviewTestCase):
 
 
 class FailedApplicationTests(RecoveryTestCase):
-    """R1-29: a note is recorded before it is applied, so a session never runs twice."""
+    """R1-29 and R4-A15: a note that can't be applied is recorded all the same, so a session never runs twice. Its fix
+    isn't kept, and stays due."""
 
     def setUp(self):
+        """Item 1 is a finding an earlier session showed, so the fix that session s1 names for it is due."""
         super().setUp()
         self.status()
+        self.seed()
 
     def review_while_broken(self, note, commits, break_state, repair):
         """Review session s1, with the state broken from the end of the agent's work until the review ends."""
@@ -135,25 +145,51 @@ class FailedApplicationTests(RecoveryTestCase):
             repair()
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
 
+    def assertFailedOnce(self):
+        """Session s1 has its note, which says why it wasn't applied, and nothing of the note reached item 1."""
+        (note,) = read_json_lines(self.sandbox.state / "notes.jsonl")
+        self.assertEqual((note["session"], note["verdict"]), (S1, "changed"))
+        self.assertTrue(note["unapplied"])
+        self.assertEqual(self.status()["warnings"]["failed_runs"], 1)
+        self.assertItem(self.item(1), state="open", change=None)
+        self.assertSessions(1, EARLIER_SESSION)
+        self.assertNoStagingRefs()
+
+    def assertFailedOnceAndFixStaysDue(self):
+        """The fix s1 prepared wasn't kept, the log names its commit, and the next session's fix is kept."""
+        self.assertFailedOnce()
+        self.assertEqual(self.quarantined(), {})
+        self.assertEqual(set(self.items()), {"1"})
+        self.assertNotKept((BRANCH, PLUGIN, self.committed(BRANCH)))
+        new = loop_branch(PLUGIN, 2)
+        self.review(S3, self.changed(self.repeat(1, new)), [commit(new)])
+        self.assertEqual(self.sessions_run(), [S1, S3])
+        self.assertEqual(self.noted_sessions(), [S1, S3])
+        self.assertEqual(self.quarantined(), {self.ref(new): self.committed(new)})
+        self.assertItem(self.only_listed_item(), id=1, label="approval", state="waiting", head=self.committed(new))
+        self.assertSessions(1, EARLIER_SESSION, S3)
+
     def assertFailedOnceAndFixKept(self):
-        """Session s1 has its note, the next session is reviewed, and the fix s1 prepared is listed."""
-        self.assertEqual(self.noted_sessions(), [S1])
+        """The next session is reviewed, and the fix s1 prepared is listed, linked to no item (the accepted risk)."""
+        self.assertFailedOnce()
         self.review(S2, CLEAN)
         self.assertEqual(self.sessions_run(), [S1, S2])
         self.assertEqual(self.noted_sessions(), [S1, S2])
         head = self.committed(BRANCH)
         self.assertEqual(self.quarantined(), {self.ref(BRANCH): head})
         self.assertNoStagingRefs()
-        status = self.status()
-        (item,) = status["items"]
-        self.assertItem(item, label="approval", state="waiting", head=head)
-        self.assertEqual(self.item(item["id"])["summary"], FOUND_OUTSIDE)
-        self.assertEqual(status["warnings"]["failed_runs"], 1)
+        listed = self.listed()
+        self.assertEqual(set(listed), {1, 2})
+        self.assertItem(listed[1], label="finding", state="open", head=None)
+        self.assertItem(listed[2], label="approval", state="waiting", head=head, sessions=[])
+        self.assertEqual(self.item(2)["summary"], FOUND_OUTSIDE)
+        self.assertNotKept()
 
-    def fix(self, cause="The guide repeats a step."):
-        return self.changed(finding(cause, target=str(self.repo), branch=BRANCH))
+    def fix(self):
+        return self.changed(self.repeat(1, BRANCH))
 
-    def test_given_a_config_that_breaks_during_a_run_when_it_ends_then_the_session_fails_once_and_its_fix_is_kept(self):
+    def test_given_a_config_that_breaks_during_a_run_when_it_ends_then_the_session_fails_once_and_its_fix_stays_due(
+            self):
         # Given
         path = self.state_file("config.toml")
         config = path.read_text(encoding="utf-8")
@@ -165,7 +201,7 @@ class FailedApplicationTests(RecoveryTestCase):
                                  lambda: path.write_text(config, encoding="utf-8"))
 
         # Then
-        self.assertFailedOnceAndFixKept()
+        self.assertFailedOnceAndFixStaysDue()
         self.assertIn("config.toml", self.state_file("logs/worker.log").read_text(encoding="utf-8"))
 
     @unittest.skipIf(os.geteuid() == 0, "root can write to a read-only directory")
@@ -187,13 +223,61 @@ class FailedApplicationTests(RecoveryTestCase):
                                  lambda: published.write_text("{broken", encoding="utf-8"), published.unlink)
 
         # Then
-        self.assertFailedOnceAndFixKept()
+        self.assertFailedOnceAndFixStaysDue()
+
+    def test_given_a_checkout_that_goes_away_after_the_branch_was_staged_when_applied_then_the_log_names_the_commit(self):
+        """C4: the user finds the commit there once the checkout is back."""
+        # Given a review that staged its branch and can't apply its note before it gets the state lock.
+        review, release = self.start_gated_review(S1, self.fix(), [commit(BRANCH)])
+        away = self.repo.with_name("away")
+        with open(self.sandbox.state / "state.lock", "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            release()
+            self.assertStaged(BRANCH)
+
+            # When
+            self.repo.rename(away)
+            self.assertIsNone(review.poll(), "the review ended without the state lock")
+        try:
+            result = self.finish(review)
+        finally:
+            away.rename(self.repo)
+
+        # Then
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.quarantined(), {})
+        self.assertItem(self.item(1), state="open", change=None)
+        self.assertSessions(1, EARLIER_SESSION, S1)
+        self.assertTrue(fixtures.has_commit(self.sandbox, self.repo, self.committed(BRANCH)))
+        self.assertNotKept((BRANCH, PLUGIN, self.committed(BRANCH)))
+
+    def test_given_a_repo_removed_from_the_config_during_a_run_when_it_ends_then_its_fix_is_not_kept(self):
+        """C4: the run staged the branch, and the note applies without the repo."""
+        # Given
+        path = self.state_file("config.toml")
+        config = path.read_text(encoding="utf-8")
+        before = self.item(1)
+        review, release = self.start_gated_review(S1, self.fix(), [commit(BRANCH)])
+
+        # When
+        self.sandbox.write_config([], self.marketplace)
+        release()
+        self.assertSucceeded(self.finish(review))
+        path.write_text(config, encoding="utf-8")
+
+        # Then
+        self.assertEqual(self.quarantined(), {})
+        self.assertNoStagingRefs()
+        self.assertEqual(self.item(1), before)
+        self.assertEqual([(item["repo"], item["state"], item["change"]) for number, item in self.items().items()
+                          if number != "1"], [(None, "open", None)])
+        self.assertNotKept((BRANCH, PLUGIN, self.committed(BRANCH)))
 
     def test_given_a_branch_whose_ref_exists_when_applying_fails_then_that_ref_is_not_replaced(self):
         # Given
         existing = self.prepared_branch()
         self.status()
-        before = self.item(1)
+        before = self.items()
         path = self.state_file("config.toml")
         config = path.read_text(encoding="utf-8")
 
@@ -206,7 +290,7 @@ class FailedApplicationTests(RecoveryTestCase):
         self.assertEqual(self.noted_sessions(), [S1])
         self.assertEqual(self.quarantined(), {self.ref(BRANCH): existing})
         self.status()
-        self.assertEqual(self.items(), {"1": before})
+        self.assertEqual(self.items(), before)
 
     def test_given_a_session_directory_that_cannot_be_read_when_reviewed_then_its_finding_is_kept_in_one_run(self):
         # Given
@@ -215,15 +299,15 @@ class FailedApplicationTests(RecoveryTestCase):
         unreachable = self.make_unreachable(directory.parent)
 
         # When
-        self.review(S1, self.fix("The cause to keep."), [commit(BRANCH)], cwd=directory, **unreachable)
+        self.review(S1, self.fix(), [commit(BRANCH)], cwd=directory, **unreachable)
         self.review(S2, CLEAN, **unreachable)
 
         # Then
         self.assertEqual(self.sessions_run(), [S1, S2])
         self.assertEqual(self.noted_sessions(), [S1, S2])
         self.assertEqual(self.quarantined(), {self.ref(BRANCH): self.committed(BRANCH)})
-        self.assertItem(self.only_listed_item(), label="approval", state="waiting", sessions=[S1])
-        self.assertIn("The cause to keep.", self.item(1)["summary"])
+        self.assertItem(self.only_listed_item(), id=1, label="approval", state="waiting", head=self.committed(BRANCH))
+        self.assertSessions(1, EARLIER_SESSION, S1)
 
     def test_given_published_json_that_does_not_parse_when_first_loaded_then_no_review_starts(self):
         """R1-34: a first load would number items without knowing which fixes were published."""
@@ -240,23 +324,41 @@ class FailedApplicationTests(RecoveryTestCase):
         # Then
         self.assertReviewRefused(result, "published.json does not parse; fix or move it away")
         published.unlink()
-        self.review(S1, self.fix("The cause to keep."), [commit(BRANCH)])
+        self.review(S1, self.noted(finding("The cause to keep.", target=str(self.repo))))
         self.assertEqual(self.sessions_run(), [S1])
         self.assertIn("The cause to keep.", self.item(1)["summary"])
 
 
 class DismissedFixTests(RecoveryTestCase):
-    """R1-30: a dismissed fix is never published, whatever a later review says about the same problem."""
+    """R1-30, R4-A3: a dismissed fix is never published, and whatever a later review says about the same problem is only
+    counted on the dismissed item, which gets no new fix."""
 
     def setUp(self):
+        """Item 1 is a fix for a problem an earlier session showed."""
         super().setUp()
         self.head = self.prepared_branch()
         self.status()
+        self.edit_item(1, sessions=[session_entry(EARLIER_SESSION)])
+
+    def dismiss_fix(self):
+        """Dismiss item 1 with a reason, and remember it as the dismissal left it."""
+        self.dismiss(1, "wrong fix")
+        self.dismissed = self.item(1)
+        self.assertItem(self.dismissed, state="dismissed", count=1)
+        self.assertItem(self.dismissed["change"], branch=BRANCH, head=self.head)
+
+    def assertOnlyCountedOnTheDismissedFix(self):
+        """Session s1 was added to item 1, which is otherwise as the dismissal left it, and nothing else is there."""
+        self.assertOnlyCounted(self.dismissed, S1)
+        self.assertEqual(self.item(1)["count"], 2)
+        self.assertEqual(set(self.items()), {"1"})
+        self.assertEqual(self.listed(), {})
+        self.assertNoStagingRefs()
 
     def review_during_dismissal(self, note, commits=(), lock=False):
         """Dismiss item 1 while s1 is reviewed, so no sweep has deleted its ref when the note is applied."""
         review, release = self.start_gated_review(S1, note, commits)
-        self.dismiss(1, "wrong fix")
+        self.dismiss_fix()
         ref_lock = self.lock_ref(BRANCH) if lock else None
         release()
         self.assertSucceeded(self.finish(review))
@@ -275,53 +377,41 @@ class DismissedFixTests(RecoveryTestCase):
         self.assertEqual(self.quarantined(), {})
         self.assertEqual(self.item(1)["state"], "dismissed")
 
-    def test_given_a_dismissed_ref_git_will_not_delete_when_the_problem_recurs_then_a_related_finding_is_made(self):
+    def test_given_a_dismissed_ref_git_will_not_delete_when_the_problem_recurs_then_it_is_only_counted(self):
         # When
-        ref_lock = self.review_during_dismissal(
-            self.noted(finding("It came back.", target=str(self.repo), same_as=1)), lock=True)
+        ref_lock = self.review_during_dismissal(self.noted(self.repeat(1)), lock=True)
 
         # Then
+        self.assertOnlyCountedOnTheDismissedFix()
         self.assertStaysDismissed(ref_lock)
-        self.assertItem(self.item(2), state="open", related=1, change=None)
-        self.assertIn("It came back.", self.item(2)["summary"])
-        self.assertEqual(set(self.listed()), {2})
 
-    def test_given_a_dismissed_ref_git_will_not_delete_when_a_new_fix_comes_then_the_finding_has_no_change(self):
-        """Git refuses the whole transaction, the new branch's ref included."""
+    def test_given_a_dismissed_ref_git_will_not_delete_when_a_new_fix_comes_then_it_is_not_kept(self):
         # Given
         new = loop_branch(PLUGIN, 1)
 
         # When
-        ref_lock = self.review_during_dismissal(
-            self.changed(finding(target=str(self.repo), same_as=1, branch=new)), [commit(new)], lock=True)
+        ref_lock = self.review_during_dismissal(self.changed(self.repeat(1, new)), [commit(new)], lock=True)
 
         # Then
+        self.assertOnlyCountedOnTheDismissedFix()
+        self.assertNotKept((new, PLUGIN, self.committed(new)))
         self.assertStaysDismissed(ref_lock)
-        self.assertItem(self.item(2), state="open", related=1, change=None)
 
-    def test_given_two_findings_that_name_a_dismissed_fix_when_applied_then_only_the_new_fix_can_ship(self):
+    def test_given_two_findings_that_name_a_dismissed_fix_when_applied_then_they_count_once_and_nothing_ships(self):
         # Given
-        new, target = loop_branch(PLUGIN, 1), str(self.repo)
+        new = loop_branch(PLUGIN, 1)
 
         # When
-        self.review_during_dismissal(
-            self.changed(finding(target=target, same_as=1, branch=new), finding(target=target, same_as=1)),
-            [commit(new, {"docs/new.md": "New.\n"})])
+        self.review_during_dismissal(self.changed(self.repeat(1, new), self.repeat(1)),
+                                     [commit(new, {"docs/new.md": "New.\n"})])
 
         # Then
-        self.assertEqual(self.quarantined(), {self.ref(new): self.committed(new)})
-        self.assertItem(self.item(1), state="waiting", reason="ready-to-ship")
-        self.assertItem(self.item(1)["change"], branch=new)
+        self.assertOnlyCountedOnTheDismissedFix()
+        self.assertEqual(self.quarantined(), {})
+        self.assertNotKept((new, PLUGIN, self.committed(new)))
         self.assertSucceeded(self.improve("ship"))
-        self.assertEqual(self.pull_request_heads(), [new])
-        self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
-
-    def assertOnlyRelated(self, summary):
-        """Item 1 stays dismissed with its change, and the finding is a separate item that relates to it."""
-        self.assertItem(self.item(1), state="dismissed")
-        self.assertItem(self.item(1)["change"], branch=BRANCH, head=self.head)
-        self.assertItem(self.item(2), state="open", related=1, change=None)
-        self.assertIn(summary, self.item(2)["summary"])
+        self.assertNotShipped()
+        self.assertNotShipped(branch=new)
 
     def assertNeverPublished(self, main, pin):
         """No pull request was ever opened, and neither origin main nor the marketplace moved."""
@@ -341,41 +431,46 @@ class DismissedFixTests(RecoveryTestCase):
         self.assertEqual(self.quarantined(), {})
 
         # When
-        self.review(S1, self.noted(finding("It came back.", target=str(self.repo), same_as=1)))
+        self.dismissed = self.item(1)
+        self.review(S1, self.noted(self.repeat(1)))
+        self.assertOnlyCountedOnTheDismissedFix()
         first, second = self.improve("ship"), self.improve("ship")
 
         # Then
         self.assertNeverPublished(main, pin)
-        self.assertOnlyRelated("It came back.")
+        self.assertItem(self.item(1), state="dismissed", count=2)
+        self.assertEqual(set(self.items()), {"1"})
         for result in (first, second):
             self.assertNotIn("Traceback", result.stderr)
 
-    def test_given_a_published_fix_that_was_dismissed_when_a_new_fix_comes_then_only_the_new_one_can_ship(self):
+    def test_given_a_published_fix_that_was_dismissed_when_a_new_fix_comes_then_neither_ships(self):
         """R1-38."""
         # Given
+        main, pin = fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"), self.pinned_sha()
         new = loop_branch(PLUGIN, 1)
         fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-        self.dismiss(1, "wrong fix")
+        self.dismiss_fix()
         self.assertEqual(self.quarantined(), {})
 
         # When
-        self.review(S1, self.changed(finding(target=str(self.repo), same_as=1, branch=new)),
-                    [commit(new, {"docs/new.md": "New.\n"})])
+        self.review(S1, self.changed(self.repeat(1, new)), [commit(new, {"docs/new.md": "New.\n"})])
+        self.assertOnlyCountedOnTheDismissedFix()
         self.improve("ship")
 
         # Then
-        self.assertNotIn(BRANCH, self.pull_request_heads())
-        self.assertItem(self.item(1), state="dismissed")
+        self.assertNeverPublished(main, pin)
+        self.assertEqual(self.quarantined(), {})
+        self.assertNotKept((new, PLUGIN, self.committed(new)))
+        self.assertItem(self.item(1), state="dismissed", count=2)
         self.assertItem(self.item(1)["change"], branch=BRANCH, head=self.head)
-        self.assertItem(self.item(2), related=1)
+        self.assertEqual(set(self.items()), {"1"})
 
     def test_given_a_checkout_that_is_away_when_the_problem_recurs_then_the_dismissed_fix_never_ships(self):
         """R1-38: a ref that can't be read isn't a ref that is gone."""
         # Given
         main, pin = fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"), self.pinned_sha()
-        review, release = self.start_gated_review(
-            S1, self.noted(finding("It came back.", target=str(self.repo), same_as=1)))
-        self.dismiss(1, "wrong fix")
+        review, release = self.start_gated_review(S1, self.noted(self.repeat(1)))
+        self.dismiss_fix()
         away = self.repo.with_name("away")
 
         # When
@@ -387,8 +482,7 @@ class DismissedFixTests(RecoveryTestCase):
             away.rename(self.repo)
 
         # Then
-        self.assertOnlyRelated("It came back.")
-        self.assertEqual(set(self.listed()), {2})
+        self.assertOnlyCountedOnTheDismissedFix()
         self.improve("ship")
         self.assertNeverPublished(main, pin)
         self.assertNotShipped()
@@ -584,9 +678,6 @@ class ReusedBranchNameTests(RecoveryTestCase):
         self.pushed = fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}")
         self.assertIsNotNone(self.pushed)
 
-    def other_fix(self):
-        return self.changed(finding("Another problem.", target=str(self.repo), branch=BRANCH))
-
     def assertDismissedFixNeverShips(self):
         for _ in range(2):
             self.assertNotIn("Traceback", self.improve("ship").stderr)
@@ -596,35 +687,18 @@ class ReusedBranchNameTests(RecoveryTestCase):
         self.assertEqual(self.item(1)["state"], "dismissed")
 
     def test_given_a_note_that_names_a_pushed_branch_when_applied_then_only_its_finding_is_kept(self):
+        # Given another problem, for which a fix is due.
+        self.seed()
+
         # When
-        self.review(S1, self.other_fix(), [commit(BRANCH, self.OTHER_FILES)])
+        self.review(S1, self.changed(self.repeat(2, BRANCH)), [commit(BRANCH, self.OTHER_FILES)])
 
         # Then
         self.assertDismissedFixNeverShips()
         self.assertEqual(self.quarantined(), {})
         self.assertNoStagingRefs()
         self.assertItem(self.item(2), state="open", change=None)
-        self.assertIn("Another problem.", self.item(2)["summary"])
-
-    def test_given_a_note_that_cannot_be_applied_when_it_names_a_pushed_branch_then_the_branch_is_not_kept(self):
-        """R1-29's fallback gives a branch a quarantine ref without the item list."""
-        # Given
-        path = self.state_file("config.toml")
-        config = path.read_text(encoding="utf-8")
-        review, release = self.start_gated_review(S1, self.other_fix(), [commit(BRANCH, self.OTHER_FILES)])
-
-        # When
-        path.write_text(config + "\nmodel = \n", encoding="utf-8")
-        try:
-            release()
-            self.finish(review)
-        finally:
-            path.write_text(config, encoding="utf-8")
-
-        # Then
-        self.assertEqual(self.quarantined(), {})
-        self.assertNoStagingRefs()
-        self.assertDismissedFixNeverShips()
+        self.assertSessions(2, EARLIER_SESSION, S1)
 
     def test_given_a_second_item_that_holds_a_dismissed_branch_when_shipped_then_the_old_commit_stays(self):
         # Given what a version that let a branch name be used twice left.
@@ -647,46 +721,55 @@ class ReusedBranchNameTests(RecoveryTestCase):
 class DismissedNameTests(RecoveryTestCase):
     """R1-53: a dismissed item never holds back a fix that isn't its own."""
 
-    def test_given_a_dismissed_unpublished_fix_when_a_note_reuses_its_name_then_only_the_finding_is_kept(self):
+    def test_given_a_dismissed_unpublished_fix_when_a_due_fix_reuses_its_name_then_only_the_finding_is_kept(self):
+        """R4-A14."""
         # Given
         self.prepared_branch()
         self.status()
         self.dismiss(1, "wrong fix")
+        self.seed()
+        dismissed = self.item(1)
 
         # When
-        self.review(S1, self.changed(finding("Another problem.", target=str(self.repo), branch=BRANCH)),
-                    [commit(BRANCH, {"docs/other.md": "Other.\n"})])
+        self.review(S1, self.changed(self.repeat(2, BRANCH)), [commit(BRANCH, {"docs/other.md": "Other.\n"})])
         result = self.improve("ship")
 
         # Then
         self.assertEqual(self.quarantined(), {})
         self.assertNoStagingRefs()
-        self.assertItem(self.item(1), state="dismissed")
+        self.assertEqual(self.item(1), dismissed)
         self.assertItem(self.item(2), state="open", change=None)
-        self.assertIn("Another problem.", self.item(2)["summary"])
+        self.assertSessions(2, EARLIER_SESSION, S1)
+        self.assertEqual(set(self.items()), {"1", "2"})
+        self.assertNotKept((BRANCH, PLUGIN, self.committed(BRANCH)))
         self.assertNotIn("dismissed while it shipped", result.stdout)
+        self.assertNotShipped()
+        self.assertEqual(self.fix_due_for(S1), {2: True, 1: False})
 
-    def test_given_a_note_that_joins_a_dismissed_fix_and_reuses_its_name_when_applied_then_a_later_fix_ships(self):
-        """R1-59: the branch is dropped, and the item the finding joins holds no name back."""
+    def test_given_a_note_that_joins_a_dismissed_fix_and_reuses_its_name_when_applied_then_no_later_fix_ships(self):
+        """R4-A3, R1-53."""
         # Given
         self.prepared_branch()
         self.status()
+        self.edit_item(1, sessions=[session_entry(EARLIER_SESSION)])
         self.dismiss(1, "wrong fix")
-        new, target = loop_branch(PLUGIN, 1), str(self.repo)
+        dismissed, new = self.item(1), loop_branch(PLUGIN, 1)
 
         # When
-        self.review(S1, self.changed(finding("It came back.", target=target, same_as=1, branch=BRANCH)),
-                    [commit(BRANCH, {"docs/other.md": "Other.\n"})])
+        self.review(S1, self.changed(self.repeat(1, BRANCH)), [commit(BRANCH, {"docs/other.md": "Other.\n"})])
+        self.assertOnlyCounted(dismissed, S1)
+        counted = self.item(1)
+        self.review(S2, self.changed(self.repeat(1, new)), [commit(new, {"docs/new.md": "New.\n"})])
 
         # Then
-        self.assertEqual(self.quarantined(), {})
+        self.assertOnlyCounted(counted, S2)
+        self.assertSessions(1, EARLIER_SESSION, S1, S2)
         self.assertEqual(set(self.items()), {"1"})
-        self.assertItem(self.item(1), state="open", change=None, count=2)
-        self.review(S2, self.changed(finding("Again.", target=target, same_as=1, branch=new)),
-                    [commit(new, {"docs/new.md": "New.\n"})])
+        self.assertEqual(self.quarantined(), {})
+        self.assertNotKept(*((branch, PLUGIN, self.committed(branch)) for branch in (BRANCH, new)))
         self.assertSucceeded(self.improve("ship"))
-        self.assertEqual([(entry["head"], entry["state"]) for entry in self.sandbox.prs()], [(new, "MERGED")])
-        self.assertState(1, "done", "shipped")
+        self.assertNotShipped()
+        self.assertEqual(self.item(1)["state"], "dismissed")
 
     def test_given_a_fix_that_came_back_when_its_old_number_is_dismissed_then_the_new_item_still_ships(self):
         # Given
@@ -729,10 +812,10 @@ class BlockedImportTests(RecoveryTestCase):
         """Review s1, whose clone holds a FIFO in place of a file git reads, then s2."""
         # Given
         self.status()
+        self.seed()
         self.addCleanup(self.stop_git)
-        review, release = self.start_gated_review(
-            S1, self.changed(finding("The cause to keep.", target=str(self.repo), branch=BRANCH)), [commit(BRANCH)],
-            IMPROVEMENT_LOOP_IMPORT_TIMEOUT="1")
+        review, release = self.start_gated_review(S1, self.changed(self.repeat(1, BRANCH)), [commit(BRANCH)],
+                                                  IMPROVEMENT_LOOP_IMPORT_TIMEOUT="1")
         (clone,) = self.sandbox.claude_runs()[0]["clones"]
         path = Path(clone) / ".git" / relative
         path.unlink(missing_ok=True)
@@ -753,6 +836,74 @@ class BlockedImportTests(RecoveryTestCase):
         self.assertEqual(self.noted_sessions(), [S1, S2])
         self.assertEqual(self.quarantined(), {})
         self.assertNoStagingRefs()
+
+    def test_given_fixes_for_two_repos_when_one_clone_never_ends_then_neither_is_kept_and_the_log_names_the_staged_one(
+            self):
+        """C4 when applying a note fails: the other repo's branch was staged, and its commit is in that checkout."""
+        # Given
+        other = self.add_other_plugin()
+        self.status()
+        self.seed()
+        self.seed(OTHER_PLUGIN)
+        before, staged = self.items(), loop_branch(OTHER_PLUGIN)
+        self.addCleanup(self.stop_git)
+        review, release = self.start_gated_review(
+            S1, self.changed(self.repeat(1, BRANCH), self.repeat(2, staged, target=str(other))),
+            [commit(BRANCH, repo=PLUGIN), commit(staged, repo=OTHER_PLUGIN)], IMPROVEMENT_LOOP_IMPORT_TIMEOUT="1")
+        clone = next(Path(path) for path in self.sandbox.claude_runs()[0]["clones"] if Path(path).name == PLUGIN)
+        (clone / ".git" / "HEAD").unlink()
+        os.mkfifo(clone / ".git" / "HEAD")
+
+        # When
+        release()
+        result = self.finish(review)
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for name in (PLUGIN, OTHER_PLUGIN):
+            self.assertEqual(self.quarantined(name), {})
+            self.assertNoStagingRefs(name)
+        self.status()
+        self.assertEqual(self.items(), before)
+        self.assertNotKept((staged, OTHER_PLUGIN, self.committed(staged)))
+        self.assertTrue(fixtures.has_commit(self.sandbox, other, self.committed(staged)))
+
+    def test_given_a_staged_checkout_that_goes_away_when_another_clone_never_ends_then_the_log_names_its_commit(self):
+        """C4: applying the note fails, and the checkout that has the commit can't be read either."""
+        # Given a review that has staged the plugin's branch and waits for the other clone.
+        other = self.add_other_plugin()
+        self.status()
+        self.seed()
+        self.seed(OTHER_PLUGIN)
+        before, hung = self.items(), loop_branch(OTHER_PLUGIN)
+        self.addCleanup(self.stop_git)
+        review, release = self.start_gated_review(
+            S1, self.changed(self.repeat(1, BRANCH), self.repeat(2, hung, target=str(other))),
+            [commit(BRANCH, repo=PLUGIN), commit(hung, repo=OTHER_PLUGIN)], IMPROVEMENT_LOOP_IMPORT_TIMEOUT="5")
+        clone = next(Path(path) for path in self.sandbox.claude_runs()[0]["clones"] if Path(path).name == OTHER_PLUGIN)
+        (clone / ".git" / "HEAD").unlink()
+        os.mkfifo(clone / ".git" / "HEAD")
+        release()
+        self.assertStaged(BRANCH)
+        away = self.repo.with_name("away")
+
+        # When
+        self.repo.rename(away)
+        try:
+            self.assertIsNone(review.poll(), "the review ended before the checkout went away")
+            result = self.finish(review)
+        finally:
+            away.rename(self.repo)
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        for name in (PLUGIN, OTHER_PLUGIN):
+            self.assertEqual(self.quarantined(name), {})
+        self.status()
+        self.assertEqual(self.items(), before)
+        self.assertTrue(fixtures.has_commit(self.sandbox, self.repo, self.committed(BRANCH)))
+        self.assertNotKept((BRANCH, PLUGIN, self.committed(BRANCH)))
 
     def test_given_a_head_file_that_never_ends_when_reviewed_then_the_import_gives_up(self):
         self.assertImportGivesUp("HEAD")
@@ -1164,16 +1315,16 @@ class UnusualRefTests(RecoveryTestCase):
     def test_given_a_commit_date_without_a_utc_form_when_reviewed_then_the_fix_is_listed_without_a_date(self):
         # Given
         other = self.add_other_plugin()
+        self.seed()
 
         # When
-        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)],
-                    **UNCONVERTIBLE_DATE)
+        self.review(S1, self.changed(self.repeat(1, BRANCH)), [commit(BRANCH)], **UNCONVERTIBLE_DATE)
 
         # Then
         head = self.committed(BRANCH)
         self.assertEqual(self.quarantined(), {self.ref(BRANCH): head})
         self.assertNoStagingRefs()
-        self.assertItem(self.only_listed_item(), id=1, state="waiting", head=head, sessions=[S1])
+        self.assertItem(self.only_listed_item(), id=1, state="waiting", head=head, sessions=[EARLIER_SESSION, S1])
         self.assertLaterReviewWorks(other)
 
     def test_given_a_ref_whose_date_has_no_utc_form_when_commands_run_then_every_item_still_works(self):
@@ -1196,15 +1347,16 @@ class UnusualRefTests(RecoveryTestCase):
     def test_given_a_branch_name_with_a_line_separator_when_reviewed_then_the_named_fix_is_kept(self):
         # Given
         other = self.add_other_plugin()
+        self.seed()
 
         # When
-        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)),
+        self.review(S1, self.changed(self.repeat(1, BRANCH)),
                     [commit(BRANCH), commit(LINE_SEPARATOR_BRANCH, {"docs/odd.md": "Odd.\n"})])
 
         # Then
         self.assertEqual(self.quarantined(), {self.ref(BRANCH): self.committed(BRANCH)})
         self.assertNoStagingRefs()
-        self.assertItem(self.only_listed_item(), id=1, state="waiting", sessions=[S1])
+        self.assertItem(self.only_listed_item(), id=1, state="waiting", sessions=[EARLIER_SESSION, S1])
         self.assertLaterReviewWorks(other)
 
     def quarantine_line_separator_branch(self):
@@ -1258,10 +1410,9 @@ class PrintedTextTests(RecoveryTestCase):
 
     def test_given_lone_surrogates_in_a_note_when_shown_then_the_rest_of_the_text_is_printed(self):
         """R1-36."""
-        # Given
-        note = self.changed(finding("Cause \ud800start.", target=str(self.repo), branch=BRANCH,
-                                    source="docs/\udfffa.md"))
-        self.review(S1, {**note, "tests": "42 \udc80passed"}, [commit(BRANCH)])
+        # Given a finding, and then its fix.
+        self.review(S1, self.noted(finding("Cause \ud800start.", target=str(self.repo), source="docs/\udfffa.md")))
+        self.review(S2, {**self.changed(self.repeat(1, BRANCH)), "tests": "42 \udc80passed"}, [commit(BRANCH)])
 
         # When
         listing, shown = self.improve(), self.improve("show", "1")
