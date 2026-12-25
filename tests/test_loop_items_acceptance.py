@@ -890,20 +890,24 @@ class ImportTests(ReviewTestCase):
         self.assertWithoutChange(self.item(2))
 
     def test_given_a_branch_without_commits_or_an_unknown_target_when_reviewed_then_there_is_no_change(self):
-        # Given
+        # Given two items for which a fix is due.
         empty, unknown = loop_branch(PLUGIN, 0), loop_branch(PLUGIN, 1)
         self.seed()
+        self.seed()
+        before = self.item(2)
 
         # When
         self.review(S1, self.changed(self.repeat(1, empty),
-                                       finding(target=str(self.sandbox.root / "elsewhere"), branch=unknown)),
+                                     self.repeat(2, unknown, target=str(self.sandbox.root / "elsewhere"))),
                     [commit(empty, {}), commit(unknown)])
 
         # Then
         self.assertEqual(self.quarantined(), {})
         self.assertWithoutChange(self.item(1))
-        self.assertWithoutChange(self.item(2))
-        self.assertEqual((self.item(1)["repo"], self.item(2)["repo"]), (PLUGIN, None))
+        self.assertSessions(1, EARLIER_SESSION, S1)
+        self.assertEqual(self.item(2), before)
+        self.assertWithoutChange(self.item(3))
+        self.assertEqual((self.item(1)["repo"], self.item(3)["repo"]), (PLUGIN, None))
 
     def test_given_a_ref_transaction_that_fails_when_reviewed_then_the_findings_are_kept_without_changes(self):
         """A ref named like a directory of the second branch makes git refuse that repo's whole transaction."""
@@ -1298,7 +1302,7 @@ class CountingTests(ReviewTestCase):
         # When
         self.review(S2, self.changed(self.repeat(2), self.repeat(2, taken), self.repeat(2, first),
                                      self.repeat(2, second)),
-                    [commit(branch, {"docs/fix.md": f"{branch}\n"}) for branch in (taken, second, first)])
+                    [commit(branch, {"tests/test_fix.py": f"# {branch}\n"}) for branch in (taken, second, first)])
 
         # Then
         self.assertEqual(set(self.items()), {"1", "2"})
@@ -1999,13 +2003,14 @@ class LockAndStatusTests(ReviewTestCase):
 class StatusContentTests(ReviewTestCase):
     def test_given_agent_text_in_every_field_when_reviewed_then_none_of_it_reaches_the_status(self):
         """P6: the mod shows status.json inside a session, so it holds no text a review wrote."""
-        # Given
+        # Given a finding, whose texts its item keeps, and then a fix for it with the same texts.
         markers = {name: f"MARKER{name.upper()}TEXT" for name in
                    ("cause", "source", "question", "summary", "tests", "note")}
         fields = {name: f"{markers[name]} words" for name in ("source", "question", "summary")}
-        self.review(S1, {**self.changed(finding(markers["cause"], target=str(self.repo), branch=BRANCH, **fields)),
-                           "tests": markers["tests"], "cause": markers["note"], "source": markers["note"]},
-                    [commit(BRANCH)])
+        found = finding(markers["cause"], target=str(self.repo), **fields)
+        note = {"tests": markers["tests"], "cause": markers["note"], "source": markers["note"]}
+        self.review(S1, {**self.noted(found), **note})
+        self.review(S2, {**self.changed({**found, "same_as": 1, "branch": BRANCH}), **note}, [commit(BRANCH)])
 
         # When
         printed = self.improve("--json")
@@ -2015,6 +2020,10 @@ class StatusContentTests(ReviewTestCase):
         stored = self.state_file("state.json").read_text(encoding="utf-8")
         for name in ("cause", "source", "question", "tests"):
             self.assertIn(markers[name], stored, "the item lost the review's text")
+        item = self.item(1)
+        self.assertEqual((item["source"], item["question"]["text"]), (fields["source"], fields["question"]))
+        self.assertIn(markers["cause"], item["summary"])
+        self.assertItem(item["change"], branch=BRANCH, tests={"ran": None, "result": markers["tests"]})
         status = self.state_file("status.json").read_text(encoding="utf-8")
         for marker in markers.values():
             self.assertNotIn(marker, status)
@@ -2035,8 +2044,9 @@ class StatusContentTests(ReviewTestCase):
             self.assertNotIn(marker, status)
 
     def test_given_items_and_a_run_when_listed_then_the_document_has_exactly_the_documented_fields(self):
-        # Given
-        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)])
+        # Given an item with a fix and one without.
+        self.seed()
+        self.review(S1, self.changed(self.repeat(1, BRANCH)), [commit(BRANCH)])
         self.review(S2, self.noted(finding(target=str(self.repo))))
 
         # When
@@ -2049,6 +2059,7 @@ class StatusContentTests(ReviewTestCase):
         self.assertEqual(set(printed), STATUS_KEYS)
         self.assertItem(printed, schema=1, paused=False, upgrades=[])
         self.assertEqual([set(item) for item in printed["items"]], [STATUS_ITEM_KEYS] * 2)
+        self.assertEqual({item["id"]: item["head"] for item in printed["items"]}, {1: self.committed(BRANCH), 2: None})
         self.assertEqual(set(printed["running"]), {"what", "started_at", "started_by", "repo"})
         self.assertEqual([set(entry) for entry in printed["finished"]], [{"session", "items", "at"}] * 2)
         self.assertEqual(printed["warnings"], {"unreadable_sessions": 0, "failed_runs": 0, "skipped_repos": 0,

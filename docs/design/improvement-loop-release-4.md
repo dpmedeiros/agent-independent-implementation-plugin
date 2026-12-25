@@ -2,11 +2,11 @@
 
 **Status.** Release 4 is three releases (O21), in this order:
 
-1. [Release 4.1](#release-41-repeats-and-counting), repeats and counting: designed here, in its design review.
+1. [Release 4.1](#release-41-repeats-and-counting), repeats and counting: designed here and built in version 0.6.0.
 2. [Release 4.2](#release-42-improve-ship-with-any-git-remote), `improve ship` with any git remote: planned.
 3. [Release 4.3](#release-43-any-repo), any repo: planned.
 
-Nothing in this file is built yet. The plans of 4.2 and 4.3 moved here from
+The plans of 4.2 and 4.3 moved here from
 [the main design](improvement-loop-redesign.md), and each gets its own design before it is built. Where they disagree
 with [an answer](#163-open-questions-of-revision-11), the answer holds. The main design still holds the requirements
 (D, P), the earlier decisions (O1 to O13) and the rules of earlier releases (R1 to R3); a section number without a link

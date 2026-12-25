@@ -274,7 +274,7 @@ def review_input(context: Context, work: selection.Work, run_dir: Path, workspac
     keys = [repo.key for repo in loop_config.repos(loop_config.with_defaults(config))]
     fixed = {
         "session_id": work.session_id, "transcript_path": work.path, "cwd": work.folder, "mode": work.mode,
-        "notes_path": str(run_dir / "note.jsonl"), "notes_history": str(state / "notes.jsonl"),
+        "notes_path": str(run_dir / "note.jsonl"),
         "repos": [str(clone) for clone in workspace.clones],
         "user_repos": [str(repo.path) for repo in workspace.user_repos], "marketplace": config.get("marketplace"),
         "plugin_root": str(worker.PLUGIN_ROOT), "post_mortem": work.post_mortems, "exclude": work.exclude,

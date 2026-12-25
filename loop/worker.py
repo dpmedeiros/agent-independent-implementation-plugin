@@ -4,12 +4,11 @@
 review runs in a fresh directory, <state>/runs/<session id>/, under Claude Code's sandbox, which lets the agent write
 only there. The clones in <run>/clones/ are made from the refs of the user's checkouts, with no fetch (R3-11), and hold
 no branch of the agent's before it starts. After the agent exits, its process group is killed, its note is read, the
-clones' auto-improve/* branches are staged, and the note is applied through loop/review.py, which turns the accepted
-branches into quarantine refs and the findings into items. A note that can't be applied is still kept, with
-`unapplied`, and the branches it names that pass the rules needing no state are kept as quarantine refs, so a session
-never runs twice because applying its note failed. A run directory that can't be removed is logged and left, and the
-next run of that session takes a new name. A runs/ that is a link is used and never emptied, since its target may hold
-files the loop never made (R1-81).
+clones' auto-improve/* branches are staged, and the note is applied through loop/review.py, which turns the branches it
+keeps into quarantine refs and the findings into items. A note that can't be applied is still kept, with `unapplied`, so
+a session never runs twice because applying its note failed; it keeps no branch. The log names each branch that wasn't
+kept. A run directory that can't be removed is logged and left, and the next run of that session takes a new name. A
+runs/ that is a link is used and never emptied, since its target may hold files the loop never made (R1-81).
 """
 
 from datetime import datetime, timezone
@@ -254,7 +253,7 @@ def build_input(fixed: dict, commits: list[dict], notes: list[dict], document: d
     fresh = sorted((entry for entry in commits if entry["sha"] not in covered), key=lambda entry: -entry["at"])
     lists = {
         "commits": [{name: entry[name] for name in ("sha", "repo", "by", "subject")} for entry in fresh],
-        "open_items": open_items(document, keys),
+        "open_items": open_items(document, keys, fixed["session_id"]),
         "reasons": reasons(document, keys),
     }
     data = {**fixed, "since": since_of(kept), "left_out": {}}
@@ -279,21 +278,29 @@ def moment(text: object) -> float:
     return stamp.timestamp() if stamp else 0.0
 
 
-def open_items(document: dict, keys: list[str]) -> list[dict]:
-    items = [item for item in configured_items(document, keys) if loop_state.is_listed(item)]
-    items.sort(key=lambda item: (-moment(item.get("updated")), -item["id"]))
+def shown_items(document: dict, keys: list[str]) -> list[dict]:
+    """The listed and the dismissed items of the configured repos."""
+    return [item for item in configured_items(document, keys) if loop_state.is_listed(item)
+            or item.get("state") == "dismissed"]
+
+
+def open_items(document: dict, keys: list[str], session_id: str) -> list[dict]:
+    """The input's items (C1): the listed ones, then the dismissed ones, each group by latest `updated`, then higher
+    id, with whether a fix is due for the session under review."""
+    items = sorted(shown_items(document, keys),
+                   key=lambda item: (item["state"] == "dismissed", -moment(item.get("updated")), -item["id"]))
     return [{"id": item["id"], "repo": item["repo"], "source": str(item.get("source") or "")[:200],
-             "cause": (str(item.get("summary") or "").splitlines() or [""])[0][:200]} for item in items]
+             "cause": (str(item.get("summary") or "").splitlines() or [""])[0][:200],
+             "fix_due": loop_state.fix_due(item, session_id)} for item in items]
 
 
 def reasons(document: dict, keys: list[str]) -> list[dict]:
     """The replies of the listed and dismissed items of the configured repos, latest first."""
     found = []
-    for item in configured_items(document, keys):
-        if loop_state.is_listed(item) or item.get("state") == "dismissed":
-            for reply in item.get("replies") or []:
-                if isinstance(reply, dict):
-                    found.append((moment(reply.get("at")), item["id"], reply))
+    for item in shown_items(document, keys):
+        for reply in item.get("replies") or []:
+            if isinstance(reply, dict):
+                found.append((moment(reply.get("at")), item["id"], reply))
     found.sort(key=lambda entry: entry[:2], reverse=True)
     return [{"id": number, "via": reply.get("via"), "text": str(reply.get("text") or "")[:300]}
             for _, number, reply in found]
@@ -462,30 +469,27 @@ def bwrap_problem() -> str | None:
 
 
 def apply_review(state: Path, note: dict, workspace: Workspace, session: review.SessionInfo, run_id: str) -> list[int]:
-    """Stage the clones' branches, apply the note to the items and refs, delete the staging refs again and return the
-    ids of the items the note created or joined.
-
-    When applying fails for any reason, each branch the note names that passes the rules needing no state is kept as a
-    quarantine ref (R1-29) before the failure is raised again."""
+    """Stage the clones' branches, apply the note to the items and refs, and return the ids of the items the note
+    created or joined. However this ends, it logs each branch that wasn't kept and then deletes the staging refs. A note
+    that can't be applied keeps no branch."""
     pairs = list(zip(workspace.user_repos, workspace.clones))
     try:
         staged = review.stage_branches(state, pairs, run_id, note)
         return review.apply_note(state, note, session, staged)
-    except Exception:  # noqa: BLE001 - whatever failed, the branches are saved, and the note is kept by its caller.
-        keep_unapplied_fixes(state, note, workspace, run_id)
-        raise
     finally:
+        log_unkept_branches(state, workspace.user_repos, run_id)
         review.delete_staging(workspace.user_repos, run_id)
 
 
-def keep_unapplied_fixes(state: Path, note: dict, workspace: Workspace, run_id: str) -> None:
-    """Quarantine what a note that couldn't be applied named, from whatever the run staged. It depends on no state file
-    and the configuration the run started with, and never raises: a failure here is logged."""
+def log_unkept_branches(state: Path, repos: list[Repo], run_id: str) -> None:
+    """Name in logs/worker.log each branch that wasn't kept; its commit stays in the user's checkout until git prunes
+    it. A log that can't be written is all there is to lose: it must not keep the staging refs, nor fail a note that
+    was applied."""
     try:
-        staged = review.staged_branches(workspace.user_repos, run_id)
-        review.quarantine_unapplied(state, note, workspace.user_repos, staged)
-    except Exception:  # noqa: BLE001 - this is the last resort; nothing may escape it.
-        log_error(state)
+        for branch, key, sha in review.unkept_branches(repos, run_id):
+            log_line(state, f"{branch} of {key} wasn't kept (commit {sha})")
+    except OSError:
+        pass
 
 
 # Run directories
