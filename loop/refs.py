@@ -215,7 +215,7 @@ def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str, stag
         return f"git rev-parse failed: {error}"
     common_dir, _, base = read.stdout.strip().partition("\n")
     if read.returncode != 0 or not base:
-        return f"git rev-parse failed: {read.stderr.strip() or 'the default branch is gone'}"
+        return f"git rev-parse failed: {common.failure_text(read.stderr) or 'the default branch is gone'}"
 
     directory = Path(tempfile.mkdtemp(prefix="import-", dir=common.state_dir() / "runs"))
     try:

@@ -482,10 +482,14 @@ class ReconciliationTests(ItemsTestCase):
         self.assertItem(self.item(numbers[kept]), state="approved", reason="held", approval=approval)
 
     def test_given_a_blocked_change_when_its_ref_moves_to_a_clean_commit_then_it_waits_as_changed(self):
-        # Given
-        self.prepared_branch(files=CI_CHANGE)
+        # Given a clean commit in place of the blocked one, not on top of it: the check reads every commit of the fix
+        # (H8 of Release 4.2).
+        blocked = self.prepared_branch(files=CI_CHANGE)
         self.assertItem(self.only_listed_item(), state="blocked")
-        fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, dict.fromkeys(CI_CHANGE) | SKILL_CHANGE)
+        fixtures.git(self.sandbox, self.clone, "branch", "-q", "-D", BRANCH)
+        clean = self.prepared_branch()
+        self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, BRANCH): clean})
+        self.assertNotIn(blocked, fixtures.git(self.sandbox, self.repo, "rev-list", clean).split())
 
         # When / Then
         self.assertItem(self.only_listed_item(), state="waiting", reason="commit-changed", protected=False)

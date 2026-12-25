@@ -219,7 +219,8 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
     result = common.git(repo_path, *common.inspection_arguments("diff", "--no-color", "--text",
                                                                 f"{base}...{change['head']}"))
     if result.returncode != 0:
-        return [loop_state.sanitize(f"the change can't be read: {result.stderr.strip() or 'git diff failed'}")]
+        problem = common.failure_text(result.stderr) or "git diff failed"
+        return [loop_state.sanitize(f"the change can't be read: {problem}")]
     return ["diff:", loop_state.visible(result.stdout).rstrip()]
 
 

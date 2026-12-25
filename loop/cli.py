@@ -139,15 +139,17 @@ marketplace checkout is on main with nothing uncommitted or unpushed. It first
 settles branches an earlier ship published, each on the path it was pushed on.
 
 Changes you merge yourself:
-  Only a fix of the allowed kinds merges by itself: edited text under a few
-  folders, a version bump and new tests. For any other fix, ship opens the
-  pull request, prints its URL and leaves the merge to you. A fix of the
-  allowed kinds still waits when it edits the loop's setup skill or a text
-  file that the plugin manifest registers for hooks, MCP or LSP or as an
-  agent, edits a file that has a letter-case twin, or removes a deny line.
-  The guide's "Changes you merge yourself" section has the table of
-  allowed kinds. After you merge a fix, run `improve ship` again to update
-  the marketplace and clean up.
+  On GitHub with gh signed in, ship opens the pull request. Only a fix of
+  the allowed kinds merges by itself: edited text under a few folders, a
+  version bump and new tests. For any other fix, ship prints the pull
+  request's URL and leaves the merge to you. A fix of the allowed kinds
+  still waits when it edits the loop's setup skill or a text file that the
+  plugin manifest registers for hooks, MCP or LSP or as an agent, edits a
+  file that has a letter-case twin, or removes a deny line. The guide's
+  "Changes you merge yourself" section has the table of allowed kinds.
+  After you merge a fix, run `improve ship` again to update the marketplace
+  and clean up. Without gh or off GitHub, ship merges nothing: it pushes the
+  branch and you merge it.
 
 Exit codes:
   0  Each branch was pushed, merged or left for you to merge, or none was ready.

@@ -2891,15 +2891,19 @@ CI_BLOCK_PREFIX = "blocked: changes CI or git configuration"
 
 
 class CiConfigBlockTests(unittest.TestCase):
-    """A78: privacy.ci_block_reason(changed: list[tuple[str, str]]) -> str | None, the listing status
-    `blocked: changes CI or git configuration (<path>)` since H8 of Release 4.2, or None."""
+    """A78: privacy.ci_path(changed: list[tuple[str, str]]) -> str | None, the first path that blocks the branch, and
+    privacy.ci_block_message(path), its listing status since H8 of Release 4.2."""
 
     def setUp(self):
         isolated_environment(self, make_temp_dir(self))
 
-    def reason(self, name_status):
+    def blocking_path(self, name_status):
         privacy = load("privacy")
-        return privacy.ci_block_reason(privacy.parse_name_status_z(name_status_z(*name_status.split("\n"))))
+        return privacy.ci_path(privacy.parse_name_status_z(name_status_z(*name_status.split("\n"))))
+
+    def test_given_a_blocking_path_when_reported_then_the_status_names_it(self):
+        self.assertEqual(load("privacy").ci_block_message(".github/workflows/ci.yml"),
+                         f"{CI_BLOCK_PREFIX} (.github/workflows/ci.yml)")
 
     def test_given_a_change_under_github_when_checked_then_the_branch_is_blocked_naming_the_path(self):
         cases = {
@@ -2911,14 +2915,14 @@ class CiConfigBlockTests(unittest.TestCase):
         for name, (name_status, path) in cases.items():
             with self.subTest(case=name):
                 # When
-                result = self.reason("M\tREADME.md\n" + name_status)
+                result = self.blocking_path("M\tREADME.md\n" + name_status)
 
                 # Then
-                self.assertEqual(result, f"{CI_BLOCK_PREFIX} ({path})")
+                self.assertEqual(result, path)
 
     def test_given_changes_outside_github_when_checked_then_nothing_is_blocked(self):
         # When
-        result = self.reason("M\tdocs/github.md\nA\tdocs/workflows/ci.yml\nM\tREADME.md")
+        result = self.blocking_path("M\tdocs/github.md\nA\tdocs/workflows/ci.yml\nM\tREADME.md")
 
         # Then
         self.assertIsNone(result)
@@ -2933,12 +2937,12 @@ class CiConfigBlockTests(unittest.TestCase):
         }
         for name, name_status in cases.items():
             with self.subTest(case=name):
-                self.assertEqual(self.reason("M\tREADME.md\n" + name_status), f"{CI_BLOCK_PREFIX} (.github)")
+                self.assertEqual(self.blocking_path("M\tREADME.md\n" + name_status), ".github")
 
     def test_given_a_path_that_only_resembles_the_root_github_directory_when_checked_then_nothing_is_blocked(self):
         for path in (".githubx/file", ".githubx", "docs/.github/x", "docs/.github"):
             with self.subTest(path=path):
-                self.assertIsNone(self.reason(f"A\t{path}"))
+                self.assertIsNone(self.blocking_path(f"A\t{path}"))
 
 
 class CiConfigBlockUseTests(unittest.TestCase):

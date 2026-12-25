@@ -1007,18 +1007,15 @@ class CiPathTests(AllowlistTestCase):
                 check = self.check({}, {path: PLAIN})
                 self.assertEqual((check.status, check.detail), ("outside-allowlist", waits(f"adds {path}")))
 
-    def test_given_each_path_when_ship_asks_then_it_is_refused_exactly_where_the_check_blocks(self):
-        """Ship and the listing ask through two functions of `privacy`."""
+    def test_given_each_path_among_the_changed_ones_when_asked_then_exactly_the_blocked_ones_are_returned(self):
+        """privacy.ci_path(changed), which ship and the listing both ask."""
         privacy = load("privacy")
         for path in self.BLOCKED:
             with self.subTest(path=path):
-                reason = privacy.ci_block_reason([("M", "README.md"), ("M", path)])
-                self.assertIsNotNone(reason)
-                self.assertTrue(reason.startswith("blocked: "), reason)
-                self.assertIn(path, reason)
+                self.assertEqual(privacy.ci_path([("M", "README.md"), ("M", path)]), path)
         for path in self.NEAR_MISSES:
             with self.subTest(path=path):
-                self.assertIsNone(privacy.ci_block_reason([("A", path)]))
+                self.assertIsNone(privacy.ci_path([("A", path)]))
 
 
 class CheckRulesTests(unittest.TestCase):

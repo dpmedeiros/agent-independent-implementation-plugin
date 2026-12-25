@@ -252,14 +252,10 @@ def configures_ci_or_git(path: str) -> bool:
             or folded(path).rsplit("/", 1)[-1] == GIT_CONFIGURATION_FILE)
 
 
-def ci_block_reason(changed: list[tuple[str, str]]) -> str | None:
-    """Return the `blocked: ...` listing status when any changed path configures CI or git, else None.
-
-    These files block shipping rather than needing a manual merge: a pushed branch runs its host's CI with the
-    project's secrets before any merge.
-    """
-    path = ci_path(changed)
-    return f"blocked: changes CI or git configuration ({path})" if path else None
+def ci_block_message(path: str) -> str:
+    """Return the `blocked: ...` listing status for a path that configures CI or git. These files block shipping rather
+    than needing a manual merge: a pushed branch runs its host's CI with the project's secrets before any merge."""
+    return f"blocked: changes CI or git configuration ({path})"
 
 
 def touches_loop_files(changed: list[tuple[str, str]]) -> bool:

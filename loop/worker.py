@@ -239,7 +239,7 @@ def create_clone(repo: Path, clone: Path, environment: dict) -> str | None:
         except subprocess.TimeoutExpired:
             return f"git {name} ran out of time after {seconds_text(CLONE_SECONDS)}"
         if result.returncode != 0:
-            return f"git {name} failed: {first_line(result.stderr, f'exit {result.returncode}')}"
+            return f"git {name} failed: {first_line(common.failure_text(result.stderr), f'exit {result.returncode}')}"
     return None
 
 

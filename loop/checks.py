@@ -165,8 +165,8 @@ def run_step(repo: Path, *arguments: str, failure: str, env: dict | None = None)
 
 
 def problem_text(result: subprocess.CompletedProcess) -> str:
-    """Return what a failed command said, as text with each URL cut to its host and path (H10)."""
-    return common.cut_urls((result.stderr or result.stdout).strip())
+    """Return what a failed command said, as a message holds it (H10)."""
+    return common.failure_text(result.stderr or result.stdout)
 
 
 # Privacy scan and manual-merge rules
@@ -221,10 +221,20 @@ def raw_commits(checkout: Path, shas: list[str]) -> list[tuple[str, bytes]]:
 def changed_paths(checkout: Path, shas: list[str]) -> list[str]:
     """Return the paths each commit changes, as git stores them: unquoted, one per NUL, each side of a rename on its
     own, and a merge's changes against every parent."""
+    return tree_paths(checkout, shas, "-m")
+
+
+def combined_paths(checkout: Path, shas: list[str]) -> list[str]:
+    """Return the paths each commit changes like changed_paths, but for a merge commit only the paths that differ from
+    every parent."""
+    return tree_paths(checkout, shas, "-c")
+
+
+def tree_paths(checkout: Path, shas: list[str], merge_option: str) -> list[str]:
     if not shas:
         return []
     result = inspect_git(
-        checkout, *common.inspection_options("diff-tree", "--stdin", "-r", "-m", "--root", "--no-renames",
+        checkout, *common.inspection_options("diff-tree", "--stdin", "-r", merge_option, "--root", "--no-renames",
                                              "--no-commit-id", "--name-only", "-z"),
         stdin="".join(f"{sha}\n" for sha in shas).encode())
     if result.returncode != 0:
@@ -255,16 +265,30 @@ def changed_files(checkout: Path, base: str, head: str) -> list[tuple[str, str]]
         raise ShipFailure(f"{failure}: {error}") from error
 
 
-def require_no_ci_changes(checkout: Path, head: str) -> None:
-    """Raise ShipFailure with the `blocked: ...` status when the change from the default branch to head touches what
-    configures CI or git (H8).
+def configuring_path(checkout: Path, default: str, head: str, changed: list[tuple[str, str]]) -> str | None:
+    """Return the first path that configures CI or git (H8): in `changed`, the whole change of the fix, or in any one
+    of its commits over the default branch `default`. A merge commit adds only the paths that differ from every
+    parent, so merging a newer default branch whose CI changed adds none. A file that a later commit undoes counts."""
+    return privacy.ci_path(changed) or privacy.ci_path([("", path) for path in commit_paths(checkout, default, head)])
 
-    A pushed branch runs its host's CI with the project's secrets, so this check must come before any push.
+
+def commit_paths(checkout: Path, default: str, head: str) -> list[str]:
+    """Return the paths that each commit of head over the default branch `default` changes."""
+    commits = inspect_step(checkout, "rev-list", f"{default}..{head}", failure=UNREADABLE_BRANCH)
+    return combined_paths(checkout, commits.split())
+
+
+def require_no_ci_changes(checkout: Path, head: str) -> None:
+    """Raise ShipFailure with the `blocked: ...` status when the change from the default branch to head, or one commit
+    of it, touches what configures CI or git (H8).
+
+    A pushed branch runs its host's CI with the project's secrets, so this check must come before any checkout or push.
     """
-    base = inspect_step(checkout, "merge-base", base_of(checkout), head, failure="could not find the merge base")
-    status = privacy.ci_block_reason(changed_files(checkout, base, head))
-    if status:
-        raise ShipFailure(status)
+    default = base_of(checkout)
+    base = inspect_step(checkout, "merge-base", default, head, failure="could not find the merge base")
+    path = configuring_path(checkout, default, head, changed_files(checkout, base, head))
+    if path:
+        raise ShipFailure(privacy.ci_block_message(path))
 
 
 def merge_reason(checkout: Path, head: str) -> str | None:
@@ -965,9 +989,10 @@ def evaluate_within(repo: Path, branch: str, head: str) -> Check:
     hits = privacy_hits(repo, branch, head)
     if hits:
         return Check(head, "privacy", ", ".join(hits), None)
-    base = inspect_step(repo, "merge-base", base_of(repo), head, failure="could not find the merge base")
+    default = base_of(repo)
+    base = inspect_step(repo, "merge-base", default, head, failure="could not find the merge base")
     changed = changed_files(repo, base, head)
-    path = privacy.ci_path(changed)
+    path = configuring_path(repo, default, head, changed)
     if path:
         return Check(head, "ci-config", path, None)
     status, reason = merge_status(repo, base, head, changed)

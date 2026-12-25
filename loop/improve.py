@@ -650,10 +650,11 @@ def prepare_branch(repo: Path, branch: str, quarantined: str) -> str:
 
 def change_is_left(checkout: Path, base: str, imported: str) -> bool:
     """Tell whether the rebased branch still holds a change that is more than the manifests' `version` values, unless
-    the imported fix is itself only that: a fix that only bumps the version is an allowed kind (O8). The branch equals
-    the base when the default branch has the fix, as when it was cherry-picked there (H5). Nothing is committed here."""
-    left = inspect_step(checkout, "rev-list", "--count", f"{base}..HEAD", failure="could not read the rebased branch")
-    if left == "0":
+    the imported fix is itself only that: a fix that only bumps the version is an allowed kind (O8). None is left when
+    the branch has the same files as the base, however many commits it holds, as when the fix was cherry-picked onto
+    the default branch (H5). Nothing is committed here."""
+    trees = inspect_step(checkout, "rev-parse", f"{base}^{{tree}}", "HEAD^{tree}", failure="could not read the branch")
+    if len(set(trees.split())) == 1:
         return False
     if not only_versions_differ(checkout, base, "HEAD"):
         return True
@@ -695,7 +696,8 @@ def prepare_commit(repo: Path, branch: str, quarantined: str) -> tuple[str, str]
 
 
 def require_pushable(repo: Path, branch: str, prepared: str) -> None:
-    """Scan the prepared commit and stop for a dismissal: the last steps before the commit is recorded and pushed."""
+    """Scan the commit for private text and for CI and git configuration, then stop for a dismissal: the last steps
+    before a commit is pushed, the first time or again."""
     require_private_text_free(repo, branch, prepared)
     require_no_ci_changes(repo, prepared)
     shiplog.stop_if_dismissed(repo, branch)
@@ -978,7 +980,7 @@ def clean_up(repo: Path, branch: str) -> str | None:
     if common.git_output(repo, "rev-parse", "--verify", "--quiet", quarantined) is not None:
         deleted = common.git(repo, "update-ref", "-d", quarantined)
         if deleted.returncode != 0:
-            return f"could not delete {quarantined}: {deleted.stderr.strip()}"
+            return f"could not delete {quarantined}: {problem_text(deleted)}"
     forget_published(repo, branch)
     return None
 
@@ -1158,9 +1160,9 @@ def ship_published(repo: Path, branch: str, marketplace: Path) -> Outcome:
 def settle_pushed(repo: Path, branch: str, marketplace: Path, entry: dict) -> Outcome:
     """Settle an entry of the push path, after a fetch (H4). One that isn't pending ends as H3 says. A pending one,
     whose push may have reached an origin, is dropped when its item was dismissed or its ref is gone, and ships the
-    ref's tip as ready when the ref moved or the recorded commit is missing. Otherwise the recorded commit is scanned
-    again and pushed again, without force: that changes nothing where the branch is at the commit, makes it where it is
-    missing, and is refused where another commit is there."""
+    ref's tip as ready when the ref moved or the recorded commit is missing. Otherwise the recorded commit passes the
+    last steps before a push again (`require_pushable`) and is pushed again, without force: that changes nothing where
+    the branch is at the commit, makes it where it is missing, and is refused where another commit is there."""
     run_step(repo, "fetch", "--quiet", "--no-recurse-submodules", "origin", failure="git fetch origin failed")
     if not entry.get("pending"):
         return finish_pushed(repo, branch, None)
@@ -1173,7 +1175,7 @@ def settle_pushed(repo: Path, branch: str, marketplace: Path, entry: dict) -> Ou
         return ship_ready(repo, branch, marketplace)
 
     pushed = entry["pushed_sha"]
-    require_private_text_free(repo, branch, pushed)
+    require_pushable(repo, branch, pushed)
     reply = push_branch(repo, branch, pushed)
     record_published(repo, branch, pushed, entry.get("imported_sha"), push_only=True)
     return finish_pushed(repo, branch, reply)

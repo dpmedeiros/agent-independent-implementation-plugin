@@ -32,7 +32,12 @@ FALLBACK_BASE = f"{ORIGIN_REFS}main"
 NO_DEFAULT_BRANCH = "can't tell the default branch; run git remote set-head origin --auto"
 SCP_URL = re.compile(r"[^@/\s]+@([^:/\s]+):(.+)")
 URL_SCHEMES = {"http", "https", "ssh", "git"}
-URL_IN_TEXT = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://[^\s'\"<>]+")
+# A scheme is short, so each start of the scan ends within SCHEME_LENGTH characters; a URL ends at white space only, so
+# a quote in its user part or its query is cut with it.
+SCHEME_LENGTH = 32
+URL_IN_TEXT = re.compile(rf"[A-Za-z][A-Za-z0-9+.-]{{0,{SCHEME_LENGTH - 1}}}://\S+")
+# The most characters of a failed command's text that a message holds.
+FAILURE_TEXT_LIMIT = 2000
 SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 CONTROL_CHARACTER = re.compile("[\x00-\x1f\x7f]")
 PRIVATE_DIRECTORY_MODE = 0o700
@@ -207,6 +212,12 @@ def normalize_repo_url(url: str) -> str | None:
     if len(segments) != 2 or not all(segments):
         return None
     return f"github.com/{segments[0]}/{segments[1]}"
+
+
+def failure_text(text: str) -> str:
+    """Return what a failed command said, as a message holds it: each URL of the whole text cut to its host and path
+    first, then the first FAILURE_TEXT_LIMIT characters (H10)."""
+    return cut_urls(text.strip())[:FAILURE_TEXT_LIMIT]
 
 
 def cut_urls(text: str) -> str:
