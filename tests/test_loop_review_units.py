@@ -424,6 +424,10 @@ class StagingCommandTests(unittest.TestCase):
     # The words of the command of each step that follows the first read, to make it fail or hang.
     STEPS = {"init": ["init"], "update-ref": ["update-ref", "refs/base"], "fetch": ["fetch"],
              "rev-parse": ["rev-parse", "refs/import"]}
+    # What a failed step returns: a fixed text, never git's, and for the last read, which prints no status of its own, a
+    # text about the fetch.
+    FIXED_TEXTS = {"init": "git init failed (exit 128)", "update-ref": "git update-ref failed (exit 128)",
+                   "fetch": "git fetch failed (exit 128)", "rev-parse": "the fetch left no branch"}
 
     def setUp(self):
         self.root = make_temp_dir(self)
@@ -551,16 +555,19 @@ class StagingCommandTests(unittest.TestCase):
         # When
         self.stage(**user)
 
-        # Then every command of the import has the import's environment and its own object directory, and none of the
-        # variables that locate a repo, which the checkout's read drops too
+        # Then every command of the import has the import's environment, the checkout's object directory and shallow
+        # file, whatever the user set, and none of the other variables that locate a repo, which the checkout's read
+        # drops too
         calls = self.calls()
         self.assertEqual(len(self.in_import(calls)), 4)
-        objects = str(self.user / ".git" / "objects")
-        others = [name for name in common.LOCATING_VARIABLES if name != "GIT_OBJECT_DIRECTORY"]
+        objects, shallow = str(self.user / ".git" / "objects"), str(self.user / ".git" / "shallow")
+        own = ("GIT_OBJECT_DIRECTORY", "GIT_SHALLOW_FILE")
+        others = [name for name in common.LOCATING_VARIABLES if name not in own]
         for call in self.in_import(calls):
             with self.subTest(call.command):
                 self.assertEqual({name: call.env.get(name) for name in import_environment}, import_environment)
                 self.assertEqual(call.env.get("GIT_OBJECT_DIRECTORY"), objects)
+                self.assertEqual(call.env.get("GIT_SHALLOW_FILE"), shallow)
                 self.assertEqual([name for name in others if name in call.env], [])
         self.assertEqual([name for name in common.LOCATING_VARIABLES if name in self.in_checkout(calls)[0].env], [])
 
@@ -578,10 +585,9 @@ class StagingCommandTests(unittest.TestCase):
                 # When
                 problem = self.stage({"words": words, "fail": "boom"})
 
-                # Then git's message is returned, but for the last read's, which has none when the ref is missing.
-                self.assertTrue(problem)
-                if step != "rev-parse":
-                    self.assertEqual(problem, "boom")
+                # Then the fixed text is returned, and none of git's
+                self.assertEqual(problem, self.FIXED_TEXTS[step])
+                self.assertNotIn("boom", problem)
                 self.assertIsNone(self.staged_tip())
                 self.assertEqual([call.command for call in self.in_checkout(self.calls())], ["rev-parse"])
                 self.assertNoImportDirectory()

@@ -582,6 +582,85 @@ class StagingFetchTests(UnusualCheckoutBase):
                 self.assertTrue(self.lacks_the_blob())
                 self.assertFixtureWouldContactTheRemote()
 
+    # The checkout's origin/main moves while the agent works: three commits fetched at depth 1, or a force push.
+    MOVES = ("depth fetch", "force push")
+    # What the agent's clone links to: a credential file its sandbox denies. Its text is invented.
+    CREDENTIALS = "https://tester:ghp_invented0text0for0the0test@example.invalid\n"
+    LINKED_FILES = {"shallow": "shallow", "alternates": "objects/info/alternates"}
+
+    def move_main_of(self, checkout, move):
+        """Move the checkout's origin/main the way the user's own fetch would, and return its new sha."""
+        if move == "depth fetch":
+            for number in range(3):
+                fixtures.push_upstream_commit(self.sandbox, "api", {"README.md": f"moved {number}\n"})
+            self.git(checkout, "fetch", "-q", "--depth", "1", "origin")
+        else:
+            rewriter = self.sandbox.root / "rewriter"
+            self.git(self.sandbox.root, "clone", "-q", fixtures.ssh_url("api"), str(rewriter))
+            self.git(rewriter, "reset", "-q", "--hard", "HEAD~1")
+            fixtures.write_files(rewriter, {"README.md": "rewritten\n"})
+            fixtures.commit_all(self.sandbox, rewriter, "Rewritten")
+            self.git(rewriter, "push", "-q", "--force", "origin", "HEAD:main")
+            self.git(checkout, "fetch", "-q", "origin")
+        return self.ref(checkout, f"{ORIGIN_REFS}main")
+
+    def shallow_file_of(self, checkout):
+        return Path(self.git(checkout, "rev-parse", "--path-format=absolute", "--git-path", "shallow")).read_bytes()
+
+    def test_given_a_shallow_checkout_whose_main_moves_during_the_review_when_a_fix_is_staged_then_it_is_staged(self):
+        for move in self.MOVES:
+            with self.in_new_world(move):
+                # Given a depth-1 checkout, a session reviewed in it, and an agent that has made its fix
+                fixtures.push_upstream_commit(self.sandbox, "api", {"README.md": "second\n"})
+                self.api = shallow = self.clone_with("api", "--depth", "1")
+                self.configure(shallow)
+                transcript = self.session_with_work(repo=shallow)
+                branch = self.agent_makes_a_fix(transcript)
+                process, release = self.start_gated(IMPROVE, "review", on=transcript)
+
+                # When origin/main moves past the clone's boundary before the fix is imported
+                moved = self.move_main_of(shallow, move)
+                boundary = self.shallow_file_of(shallow)
+                release()
+                result = self.finish(process)
+
+                # Then the fix is staged, and the review left the shallow file, origin/main and the user's fetch alone
+                self.assertSucceeded(result)
+                self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
+                self.assertFixStaged(shallow, branch)
+                self.assertEqual(self.shallow_file_of(shallow), boundary)
+                self.assertEqual(self.ref(shallow, f"{ORIGIN_REFS}main"), moved)
+
+    def state_files_holding(self, text):
+        """The files under the state directory whose bytes hold this text. A link is not followed: the clone's own."""
+        return [path for path in self.sandbox.state.rglob("*")
+                if path.is_file() and not path.is_symlink() and text.encode() in path.read_bytes()]
+
+    def test_given_a_clone_file_linked_outside_when_the_fetch_fails_then_the_files_text_is_in_no_state_file(self):
+        for name, path in self.LINKED_FILES.items():
+            with self.in_new_world(name):
+                # Given an agent that made its fix and then linked one of its clone's git files to a credential file
+                credentials = self.sandbox.home / ".git-credentials"
+                credentials.write_text(self.CREDENTIALS, encoding="utf-8")
+                transcript = self.session_with_work()
+                branch = self.agent_makes_a_fix(transcript)
+                link = {"on": transcript.session_id, "path": path, "target": str(credentials)}
+                if name == "alternates":
+                    link["without_branch"] = branch
+
+                # When
+                result = self.review(STUB_CLAUDE_LINK=json.dumps(link))
+
+                # Then nothing is staged, and the log says which step failed and how, in git's place
+                self.assertSucceeded(result)
+                self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
+                self.assertIsNone(self.ref(self.api, fixtures.quarantine_ref("api", branch)))
+                self.assertIn(f"could not import {branch} into {self.api}: git fetch failed (exit 128)",
+                              self.worker_log())
+
+                # And no file under the state directory holds the credential file's text
+                self.assertEqual(self.state_files_holding("ghp_invented0text0for0the0test"), [])
+
 
 class MissingBlobTests(UnusualCheckoutBase):
     """A30: the checks fetch no object that a partial checkout lacks (R3-20)."""

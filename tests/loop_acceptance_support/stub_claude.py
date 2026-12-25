@@ -41,6 +41,9 @@ It prints a marker to stdout and to stderr. Optional behavior, all from the envi
   keeps every inherited descriptor and sleeps for a minute; write its pid to this file.
 - STUB_CLAUDE_FIFO: a JSON object {"on": <session id>, "path": <path under .git>}. After its commits, the stub puts
   a FIFO with no writer in place of that file of the first clone.
+- STUB_CLAUDE_LINK: a JSON object {"on": <session id>, "path": <path under .git>, "target": <path>} and optionally
+  "without_branch": <branch>. After its commits, the stub deletes that branch of the first clone, if named, and then
+  makes that file of the clone a symlink to the target, as an agent could to a file its sandbox denies.
 - STUB_CLAUDE_TRANSCRIPT=1: write a transcript of the run itself, as Claude Code does, under `projects/` of the
   Claude directory, with the run directory as its first `cwd` and the first of `user_repos` as its second. Its path is
   added as a line to `<STUB_CLAUDE_RECORD>.transcripts`.
@@ -246,6 +249,19 @@ def block_file_if_requested(data):
         os.mkfifo(path)
 
 
+def link_file_if_requested(data):
+    request = json.loads(os.environ.get("STUB_CLAUDE_LINK", "null"))
+    if not request or request["on"] != data.get("session_id"):
+        return
+    clone = Path(data["repos"][0])
+    if request.get("without_branch"):
+        git(clone, "update-ref", "-d", f"refs/heads/{request['without_branch']}")
+    path = clone / ".git" / request["path"]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.unlink(missing_ok=True)
+    path.symlink_to(request["target"])
+
+
 def write_own_transcript(data):
     if os.environ.get("STUB_CLAUDE_TRANSCRIPT") != "1":
         return
@@ -312,6 +328,7 @@ write_note(review_input)
 write_unusual_note(review_input)
 commit_if_requested(review_input)
 block_file_if_requested(review_input)
+link_file_if_requested(review_input)
 write_own_transcript(review_input)
 leave_background_child()
 leave_escaped_child()
