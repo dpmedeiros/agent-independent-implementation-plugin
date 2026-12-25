@@ -41,8 +41,10 @@ built on its branch but not published. Revision 10 is not an approval either. It
 traced most of 3a's review findings to three choices: keeping the queue, fetching before a review, and passing the input
 as an argument. Revision 10 drops all three. The coordinator made its choices under the maintainer's direction of
 2026-12-24; they are delegated choices, not the maintainer's approval, and they change none of D1 to D17, O1 to O13 or
-the 7.8 rule. The probes of [Probes for Release 3](#probes-for-release-3) ran on 2026-12-24 and passed. Its first design
-review required changes, which are applied.
+the 7.8 rule. Its first design review required changes, which are applied. This file is revision 10 with the
+corrections made while Release 3 was built and reviewed, such as R3-11's staging fetch, so it describes Release 3 as
+version 0.5.0, built on main at 0.4.7. The probes of [Probes for Release 3](#probes-for-release-3) ran on 2026-12-24,
+and each entry gives its result.
 
 This file is `docs/design/improvement-loop-redesign.md` in the `independent-implementation` plugin repository.
 Relative links in it start from `docs/design/`. It is written for a new session that has this repository and
@@ -94,7 +96,7 @@ Terms used throughout:
 
 | Stage | What may happen |
 | --- | --- |
-| Now (revision 7 approved 2026-12-23; revision 8 records Release 2's choices; revision 10 proposes Release 3) | Release 1 is merged (4571632). [Release 1.1](#release-11-changes-that-merge-by-themselves) is merged (27e3077, pull request 74) as version 0.3.3; its security review passed in round 1, the focused review of the changes made from its notes passed on 8074664, and on 2026-12-24 the maintainer accepted the two risks it added to [12](#12-security). [Release 2](#release-2-session-selection-read-only) is merged (b5ebdc7, pull request 73) as version 0.4.0. Release 3 follows it. The prototype gate ([10.6](#106-prototype-gate)) may run in parallel; it is throwaway code and ships nothing. |
+| Now (revision 7 approved 2026-12-23; revision 8 records Release 2's choices; revision 10, with its corrections, describes Release 3) | Release 1 is merged (4571632). [Release 1.1](#release-11-changes-that-merge-by-themselves) is merged (27e3077, pull request 74) as version 0.3.3; its security review passed in round 1, the focused review of the changes made from its notes passed on 8074664, and on 2026-12-24 the maintainer accepted the two risks it added to [12](#12-security). [Release 2](#release-2-session-selection-read-only) is merged (b5ebdc7, pull request 73) as version 0.4.0. [Release 3](#release-3-reviews-by-the-timer-and-by-hand) is version 0.5.0, built on main at 0.4.7, and Release 4 follows it. The prototype gate ([10.6](#106-prototype-gate)) may run in parallel; it is throwaway code and ships nothing. |
 | Before each release | Its "verify first" items pass. |
 | Release 8 (the mod) | Starts only after the prototype gate passes, or after the maintainer accepts the fallback for each failed check. |
 
@@ -174,8 +176,8 @@ Paid model calls (`claude plugin eval`, `python3 -m evals.prompts --runtime`) ne
 [Release 1: items and state](#release-1-items-and-state) and
 [Release 1.1: changes that merge by themselves](#release-11-changes-that-merge-by-themselves) are merged (4571632;
 27e3077 as 0.3.3). [Release 2](#release-2-session-selection-read-only) is merged (b5ebdc7, pull request 73) as
-0.4.0. The next to build is [Release 3](#release-3-reviews-by-the-timer-and-by-hand), once revision 10 passes
-review. Its branch already holds revision 9's Release 3a, which [Release 3's files](#release-3s-files) changes.
+0.4.0. [Release 3](#release-3-reviews-by-the-timer-and-by-hand) is version 0.5.0, built on its branch from revision 9's
+Release 3a, as [Release 3's files](#release-3s-files) say, and on main at 0.4.7. Release 4 comes after it.
 
 ### Decisions
 
@@ -2635,10 +2637,11 @@ changes. A repo's own configuration can set `user.email`, and so decide which co
 
 ### Release 3: reviews by the timer and by hand
 
-Release 3 is one release, version 0.5.0, built on 0.4.1 (Release 2, f06fcef). It adds reviews by hand and by the
-timer, and removes 0.2.81's queue and its `SessionEnd` hook. Nothing of Release 3 has been published, so every upgrade
-starts from 0.4.1. The branch's code at 3d09547 already reviews by hand; [its files](#release-3s-files) say what this
-revision deletes, changes and adds there.
+Release 3 is one release, version 0.5.0, built on main at 0.4.7. It adds reviews by hand and by the timer, and removes
+0.2.81's queue and its `SessionEnd` hook. No earlier release holds any of it, and the loop in 0.4.2 to 0.4.7 is 0.4.1's
+(Release 2, f06fcef) but for `prompt.md`, so an upgrade from any of them is the [upgrade from 0.4.1](#upgrade-from-041).
+[Its files](#release-3s-files) say what it deletes, changes and adds on its branch, which started from revision 9's
+Release 3a.
 
 Revision 10 made this one release. Revision 9 had split it into 3a and 3b, and 3a's reviews answered more than 40
 problems with one more rule each. An independent reduction review traced most of them to three choices: keeping a
@@ -2915,22 +2918,55 @@ dry run, `review`, `review <session>` and `--auto`.
     run's staging refs. It uses neither the user's GitHub login nor their SSH agent. `github_git` arrives with
     Release 4's clones into the user's directories ([8.3](#83-git-and-network)).
   - **The staging fetch** brings a note's branches from the clone into the checkout's `refs/improvement-loop/incoming/`,
-    so it runs in the checkout, under its `.git/config`, often from the timer. Upload-pack, in the clone, ignores the
-    settings of the repo it serves that name programs (git-upload-pack(1)); the fetching side doesn't. On git 2.56.1,
-    `url.<x>.insteadOf` turned the clone's path into an `ssh://` URL, which ran the checkout's `core.sshCommand` with
-    the user's SSH agent, or an `ext::` one, which ran a named program; `core.alternateRefsCommand` and, through the
-    fetch's automatic maintenance, `gc.recentObjectsHook` ran theirs; and in a partial-clone checkout, a clone whose
-    `.git/shallow` the agent had written made the fetch download from the checkout's promisor remote over SSH. So
-    `refs.stage` runs the fetch with `refs.STAGING_ENVIRONMENT`, which is `common.BOUNDED_ENVIRONMENT` with
-    `GIT_ALLOW_PROTOCOL=file`, and with `--no-auto-maintenance` and `-c core.alternateRefsCommand=true`, besides R1-77's
-    and R3-16's settings. `GIT_NO_LAZY_FETCH=1` now covers the whole fetch, so `--upload-pack` and `refs.UPLOAD_PACK`
-    go. Probe E3 found that no program ran and no remote was reached in a full, a partial-clone and a shallow checkout,
-    and that each still staged the fix. A rewritten URL left in place loses that repo's fixes (Accepted).
-  - The clone's fetch, `refs.update_refs` and R3-19's reads need none of this. The clone's fetch runs in the clone,
-    whose configuration the loop writes, and only its upload-pack runs in the checkout; the other two open no
-    transport and run no maintenance. With every setting above in the checkout, E3 found that none of them ran a
-    program, and that a partial checkout lacking an object fails the clone with `lazy fetching disabled`. No refresh
-    remains.
+    often from the timer, and runs under no configuration the loop doesn't write. Run in the checkout, as it was, it
+    read the checkout's `.git/config`, its includes, its worktree's configuration and the user's global and system
+    files, and two review rounds each found settings there that ran a program or reached a network on git 2.56.1:
+    `url.<x>.insteadOf` sent the clone's path to `ssh://`, which ran `core.sshCommand` with the user's SSH agent, to
+    `ext::`, which ran a named program, or to `file::`, whose remote helper an `alias.remote-file` ran;
+    `core.alternateRefsCommand` and, through automatic maintenance, `gc.recentObjectsHook` ran theirs; and
+    `fetch.uriProtocols`, in the checkout or the user's global file, made git download a URL that the clone's
+    `uploadpack.blobPackfileUri` named. It also overwrote the checkout's `FETCH_HEAD`. Turning such settings off one
+    at a time failed twice, so the fetch now runs elsewhere.
+  - `refs.stage` reads `git rev-parse --path-format=absolute --git-common-dir refs/remotes/origin/main` in the checkout
+    (a read of R3-19's kind) and makes a directory with `tempfile.mkdtemp(prefix="import-")` in `<state>/runs/`, which
+    the agent's sandbox never lets it write. There it runs, through `common.git_within` with R1-60's limit, without
+    `common.LOCATING_VARIABLES` and with `refs.IMPORT_ENVIRONMENT` (`GIT_CONFIG_GLOBAL=/dev/null`,
+    `GIT_CONFIG_SYSTEM=/dev/null`, `GIT_NO_LAZY_FETCH=1`) and `GIT_OBJECT_DIRECTORY=<common dir>/objects`:
+    `git init --quiet --bare --template= .`; `git update-ref refs/base <origin/main's sha>`; `git -c
+    fetch.fsckObjects=false -c transfer.fsckObjects=false -c fetch.bundleURI= -c core.alternateRefsCommand=true -c
+    fetch.unpackLimit=1 fetch --quiet --no-tags --no-recurse-submodules --no-auto-maintenance <clone>
+    +refs/heads/auto-improve/<suffix>:refs/import`; and `git rev-parse --verify --quiet refs/import`. `refs.update_refs`
+    then writes that sha to the staging ref, and `common.remove_tree` removes the directory; one a crash leaves goes
+    with the rest of an ordinary `runs/` at the next run's start. A step that fails stages nothing and returns git's
+    message, or, for the first read, `git rev-parse failed: …`.
+  - Why each part is there. The bare repository's configuration is git's defaults and the two files are empty, so
+    nothing from the checkout or the user is read, and R1-77's and R3-16's settings stay only because those rules name
+    them. The objects go straight into the checkout's store, whose alternates git follows. `refs/base` tells the fetch
+    what the checkout has: without it, a fetch from the clone of a 100,000-commit history copied and indexed all of it
+    again (41 MB in 2.8 seconds, so a history ten times longer would use up the 300 seconds), and with it only the
+    fix's objects came, in 0.02 seconds. It also lets through the shallow boundary of a shallow checkout's clone, while
+    a tip the agent writes into its clone's `.git/shallow` still makes git refuse the branch. With no promisor remote,
+    a commit naming an object that neither side has is refused, never downloaded. `--no-auto-maintenance`: maintenance
+    there would take the checkout's objects for its own, with two refs. `core.alternateRefsCommand=true`: without it,
+    in a checkout with alternates, the fetch ran `git for-each-ref` in each alternate repository, under that
+    repository's configuration. `fetch.unpackLimit=1` keeps the objects in one pack in the existing `objects/pack/`: a
+    loose object's new directory got the loop's umask, which shuts out the group of a checkout with
+    `core.sharedRepository`. `GIT_NO_LAZY_FETCH=1` is for the clone's side: the agent can make its clone a partial
+    clone whose promisor remote runs a program, and with the variable at 0 its upload-pack ran it. `--no-tags` keeps
+    the fetch to the named branch (R1-45).
+  - The clone's side. The fetch starts only `git-upload-pack` there, which reads the clone's configuration, but git
+    restricts what that can run (git(1), SECURITY), and the fetch asks for no packfile URI, bundle URI or promisor
+    remote. A `.git` file in the clone sends the fetch to another local repository, which must then hold the named
+    branch; a FIFO reaches R1-60's limit. Probe E5 found that no setting of the two review rounds, in any of those
+    files, and none of the agent's files ran a program or reached a network, in a full, a `blob:none`, a shallow, a
+    linked-worktree and an alternates checkout; that each staged the fix and kept its `FETCH_HEAD`; and that `git fsck`
+    and `git gc` found nothing wrong afterwards. A sha256 checkout never gets this far: its clone, which `git init`
+    makes sha1, fails with `mismatched algorithms`, and the repo is left out as above.
+  - The clone's fetch, `refs.update_refs` and R3-19's reads keep their way. The clone's fetch runs in the clone, whose
+    configuration the loop writes, and only its upload-pack runs in the checkout; the other two run in the checkout
+    but open no transport and run no maintenance. With every setting above in the checkout, E3 and E5 found that none
+    of them ran a program, and E3 that a partial checkout lacking an object fails the clone with `lazy fetching
+    disabled`. No refresh remains.
 - **R3-12. The input is a file.**
   - The run writes the input to `<run dir>/input.json` with `json.dumps(data, indent=2)`, whose default ASCII escapes
     can write any string, a lone surrogate included. The prompt is `prompt.md`, a blank line and `The review's input
@@ -3037,9 +3073,10 @@ dry run, `review`, `review <session>` and `--auto`.
   - `ship` opens each branch's budget with `fetch_missing=True`, which leaves the selector's environment out, so in a
     partial clone its checks still download what they read, as its rebase does (R1-58). That is the environment `ship`'s
     checks always had, since R3-15 has already removed `LOCATING_VARIABLES` from `improve`'s own.
-  - `refs.update_refs` writes only shas the checkout has, so it doesn't change. In the same probe the staging fetch
-    reached no remote, but a clone whose `.git/shallow` the agent wrote made it download from the promisor remote, so
-    R3-11 gives the whole fetch `GIT_NO_LAZY_FETCH=1`.
+  - `refs.update_refs` writes only shas the checkout has, so it doesn't change. The staging fetch runs where no
+    promisor remote is configured, so it downloads nothing a partial checkout lacks, and it refuses a commit naming an
+    object neither side has (R3-11). The checks keep this environment for a quarantine ref that came another way, such
+    as one that 0.4's fetch, run in the partial checkout itself, accepted.
   - A limit raises `checks.TooLarge` with `git ran out of time after 30 seconds`, `the checks ran out of time after 60
     seconds`, `git printed more than 64 MiB`, `the checks read more than 128 MiB from git` or `git ran out of memory`
     (stderr holds `Out of memory`), each number from its constant.
@@ -3291,7 +3328,7 @@ terminal.` R2-18's entry goes.
 | `loop.worker` | `create_clone(repo: Path, clone: Path, environment: dict) -> str \| None`; `claude_arguments(prompt, run_dir, model, marketplace_name, claude_directory, home) -> list[str]`; `build_input(...)`, `write_input(run_dir, data) -> Path`, `build_prompt(path) -> str`; `finish_review(state, note, apply) -> dict`; `INPUT_CAPS = {"commits": 100, "open_items": 50, "reasons": 50}`; `CLONE_SECONDS = 600` |
 | `loop.review` | `apply_note(...) -> list[int]`, the ids of the items the note created or joined |
 | `loop.checks` | `inspect_git(checkout, *arguments, stdin=None)`; `budget(fetch_missing: bool = False)`, which `ship` opens with `True`; `TooLarge`; `COMMAND_SECONDS = 30`, `COMMAND_BYTES = 67108864`, `FIX_SECONDS = 60`, `FIX_BYTES = 134217728` |
-| `loop.refs` | `stage(repo_path, clone, run_id, key, suffix) -> str \| None`, R3-11's staging fetch; `STAGING_ENVIRONMENT`; `UPLOAD_PACK` is gone |
+| `loop.refs` | `stage(repo_path, clone, run_id, key, suffix) -> str \| None`, R3-11's staging fetch, in a bare repository it makes under `<state>/runs/`; `IMPORT_ENVIRONMENT`; `STAGING_ENVIRONMENT` and `UPLOAD_PACK` are gone |
 | `loop.state` | `failed_runs(notes: list[dict], starts: list[dict], now: float, lock_started: str \| None) -> int`: the `failed` notes, those with `unapplied` and R3-7's failed tries whose `at` is at most 24 hours before `now`, a later time included |
 | `loop.timer` (new) | `service_text(shim: str, path: str, xdg_state_home: str \| None) -> str`; `timer_text() -> str`; `unit_quote(text: str, command: bool = False) -> str`, raising `UnitTextError`; `unit_paths(home: Path) -> list[Path]`; `is_on(home: Path) -> bool`; `timer_on(state: Path) -> int`; `timer_off(state: Path) -> int`; `NO_SYSTEMD_MESSAGE`; `MANAGER_SECONDS = 30` |
 | `loop.commands` | `pause(state: Path) -> int`; `resume(state: Path) -> int` |
@@ -3321,8 +3358,8 @@ didn't. A manual `review` has no limit on how many sessions it reviews: the user
 
 #### Threat model for Release 3
 
-[Release 2's](#threat-model-for-release-2) still applies. This counts as settled under the coordinator's delegation once
-its review passes; the maintainer hasn't approved it line by line.
+[Release 2's](#threat-model-for-release-2) still applies. The coordinator settles this one under the maintainer's
+delegation, through Release 3's reviews; the maintainer hasn't approved it line by line.
 
 **Who controls what,** besides Release 2's list:
 
@@ -3349,7 +3386,7 @@ its review passes; the maintainer hasn't approved it line by line.
 
 | # | Never | Controls |
 | --- | --- | --- |
-| T1 | Text in a transcript or a repo makes the review run a command outside the sandbox, read a denied credential path, reach the network from Bash or load an MCP server or a hook, or makes the loop's own git run a program a repo's configuration names | 0.2.81's sandbox settings, `--strict-mcp-config`, `dontAsk` (WebFetch and WebSearch aren't allowed), R3-14, `HARDENING` (R3-17), the clones' empty global configuration and template (R3-11), `no_push_environment`, the staging fetch's environment and settings (R3-11) |
+| T1 | Text in a transcript or a repo makes the review run a command outside the sandbox, read a denied credential path, reach the network from Bash or load an MCP server or a hook, or makes the loop's own git run a program a repo's configuration names | 0.2.81's sandbox settings, `--strict-mcp-config`, `dontAsk` (WebFetch and WebSearch aren't allowed), R3-14, `HARDENING` (R3-17), the clones' empty global configuration and template (R3-11), `no_push_environment`, the staging fetch's own bare repository and empty global and system files (R3-11) |
 | T2 | A value from a transcript, a note, a repo or a commit becomes a git option, a path written outside the run directory, or control text in a terminal or the journal | Release 2's rules; the input is JSON in a file (R3-12); the sanitizer on every printed value, `install.py`'s included; R3-1 refuses a Claude directory with a control character |
 | T3 | Two runs hold the run lock at once; the timer waits on or fails for the lock; the lock stays held after every process of a run has ended | flock (R3-5 step 1); the agent holds the descriptor; R3-7 kills the agent's group on a stop |
 | T4 | A session or repo that always fails, or always kills `improve`, is retried without limit, or keeps the others from being reviewed | 6.5 rule 1, counting a start with no note as a try (R3-7); R3-3's limits, which count only recorded starts; R3-2: a timeout marks its folder or repo for the run, a session starts no git after 20 seconds, and a configured repo's commands count towards no session; R3-9; R3-11 (a failed repo is left out of one review) |
@@ -3362,7 +3399,7 @@ its review passes; the maintainer hasn't approved it line by line.
 | T11 | Automatic reviews run after `timer off`, after `install.py --uninstall`, or without the user's yes to the timer | R3-23; R3-5 steps 1 and 5; `timer on` needs a terminal; the installer's consent |
 | T12 | After the upgrade, 0.4.1 code from an older session spends tokens, or removing the queue loses an unreviewed session | R3-26: the empty `queue` file stops 0.4.1's hooks and workers, except as Accepted says; selection finds every queued session |
 | T13 | A command or a run uses unbounded memory, time, disk or output beyond what [the limits](#limits-for-release-3) say is unbounded | The limits; R3-18, R3-19, R3-20 |
-| T14 | Before a review, or from the timer, the loop uses the network, the user's GitHub login or SSH agent, or changes a checkout's refs other than its own | R3-11 (no fetch before a review, and a staging fetch that allows local paths only, no lazy fetch and no maintenance); R3-16 on every fetch, pull and push; R3-19's environment, and R3-20's in a review, which allow no lazy fetch or transport; nothing pushes or settles until Release 5 |
+| T14 | Before a review, or from the timer, the loop uses the network, the user's GitHub login or SSH agent, or changes a checkout's refs other than its own | R3-11 (no fetch before a review, and a staging fetch under the loop's own configuration, with no promisor remote, lazy fetch or maintenance, that writes only the run's staging refs and leaves `FETCH_HEAD` alone); R3-16 on every fetch, pull and push; R3-19's environment, and R3-20's in a review, which allow no lazy fetch or transport; nothing pushes or settles until Release 5 |
 | T15 | A git command of the loop works on a repo other than the one it names | R3-15 |
 | T16 | A deletion, rename or rotation of the loop removes a file the loop didn't make, or acts through a link | R3-21; R1-81 for `runs/`; R1-76 for `--uninstall --purge` |
 | T17 | Git in a folder a transcript names hangs a run or runs a program, or any git command of the loop runs a hook | R3-18; the selector's limits (R2-14, R2-21) and R3-2's marks and 20 seconds a session; R3-17 |
@@ -3429,7 +3466,8 @@ its review passes; the maintainer hasn't approved it line by line.
 - The Claude login is used with nobody present. A private repo's files reach the model when the review reads them, as in
   any session, and run logs hold the agent's output for 14 days in the state directory.
 - A run clone holds the pointer files, not the content, of files a repo keeps in Git LFS, because no filter runs. A
-  clone of a shallow checkout is shallow too, and a partial-clone checkout that lacks objects is left out.
+  clone of a shallow checkout is shallow too, and a partial-clone checkout that lacks objects is left out, as is a
+  sha256 checkout (R3-11).
 - A note that can't be applied isn't reviewed again: its findings stay in `notes.jsonl`, and its branches as quarantine
   refs outside the item list (R3-8).
 - R3-15 also removes a user's other `GIT_*` settings, such as `GIT_TRACE` or `GIT_SSL_NO_VERIFY`, from `ship`'s
@@ -3449,12 +3487,11 @@ its review passes; the maintainer hasn't approved it line by line.
   fix; a fix is pushed only by `improve ship`, after the privacy scan, which doesn't look for keys. V3 didn't check that
   R3-14's rules block the real login files.
 - A home directory whose path holds `\`, `"` or `'` can't have the systemd timer (R3-22); manual reviews still work.
-- A hook event, or a setting by which a fetch runs a program, that a later git adds isn't turned off until the loop
-  adds it (R3-17, R3-11). A push to an `origin` that is a local repository runs that repository's own hooks (R3-17).
-- A checkout whose configuration rewrites the path of the review's clone (`url.<x>.insteadOf`) loses that review's
-  fixes for the repo: rewritten to another transport, the staging fetch fails and `logs/worker.log` says `could not
-  import`; rewritten to another local repo, it stages that repo's branch, which the checks and `show` see before any
-  `ship` (R3-11).
+- A hook event that a later git adds isn't turned off until the loop adds it (R3-17). A push to an `origin` that is a
+  local repository runs that repository's own hooks (R3-17).
+- The staging fetch's upload-pack runs in the agent's clone, under the configuration the agent writes. Git restricts
+  what that can run, but git(1) calls upload-pack's surface large; R1-60's limit and the fetch's environment bound it
+  (R3-11).
 - A session that ran under an earlier target of a linked `runs/` isn't recognized as the loop's own (R3-21).
 - An `OSError` that repeats, such as a missing `prompt.md`, fails each session of a run once; 6.5's rule 1 stops each
   after two failures, and R3-9 pauses `--auto` after two sessions.
@@ -3497,12 +3534,12 @@ as for A46's 0.4.1 worker, and `session_block` reads that record.
 | A22 | `claude_directory` reads `claude_dir`, else `$HOME/.claude`, whatever `CLAUDE_CONFIG_DIR` says; the stub `claude` sees `CLAUDE_CONFIG_DIR` from `claude_dir`, and none for an empty file; `install.py` writes and shows `claude_dir`; the consent screen, the setup skill's step 2 and `timer on` give the same sentences; `install.py` with `CLAUDE_CONFIG_DIR` holding ESC or a newline writes an empty `claude_dir` and shows `~/.claude`'s directory; a `claude_dir` holding `\x1b[2K` gives `$HOME/.claude`, and neither `timer on` nor the consent screen prints a control character, one in `$HOME` included | Unit and command | R3-1, T2, T10, D16 | Covered: dir `ReviewDirectoryTests`, `ClaudeDirectoryUnitTests`. Change: `InstallDirectoryTests` (the new sentences) |
 | A23 | The hook prints R3-1's fixed text when its `CLAUDE_CONFIG_DIR` differs from `claude_dir`'s directory, also with no `status.json` and an older `plugin_root`, and nothing when they match after `realpath` or the variable isn't one absolute line; it writes no `claude_config_dir`, and `improve` prints no mismatch line. It records its own root and ignores `CLAUDE_PLUGIN_ROOT`; with no `claude_dir` and a custom `CLAUDE_CONFIG_DIR`, it records its root under `<custom>/plugins/` | Unit and command | R3-1, T10 | Covered: dir `HookMismatchTests`, `HookRootTests`. Change: `test_loop_sessions_acceptance.py` `ClaudeDirectoryTests` (nothing recorded). Delete: dir `ListedMismatchTests` |
 | A24 | `claude_arguments` holds `--strict-mcp-config` and R3-14's deny rules, each also at its resolved path through linked folders, once each and in order | Unit | R3-14, T1 | Covered: dir `LoginRulesTests` |
-| A25 | A private repo is reviewed with no network: a newer commit on the stub GitHub isn't in the clone, whose `origin/main` is the checkout's; the checkout's `git for-each-ref` output is unchanged by the run but for the loop's own refs; no git command names a URL or a credential helper, and no `gh` runs; the clone has no remote and a detached `origin/main`; a submodule that the agent's branch moves isn't fetched by the staging fetch. With the checkout's `.git/config` holding, in turn, `url.ext::<recorder> .insteadOf=/` with `protocol.ext.allow=always`, `url.ssh://git@example.invalid/.insteadOf=/` with a recording `core.sshCommand`, `core.alternateRefsCommand` with an alternates file, or `gc.recentObjectsHook` with `gc.auto=1`, `maintenance.strategy=gc` and six loose objects under `objects/17/`, a review whose agent stages a fix records nothing, and the sweep and the next clone record nothing either; without a rewrite the fix is staged, and with one `worker.log` says `could not import`. In a `blob:none` checkout whose `origin` is an SSH URL with a recording `core.sshCommand`, an agent that writes its tip into its clone's `.git/shallow` leaves nothing recorded and nothing staged | Command | R3-11, T1, T14 | Change: git `CloneFromCheckoutTests` (its first and last cases; the other two go). New: git `StagingFetchTests`; units: `refs.stage`'s command has `--no-auto-maintenance` and `core.alternateRefsCommand=true` and no `--upload-pack`, under `STAGING_ENVIRONMENT` |
+| A25 | A private repo is reviewed with no network: a newer commit on the stub GitHub isn't in the clone, whose `origin/main` is the checkout's; the checkout's `git for-each-ref` output is unchanged by the run but for the loop's own refs; no git command names a URL or a credential helper, and no `gh` runs; the clone has no remote and a detached `origin/main`; a submodule that the agent's branch moves isn't fetched by the staging fetch. With the checkout's `.git/config` holding, in turn, `url.ext::<recorder> .insteadOf=/` with `protocol.ext.allow=always`, `url.ssh://git@example.invalid/.insteadOf=/` with a recording `core.sshCommand`, `url.file::x.insteadOf=/` with `alias.remote-file=!<recorder>`, `core.alternateRefsCommand` with an alternates file, `gc.recentObjectsHook` with `gc.auto=1`, `maintenance.strategy=gc` and six loose objects under `objects/17/`, or `fetch.uriProtocols=http` while the agent sets its clone's `uploadpack.blobPackfileUri` to a listener on 127.0.0.1, and with the `file::` and URI settings also in a file the checkout includes and in the user's global file, a review whose agent stages a fix records nothing, the listener is never reached, the fix is staged and `FETCH_HEAD` is unchanged; the sweep and the next clone record nothing either. Linked-worktree and alternates checkouts stage the fix. In a `blob:none` checkout whose `origin` is an SSH URL with a recording `core.sshCommand`, an agent that writes its tip into its clone's `.git/shallow`, or whose fix names a blob neither its clone nor the checkout has, leaves nothing recorded and nothing staged, and `worker.log` says `could not import` | Command | R3-11, T1, T14 | Change: git `CloneFromCheckoutTests` (its first and last cases; the other two go); git `StagingFetchTests` (every setting stages the fix; add the `file::` alias, the packfile URI, the included and global files, `FETCH_HEAD`, the worktree and alternates checkouts and the missing blob); units `StagingCommandTests`: the user repo has an `origin/main`; the fetch runs in a new directory under `<state>/runs/` after `update-ref refs/base <origin/main's sha>`, with `IMPORT_ENVIRONMENT`, `GIT_OBJECT_DIRECTORY` and none of `LOCATING_VARIABLES` whatever the user set, and with `fetch.unpackLimit=1`, `--no-auto-maintenance`, `core.alternateRefsCommand=true` and R1-77's and R3-16's settings; only `rev-parse` and `update-ref` run in the checkout; units `GitObjectTests`' `…lacks_an_object…` case gives its user repo an `origin/main`, so it reaches the fetch |
 | A26 | A clone step that fails, as for a checkout without `origin/main`, leaves that repo out with `skipping` and the `note:`; a filter from the user's configuration or from `GIT_TEMPLATE_DIR` doesn't run; a shallow checkout is cloned; a partial checkout that lacks an object is left out with no network use, and one that lacks none is cloned | Command | R3-11, T1, T4 | Covered: git `FailedCloneTests`, `PlantedFilterTests`, `UnusualCheckoutTests` |
 | A27 | With `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG` and `GIT_TEMPLATE_DIR` exported, `review`, `--auto` and `install.py` leave the scratch repo and file unchanged, `install.py` reads the checkout's origin, and the stub `claude` sees none of them; `drop_git_variables` keeps exactly `KEPT_GIT_VARIABLES`; `ship` with populated submodules, `submodule.recurse=true` and a bundle URI reaches only its `origin` | Unit and command | R3-15, R3-16, T15 | Change: git `InheritedVariableTests`, units `EntryPointTests` (the worker and session-end cases go). Covered: units `DropGitVariablesTests`, git `ShipFlagsTests` |
 | A28 | Named hooks in the user's and the checkout's configuration, on `pre-commit`, `post-commit`, `reference-transaction`, `post-checkout`, `post-rewrite` and `pre-push`, leave no marker through a review with a staged fix, the listing's checks and `ship`; `HARDENING` holds the 28 events | Unit and command | R3-17, T1 | Covered: units `HardeningTests`, hostile `ReviewHookTests`, `ShipHookTests` |
-| A29 | A session whose `cwd` is a repo whose `.git/config` is a FIFO: `review <session>` ends with the selector's `note:`, the item's `project` is the folder's name, and only the selector's git ran there. A configured checkout with that FIFO and `IMPROVEMENT_LOOP_SCAN_TIMEOUT=1` is left out of each review with its `ran out of time after 1 second` line, no git runs there again in the run, and `improve` lists it as unreadable; a `user.name` read that prints more than 64 MiB gives `git config printed more than 64 MiB`. A session whose transcript names 40 folders, each a repo whose `.git/config` is a FIFO, with `IMPROVEMENT_LOOP_SCAN_TIMEOUT=1` and `IMPROVEMENT_LOOP_SELECT_TIMEOUT=10`: the dry run gives it the not-answered note for each of the 40, and `--auto`'s first run reviews another session with a user commit in a configured repo, with `last_run.not_read` 0. With the same limits, one folder that hangs, named by 40 sessions that each first asked git in a repo of their own, and one repo whose `log` hangs, used by 40 sessions each in a worktree of its own, are each asked once, and an older session with a user commit in the configured repo is `would review`; a session whose first folder hangs, then the configured repo, is `would review` with the configured repo's counts and only the hung folder's note; a repo, configured or not, whose changed-files read hangs (`diff.orderFile` a FIFO), with 40 reviewed sessions whose follow-up check reads it, is asked once, and each session is listed with `git didn't answer in 1 seconds for <repo>; the files its commits changed weren't read, so a follow-up wasn't checked` | Command | R3-2, R3-18, R3-19, T4, T13, T17 | Covered: hostile `SessionFolderTests`. Change: `ConfiguredCheckoutTests` (the first read there is now `git config`, not the refresh's `rev-parse`); `SessionShareTests`' `…only_the_hung_one_stays_marked` (the first session now has `api`'s counts and is `would review`). New: `SessionShareTests`' shared-folder and shared-worktree-repo cases; `HungGitTests` in `test_loop_sessions_hostile_acceptance.py`, its changed-files case |
-| A30 | With `checks`' limits patched small: each `TooLarge` text from its constant; a fix's budget is shared; `too-large` is stored and not checked again; the item is `blocked` with `too large to check`; `ship` exits 1 with `the checks stopped: …` and pushes nothing; a staged commit with a 70 MiB message leaves its item `blocked`; no `inspect_git` command has any of `LOCATING_VARIABLES`; each one in `evaluate`, or outside any budget, has `GIT_NO_LAZY_FETCH=1` and `GIT_ALLOW_PROTOCOL=none`, and the loop sets neither in `budget(fetch_missing=True)`, a `budget()` opened inside it included; in a `blob:none` checkout whose `origin` is an SSH URL with a recording `core.sshCommand`, a staged commit whose tree names a blob the checkout lacks makes `evaluate` give no result, and nothing is recorded, in a review and in the listing; `ship` still merges `UserCheckoutTests`' fix in a partial checkout on a newer main | Unit and command | R3-20, R1-58, T13, T14 | Covered: units `CheckLimitTests`, hostile `LargeFixReviewTests`, `LargeFixShipTests`, and `UserCheckoutTests` in `test_loop_hostile_input_acceptance.py`. New: git `MissingBlobTests`; units `CheckLimitTests`' environment cases, `ship`'s budget among them |
+| A29 | A session whose `cwd` is a repo whose `.git/config` is a FIFO: `review <session>` ends with the selector's `note:`, the item's `project` is the folder's name, and only the selector's git ran there. A configured checkout with that FIFO and `IMPROVEMENT_LOOP_SCAN_TIMEOUT=1` is left out of each review with its `ran out of time after 1 second` line, no git runs there again in the run, and `improve` lists it as unreadable; a `user.name` read that prints more than 64 MiB gives `git config printed more than 64 MiB`. A session whose transcript names 40 folders, each a repo whose `.git/config` is a FIFO, with `IMPROVEMENT_LOOP_SCAN_TIMEOUT=1` and `IMPROVEMENT_LOOP_SELECT_TIMEOUT=10`: the dry run gives it the not-answered note for each of the 40, and `--auto`'s first run reviews another session with a user commit in a configured repo, with `last_run.not_read` 0. With the same limits, one folder that hangs, named by 40 sessions that each first asked git in a repo of their own, and one repo whose `log` hangs, used by 40 sessions each in a worktree of its own, are each asked once, and an older session with a user commit in the configured repo is `would review`; a session whose first folder hangs, then the configured repo, is `would review` with the configured repo's counts and only the hung folder's note; a repo, configured or not, whose changed-files read hangs (`diff.orderFile` a FIFO), with 6 reviewed sessions whose follow-up check reads it, is asked once, and each session is listed with `git didn't answer in 1 seconds for <repo>; the files its commits changed weren't read, so a follow-up wasn't checked` | Command | R3-2, R3-18, R3-19, T4, T13, T17 | Covered: hostile `SessionFolderTests`. Change: `ConfiguredCheckoutTests` (the first read there is now `git config`, not the refresh's `rev-parse`); `SessionShareTests`' `…only_the_hung_one_stays_marked` (the first session now has `api`'s counts and is `would review`). New: `SessionShareTests`' shared-folder and shared-worktree-repo cases; `HungGitTests` in `test_loop_sessions_hostile_acceptance.py`, its changed-files case |
+| A30 | With `checks`' limits patched small: each `TooLarge` text from its constant; a fix's budget is shared; `too-large` is stored and not checked again; the item is `blocked` with `too large to check`; `ship` exits 1 with `the checks stopped: …` and pushes nothing; a staged commit with a 70 MiB message leaves its item `blocked`; no `inspect_git` command has any of `LOCATING_VARIABLES`; each one in `evaluate`, or outside any budget, has `GIT_NO_LAZY_FETCH=1` and `GIT_ALLOW_PROTOCOL=none`, and the loop sets neither in `budget(fetch_missing=True)`, a `budget()` opened inside it included; in a `blob:none` checkout whose `origin` is an SSH URL with a recording `core.sshCommand`, a quarantine ref whose tree names a blob the checkout lacks, as 0.4's fetch could leave one, makes `evaluate` give no result in the listing, and nothing is recorded (a review's fix naming one isn't staged, A25); `ship` still merges `UserCheckoutTests`' fix in a partial checkout on a newer main | Unit and command | R3-20, R1-58, T13, T14 | Covered: units `CheckLimitTests`, hostile `LargeFixReviewTests`, `LargeFixShipTests`, and `UserCheckoutTests` in `test_loop_hostile_input_acceptance.py`. New: git `MissingBlobTests`, whose fix is now a quarantine ref and item written as 0.4 could leave them; units `CheckLimitTests`' environment cases, `ship`'s budget among them |
 | A31 | `keep_logs_small` renames past 1 MiB, deletes run logs older than 14 days, keeps a large recent run log whole, and changes nothing in a linked `logs/`; a linked `ship-tmp/` makes `ship` exit 1 and leaves the target alone; a leftover `queue/`, ordinary or a link, is an empty regular file after the next session start, and the link's target keeps its files | Unit and command | R3-13, R3-21, T16 | Covered: units `LogSizeTests`, `OwnDirectoryTests`, hostile `LinkedShipFolderTests`, `LinkedDirectoryTests` (its logs case). New: the queue case |
 | A32 | `state.failed_runs` counts the `failed` and `unapplied` notes of the last 24 hours, and those dated later | Unit | 6.3 | Covered: units `FailedRunsTests` |
 | A33 | The help holds Release 3's lines and mentions two hours only under `--auto`; R2-18's entry and R2-16's refusal are gone; the dry run's first line, and its last line in each case, the no-timer line before the paused ones | Unit | D6, P3 | Change: units `ReviewUsageTests`, `ReviewHelpTests` |
@@ -3664,7 +3701,8 @@ login. `P` and `W` are new scratch directories.
   rewrite. But it needs that check, since the shallow file left a parent out, and the clone's base refs recorded
   before the agent runs, and a pipe for a pack of any size, so the smaller fetch was chosen. `bundle create` with
   `bundle unbundle` ran `core.alternateRefsCommand` and staged a commit whose parent was missing. The loop's staging
-  and ship tests passed on a copy with R3-11's fetch.
+  and ship tests passed on a copy with R3-11's fetch. The third security review then found settings E3 hadn't tried,
+  so E5 replaces its result for the staging fetch.
 - **E4. Does a hang that many sessions reach cost the selection once?** On 2026-12-24 the designer ran 4b196ca's
   `selection.select` and a copy changed as R3-2 says, with `IMPROVEMENT_LOOP_SCAN_TIMEOUT=1` and
   `IMPROVEMENT_LOOP_SELECT_TIMEOUT=30`. **Result,** in seconds and sessions not read of 41, before and after: 40
@@ -3676,6 +3714,29 @@ login. `P` and `W` are new scratch directories.
   (Accepted). 40 worktrees of a repo whose git directory hangs git, and 40 sessions each naming a different hanging
   folder, used the 30 seconds either way (Accepted). Of the loop's tests, only `SessionShareTests`'
   `…only_the_hung_one_stays_marked` failed on the copy.
+- **E5. Does a fetch in a bare repository of the loop's own, into the checkout's objects, hold?** On 2026-12-24 the
+  designer ran 928bbde's `create_clone` and a copy of `refs.stage` changed as R3-11 says against scratch full,
+  `blob:none`, `--depth 1`, linked-worktree, `--reference` and sha256 checkouts on git 2.56.1, with a recording
+  program and a listener on 127.0.0.1. The checkout's `.git/config` and the user's global file held, in turn, each
+  setting of R3-11's two rounds, `fetch.fsckObjects` and `fetch.bundleURI`; a file the checkout includes and its
+  worktree's configuration (`extensions.worktreeConfig`) held the third round's, the `file::` rewrite with
+  `alias.remote-file` in four spellings and `fetch.uriProtocols` against the clone's `uploadpack.blobPackfileUri`; and
+  the checkout's configuration, the global file and a system file each held 53 settings at once, those that name
+  programs, hooks or maintenance among them. The clone held the same 53 with hooks; bundle, packfile and promisor
+  advertisements that the user's global file asked for; its tip in `.git/shallow`, with and without a new parent below
+  it; a partial clone lacking a blob, whose remote is a program; alternates; a `.git` file to the checkout; and a FIFO
+  as `config`, `shallow` or `packed-refs`.
+  **Result:** no program ran and the listener got no request; the fetch it replaces ran the `file::` helper and
+  requested the packfile URI. Each checkout but sha256, whose clone fails, staged the fix, rewrites included, and
+  kept its `FETCH_HEAD`; a shallow tip, a hidden parent, a missing blob or a `.git` file staged nothing; a FIFO raised
+  `ImportTimedOut` after the limit with no process left. `git fsck` and `git gc` reported nothing afterwards, a
+  hidden parent's commit included, and 40 imports beside a loop of the user's commits, `gc`, `repack`, `fetch` and
+  `pack-refs` all staged. Without `refs/base` a 100,000-commit history took 2.8 seconds and 41 MB, against 0.02
+  seconds and one 2.7 KB pack; without `core.alternateRefsCommand=true` the fetch ran `for-each-ref` in the
+  checkout's alternate; without `GIT_NO_LAZY_FETCH=1`, and with the user's set to 0, the agent's promisor program
+  ran; without `fetch.unpackLimit=1` a `core.sharedRepository=group` checkout got 0755 directories; without
+  `--no-auto-maintenance` the fetch started `git maintenance run --auto` over the checkout's objects. On a copy of
+  the repository, only the A25 and A30 tests named there failed.
 
 #### Upgrade from 0.4.1
 
