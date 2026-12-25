@@ -126,9 +126,11 @@ class ManualReviewTestCase(SessionsTestCase):
         return branch
 
     def block_the_import_of(self, transcript):
-        """Make applying this session's note fail: the fetch from its clone waits for a FIFO until its limit."""
+        """Make applying this session's note fail: reading its clone's objects waits for a FIFO until the import's
+        limit (K17 of Release 4.3)."""
         self.agent_makes_a_fix(transcript)
-        return {"STUB_CLAUDE_FIFO": json.dumps({"on": transcript.session_id, "path": "HEAD"}),
+        return {"STUB_CLAUDE_FIFO": json.dumps({"on": transcript.session_id,
+                                                "path": "objects/info/alternates"}),
                 "IMPROVEMENT_LOOP_IMPORT_TIMEOUT": "1"}
 
     def agent_environment(self, **env):
@@ -798,13 +800,14 @@ class StartRecordTests(ManualReviewTestCase):
                 # And a review that was noted isn't a failed try.
                 self.assertEqual(self.failed_runs(), 0)
 
+    @unittest.skipIf(os.geteuid() == 0, "root can write to a read-only file")
     def test_given_a_start_that_cannot_be_recorded_when_reviewed_then_no_agent_starts_and_the_run_ends(self):
         for path in BY_HAND:
             with self.in_new_world(path):
                 # Given
                 first = self.agent_writes(self.session_with_work())
                 self.agent_writes(self.saved_session(self.api, end=self.ago(hours=4)))
-                self.starts_file.mkdir()
+                self.starts_file.touch(mode=0o400)
 
                 # When
                 result = self.run_path(path, first)
@@ -919,15 +922,14 @@ class SignalTests(ManualReviewTestCase):
 
     def test_given_a_note_being_applied_when_interrupted_then_no_note_is_kept_and_the_session_is_reviewed_again(self):
         """R3-8: Ctrl+C after the agent ended."""
-        # Given a staging fetch that waits for a FIFO.
+        # Given an import that waits for a FIFO.
         transcript = self.session_with_work()
         settings, log = install_git_call_logger(self.sandbox)
         blocked = {**self.block_the_import_of(transcript), "IMPROVEMENT_LOOP_IMPORT_TIMEOUT": "30"}
         self.addCleanup(self.stop_git)
         process = self.launch(IMPROVE, "review", **settings, **blocked)
         reading = wait_until(lambda: process.poll() is not None or any(
-            "fetch" in call["argv"] and any(word.endswith(":refs/import") for word in call["argv"])
-            for call in read_json_lines(log)), 20)
+            "pack-objects" in call["argv"] for call in read_json_lines(log)), 20)
         self.assertTrue(reading and process.poll() is None, "the review never read the agent's branch")
 
         # When

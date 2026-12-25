@@ -123,7 +123,7 @@ class Sandbox:
             write_executable(target / name, wrappers[name])
         # The shim runs `cat`, which is not one of the checked tools, so every tool directory carries it.
         write_executable(target / "cat", f'#!/bin/sh\nexec {shlex.quote(REAL_CAT)} "$@"\n')
-        # loop/ssh_no_push ends in `exec ssh "$@"`; this ssh serves the fake github.com remotes.
+        # Whatever runs `ssh` by its name reaches the fake remotes too, never a real host.
         fake_ssh = shlex.quote(str(SUPPORT / "fake_ssh.py"))
         write_executable(target / "ssh", f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {fake_ssh} "$@"\n')
         # A64 sandboxes ship's test runs; A49 needs socat on Linux. Stubs record each call and run the command.

@@ -795,9 +795,11 @@ class DismissedNameTests(RecoveryTestCase):
 
 
 class BlockedImportTests(RecoveryTestCase):
-    """R1-60: a file in the agent's clone that never ends can't stop the loop."""
+    """R1-60: a file in the agent's clone that never ends can't stop the loop. Since K17 of Release 4.3 the import reads
+    only the branch's ref and the clone's objects (R4-A46)."""
 
     HUNG_SECONDS = 10
+    ALTERNATES = "objects/info/alternates"
 
     def git_processes(self):
         """The ids of running git processes that name a path of this test's sandbox."""
@@ -810,14 +812,15 @@ class BlockedImportTests(RecoveryTestCase):
         for pid in self.git_processes():
             stop_process(pid)
 
-    def assertImportGivesUp(self, relative):
-        """Review s1, whose clone holds a FIFO in place of a file git reads, then s2."""
+    def review_with_a_fifo(self, relative, limit):
+        """Review s1, whose clone holds a FIFO in place of this file under .git, with this limit on the import. The
+        review ends in time and leaves no git process."""
         # Given
         self.status()
         self.seed()
         self.addCleanup(self.stop_git)
         review, release = self.start_gated_review(S1, self.changed(self.repeat(1, BRANCH)), [commit(BRANCH)],
-                                                  IMPROVEMENT_LOOP_IMPORT_TIMEOUT="1")
+                                                  IMPROVEMENT_LOOP_IMPORT_TIMEOUT=str(limit))
         (clone,) = self.sandbox.claude_runs()[0]["clones"]
         path = Path(clone) / ".git" / relative
         path.unlink(missing_ok=True)
@@ -834,6 +837,9 @@ class BlockedImportTests(RecoveryTestCase):
         self.assertIn(review.returncode, (0, 1), errors)
         self.assertNotIn("Traceback", errors)
         self.assertTrue(wait_until(lambda: not self.git_processes(), 5), "a git process was left running")
+
+    def assertNotImported(self):
+        """Nothing is staged or kept, and the next session is reviewed."""
         self.review(S2, CLEAN)
         self.assertEqual(self.noted_sessions(), [S1, S2])
         self.assertEqual(self.quarantined(), {})
@@ -853,8 +859,7 @@ class BlockedImportTests(RecoveryTestCase):
             S1, self.changed(self.repeat(1, BRANCH), self.repeat(2, staged, target=str(other))),
             [commit(BRANCH, repo=PLUGIN), commit(staged, repo=OTHER_PLUGIN)], IMPROVEMENT_LOOP_IMPORT_TIMEOUT="1")
         clone = next(Path(path) for path in self.sandbox.claude_runs()[0]["clones"] if Path(path).name == PLUGIN)
-        (clone / ".git" / "HEAD").unlink()
-        os.mkfifo(clone / ".git" / "HEAD")
+        os.mkfifo(clone / ".git" / self.ALTERNATES)
 
         # When
         release()
@@ -883,8 +888,7 @@ class BlockedImportTests(RecoveryTestCase):
             S1, self.changed(self.repeat(1, BRANCH), self.repeat(2, hung, target=str(other))),
             [commit(BRANCH, repo=PLUGIN), commit(hung, repo=OTHER_PLUGIN)], IMPROVEMENT_LOOP_IMPORT_TIMEOUT="5")
         clone = next(Path(path) for path in self.sandbox.claude_runs()[0]["clones"] if Path(path).name == OTHER_PLUGIN)
-        (clone / ".git" / "HEAD").unlink()
-        os.mkfifo(clone / ".git" / "HEAD")
+        os.mkfifo(clone / ".git" / self.ALTERNATES)
         release()
         self.assertStaged(BRANCH)
         away = self.repo.with_name("away")
@@ -907,17 +911,29 @@ class BlockedImportTests(RecoveryTestCase):
         self.assertTrue(fixtures.has_commit(self.sandbox, self.repo, self.committed(BRANCH)))
         self.assertNotKept((BRANCH, PLUGIN, self.committed(BRANCH)))
 
-    def test_given_a_head_file_that_never_ends_when_reviewed_then_the_import_gives_up(self):
-        self.assertImportGivesUp("HEAD")
+    def test_given_an_alternates_file_that_never_ends_when_reviewed_then_the_import_gives_up(self):
+        self.review_with_a_fifo(self.ALTERNATES, limit=1)
+        self.assertNotImported()
 
-    def test_given_a_config_file_that_never_ends_when_reviewed_then_the_import_gives_up(self):
-        self.assertImportGivesUp("config")
+    def test_given_a_branch_file_that_never_ends_when_reviewed_then_the_branch_is_not_waited_for(self):
+        """The limit is longer than the time the review gets."""
+        self.review_with_a_fifo(f"refs/heads/{BRANCH}", limit=60)
+        self.assertNotImported()
 
-    def test_given_packed_refs_that_never_end_when_reviewed_then_the_import_gives_up(self):
-        self.assertImportGivesUp("packed-refs")
+    def assertKeptWithAFifo(self, relative):
+        """The import doesn't read this file of the clone, so the fix is kept."""
+        self.review_with_a_fifo(relative, limit=60)
+        self.assertEqual(self.quarantined(), {self.ref(BRANCH): self.committed(BRANCH)})
+        self.assertNoStagingRefs()
 
-    def test_given_a_branch_file_that_never_ends_when_reviewed_then_the_import_gives_up(self):
-        self.assertImportGivesUp(f"refs/heads/{BRANCH}")
+    def test_given_a_head_file_that_never_ends_when_reviewed_then_the_fix_is_kept(self):
+        self.assertKeptWithAFifo("HEAD")
+
+    def test_given_a_config_file_that_never_ends_when_reviewed_then_the_fix_is_kept(self):
+        self.assertKeptWithAFifo("config")
+
+    def test_given_packed_refs_that_never_end_beside_the_branch_file_when_reviewed_then_the_fix_is_kept(self):
+        self.assertKeptWithAFifo("packed-refs")
 
 
 class FailedSessionTests(RecoveryTestCase):

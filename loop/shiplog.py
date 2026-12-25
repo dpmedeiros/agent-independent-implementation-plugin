@@ -15,6 +15,7 @@ from loop.checks import ShipFailure
 
 # What ship says had been published when a dismissal, or a state it couldn't read, stopped it.
 NOTHING_PUBLISHED = "nothing was published"
+MAY_BE_ON_ORIGIN = "its branch may be on origin"
 PUSHED = "its branch is pushed to origin and no pull request was opened"
 PULL_REQUEST_OPEN = "its pull request is open and stays unmerged"
 

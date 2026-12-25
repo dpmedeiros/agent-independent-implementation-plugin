@@ -161,14 +161,19 @@ def prepare_state(state: Path) -> None:
     Holding worker.lock means no agent is running, because each agent holds the lock until it exits. A link in place of
     runs/, which a user may point at another disk, is used and never emptied, since what it leads to may hold files the
     loop never made (R1-81). One that leads to no directory raises NotADirectoryError, which ends the run. A notes.jsonl
-    that can't be made fails at the first append.
+    that can't be made fails at the first append. A notes.jsonl or starts.jsonl that is a link or not a regular file
+    (NotRegularFile), or that exists and can't be read, ends the run.
     """
     common.keep_logs_small(state)
     common.make_private_directory(state / "logs")
-    try:
-        common.open_private_append(state / "notes.jsonl").close()
-    except OSError:
-        pass
+    for path in (state / "notes.jsonl", state / "starts.jsonl"):
+        try:
+            os.close(common.open_note_file(path, os.O_RDONLY | os.O_CREAT))
+        except common.NotRegularFile:
+            raise
+        except OSError as error:
+            if os.path.lexists(path):
+                raise OSError(f"{path} can't be read") from error
     prepare_runs(state)
 
 
@@ -297,8 +302,7 @@ def record_start(state: Path, work: selection.Work) -> None:
     """Append the start to starts.jsonl in one write that begins with a newline, so a line a power loss cut short ends
     there (R3-7)."""
     start = {"session": work.session_id, "run_started": work.selected, "at": worker.now_utc()}
-    with common.open_private_append(state / "starts.jsonl") as starts:
-        starts.write("\n" + json.dumps(start))
+    common.append_to_note_file(state / "starts.jsonl", "\n" + json.dumps(start))
 
 
 def start_agent(context: Context, prompt: str, run_dir: Path, log) -> tuple[int | None, bool]:

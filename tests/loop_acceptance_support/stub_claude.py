@@ -49,8 +49,9 @@ It prints a marker to stdout and to stderr. Optional behavior, all from the envi
   added as a line to `<STUB_CLAUDE_RECORD>.transcripts`.
 - STUB_CLAUDE_SLEEP: seconds to wait after recording, so a caller can observe a long run.
 - STUB_CLAUDE_KILL_PARENT: a JSON list of session ids. For these sessions the stub, after its other work and its gate,
-  kills the `improve` that started it with SIGKILL and exits. It kills only the process that `worker.lock` names. The
-  stub holds the run lock until it exits, so a caller waits for the lock before the next run.
+  kills the `improve` that started it with SIGKILL and exits. It first waits, for at most HOLDER_SECONDS, until
+  `worker.lock` names the stub as the agent, and it kills only the process that `worker.lock` names.
+  The stub holds the run lock until it exits, so a caller waits for the lock before the next run.
 """
 
 from datetime import datetime, timezone
@@ -65,6 +66,7 @@ import time
 import uuid
 
 GATE_SECONDS = 30
+HOLDER_SECONDS = 10
 FENCED_JSON = re.compile(r"```json\s*\n(.*?)\n\s*```", re.DOTALL)
 
 
@@ -144,8 +146,12 @@ def lines_of(path):
         return []
 
 
+def state_directory():
+    return Path(os.environ.get("XDG_STATE_HOME", "/nonexistent")) / "improvement-loop"
+
+
 def record_run(argv, data, from_file):
-    state = Path(os.environ.get("XDG_STATE_HOME", "/nonexistent")) / "improvement-loop"
+    state = state_directory()
     repos = data.get("repos") if isinstance(data.get("repos"), list) else []
     entry = {
         "argv": argv, "env": dict(os.environ), "cwd": os.getcwd(), "pid": os.getpid(), "ppid": os.getppid(),
@@ -309,11 +315,23 @@ def leave_background_child():
     Path(pid_file).write_text(str(child.pid), encoding="utf-8")
 
 
+def holder_naming_this_agent():
+    """Read worker.lock until it names this process as the agent, which `improve` writes once the agent has started."""
+    deadline = time.monotonic() + HOLDER_SECONDS
+    while True:
+        holder = json_file(state_directory() / "worker.lock")
+        if isinstance(holder, dict) and holder.get("agent_pid") == os.getpid():
+            return holder
+        if time.monotonic() >= deadline:
+            sys.exit(f"stub claude: after {HOLDER_SECONDS} seconds worker.lock doesn't name it as the agent, so it "
+                     f"kills nothing: {holder}")
+        time.sleep(0.02)
+
+
 def kill_parent_if_requested(entry):
     if entry["session"] not in json.loads(os.environ.get("STUB_CLAUDE_KILL_PARENT", "[]")):
         return
-    lock = entry["lock"]
-    if not isinstance(lock, dict) or lock.get("pid") != entry["ppid"] or os.getppid() != entry["ppid"]:
+    if holder_naming_this_agent().get("pid") != entry["ppid"] or os.getppid() != entry["ppid"]:
         sys.exit("stub claude: its parent isn't the improve that holds the run lock, so it kills nothing")
     os.kill(entry["ppid"], signal.SIGKILL)
 

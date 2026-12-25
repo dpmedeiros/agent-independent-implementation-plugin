@@ -5,7 +5,7 @@
 1. [Release 4.1](#release-41-repeats-and-counting), repeats and counting: designed here and built in version 0.6.0.
 2. [Release 4.2](#release-42-improve-ship-with-any-git-remote), `improve ship` with any git remote: designed here and
    built in version 0.7.0.
-3. [Release 4.3](#release-43-any-repo), any repo: planned.
+3. [Release 4.3](#release-43-any-repo), any repo: designed here, to be built in version 0.8.0.
 
 The plans of 4.2 and 4.3 moved here from
 [the main design](improvement-loop-redesign.md), and each gets its own design before it is built. Where they disagree
@@ -462,57 +462,353 @@ accounts; git 2.32, and git 2.48 or later, whose fetch may create `origin/HEAD`;
 
 ## Release 4.3: any repo
 
-- **Files.** `loop/improve.py` (`repos`, `repos add/remove`, the `git init` offer for skill folders (O7), `repos set`
-  with `--hold` and `--no-hold`; holds enforced for `ship`; delivery-kind detection of
-  [8.1](improvement-loop-redesign.md#81-repo-kinds-and-delivery-kinds); marketplace preflight and `finish_merged`'s pin
-  only for `marketplace`-kind repos; manifest checks only for plugin repos);
-  `loop/config.py` (repo tables, keys); `loop/common.py` (repo keys in `quarantine_ref` and
-  `published_key`; `CHECK_RULES` raised to 4, because `github_only` and the loop-file reason's text change);
-  `loop/worker.py` (repo keys in clone paths and refs; the plugin id for `enabledPlugins` from `claude plugin list
-  --json`); `loop/privacy.py` and `loop/checks.py` (`push_reason`, with the rows the protected list of
-  [8.7](improvement-loop-redesign.md#87-merge-guards) adds, for unattended pushes only; merges keep 0.3.0's rules, and
-  only the loop-file reason's text changes outside this plugin, which the base manifest's `name` identifies);
-  `loop/install.py` (`--clone-to`, discovery from `claude plugin list --json` and skills-dir plugins, pointing one
-  without git at `improve repos add`, marketplace optional, `colliding_names` removed); `loop/prompt.md` (Release 4.3 row
-  of [9.2](improvement-loop-redesign.md#92-changes-to-promptmd)); `claude/skills/improvement-loop-setup/SKILL.md` (asks
-  which times to hold, P9's last question).
-- **Behavior.** Any git repo can be added (D9); keys are unique; ordinary repos skip manifest checks and bumps (P8);
-  hold windows block `improve ship` and nothing local (P8, O3); repos without an `origin` are `local`, and other hosts
-  get pushes ([Release 4.2](#release-42-improve-ship-with-any-git-remote)); installs work with no marketplace (D13);
-  the full privacy scan runs in every repo (O1).
-  `install.py --clone-to DIR` lists, in the consent screen, each installed plugin whose GitHub repo `--search` didn't
-  find, with its target `DIR/<name>`, and clones it after the OK, as
-  [8.3](improvement-loop-redesign.md#83-git-and-network) says (D12).
-- **Migration.** `schema` 2: each repo's kind and delivery kind. The default branch isn't stored: the loop reads it
-  from `origin/HEAD` ([Release 4.2](#release-42-improve-ship-with-any-git-remote)).
-- **Consent text.** Adds the repos to clone and their targets, and: `The loop may change any repo you add. Each starts
-  at prepare: nothing leaves this computer until you run improve ship. Every fix passes the privacy scan first, so
-  in a work repo most fixes stay here for you to apply by hand.`
-- **Acceptance.** Two repos with the same directory name get distinct keys, and a review, a ship and a dismissal of the
-  second use its key end to end; `--clone-to` clones a missing plugin repo into an empty target and refuses a non-empty
-  one, two clones racing for one target leave one clone and one refusal, and a killed clone's directory is reported,
-  never removed (D12); a repo whose default branch is `master` ships against it; a hold window blocks a push at 10:00 on
-  a Tuesday in its zone and allows it at 19:00, a wrapped day range works, a malformed window exits 2, and a review
-  during the window still prepares a fix (P8, O3); `checks.push_reason` gives a reason for each protected group,
-  including a changed lockfile and a new `package.json` dependency, while `merge_reason` gives what it gave in Release
-  1.1, so a new regular `tests/test_cli.py` whose first line is `#!` still merges on `improve ship` (D11, O11), and an
-  ordinary repo's `loop/x.py` change still waits as `protected-path` but reads `changes protected path loop/x.py`
-  and isn't marked `github_only`, also when a fixture `state.json` holds that fix's Release 1.1 check (`rules: 2`,
-  `github_only: true`, the loop-file text) at its current head, which runs again at the next listing; a fix that adds
-  a manifest named `independent-implementation` to an ordinary repo leaves its `loop/x.py` change unmarked
-  `github_only`; with no marketplace, `improve ship` merges an ordinary
-  repo's fix that edits an existing `docs/x.md`, without pinning, and the headless agent gets a
-  valid plugin id (D13); `repos add` on a skill folder without git asks first, makes one repository with one commit on
-  `y` and changes nothing on `n` or without a terminal, while another folder without git, or a skill folder inside
-  another repository, exits 2 (O7); a skill folder with only `SKILL.md`, used by a session in an unconfigured repo, is
-  kind `skill`, gets a fix shown as `no-github-repo`, and gets no manifest check or version bump (O7, D13); a `local`
-  repo's items reconcile against `refs/heads/<default>` (D4); a private repo's fix with a company term is `blocked` with
-  `privacy` (O1); the setup skill asks for hold times (P9).
-- **Verify first.** `claude plugin list --json` fields (`id`, `installPath`, `scope`, `version`); the
-  `<name>@skills-dir` id form; how a `--plugin-dir` folder shows up, if at all. Before `push_reason` is written, settle
-  whether the Scripts and build row's `scripts/` matches at any depth (`tests/scripts/test_x.py`,
-  `skills/x/scripts/a.md`) or only at the top, record it in 8.7, and add an acceptance case for it; it affects pushes
-  only.
+This design replaces the plan that stood here. It follows D8, D9 and D13 and the answers O24 to O26 and O30 to O32.
+
+### Goal
+
+- The user adds and removes any git repo with an `origin` from `improve` (D8, D9, O32). Ship treats a repo without a
+  manifest as an ordinary repo, and the review's rules depend on the kind of repo.
+- A skill folder without git can be added. The loop keeps its fixes, and the user applies one with `improve apply`
+  or as a patch (O25, O26).
+- The marketplace is optional (D13).
+- `state.json`, `notes.jsonl` and `starts.jsonl` stop growing without end (O24).
+- The import is rebuilt, and the loop's limits are refined (part A).
+
+**Version and parts.** 0.8.0, if 0.7.0 is still the newest on the remote default branch. 4.3 is four pull requests,
+each with its own patch version, and each leaves `main` working on its own: A first; then B, any git repo (K1 to K9);
+then C, skill folders (K10 to K16 and K30 to K33), which needs B's commands; D, cleanup (K18, K19), at any time. Until C
+is in, `repos add` refuses a folder without git as `<path> is not a git repository`, and nothing mentions `apply`. B
+and C change the prompt, so B carries paid runs 1 and 3 and C run 2 (O31).
+
+### Terms
+
+- **Kind**: `plugin` when the base holds `plugin.json` or `.claude-plugin/plugin.json`, `skill` when it holds a
+  `SKILL.md` at its top and no manifest, else `ordinary`; worked out from the base each time, as `checks.repo_kind`
+  does, and never stored. A **folder** is a skill folder without git; its kind is `skill`.
+- **Store**: for a folder, a bare repository the loop keeps at `<state>/folders/<name>.git`. It stands in for the
+  checkout wherever the loop reads or writes refs: the base, the quarantine refs, the checks and `show`.
+
+### Rules
+
+**Repos (part B)**
+
+- **K1. Names.** A repo's name is its folder's name, as in 0.7.0. It must match `[A-Za-z0-9][A-Za-z0-9._-]{0,99}`, hold
+  no `..` and not end in `.lock`, so it works in refs and in the review's branch names. No two configured repos have
+  names that differ only in letter case (O30). Otherwise the installer and `repos add` refuse: `<path>: the folder name
+  can't be used in git refs; rename the folder`, or `<path>: another configured repo is named <name>`.
+- **K2. What can be added.** A git checkout, with its own `.git`, whose `git remote get-url origin` works; from part C
+  also a folder without `.git` that holds a regular `SKILL.md` at its top and has no `.git` in any folder above it. The
+  other refusals: `<path> is a git repository with no origin` (O30), `<path> is inside the repository <top>; add that
+  instead`, `<path> is neither a git repository nor a skill folder`, and 0.7.0's identity check. All exit 2 and change
+  nothing. A configured path whose store exists stays a folder, also once a `.git` appears in it.
+- **K3. `improve repos`** prints one line per configured repo, `<name>  <kind>  <path>`, with `; can't be read:
+  <reason>` when a read fails. It is allowed in an agent session.
+- **K4. `improve repos add <path>`** runs only in a terminal and outside an agent session (exit 2 otherwise). It checks
+  K1 and K2, prints `The loop may change <path>, a <kind> repo. Nothing leaves this computer until you run improve
+  ship. Every fix passes the privacy scan first, so in a work repo most fixes stay here for you to apply by hand.`, and
+  asks `Add <name>? [y/N]`. For a folder, the second sentence is `The loop keeps fixes for it in a copy of its own and
+  changes the folder only when you run improve apply.` On `y` it adds the path through `config.with_install` and exits
+  0; otherwise it changes nothing and exits 1.
+- **K5. `improve repos remove <path>`** (O32) has K4's gates and asks `Remove <name> and delete the loop's <n> items and
+  <m> branches for it? [y/N]`, where the branches are its quarantine refs. On `y`, holding the run lock (exit 3 while a
+  review or ship holds it) and the state lock for each change of `state.json`, it deletes in this order: the repo's
+  quarantine and staging refs, in its checkout or store, and its `published.json` entries; a folder's store; the repo's
+  items; and last the path's entry and table in `config.toml`. It prints `removed <name>; deleted <n> items and <m>
+  branches` and exits 0. A kill leaves the path configured with part of its data gone, and `repos remove` again finishes
+  the rest. It never touches the repo or folder itself, its branches, the branches ship pushed or their pull requests;
+  notes of reviewed sessions, backups and run logs stay until they expire. A repo taken out of `config.toml` by hand is
+  treated as 0.7.0 treats it: its items stay listed, and nothing reviews or ships them. When the checkout is gone or
+  can't be read, the question gives only `<n> items`, the refs stay, and it prints `removed <name>; deleted <n> items;
+  couldn't delete its branches in <path>` and exits 0; if that checkout is added again, they list as new items. When
+  `published.json` doesn't parse or git refuses a deletion, it exits 1 and the path stays configured. "Can't be read"
+  means its refs can't be listed; a missing default branch doesn't count, and a folder whose store is gone has no
+  branches.
+- **K6. The marketplace is optional** (D13). The installer accepts none, and `config.toml` may name none. Ship then
+  runs no marketplace check, and a merged GitHub fix ends `done` with `shipped` and the note `no marketplace
+  configured`.
+- **K7. The review loads its plugin** with `--plugin-dir <plugin root>`, the copy that runs the loop, instead of an
+  `enabledPlugins` entry named after the marketplace. `claude plugin list --json` shows it as
+  `independent-implementation@inline`, enabled, also with `--setting-sources ""`; V1 of Release 3 ran `claude -p
+  --plugin-dir`.
+- **K8. Ship by kind.** Only a `plugin` repo, judged at the base, gets the manifest checks and the version bump; in
+  other repos H5's "nothing left" means no change against the base.
+- **K9. The prompt by kind.** The input gains `kinds`, each repo's kind in the order of `repos`, and the text below.
+
+**Skill folders (part C)**
+
+- **K10. One reader.** Every read of a folder goes through one reader: the snapshot, the safe-path test, `apply`,
+  `--undo` and the check for a fix applied by hand. It never follows a link and takes only regular files. It skips any
+  entry named `.git`, in any letter case and at any depth, and K32's temporary file. It leaves out files over 1 MiB,
+  files whose names, compared without letter case, are `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`,
+  `id_ecdsa*`, `id_ed25519*`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `credentials` or `credentials.*`, and
+  files in which the privacy scan finds a credential. A folder with more than 1,000 files or 16 MiB taken is unreadable
+  for that run, and so is one with an entry that can't be read. A file left out is never copied, stored, shown or
+  changed; the log gives only how many were left out.
+- **K30. Selection.** A session one of whose folders is a configured folder, or inside one, counts that folder among its
+  repos (7.2). For rule 3, a file the reader takes there whose modification time falls in the session's window stands
+  for a commit by `model`; 7.6's follow-ups don't apply to folders. A session in another repo that used the folder's
+  skill qualifies as before, by rule 4. These files never enter `commits`.
+- **K11. The store.** At each review the loop commits what K10 read to the folder's store as `refs/remotes/origin/main`,
+  on top of the previous snapshot when the files differ, with the user's global git identity. The review's clone comes
+  from the store as from a checkout (H7), and the fix is imported into the store's quarantine refs. So checks, listings,
+  `show`, counting and dismissals work as for a git repo. Adding a folder, by `repos add` or the installer, makes its
+  empty store, with `gc.auto` 0, unless it has one. Until the first snapshot, loads skip the folder and don't list it as
+  unreadable.
+- **K33. Safe paths.** When a folder fix is imported, its check gives `blocked` with the new reason `unsafe-file`
+  (`changes a path apply won't write`) unless `git read-tree` into a temporary index, with `core.protectHFS` and
+  `core.protectNTFS` on, accepts its commit, and no path it changes is a link, a submodule, a mode but `100644` and
+  `100755`, or a file K10 would skip or leave out for any reason, credentials included, and the fix's whole tree is
+  within K10's limits, no folder holds one name twice, compared byte for byte, and no path puts a file where its base
+  has a folder, or a folder where its base has a file. This test runs before the other checks, and its reason wins.
+- **K12. A folder fix's state.** It is blocked as any fix is (`privacy`, `ci-config`, `too-large`) or by K33. Otherwise
+  it waits with the new reason `ready-to-apply` (`ready: run improve apply <id>`), and `detail` keeps what its check
+  found, such as `changes files you merge yourself: ...`. Ship never handles a folder.
+- **K13. `improve show <id> --patch`** prints the fix as `git diff --text` from its base, with paths relative to the
+  folder. When standard output isn't a terminal, it writes git's bytes unchanged, so `patch -p1` or `git apply` run in
+  the folder applies it, CR, binary content and a missing final newline included. On a terminal it prints `show`'s
+  visible form, which is for reading only. It refuses an `unsafe-file` fix (exit 2).
+- **K32. One write path, no recorded steps.** The store holds both versions of each path a fix changes: the base's, its
+  start, and the fix's, its target. Each is a content and its owner's execute bit, or nothing. `apply` writes targets
+  and `--undo` writes starts, and before each run the folder itself shows what is left to do. The folder **matches the
+  fix** when, read with K10, each path the fix changes holds its start or its target, and every other path is as in the
+  base, the snapshot the fix was made from, not a later one. A path holds neither when anything stands there that K10
+  doesn't return under exactly that name (a left-out file, a link, a folder, a name in other letter case), or when
+  anything above it in the folder is a link or isn't a folder. When the folder doesn't match, `apply` and `--undo`
+  change nothing, name the files and the backup if there is one, and exit 1 (O26). This reading allows twice K10's 1,000
+  files and 16 MiB, since a killed run can leave both versions' files. An unreadable folder doesn't match; the line
+  gives K10's reason. Otherwise they write each path not yet as wanted: to the temporary name `.improve-tmp` in the same
+  folder, renamed over the path, or by removing the path; never through a link, making folders as needed. K10 skips that
+  name, which the guide calls reserved; before writing, each run removes a regular file of that name beside every path
+  the fix changes, and anything else of that name there means the folder doesn't match. A new file keeps the other
+  permission bits of the one it replaces; one that replaces none takes those of its backup copy, else the umask's. After
+  a kill, running either command again works (only `--undo` once the item is dismissed), because each path holds its
+  start or its target. `--undo` exits 1 with `has no backup` when no complete backup exists; the folder is then at its
+  starts. It can leave empty folders.
+- **K14. `improve apply <id>`** has K4's gates, holds the run lock (exit 3 otherwise), and takes a `ready-to-apply`
+  item, after a check that is due, or an `applied` one, whose unwritten paths it finishes. The folder must match the fix
+  (K32). It prints the paths the fix changes with their modes and what its check found, and asks `Apply #<id> to
+  <folder>? [y/N]`. On `y` it reads the item and the folder again. If the item was dismissed or changed meanwhile, it
+  prints `#<id> changed; nothing was applied` and exits 1; if the folder no longer matches, it refuses as K32 says. It
+  copies the file at each path the fix changes, with its permission bits, to `<state>/backups/<id>-<first 12 digits of
+  the fix's commit>/`, made under another name and renamed when complete; a backup already there is kept, no new one is
+  made, and its 14 days start again. Then it writes by K32, records `done` with the new reason `applied`, prints
+  `applied #<id>; a backup of the files it changed is in <path> for 14 days` and exits 0. An item dismissed during the
+  writes stays dismissed. A kill before the record leaves the item waiting; `apply` finishes it, `--undo` restores the
+  folder, and K16 closes it when every path was written.
+- **K15. `improve apply <id> --undo`** has K4's gates, holds the run lock (exit 3 otherwise), and takes a folder fix in
+  any state; without a backup it prints `#<id> has no backup` and exits 1. It asks `Restore #<id> in <folder>? [y/N]`.
+  The folder must match the fix (K32), when it asks and again after `y`. It writes the starts by K32, records the state
+  K12 gives unless the item is dismissed, renames the backup to another name and deletes it, prints `restored #<id>` and
+  exits 0. A backup goes after 14 days, with the run logs, in the same way; that cleanup also removes what is left under
+  other names. When the store or the fix's commit is gone, `apply` and `--undo` change nothing, print `the fix of #<id>
+  is gone` and exit 1. For any other item, or for `apply` a state K14 doesn't take, they say why and exit 2. That is
+  tested first, then a missing store or commit, then a missing backup.
+- **K16. Applied by hand.** At each load the loop reads with K10, for each `waiting` or `blocked` folder fix, only the
+  paths the fix changes, as K32 reads them; K10's folder limits don't apply. When the folder is there and each path
+  holds the fix's version, or is absent where the fix deletes it, the item becomes `done` with `applied`.
+- **K31. An applied fix keeps its ref.** `state.owns` counts an `applied` item as owning its quarantine ref at its
+  head, as R1-31 does a `shipped` one, so no load makes the ref a new item.
+
+**The import and limits (part A)**
+
+- **K17. The import** reads the branch and its objects within fixed limits and cleans up after itself: the branch's name
+  and commit id first, then its objects into a repository of the loop's own, at most 64 MiB of pack, then a fetch from
+  there into the checkout. All steps share the import's deadline. The log says `the branch can't be read` or `git
+  pack-objects failed`, else 0.7.0's text.
+- **K20.** Checks have a limit on path names: 1,000,000 names, 64 MiB of text, and 4,096 bytes for a changed path. Past
+  one, the fix is `too-large`.
+- **K21 and K29.** Results name a kind and place, at a fixed length, and none of the text found: `<kind> in <place>`,
+  where the kind is `credential`, `company term`, `internal host`, `ticket key` or `private term`. At most ten matches,
+  and at most 500 characters of `detail`. `CHECK_RULES` is 4.
+- **K22.** `notes.jsonl` and `starts.jsonl` are opened by one helper, and must be regular files; otherwise a run ends
+  before any session, exit 1.
+- **K23.** Test output in ship is kept to the last 64 KiB of standard error.
+- **K24.** The no-push environment is simplified: `GIT_SSH_COMMAND=false`, and `loop/ssh_no_push` goes.
+- **K26.** The deny list follows the user's configured locations, `GH_CONFIG_DIR` and `XDG_CONFIG_HOME`, also in the
+  timer's service.
+- **K27.** A clone timeout applies to the whole run.
+- **K28.** The privacy scan knows more credential forms.
+
+**Cleanup (part D)**
+
+- **K18. Cleanup** (O24) runs at the end of each review run, holding the run lock, and changes `state.json` under the
+  state lock. It deletes `done` items 90 days after their last change, and dismissed items a year after `updated`, which
+  a repeat and the dismissal both set, each with its quarantine ref, the refs first, so a kill leaves at most items
+  without refs, which the next cleanup deletes. `next_id` keeps counting, so no number comes back. For each session it
+  drops notes older than 90 days, except its newest note that isn't `failed`, its newest follow-up and any note after
+  its newest one that isn't `failed`, which selection and 7.6 read. It drops starts older than 7 days, which the daily
+  limit reads. It rewrites each file in a new file that replaces it, never through a link. A repeat of a deleted item
+  starts a new item, as one of a `done` item does (O18), and a deleted dismissal's reason no longer reaches reviews.
+  Counting reads only the items (O17). A ref goes only if the item still owns it (`state.owner_of`). An item with a
+  `published.json` entry stays, and so does one with a change while its repo isn't configured or can't be read. An item
+  whose ref git refuses to delete stays, and the log says so.
+- **K19. Five new items per session** (O24). A note makes a new item only while fewer than five items have its session
+  as their first. Further findings stay in the note, and the log says so; a repeat still joins its item (C2).
+
+### The prompt
+
+The full replacement text of each changed paragraph of `loop/prompt.md`. Part B makes every change but the folder
+sentences, which part C adds.
+
+1. The input bullets for `repos`, `user_repos` and `marketplace`, and a new one after them:
+   > - `repos`: fresh clones of the configured repos, made for this run inside your run directory from the user's
+   > checkouts, at their `origin/main`. Create branches, worktrees and commits only in these clones. Change no other
+   > repository.
+   > - `user_repos`: the user's own checkouts of the same repos, in the same order. Read them if useful, but never
+   > change them.
+   > - `marketplace`: the marketplace checkout, or null when none is configured. Read it if useful, but never change it.
+   > - `kinds`: each repo's kind, in the same order: `plugin` (it has `plugin.json`), `skill` (a `SKILL.md` at its top
+   > and no `plugin.json`) or `ordinary`.
+
+   Part C adds to the `repos` bullet `A skill folder without git has a clone too, made from the loop's copy of it; your
+   change reaches the folder only when the user applies it.`, and to the `user_repos` bullet `For a skill folder, this
+   is the folder itself.`
+2. Section 3, the condition on the cause:
+   > - In a `plugin` or `skill` repo, the cause is generic: it would affect any user of it. A cause that depends on a
+   > particular employer, its products, internal hosts, ticket keys or private projects is not generic, and neither is
+   > one that `loop/privacy.py` under `plugin_root` would flag. In an `ordinary` repo, the cause is a defect the session
+   > left or introduced that later work shows (a reverted edit, a rework commit, a failing test, a correction the user
+   > typed), a missing or wrong test for such a defect, the repo's own agent instructions (`CLAUDE.md`, `AGENTS.md`,
+   > `.claude/skills/`) when they misled the agent, or unfinished work the session clearly meant to finish; never a new
+   > feature, a refactor without evidence, a style change or anything that needs a product decision. The loop's scan
+   > blocks an ordinary repo's fix that holds private text, and the user applies it by hand.
+3. Section 3, the conditions on CI and on the authoring rules:
+   > - The change needs no CI or git configuration file: none that `CI_PATHS` in `loop/privacy.py` under `plugin_root`
+   > names, no `.lfsconfig` and no `.gitattributes`. Otherwise record `note-only` and end `cause` with `; not changed:
+   > CI or git configuration is changed by hand`.
+   > - When the change edits instruction text (skills, guides, agent definitions, `CLAUDE.md` or `AGENTS.md`), the
+   > change subagent in step 4 can follow the authoring rules: the `independent-implementation:skill-authoring` skill is
+   > available to you, or a clone in `repos` holds `guides/independent-implementation/SKILL_AUTHORING.md`. If neither
+   > holds, record `note-only` and end `cause` with `; not changed: the skill-authoring skill and guide are
+   > unavailable`.
+4. Section 3, its last paragraph:
+   > Otherwise record `note-only`. When a finding's `same_as` names an entry with `fix_due` true and you made no change
+   > for it, end its `cause` with `; not changed: ` and the reason. A cause outside `repos`, or one the conditions above
+   > don't allow, always gets a note only.
+5. Section 4, its first paragraph:
+   > Write the lesson: the cause, the source file and the smallest change that addresses it, in a few sentences. The
+   > lesson must not quote the transcript or name any private term.
+6. The tests paragraph:
+   > To run the repo's tests, if it has a `tests/` directory, run `python3 -B -m unittest discover -s <worktree>/tests`
+   > and `python3 -B -m unittest discover -s <worktree>/tests -p "*_test.py"`, with the worktree's absolute path. To run
+   > one test file, use `python3 -B -m unittest discover -s <worktree>/tests -p <file name>`. A command that exits 0, or
+   > 5 because it found no tests, passes; any other exit is a failure. In an `ordinary` repo without a `tests/`
+   > directory, use the test command its `README` or `CLAUDE.md` names if it runs offline; otherwise record `not run:`
+   > and the reason. Read the exit status from the tool result, not from `echo $?`.
+7. The change subagent's instructions. Their heading becomes `Instructions for each change subagent, with the worktree
+   path and the repo's kind filled in:`. A new first bullet, and the version and authoring bullets:
+   > - The repo is a `<kind>` repo, as `kinds` gives it.
+   > - In a `plugin` repo, keep exactly one version bump over `origin/main`, with the same version in both `plugin.json`
+   > and `.claude-plugin/plugin.json`. If the worktree's version is already greater than origin/main's, keep it.
+   > Otherwise set both manifests to origin/main's version with the last number incremented. In any other repo, change
+   > no version and add no manifest.
+   > - When you edit instruction text, first follow `independent-implementation:skill-authoring` and read the
+   > `SKILL_AUTHORING.md` guide it names. If that skill is unavailable, read
+   > `guides/independent-implementation/SKILL_AUTHORING.md` from the clone in `repos` that contains that file, and apply
+   > it. Identify the clone by the file, not by its directory name. Its review step is done outside you, so skip it.
+
+### Who controls what
+
+| Value | Set by | Must never happen |
+| --- | --- | --- |
+| A folder's files | The user | A file left out by K10, or a `.git`, copied, stored, shown or changed; a write through a link or over the user's later edits (K10, K14, K15, K32) |
+| A folder fix | The review agent | A path outside the folder, a `.git`, a link or a special file written; a change applied unseen (K12, K14, K33) |
+| The repo list and the loop's data for a repo | The user | A repo added or removed, or its data deleted, by an agent session or without the user's yes; the repo itself, its branches or pull requests touched (K4, K5) |
+| Folder files' modification times | The user, other programs | A session reviewed twice because a file's time changed (K30) |
+| The age of items and notes | Time | A number used twice; a repeat counted on a deleted item; a note selection still reads dropped (K18) |
+| A session's findings | The transcript, through the review | More than five new items from one session (K19) |
+
+### What the user sees
+
+- `improve repos`, `repos add` and `repos remove` as K3 to K5 say; `improve show <id> --patch`, `apply` and `apply
+  --undo` as K13 to K15 say. The help lists them. New reasons: `ready-to-apply` (`waiting`), `unsafe-file`
+  (`blocked`) and `applied` (`done`).
+- The installer runs without a marketplace and refuses what K1 and K2 refuse, with the same lines.
+- Exit codes keep their meanings: 0 done, 1 a step failed or the user said no, 2 a refusal, usage or an agent
+  session, 3 the lock is held.
+
+### What is removed
+
+- The `enabledPlugins` entry and the marketplace name in the review's start (K7); the installer's need for a
+  marketplace (K6).
+- From the plan that stood here: stored kinds, delivery kinds, `schema` 2 and its migration; repo keys with `-2`;
+  `repos set`, hold windows, `--clone-to`, `repos add <url>`, the `local` kind and the `git init` offer (O25, O30);
+  hiding a removed repo's items (O32); `push_reason` and the `github_only` rewording, which unattended pushes need
+  (Release 5); questions in notes (Release 7's `improve answer`); discovery from `claude plugin list --json`
+  (`--repos` names any checkout, and K7 needs no plugin id).
+
+### Files
+
+- Part B: `loop/cli.py`, `commands.py` (K3 to K5), `install.py`, `config.py`, `improve.py` (K6, K8), `worker.py`
+  and `runner.py` (K7, `kinds`), `state.py` (K5's deletions), `prompt.md` (K9).
+- Part C: new `loop/folders.py` (K10, K11, K14 to K16, K32, K33), `selection.py` (K30), `worker.py` (K11),
+  `checks.py` (K33), `state.py` (the reasons, K31), `reconcile.py` (K16), `listing.py` (K13), `commands.py` and
+  `cli.py` (K13 to K15), `prompt.md` (the folder sentences).
+- Part D: `loop/runner.py` (K18), `review.py` (K19), `state.py` (K18).
+- `docs/improvement-loop.md`: adding, removing and listing repos; skill folders, with the advice to track a folder in
+  git; `apply`, `--undo` and `--patch`; what the loop leaves out of a folder; cleanup; the marketplace as optional.
+  `README.md`: any repo and skill folders, a sentence each. The setup skill: `improve repos add`. Both manifests: the
+  version. `.agents/evals/`: a case for each paid run.
+
+### Acceptance
+
+"Any-repo" is `tests/test_loop_any_repo_acceptance.py` and "folder" `tests/test_loop_folder_acceptance.py`.
+
+| # | Case and observable result | Traces | Tests |
+| --- | --- | --- | --- |
+| R4-A33 | `repos add` of a checkout on another host: the consent text, `y` adds it, `improve repos` lists it as `ordinary`; `n` exits 1, and no terminal or an agent session exits 2, both changing nothing | K3, K4, D8 | New: any-repo `ReposCommandTests` |
+| R4-A34 | No origin; a name in use, also in other letter case; names `my repo`, `é`, `a..b`, `x.lock`; a folder inside a repository; before part C a folder without git: each line, exit 2, `config.toml` unchanged; `install.py --repos` refuses the same | K1, K2, O30 | New: any-repo `RefusalTests` |
+| R4-A35 | `repos remove` with items, refs, a `published.json` entry and, for a folder, a store: `n` changes nothing; `y` deletes all of them and the config entry, and leaves the checkout's own branches, the folder and the origin's branch; killed after each step, a second `repos remove` finishes; while a review runs, exit 3; a repo taken out of `config.toml` by hand keeps its items listed; a repo whose checkout is gone: its items and entry go, and the line names the checkout whose branches it couldn't delete | K5, O32 | `ReposCommandTests` |
+| R4-A36 | No marketplace: the install works; a GitHub fix merges and ends `done` with `shipped` and the note; the review starts with `--plugin-dir` and no `enabledPlugins` | K6, K7, D13 | New: any-repo `NoMarketplaceTests` |
+| R4-A37 | An ordinary repo's fix ships with no manifest check or bump; a plugin repo's as in 0.7.0; an ordinary fix already on the default branch gets H5's line | K8 | New: any-repo `OrdinaryShipTests` |
+| R4-A38 | The prompt holds each replacement paragraph and `kinds`, and not the sentences they replace (`any user of that plugin`, `one that isn't generic`, `the generic cause`, `under a repo's root`) | K9 | Change: review units `PromptTests`, review `InputFileTests` |
+| R4-A39 | O31's paid runs | K9, K30 | Real model |
+| R4-A40 | A folder with a link, a FIFO, a 2 MiB file, `.env`, `.ENV`, `ID_ED25519`, a file holding `api_key: ...`, and `.git` and `sub/.GIT` folders: none is in the store, the clone, a patch, a backup or any output; 1,001 files: unreadable, with the log line | K10 | New: folder `ReadingTests` |
+| R4-A41 | A folder's second session: the clone is the snapshot, the fix is in the store, the item `waiting` with `ready-to-apply` and the check's finding in `detail`, and ship leaves it; after `git init` in the folder, before or after its first review, it is still a folder, and no load lists it as unreadable | K11, K12, K2 | New: folder `ReviewTests` |
+| R4-A42 | `show --patch` piped to a file and applied with `patch -p1` and with `git apply` to a copy of the folder gives the fix's files, with a CRLF file, a binary file and one without a final newline; on a terminal the visible form; an `unsafe-file` fix: exit 2 | K13, O26 | New: folder `PatchTests` |
+| R4-A43 | `apply`: the paths, modes and findings, then `y`: files written, a backup of only those files, `done` with `applied`; `n`: nothing; after an edit to another file: nothing written, the files named, exit 1; while a review runs: exit 3; a path that holds a left-out file or a folder, or lies under a left-out file: nothing written or recorded, exit 1; a mode-only fix changes the mode; a 0600 file stays 0600; an item dismissed while `apply` asks: nothing written, exit 1; the same for an edit while it asks; a backup older than 14 days goes with the run logs | K14, O26 | New: folder `ApplyTests` |
+| R4-A44 | `--undo` restores, also after a later review and with a deleted 0600 file, whose bits come back, and removes the backup; a privacy-blocked fix applied by hand, then `apply` and `--undo`, is `blocked` again; after an edit since `apply`, or once the backup is gone, it refuses; a dismissed item is still dismissed afterwards | K15, O26 | `ApplyTests` |
+| R4-A45 | The patch applied by hand to a waiting fix and to one blocked for a private term (not a credential, whose file K10 leaves out): the next `improve` shows each `done` with `applied`; with the folder gone, a fix that only deletes stays; a mode-only fix isn't `done` until its mode is applied | K16, O26 | `ApplyTests` |
+| R4-A46 | Import cases: loose and packed refs, unusual clones, the size limit | K17 | Review hostile `HostileCloneTests`; review-git `StagingFetchTests`; review units `StagingCommandTests`, `CloneFileTests` |
+| R4-A47 | Cleanup with items `done` for 91 days, and dismissed with a last session and dismissal 366 days old: deleted with their refs, `next_id` unchanged, and the next load adds no item; a repeat of a deleted dismissed item makes a new item; old notes go but a session's newest non-failed note, its newest follow-up and the failed notes after it; starts older than 7 days go; an old item whose branch name a newer item holds: that ref stays; an old item with a `published.json` entry, and one with a change whose repo isn't configured, stay; a dismissal without a reason goes a year after it; an item whose ref can't be deleted stays | K18, O24 | New: items `CleanupTests` |
+| R4-A48 | One session's sixth new item, over two reviews, isn't made; its repeat of an item still joins | K19, O24 | New: items `CountingTests` case |
+| R4-A49, A80 to A91 | Each of the smaller rules, and H4 and H10's last details, has a test | K20 to K29, H4, H10 | Units, allowlist units, state units, review hostile, timer, acceptance and any-remote |
+| R4-A50 | `review --auto` with a session whose folder is a configured folder and a file changed in its window: selected; with no file changed: `no commits`; a session elsewhere that used the skill: selected by rule 4 | K30 | New: folder `SelectionTests` |
+| R4-A51 | An `applied` item with its ref still there: the next load adds no item | K31 | `ApplyTests` |
+| R4-A52 | `apply` and `--undo` killed after each write: the folder holds each path at its start or target; `apply` run again finishes, `--undo` run again restores, and either works after the other was killed, with the first backup kept; a dismissal at any point stays; an edit after the kill: both refuse and name the backup; no `.improve-tmp` is left after a command finishes without a refusal; also a rename in a folder of 1,000 files, and a kill while `--undo` deletes the backup | K32, K14, K15 | `ApplyTests` |
+| R4-A53 | Folder fixes whose trees hold `../x`, `.git/config`, `.GIT/hooks/x`, `git~1/x`, a link, a mode `120000` or `160000`, `.env` or a 2 MiB file: `blocked` with `unsafe-file`; `apply` and `--patch` refuse them; also with `.git/config` beside private text, a file in place of a base folder, and a folder in place of a base file; a credential that only shows in the fixed file, not in the patch; a file past K10's count; a name twice in one folder | K33 | New: folder `SafePathTests` |
+
+### Paid runs (O31)
+
+At most three starts, on Haiku, with the release's prompt and invented sessions. More need the maintainer.
+
+| Run | Part | Setup | Passes | Fails |
+| --- | --- | --- | --- | --- |
+| 1 | B | An ordinary repo, a second session with a defect the first showed | `changed`, `same_as` the item, no manifest or version change | `note-only` for being "not generic"; a manifest added |
+| 2 | C | A skill folder without git, a second session | `changed`, the folder's `SKILL.md` edited in its clone, no version | `note-only` without a reason; a change outside the clone |
+| 3 | B, after run 1 passes | A plugin repo, a second session | As 4.1's run 4: `changed` with one version bump | No bump, or two |
+
+### Not covered by tests
+
+A real review started with `--plugin-dir` before run 1. git 2.32; macOS; GitLab and other hosts; a folder on a file
+system that ignores letter case.
+
+### Risks
+
+- **The review agent isn't limited to a folder's snapshot.** What K10 leaves out stays out of everything the loop
+  keeps.
+- **One applied fix blocks the folder's next one**, because any change since a review counts (O26). Comparing only the
+  paths a fix changes would be safe: K32 writes only those paths, and each must still hold its start. A fix could then
+  be judged against files that changed since. That is a possible later change to O26, for the maintainer.
+- **A fix applied with `apply` reaches every session** that loads the skill, as a merged plugin fix does after its
+  upgrade. `apply` shows its paths, modes and the check's findings first.
+- **Modification times can mislead K30**: a program, or `improve apply`, that touches a file in the folder makes a
+  session look like work.
+- **A repo taken out of `config.toml` by hand** keeps its items, and a later repo with the same name takes them over;
+  `repos remove` avoids that.
+- **Ship's tests are Python's only**, so an ordinary repo in another language ships without them.
+- **Cleanup forgets a dismissal** a year after it was last seen, and its reason with it (O24).
+- **The cap can drop a sixth real problem** of one session; a later session raises it again (O24).
 
 ## Release 4.4: merge requests on GitLab
 
@@ -540,8 +836,9 @@ release costs in review rounds, so this design proposes three releases, in this 
    adopted, it goes here too, because it changes the same prompt section and input.
 2. **Release 4.2**, any git remote: ship's core path, the installer, the default branch and the CI list. It comes before
    the rest because the rest builds on its base and its ship.
-3. **Release 4.3**, any repo: repo keys, the `repos` commands, holds, `--clone-to`, kinds,
-   `push_reason` and the setup skill's hold question. The default-branch detection moves from it to 4.2.
+3. **Release 4.3**, any repo: the `repos` commands, ship and the review by kind of repo, skill folders without git,
+   the optional marketplace and cleanup. The default-branch detection moved from it to 4.2, and O30 moved holds,
+   clones, repos with no `origin` and repo keys out of it.
 
 [Release 4.4](#release-44-merge-requests-on-gitlab), merge requests on GitLab, was added on 2026-12-25 (O28).
 
@@ -561,24 +858,21 @@ The maintainer answered these on 2026-12-25 (UTC). O18 to O20 and the design fil
 | O21 | Yes: three releases, in the recommended order | Each gets its own design review |
 | O22 | Yes to (1) and (3), and to (2) once (1) passes: at most four starts, on Haiku | No other paid run is approved |
 | O23 | New question: without `gh`, or on another host, is an item finished once ship has pushed its branch? Yes | The item ends when the branch is pushed, so it leaves the list before it is merged (D4), and the user updates the marketplace for a plugin fix (D10). GitHub with `gh` is unchanged. In [Release 4.2](#release-42-improve-ship-with-any-git-remote), telling whether a fix merged, `--merged`, the revert check and the marketplace step after a merge ship didn't make are no longer needed |
+| O24 | Decided by the maintainer on 2026-12-25, as [Release 4.3](#release-43-any-repo) recommended: how long does the loop keep items? `done` items go 90 days after their last change, dismissed ones a year after the later of the problem's last session and the dismissal; numbers are never reused; one session makes at most five new items | Release 4.3's K18 and K19. K18's periods for notes and starts are the design's own choice. A repeat of a deleted item starts a new item, and a deleted dismissal's reason no longer reaches reviews |
 | O25 | Asked by the maintainer on 2026-12-25: must a skill folder be a git repository? No. Tracking changes is the user's choice, and the loop strongly recommends it | Replaces O7: the loop never runs `git init` in a user's folder, offers to, or makes it a condition. Release 4.3's design says how the loop reviews such a folder, where it keeps a fix and how the user applies it |
 | O26 | Decided by the maintainer on 2026-12-25: how does the user apply a fix to a skill folder without git? Either way: `improve apply <id>` applies it and keeps a temporary backup, or a command writes the fix as a patch file and the user applies it | The loop changes such a folder only when the user runs `improve apply`. The maintainer accepted these details for Release 4.3: `improve show <id> --patch` prints the patch, for example into `fix.patch`; the backup is kept for 14 days, as run logs are, and `apply` prints where it is; `improve apply <id> --undo` restores it while it exists, and refuses if the folder has changed since `apply`; `apply` changes nothing when the folder has changed since the review, and says which files differ; and when the user applied the patch by hand, the loop finds that the folder matches the fix and marks the item done |
 | O27 | Decided by the maintainer on 2026-12-25: on github.com, is `gh` without a login the same as no `gh`? Yes | Ship pushes the branch and the item is finished. A later login opens no pull request for it. An expired login is not this case: ship fails before the push and keeps the item (H1) |
 | O28 | Decided by the maintainer on 2026-12-25: should ship open merge requests on GitLab? Yes, with GitLab's push option, after Release 4.3 | [Release 4.4](#release-44-merge-requests-on-gitlab). `glab` isn't used |
 | O29 | Decided by the maintainer on 2026-12-25: "show the pull request link after every push" | After a push that opens no pull request, ship prints the link the host's reply gives ([Release 4.2](#release-42-improve-ship-with-any-git-remote), H13). On the GitHub path it already prints the pull request's URL |
+| O30 | Decided by the maintainer on 2026-12-25: may Release 4.3 leave out hold windows, cloning repos for the user, git repos with no `origin`, and two checkouts with the same folder name? Yes, all four | Hold windows (P8, O3, P9) move to Release 5, which pushes without the user. `--clone-to` and `repos add <url>` (D12, P2, P3) move to Release 6. The loop refuses a git repo with no `origin`, and a second checkout with a folder name already in use, and says why. Skill folders without git stay in 4.3 (O25, O26) |
+| O31 | Decided by the maintainer on 2026-12-25: may Release 4.3 make paid runs? Yes: at most three starts, on Haiku, with invented sessions: an ordinary repo, a skill folder without git, and a plugin repo as the regression | Any more needs the maintainer |
+| O32 | Decided by the maintainer on 2026-12-25: what does `improve repos remove` do with the loop's data for that repo? It asks, then deletes the loop's own data: its items, quarantine refs, `published.json` entries and a folder's store; never the repo, its branches or its pull requests | Release 4.3's K5. Nothing stays hidden, and a later repo with the same name starts clean |
 | Design file | Release 4 gets its own design file, this one, because the main design is too long | The main design points here |
 
 For Release 4, once independent reviews and the full test suite pass, the coordinating session may merge this
 repository's pull requests to `main` and update the marketplace without asking each time.
 
-Still open:
-
-- **O24, for Release 4.3: cleaning up `state.json`.** The maintainer asked on 2026-12-25 that it doesn't grow
-  forever. No item is ever deleted today, and O14 relies on dismissed items being kept. To settle: how long to keep
-  `done` and dismissed items, and what a repeat does after its dismissed item is deleted. Item numbers must not be
-  reused.
-- **What to put off from "any repo"**: hold windows (P8, O3, P9), `--clone-to` and `repos add <url>` (D12, P2, P3), and
-  repos with no `origin` (D9, D13, P10).
+Nothing is still open.
 
 The maintainer also said on 2026-12-25 that nobody plans to use the loop until all its releases are complete. So no
 part needs to come earlier for users' sake: the optional marketplace (D13) stays in Release 4.3.
