@@ -1,8 +1,8 @@
 # Improvement loop: Release 4.5, repeat check and cost record
 
 **Status.** Asked for by the maintainer on 2026-12-25; designed here, not built. The maintainer decided that both parts
-join the loop's plan and are built before the loop goes into full use. The details below are proposals: they need an
-independent design review, and [the open questions](#open-questions) need the maintainer's answers, before the build.
+join the loop's plan and are built before the loop goes into full use, and answered [the questions](#questions-and-answers)
+the same day. The other details below are proposals: they need an independent design review before the build.
 
 Section numbers without a link mean [the main design](improvement-loop-redesign.md). C and R4-A numbers, and O14 to O29,
 are in [the Release 4 design](improvement-loop-release-4.md).
@@ -198,7 +198,7 @@ history is lost.
 and `result` when a run succeeds and when it ends in an error. On 2026-12-25 this was read in the documentation, not
 tested.
 
-**Paid runs (O35), not approved yet.** At most two, on Haiku, with invented sessions. One session shows a shipped problem
+**Paid runs (O35).** For when this is built, at most two, on Haiku, with invented sessions. One session shows a shipped problem
 again with the fixed text in its transcript, and passes with `same_as` and `after_fix` true. The other shows it with the
 older text, and passes with `after_fix` false. Both also show that a real run's cost is recorded.
 
@@ -216,13 +216,15 @@ older text, and passes with `after_fix` false. Both also show that a real run's 
 - Budgets, caps, and the cost of the user's own sessions.
 - Comparing agents with and without a fix.
 
-## Open questions
+## Questions and answers
 
-| # | Question | Recommended | Under the other answer |
+The maintainer accepted all three recommendations on 2026-12-25:
+
+| # | Question | Answer | Consequence |
 | --- | --- | --- | --- |
-| O33 | When a fixed problem returns, may the next review prepare a new fix at once, or only after a second session shows it? | Only after a second session, as O17 says for every item. One return can come from an old copy of the source | A return is due at once; W6 changes, and a wrong `after_fix` can cost a needless fix |
-| O34 | Is Release 4.5, after GitLab merge requests and before Release 5, the right place? | Yes, so automatic shipping is measured from the start | Any place before full use works, but after Release 4.3, whose cleanup and prompt it builds on |
-| O35 | May the two paid runs happen, on Haiku? | Yes | `after_fix` rests on prompt tests only |
+| O33 | When a fixed problem returns, may the next review prepare a new fix at once, or only after a second session shows it? | Only after a second session, as O17 says for every item | W6. One return can come from an old copy of the source, so it only opens an item |
+| O34 | Is Release 4.5, after GitLab merge requests and before Release 5, the right place? | Yes | Automatic shipping is measured from the start. It builds on Release 4.3's cleanup and prompt |
+| O35 | May two paid runs be planned, on Haiku, for when this is built? | Yes, at most two | The runs under [Acceptance](#acceptance). Any more needs the maintainer |
 
 ## Sources
 
