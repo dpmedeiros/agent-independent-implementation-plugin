@@ -307,12 +307,13 @@ H2 was retired after the first design review; its number stays unused.
   | Pending | Scans the recorded commit again and pushes it again without force; success finishes as H3 |
 
   That push changes nothing where the branch is at the commit, makes it where missing, also for several push URLs, and
-  is refused where another commit is there. So a push whose reply was lost, or that reached one of two URLs, completes.
-  One refused for good, by a server rule or a lack of permission, fails each ship
-  until the user dismisses the item, deletes the ref to let the problem start over, or points it at an amended commit,
-  which then ships as ready; none of this edits `published.json`. While the origin's branch holds another commit, an
-  amended one is refused too: the user dismisses the item or deletes that branch on the host. A pushed entry never gets a pull request. A load names no reason from a `push_only`
-  entry: a `ready-to-ship` item stays so, and an item rebuilt for its ref starts so.
+  is refused where another commit is there. So a push whose reply was lost, or that reached one of two URLs,
+  completes. One refused for good, by a server rule or a lack of permission, fails each ship until the user dismisses
+  the item, deletes the ref to let the problem start over, or points it at an amended commit, which then ships as
+  ready; none of this edits `published.json`. While the origin's branch holds another commit, an amended one is
+  refused too: the user dismisses the item or deletes that branch on the host. A pushed entry never gets a pull
+  request. A load names no reason from a `push_only` entry: a `ready-to-ship` item stays so, and an item rebuilt for
+  its ref starts so.
 - **H5. Nothing left.** On both paths, ship pushes nothing and fails the branch with `failed: no change is left on top
   of <default>; to drop it, run improve dismiss <id>` when the rebased branch, before ship's bump, equals the base, or
   when the imported fix changed more than the manifests' `version` values and only those are left: a cherry-picked fix,
@@ -341,8 +342,8 @@ H2 was retired after the first design review; its number stays unused.
   `.gitattributes` at any depth is blocked too: it configures git, and the user makes such a change by hand. All give
   `ci-config`, now `changes CI or git configuration`, on both paths. `common.CHECK_RULES` rises to 3.
 - **H9. The marketplace check runs only when a branch of the run takes the GitHub path,** since only that path pins
-  (O23). A GitHub entry without a login doesn't count: it fails before
-  any pin (H4). A `push_only` entry whose ref moved counts by its new path.
+  (O23). A GitHub entry without a login doesn't count: it fails before any pin (H4). A `push_only` entry whose ref
+  moved counts by its new path.
 - **H10. URLs.** No message of ship or the installer prints a remote's URL; they print `<owner>/<name>` or `origin`,
   and cut each URL in git's own text to its host and path, without a user part, which can be a token, or a query.
   `common.normalize_repo_url` returns None for a URL it can't parse.
