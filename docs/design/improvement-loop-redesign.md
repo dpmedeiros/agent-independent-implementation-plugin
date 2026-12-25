@@ -3973,6 +3973,12 @@ Release 4 is three releases, designed in [their own file](improvement-loop-relea
 [Release 4.2, `improve ship` with any git remote](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote), then
 [Release 4.3, any repo](improvement-loop-release-4.md#release-43-any-repo).
 
+### Release 4.5: repeat check and cost record
+
+Asked for on 2026-12-25 and designed in [its own file](improvement-loop-release-4-5.md): the loop links a problem that
+comes back to the fix that should have stopped it, and records what each model run costs. It is built before the loop
+goes into full use, and is proposed to follow Release 4.4. Releases 5 and 7 add their model runs to the cost record.
+
 ### Release 5: approvals and automatic shipping
 
 - **Files.** `loop/improve.py` (`ship` confirmation, `ship <id>`, `--commit`, `--detach`, approvals, settling in
