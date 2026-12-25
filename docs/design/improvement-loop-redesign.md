@@ -195,7 +195,7 @@ which narrow O8 and O9, and judging a skill repo as an ordinary one. Through rev
 maintainer approved revision 7 on 2026-12-23. Revision 8 adds none: it records choices made while building Release 2
 (see the status).
 Revisions 9 and 10 add none either: [the rules for Release 3](#rules-for-release-3) are delegated choices.
-Revision 11 opens O14 to O16 ([16.3](#163-open-questions-of-revision-11)).
+Revision 11 opens O14 to O22 ([16.3](#163-open-questions-of-revision-11)).
 
 ---
 
@@ -3859,11 +3859,13 @@ reviewed again. The release note says so.
   `colliding_names` removed); `loop/prompt.md` (Release 4 row of [9.2](#92-changes-to-promptmd));
   `claude/skills/improvement-loop-setup/SKILL.md` (asks which times to hold, P9's last question).
 - **Behavior.** Any git repo can be added (D9); keys are unique; ordinary repos skip manifest checks and bumps (P8);
-  hold windows block `improve ship` and nothing local (P8, O3); non-GitHub repos are `local`; installs work with no
-  marketplace (D13); the full privacy scan runs in every repo (O1).
+  hold windows block `improve ship` and nothing local (P8, O3); repos without an `origin` are `local`, and other hosts
+  get pushes ([the follow-up](#follow-up-improve-ship-with-any-git-remote)); installs work with no marketplace (D13);
+  the full privacy scan runs in every repo (O1).
   `install.py --clone-to DIR` lists, in the consent screen, each installed plugin whose GitHub repo `--search` didn't
   find, with its target `DIR/<name>`, and clones it after the OK, as [8.3](#83-git-and-network) says (D12).
-- **Migration.** `schema` 2: each repo's default branch, kind and delivery kind.
+- **Migration.** `schema` 2: each repo's kind and delivery kind. The default branch isn't stored: the loop reads it
+  from `origin/HEAD` ([the follow-up](#follow-up-improve-ship-with-any-git-remote)).
 - **Consent text.** Adds the repos to clone and their targets, and: `The loop may change any repo you add. Each starts
   at prepare: nothing leaves this computer until you run improve ship. Every fix passes the privacy scan first, so
   in a work repo most fixes stay here for you to apply by hand.`
@@ -3884,7 +3886,7 @@ reviewed again. The release note says so.
   valid plugin id (D13); `repos add` on a skill folder without git asks first, makes one repository with one commit on
   `y` and changes nothing on `n` or without a terminal, while another folder without git, or a skill folder inside
   another repository, exits 2 (O7); a skill folder with only `SKILL.md`, used by a session in an unconfigured repo, is
-  kind `skill`, gets a fix shown as `no-github-repo`, and gets no manifest check or version bump (O7, D13); a `local`
+  kind `skill`, gets a fix shown as `no-remote`, and gets no manifest check or version bump (O7, D13); a `local`
   repo's items reconcile against `refs/heads/<default>` (D4); a private repo's fix with a company term is `blocked` with
   `privacy` (O1); the setup skill asks for hold times (P9).
 - **Verify first.** `claude plugin list --json` fields (`id`, `installPath`, `scope`, `version`); the
@@ -3981,9 +3983,11 @@ behavior is the maintainer's; the rest are this design's proposals.*
 - **Base behavior, on every remote.** `improve ship` runs [8.4](#84-ship-steps)'s steps 1 and 2 as 0.5.0 does (the
   privacy scan and the CI block; then a fetch, the rebase onto the default branch, the version bump for plugin repos
   and the sandboxed tests), scans the rebased branch again, records a pending `published.json` entry with the commit it
-  rebased onto (`base_sha`), pushes the branch to `origin` without tags, and stops. The item waits as `waiting` with the
-  new reason `pushed` ("pushed to origin; merge it there"). Ship deletes no remote branch: the user may have added
-  commits to it.
+  rebased onto (`base_sha`), pushes the branch to `origin` without tags, and stops. In every ship, a version bump the
+  rebase makes necessary goes into the branch's last commit (`git commit --amend`), not into a version commit of its
+  own (8.4 step 2; `Bump version to <v>` in 0.5.0), so the commit a rebase merge replays carries the new version. The
+  item waits as `waiting` with the new reason `pushed` ("pushed to origin; merge it there"). Ship deletes no remote
+  branch: the user may have added commits to it.
 - **The GitHub extra.** With a github.com `origin` and `gh auth status` passing, ship goes on as 0.5.0 does: it opens
   the pull request against the default branch, merges it when every changed file is of an allowed kind
   ([8.7](#87-merge-guards)), deletes the remote branch after its own merge, and settles pull requests by their state.
@@ -4005,22 +4009,29 @@ behavior is the maintainer's; the rest are this design's proposals.*
      fast-forward. The merged commit is the oldest commit on the default branch's first-parent chain that contains
      the pushed one: the merge commit, or the pushed commit itself after a fast-forward.
   2. **Patch-id**: the `git patch-id --stable` of `base_sha..<pushed sha>` equals that of one commit since `base_sha`,
-     with `plugin.json` and `.claude-plugin/plugin.json` left out on both sides. The version bump is in the fix's own
-     commit (prompt section 4) and in ship's version commit, and a release between the push and the merge changes it
-     at the merge, so the manifests can't take part. It finds a squash of one commit or several, and a rebase merge
-     when the fix's changes outside the manifests are in one commit, as a review makes them. The matching commit is
-     the merged one. An empty patch-id, from a fix that changes only the manifests, matches nothing.
+     with `plugin.json` and `.claude-plugin/plugin.json` left out on both sides. The version bump is in the fix's
+     commit (prompt section 4, and ship's bump above), and a release between the push and the merge changes it at the
+     merge, so the manifests can't take part. It finds a squash of one commit or several, and a rebase merge when the
+     fix's changes outside the manifests are in one commit, as a review makes them. The matching commit is the merged
+     one. An empty patch-id, from a fix that changes only the manifests, matches nothing. Patch-id ignores line
+     numbers, so the same edit made to an identical block elsewhere in the file counts as the fix.
 
-  Probed in scratch repositories with local bare remotes (handoff records, `improvement-loop-r4/merge-probe/`):
+  Probed in scratch repositories with local bare remotes, every version set as review and ship set it (handoff
+  records, `improvement-loop-r4/merge-probe/probe3.sh` and `result3.txt`; the last row also in `result2.txt`). The
+  last column is the result of the marketplace step below:
 
-| Case | Found by | Merged commit |
-| --- | --- | --- |
-| Squash of one commit after a release, the version conflict resolved at the merge | patch-id | the squash |
-| Squash of three commits (two of the agent's, ship's version commit) after a release | patch-id | the squash |
-| Rebase merge of the fix and ship's version commit | patch-id | the rebased fix commit |
-| Two fixes to one plugin, both bumping to the same version; both squashed, or only the second | patch-id, each its own squash; an unmerged one, none | its own squash |
-| Merge commit or fast-forward, with later work on top | ancestor | the merge commit, or the pushed commit |
-| Squash with an edit made in review; a version-only fix; not merged | none | |
+| Case | Found by | Merged commit | Marketplace step |
+| --- | --- | --- | --- |
+| Squash, merge commit, fast-forward, rebase merge or GitLab's semi-linear merge, with no release after the push | patch-id after a squash or a rebase, ancestor otherwise | the squash, the merge commit, the pushed commit or the rebased fix commit | pins it; a release before the ship only raises its version |
+| A release between the push and the merge, then a squash, a merge commit or a rebase merge | the same | the same, at the released version | `version-not-new`; the user's commit that raises the version, named with `--merged`, is pinned |
+| Two releases after the push, and the manifest conflict at the squash resolved for either side | patch-id | the squash | `version-not-new` |
+| Two fixes to one plugin pushed from one base, both squashed | patch-id | each its own squash | the older pinned and the newer `version-not-new`; settled newest first, the newer is pinned and the older is already in the pin |
+| The second of two fixes shipped after the first merged | patch-id | each its own squash | each pinned at its own version |
+| A squash or a merge commit, then `git revert` | patch-id or ancestor | the squash or the merge commit | `done` with `reverted` |
+| Squash with an edit made in review; a version-only fix; not merged | none | | stays `pushed` |
+
+  With 0.5.0's separate version commit, the first row's rebase and semi-linear merges after a release before the ship
+  pinned the fix commit at the released version instead.
 
   A third check, whether the fix's diff applies in reverse, is left out: it matches at an offset, so it called an
   unmerged fix merged where a similar block already held the line.
@@ -4030,17 +4041,22 @@ behavior is the maintainer's; the rest are this design's proposals.*
   manifests, or a rebase merge of a fix with several commits outside the manifests. The user then says what happened:
   `improve ship <id> --merged <commit>`, a new option, names the merged commit, which ship checks is on the fetched
   default branch, and starts the marketplace step; `improve dismiss <id>` drops the item. `improve show` names both.
-- **The marketplace update, a step of its own.** For each plugin fix with a merged commit (from the extra, the checks
-  or `--merged`), ship runs it after settling and before new pushes, and records `delivery`, so a failed pin leaves
+- **The marketplace update, a step of its own.** For each plugin fix with a merged commit (from the extra, the checks or
+  `--merged`), ship runs it after settling and before new pushes, and records `delivery`, so a failed pin leaves
   `merged` with `marketplace-not-updated` and the next ship retries only the pin. It pins the merged commit, never the
   default branch's tip, so nothing merged later is published with it, and "never backwards"
   ([8.8](#88-after-the-merge-pin-and-upgrade)) still holds. First it looks for a revert: a commit after the merged one
   whose patch-id is that of the fix's diff reversed, manifests left out. Then the item goes to `done` with the new
   reason `reverted`, and nothing is pinned. This finds `git revert` of a squash and of a merge commit (probed), not a
-  revert by hand mixed with other changes. The marketplace checkout must be on its own default branch, clean and
-  fast-forward from `origin`; the pin is a plain push in the ship the user runs, as in 0.5.0, and Release 6 adds the
-  rule reading on GitHub only. Then ship deletes the local branch and quarantine ref as 0.5.0's cleanup does. A repo
-  with no marketplace step ends `done` with `shipped`.
+  revert by hand mixed with other changes. Since 8.8's step 4 decides upgrades by version, every pin, the extra's
+  included, needs the merged commit's version, in both manifests, to be above the one at the commit the marketplace pins
+  now; a merged commit that pin already contains counts as pinned, as in 0.5.0. Otherwise the item stays `merged` with
+  the new reason `version-not-new`: `<commit> has version <v>, which the marketplace already has; raise the version on
+  <default>, then run improve ship <id> --merged <that commit>`. On a `merged` item, `--merged` also checks that the
+  named commit contains the recorded one. Each ship checks again, so a later release the user pins also settles it. The
+  marketplace checkout must be on its own default branch, clean and fast-forward from `origin`; the pin is a plain push
+  in the ship the user runs, as in 0.5.0, and Release 6 adds the rule reading on GitHub only. Then ship deletes the
+  local branch and quarantine ref as 0.5.0's cleanup does. A repo with no marketplace step ends `done` with `shipped`.
 - **CI files.** A pushed branch runs the host's CI with the project's secrets, so the main hosts' CI configuration is
   blocked from every push, as `.github/` is today. That replaces 8.7's split into a blocked `.github/` and protected
   others. `privacy.CI_DIRECTORY` becomes `CI_PATHS`, matched at the repo root as 8.7 matches paths: `.github/`
@@ -4067,8 +4083,9 @@ behavior is the maintainer's; the rest are this design's proposals.*
   forks, mirrors or a host that keeps commits by id. The cause and the session's text are never pushed, except as the
   extra's pull request text, which 8.4 step 4 scans. So the privacy scan stays before every push, first or repeated, on
   every host.
-- **State and status.** New reasons `pushed` (`waiting`) and `reverted` (`done`); `no-github-repo` becomes `no-remote`;
-  `item.pr` is set only by the extra; `github_only`'s text says the change merges only on the user's host.
+- **State and status.** New reasons `pushed` (`waiting`), `version-not-new` (`merged`) and `reverted` (`done`);
+  `no-github-repo` becomes `no-remote`; `item.pr` is set only by the extra; `github_only`'s text says the change merges
+  only on the user's host.
 - **Where this meets later releases.** [2.3](#23-how-this-design-reads-the-requirements)'s "The ship setting (P1)" and
   [8.2](#82-ship-settings): `improve ship` takes a fix to a push, and to a merge only with the extra. Release 5's `pr`
   and `merge` modes push without the user, which needs credentials with no terminal, and only `gh` gives the loop those
@@ -4079,39 +4096,48 @@ behavior is the maintainer's; the rest are this design's proposals.*
   `improve ship`. In 8.1, `local` means no `origin`; in 2.4, other hosts get pushes, not pull requests. D11 is
   unchanged: the loop merges only on GitHub.
 - **Files.** `loop/improve.py` (`SHIP_TOOLS` without `gh`; the extra only with a github.com origin and `gh` signed in;
-  `ship_ready` stops after the push; settling by the two checks; `--merged`; the marketplace step split from
-  `finish_merged`; no remote branch deletion outside the extra; the default branch); new `loop/merges.py`
-  (`merged_commit(checkout: Path, pushed: str, base_sha: str, default: str) -> str | None` and
-  `reverted(checkout: Path, pushed: str, base_sha: str, merged: str, default: str) -> bool`); `loop/common.py`
-  (`BASE_REF`, `normalize_repo_url`, `NO_PUSH_CONFIG`); `loop/privacy.py` and `loop/checks.py` (`CI_PATHS`);
-  `loop/state.py` and `loop/shiplog.py` (the reasons); `loop/install.py`; `loop/worker.py` (the clone's default
-  branch); `loop/prompt.md` (the CI list; section 2's "may be behind GitHub" becomes "behind its remote");
-  `loop/cli.py` (ship's help); `loop/listing.py`; the setup skill; `docs/improvement-loop.md`; tests with an origin
-  that isn't github.com (for example `ssh://git.example.invalid/acme/<name>.git`, served from local bare repositories
-  as the github.com fixtures are) and with no `gh` on `PATH`.
+  `ship_ready` stops after the push; `raise_version_if_needed` amends; settling by the two checks; `--merged`; the
+  marketplace step split from `finish_merged`, with the version rule; no remote branch deletion outside the extra; the
+  default branch); new `loop/merges.py` (`merged_commit(checkout: Path, pushed: str, base_sha: str, default: str) -> str
+  | None` and `reverted(checkout: Path, pushed: str, base_sha: str, merged: str, default: str) -> bool`);
+  `loop/common.py` (`BASE_REF`, `normalize_repo_url`, `NO_PUSH_CONFIG`); `loop/privacy.py` and `loop/checks.py`
+  (`CI_PATHS`); `loop/state.py` and `loop/shiplog.py` (the reasons); `loop/install.py`; `loop/worker.py` (the clone's
+  default branch); `loop/prompt.md` (the CI list; section 2's "may be behind GitHub" becomes "behind its remote");
+  `loop/cli.py` (ship's help); `loop/listing.py`; the setup skill; `docs/improvement-loop.md`; tests with an origin that
+  isn't github.com (for example `ssh://git.example.invalid/acme/<name>.git`, served from local bare repositories as the
+  github.com fixtures are) and with no `gh` on `PATH`.
 - **Acceptance**, in a new `tests/test_loop_any_remote_acceptance.py`: `AnyRemoteShipTests` (with no `gh`, or another
   host, ship pushes the tested, rebased commit, prints `pushed <branch> to origin; merge it there`, leaves `pushed`,
   calls no `gh`, deletes no remote branch, and exits 0; with `gh` signed in on github.com, 0.5.0's ship tests pass
-  unchanged; a `pushed` item stays without a pull request after `gh` signs in); `MergeDetectionTests` (one test per
-  probe row, such as `test_given_a_squash_of_three_commits_after_a_release_when_shipped_again_then_the_squash_is_pinned`,
-  and over 500 commits counts as not found); `MarketplaceStepTests` (the merged commit is pinned, not the tip; a revert
-  of a squash or of a merge commit ends `done` with `reverted` and pins nothing; a failed pin is retried alone;
-  `--merged` with a commit not on the default branch exits 2); `DefaultBranchTests` (a default branch named `trunk`,
-  one renamed on the remote, a name with a shell character or `..`, and no `origin/HEAD`); `CiPathTests` (each entry
-  blocks before any push; `docs/gitlab-ci.md` and `Docs/.gitlab-ci.yml` don't); `InstallAnyRemoteTests` (no `gh`,
-  another host); and a push from the no-push environment to a plain local path, an scp-style URL with another user and
-  `git://`, each refused.
+  unchanged; a `pushed` item stays without a pull request after `gh` signs in; after a release, the pushed branch holds
+  only the agent's commits, the last at the next version); `MergeDetectionTests` (one test per probe row, every version
+  set by the review and ship code under test, such as
+  `test_given_a_rebase_merge_after_a_release_before_the_ship_when_settled_then_the_rebased_fix_is_pinned`, and over 500
+  commits counts as not found); `MarketplaceStepTests` (the merged commit is pinned, not the tip; a revert of a squash
+  or of a merge commit ends `done` with `reverted` and pins nothing; a merged commit at the version the marketplace
+  already has, from the extra too, stays `version-not-new` and pins nothing, and `--merged` then pins a later commit
+  that raises the version; a merged commit the pin already contains counts as pinned; a failed pin is retried alone;
+  `--merged` with a commit not on the default branch, or on a `merged` item not containing its merged commit, exits 2);
+  `DefaultBranchTests` (a default branch named `trunk`, one renamed on the remote, a name with a shell character or
+  `..`, and no `origin/HEAD`); `CiPathTests` (each entry blocks before any push; `docs/gitlab-ci.md` and
+  `Docs/.gitlab-ci.yml` don't); `InstallAnyRemoteTests` (no `gh`, another host); and a push from the no-push environment
+  to a plain local path, an scp-style URL with another user and `git://`, each refused.
 - **Verify first.** `git remote set-head origin --auto` on GitHub, GitLab, Bitbucket and a Gitea or Forgejo server, over
   https and SSH; `git patch-id --stable` with a pathspec that leaves files out, for binary changes too, and the empty
   `pushInsteadOf` prefix, both on git 2.32, the oldest git the loop supports; the time of the patch-id check over 500
   commits of a large repo.
+- **Left for the release's own design review**, from the plan's second review (handoff records,
+  `improvement-loop-r4/plan-review.md`): a revert of a revert still reads as reverted; `--merged`'s rules and how it
+  reads the commit; fetching before `set-head`; a `pushurl` that differs from the fetch URL; case and ports in
+  `normalize_repo_url`; `gh` signed out while the extra's pull request is open; and `published.json` entries from
+  before `base_sha`.
 
 #### Splitting Release 4
 
 With R4-1 and the follow-up, Release 4 holds three parts of different size and risk. Release 3 showed what one large
 release costs in review rounds, so this design proposes three releases, in this order:
 
-1. **R4-1**, small: the input, the prompt and rules 4 and 5, with one paid test run. If the counting proposal is
+1. **R4-1**, small: the input, the prompt and rules 4 and 5, with its paid test runs (O22). If the counting proposal is
    adopted, it goes here too, because it changes the same prompt section and input.
 2. **Any remote**, the follow-up: ship's core path, the installer, the default branch and the CI list. It comes before
    the rest because the rest builds on its base and its ship.
@@ -4382,13 +4408,12 @@ answers.
 
 | # | Question | Recommended | Under the other answer | Where |
 | --- | --- | --- | --- | --- |
-| O14 | When a review finds a problem the user dismissed, does the finding stay on the dismissed item, counted, or reopen it as P6 says? | Counted on the dismissed item, which stays dismissed; the reopening path is removed | The input and prompt are the same; the reopening path stays, and R4-1's acceptance expects the item `open` with its reason. With counting adopted, the prompt adds that a reopened item gets no fix while its reason settles the problem | [R4-1](#r4-1-a-finding-that-repeats-a-dismissed-item), 2.2 (P6), 6.5, 6.7 |
-| O15 | With a github.com origin, does `improve ship` open the pull request and merge the allowed kinds whenever `gh` is signed in, so that signing in to `gh` turns merging on, or only in repos that opt in? | Whenever `gh` is signed in, so 0.5.0's users see no change | A per-repo setting, off by default; ship pushes and stops everywhere unless it is on | [The follow-up](#follow-up-improve-ship-with-any-git-remote) |
-| O16 | With ship pushing a branch and stopping, is `improve ship` kept as the command that publishes a fix, or replaced by pull requests the loop opens itself? | Kept: it is the user's OK for each publication, and its pushed branch, or its pull request on GitHub, is an ordinary one the user reviews and merges as usual | The loop opens pull requests without the user, which is Release 5's `pr` mode; it needs unattended credentials, which only GitHub with `gh` gives, and the gate review before every push | [The follow-up](#follow-up-improve-ship-with-any-git-remote), 8.2 |
-| O17 | Should a review prepare a fix only when the problem is seen in a second, separate session, or when the user asks? | Yes, at two sessions. `open_items` gains `fix_due`, true for an item with no change that another session already showed or the user asked to fix; prompt section 3's one-session rule and the `notes_history` input go | One session with concrete rework stays enough, as in 0.5.0 | The counting proposal (handoff records, `improvement-loop-r4/counting-proposal.md`); 9.2 |
-| O18 | With O17, how long does an instance count? | Until the item is dismissed or done: the second review checks the current source before it changes anything | A window, such as 30 days, over `sessions[].date` | The counting proposal |
-| O19 | With O17, until Release 7 adds the user's instruction (`improve answer <id>`), a first-instance finding can only be fixed by hand or wait. Accept that gap, or build counting with Release 7? | Accept the gap, and build counting with R4-1 | Counting waits for Release 7 | The counting proposal, [Splitting Release 4](#splitting-release-4) |
-| O20 | With O17, a session forked with `--fork-session` gets a new id, so it counts as a second instance though it copies the first one's conversation. Accept, or count it once? | Accept: at worst a fix comes one session early, and telling forks apart would need the transcript's content | Count forks once, which needs a way to tell a fork from its parent that the loop doesn't have | The counting proposal |
-
-Also for the maintainer: R4-A5, a paid repeat of case 2 of the real test reviews, needs approval before it runs, and so
-does the counting proposal's paid review of a first and a second instance, if O17 is adopted.
+| O14 | When a review meets a problem the user has already dismissed, should the loop count the repeat on the dismissed item, which stays dismissed, or reopen the item, as the requirement P6 says ("return if they recur after dismissal")? | Count it on the dismissed item, which stays dismissed and gets no fix, and remove the code that would reopen it. The user's dismissal reason is a later and more specific decision than that requirement, which was proposed and never confirmed | The item reopens with its saved reason, and R4-1's tests expect it open. With counting adopted, the review is also told that a reopened item gets no fix while its reason still settles the problem | [R4-1](#r4-1-a-finding-that-repeats-a-dismissed-item), 2.2 (P6), 6.5, 6.7 |
+| O15 | On GitHub, should `improve ship` also open the pull request and merge the allowed kinds of change whenever the GitHub command-line tool `gh` is signed in, so that signing in turns merging on, or only in repos that opt in? | Whenever `gh` is signed in, so 0.5.0's users see no change. Without it, ship pushes the branch and stops | A per-repo setting, off by default: ship pushes and stops everywhere unless it is on | [The follow-up](#follow-up-improve-ship-with-any-git-remote) |
+| O16 | Now that ship pushes a branch and stops, should `improve ship` stay the command that publishes each fix, or should the loop open ordinary pull requests by itself? | Keep `improve ship`. Running it is the user's OK for each publication, and what it publishes is an ordinary branch, or on GitHub an ordinary pull request, that the user reviews and merges as usual | The loop opens pull requests without the user, which is Release 5's `pr` mode. That needs credentials that work with no terminal, which only GitHub with `gh` gives, and a gate review before every push | [The follow-up](#follow-up-improve-ship-with-any-git-remote), 8.2 |
+| O17 | Should a review prepare a fix only when a second, separate session shows the same problem, instead of after one session? | Yes, at two sessions. For each item it lists, the review is told whether a fix is due: the item has no fix yet and another session already showed the problem. The rule that one session with concrete rework is enough goes, and so does the review's search of its earlier notes for the same problem | One session with concrete rework stays enough, as in 0.5.0 | The counting proposal (handoff records, `improvement-loop-r4/counting-proposal.md`); 9.2 |
+| O18 | With O17, how long does an earlier session count toward the two? | Until the item is dismissed or done. The second review checks the current code before it changes anything, so an old first session can't cause a fix for a problem already gone | A time window, such as 30 days from each session's date | The counting proposal |
+| O19 | With O17, the user has no way to ask for an early fix until Release 7 adds `improve answer <id>`, so until then a problem seen once is fixed by hand or waits for a second session. Accept that gap, or build counting with Release 7? | Accept the gap, and build counting with the fix for dismissed repeats (R4-1) | Counting waits for Release 7 | The counting proposal, [Splitting Release 4](#splitting-release-4) |
+| O20 | With O17, a session forked with `--fork-session` gets a new id, so it counts as a second session though it copies the first one's conversation. Accept, or count it once? | Accept: at worst a fix comes one session early, and telling forks apart would need the transcripts' content | Count forks once, which needs a way to tell a fork from its parent that the loop doesn't have | The counting proposal |
+| O21 | Should Release 4 become three releases: first the fix for dismissed repeats (R4-1, with counting if O17 is adopted), then `improve ship` with any git remote, then the rest of "any repo" (repo keys, the `repos` commands, hold windows, `--clone-to`, repo kinds)? | Yes, in that order. Each part is smaller to review and test, and Release 3 showed what one large release costs in review rounds. Shipping to any remote comes before the rest because the rest builds on its ship and its default-branch detection | One Release 4 with all three parts: one migration and one release, but a far larger review | [Splitting Release 4](#splitting-release-4) |
+| O22 | May these paid real reviews run, each on Haiku? (1) R4-A5, one start: it repeats case 2 of Release 3's test reviews and shows whether a repeat of a dismissed problem is counted on that item, with no new item and no fix. (2) Optional, a second start of R4-A5 with a terse dismissal reason such as `not a bug`: it shows whether the review still recognizes the problem from its place and cause alone. (3) With O17, two starts, one after the other, on two sessions with the same problem: they show that the first only records it and the second prepares the fix. Release 3's three starts recorded time and tool calls, not tokens or money: 3 min 7 s for the review that prepared a fix, 36 s for case 2, which (1) repeats, and 11 s for a clean session | Yes to (1) and, with O17, to (3); run (2) only after (1) passes, since a failed (1) already means the prompt must change. By those times, (1) and (2) each cost about what case 2 did, and (3) about what case 2 and the fixing review did together | R4-1 and counting rest on unit and prompt tests only, though case 2 showed that a real review can still do what the prompt doesn't intend | [R4-1](#r4-1-a-finding-that-repeats-a-dismissed-item) (R4-A5), the counting proposal |
