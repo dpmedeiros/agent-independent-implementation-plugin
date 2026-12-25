@@ -304,7 +304,7 @@ H2 was retired after the first design review; its number stays unused.
   | Not pending | Finishes as H3, with no further network call |
   | Pending; item dismissed, or quarantine ref gone | Drops the entry, pushes nothing: `skipped: its branch may be on origin` |
   | Pending; ref moved from `imported_sha`, or recorded commit missing | Drops the entry and ships the ref's tip as ready, on the path H1 gives |
-  | Pending | Scans the recorded commit again and pushes it again without force; success finishes as H3 |
+  | Pending | Scans the recorded commit again, checks it against H8 again and pushes it again without force; success finishes as H3 |
 
   That push changes nothing where the branch is at the commit, makes it where missing, also for several push URLs, and
   is refused where another commit is there. So a push whose reply was lost, or that reached one of two URLs,
@@ -315,11 +315,12 @@ H2 was retired after the first design review; its number stays unused.
   request. A load names no reason from a `push_only` entry: a `ready-to-ship` item stays so, and an item rebuilt for
   its ref starts so.
 - **H5. Nothing left.** On both paths, ship pushes nothing and fails the branch with `failed: no change is left on top
-  of <default>; to drop it, run improve dismiss <id>` when the rebased branch, before ship's bump, equals the base, or
-  when the imported fix changed more than the manifests' `version` values and only those are left: a cherry-picked fix,
-  or one applied by hand without its bump, whose version-only commit 0.6.0 pushes and on GitHub merges. A fix that only
-  bumps the version, an allowed kind (O8), still ships. Nothing is recorded or deleted, so a fix reverted upstream isn't
-  lost; the cost is exit 1 on each ship until the user dismisses it.
+  of <default>; to drop it, run improve dismiss <id>` when the rebased branch, before ship's bump, has the same files
+  as the base, however many commits it holds, or when the imported fix changed more than the manifests' `version`
+  values and only those are left: a cherry-picked fix, or one applied by hand without its bump, whose version-only
+  commit 0.6.0 pushes and on GitHub merges. A fix that only bumps the version, an allowed kind (O8), still ships.
+  Nothing is recorded or deleted, so a fix reverted upstream isn't lost; the cost is exit 1 on each ship until the
+  user dismisses it.
 - **H6. The base** is `common.base_ref(checkout)`: the ref `git symbolic-ref --quiet refs/remotes/origin/HEAD` prints,
   if it is under `refs/remotes/origin/` and names a commit, or, when it prints nothing, `refs/remotes/origin/main` if
   that exists. Reviews and listings read it with R3-19's bounded reads, ship after its fetch. Without a base a repo is
@@ -339,14 +340,16 @@ H2 was retired after the first design review; its number stays unused.
   `azure-pipelines.yaml`\*, SourceHut's `.build.yml`, `.build.yaml`\* and `.builds/`, Codeberg's `.woodpecker.yml`,
   `.woodpecker.yaml` and `.woodpecker/`, `.circleci/`, `Jenkinsfile`, `.buildkite/`, and `buildkite.yml`, `.yaml` and
   `.json`\*, from memory of their documentation, \* the least sure. A change to `.lfsconfig` at the root or a
-  `.gitattributes` at any depth is blocked too: it configures git, and the user makes such a change by hand. All give
-  `ci-config`, now `changes CI or git configuration`, on both paths. `common.CHECK_RULES` rises to 3.
+  `.gitattributes` at any depth is blocked too: it configures git, and the user makes such a change by hand. The rule
+  reads each commit of the fix as well as the whole, in the stored check, before the first checkout and before every
+  push. All give `ci-config`, now `changes CI or git configuration`, on both paths. `common.CHECK_RULES` rises to 3.
 - **H9. The marketplace check runs only when a branch of the run takes the GitHub path,** since only that path pins
   (O23). A GitHub entry without a login doesn't count: it fails before any pin (H4). A `push_only` entry whose ref
   moved counts by its new path.
 - **H10. URLs.** No message of ship or the installer prints a remote's URL; they print `<owner>/<name>` or `origin`,
-  and cut each URL in git's own text to its host and path, without a user part, which can be a token, or a query.
-  `common.normalize_repo_url` returns None for a URL it can't parse.
+  and cut each URL in git's own text to its host and path, without a user part, which can be a token, or a query. They
+  print at most 2,000 characters of a failed command's text, URLs cut first. `common.normalize_repo_url` returns None
+  for a URL it can't parse.
 - **H11. The installer** doesn't need `gh`. It accepts a repo or marketplace whose `git remote get-url origin` works,
   and refuses others with `not a git checkout with an origin: <paths>`. Discovery still matches by GitHub URL;
   `--repos` names a checkout on another host.
@@ -423,9 +426,9 @@ marketplace off `main` and the CI list in the prompt: Release 4.3.
 | R4-A20 | Another host with one `pushurl`, and with two: each gets the branch, also from H4's push. Origin `https://[x/y`: no traceback | H3, H4, H10 | New: any-remote `ShipPathTests` |
 | R4-A21 | A pull request open; without a login, H4's line, exit 1, no `gh pr` call; after a login, it settles. A pushed `push_only` entry gets no pull request once signed in | H4, O15 | `ShipPathTests` |
 | R4-A22 | Killed after the pending entry, the push, the flag, `done` or the ref's deletion; a lost reply; one of two URLs failing: one more push of the same commit, then `done`, no ref or entry; no item added by a listing between. A push the server's rule refuses: exit 1, also next time, until a dismissal, a deleted ref, or an amended one, which ships. Pending with another commit there: exit 1, also with an amended ref, until a dismissal or the branch's deletion on origin. Commit gone: the ref's tip ships as ready | H3, H4, R1-31 | New: any-remote `PushRecoveryTests` |
-| R4-A23 | A cherry-picked fix, and one applied without its bump, on both paths: no commit or push; H5's line with the id, exit 1, item and ref unchanged, also next time. A fix that only bumps the version ships, and on GitHub merges; a changed `description` ships | H5, O8 | New: any-remote `AlreadyOnDefaultTests` |
+| R4-A23 | A cherry-picked fix, and one applied without its bump, on both paths: no commit or push; H5's line with the id, exit 1, item and ref unchanged, also next time. A fix that only bumps the version ships, and on GitHub merges; a changed `description` ships. A fix of several commits that together change nothing on top of the base is refused like a cherry-picked one | H5, O8 | New: any-remote `AlreadyOnDefaultTests` |
 | R4-A24 | `origin/HEAD` at `trunk`, beside a stale `origin/main` and a `main/dev`, and at `main/x`: the clone's `origin/main` is the base; ship rebases onto it, `--base=<name>`. None: `origin/main`. Dangling, `refs/heads/x` or no base: H6's line, exit 1. A base `$(id);a\|b` prints as it is, no `uid=`. No network git in reviews or listings | H6, H7 | New: any-remote `DefaultBranchTests` |
-| R4-A25 | Each `CI_PATHS` entry, `.lfsconfig` and `a/.gitattributes` give `ci-config` before any worktree or push, on both paths; `Docs/.gitlab-ci.yml`, `sub/Jenkinsfile` don't. A check at `rules: 2` runs again | H8 | New: allowlist units `CiPathTests`; change: `CheckRulesTests`, `ImproveCiConfigurationTests` |
+| R4-A25 | Each `CI_PATHS` entry, `.lfsconfig` and `a/.gitattributes` give `ci-config` before any worktree or push, on both paths; `Docs/.gitlab-ci.yml`, `sub/Jenkinsfile` don't. A fix of which one commit changes such a file is blocked whatever its other commits do; so are a rebased fix whose file the default branch moved into a CI folder, and H4's second push. A check at `rules: 2` runs again | H8 | New: allowlist units `CiPathTests`; change: `CheckRulesTests`, `ImproveCiConfigurationTests` |
 | R4-A26 | Clone steps get `GIT_ALLOW_PROTOCOL=file` | H7 | Change: review-git `CloneFromCheckoutTests` |
 | R4-A27 | No `gh`; origins on another host, `file://`, a path, scp form: installs, never naming `gh`; no origin: refused; a neighbor at `https://[x/y` doesn't stop discovery | H10, H11 | New: any-remote `InstallAnyRemoteTests`; change: `InstallTests` |
 | R4-A28 | Origins `https://SECRET@...` and `...?private_token=SECRET`: no output holds `SECRET`, for a failed push or fetch or an unmatched marketplace entry | H10 | New: recovery `PrintedTextTests` case |
