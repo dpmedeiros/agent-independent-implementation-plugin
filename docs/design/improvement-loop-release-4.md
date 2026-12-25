@@ -542,7 +542,8 @@ and C change the prompt, so B carries paid runs 1 and 3 and C run 2 (O31).
   files whose names, compared without letter case, are `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`,
   `id_ecdsa*`, `id_ed25519*`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `credentials` or `credentials.*`, and
   files in which the privacy scan finds a credential. A folder with more than 1,000 files or 16 MiB taken is unreadable
-  for that run. A file left out is never copied, stored, shown or changed; the log gives only how many were left out.
+  for that run, and so is one with an entry that can't be read. A file left out is never copied, stored, shown or
+  changed; the log gives only how many were left out.
 - **K30. Selection.** A session one of whose folders is a configured folder, or inside one, counts that folder among its
   repos (7.2). For rule 3, a file the reader takes there whose modification time falls in the session's window stands
   for a commit by `model`; 7.6's follow-ups don't apply to folders. A session in another repo that used the folder's
@@ -557,8 +558,8 @@ and C change the prompt, so B carries paid runs 1 and 3 and C run 2 (O31).
   (`changes a path apply won't write`) unless `git read-tree` into a temporary index, with `core.protectHFS` and
   `core.protectNTFS` on, accepts its commit, and no path it changes is a link, a submodule, a mode but `100644` and
   `100755`, or a file K10 would skip or leave out for any reason, credentials included, and the fix's whole tree is
-  within K10's limits, no folder holds one name twice, and no path puts a file where its base has a folder, or a folder
-  where its base has a file. This test runs before the other checks, and its reason wins.
+  within K10's limits, no folder holds one name twice, compared byte for byte, and no path puts a file where its base
+  has a folder, or a folder where its base has a file. This test runs before the other checks, and its reason wins.
 - **K12. A folder fix's state.** It is blocked as any fix is (`privacy`, `ci-config`, `too-large`) or by K33. Otherwise
   it waits with the new reason `ready-to-apply` (`ready: run improve apply <id>`), and `detail` keeps what its check
   found, such as `changes files you merge yourself: ...`. Ship never handles a folder.
@@ -570,17 +571,19 @@ and C change the prompt, so B carries paid runs 1 and 3 and C run 2 (O31).
   start, and the fix's, its target. Each is a content and its owner's execute bit, or nothing. `apply` writes targets
   and `--undo` writes starts, and before each run the folder itself shows what is left to do. The folder **matches the
   fix** when, read with K10, each path the fix changes holds its start or its target, and every other path is as in the
-  base. A path holds neither when anything stands there that K10 doesn't return under exactly that name (a left-out
-  file, a link, a folder, a name in other letter case), or when anything above it in the folder is a link or isn't a
-  folder. When the folder doesn't match, `apply` and `--undo` change nothing, name the files and the backup if there is
-  one, and exit 1 (O26). This reading allows twice K10's 1,000 files and 16 MiB, since a killed run can leave both
-  versions' files. An unreadable folder doesn't match; the line gives K10's reason. Otherwise they write each path not
-  yet as wanted: to the temporary name `.improve-tmp` in the same folder, renamed over the path, or by removing the
-  path; never through a link, making folders as needed. K10 skips that name, which the guide calls reserved; before
-  writing, each run removes a regular file of that name beside every path the fix changes. A new file keeps the other
+  base, the snapshot the fix was made from, not a later one. A path holds neither when anything stands there that K10
+  doesn't return under exactly that name (a left-out file, a link, a folder, a name in other letter case), or when
+  anything above it in the folder is a link or isn't a folder. When the folder doesn't match, `apply` and `--undo`
+  change nothing, name the files and the backup if there is one, and exit 1 (O26). This reading allows twice K10's 1,000
+  files and 16 MiB, since a killed run can leave both versions' files. An unreadable folder doesn't match; the line
+  gives K10's reason. Otherwise they write each path not yet as wanted: to the temporary name `.improve-tmp` in the same
+  folder, renamed over the path, or by removing the path; never through a link, making folders as needed. K10 skips that
+  name, which the guide calls reserved; before writing, each run removes a regular file of that name beside every path
+  the fix changes, and anything else of that name there means the folder doesn't match. A new file keeps the other
   permission bits of the one it replaces; one that replaces none takes those of its backup copy, else the umask's. After
   a kill, running either command again works (only `--undo` once the item is dismissed), because each path holds its
-  start or its target. `--undo` can leave empty folders.
+  start or its target. `--undo` exits 1 with `has no backup` when no complete backup exists; the folder is then at its
+  starts. It can leave empty folders.
 - **K14. `improve apply <id>`** has K4's gates, holds the run lock (exit 3 otherwise), and takes a `ready-to-apply`
   item, after a check that is due, or an `applied` one, whose unwritten paths it finishes. The folder must match the fix
   (K32). It prints the paths the fix changes with their modes and what its check found, and asks `Apply #<id> to
@@ -592,16 +595,17 @@ and C change the prompt, so B carries paid runs 1 and 3 and C run 2 (O31).
   `applied #<id>; a backup of the files it changed is in <path> for 14 days` and exits 0. An item dismissed during the
   writes stays dismissed. A kill before the record leaves the item waiting; `apply` finishes it, `--undo` restores the
   folder, and K16 closes it when every path was written.
-- **K15. `improve apply <id> --undo`** has K4's gates, holds the run lock (exit 3 otherwise), and takes any item whose
-  backup is still there; without one it prints `#<id> has no backup` and exits 1. The folder must match the fix (K32),
-  when it asks and again after `y`. It writes the starts by K32, records the state K12 gives unless the item is
-  dismissed, renames the backup to another name and deletes it, prints `restored #<id>` and exits 0. A backup goes after
-  14 days, with the run logs, in the same way; that cleanup also removes what is left under other names. When the store
-  or the fix's commit is gone, `apply` and `--undo` change nothing, print `the fix of #<id> is gone` and exit 1. For an
-  item they don't take, they say why and exit 2.
+- **K15. `improve apply <id> --undo`** has K4's gates, holds the run lock (exit 3 otherwise), and takes a folder fix in
+  any state; without a backup it prints `#<id> has no backup` and exits 1. It asks `Restore #<id> in <folder>? [y/N]`.
+  The folder must match the fix (K32), when it asks and again after `y`. It writes the starts by K32, records the state
+  K12 gives unless the item is dismissed, renames the backup to another name and deletes it, prints `restored #<id>` and
+  exits 0. A backup goes after 14 days, with the run logs, in the same way; that cleanup also removes what is left under
+  other names. When the store or the fix's commit is gone, `apply` and `--undo` change nothing, print `the fix of #<id>
+  is gone` and exit 1. For any other item, or for `apply` a state K14 doesn't take, they say why and exit 2. That is
+  tested first, then a missing store or commit, then a missing backup.
 - **K16. Applied by hand.** At each load the loop reads with K10, for each `waiting` or `blocked` folder fix, only the
-  paths the fix changes, as K32 reads them. When the folder is there and each path holds the fix's version, or is absent
-  where the fix deletes it, the item becomes `done` with `applied`.
+  paths the fix changes, as K32 reads them; K10's folder limits don't apply. When the folder is there and each path
+  holds the fix's version, or is absent where the fix deletes it, the item becomes `done` with `applied`.
 - **K31. An applied fix keeps its ref.** `state.owns` counts an `applied` item as owning its quarantine ref at its
   head, as R1-31 does a `shipped` one, so no load makes the ref a new item.
 
