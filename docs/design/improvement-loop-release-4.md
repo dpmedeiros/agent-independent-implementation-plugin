@@ -492,6 +492,19 @@ and 2.48 or later, whose fetch may create `origin/HEAD`; macOS.
   `skills/x/scripts/a.md`) or only at the top, record it in 8.7, and add an acceptance case for it; it affects pushes
   only.
 
+## Release 4.4: merge requests on GitLab
+
+Plan only; the maintainer asked for it on 2026-12-25 (O28). It gets its own design and review after 4.3.
+
+- **Goal.** On a GitLab `origin`, `improve ship` asks GitLab to open a merge request as part of its push, with git's push
+  option `merge_request.create`. It doesn't need `glab`. The user merges it. Otherwise the push path of Release 4.2 stays
+  as it is: the item is finished once the branch is pushed (O23), and the loop merges only on GitHub (D11).
+- **To settle in its design.** How the user says that a host is GitLab, since many servers have their own address; what
+  ship does when the server refuses push options or opens no merge request; what title and text the merge request gets,
+  which the privacy scan must cover; what H4's second push does when the merge request exists.
+- **Verify first**, on a real GitLab project: the option's behavior, from memory so far, and what the push prints.
+- **Left out.** `glab`, merging on GitLab, and the marketplace step after a merge there.
+
 ## Splitting Release 4
 
 Release 4 holds three parts of different size and risk. Release 3 showed what one large
@@ -503,6 +516,8 @@ release costs in review rounds, so this design proposes three releases, in this 
    the rest because the rest builds on its base and its ship.
 3. **Release 4.3**, any repo: repo keys, the `repos` commands, holds, `--clone-to`, kinds,
    `push_reason` and the setup skill's hold question. The default-branch detection moves from it to 4.2.
+
+[Release 4.4](#release-44-merge-requests-on-gitlab), merge requests on GitLab, was added on 2026-12-25 (O28).
 
 ## 16.3 Open questions of revision 11
 
@@ -523,6 +538,7 @@ The maintainer answered these on 2026-12-25 (UTC). O18 to O20 and the design fil
 | O25 | Asked by the maintainer on 2026-12-25: must a skill folder be a git repository? No. Tracking changes is the user's choice, and the loop strongly recommends it | Replaces O7: the loop never runs `git init` in a user's folder, offers to, or makes it a condition. Release 4.3's design says how the loop reviews such a folder, where it keeps a fix and how the user applies it |
 | O26 | Decided by the maintainer on 2026-12-25: how does the user apply a fix to a skill folder without git? Either way: `improve apply <id>` applies it and keeps a temporary backup, or a command writes the fix as a patch file and the user applies it | The loop changes such a folder only when the user runs `improve apply`. The maintainer accepted these details for Release 4.3: `improve show <id> --patch` prints the patch, for example into `fix.patch`; the backup is kept for 14 days, as run logs are, and `apply` prints where it is; `improve apply <id> --undo` restores it while it exists, and refuses if the folder has changed since `apply`; `apply` changes nothing when the folder has changed since the review, and says which files differ; and when the user applied the patch by hand, the loop finds that the folder matches the fix and marks the item done |
 | O27 | Decided by the maintainer on 2026-12-25: on github.com, is `gh` without a login the same as no `gh`? Yes | Ship pushes the branch and the item is finished. A later login opens no pull request for it. An expired login is not this case: ship fails before the push and keeps the item (H1) |
+| O28 | Decided by the maintainer on 2026-12-25: should ship open merge requests on GitLab? Yes, with GitLab's push option, after Release 4.3 | [Release 4.4](#release-44-merge-requests-on-gitlab). `glab` isn't used |
 | Design file | Release 4 gets its own design file, this one, because the main design is too long | The main design points here |
 
 For Release 4, once independent reviews and the full test suite pass, the coordinating session may merge this
