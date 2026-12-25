@@ -3863,8 +3863,9 @@ a branch of theirs. From 0.5.4 it builds everything without touching their files
 roll back.
 
 On 2026-12-25 (UTC) the maintainer asked for this fix before Release 4, and agreed that ship leaves every local branch
-alone, also after a merge or close. An independent review of this revision found two gaps in S-4, partial clones and a
-branch switched during the ship; both are corrected here. That real `gh` opens the pull request with no local branch
+alone, also after a merge or close. Independent reviews of the revised S-4 and S-5 and of their code found further gaps
+(links, identity and signing settings, partial clones, a branch switched during the ship, a moved or missing `main`,
+bundle downloads, merge options); all are corrected here. That real `gh` opens the pull request with no local branch
 isn't tested yet.
 
 - **S-1. Ship makes, moves and deletes no local branch.** It prepares each fix in a detached worktree of the quarantine
@@ -3892,9 +3893,10 @@ isn't tested yet.
   `commit.gpgSign`, so ship reads it and passes `-S`; a value git can't read fails the pin. A marketplace folder without
   its own `.git` is refused at the start, as the installer does, because these paths start at the repository's root.
 - **S-5. The checkout only moves forward.** After S-4 without a failure, also when nothing needed a pin, ship checks
-  again that `main` is checked out, because a merge moves whichever branch is, and runs `git merge --ff-only
-  --no-autostash --no-overwrite-ignore refs/remotes/origin/main` there. When it isn't, or git refuses, ship changes
-  nothing there, adds a note and still counts the branch as shipped.
+  again that `main` is checked out, because a merge moves whichever branch is, and runs `git -c
+  branch.main.mergeOptions= merge --ff-only --no-autostash --no-overwrite-ignore refs/remotes/origin/main` there;
+  without the first setting, a `--squash` or `-s ours` of the user's staged the pin or made a merge commit. When it
+  isn't, or git refuses, ship changes nothing there, adds a note and still counts the branch as shipped.
 - **S-6. Cleanup keeps 0.5.3's rules for everything but the local branch.** The origin branch, the quarantine ref and
   the `published.json` entry go when they did, also when the user pushed more commits to the pull request. A local
   branch that 0.5.3 made stays; the guide says how to delete it.
@@ -3922,6 +3924,8 @@ checkout <path> is not the root of a git checkout`.
 `published_merge_reason`, `ship_published_without_pr`, `bump_marketplace` (text in and out), `pin_entries` and
 `publish_marketplace` change; `advance_checkout`, `catalog_at` and `tree_with` are new; `branch_tip`, `find_worktree`,
 `main_worktree`, `abandon_branch`, `delete_local_branch` and `remove_linked_worktree` go.
+`marketplace_problem` checks for `.git` with `is_checkout`, which moves from `loop/install.py` to `loop/common.py`.
+`common.HARDENING` takes the bundle setting, and `NO_BUNDLE_URI` goes, also from `loop/refs.py`.
 `loop/cli.py`: step 6 of ship's help ends `and delete the branch on origin.` Also `docs/improvement-loop.md`.
 
 | Case | Observable result |
@@ -3941,6 +3945,7 @@ checkout <path> is not the root of a git checkout`.
 | The user is off `main` when the pin starts, and back on it while the signing program waits | As the row on switching before the pin's push: no pin with settings of another branch goes out |
 | The marketplace's `main` was renamed or deleted on its origin, and the checkout still has the old `origin/main` | No `main` is made there; the pin fails with git's message; exit 1; the `published.json` entry stays |
 | The marketplace is a `tree:0` clone with `fetch.bundleURI` set | Nothing asks the bundle's server, and no `refs/bundles/*` appears |
+| The user's configuration has `branch.main.mergeOptions` set to `--squash`, `--no-ff` or `-s ours` | The checkout's `main` moves to the pin, with nothing staged and no merge commit; the next ship starts |
 | `config.toml` names a subdirectory of the marketplace's repository | Ship stops at the start, before anything is pushed or merged; exit 1 |
 | `origin/main` of the marketplace adds a file that is ignored and present in the checkout | The user's file is unchanged; the note names it |
 | A local `<branch>` exists before the ship, checked out in a worktree or not | The fix ships; the branch, its worktree and that worktree's ignored files are unchanged |
