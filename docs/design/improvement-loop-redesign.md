@@ -1604,7 +1604,7 @@ running plugin's own files.
    force pushes or deletions doesn't stop a plain push; an unreadable answer counts as protected. If protected, the item
    stays `merged` with `marketplace-protected` and `improve show` prints how to pin through a pull request. Otherwise
    `ship_to_marketplace` runs as in [0.5.4](#054-ship-keeps-the-users-work) (preflight, fetch, point entries at
-   the merge commit in a worktree of its own, never backwards, commit with `Improvement-Loop: pin`, push, then the
+   the merge commit, never backwards, commit on `origin/main` with `Improvement-Loop: pin`, push, then the
    fast-forward of the checkout, [8.3](#83-git-and-network)). A push whose output reports a bypassed
    rule marks the branch protected from then on. A failed preflight leaves `marketplace-not-updated`, retried each run.
 2. **Refresh.** `claude plugin marketplace update <market>`.
@@ -3858,7 +3858,7 @@ reviewed again. The release note says so.
 
 `improve ship` works in two checkouts of the user's, for up to an hour a branch, while the user may work there too. In
 0.5.3 it could drop their worktree entries, discard or publish edits in the marketplace checkout, and replace or delete
-a branch of theirs. From 0.5.4 it builds everything in its own worktrees, so there is nothing to roll back.
+a branch of theirs. From 0.5.4 it builds everything outside their checkouts, so there is nothing to roll back.
 
 On 2026-12-25 (UTC) the maintainer asked for this fix before Release 4, and agreed that ship leaves every local branch
 alone, also after a merge or close. An independent design review passed. That real `gh` opens the pull request with no
@@ -3870,14 +3870,18 @@ local branch isn't tested yet.
   made it. A failed push removes the pending entry; an interrupted ship leaves nothing the next one trips over.
   `git switch <branch>` still makes a tracking branch from `origin/<branch>` in a clone that fetches every branch.
 - **S-2. The pull request's text comes from the fix's first commit**, the oldest that `origin/main` lacks: its subject,
-  cut to 256 characters, is `--title` and its message body `--body`, as [8.4](#84-ship-steps) step 4 plans for the
-  title. `--fill` reads a local branch of that name, which ship no longer has.
+  cut to 256 characters, is `--title` and its message body, cut to 32,000, `--body` (one argument holds 128 KiB on
+  Linux, and GitHub takes 65,536 characters), as [8.4](#84-ship-steps) step 4 plans for the title. `--fill` reads a
+  local branch of that name, which ship no longer has.
 - **S-3. Ship drops only its own worktree entry.** Once its run directory is removed or renamed, it runs `git worktree
   remove <the recorded path>`, without `--force`. Nothing is at that path by then, and the tests can't put anything
   there, so R1-61 holds. When the directory could be neither removed nor renamed, ship runs nothing and the entry stays.
-- **S-4. The pin is committed on `origin/main`, not in the user's checkout.** After the merge ship fetches the
-  marketplace, checks out `refs/remotes/origin/main` in a detached worktree under `ship-tmp/`, reads and changes the
-  entries there, commits with `git commit`, and pushes `HEAD:refs/heads/main`. A failure changes nothing of the user's.
+- **S-4. The pin is a commit on `origin/main`, made without a working tree.** After the merge ship fetches the
+  marketplace and reads once which commit `refs/remotes/origin/main` names. It reads `marketplace.json` there, refuses
+  anything but a regular file, writes the new text (`git hash-object`), its two trees (`git mktree`) and the commit
+  (`git commit-tree`), and pushes `<commit>:refs/heads/main`. No link is followed, no filter runs, and a failure or a
+  kill leaves only unreferenced objects. Git runs in the user's checkout, so the identity and signing settings are those
+  that apply there at that moment. `commit-tree` ignores `commit.gpgSign`, so ship reads it and passes `-S`.
 - **S-5. The checkout only moves forward.** After S-4 without a failure, also when nothing needed a pin, ship runs `git
   merge --ff-only --no-autostash --no-overwrite-ignore refs/remotes/origin/main` there if `main` is checked out. When it
   isn't, or git refuses, ship changes nothing there, adds a note and still counts the branch as shipped.
@@ -3887,22 +3891,25 @@ local branch isn't tested yet.
 
 **Messages.** The note of S-5 follows `; ` in the outcome: `left the marketplace checkout <path> as it was: it is not on
 branch main`, or git's own message after the colon. A closed pull request reads `closed without merge; deleted its
-quarantine ref; the origin branch is kept`. A failed fetch reads `marketplace git fetch failed: <git's message>` inside
-0.5.3's `merged; marketplace bump failed (sha <sha>): …`. The checks at the start of ship and their messages stay.
+quarantine ref; the origin branch is kept`. A failed fetch reads `marketplace git fetch failed: <git's message>`, and a
+link `.claude-plugin/marketplace.json is not a regular file on the marketplace's origin/main`, inside 0.5.3's `merged;
+marketplace bump failed (sha <sha>): …`. The checks at the start of ship and their messages stay.
 
 **Rejected**, each probed on git 2.43:
 
 - `git worktree prune`: it dropped a user's worktree whose folder was away, and its index with it.
 - `git reset --keep`: after a failed commit it left the pin in the file; with that file edited it refused, exit 128.
-- `git commit-tree` for the pin: it ignored `commit.gpgSign`, which the detached worktree's `git commit` followed.
+- A detached worktree for the pin: a link in `origin/main` led the write out of it, and `includeIf` settings for the
+  checkout's path or branch didn't apply. Refusing links and passing the identity on still lost the signing settings.
 - A plain `git merge --ff-only`: it overwrote an ignored file, and `merge.autostash` left conflict markers in an edit.
 - Making the local branch only if there is none, and deleting it only when the pull request holds its commits: a ship
   cut off after making it blocked the next one, and with commits pushed from another clone the second check exited 128.
 
 **Files.** `loop/improve.py`: `ship_worktree` (always detached), `release_run`, `move_aside`, `prepare_branch`,
 `import_and_prepare`, `record_published`, `open_pull_request`, `ship_to_marketplace`, `clean_up`, `ship_published`,
-`published_merge_reason` and `ship_published_without_pr` change; `publish_marketplace` loses its reset; `branch_tip`,
-`find_worktree`, `main_worktree`, `abandon_branch`, `delete_local_branch` and `remove_linked_worktree` go.
+`published_merge_reason`, `ship_published_without_pr`, `bump_marketplace` (text in and out), `pin_entries` and
+`publish_marketplace` change; `catalog_at` and `tree_with` are new; `branch_tip`, `find_worktree`, `main_worktree`,
+`abandon_branch`, `delete_local_branch` and `remove_linked_worktree` go.
 `loop/cli.py`: step 6 of ship's help ends `and delete the branch on origin.` Also `docs/improvement-loop.md`.
 
 | Case | Observable result |
@@ -3911,6 +3918,9 @@ quarantine ref; the origin branch is kept`. A failed fetch reads `marketplace gi
 | The run directory can't be removed | It is renamed to `left-behind-<hex>` and no entry is left; if it can't be renamed either, no git command names it |
 | During a ship the user edits a tracked file in the marketplace checkout, staged or not; the marketplace push works, or is refused | The edit is there, staged as before. Pushed: `main` holds the pin. Refused: `HEAD`, the index and `marketplace.json` are unchanged, exit 1; once the edit is put away, the next ship pins |
 | The commit of the pin fails (a signing program that fails) | The same as refused |
+| The marketplace's `origin/main` holds `marketplace.json` as a link, to a file outside the repository or in it; or `.claude-plugin` as a link to a folder that has one | Nothing is written through the link or pushed; the outcome says it is not a regular file; exit 1 |
+| The global configuration sets one address, and an `includeIf` for the checkout's `.git` or for branch `main` another | The pin's author and committer have the scoped address |
+| Such an `includeIf` sets `commit.gpgSign`, `user.signingKey` and `gpg.program` | The pin is signed by that program with that key |
 | During a ship the user edits `marketplace.json` | The edit stays and isn't in the pushed commit, which holds the pin alone; the note gives git's message; exit 0 |
 | During a ship the user commits on the marketplace's `main`, or switches to another branch | Their commit isn't pushed and no branch of theirs moves; the pin is on origin; the note says why; exit 0 |
 | `origin/main` of the marketplace adds a file that is ignored and present in the checkout | The user's file is unchanged; the note names it |
@@ -3919,6 +3929,7 @@ quarantine ref; the origin branch is kept`. A failed fetch reads `marketplace gi
 | A ship was killed in its tests, leaving its run directory and entry; or a pending entry whose push never arrived | The next ship ships the fix |
 | The user commits on `<branch>` after the push, and the pull request closes, or merges with or without those commits | The local branch stays at their commit; the origin branch goes only after a merge; the quarantine ref and the entry go |
 | A fix of one commit, and one with ship's version commit on top | `gh pr create` gets the fix commit's subject and body, `--base main --head <branch>` and no `--fill` |
+| A fix whose message body is 40,000 four-byte characters | `gh pr create` gets the first 32,000; the fix ships |
 
 ### Release 4: any repo
 
