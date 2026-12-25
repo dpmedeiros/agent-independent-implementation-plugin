@@ -763,6 +763,39 @@ class MarketplaceBranchTests(KeepsWorkTestCase):
         self.assertPinAlone(self.before, self.document)
         self.assertCheckoutLeft(result, r"settings\.local")
 
+    def assertCheckoutAtPin(self, result):
+        """The marketplace checkout has main at the pin on origin, with nothing staged, modified or left to say."""
+        pin = self.origin_main_of(MARKETPLACE)
+        self.assertEqual(self.pinned_sha(), self.origin_main_of(PLUGIN))
+        self.assertEqual(fixtures.git(self.sandbox, self.marketplace, "status", "--porcelain"), "")
+        self.assertEqual(self.state_of(self.marketplace).splitlines()[:2], [pin, "refs/heads/main"])
+        self.assertNotIn("left the marketplace checkout", result.stdout)
+        self.assertSucceeded(result)
+
+    def test_given_merge_options_of_the_users_for_main_when_shipped_then_the_checkout_is_exactly_at_the_pin(self):
+        for options in ("--squash", "--no-ff", "-s ours"):
+            with self.subTest(merge_options=options):
+                # Given
+                self.setUp()
+                self.prepared_branch()
+                self.configure_globally(f'[branch "main"]\n\tmergeOptions = {options}\n')
+
+                # When
+                result = self.improve("ship")
+
+                # Then
+                self.assertPinAlone(self.before, self.document)
+                self.assertCheckoutAtPin(result)
+                if options == "--squash":
+                    self.assertSecondFixShips()
+
+    def assertSecondFixShips(self):
+        fixtures.git(self.sandbox, self.clone, "fetch", "-q", "origin")
+        fixtures.create_branch(self.sandbox, self.clone, SECOND_BRANCH, SECOND_CHANGE)
+        result = self.improve("ship")
+        self.assertStates("MERGED", "MERGED")
+        self.assertCheckoutAtPin(result)
+
     def test_given_no_entry_to_pin_when_shipped_then_the_checkout_still_moves_forward(self):
         # Given a marketplace that dropped the plugin.
         text = json.dumps({**self.document, "plugins": self.document["plugins"][1:]}, indent=2) + "\n"
