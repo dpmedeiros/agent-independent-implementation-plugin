@@ -505,13 +505,13 @@ HEAD = "a" * 40
 MERGE_CODES = ("protected-path", "outside-allowlist")
 CHECK_DETAILS = {"ready": None, "protected-path": "changes guard hook hooks/read_gate.py",
                  "outside-allowlist": "changes src/app.py, which doesn't merge by itself",
-                 "privacy": "a private word", "ci-config": ".github/workflows/ci.yml",
+                 "privacy": "credential in docs/x.txt:3", "ci-config": ".github/workflows/ci.yml",
                  "too-large": "git printed more than 64 MiB"}
 
 
 def make_check(status, **changes):
     """A stored check of the item's head, made with the current rules. A None in `changes` leaves its field out."""
-    check = {"sha": HEAD, "status": status, "detail": CHECK_DETAILS[status], "github_only": False, "rules": 3,
+    check = {"sha": HEAD, "status": status, "detail": CHECK_DETAILS[status], "github_only": False, "rules": 4,
              **changes}
     return {name: value for name, value in check.items() if name not in changes or value is not None}
 
@@ -589,9 +589,9 @@ class CurrentCheckTests(unittest.TestCase):
             "no rules": make_check("ready", rules=None),
             "null rules": {**make_check("ready"), "rules": None},
             "much older rules": make_check("ready", rules=1),
-            "older rules": make_check("ready", rules=2),
-            "later rules": make_check("ready", rules=4),
-            "rules as text": make_check("ready", rules="3"),
+            "older rules": make_check("ready", rules=3),
+            "later rules": make_check("ready", rules=5),
+            "rules as text": make_check("ready", rules="4"),
             "another head": make_check("ready", sha="b" * 40),
         }
         for name, check in cases.items():
@@ -603,10 +603,49 @@ class CurrentCheckTests(unittest.TestCase):
 
     def test_given_the_rules_change_when_a_stored_check_is_read_then_it_is_due_again(self):
         state, item = load("state"), self.item(make_check("ready"))
-        with mock.patch.object(load("common"), "CHECK_RULES", 4, create=True):
+        with mock.patch.object(load("common"), "CHECK_RULES", 5, create=True):
             self.assertIsNone(state.current_check(item))
             self.assertIs(state.check_is_due(item), True)
-            self.assertIsNotNone(state.current_check(self.item(make_check("ready", rules=4))))
+            self.assertIsNotNone(state.current_check(self.item(make_check("ready", rules=5))))
+
+    def reloaded(self, item):
+        """Store the item, open and close a transaction as every command does, and return what is stored then."""
+        root = make_temp_dir(self)
+        isolated_environment(self, root)
+        state = load("common").state_dir()
+        state.mkdir(parents=True)
+        (state / "config.toml").write_text(f'installed_at = "2026-12-01T00:00:00+00:00"\nrepos = ["{root}/api"]\n',
+                                           encoding="utf-8")
+        document = {**load("state").new_document(), "next_id": 8, "items": {"7": item}}
+        (state / "state.json").write_text(json.dumps(document), encoding="utf-8")
+        with load("state").transaction(state) as loaded:
+            seen = json.loads(json.dumps(loaded.document["items"]["7"]))
+        (stored,) = json.loads((state / "state.json").read_text(encoding="utf-8"))["items"].values()
+        self.assertEqual(stored, seen)
+        return stored
+
+    def details_after_loading(self, rules, item_state):
+        """Load an item blocked for a private word by a check with these rules. Return its two details."""
+        check = {**make_check("privacy"), "detail": "zorblax", "rules": rules}
+        if rules is None:
+            del check["rules"]
+        stored = self.reloaded({**self.item(check, item_state), "reason": "privacy", "detail": "zorblax"})
+        self.assertEqual({**stored["change"]["check"], "detail": None}, {**check, "detail": None})
+        return stored["detail"], stored["change"]["check"]["detail"]
+
+    def test_given_a_check_of_rules_before_4_when_state_is_loaded_then_no_detail_of_it_is_kept(self):
+        """R4-A80, K21: whatever the item's state."""
+        for item_state in ("blocked", "dismissed", "waiting", "done"):
+            for rules in (None, 1, 3, "4", 3.5):
+                with self.subTest(state=item_state, rules=rules):
+                    self.assertEqual(self.details_after_loading(rules, item_state), (None, None))
+
+    def test_given_a_check_of_rules_4_or_later_when_state_is_loaded_then_its_detail_is_kept(self):
+        """R4-A80, K21."""
+        for item_state in ("blocked", "dismissed"):
+            for rules in (4, 5):
+                with self.subTest(state=item_state, rules=rules):
+                    self.assertEqual(self.details_after_loading(rules, item_state), ("zorblax", "zorblax"))
 
     def test_given_an_old_check_on_an_item_no_check_moves_when_asked_then_none_is_due(self):
         for item_state in ("open", "revising", "shipping", "merged", "done", "dismissed"):

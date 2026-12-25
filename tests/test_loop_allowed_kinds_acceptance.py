@@ -637,7 +637,7 @@ class TransitionTests(unittest.TestCase):
         item = item_document(1, state, reason=reason, change={
             "branch": BRANCH, "head": head, "check": None, "shown": None, "tests": None, "gate": None})
         loop_state.apply_check(item, {"sha": head, "status": status, "detail": self.CHECKS[status][1],
-                                      "github_only": False, "rules": 3}, published=False)
+                                      "github_only": False, "rules": 4}, published=False)
         return item["state"], item["reason"], item["detail"]
 
     def test_given_an_item_a_check_may_move_when_checked_then_it_waits_for_the_checks_reason(self):
@@ -677,7 +677,7 @@ class StaleResultTests(AllowedKindsTestCase):
 
     def test_given_a_ready_check_of_other_rules_when_listed_then_the_fix_is_checked_again(self):
         self.status()
-        for name, fields in {"no rules": {}, "earlier rules": {"rules": 2}, "later rules": {"rules": 4}}.items():
+        for name, fields in {"no rules": {}, "earlier rules": {"rules": 3}, "later rules": {"rules": 5}}.items():
             with self.subTest(check=name):
                 # Given
                 self.store_ready_check(**fields)
@@ -689,7 +689,7 @@ class StaleResultTests(AllowedKindsTestCase):
                 self.assertItem(listed, state="waiting", reason=OUTSIDE, protected=True, github_only=False)
                 self.assertItem(self.item(1), detail=self.DETAIL)
                 self.assertItem(self.item(1)["change"]["check"], sha=self.head, status=OUTSIDE, detail=self.DETAIL,
-                                rules=3)
+                                rules=4)
 
     def test_given_a_stale_ready_check_when_the_new_one_cannot_run_then_protected_is_unknown(self):
         # Given the privacy scan's log fails.

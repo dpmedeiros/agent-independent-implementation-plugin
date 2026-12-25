@@ -164,7 +164,9 @@ class TimerCommandTestCase(TimerChecks, LoopCommandTestCase):
         timers.record_claude_directory(self.sandbox)
 
     def environment(self, systemctl=None, **env):
-        return self.sandbox.env(**{"TZ": "UTC", "STUB_SYSTEMCTL": json.dumps(systemctl or {}), **env})
+        # No XDG_CONFIG_HOME, which `timer on` writes into the service when it is set (K26 of Release 4.3).
+        return self.sandbox.env(**{"TZ": "UTC", "STUB_SYSTEMCTL": json.dumps(systemctl or {}), "XDG_CONFIG_HOME": "",
+                                   **env})
 
     def command(self, *arguments, patches=None):
         if patches:
@@ -313,6 +315,41 @@ class TimerOnTests(TimerCommandTestCase):
         # Then
         self.assertEnded(result, 0)
         self.assertEqual((self.units / SERVICE).read_text(encoding="utf-8"), self.expected_service(state_home=False))
+
+    def test_given_moved_credential_folders_when_turned_on_then_the_service_has_both_variables(self):
+        """R4-A85, K26: a run the timer starts denies the same files as one by hand. Each is quoted as PATH is."""
+        # Given
+        moved = {"GH_CONFIG_DIR": f"{self.sandbox.root}/gh 50%", "XDG_CONFIG_HOME": f"{self.sandbox.root}/config"}
+        lines = {f'Environment="GH_CONFIG_DIR={self.sandbox.root}/gh 50%%"',
+                 f'Environment="XDG_CONFIG_HOME={self.sandbox.root}/config"'}
+
+        # When
+        result = self.timer_on(**moved)
+
+        # Then the service is the usual one with these two lines besides its other variables, and it was shown whole
+        self.assertEnded(result, 0)
+        text = (self.units / SERVICE).read_text(encoding="utf-8")
+        self.assertIn(text, result.stdout)
+        added = [line for line in text.splitlines() if line in lines]
+        self.assertEqual(set(added), lines)
+        self.assertEqual("".join(line for line in text.splitlines(True) if line.strip() not in lines),
+                         self.expected_service())
+        self.assertGreater(text.index(added[0]), text.index("[Service]"))
+
+    def test_given_a_newline_in_a_credential_folder_when_turned_on_then_it_refuses_and_writes_nothing(self):
+        """R4-A85, K26: as for XDG_STATE_HOME."""
+        for name in ("GH_CONFIG_DIR", "XDG_CONFIG_HOME"):
+            with self.subTest(variable=name):
+                # Given
+                self.new_world()
+
+                # When
+                result = self.timer_on(**{name: "/config\nExecStartPost=/bin/true"})
+
+                # Then
+                self.assertEnded(result, 2, f"improve: {name} holds a character a unit file can't hold")
+                self.assertUnitFiles()
+                self.assertNotIn(ENABLE, self.calls())
 
     def test_given_an_earlier_timer_when_turned_on_again_then_its_files_are_rewritten_for_the_user_alone(self):
         # Given
@@ -490,7 +527,7 @@ class InstallTimerTests(TimerChecks, InstallTestCase):
     def setup_install(self, *extra, typed=None, systemctl=None):
         """Run the installer with one answer waiting, or none."""
         result = self.run_command(INSTALL, self.arguments + list(extra), stdin=typed,
-                                  env=self.sandbox.env(STUB_SYSTEMCTL=json.dumps(systemctl or {})))
+                                  env=self.sandbox.env(STUB_SYSTEMCTL=json.dumps(systemctl or {}), XDG_CONFIG_HOME=""))
         self.assertNotIn("Traceback", result.stdout + result.stderr)
         return result
 

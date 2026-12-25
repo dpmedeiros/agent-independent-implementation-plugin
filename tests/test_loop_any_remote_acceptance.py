@@ -298,6 +298,36 @@ class PushPathTests(AnyRemoteTestCase):
         self.assertIsNone(self.on_origin())
         self.assertEqual(fixtures.read_published(self.sandbox), {})
 
+    def test_given_a_dismissal_during_a_second_push_when_shipped_then_ship_says_the_branch_may_be_on_origin(self):
+        """R4-A90, H4: an earlier push may have arrived, so ship can't say that nothing was published."""
+        for arrived in (False, True):
+            with self.subTest(first_push_arrived=arrived):
+                # Given a user who dismisses the item once ship, after its fetch, has turned to the recorded commit.
+                self.setUp()
+                _, pushed = self.interrupted_push(arrived=arrived)
+                fetched, acted = (shlex.quote(str(self.sandbox.root / name)) for name in ("fetched", "dismissed"))
+                dismiss = shlex.join(self.user_command(shlex.join(self.improve_command("dismiss", "1"))))
+                write_executable(self.sandbox.bin / "git", f"""#!/bin/sh
+case " $* " in
+    *" fetch "*) : > {fetched} ;;
+    *{pushed}*)
+        if [ -e {fetched} ] && [ ! -e {acted} ]; then
+            : > {acted}
+            {dismiss} < /dev/null > /dev/null || exit 1
+        fi ;;
+esac
+exec {shlex.quote(REAL_GIT)} "$@"
+""")
+
+                # When
+                result = self.improve("ship")
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertEqual(self.item(1)["state"], "dismissed")
+                self.assertReported(result, "skipped: dismissed while it shipped; its branch may be on origin")
+                self.assertEqual(self.on_origin(), pushed if arrived else None)
+
     # github.com without a login
 
     def test_given_github_without_a_login_when_shipped_then_it_is_pushed_and_a_later_login_opens_nothing(self):
@@ -796,7 +826,7 @@ exec {shlex.quote(REAL_GIT)} "$@"
         result = self.improve("ship")
 
         # Then
-        self.assertFailedWith(result, "blocked: privacy")
+        self.assertFailedWith(result, "blocked: privacy (term zorblax in docs/notes.md:3)")  # K21 of Release 4.3.
         self.assertIsNone(self.on_origin())
 
     def test_given_a_default_branch_rewritten_without_a_ci_file_when_shipped_again_then_the_commit_is_not_pushed(self):
@@ -1207,7 +1237,7 @@ class DefaultBranchTests(AnyRemoteTestCase):
                   f'exec {shlex.join([sys.executable, str(SUPPORT / "fake_ssh.py")])} "$@"\n')
         for path in (program, self.sandbox.bin / "ssh"):
             write_executable(path, script)
-        for command in (program, PLUGIN_ROOT / "loop" / "ssh_no_push"):
+        for command in (program, "ssh"):
             fixtures.git(self.sandbox, self.repo, "ls-remote", "origin", extra_env={"GIT_SSH_COMMAND": str(command)})
             self.assertTrue(contacts.exists(), f"a contact through {command} isn't recorded")
             contacts.unlink()

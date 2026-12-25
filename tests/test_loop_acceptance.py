@@ -509,7 +509,7 @@ class LoopCommandTestCase(unittest.TestCase):
         stray = [name for name in env if re.fullmatch(r"GIT_CONFIG_(KEY|VALUE)_\d+", name)
                  and int(name.rsplit("_", 1)[1]) >= int(env.get("GIT_CONFIG_COUNT", "0"))]
         self.assertEqual(stray, [])
-        self.assertTrue(env.get("GIT_SSH_COMMAND", "").endswith("loop/ssh_no_push"), env.get("GIT_SSH_COMMAND"))
+        self.assertEqual(env.get("GIT_SSH_COMMAND"), "false")  # K24 of Release 4.3.
         self.assertNotEqual(env.get("GH_CONFIG_DIR"), str(own_gh_config))
         self.assertEqual(gh_config_entries, [])
 
@@ -4066,25 +4066,10 @@ class ImproveShipTestEnvironmentTests(ImproveTestCase):
         self.assertGreaterEqual(len(probes), 1)
         self.assertNoPushEnvironment(probes[0]["env"], probes[0]["gh_config_entries"], own_gh_config)
         self.assertNotEqual(probes[0]["push"]["returncode"], 0)
-        # A37's pushInsteadOf may turn the push away before loop/ssh_no_push ever runs; either refusal counts.
-        self.assertRegex(probes[0]["push"]["stderr"], r"push refused by improvement loop|no-push-by-improvement-loop")
+        self.assertIn("no-push-by-improvement-loop", probes[0]["push"]["stderr"])  # A37's pushInsteadOf.
         self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/probe-push"))
         self.assertNotEqual(probes[0]["https_push"]["returncode"], 0, probes[0]["https_push"]["stderr"])
         self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/probe-https"))
-
-    def test_given_the_no_push_ssh_wrapper_when_asked_to_receive_a_pack_then_it_refuses(self):
-        # Given
-        wrapper = PLUGIN_ROOT / "loop" / "ssh_no_push"
-        self.assertTrue(wrapper.is_file(), "loop/ssh_no_push does not exist")
-
-        # When
-        result = run([str(wrapper), "git@github.com", "git-receive-pack 'acme/widget-plugin.git'"],
-                     env=self.sandbox.env(), timeout=10)
-
-        # Then
-        self.assertEqual(wrapper.stat().st_mode & 0o777, 0o755)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("push refused by improvement loop", result.stdout + result.stderr)
 
 
 HOOK_NAMES = (
@@ -4199,8 +4184,104 @@ class ImproveShipHardeningTests(ImproveTestCase):
         self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, "refs/tags/loop-tag"))
 
 
+# The start of a repo test that writes to its own standard streams, without unittest's report after it.
+WRITING_TEST = '''import os
+import subprocess
+import sys
+import unittest
+
+
+def write(stream, data):
+    while data:
+        data = data[os.write(stream, data):]
+
+
+class Writes(unittest.TestCase):
+    def test_writes(self):
+'''
+# Runs a command with 2 GiB of address space for each process, and writes the peak memory of the largest one to a file.
+MEASURED_COMMAND = """
+import pathlib, resource, subprocess, sys
+resource.setrlimit(resource.RLIMIT_AS, (2 << 30, 2 << 30))
+code = subprocess.run(sys.argv[2:]).returncode
+peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+pathlib.Path(sys.argv[1]).write_text(str(peak * (1 if sys.platform == "darwin" else 1024)))
+sys.exit(code)
+"""
+
+
 class ImproveShipSandboxTests(ImproveTestCase):
-    """A64: every test run ship performs goes through the OS sandbox, in fresh directories under <state>."""
+    """A64: every test run ship performs goes through the OS sandbox, in fresh directories under <state>.
+
+    K23 and R4-A82 of Release 4.3: the message of a failed run shows the last 2,000 characters of its stderr, ship keeps
+    no more output than that needs, and the run is over when its command ends."""
+
+    STREAM_MEBIBYTES = 600
+    PEAK_MEMORY = 200 << 20
+    RUN_SECONDS = 20
+    LAST_TEXT = "".join(f"line {number:04} \u2192 the end of stderr\n" for number in range(200))
+
+    def fix_whose_test_writes(self, *lines):
+        """Prepare a fix with a test that runs these lines, writes LAST_TEXT to stderr and fails."""
+        ending = (f"write(2, {self.LAST_TEXT!r}.encode())", "os._exit(1)")
+        body = "".join(f"        {line}\n" for line in (*lines, *ending))
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH,
+                               {**manifests_and_guide("1.2.4"), "tests/test_writes.py": WRITING_TEST + body})
+
+    def ship_command(self):
+        return [sys.executable, str(PLUGIN_ROOT / IMPROVE), "ship"]
+
+    def assertEndOfStderrShown(self, result):
+        """The outcome is one line that names the failed run, then the last 2,000 characters of stderr, indented."""
+        self.assertEqual(result.returncode, 1, result.stdout[-3000:] + result.stderr[-3000:])
+        shown = ("\n" + self.LAST_TEXT.strip()[-2000:]).replace("\n", "\n    ") + "\n"
+        self.assertEqual(result.stdout[-len(shown):], shown)
+        self.assertRegex(result.stdout[:-len(shown)],
+                         rf"\A{re.escape(f'{PLUGIN} {BRANCH}: failed: tests failed: ')}[^\n]*\Z")
+
+    def test_given_a_test_that_writes_to_both_streams_when_it_fails_then_the_end_of_stderr_is_shown(self):
+        # Given
+        self.fix_whose_test_writes("write(1, b'text on stdout\\n' * 20000)", "write(2, b'earlier text\\n' * 20000)")
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEndOfStderrShown(result)
+
+    def test_given_a_test_that_writes_a_lot_to_both_streams_when_shipped_then_ships_memory_stays_small(self):
+        # Given
+        self.fix_whose_test_writes(
+            "block = b'x' * (1 << 20)", f"for _ in range({self.STREAM_MEBIBYTES}):",
+            "    write(1, block)", "    write(2, block)")
+        measured = self.sandbox.root / "peak-memory"
+
+        # When
+        result = run([sys.executable, "-c", MEASURED_COMMAND, str(measured), *self.ship_command()],
+                     env=self.sandbox.env(), cwd=self.sandbox.root, timeout=60)
+
+        # Then
+        self.assertLess(int(measured.read_text(encoding="utf-8")), self.PEAK_MEMORY, "improve's peak memory in bytes")
+        self.assertEndOfStderrShown(result)
+
+    def test_given_a_process_of_the_tests_that_outlives_them_with_their_streams_when_shipped_then_ship_ends(self):
+        # Given a test that starts a process in a session of its own, which keeps the test's streams open.
+        started = self.sandbox.root / "outliving-process"
+        self.fix_whose_test_writes(
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)",
+            f"open({str(started)!r}, 'w').write(str(child.pid))")
+
+        # When
+        try:
+            result = run(self.ship_command(), env=self.sandbox.env(), cwd=self.sandbox.root, timeout=self.RUN_SECONDS)
+        except subprocess.TimeoutExpired:
+            self.fail(f"ship was still waiting {self.RUN_SECONDS} seconds after it started")
+        finally:
+            if started.exists():
+                os.kill(int(started.read_text(encoding="utf-8")), signal.SIGKILL)
+
+        # Then
+        self.assertEndOfStderrShown(result)
 
     def ship_on(self, platform_name, **env):
         return self.improve("ship", PYTHONPATH=str(PLATFORM_FAKE), FAKE_PLATFORM=platform_name, **env)
@@ -4985,9 +5066,8 @@ class ShipSandboxProfileTests(unittest.TestCase):
             self.assertRegex(code, rf"unix-socket[\s\S]*{parameter}|{parameter}[\s\S]*unix-socket", parameter)
 
 
-class ImproveCiConfigurationTests(ImproveTestCase):
-    """A78, and R4-A25 of Release 4.2: a branch that touches what configures CI or git is blocked before any checkout or
-    push, like a privacy hit, whichever path ship takes."""
+class CiConfigurationTestCase(ImproveTestCase):
+    """Worlds whose fix may touch what configures CI or git, for each path ship takes."""
 
     BLOCKED = "changes CI or git configuration"
     PATHS = {"GitHub": None, "push": f"ssh://git.example.invalid/{fixtures.OWNER}/{PLUGIN}.git"}
@@ -5012,6 +5092,11 @@ class ImproveCiConfigurationTests(ImproveTestCase):
         repo, _ = self.build_world(sandbox, extra_files={self.WORKFLOW: self.WORKFLOW_TEXT, **(base_files or {})})
         sha = fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, {**manifests_and_guide("1.2.4"), **files})
         return sandbox, repo, sha
+
+
+class ImproveCiConfigurationTests(CiConfigurationTestCase):
+    """A78, and R4-A25 of Release 4.2: a branch that touches what configures CI or git is blocked before any checkout or
+    push, like a privacy hit, whichever path ship takes."""
 
     def test_given_a_branch_that_changes_ci_configuration_when_listed_then_it_is_blocked_and_show_names_the_path(self):
         for label, files, path in self.ci_cases():
@@ -5056,6 +5141,34 @@ class ImproveCiConfigurationTests(ImproveTestCase):
                     self.assertFalse(pushes.exists() and pushes.read_text(encoding="utf-8").strip(),
                                      "the plugin origin received a push")
                     self.assertEqual(fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main"), origin_main)
+
+    def test_given_ci_files_of_another_folder_when_shipped_then_the_fix_goes_out(self):
+        for path in ("Docs/.gitlab-ci.yml", "sub/Jenkinsfile"):
+            with self.subTest(path=path):
+                # Given a path no host reads.
+                sandbox, _, _ = self.ci_world({path: "x: 1\n"})
+
+                # When
+                result = self.improve("ship", sandbox=sandbox)
+
+                # Then
+                self.assertSucceeded(result)
+                self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr create")), 1)
+
+    def test_given_a_file_named_after_github_outside_the_directory_when_shipped_then_it_merges(self):
+        # Given a path that only looks like CI configuration.
+        sandbox, _, _ = self.ci_world({"docs/github.md": "Notes about GitHub.\n"}, {"docs/github.md": "Notes.\n"})
+
+        # When
+        result = self.improve("ship", sandbox=sandbox)
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+
+
+class CiInEachCommitTests(CiConfigurationTestCase):
+    """R4-A25: the rule reads each commit of a fix, and the fix once it is rebased."""
 
     def pass_through_commits(self, path, kind="commit", text="x: 1\n"):
         """A world whose fix has one commit, or merge commit, that adds a file and a later one that removes it. Return
@@ -5127,6 +5240,31 @@ class ImproveCiConfigurationTests(ImproveTestCase):
                 self.assertBlockedBeforeCheckout(sandbox, repo, sha, ".gitattributes")
                 self.assertFalse(ran.exists(), "the filter ran")
 
+    def test_given_a_fix_that_merged_a_default_branch_whose_ci_changed_when_shipped_then_it_is_not_blocked(self):
+        """H8 of Release 4.2 is about what the fix changes, not what the default branch did."""
+        for path_name, url in self.PATHS.items():
+            with self.subTest(ship_path=path_name):
+                # Given
+                sandbox, repo, _ = self.ci_world({})
+                clone = clone_of(sandbox)
+                fixtures.push_upstream_commit(sandbox, PLUGIN, {".circleci/config.yml": "x: 1\n"})
+                fixtures.git(sandbox, repo, "fetch", "-q", "origin")
+                fixtures.git(sandbox, clone, "switch", "-q", BRANCH)
+                fixtures.git(sandbox, clone, "fetch", "-q", fixtures.ssh_url(PLUGIN), "main")
+                fixtures.git(sandbox, clone, "merge", "-q", "--no-ff", "--no-edit", "FETCH_HEAD")
+                fixtures.git(sandbox, clone, "switch", "-q", "main")
+                fixtures.import_if_agent_clone(sandbox, clone, BRANCH)
+                if url:
+                    fixtures.git(sandbox, repo, "remote", "set-url", "origin", url)
+
+                # When
+                listed, result = self.improve(sandbox=sandbox), self.improve("ship", sandbox=sandbox)
+
+                # Then
+                self.assertEqual([row[1] for row in listed_rows(listed.stdout).values()], ["waiting: ready to ship"])
+                self.assertSucceeded(result)
+                self.assertNotIn(self.BLOCKED, result.stdout)
+
     def test_given_an_edited_file_the_default_branch_moved_into_a_ci_folder_when_shipped_then_it_is_not_pushed(self):
         """H8 of Release 4.2 is checked again on the rebased fix."""
         moved_to = ".circleci/guide.md"
@@ -5149,30 +5287,6 @@ class ImproveCiConfigurationTests(ImproveTestCase):
                 self.assertIn(moved_to, result.stdout)
                 self.assertNotShipped(sandbox, sha=sha, repo=repo)
                 self.assertEqual(git_calls_naming(git_log, "push"), [])
-
-    def test_given_ci_files_of_another_folder_when_shipped_then_the_fix_goes_out(self):
-        for path in ("Docs/.gitlab-ci.yml", "sub/Jenkinsfile"):
-            with self.subTest(path=path):
-                # Given a path no host reads.
-                sandbox, _, _ = self.ci_world({path: "x: 1\n"})
-
-                # When
-                result = self.improve("ship", sandbox=sandbox)
-
-                # Then
-                self.assertSucceeded(result)
-                self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr create")), 1)
-
-    def test_given_a_file_named_after_github_outside_the_directory_when_shipped_then_it_merges(self):
-        # Given a path that only looks like CI configuration.
-        sandbox, _, _ = self.ci_world({"docs/github.md": "Notes about GitHub.\n"}, {"docs/github.md": "Notes.\n"})
-
-        # When
-        result = self.improve("ship", sandbox=sandbox)
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
 
 
 class ImproveAgentSessionTests(ImproveTestCase):

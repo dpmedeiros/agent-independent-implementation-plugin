@@ -1,6 +1,7 @@
 """Which changes merge by themselves (O8 to O13 in the design's 8.7): checks.allowlist_reason, its place beside the
 older rules, and the help text that describes it. Every tree is a commit in a temporary repo."""
 
+import hashlib
 import json
 import os
 import re
@@ -9,8 +10,9 @@ import subprocess
 import sys
 import unittest
 from unittest import mock
+import zlib
 
-from test_loop_units import commit_all, git, isolated_environment, load, make_temp_dir
+from test_loop_units import PLUGIN_ROOT, commit_all, git, isolated_environment, load, make_temp_dir
 
 
 ROOT_MANIFEST = "plugin.json"
@@ -920,14 +922,14 @@ class LayerTests(AllowlistTestCase):
         for name, (base, head, status, detail, github_only) in cases.items():
             with self.subTest(case=name):
                 self.assertEqual(self.evaluate(base, head)._asdict(), {
-                    "sha": "HEAD", "status": status, "detail": detail, "github_only": github_only, "rules": 3})
+                    "sha": "HEAD", "status": status, "detail": detail, "github_only": github_only, "rules": 4})
 
     def test_given_a_change_that_is_blocked_when_evaluated_then_the_check_still_names_its_rules(self):
         cases = {"ci-config": {".github/workflows/ci.yml": PLAIN}, "privacy": {"docs/x.md": b"password: sample\n"}}
         for status, head in cases.items():
             with self.subTest(status=status):
                 check = self.evaluate({}, head)
-                self.assertEqual((check.status, check.github_only, check.rules), (status, None, 3))
+                self.assertEqual((check.status, check.github_only, check.rules), (status, None, 4))
 
     def test_given_a_read_of_the_allowed_kinds_that_fails_when_evaluated_then_the_check_stays_unset(self):
         path = "docs/x.md"
@@ -1007,6 +1009,35 @@ class CiPathTests(AllowlistTestCase):
                 check = self.check({}, {path: PLAIN})
                 self.assertEqual((check.status, check.detail), ("outside-allowlist", waits(f"adds {path}")))
 
+    def merge_newer_main(self, extra=None):
+        """Leave a fix of docs/x.md merged with a newer default branch whose CI changed, and check it. The merge commit
+        also writes `extra`."""
+        base = {"docs/x.md": PLAIN, ".github/workflows/ci.yml": PLAIN, ".gitlab-ci.yml": PLAIN, "a.txt": PLAIN}
+        newer = {**base, ".github/workflows/ci.yml": EDITED, ".gitattributes": PLAIN, "a.txt": EDITED}
+        del newer[".gitlab-ci.yml"]
+        commit_tree(self.repo, base)
+        git(self.repo, "branch", "-f", "newer")
+        commit_tree(self.repo, {**base, "docs/x.md": EDITED})
+        git(self.repo, "switch", "-q", "newer")
+        commit_tree(self.repo, newer)
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        git(self.repo, "switch", "-q", "main")
+        git(self.repo, "merge", "-q", "--no-commit", "newer")
+        for path, content in (extra or {}).items():
+            write_entry(self.repo / path, content)
+        commit_all(self.repo, "Merge")
+        git(self.repo, "rev-parse", "HEAD^2")  # Fails unless a merge was made.
+        return load("checks").evaluate(self.repo, "auto-improve/sample", "HEAD")
+
+    def test_given_a_fix_that_merges_a_default_branch_whose_ci_changed_when_checked_then_it_is_not_blocked(self):
+        """H8: a merge commit counts only the paths that differ from every parent."""
+        self.assertEqual(self.merge_newer_main()[1:3], ("ready", None))
+
+    def test_given_a_merge_commit_that_edits_ci_itself_when_checked_then_the_check_names_the_file(self):
+        """H8."""
+        path = ".github/workflows/ci.yml"
+        self.assertBlocked(self.merge_newer_main({path: b"mine\n"}), path)
+
     def test_given_each_path_among_the_changed_ones_when_asked_then_exactly_the_blocked_ones_are_returned(self):
         """privacy.ci_path(changed), which ship and the listing both ask."""
         privacy = load("privacy")
@@ -1018,11 +1049,189 @@ class CiPathTests(AllowlistTestCase):
                 self.assertIsNone(privacy.ci_path([("A", path)]))
 
 
+def store_object(repo, kind, body):
+    """Write one loose object and return its id."""
+    data = kind.encode() + b" %d\0" % len(body) + body
+    name = hashlib.sha1(data).hexdigest()
+    path = repo / ".git" / "objects" / name[:2] / name[2:]
+    path.parent.mkdir(exist_ok=True)
+    if not path.exists():
+        path.write_bytes(zlib.compress(data, 1))
+    return name
+
+
+def store_tree(repo, entries):
+    """Write a tree of {name: id of a blob, or (id of a tree,)} and return its id."""
+    kinds = {name: ("40000", entry[0], f"{name}/") if isinstance(entry, tuple) else ("100644", entry, name)
+             for name, entry in entries.items()}
+    return store_object(repo, "tree", b"".join(
+        f"{mode} {name}\0".encode() + bytes.fromhex(sha)
+        for name, (mode, sha, _key) in sorted(kinds.items(), key=lambda item: item[1][2].encode())))
+
+
+# Runs one check in a process whose own memory is limited, and prints its result and the process's peak memory. A git
+# that it starts sets a limit of its own.
+LIMITED_SCRIPT = """
+import json, resource, sys
+from pathlib import Path
+limit = int(sys.argv[2]) * 2 ** 20
+resource.setrlimit(resource.RLIMIT_DATA, (limit, resource.getrlimit(resource.RLIMIT_DATA)[1]))
+sys.path.insert(0, sys.argv[1])
+from loop import checks
+
+def candidate_paths(kind):
+    if kind == "deep":
+        folder = "/".join("d" * 1900)
+        return [f"{number}/{folder}/f" for number in range(200)]
+    return [f"n{number}" for number in range(int(kind))]
+
+try:
+    if sys.argv[3] == "evaluate":
+        check = checks.evaluate(Path(sys.argv[4]), "auto-improve/sample", "HEAD")
+        result = check and check.status
+    else:
+        result = len(checks.candidate_names(candidate_paths(sys.argv[4])))
+except checks.TooLarge:
+    result = "too-large"
+unit = 1 if sys.platform == "darwin" else 1024
+print(json.dumps([result, resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * unit]))
+"""
+
+
+class PathBudgetTests(AllowlistTestCase):
+    """R4-A49 and R4-A91: how many path names, and how long, the checks of one fix take in (K20)."""
+
+    MEMORY_MIB = 600
+    NAMES = 1000000
+    LONGEST = 4096
+
+    def limited(self, *arguments):
+        """Run LIMITED_SCRIPT and return its result, having checked its memory."""
+        result = subprocess.run([sys.executable, "-B", "-c", LIMITED_SCRIPT, str(PLUGIN_ROOT), str(self.MEMORY_MIB),
+                                 *arguments], capture_output=True, text=True, timeout=50, check=False)
+        self.assertEqual(result.returncode, 0, f"within {self.MEMORY_MIB} MiB: {result.stderr[-300:]}")
+        value, peak = json.loads(result.stdout)
+        self.assertLess(peak, self.MEMORY_MIB * 2**20)
+        return value
+
+    def change_beside(self, tree_entries):
+        """Make a base and a head that both hold these entries, and whose docs/x.md differs."""
+        commits = []
+        for content in (PLAIN, EDITED):
+            docs = store_tree(self.repo, {"x.md": store_object(self.repo, "blob", content)})
+            commits.append(self.commit(store_tree(self.repo, {**tree_entries, "docs": (docs,)}), commits))
+        git(self.repo, "update-ref", "refs/remotes/origin/main", commits[0])
+        git(self.repo, "update-ref", "refs/heads/main", commits[1])
+
+    def commit(self, tree, parents):
+        who = "T <t@example.com> 1700000000 +0000"
+        lines = [f"tree {tree}", *(f"parent {parent}" for parent in parents[-1:]), f"author {who}", f"committer {who}"]
+        return store_object(self.repo, "commit", ("\n".join(lines) + "\n\nChange\n").encode())
+
+    def shared(self, entry, *widths):
+        """Wrap an entry in one level of folders for each width, each folder of a level being the same one."""
+        for width in widths:
+            entry = (store_tree(self.repo, {f"{number:02x}": entry for number in range(width)}),)
+        return entry
+
+    def test_given_a_tree_of_too_many_or_too_long_names_when_checked_then_it_is_too_large_in_little_memory(self):
+        blob = store_object(self.repo, "blob", b"")
+        deep = blob
+        for _ in range(1900):
+            deep = (store_tree(self.repo, {"d": deep}),)
+        trees = {"200 entries over a folder 1,900 deep": self.shared(deep, 200),
+                 "4,000,000 short names": self.shared(blob, 200, 200, 100)}
+        for name, tree in trees.items():
+            with self.subTest(tree=name):
+                self.change_beside({"s": tree})
+                self.assertEqual(self.limited("evaluate", str(self.repo)), "too-large")
+
+    def test_given_a_tree_of_300000_ordinary_paths_when_checked_then_the_limit_does_not_stop_it(self):
+        blob = store_object(self.repo, "blob", b"")
+        pages = store_tree(self.repo, {f"page-{number:04}-of-this-section.md": blob for number in range(1000)})
+        self.change_beside({f"section-{number:03}": (pages,) for number in range(300)})
+        self.assertEqual(self.limited("evaluate", str(self.repo)), "ready")
+
+    def test_given_the_changed_names_when_they_pass_a_limit_then_they_are_too_large_in_little_memory(self):
+        """Each distinct name counts once."""
+        for names, expected in (("deep", "too-large"), (self.NAMES, self.NAMES), (self.NAMES + 1, "too-large")):
+            with self.subTest(names=names):
+                self.assertEqual(self.limited("candidates", str(names)), expected)
+
+    def path_of(self, size, character="a", ending=".json"):
+        """A path of this many bytes, in folders of at most 200 bytes."""
+        width = len(character.encode())
+        left, parts = size - len(ending), []
+        while left > 200:
+            parts.append(character * (199 // width))
+            left -= len(parts[-1].encode()) + 1
+        name = character * (left // width)
+        return "/".join([*parts, name + "b" * (left - len(name.encode())) + ending])
+
+    def evaluate_change_of(self, path, before, after):
+        """Check a fix that changes this path from one content to another. None is no file."""
+        commits = []
+        for content in (before, after):
+            kept = {"kept.txt": store_object(self.repo, "blob", PLAIN)}
+            commits.append(self.commit(self.root_tree(kept, path, content), commits))
+        git(self.repo, "update-ref", "refs/remotes/origin/main", commits[0])
+        git(self.repo, "update-ref", "refs/heads/main", commits[1])
+        try:
+            return load("checks").evaluate(self.repo, "auto-improve/sample", "HEAD")
+        except (OSError, ValueError) as error:
+            self.fail(f"the checks raised {type(error).__name__}")
+
+    def root_tree(self, kept, path, content):
+        """Return the id of a root tree with the kept files and, unless its content is None, this path."""
+        if content is None:
+            return store_tree(self.repo, kept)
+        first, *rest = path.split("/")
+        entry = store_object(self.repo, "blob", content)
+        for name in reversed(rest):
+            entry = (store_tree(self.repo, {name: entry}),)
+        return store_tree(self.repo, {**kept, first: entry})
+
+    CHANGES = {"added": (None, b"{}\n"), "edited": (b"{}\n", b"[]\n"), "deleted": (b"{}\n", None)}
+
+    def test_given_a_changed_path_of_5_mib_when_checked_then_it_is_too_large(self):
+        """R4-A91: such a path is one no command can be given."""
+        path = "a" * (5 * 2**20 - 5) + ".json"
+        for change, contents in self.CHANGES.items():
+            with self.subTest(change=change):
+                check = self.evaluate_change_of(path, *contents)
+                self.assertEqual(check and check.status, "too-large")
+                self.assertLessEqual(len(check.detail), 500)  # R4-A88, K29.
+
+    def test_given_a_changed_path_at_the_limit_when_checked_then_only_a_longer_one_is_too_large(self):
+        """The length counts bytes."""
+        for character in ("a", "\u00e9"):
+            for size in (self.LONGEST, self.LONGEST + 1):
+                path = self.path_of(size, character)
+                self.assertEqual(len(path.encode()), size)
+                for change, contents in self.CHANGES.items():
+                    with self.subTest(size=size, character=character, change=change):
+                        check = self.evaluate_change_of(path, *contents)
+                        self.assertIsNotNone(check, "the checks could not run")
+                        self.assertEqual(check.status == "too-large", size > self.LONGEST, check.status)
+
+    def test_given_a_reason_that_names_a_long_path_when_checked_then_500_characters_of_it_are_kept(self):
+        """R4-A88, K29."""
+        name = "a" * 4000
+        cases = {"ci-config": (f".github/{name}", f".github/{name}"),
+                 "protected-path": (f"loop/{name}", f"changes the improvement loop's own file loop/{name}"),
+                 "outside-allowlist": (f"{name}.txt", waits(f"adds {name}.txt"))}
+        for status, (path, reason) in cases.items():
+            with self.subTest(status=status):
+                check = self.evaluate_change_of(path, None, PLAIN)
+                self.assertEqual((check.status, len(check.detail)), (status, 500))
+                self.assertTrue(reason.startswith(check.detail[:400]), check.detail[:80])
+
+
 class CheckRulesTests(unittest.TestCase):
-    def test_given_a_check_made_before_the_ci_paths_grew_when_read_then_it_runs_again(self):
-        """R4-A25: a fix that `rules: 2` found ready may change a file that is blocked now."""
+    def test_given_a_check_made_under_earlier_rules_when_read_then_it_runs_again(self):
+        """R4-A25 and R4-A88: a stored result counts only under the rules in force, 4 since K29."""
         state, head = load("state"), "a" * 40
-        for rules, due in ((2, True), (3, False)):
+        for rules, due in ((2, True), (3, True), (4, False)):
             with self.subTest(rules=rules):
                 check = {"sha": head, "status": "ready", "detail": None, "github_only": False, "rules": rules}
                 item = {"state": "waiting", "change": {"branch": "auto-improve/x", "head": head, "check": check}}
@@ -1031,7 +1240,7 @@ class CheckRulesTests(unittest.TestCase):
 
     def test_given_a_check_without_rules_when_made_then_it_gets_the_current_ones(self):
         checks, common = load("checks"), load("common")
-        self.assertEqual(common.CHECK_RULES, 3)
+        self.assertEqual(common.CHECK_RULES, 4)
         self.assertEqual(checks.Check("a" * 40, "ready", None, False).rules, common.CHECK_RULES)
         self.assertEqual(checks.Check._fields, ("sha", "status", "detail", "github_only", "rules"))
 

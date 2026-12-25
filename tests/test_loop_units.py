@@ -13,7 +13,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -248,6 +250,87 @@ class BaseRefTests(unittest.TestCase):
         self.assertIsNone(load("common").base_ref(repo))
 
 
+class UrlInFailureTextTests(unittest.TestCase):
+    """R4-A89, H10: common.failure_text keeps no part of a URL's user name or password. The passwords are invented."""
+
+    USER, FIRST, SECOND = "someuser", "FIRSTPART", "SECONDPART"
+
+    def assertShown(self, url, shown):
+        for text in ("fatal: {} refused", "{}", "remote: {}\nfatal: no"):
+            with self.subTest(url=url, text=text):
+                self.assertEqual(load("common").failure_text(text.format(url)), text.format(shown))
+
+    def test_given_a_separator_in_the_password_when_printed_then_only_what_follows_the_last_at_sign_is_kept(self):
+        for separator in "/?#":
+            password = f"{self.FIRST}{separator}{self.SECOND}"
+            self.assertShown(f"https://{self.USER}:{password}@example.com/p", "example.com/p")
+            self.assertShown(f"https://{self.USER}:{password}@example.com", "example.com")
+
+    def test_given_two_urls_joined_by_a_comma_when_printed_then_no_user_part_of_either_is_kept(self):
+        self.assertShown(f"https://example.com/a,https://{self.USER}:{self.FIRST}@example.org/b", "example.org/b")
+
+    def test_given_an_at_sign_in_the_password_when_printed_then_only_what_follows_the_last_one_is_kept(self):
+        self.assertShown(f"https://{self.USER}:{self.FIRST}@{self.SECOND}@example.com/p", "example.com/p")
+
+    def test_given_a_quote_in_the_user_part_when_printed_then_the_whole_user_part_goes(self):
+        for quote in "'\"`":
+            self.assertShown(f"https://some{quote}user:{self.FIRST}@example.com/p", "example.com/p")
+            self.assertShown(f"https://{self.USER}:{self.FIRST}{quote}{self.SECOND}@example.com/p", "example.com/p")
+
+    def test_given_a_query_or_a_fragment_after_the_host_when_printed_then_it_goes(self):
+        for tail in (f"?token={self.FIRST}", f"#{self.FIRST}", f"?a#{self.FIRST}"):
+            self.assertShown(f"https://{self.USER}@example.com/p{tail}", "example.com/p")
+            self.assertShown(f"https://example.com/p{tail}", "example.com/p")
+
+    def test_given_a_url_without_a_user_part_when_printed_then_its_host_and_path_are_kept(self):
+        self.assertShown("https://example.com/owner/name.git", "example.com/owner/name.git")
+
+
+class CloneTimeoutTests(unittest.TestCase):
+    """R4-A86, K27: a repo whose clone ran out of time is left out for the rest of the run."""
+
+    def test_given_a_clone_step_out_of_time_when_the_next_session_starts_then_the_repo_is_left_out_at_once(self):
+        # Given a repo whose fetches never end, a limit of a second, and what one run remembers of its repos
+        root = make_temp_dir(self)
+        isolated_environment(self, root)
+        repo, state, log = root / "widget", load("common").state_dir(), root / "git-calls"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        commit_all(repo, "Start")
+        for arguments in (("update-ref", "refs/remotes/origin/main", "HEAD"), ("config", "user.name", "Tester"),
+                          ("config", "user.email", "tester@example.com")):
+            git(repo, *arguments)
+        state.mkdir(parents=True)
+        stub, real = root / "bin" / "git", shutil.which("git")
+        stub.parent.mkdir()
+        stub.write_text(f"""#!/bin/sh
+echo "$@" >> {shlex.quote(str(log))}
+case " $* " in *" fetch "*) exec sleep 30 ;; esac
+exec {shlex.quote(real)} "$@"
+""", encoding="utf-8")
+        stub.chmod(0o755)
+        worker, unreadable, config = load("worker"), {}, {"repos": [str(repo)]}
+
+        # When
+        with mock.patch.dict(os.environ, {"PATH": f"{stub.parent}{os.pathsep}{os.environ['PATH']}"}), \
+                mock.patch.object(worker, "CLONE_SECONDS", 1):
+            sessions = []
+            for name in ("first", "second"):
+                run_dir = root / name
+                run_dir.mkdir()
+                started = time.monotonic()
+                workspace = worker.prepare_clones(config, state, run_dir, unreadable)
+                sessions.append((workspace, time.monotonic() - started, log.read_text(encoding="utf-8")))
+
+        # Then both leave it out and say why, and the second waits for nothing and runs no git
+        (first, waited, calls), (second, _, later_calls) = sessions
+        self.assertGreaterEqual(waited, 1, "the first session never reached the limit")
+        self.assertEqual((first.user_repos, second.user_repos), ([], []))
+        self.assertIn("ran out of time after 1 second", "".join(first.problems))
+        self.assertEqual(second.problems, first.problems)
+        self.assertEqual(later_calls, calls, "the second session ran git for the repo again")
+
+
 class RemovedNamesTests(unittest.TestCase):
     def test_given_the_names_release_4_2_removes_when_the_modules_are_read_then_they_are_gone(self):
         for module, name in (("common", "BASE_REF"), ("privacy", "CI_DIRECTORY"), ("install", "gh_authenticated")):
@@ -299,7 +382,7 @@ class PrivacyScanTests(unittest.TestCase):
         result = self.scan(text)
 
         # Then
-        self.assertIn(TICKET_KEY, result)
+        self.assertTrue([hit for hit in result if TICKET_KEY in str(hit)], result)
 
     def test_given_benign_text_resembling_a_pattern_when_scanned_then_nothing_matches(self):
         cases = {
@@ -346,6 +429,215 @@ class PrivacyScanTests(unittest.TestCase):
 
                 # Then
                 self.assertEqual(result != [], expected, result)
+
+
+# R4-A87: a sample of each credential form, in pieces, so that no scanner of this repository takes one for a real key.
+LETTERS = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2w3X4y5Z6"
+CREDENTIAL_TEXTS = {
+    "passwd": "pass" + "wd = x",
+    "passwd in capitals": "PASS" + "WD: x",
+    "quoted password": '"pass' + 'word": "hunter22"',
+    "quoted password in capitals": '"PASS' + 'WORD": "hunter22"',
+    "quoted passwd": "'pass" + "wd' = 'four'",
+    "password in a string of JSON": '\\"pass' + 'word\\": \\"hunter22\\"',
+    "quoted api key": '"api' + '_key": "abcdefgh"',
+    "quoted access key": '"access' + '-key": "abcdefgh"',
+    "private key with a quoted value": "private" + "Key: 'abcdefgh'",
+    "quoted client secret": '"client' + '_secret":"abcdefgh"',
+    "quoted token": '"to' + 'ken": "abcdefgh"',
+    "quoted secret": "'sec" + "ret' = 'abcdefgh'",
+    "token in a string of JSON": '\\"to' + 'ken\\": \\"abcdefgh\\"',
+    "access key": "aws_secret_access" + "_key = " + LETTERS[:40],
+    "private key value": "private" + "-key: " + "abcdefghijklmno1",
+    "password in a URL": "https://user:" + "hunter2" + "@example.com/x",
+    "password in a URL without a user": "redis://:" + "hunter2" + "@example.com",
+    "PGP private key": "-----BEGIN " + "PGP PRIVATE KEY" + " BLOCK-----",
+}
+# The forms that are one word, which a branch name can hold too.
+TOKEN_TEXTS = {
+    "web token": "ey" + "JhbGciOiJI." + "ey" + "JzdWIiOiIxMjM0." + "c2lnbmF0dXJl",
+    "temporary AWS key": "AS" + "IA" + "ABCDEFGHIJ234567",
+    "fine-grained GitHub token": "github" + "_pat_" + LETTERS[:22],
+    "GitLab token": "gl" + "pat-" + LETTERS[:20],
+    **{f"Slack token {kind}": "xo" + f"x{kind}-" + LETTERS[:10] for kind in "abposr"},
+    "Google API key": "AI" + "za" + LETTERS[:35],
+    "Stripe secret key": "sk" + "_live_" + LETTERS[:24],
+    "Stripe restricted key": "rk" + "_live_" + LETTERS[:24],
+    "Anthropic key": "sk" + "-ant-" + LETTERS[:20],
+    "OpenAI project key": "sk" + "-proj-" + LETTERS[:20],
+    "Google client secret": "GOC" + "SPX-" + LETTERS[:20],
+    "npm token": "np" + "m_" + LETTERS[:36],
+    "PyPI token": "py" + "pi-" + LETTERS[:50],
+}
+PLAIN_TEXTS = {
+    "short GitLab token": "gl" + "pat-short",
+    "a package's name": "Install sk" + "-learn first.",
+    "empty password": '"pass' + 'word": ""',
+    "three-letter password": '"pass' + 'word": "abc"',
+    "token from a variable": '"to' + 'ken": access_token',
+    "short quoted secret": '"sec' + 'ret": "seven77"',
+    "a region's name": "AsiaPacificSoutheast1",
+    "an AWS key's letters in lower case": "as" + "ia" + "abcdefghij234567",
+    "access key without a digit": "access" + "_key = abcdefghijklmnopqrst",
+    "placeholder password in a URL": "https://user:" + "<password>@example.com",
+    "variable password in a URL": "https://user:" + "${PASSWORD}@example.com",
+    "port in a URL": "http://localhost:8080/@scope/name",
+}
+
+
+class PublishedFixTestCase(unittest.TestCase):
+    """A repo with origin/main and a fix of one commit over it, whose published text checks.evaluate scans."""
+
+    BRANCH = "auto-improve/sample"
+    SECRET = "api_" + "key: abcdefgh1234"
+
+    def setUp(self):
+        self.home = make_temp_dir(self)
+        isolated_environment(self, self.home)
+        self.repo = self.home / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q", "-b", "main")
+        self.set_base({"kept.txt": "Kept.\n"})
+
+    def read(self, *arguments):
+        return subprocess.run(["git", "-C", str(self.repo), *arguments], check=True, capture_output=True, text=True,
+                              timeout=30).stdout.strip()
+
+    def write(self, files):
+        for path, text in files.items():
+            (self.repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / path).write_text(text, encoding="utf-8")
+
+    def set_base(self, files):
+        self.write(files)
+        commit_all(self.repo, "Base")
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def fix(self, files=None, message="Fix", *options):
+        """Commit a fix over origin/main and return the first 12 characters of its id."""
+        git(self.repo, "reset", "-q", "--hard", "refs/remotes/origin/main")
+        self.write(files or {})
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "--allow-empty", *options, "-m", message)
+        return self.read("rev-parse", "HEAD")[:12]
+
+    def evaluate(self, branch=BRANCH):
+        check = load("checks").evaluate(self.repo, branch, "HEAD")
+        self.assertIsNotNone(check, "the checks could not run")
+        return check
+
+    def assertPrivate(self, *matches, branch=BRANCH):
+        """The check is `privacy` and names exactly these matches, in any order."""
+        check = self.evaluate(branch)
+        detail = check.detail or ""
+        self.assertEqual(check.status, "privacy", detail[:200])
+        self.assertLessEqual(len(detail), 500, f"{detail[:200]}...")
+        self.assertEqual(sorted(detail.split(", ")), sorted(matches))
+
+
+class CredentialFormTests(PublishedFixTestCase):
+    """R4-A87: which texts count as a credential (K28)."""
+
+    def assertFlagged(self, name, place, branch=PublishedFixTestCase.BRANCH):
+        with self.subTest(form=name, place=place):
+            self.assertEqual(self.evaluate(branch).status, "privacy")
+
+    def test_given_each_credential_form_when_a_fix_adds_it_then_the_check_is_privacy(self):
+        for name, text in {**CREDENTIAL_TEXTS, **TOKEN_TEXTS}.items():
+            self.fix({"docs/x.txt": f"Before {text} after.\n"})
+            self.assertFlagged(name, "file")
+
+    def test_given_each_credential_form_when_a_message_holds_it_then_the_check_is_privacy(self):
+        for name, text in {**CREDENTIAL_TEXTS, **TOKEN_TEXTS}.items():
+            self.fix(message=f"Fix\n\nBefore {text} after.")
+            self.assertFlagged(name, "message")
+
+    def test_given_each_token_form_when_a_branch_name_holds_it_then_the_check_is_privacy(self):
+        self.fix()
+        for name, text in TOKEN_TEXTS.items():
+            self.assertFlagged(name, "branch", f"auto-improve/x-{text}")
+
+    def test_given_text_that_only_resembles_a_credential_when_published_then_the_check_is_not_privacy(self):
+        for name, text in PLAIN_TEXTS.items():
+            with self.subTest(text=name):
+                self.fix({"docs/x.txt": f"{text}\n"}, f"Fix\n\n{text}")
+                self.assertNotEqual(self.evaluate().status, "privacy", text)
+
+
+class PrivacyPlaceTests(PublishedFixTestCase):
+    """R4-A80: a match is kept as its kind and place, never as a credential's text (K21)."""
+
+    def test_given_a_credential_line_of_any_length_when_checked_then_the_result_names_its_line_alone(self):
+        long_line = "to" + "ken=" + "x" * (20 * 1024 * 1024)
+        for name, line in {"short": self.SECRET, "20 MiB": long_line}.items():
+            with self.subTest(line=name):
+                self.fix({"docs/x.txt": f"One.\nTwo.\n{line}\n"})
+                self.assertPrivate("credential in docs/x.txt:3")
+
+    def test_given_a_private_word_when_checked_then_the_result_names_the_word_and_its_line(self):
+        (self.home / "vaultdev" / "zorblax").mkdir(parents=True)
+        for word in ("zorblax", TICKET_KEY):
+            with self.subTest(word=word):
+                self.fix({"docs/x.txt": f"One.\nAbout {word} here.\n"})
+                self.assertPrivate(f"term {word} in docs/x.txt:2")
+
+    def test_given_a_credential_in_a_commits_own_text_when_checked_then_the_result_names_that_part(self):
+        with self.subTest("message"):
+            sha = self.fix(message=f"Fix\n\nOne.\n{self.SECRET}")
+            self.assertPrivate(f"credential in the message of {sha}")
+        with self.subTest("header"):
+            sha = self.fix(None, "Fix", "--author", f"{self.SECRET} <a@example.com>")
+            self.assertPrivate(f"credential in the header of {sha}")
+
+    def test_given_a_credential_in_the_branch_name_when_checked_then_the_result_says_so(self):
+        self.fix()
+        self.assertPrivate("credential in the branch name", branch="auto-improve/gh" + "p_" + LETTERS[:20])
+
+    def test_given_a_path_that_is_a_credential_when_checked_then_the_path_is_not_shown(self):
+        path = "docs/gh" + "p_" + LETTERS[:20] + ".txt"
+        with self.subTest("the path alone"):
+            sha = self.fix({path: "Plain.\n"})
+            self.assertPrivate(f"credential in a path in {sha}")
+        with self.subTest("and a line of its file"):
+            sha = self.fix({path: f"One.\n{self.SECRET}\n"})
+            self.assertPrivate(f"credential in a path in {sha}", "credential in a path:2")
+
+    def test_given_a_removed_credential_when_checked_then_the_result_names_its_line_on_the_old_side(self):
+        self.set_base({"docs/x.txt": f"One.\nTwo.\n{self.SECRET}\nFour.\n"})
+        self.fix({"docs/x.txt": "New.\nOne.\nTwo.\nFour.\n"})
+        self.assertPrivate("credential in docs/x.txt:3")
+
+    def test_given_a_credential_in_a_hunks_header_when_checked_then_the_result_names_the_hunks_first_new_line(self):
+        """Git repeats the last line above a hunk that starts with a letter in the hunk's header."""
+        lines = [self.SECRET, *(f"  line {number}" for number in range(2, 21))]
+        self.set_base({"docs/x.txt": "\n".join(lines) + "\n"})
+        lines[14] = "  changed"
+        self.fix({"docs/x.txt": "\n".join(lines) + "\n"})
+        self.assertPrivate("credential in docs/x.txt:12")
+
+    def test_given_a_credential_a_merge_removes_when_checked_then_the_result_names_the_first_parents_line(self):
+        # Given a credential at line 3 of the fix and at line 5 of the newer default branch, which the merge drops
+        lines = ["One.", "Two.", self.SECRET, *(f"Line {number}." for number in range(4, 20))]
+        self.set_base({"docs/x.txt": "\n".join(lines) + "\n"})
+        base = self.read("rev-parse", "HEAD")
+        self.set_base({"docs/x.txt": "\n".join(["New.", "Newer.", *lines]) + "\n"})
+        newer = self.read("rev-parse", "HEAD")
+        git(self.repo, "reset", "-q", "--hard", base)
+        self.write({"docs/x.txt": "\n".join([*lines, "Fixed."]) + "\n"})
+        commit_all(self.repo, "Fix")
+        git(self.repo, "merge", "-q", "--no-commit", newer)
+        merged = ["New.", "Newer.", *(line for line in lines if line != self.SECRET), "Fixed."]
+        self.write({"docs/x.txt": "\n".join(merged) + "\n"})
+        commit_all(self.repo, "Merge")
+        self.assertEqual(len(self.read("rev-list", "--parents", "-1", "HEAD").split()), 3, "no merge was made")
+
+        # When / Then
+        self.assertPrivate("credential in docs/x.txt:3")
+
+    def test_given_eleven_matches_when_checked_then_ten_are_kept(self):
+        self.fix({"docs/x.txt": f"{self.SECRET}\n" * 11})
+        detail = self.evaluate().detail
+        self.assertEqual(detail.count("credential in docs/x.txt:"), 10, detail[:500])
 
 
 SCAN_SCRIPT = """
@@ -408,6 +700,31 @@ class LongTextScanTests(unittest.TestCase):
             with self.subTest(text=name):
                 self.scan(text)
 
+    def test_given_a_megabyte_of_any_text_when_scanned_then_it_takes_at_most_two_seconds(self):
+        """R4-A87, K28."""
+        script = textwrap.dedent("""
+            import sys, time
+            sys.path.insert(0, sys.argv[1])
+            from loop import privacy
+            text = sys.stdin.read()
+            started = time.perf_counter()
+            privacy.scan(text, [])
+            print(time.perf_counter() - started)
+        """)
+        units = ("ey" + "Jaaaaaaaaaa.", "ey" + "J", "a", "A", "-", "://", "://a:", "://a:b", "access" + "_key=",
+                 "access" + "_key=" + "a" * 300 + " ", "pass" + 'word"', "to" + 'ken" : ', "xo" + "xb-", "AS" + "IA",
+                 "sk" + "-ant-", "py" + "pi-a")
+        for unit in units:
+            with self.subTest(repeated=unit[:20]):
+                text = unit * (1000000 // len(unit))
+                try:
+                    result = subprocess.run([sys.executable, "-B", "-c", script, str(PLUGIN_ROOT)], input=text,
+                                            capture_output=True, text=True, timeout=10, check=False)
+                except subprocess.TimeoutExpired:
+                    self.fail("the scan took more than 10 seconds")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertLessEqual(float(result.stdout), 2)
+
     def test_given_private_words_in_a_long_line_when_scanned_then_each_is_found_wherever_it_is(self):
         words = " ".join((self.HOST, self.TERM, TICKET_KEY))
         for name, unit in {"letters": "a", "labels": "ab."}.items():
@@ -421,7 +738,7 @@ class LongTextScanTests(unittest.TestCase):
 
                     # Then
                     for word in (self.HOST, self.TERM, TICKET_KEY):
-                        self.assertIn(word, hits)
+                        self.assertTrue([hit for hit in hits if word in str(hit)], word)
 
     def test_given_a_host_joined_to_a_long_line_when_scanned_then_it_is_found(self):
         for name, unit in {"letters": "a", "labels": "ab."}.items():
@@ -430,7 +747,8 @@ class LongTextScanTests(unittest.TestCase):
                 hits = self.scan(f"{self.filler(unit)}.{self.HOST}")
 
                 # Then
-                self.assertTrue([hit for hit in hits if hit.endswith(DEV_DOMAIN + ".com")], [hit[-80:] for hit in hits])
+                self.assertTrue([hit for hit in hits if DEV_DOMAIN + ".com" in str(hit)],
+                                [str(hit)[-80:] for hit in hits])
 
 
 class ManualMergeReasonTests(unittest.TestCase):
@@ -834,7 +1152,7 @@ class NoPushEnvironmentTests(unittest.TestCase):
         expected = {
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_SSH_COMMAND": str(self.plugin_root / "loop" / "ssh_no_push"),
+            "GIT_SSH_COMMAND": "false",
             "KEEP_ME": "kept",
             "PATH": "/usr/bin:/bin",
         }
@@ -873,49 +1191,36 @@ class NoPushEnvironmentTests(unittest.TestCase):
             self.assertEqual(list(config_dir.iterdir()), [])
         self.assertNotEqual(first["GH_CONFIG_DIR"], second["GH_CONFIG_DIR"])
 
-
-class SshNoPushScriptTests(unittest.TestCase):
-    SCRIPT = PLUGIN_ROOT / "loop" / "ssh_no_push"
-
-    def setUp(self):
-        self.root = make_temp_dir(self)
-        isolated_environment(self, self.root)
-        self.record = self.root / "ssh-argv.txt"
-        fake_bin = self.root / "bin"
+    def test_given_an_ssh_remote_when_git_uses_it_then_it_fails_and_ssh_never_runs(self):
+        """R4-A83, K24."""
+        # Given a repo and an `ssh` that records each use
+        repo, record, fake_bin = self.root / "repo", self.root / "ssh-ran", self.root / "bin"
+        repo.mkdir()
+        git(repo, "init", "-q", "-b", "main")
+        commit_all(repo, "Start")
         fake_bin.mkdir()
-        fake_ssh = fake_bin / "ssh"
-        fake_ssh.write_text('#!/bin/sh\nprintf \'%s\\n\' "$@" > "$SSH_RECORD"\n', encoding="utf-8")
-        fake_ssh.chmod(0o755)
-        self.env = {**os.environ, "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
-                    "SSH_RECORD": str(self.record)}
+        (fake_bin / "ssh").write_text(f"#!/bin/sh\necho \"$@\" >> {shlex.quote(str(record))}\nexit 1\n",
+                                      encoding="utf-8")
+        (fake_bin / "ssh").chmod(0o755)
+        self.base["PATH"] = f"{fake_bin}{os.pathsep}{os.environ['PATH']}"
+        self.plugin_root = PLUGIN_ROOT
+        environment = self.build()
+        for url in ("ssh://git@example.invalid/x.git", "example.invalid:x.git"):
+            for arguments in (("push", url, "main"), ("ls-remote", url)):
+                with self.subTest(command=arguments[0], url=url):
+                    record.unlink(missing_ok=True)
 
-    def run_script(self, *arguments):
-        return subprocess.run([str(self.SCRIPT), *arguments], env=self.env, capture_output=True, text=True, timeout=10)
+                    # When
+                    result = subprocess.run(["git", "-C", str(repo), *arguments], env=environment, timeout=30,
+                                            capture_output=True, text=True, check=False)
 
-    def test_given_the_script_when_inspected_then_it_is_executable(self):
-        # Then
-        self.assertTrue(self.SCRIPT.is_file())
-        self.assertTrue(os.access(self.SCRIPT, os.X_OK))
+                    # Then
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(record.exists(), "ssh ran")
 
-    def test_given_a_receive_pack_request_when_run_then_the_push_is_refused_without_calling_ssh(self):
-        # When
-        result = self.run_script("-o", "SendEnv=GIT_PROTOCOL", "git@github.com", "git-receive-pack 'owner/name.git'")
-
-        # Then
-        self.assertEqual(result.returncode, 1)
-        self.assertIn("push refused by improvement loop", result.stdout + result.stderr)
-        self.assertFalse(self.record.exists())
-
-    def test_given_an_upload_pack_request_when_run_then_ssh_gets_the_same_arguments(self):
-        # Given
-        arguments = ["-o", "SendEnv=GIT_PROTOCOL", "git@github.com", "git-upload-pack 'owner/name.git'"]
-
-        # When
-        result = self.run_script(*arguments)
-
-        # Then
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.record.read_text(encoding="utf-8").splitlines(), arguments)
+    def test_given_the_plugin_when_its_files_are_listed_then_no_ssh_wrapper_is_among_them(self):
+        """R4-A83, K24."""
+        self.assertFalse((PLUGIN_ROOT / "loop" / "ssh_no_push").exists())
 
 
 class ManifestWithVersionTests(unittest.TestCase):
@@ -1196,6 +1501,39 @@ class ClaudeArgumentsTests(unittest.TestCase):
         self.home = Path(os.path.realpath(self.root)) / "real-home"
         self.claude_directory = self.home / "claude"
         self.claude_directory.mkdir(parents=True)
+        for name in ("GH_CONFIG_DIR", "XDG_CONFIG_HOME"):
+            os.environ.pop(name, None)  # isolated_environment puts the whole environment back.
+
+    def denied(self):
+        (settings,) = values_after(self.arguments(), "--settings")
+        return json.loads(settings)["permissions"]["deny"]
+
+    def test_given_moved_credential_folders_when_arguments_are_built_then_their_files_are_denied_too(self):
+        """R4-A85, K26: each as written and at its real path, as the others are."""
+        # Given
+        usual, real = self.denied(), self.root / "real-config"
+        real.mkdir()
+        (self.root / "linked-config").symlink_to(real, target_is_directory=True)
+        moved = {"GH_CONFIG_DIR": str(self.root / "moved-gh"), "XDG_CONFIG_HOME": str(self.root / "linked-config")}
+
+        # When
+        with mock.patch.dict(os.environ, moved):
+            denied = self.denied()
+
+        # Then
+        root = str(self.root).lstrip("/")
+        self.assertCountEqual(denied, [
+            *usual, f"Read(//{root}/moved-gh/**)", f"Read(//{root}/linked-config/gh/**)",
+            f"Read(//{root}/linked-config/git/credentials)", f"Read(//{root}/real-config/gh/**)",
+            f"Read(//{root}/real-config/git/credentials)"])
+
+    def test_given_an_empty_or_relative_folder_when_arguments_are_built_then_nothing_more_is_denied(self):
+        """R4-A85, K26."""
+        usual = self.denied()
+        for name in ("GH_CONFIG_DIR", "XDG_CONFIG_HOME"):
+            for value in ("", "relative/config", "./config", "~/config"):
+                with self.subTest(variable=name, value=value), mock.patch.dict(os.environ, {name: value}):
+                    self.assertCountEqual(self.denied(), usual)
 
     def arguments(self):
         return load("worker").claude_arguments("the prompt text", self.run_dir, self.MODEL, self.MARKETPLACE,
@@ -2714,7 +3052,7 @@ class ShipTestEnvironmentTests(unittest.TestCase):
             {name: result.get(name) for name in ("IMPROVEMENT_LOOP_SHIP_SANDBOX", "TMPDIR", "HOME", "KEEP_ME")},
             {"IMPROVEMENT_LOOP_SHIP_SANDBOX": "1", "TMPDIR": str(tmp), "HOME": str(home), "KEEP_ME": "kept"},
         )
-        self.assertTrue(result.get("GIT_SSH_COMMAND", "").endswith("ssh_no_push"))
+        self.assertEqual(result.get("GIT_SSH_COMMAND"), "false")  # K24 of Release 4.3.
 
 
 class RunTestCommandTests(unittest.TestCase):

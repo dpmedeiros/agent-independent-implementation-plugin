@@ -419,8 +419,9 @@ class UnusualCheckoutTests(UnusualCheckoutBase):
 
 
 class StagingFetchTests(UnusualCheckoutBase):
-    """A25: the staging fetch runs under no configuration of the checkout's or the user's, so nothing they name runs or
-    reaches a remote, the fix is staged and the checkout's FETCH_HEAD stays as it was (R3-11, T1, T14)."""
+    """A25: the import runs under no configuration of the checkout's or the user's, so nothing they name runs or
+    reaches a remote, the fix is staged and the checkout's FETCH_HEAD stays as it was (R3-11, T1, T14). Since K17 of
+    Release 4.3 it reads the clone's ref and objects only."""
 
     SETTINGS = ("ext:: rewrite", "ssh:// rewrite", "file:: rewrite", "packfile URI", "alternate refs command",
                 "recent objects hook")
@@ -607,7 +608,9 @@ class StagingFetchTests(UnusualCheckoutBase):
                 with self.subTest(kind, check="FETCH_HEAD is unchanged"):
                     self.assertEqual(self.fetch_head(self.api), fetch_head)
 
-    def test_given_a_fix_a_partial_checkout_cannot_hold_when_staged_then_no_remote_is_asked_and_nothing_is_staged(self):
+    def test_given_a_fix_for_a_partial_checkout_when_staged_then_no_remote_is_asked_and_only_a_whole_one_is_staged(
+            self):
+        """The clone's `.git/shallow` changes nothing (R4-A46)."""
         for fix in ("shallow tip", "missing blob"):
             with self.in_new_world(fix):
                 # Given the user's blob:none checkout, whose origin is an SSH URL whose command records each use, and
@@ -621,12 +624,15 @@ class StagingFetchTests(UnusualCheckoutBase):
                 # When
                 result = self.review_everything()
 
-                # Then the fetch asked no remote, the fix wasn't staged and the log says so
+                # Then the import asked no remote, and the log names the fix that wasn't staged
                 self.assertSucceeded(result)
                 self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
-                self.assertFalse(self.contacts.exists(), "the staging fetch asked the remote")
-                self.assertIsNone(self.ref(self.api, fixtures.quarantine_ref("api", branch)))
-                self.assertIn(f"could not import {branch} into {self.api}", self.worker_log())
+                self.assertFalse(self.contacts.exists(), "the import asked the remote")
+                if fix == "shallow tip":
+                    self.assertFixStaged(self.api, branch)
+                else:
+                    self.assertIsNone(self.ref(self.api, fixtures.quarantine_ref("api", branch)))
+                    self.assertIn(f"could not import {branch} into {self.api}", self.worker_log())
                 self.assertTrue(self.lacks_the_blob())
                 self.assertFixtureWouldContactTheRemote()
 
@@ -684,7 +690,8 @@ class StagingFetchTests(UnusualCheckoutBase):
         return [path for path in self.sandbox.state.rglob("*")
                 if path.is_file() and not path.is_symlink() and text.encode() in path.read_bytes()]
 
-    def test_given_a_clone_file_linked_outside_when_the_fetch_fails_then_the_files_text_is_in_no_state_file(self):
+    def test_given_a_clone_file_linked_outside_when_a_fix_is_staged_then_the_files_text_is_in_no_state_file(self):
+        """R4-A46: the clone's `shallow` isn't read, and neither is any other file but the branch's ref and objects."""
         for name, path in self.LINKED_FILES.items():
             with self.in_new_world(name):
                 # Given an agent that made its fix and then linked one of its clone's git files to a credential file
@@ -699,12 +706,15 @@ class StagingFetchTests(UnusualCheckoutBase):
                 # When
                 result = self.review(STUB_CLAUDE_LINK=json.dumps(link))
 
-                # Then nothing is staged, and the log says which step failed and how, in git's place
+                # Then a branch that is there is staged, and the log says in the loop's words that the other isn't
                 self.assertSucceeded(result)
                 self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
-                self.assertIsNone(self.ref(self.api, fixtures.quarantine_ref("api", branch)))
-                self.assertIn(f"could not import {branch} into {self.api}: git fetch failed (exit 128)",
-                              self.worker_log())
+                if name == "shallow":
+                    self.assertFixStaged(self.api, branch)
+                else:
+                    self.assertIsNone(self.ref(self.api, fixtures.quarantine_ref("api", branch)))
+                    self.assertIn(f"could not import {branch} into {self.api}: the branch can't be read\n",
+                                  self.worker_log())
 
                 # And no file under the state directory holds the credential file's text
                 self.assertEqual(self.state_files_holding("ghp_invented0text0for0the0test"), [])

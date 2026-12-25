@@ -26,7 +26,7 @@ from test_loop_acceptance import (  # noqa: E402
 )
 from test_loop_items_acceptance import ItemsTestCase  # noqa: E402
 from test_loop_review_acceptance import (  # noqa: E402
-    BY_HAND, NOTHING_TO_REVIEW, REVIEW, REVIEW_SESSION, ManualReviewTestCase,
+    BY_HAND, NOTHING_TO_REVIEW, PROCESS_SECONDS, REVIEW, REVIEW_SESSION, ManualReviewTestCase,
 )
 from test_loop_sessions_acceptance import NO_REPO, WOULD_REVIEW, commit_counts  # noqa: E402
 
@@ -459,6 +459,142 @@ class ConfiguredCheckoutTests(HungRepoTestCase):
 
                 # Then
                 self.assertLeftOut(result, loud, reason, [transcript])
+
+
+class HostileCloneTests(ManualReviewTestCase):
+    """R4-A46: what an agent leaves in its clone's `.git` decides nothing but which fix is imported (K17 of Release
+    4.3). The kinds of file are in tests/test_loop_review_units.py."""
+
+    def reviewed_after(self, change, **env):
+        """Review a session whose agent made a fix and then changed its clone with `change(.git, branch)`. Return the
+        fix's branch and commit."""
+        transcript = self.session_with_work()
+        branch = self.agent_makes_a_fix(transcript)
+        process, release = self.start_gated(IMPROVE, "review", on=transcript, **env)
+        (clone,) = self.sandbox.claude_runs()[0]["clones"]
+        tip = self.git(clone, "rev-parse", branch)
+        change(Path(clone) / ".git", branch)
+        release()
+        self.assertSucceeded(self.finish(process))
+        self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
+        self.assertCleanedUp()
+        return branch, tip
+
+    def kept(self, branch):
+        return fixtures.refs_under(self.sandbox, "api", fixtures.QUARANTINE).get(fixtures.quarantine_ref("api", branch))
+
+    def name_programs(self, dot_git, _branch):
+        """Name a recording program in each setting and hook of the clone that git could use to read it."""
+        program = self.sandbox.root / "program"
+        write_executable(program, f'#!/bin/sh\necho "$0 $*" >> {shlex.quote(str(self.recorded))}\nexit 1\n')
+        for name, value in (
+                ("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "promisor"),
+                ("remote.promisor.promisor", "true"), ("remote.promisor.url", f"ext::{program} %S"),
+                ("protocol.ext.allow", "always"), ("core.fsmonitor", str(program)), ("core.sshCommand", str(program)),
+                ("uploadpack.packObjectsHook", str(program))):
+            self.git(dot_git.parent, "config", name, value)
+        (dot_git / "hooks").mkdir(exist_ok=True)
+        (dot_git / "hooks" / "pre-upload-pack").symlink_to(program)
+
+    def test_given_a_clone_that_names_programs_when_reviewed_then_the_fix_is_kept_and_none_runs(self):
+        self.recorded = self.sandbox.root / "recorded"
+        branch, tip = self.reviewed_after(self.name_programs, GIT_NO_LAZY_FETCH="0")
+        self.assertEqual(self.kept(branch), tip, self.worker_log())
+        self.assertFalse(self.recorded.exists(), "a program that the clone names ran")
+
+    def test_given_a_ref_that_leads_elsewhere_when_reviewed_then_no_fix_is_kept_and_the_log_says_so(self):
+        def link(dot_git, branch):
+            path = dot_git / "refs" / "heads" / branch
+            path.rename(dot_git / "elsewhere")
+            path.symlink_to(dot_git / "elsewhere")
+
+        def point(dot_git, branch):
+            (dot_git / "refs" / "heads" / branch).write_text("ref: refs/remotes/origin/main\n", encoding="utf-8")
+
+        for name, change in {"a link": link, "a symbolic ref": point}.items():
+            with self.in_new_world(name):
+                branch, _tip = self.reviewed_after(change)
+                self.assertIsNone(self.kept(branch))
+                self.assertIn(f"could not import {branch} into {self.api}: the branch can't be read\n",
+                              self.worker_log())
+
+    def test_given_a_state_path_with_a_colon_when_reviewed_then_the_fix_is_kept(self):
+        # Given
+        state_home = self.sandbox.root / "sta:te"
+        self.sandbox.state_home.rename(state_home)
+        self.sandbox.state_home, self.sandbox.state = state_home, state_home / self.sandbox.state.name
+
+        # When / Then
+        branch, tip = self.reviewed_after(lambda *_: None)
+        self.assertEqual(self.kept(branch), tip, self.worker_log())
+
+
+class LinkedNoteFileTests(ManualReviewTestCase):
+    """R4-A81: notes.jsonl and starts.jsonl are regular files, or no review starts (K22 of Release 4.3)."""
+
+    FILES = ("notes.jsonl", "starts.jsonl")
+    WAITS = 15
+
+    def put(self, kind, path):
+        """Put this kind of entry at the path. Return the file a link leads to, or None."""
+        target = self.sandbox.root / "theirs.jsonl"
+        if kind == "fifo":
+            os.mkfifo(path)
+        elif kind == "folder":
+            path.mkdir()
+        else:
+            if kind == "link":
+                target.write_text("Theirs.\n", encoding="utf-8")
+            path.symlink_to(target)
+            return target
+        return None
+
+    def run_out(self, path, transcript):
+        """Run the command and return its result; it must end by itself."""
+        process = self.launch(IMPROVE, "review", *([transcript.short_id] if path == REVIEW_SESSION else []))
+        try:
+            process.wait(timeout=self.WAITS)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate(timeout=PROCESS_SECONDS)
+            self.fail(f"the command still ran after {self.WAITS} seconds")
+        return self.finish(process)
+
+    def assertRefused(self, command, name, kind):
+        # Given
+        transcript = self.agent_writes(self.session_with_work())
+        path = self.sandbox.state / name
+        target = self.put(kind, path)
+
+        # When
+        result = self.run_out(command, transcript)
+
+        # Then the run ends before any session, and the entry and what it leads to are as they were
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"improve: {path} is a link or not a regular file; move the file back",
+                      result.stderr.splitlines())
+        self.assertEqual(self.runs(), [])
+        self.assertFalse(path.is_file() and not path.is_symlink())
+        if kind == "link":
+            self.assertEqual(target.read_text(encoding="utf-8"), "Theirs.\n")
+        elif target:
+            self.assertFalse(target.exists(), "a file was made through the link")
+
+    def test_given_a_link_or_another_kind_of_file_in_place_of_one_when_reviewed_then_no_agent_starts(self):
+        for name in self.FILES:
+            for kind in ("link", "dangling link", "folder"):
+                with self.in_new_world(name, kind):
+                    self.assertRefused(REVIEW, name, kind)
+
+    def test_given_a_fifo_in_place_of_one_when_reviewed_then_the_run_ends_and_no_agent_starts(self):
+        for name in self.FILES:
+            with self.in_new_world(name):
+                self.assertRefused(REVIEW, name, "fifo")
+
+    def test_given_a_linked_file_when_one_session_is_named_then_no_agent_starts(self):
+        for name in self.FILES:
+            with self.in_new_world(name):
+                self.assertRefused(REVIEW_SESSION, name, "link")
 
 
 class LinkedDirectoryTests(ManualReviewTestCase):
