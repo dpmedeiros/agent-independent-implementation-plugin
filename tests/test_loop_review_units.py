@@ -1385,7 +1385,8 @@ class PromptTests(unittest.TestCase):
     """A18 (9.2, R3-12) and R4-A12: the prompt's text under "The input and the prompt" of Release 4.1's design."""
 
     INPUT = {"session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "repos", "user_repos",
-             "marketplace", "plugin_root", "post_mortem", "exclude", "commits", "open_items", "reasons", "left_out"}
+             "marketplace", "kinds", "plugin_root", "post_mortem", "exclude", "commits", "open_items", "reasons",
+             "left_out"}
     # Whole list items, by the section that holds them; 0 is what comes before section 1.
     LIST_ITEMS = (
         (0, "- `open_items`: the items the loop has for these repos, first the listed ones and then those the user "
@@ -1401,6 +1402,60 @@ class PromptTests(unittest.TestCase):
         (5, "- `target` is the path from `user_repos` of the repo that holds the source file, also when you made no "
             "change. Never use a clone path from `repos`. When `same_as` names an item, `target` is the path in "
             "`user_repos` whose directory name is that item's `repo`. It is null when no path in `user_repos` fits."),
+    )
+    # R4-A38: the lines part B of Release 4.3 writes for its prompt (K9), by section as above.
+    BY_KIND = (
+        (0, "- `repos`: fresh clones of the configured repos, made for this run inside your run directory "
+            "from the user's checkouts, at their `origin/main`. Create branches, worktrees and commits only "
+            "in these clones. Change no other repository."),
+        (0, "- `user_repos`: the user's own checkouts of the same repos, in the same order. Read them if "
+            "useful, but never change them."),
+        (0, "- `marketplace`: the marketplace checkout, or null when none is configured. Read it if useful, "
+            "but never change it."),
+        (0, "- `kinds`: each repo's kind, in the same order: `plugin` (it has `plugin.json`), `skill` (a "
+            "`SKILL.md` at its top and no `plugin.json`) or `ordinary`."),
+        (3, "- In a `plugin` or `skill` repo, the cause is generic: it would affect any user of it. A cause "
+            "that depends on a particular employer, its products, internal hosts, ticket keys or private "
+            "projects is not generic, and neither is one that `loop/privacy.py` under `plugin_root` would "
+            "flag. In an `ordinary` repo, the cause is a defect the session left or introduced that later "
+            "work shows (a reverted edit, a rework commit, a failing test, a correction the user typed), a "
+            "missing or wrong test for such a defect, the repo's own agent instructions (`CLAUDE.md`, "
+            "`AGENTS.md`, `.claude/skills/`) when they misled the agent, or unfinished work the session "
+            "clearly meant to finish; never a new feature, a refactor without evidence, a style change or "
+            "anything that needs a product decision. The loop's scan blocks an ordinary repo's fix that holds"
+            " private text, and the user applies it by hand."),
+        (3, "- The change needs no CI or git configuration file: none that `CI_PATHS` in `loop/privacy.py` "
+            "under `plugin_root` names, no `.lfsconfig` and no `.gitattributes`. Otherwise record `note-only`"
+            " and end `cause` with `; not changed: CI or git configuration is changed by hand`."),
+        (3, "- When the change edits instruction text (skills, guides, agent definitions, `CLAUDE.md` or "
+            "`AGENTS.md`), the change subagent in step 4 can follow the authoring rules: the "
+            "`independent-implementation:skill-authoring` skill is available to you, or a clone in `repos` "
+            "holds `guides/independent-implementation/SKILL_AUTHORING.md`. If neither holds, record "
+            "`note-only` and end `cause` with `; not changed: the skill-authoring skill and guide are "
+            "unavailable`."),
+        (3, "Otherwise record `note-only`. When a finding's `same_as` names an entry with `fix_due` true and "
+            "you made no change for it, end its `cause` with `; not changed: ` and the reason. A cause "
+            "outside `repos`, or one the conditions above don't allow, always gets a note only."),
+        (4, "Write the lesson: the cause, the source file and the smallest change that addresses it, in a few"
+            " sentences. The lesson must not quote the transcript or name any private term."),
+        (4, "To run the repo's tests, if it has a `tests/` directory, run `python3 -B -m unittest discover -s"
+            " <worktree>/tests` and `python3 -B -m unittest discover -s <worktree>/tests -p \"*_test.py\"`, "
+            "with the worktree's absolute path. To run one test file, use `python3 -B -m unittest discover -s"
+            " <worktree>/tests -p <file name>`. A command that exits 0, or 5 because it found no tests, "
+            "passes; any other exit is a failure. In an `ordinary` repo without a `tests/` directory, use the"
+            " test command its `README` or `CLAUDE.md` names if it runs offline; otherwise record `not run:` "
+            "and the reason. Read the exit status from the tool result, not from `echo $?`."),
+        (4, "Instructions for each change subagent, with the worktree path and the repo's kind filled in:"),
+        (4, "- The repo is a `<kind>` repo, as `kinds` gives it."),
+        (4, "- In a `plugin` repo, keep exactly one version bump over `origin/main`, with the same version in"
+            " both `plugin.json` and `.claude-plugin/plugin.json`. If the worktree's version is already "
+            "greater than origin/main's, keep it. Otherwise set both manifests to origin/main's version with "
+            "the last number incremented. In any other repo, change no version and add no manifest."),
+        (4, "- When you edit instruction text, first follow `independent-implementation:skill-authoring` and "
+            "read the `SKILL_AUTHORING.md` guide it names. If that skill is unavailable, read "
+            "`guides/independent-implementation/SKILL_AUTHORING.md` from the clone in `repos` that contains "
+            "that file, and apply it. Identify the clone by the file, not by its directory name. Its review "
+            "step is done outside you, so skip it."),
     )
     # Text inside a paragraph, with enough around it to fix its place where the design does.
     SENTENCES = (
@@ -1430,6 +1485,14 @@ class PromptTests(unittest.TestCase):
         "is the path of the repo changed or proposed",
         "It is null when no repo applies",
     )
+    # R4-A38: what the lines of BY_KIND replace.
+    GONE_BY_KIND = (
+        "any user of that plugin", "one that isn't generic", "the generic cause", "under a repo's root",
+        "clones of the plugin repos", "`marketplace`: the marketplace checkout. Read it",
+        "; not changed: CI configuration is changed by hand", "- Keep exactly one version bump",
+        "- Before editing, follow", "with the worktree path filled in:",
+        "The change subagent in step 4 can follow the authoring rules",
+    )
 
     @staticmethod
     def part(number):
@@ -1450,6 +1513,19 @@ class PromptTests(unittest.TestCase):
     def test_given_the_prompt_when_read_then_nothing_release_4_1_replaces_is_left(self):
         text = " ".join((PLUGIN_ROOT / "loop" / "prompt.md").read_text(encoding="utf-8").split())
         for gone in self.GONE:
+            with self.subTest(text=gone):
+                self.assertNotIn(gone, text)
+
+    def test_given_the_prompt_when_read_then_each_line_about_the_kinds_of_repos_is_there_once(self):
+        """R4-A38, K9."""
+        for number, line in self.BY_KIND:
+            with self.subTest(section=number, line=line[:40]):
+                self.assertEqual(self.part(number).splitlines().count(line), 1, line)
+
+    def test_given_the_prompt_when_read_then_nothing_the_kinds_of_repos_replace_is_left(self):
+        """R4-A38, K9."""
+        text = " ".join((PLUGIN_ROOT / "loop" / "prompt.md").read_text(encoding="utf-8").split())
+        for gone in self.GONE_BY_KIND:
             with self.subTest(text=gone):
                 self.assertNotIn(gone, text)
 

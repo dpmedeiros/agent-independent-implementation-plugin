@@ -163,12 +163,12 @@ class Sandbox:
         return environment
 
     def write_config(self, repos, marketplace, model=None):
+        """Configure these repos, and the marketplace unless it is None."""
         self.state.mkdir(parents=True, exist_ok=True)
+        marketplace_line = f"marketplace = {json.dumps(str(marketplace))}\n" if marketplace is not None else ""
         model_line = f"model = {json.dumps(model)}\n" if model else ""
         (self.state / "config.toml").write_text(
-            f"repos = {toml_string_list(repos)}\nmarketplace = {json.dumps(str(marketplace))}\n{model_line}",
-            encoding="utf-8",
-        )
+            f"repos = {toml_string_list(repos)}\n{marketplace_line}{model_line}", encoding="utf-8")
 
     def sandbox_calls(self):
         return read_json_lines(self.root / "sandbox-calls.jsonl")

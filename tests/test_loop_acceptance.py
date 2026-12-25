@@ -54,6 +54,7 @@ PLUGIN = "widget-plugin"
 INPUT_KEYS = {
     "session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "repos", "user_repos", "marketplace",
     "plugin_root", "post_mortem", "exclude", "commits", "open_items", "reasons", "left_out",
+    "kinds",  # K9 of Release 4.3.
 }
 DENIED_COMMANDS = ["git push", "gh pr", "gh api", "gh issue", "gh release", "gh repo"]
 DEFERRED_SESSION_TOOLS = ["ScheduleWakeup", "CronCreate", "CronDelete", "Monitor", "RemoteTrigger", "PushNotification"]
@@ -932,8 +933,8 @@ def note_or_raw(line):
 
 
 class WorkerInvocationTests(WorkerTestCase):
-    def assertWorkerSettings(self, text, run_dir, marketplace_name):
-        """A49, A65, A67 and A75's --settings: sandbox on, an allow-list ending in the run directory, one plugin."""
+    def assertWorkerSettings(self, text, run_dir):
+        """A49, A65 and A67's --settings: sandbox on, an allow-list ending in the run directory, no plugin by name."""
         settings = json.loads(text)
         self.assertEqual(settings.get("sandbox"),
                          {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": True,
@@ -942,18 +943,18 @@ class WorkerInvocationTests(WorkerTestCase):
         # Edit(//<abs path without its leading slash>/**) is Claude Code's absolute-path form.
         self.assertEqual(allow[-1:], [f"Edit(/{run_dir}/**)"], allow)
         self.assertEqual(sorted(allow[:-1]), sorted(["Read", "Grep", "Glob", "Agent", "Skill"]))
-        # A75: Harness Gate moved into independent-implementation, so the worker enables only that plugin.
-        self.assertEqual(settings.get("enabledPlugins"), {f"independent-implementation@{marketplace_name}": True})
         # A77: no plugin, user or project hook runs in the headless session.
         self.assertIs(settings.get("disableAllHooks"), True)
-        self.assertEqual(set(settings), {"sandbox", "permissions", "enabledPlugins", "disableAllHooks"})
+        self.assertEqual(set(settings), {"sandbox", "permissions", "disableAllHooks"})
 
     def assertWorkerArguments(self, argv, run_dir, model):
-        """After the prompt: A65's two options before the deny list, then exactly A49's flags."""
+        """After the prompt: A65's two options and K7's plugin before the deny list, then exactly A49's flags."""
         rest = argv[argv.index("-p") + 2:]
         deny_at = rest.index("--disallowedTools") if "--disallowedTools" in rest else len(rest)
-        for flag in ("--setting-sources", "--model"):
+        for flag in ("--setting-sources", "--model", "--plugin-dir"):
             self.assertIn(flag, rest[:deny_at], rest)
+        plugin, rest = without_option(rest, "--plugin-dir")
+        self.assertEqual(Path(plugin).resolve(), PLUGIN_ROOT)  # K7 of Release 4.3: the one plugin it loads.
         sources, rest = without_option(rest, "--setting-sources")
         chosen, rest = without_option(rest, "--model")
         self.assertEqual(sources, "")
@@ -961,13 +962,13 @@ class WorkerInvocationTests(WorkerTestCase):
         self.assertIn("--strict-mcp-config", rest)  # R3-14.
         rest.remove("--strict-mcp-config")
         self.assertEqual(rest[:3], ["--permission-mode", "dontAsk", "--settings"], rest)
-        self.assertWorkerSettings(rest[3], run_dir, fixtures.MARKETPLACE_NAME)
+        self.assertWorkerSettings(rest[3], run_dir)
         self.assertEqual(rest[4:], ["--disallowedTools", *DISALLOWED_TOOLS])
         for unwanted in ("auto", "--permission-prompts", "--add-dir"):
             self.assertNotIn(unwanted, argv)
 
     def test_given_a_session_when_reviewed_then_claude_gets_the_required_arguments(self):
-        # Given a real marketplace checkout, whose name the settings name the plugins after.
+        # Given a real marketplace checkout.
         session = session_id("session-args")
         fixtures.create_marketplace(self.sandbox, [])
         claude = self.sandbox.stub_claude_command("--stub-extra", "two words")
@@ -1092,6 +1093,7 @@ class WorkerInvocationTests(WorkerTestCase):
         self.assertEqual(Path(given["notes_path"]), run / "note.jsonl")
         self.assertEqual([Path(repo) for repo in given["repos"]], [run / "clones" / PLUGIN])
         self.assertEqual([Path(repo).resolve() for repo in given["user_repos"]], [Path(p) for p in self.repo_paths])
+        self.assertEqual(given["kinds"], ["plugin"])
         self.assertEqual(Path(given["plugin_root"]).resolve(), PLUGIN_ROOT)
         self.assertEqual(Path(given["marketplace"]).resolve(), Path(self.marketplace))
 
@@ -1939,14 +1941,16 @@ class InstallTests(InstallTestCase):
         plain = self.sandbox.root / "work" / "plain-directory"
         plain.mkdir()
 
-        for bad in (unpublished, plain):
+        # K2 of Release 4.3 gives the lines.
+        for bad, line in ((unpublished, f"{unpublished} is a git repository with no origin"),
+                          (plain, f"{plain} is not a git repository")):
             with self.subTest(path=bad.name):
                 # When
                 result = self.install(bad, marketplace)
 
                 # Then
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn(f"not a git checkout with an origin: {bad}\n", result.stderr)
+                self.assertIn(f"{line}\n", result.stderr)
                 self.assertNothingInstalled()
 
     def test_given_missing_tools_when_installing_then_each_is_named_and_nothing_is_written(self):
@@ -3917,8 +3921,6 @@ class ImproveShipPreflightTests(ImproveTestCase):
             (marketplace / "scratch.txt").write_text("draft\n", encoding="utf-8")
         if problem == "not on main":
             fixtures.git(sandbox, marketplace, "switch", "-q", "-c", "other")
-        if problem == "missing marketplace key":
-            (sandbox.state / "config.toml").write_text(f"repos = [{json.dumps(str(repo))}]\n", encoding="utf-8")
         if problem == "missing marketplace path":
             sandbox.write_config([repo], sandbox.root / "no-such-marketplace")
         if problem == "unparseable marketplace.json":
@@ -3930,8 +3932,9 @@ class ImproveShipPreflightTests(ImproveTestCase):
             fixtures.commit_all(sandbox, marketplace, "Local marketplace change")
 
     def test_given_an_unusable_marketplace_when_shipping_then_nothing_happens_and_exit_is_1(self):
-        problems = ("uncommitted file", "not on main", "missing marketplace key", "missing marketplace path",
-                    "unparseable marketplace.json", "unpushed commit")
+        # A configuration that names no marketplace isn't one of them (K6 of Release 4.3).
+        problems = ("uncommitted file", "not on main", "missing marketplace path", "unparseable marketplace.json",
+                    "unpushed commit")
         for problem in problems:
             with self.subTest(problem=problem):
                 # Given
@@ -5438,7 +5441,8 @@ class ImproveHelpTests(ImproveTestCase):
     HELP_FORMS = (("-h",), ("--help",), ("help",), ("show", "--help"), ("show", "-h"), ("dismiss", "--help"),
                   ("dismiss", "-h"), ("review", "--help"), ("review", "-h"), ("review", "--dry-run", "--help"),
                   ("review", "--auto", "-h"), ("pause", "--help"), ("resume", "-h"), ("timer", "--help"),
-                  ("timer", "on", "-h"), ("timer", "off", "--help"))
+                  ("timer", "on", "-h"), ("timer", "off", "--help"), ("repos", "--help"), ("repos", "add", "-h"),
+                  ("repos", "remove", "--help"))
     SHIP_HELP_FORMS = (("ship", "-h"), ("ship", "--help"))
 
     def setUp(self):
@@ -5508,7 +5512,21 @@ class ImproveHelpTests(ImproveTestCase):
                     # When / Then
                     expected = MAIN_HELP.format(state=state, guide=PLUGIN_ROOT / "docs" / "improvement-loop.md")
                     text = self.help_text(*arguments, **variables)
-                    self.assertEqual(self.unwrapped(text), self.unwrapped(expected))
+                    self.assertEqual(self.without_repos_commands(self.unwrapped(text)), self.unwrapped(expected))
+
+    @staticmethod
+    def without_repos_commands(text):
+        """The unwrapped help without the entries of the `repos` commands, whose words Release 4.3 leaves open."""
+        return re.sub(r"(?m)^  improve repos\b.*\n", "", text)
+
+    def test_given_the_help_when_read_then_it_lists_each_repos_command(self):
+        # When
+        commands = self.unwrapped(self.help_text("--help")).partition("\nCommands:\n")[2].partition("\nOptions:\n")[0]
+
+        # Then
+        for command in ("improve repos", "improve repos add <path>", "improve repos remove <path>"):
+            with self.subTest(command=command):
+                self.assertRegex(commands, rf"(?m)^  {re.escape(command)}\s+[A-Z]")
 
     def test_given_each_ship_help_form_when_run_then_what_release_4_2_leaves_alone_is_the_exact_text(self):
         for arguments in self.SHIP_HELP_FORMS:
@@ -5530,7 +5548,8 @@ class ImproveHelpTests(ImproveTestCase):
         self.assertRegex(section, r"(?i)\bopens (the|its|a) pull request\b")
 
     def test_given_the_help_when_read_then_it_names_no_later_command_or_option(self):
-        later = (r"\bimprove (answer|approve|config|discuss|repos?|status)\b"
+        # `improve repos` came with Release 4.3's K3 to K5; its `repos set` and skill folders didn't come with them.
+        later = (r"\bimprove (answer|apply|approve|config|discuss|repo|repos set|status)\b|--patch\b"
                  r"|\b(answer <|discuss)\b|--(commit|detach|hold|no-hold|ship)\b")
         for arguments in (("--help",), ("ship", "--help")):
             with self.subTest(arguments=arguments):

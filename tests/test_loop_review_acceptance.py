@@ -1108,7 +1108,28 @@ class InputFileTests(ManualReviewTestCase):
     """A16."""
 
     FIELDS = {"session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "repos", "user_repos",
-              "marketplace", "plugin_root", "post_mortem", "exclude", "commits", "open_items", "reasons", "left_out"}
+              "marketplace", "kinds", "plugin_root", "post_mortem", "exclude", "commits", "open_items", "reasons",
+              "left_out"}
+
+    def test_given_repos_of_each_kind_when_reviewed_then_the_input_gives_each_kind_in_the_order_of_the_repos(self):
+        """R4-A38, K9: the base decides, and a repo the review has no clone of has no kind either."""
+        # Given
+        skill = {"SKILL.md": "---\nname: s\n---\n"}
+        plugin = self.new_repo("a-plugin", {**fixtures.manifests("a-plugin", "1.0.0"), **skill})
+        gone = self.new_repo("gone")
+        a_skill = self.new_repo("a-skill", skill)
+        self.commit(self.api, "Not in the base", self.ago(minutes=45), files=skill)
+        self.configure(plugin, gone, a_skill, self.api)
+        gone.rename(gone.with_name("moved"))
+        transcript = self.agent_writes(self.session_with_work())
+
+        # When
+        self.assertSucceeded(self.review(transcript.short_id))
+
+        # Then
+        (given,) = self.inputs()
+        self.assertEqual([Path(clone).name for clone in given["repos"]], ["a-plugin", "a-skill", "api"])
+        self.assertEqual(given.get("kinds"), ["plugin", "skill", "ordinary"])
 
     def test_given_a_review_when_its_agent_starts_then_the_input_is_a_file_that_the_prompt_names(self):
         for path in BY_HAND:

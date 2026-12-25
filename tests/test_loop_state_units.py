@@ -1,9 +1,12 @@
 """The improvement loop's config writer, item rules, sanitizer, run-lock content and loop-file check, as modules."""
 
+import contextlib
 from datetime import date, datetime, time, timedelta, timezone
+import io
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import tomllib
 import unittest
@@ -217,6 +220,83 @@ class ConfigRewriteTests(unittest.TestCase):
                 # Then
                 self.assertEqual([Path(path) for path in tomllib.loads(text)["repos"]],
                                  [Path("/work/a"), Path("/work/b")])
+
+
+class OptionalMarketplaceTests(unittest.TestCase):
+    """K6 of Release 4.3: a configuration may name no marketplace."""
+
+    def test_given_no_marketplace_when_a_repo_is_added_then_none_is_written_and_one_already_there_stays(self):
+        config = load("config")
+        for name, existing, expected in (("none", {}, None), ("one", {"marketplace": "/work/market"}, "/work/market")):
+            with self.subTest(configured=name):
+                # When
+                document = tomllib.loads(config.dump(config.with_install(existing, ["/work/a"], None)))
+
+                # Then
+                self.assertEqual((document["repos"], document.get("marketplace")), (["/work/a"], expected))
+
+    def test_given_no_marketplace_when_the_installer_picks_its_targets_then_the_repos_are_enough(self):
+        # Given a folder to search that holds no marketplace
+        root, install = make_temp_dir(self), load("install")
+        options = install.parse_arguments(["--repos", str(root / "a"), "--search", str(root)])
+
+        # When
+        try:
+            targets = install.resolve_targets(options)
+        except install.InstallError as refusal:
+            self.fail(f"it was refused: {refusal}")
+
+        # Then
+        self.assertEqual(targets, ([root / "a"], None))
+
+    def test_given_no_marketplace_when_ship_checks_it_then_there_is_no_problem(self):
+        self.assertIsNone(load("improve").marketplace_problem({"repos": ["/work/a"]}))
+
+
+class ReposCommandLineTests(unittest.TestCase):
+    """K3 to K5 of Release 4.3: how `improve repos` parses, and where it may run."""
+
+    def parse(self, *arguments):
+        cli = load("cli")
+        try:
+            return cli.parse(list(arguments))
+        except cli.UsageError as refusal:
+            self.fail(f"{arguments} was refused: {refusal}")
+
+    def test_given_each_form_when_parsed_then_it_is_a_command_of_its_own(self):
+        commands = [self.parse(*arguments).command for arguments in
+                    (("repos",), ("repos", "add", "/work/a"), ("repos", "remove", "/work/a"))]
+        self.assertEqual(len(set(commands)), 3, commands)
+        self.assertEqual(self.parse("repos", "--help").command, "help")
+
+    def test_given_arguments_that_fit_no_form_when_parsed_then_the_first_that_does_not_fit_is_named(self):
+        cli = load("cli")
+        cases = {("repos", "list"): "list", ("repos", "--json"): "--json", ("repos", "add"): "repos add",
+                 ("repos", "remove"): "repos remove", ("repos", "add", "/work/a", "/work/b"): "/work/b",
+                 ("repos", "remove", "/work/a", "--yes"): "--yes"}
+        for arguments, named in cases.items():
+            with self.subTest(arguments=arguments):
+                with self.assertRaises(cli.UsageError) as refused:
+                    cli.parse(list(arguments))
+                self.assertIn(named, str(refused.exception))
+                self.assertIn("run `improve --help` for usage", str(refused.exception))
+
+    def test_given_an_agent_session_when_a_form_is_asked_for_then_only_the_list_may_go_on(self):
+        cli = load("cli")
+        cases = ((["repos"], None), (["repos", "add", "/work/a"], 2), (["repos", "remove", "/work/a"], 2))
+        for arguments, code in cases:
+            with self.subTest(arguments=arguments):
+                errors = io.StringIO()
+                with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), contextlib.redirect_stderr(errors):
+                    self.assertEqual(cli.gate(arguments), code)
+                self.assertNotIn("unknown argument", errors.getvalue())
+
+    def test_given_the_help_when_read_then_it_lists_each_form(self):
+        cli = load("cli")
+        text = cli.help_text(cli.parse(["help"]))
+        for form in ("improve repos", "improve repos add <path>", "improve repos remove <path>"):
+            with self.subTest(form=form):
+                self.assertRegex(text, rf"(?m)^  {re.escape(form)}(?:  |$)")
 
 
 class TrailingNewlineTests(unittest.TestCase):

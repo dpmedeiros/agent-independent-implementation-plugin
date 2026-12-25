@@ -354,6 +354,26 @@ class TimerOnTests(TimerCommandTestCase):
                 self.assertUnitFiles()
                 self.assertNotIn(ENABLE, self.calls())
 
+    def test_given_errors_with_control_characters_when_switched_or_installed_then_none_is_printed(self):
+        """As every other line the loop prints, through state.sanitize."""
+        broken = {"exit": 1, "stderr": "It \x1b[31mbroke\x07 \u202ehere\n"}
+        cases = {"timer on": (lambda: self.timer_on(systemctl={"enable": broken}), 1),
+                 "timer off": (lambda: self.timer_off(systemctl={"disable": broken, "is-active": broken}), 1)}
+        for name, (command, code) in cases.items():
+            with self.subTest(command=name):
+                # Given
+                self.new_world()
+                if name == "timer off":
+                    timers.leave_unit_files(self.sandbox, SERVICE, TIMER)
+
+                # When
+                result = command()
+
+                # Then
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertIn("It [31mbroke here", result.stderr)
+                self.assertIsNone(CONTROL_TEXT.search(result.stderr), ascii(result.stderr))
+
     def test_given_an_earlier_timer_when_turned_on_again_then_its_files_are_rewritten_for_the_user_alone(self):
         # Given
         timers.leave_unit_files(self.sandbox, SERVICE, TIMER)

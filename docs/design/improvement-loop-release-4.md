@@ -499,8 +499,9 @@ and C change the prompt, so B carries paid runs 1 and 3 and C run 2 (O31).
 - **K2. What can be added.** A git checkout, with its own `.git`, whose `git remote get-url origin` works; from part C
   also a folder without `.git` that holds a regular `SKILL.md` at its top and has no `.git` in any folder above it. The
   other refusals: `<path> is a git repository with no origin` (O30), `<path> is inside the repository <top>; add that
-  instead`, `<path> is neither a git repository nor a skill folder`, and 0.7.0's identity check. All exit 2 and change
-  nothing. A configured path whose store exists stays a folder, also once a `.git` appears in it.
+  instead`, `<path> is neither a git repository nor a skill folder`, and 0.7.0's identity check. All change nothing;
+  `repos add` exits 2, and the installer 1, as in 0.7.0. A configured path whose store exists stays a folder, also once a `.git`
+  appears in it.
 - **K3. `improve repos`** prints one line per configured repo, `<name>  <kind>  <path>`, with `; can't be read:
   <reason>` when a read fails. It is allowed in an agent session.
 - **K4. `improve repos add <path>`** runs only in a terminal and outside an agent session (exit 2 otherwise). It checks
@@ -510,7 +511,8 @@ and C change the prompt, so B carries paid runs 1 and 3 and C run 2 (O31).
   changes the folder only when you run improve apply.` On `y` it adds the path through `config.with_install` and exits
   0; otherwise it changes nothing and exits 1.
 - **K5. `improve repos remove <path>`** (O32) has K4's gates and asks `Remove <name> and delete the loop's <n> items and
-  <m> branches for it? [y/N]`, where the branches are its quarantine refs. On `y`, holding the run lock (exit 3 while a
+  <m> branches for it? [y/N]`, where the items are all of the repo's, dismissed and done ones too, and the branches are
+  its quarantine refs. On `y`, holding the run lock (exit 3 while a
   review or ship holds it) and the state lock for each change of `state.json`, it deletes in this order: the repo's
   quarantine and staging refs, in its checkout or store, and its `published.json` entries; a folder's store; the repo's
   items; and last the path's entry and table in `config.toml`. It prints `removed <name>; deleted <n> items and <m>
@@ -523,7 +525,8 @@ and C change the prompt, so B carries paid runs 1 and 3 and C run 2 (O31).
   `published.json` doesn't parse or git refuses a deletion, it exits 1 and the path stays configured. "Can't be read"
   means its refs can't be listed; a missing default branch doesn't count, and a folder whose store is gone has no
   branches.
-- **K6. The marketplace is optional** (D13). The installer accepts none, and `config.toml` may name none. Ship then
+- **K6. The marketplace is optional** (D13). The installer accepts none, and `config.toml` may name none. Without
+  `--marketplace`, the installer keeps a configured one, else takes the one it finds, else none. Without one, ship
   runs no marketplace check, and a merged GitHub fix ends `done` with `shipped` and the note `no marketplace
   configured`.
 - **K7. The review loads its plugin** with `--plugin-dir <plugin root>`, the copy that runs the loop, instead of an

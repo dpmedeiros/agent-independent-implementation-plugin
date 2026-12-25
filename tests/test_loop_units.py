@@ -721,6 +721,22 @@ class PrivacyPlaceTests(PublishedFixTestCase):
                 if files <= 10:
                     self.assertTrue([result for result in found if result.startswith("unreadable commit ")], found)
 
+    def test_given_unreadable_commits_and_a_message_of_several_kinds_when_checked_then_ten_results_are_kept(self):
+        # Given
+        sha = self.fix(message=f"Fix\n\n{self.SECRET}\nbuild.{DEV_DOMAIN}.com\n{TICKET_KEY}")
+        for _ in range(8):
+            git(self.repo, "-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q", "--allow-empty", "-m", "Next")
+
+        # When
+        found = load("checks").privacy_hits(self.repo, self.BRANCH, "HEAD")
+
+        # Then
+        self.assertEqual((len(found), len(set(found))), (10, 10), found)
+        self.assertEqual(len([result for result in found if result.startswith("unreadable commit ")]), 8, found)
+        kinds = {f"{kind} in the message of {sha}" for kind in ("credential", "company term", "internal host",
+                                                                "ticket key")}
+        self.assertEqual(len(kinds.intersection(found)), 2, found)
+
 
 class MergeScanTests(PublishedFixTestCase):
     """R4-A80: the whole text git prints for a merge commit, and for the commits after it, is scanned (K21), also when
@@ -849,8 +865,8 @@ class LongTextScanTests(unittest.TestCase):
             with self.subTest(text=name):
                 self.scan(text)
 
-    def assertTimely(self, call, text):
-        """This call of the module, on `text`, takes at most two seconds."""
+    def assertTimely(self, call, text, seconds=2):
+        """This call of the module, on `text`, takes at most this long."""
         script = textwrap.dedent("""
             import sys, time
             sys.path.insert(0, sys.argv[1])
@@ -862,11 +878,11 @@ class LongTextScanTests(unittest.TestCase):
         """).replace("CALL", call)
         try:
             result = subprocess.run([sys.executable, "-B", "-c", script, str(PLUGIN_ROOT)], input=text,
-                                    capture_output=True, text=True, timeout=10, check=False)
+                                    capture_output=True, text=True, timeout=seconds + 8, check=False)
         except subprocess.TimeoutExpired:
-            self.fail("the scan took more than 10 seconds")
+            self.fail(f"the scan took more than {seconds + 8} seconds")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertLessEqual(float(result.stdout), 2)
+        self.assertLessEqual(float(result.stdout), seconds)
 
     def test_given_a_megabyte_of_any_text_when_scanned_then_it_takes_at_most_two_seconds(self):
         """R4-A87, K28."""
@@ -885,6 +901,37 @@ class LongTextScanTests(unittest.TestCase):
             self.assertTimely("privacy.scan_patch(text, [])", f"{header}{line}\n")
         with self.subTest("a message"):
             self.assertTimely("privacy.scan_in('the message', text, [])", f"{line}\n")
+
+    def test_given_a_patch_of_long_names_and_every_form_when_scanned_then_it_takes_two_seconds_a_megabyte(self):
+        """A file's name is scanned once for its part of the patch, however many forms the part holds. A name that ends
+        in a ticket key, which the scan looks for last, is written `a path`, so ten results never end the scan."""
+        short = ("pass" + "word: x", "api" + "_key = abcdefgh", "gh" + "p_" + LETTERS[:20],
+                 "AK" + "IA" + "ABCDEFGHIJ234567", "-----BEGIN " + "PRIVATE KEY-----")
+        forms = "\n+".join([*short, *CREDENTIAL_TEXTS.values(), *TOKEN_TEXTS.values()])
+        self.assertEqual([form.pattern for form in load("privacy").CREDENTIALS if not form.search(forms)], [])
+        parts, size = [], 0
+        while size < 8 * 1000 * 1000:
+            name = f"docs/{len(parts):04}/" + ("access" + "-key=") * 344 + "." + TICKET_KEY
+            parts.append(f"diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,9 @@\n+{forms}\n")
+            size += len(parts[-1])
+        self.assertTimely("privacy.scan_patch(text, [])", "".join(parts), seconds=16)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux limits a process's memory")
+    def test_given_32_megabytes_of_labels_when_scanned_then_it_takes_under_a_gibibyte(self):
+        script = textwrap.dedent("""
+            import resource, sys
+            resource.setrlimit(resource.RLIMIT_DATA, (2 ** 30, 2 ** 30))
+            sys.path.insert(0, sys.argv[1])
+            from loop import privacy
+            print(privacy.scan_in("the text", "a." * (16 * 2 ** 20), []))
+            print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        """)
+        result = subprocess.run([sys.executable, "-B", "-c", script, str(PLUGIN_ROOT)], capture_output=True, text=True,
+                                timeout=50, check=False)
+        self.assertEqual(result.returncode, 0, f"within a gibibyte: {result.stderr[-300:]}")
+        found, peak = result.stdout.splitlines()
+        self.assertEqual(found, "[]")
+        self.assertLess(int(peak), 2 ** 20)
 
     def test_given_private_words_in_a_long_line_when_scanned_then_each_is_found_wherever_it_is(self):
         words = " ".join((self.HOST, self.TERM, TICKET_KEY))
@@ -1643,13 +1690,12 @@ def parse_utc(text):
 
 
 class ClaudeArgumentsTests(unittest.TestCase):
-    """A49/A65/A67: worker.claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: str,
-    claude_directory: Path, home: Path) -> list[str], with Release 3's last two parameters."""
+    """A49/A65/A67: worker.claude_arguments(prompt: str, run_dir: Path, model: str, claude_directory: Path,
+    home: Path) -> list[str], with Release 3's last two parameters."""
 
     DENIED_COMMANDS = ("git push", "gh pr", "gh api", "gh issue", "gh release", "gh repo")
     BACKGROUND_TOOLS = ("ScheduleWakeup", "CronCreate", "CronDelete", "Monitor", "RemoteTrigger", "PushNotification")
     MODEL = "sample-model-1"
-    MARKETPLACE = "sample-marketplace"
 
     def setUp(self):
         self.root = make_temp_dir(self)
@@ -1694,8 +1740,8 @@ class ClaudeArgumentsTests(unittest.TestCase):
                     self.assertCountEqual(self.denied(), usual)
 
     def arguments(self):
-        return load("worker").claude_arguments("the prompt text", self.run_dir, self.MODEL, self.MARKETPLACE,
-                                               self.claude_directory, self.home)
+        return load("worker").claude_arguments("the prompt text", self.run_dir, self.MODEL, self.claude_directory,
+                                               self.home)
 
     def test_given_a_run_dir_when_arguments_are_built_then_they_use_dont_ask_mode_with_sandbox_settings(self):
         # Given HOME names the user's home through a symlink (A81 resolves it).
@@ -1730,7 +1776,6 @@ class ClaudeArgumentsTests(unittest.TestCase):
                 "allowUnsandboxedCommands": False,
             },
             "permissions": {},
-            "enabledPlugins": {f"independent-implementation@{self.MARKETPLACE}": True},
             "disableAllHooks": True,
         }
         self.assertEqual(document, expected)
@@ -1738,9 +1783,9 @@ class ClaudeArgumentsTests(unittest.TestCase):
             allow, ["Read", "Grep", "Glob", "Agent", "Skill", f"Edit(//{str(self.run_dir).lstrip('/')}/**)"]
         )
 
-    def test_given_the_worker_when_its_agent_plugins_are_read_then_only_this_plugin_is_enabled(self):
-        # Then (A75: harness-gate moved into this plugin and left the marketplace)
-        self.assertEqual(tuple(load("worker").AGENT_PLUGINS), ("independent-implementation",))
+    def test_given_a_run_when_arguments_are_built_then_the_one_plugin_is_the_copy_that_runs_the_loop(self):
+        """K7 of Release 4.3."""
+        self.assertEqual(values_after(self.arguments(), "--plugin-dir"), [str(PLUGIN_ROOT)])
 
     def test_given_a_model_when_arguments_are_built_then_only_managed_settings_load_and_the_model_is_pinned(self):
         # When
@@ -3190,6 +3235,124 @@ class CollidingRepoNamesTests(unittest.TestCase):
 
                 # Then
                 self.assertEqual(list(result), expected)
+
+
+class InstallerTestCase(unittest.TestCase):
+    """The installer's functions, with a marketplace checkout and repos beside it."""
+
+    ORIGIN = "https://example.com/x.git"
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+        for name in ("CODEX_THREAD_ID", "CLAUDE_CONFIG_DIR", "IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"):
+            os.environ.pop(name, None)  # isolated_environment puts the whole environment back.
+        self.marketplace = self.checkout("market")
+        document = self.marketplace / ".claude-plugin" / "marketplace.json"
+        document.parent.mkdir()
+        document.write_text('{"plugins": []}', encoding="utf-8")
+
+    def checkout(self, name, parent="work"):
+        path = self.root / parent / name
+        path.mkdir(parents=True)
+        git(path, "init", "-q", "-b", "main")
+        git(path, "remote", "add", "origin", self.ORIGIN)
+        return path
+
+
+class RepoNameTests(InstallerTestCase):
+    """K1 of Release 4.3: which folder names can be a repo's name."""
+
+    def refusal(self, repos, configured=()):
+        """What install.validate says about these repos, or None."""
+        install = load("install")
+        try:
+            install.validate(list(repos), self.marketplace, list(configured))
+        except install.InstallError as refused:
+            return str(refused)
+        return None
+
+    def test_given_a_name_when_checked_then_only_one_that_fits_a_ref_is_taken(self):
+        taken = ("a", "0", "A.b_c-9", "x.locked", "lock", "a" * 100)
+        refused = ("a" * 101, ".hidden", "-x", "_x", "my repo", "\u00e9", "a\u00e9", "a..b", "x.lock", "a\n",
+                   "a~b", "a@{b")
+        for name in taken:
+            with self.subTest(taken=name):
+                self.assertIsNone(self.refusal([self.checkout(name)]))
+        for name in refused:
+            with self.subTest(refused=name):
+                path = self.checkout(name)
+                self.assertEqual(self.refusal([path]),
+                                 f"{path}: the folder name can't be used in git refs; rename the folder")
+
+    def test_given_names_that_differ_only_in_letter_case_when_checked_then_the_new_repo_is_refused(self):
+        places = (("Widget", "a"), ("Widget", "b"), ("wIDGET", "c"))
+        first, same, other_case = (self.checkout(name, parent) for name, parent in places)
+        for name, repo in {"the same name": same, "another letter case": other_case}.items():
+            with self.subTest(name):
+                self.assertEqual(self.refusal([repo], [first]), f"{repo}: another configured repo is named Widget")
+        with self.subTest("two new repos"):
+            self.assertEqual(self.refusal([first, other_case]),
+                             f"{other_case}: another configured repo is named Widget")
+        with self.subTest("the configured repo itself"):
+            self.assertIsNone(self.refusal([first], [first]))
+
+
+class InstallerErrorTextTests(InstallerTestCase):
+    """An error the installer prints holds no control character of a path or of a command's output."""
+
+    ODD = "od\x1b[31md\x07\u202e"
+
+    def run_main(self, *arguments):
+        """Run the installer, whose requirements are met, and return its exit code and what it printed on stderr."""
+        errors, install = io.StringIO(), load("install")
+        with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(io.StringIO()):
+            code = install.main([str(argument) for argument in arguments])
+        return code, errors.getvalue()
+
+    def assertPlain(self, result, *expected):
+        code, errors = result
+        self.assertEqual(code, 1, errors)
+        for text in expected:
+            self.assertIn(text, errors)
+        self.assertEqual([ascii(character) for character in errors if character != "\n"
+                          and not character.isprintable()], [], ascii(errors))
+
+    def test_given_an_odd_path_when_refused_then_the_error_shows_it_without_control_characters(self):
+        folder = self.root / self.ODD
+        folder.mkdir()
+        cases = {"a repo": ("--repos", folder, "--marketplace", self.marketplace),
+                 "a marketplace": ("--repos", self.checkout("a"), "--marketplace", folder),
+                 "a search folder": ("--search", folder / "none")}
+        with mock.patch.object(load("install"), "missing_requirements", return_value=[]), \
+                mock.patch.dict(os.environ, {"IMPROVEMENT_LOOP_ALLOW_TEMP_STATE": "1"}):
+            for name, arguments in cases.items():
+                with self.subTest(name):
+                    self.assertPlain(self.run_main(*arguments), "od[31md")
+
+    def test_given_an_odd_state_folder_when_refused_then_the_error_shows_it_without_control_characters(self):
+        state = self.root / self.ODD
+        (state / "improvement-loop").parent.mkdir()
+        with mock.patch.object(load("install"), "missing_requirements", return_value=[]), \
+                mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(state)}):
+            with self.subTest("a temporary folder"):
+                self.assertPlain(self.run_main("--repos", self.checkout("a"), "--marketplace", self.marketplace),
+                                 "od[31md", "temporary area")
+            with self.subTest("a link the purge refuses"):
+                (state / "improvement-loop").symlink_to(self.root, target_is_directory=True)
+                self.assertPlain(self.run_main("--uninstall", "--purge"), "od[31md", "nothing was removed")
+
+    def test_given_a_commands_odd_output_when_printed_then_it_holds_no_control_characters(self):
+        install, timer = load("install"), load("timer")
+        with self.subTest("a missing requirement"), mock.patch.object(install, "missing_requirements",
+                                                                      return_value=[f"a working bwrap ({self.ODD})"]):
+            self.assertPlain(self.run_main("--discover"), "od[31md")
+        with self.subTest("the timer"), mock.patch.object(timer, "manager_failure",
+                                                          return_value=timer.Failure(self.ODD, 1)):
+            errors = io.StringIO()
+            with contextlib.redirect_stderr(errors):
+                code = install.install_timer()
+            self.assertPlain((code, errors.getvalue()), "od[31md")
 
 
 class ShipTestEnvironmentTests(unittest.TestCase):

@@ -297,6 +297,25 @@ class RepoKindTests(AllowlistTestCase):
                 result = self.reason({**others, **self.BASE}, {**others, **self.HEAD})
                 self.assertEqual(result, waits("changes guides/x.md"))
 
+    def test_given_the_base_when_its_kind_is_read_then_a_skill_at_its_top_makes_a_skill_repo(self):
+        """K9 and "Terms" of Release 4.3."""
+        cases = {
+            "a skill": ({"SKILL.md": PLAIN}, "skill"),
+            "a skill and a manifest": ({"SKILL.md": PLAIN, NESTED_MANIFEST: manifest()}, "plugin"),
+            "a skill below the top": ({SKILL: PLAIN}, "ordinary"),
+            "neither": ({"README.md": PLAIN}, "ordinary"),
+        }
+        for name, (base, expected) in cases.items():
+            with self.subTest(base=name):
+                self.change(base, {"SKILL.md": EDITED, ROOT_MANIFEST: manifest()})
+                self.assertEqual(load("checks").repo_kind(self.repo, "HEAD~1"), expected)
+
+    def test_given_a_skill_repo_when_checked_then_what_merges_is_as_in_an_ordinary_repo(self):
+        skill = {"SKILL.md": PLAIN}
+        self.assertIsNone(self.reason({**skill, "docs/x.md": PLAIN}, {**skill, "docs/x.md": EDITED}))
+        self.assertIsNone(self.reason(skill, {**skill, "tests/test_x.py": PLAIN}))
+        self.assertEqual(self.reason(skill, {"SKILL.md": EDITED}), waits("changes SKILL.md"))
+
     def test_given_a_change_that_adds_or_removes_the_manifest_when_checked_then_the_base_still_decides(self):
         manifests = {ROOT_MANIFEST: manifest()}
         with self.subTest(change="adds the manifest"):
