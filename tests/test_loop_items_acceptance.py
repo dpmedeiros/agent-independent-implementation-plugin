@@ -2,7 +2,8 @@
 
 They run loop/improve.py as a subprocess against a 0.2.81 state directory, and check the commands' results, the
 user repo's refs and the files in the state directory. The requirements are sections 4.3, 6, 13 and 14 of
-docs/design/improvement-loop-redesign.md; R1-n names a choice listed in section 14.
+docs/design/improvement-loop-redesign.md; R1-n names a choice listed in section 14. O, C and R4-A numbers are answers,
+rules and acceptance cases of Release 4.1 in docs/design/improvement-loop-release-4.md.
 """
 
 from contextlib import contextmanager
@@ -11,6 +12,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tomllib
@@ -21,12 +23,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import PLUGIN_ROOT, read_json_lines, run  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    BRANCH, IMPROVE, PLUGIN, ImproveTestCase, calls_named, jira_style_key, loop_branch, session_id, stop_process,
-    wait_until,
+    BRANCH, EARLIER_SESSION, IMPROVE, PLUGIN, ImproveTestCase, calls_named, jira_style_key, loop_branch, seed_finding,
+    session_entry, session_id, stop_process, wait_until,
 )
 
 OTHER_PLUGIN = "gadget-plugin"
-S1, S2 = session_id("s1"), session_id("s2")
+S1, S2, S3, S4 = (session_id(name) for name in ("s1", "s2", "s3", "s4"))
 SKILL_CHANGE = {fixtures.SKILL_PATH: fixtures.SKILL_FRONTMATTER + "Prefer the shorter form.\n"}
 AGENT_CHANGE = {"agents/helper.md": "Be brief.\n"}
 CI_CHANGE = {".github/workflows/check.yml": "on: push\n"}
@@ -39,6 +41,8 @@ STATUS_ITEM_KEYS = {
     "id", "label", "state", "reason", "repo", "head", "protected", "github_only", "via_agent", "sessions", "project",
     "date", "pr",
 }
+# C4 of Release 4.1: what logs/worker.log says about each staged branch that no quarantine ref holds.
+NOT_KEPT = re.compile(r"(?m)^\S+ (\S+) of (\S+) wasn't kept \(commit ([0-9a-f]+)\)$")
 EVERY_STATE_COMMAND = ((), ("--json",), ("show", "1"), ("dismiss", "1"), ("ship",), ("review", S1))
 RUN_SECONDS = 60
 
@@ -76,6 +80,31 @@ class ItemsTestCase(ImproveTestCase):
         document = self.stored_state()
         document["items"][str(number)].update(changes)
         self.state_file("state.json").write_text(json.dumps(document), encoding="utf-8")
+
+    def seed(self, repo=PLUGIN, **fields):
+        """Add an open finding that an earlier session showed, so that a review may give it a fix."""
+        return seed_finding(self.sandbox, repo, **fields)
+
+    def assertSessions(self, number, *sessions):
+        """These sessions showed the item, each once and in this order, and `count` is their number."""
+        item = self.item(number)
+        self.assertEqual(([entry["id"] for entry in item["sessions"]], item["count"]), (list(sessions), len(sessions)))
+
+    def worker_log(self):
+        path = self.sandbox.state / "logs" / "worker.log"
+        return path.read_text(encoding="utf-8") if path.exists() else ""
+
+    def assertNotKept(self, *branches):
+        """The log names exactly these branches as not kept, each (branch, repo key, commit) once."""
+        self.assertEqual(sorted(NOT_KEPT.findall(self.worker_log())), sorted(branches), self.worker_log())
+
+    def pull_request(self):
+        (pull_request,) = self.sandbox.prs()
+        return pull_request
+
+    def set_pull_request_state(self, state):
+        path = self.sandbox.gh_log.with_suffix(".prs.json")
+        path.write_text(json.dumps([{**self.pull_request(), "state": state}]), encoding="utf-8")
 
     def status(self, **env):
         """What `improve --json` prints, which loads, reconciles and checks first."""
@@ -166,11 +195,13 @@ class ReviewTestCase(ItemsTestCase):
         return {"STUB_CLAUDE_NOTE": json.dumps(notes), "STUB_CLAUDE_COMMIT": json.dumps(list(commits)), **env}
 
     def review(self, session, note, commits=(), cwd=None, code=0, **env):
-        """Review one session whose agent makes these commits and writes this note. A failed review exits 1."""
+        """Review one session whose agent makes these commits and writes this note. A failed review exits 1. Return the
+        command's result."""
         self.add_session(session, cwd or self.repo)
         result = self.review_command(session, **self.review_environment(session, note, commits, **env))
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         self.assertIn(session, [entry["session"] for entry in self.sandbox.claude_runs()])
+        return result
 
     def start_gated_review(self, session, note, commits=(), **env):
         """Start a review and return it with a function that lets its agent end, once the agent has done its work."""
@@ -205,8 +236,31 @@ class ReviewTestCase(ItemsTestCase):
                        if note["session"] == session)
         return datetime.fromisoformat(started).astimezone(timezone.utc).date().isoformat()
 
+    def repeat(self, number, branch=None, **fields):
+        """A finding that names an item of the plugin repo, with other words for its cause."""
+        return finding("The same problem in other words.",
+                       **{"target": str(self.repo), "same_as": number, "branch": branch, **fields})
+
+    def open_items_of(self, session):
+        """The `open_items` the session's latest review was given."""
+        return next(entry["input"]["open_items"] for entry in reversed(self.sandbox.claude_runs())
+                    if entry["session"] == session)
+
+    def fix_due_for(self, session):
+        """What the session's latest review was told about each item: {id: fix_due}."""
+        return {entry["id"]: entry.get("fix_due") for entry in self.open_items_of(session)}
+
     def assertWithoutChange(self, item):
         self.assertItem(item, state="open", change=None)
+
+    def assertOnlyCounted(self, before, session, project=PLUGIN):
+        """The session was added to the item, and nothing else about the item changed."""
+        after = self.item(before["id"])
+        self.assertEqual(after["sessions"],
+                         [*before["sessions"], session_entry(session, project, self.run_date(session))])
+        self.assertEqual(after["count"], len(after["sessions"]))
+        ignored = dict.fromkeys(("sessions", "count", "updated"))
+        self.assertEqual({**after, **ignored}, {**before, **ignored})
 
 
 class MigrationTests(ItemsTestCase):
@@ -634,27 +688,109 @@ class UnreadableRepoTests(ItemsTestCase):
         self.assertEqual(len(self.listed()), 1)
 
 
+class LeftOutRepoTests(ReviewTestCase):
+    """R4-A16, C6: the clone of item 1's repo is skipped, so no path in `user_repos` fits its repeats."""
+
+    def setUp(self):
+        super().setUp()
+        self.other = self.add_other_plugin()
+        self.sandbox.write_git_identity(identity=False)
+        for key, value in (("user.name", "Loop Tester"), ("user.email", "tester@example.com")):
+            fixtures.git(self.sandbox, self.other, "config", key, value)
+
+    def review_without_the_clone(self, *findings):
+        """Review s1, which worked in the other repo, and check that only that repo was cloned."""
+        result = self.review(S1, self.noted(*findings), cwd=self.other)
+        (entry,) = self.sandbox.claude_runs()
+        self.assertEqual(entry["input"]["user_repos"], [str(self.other)])
+        return result
+
+    def test_given_an_open_item_when_a_repeat_has_no_target_then_it_joins_the_item(self):
+        # Given
+        self.seed()
+        before = self.item(1)
+
+        # When
+        result = self.review_without_the_clone(self.repeat(1, target=None))
+
+        # Then
+        self.assertOnlyCounted(before, S1, OTHER_PLUGIN)
+        self.assertEqual(set(self.items()), {"1"})
+        self.assertIn(f"{S1[:8]}  done: item #1", result.stdout.splitlines())
+        self.assertEqual(self.fix_due_for(S1), {1: True})
+
+    def test_given_a_dismissed_item_when_a_repeat_has_no_target_then_it_is_counted_there(self):
+        # Given
+        self.seed()
+        self.dismiss(1, "not a real problem")
+        before = self.item(1)
+
+        # When
+        self.review_without_the_clone(self.repeat(1, target=None))
+
+        # Then
+        self.assertOnlyCounted(before, S1, OTHER_PLUGIN)
+        self.assertEqual(set(self.items()), {"1"})
+        self.assertEqual(self.listed(), {})
+        self.assertEqual(self.fix_due_for(S1), {1: False})
+
+    def test_given_an_item_when_a_repeat_has_another_repo_as_its_target_then_a_new_item_is_made(self):
+        # Given
+        self.seed()
+        before = self.item(1)
+
+        # When
+        self.review_without_the_clone(self.repeat(1, target=str(self.other)))
+
+        # Then
+        self.assertEqual(self.item(1), before)
+        self.assertEqual(set(self.items()), {"1", "2"})
+        self.assertItem(self.item(2), state="open", repo=OTHER_PLUGIN)
+        self.assertSessions(2, S1)
+
+    def test_given_items_that_no_finding_may_join_when_named_without_a_target_then_each_is_a_new_item(self):
+        """Rule 4 of 6.5: a done item, one of a repo that isn't configured, and one without a repo."""
+        # Given
+        self.seed(state="done", reason="gone")
+        self.seed("removed-plugin")
+        self.seed(None)
+        before = self.items()
+
+        # When
+        self.review_without_the_clone(*(self.repeat(number, target=None) for number in (1, 2, 3)))
+
+        # Then
+        after = self.items()
+        self.assertEqual({number: after[number] for number in before}, before)
+        self.assertEqual(set(after), {"1", "2", "3", "4", "5", "6"})
+        for number in (4, 5, 6):
+            self.assertItem(after[str(number)], state="open", repo=None, count=1)
+
+
 class ImportTests(ReviewTestCase):
     def test_given_a_finding_with_a_branch_when_reviewed_then_the_item_and_its_ref_appear_together(self):
+        # Given
+        self.seed(summary="The guide repeats a step.", source="skills/example/SKILL.md")
+
         # When
-        self.review(S1, {**self.changed(finding(target=str(self.repo), branch=BRANCH)), "tests": "42 passed"},
-                    [commit(BRANCH)])
+        self.review(S1, {**self.changed(self.repeat(1, BRANCH)), "tests": "42 passed"}, [commit(BRANCH)])
 
         # Then
         head = self.committed(BRANCH)
         item = self.item(1)
         self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, BRANCH): head})
-        self.assertItem(item, kind="finding", state="waiting", reason="ready-to-ship", repo=PLUGIN, count=1,
-                        related=None, source="skills/example/SKILL.md",
-                        sessions=[{"id": S1, "project": PLUGIN, "date": self.run_date(S1)}])
+        self.assertItem(item, kind="finding", state="waiting", reason="ready-to-ship", repo=PLUGIN, count=2,
+                        source="skills/example/SKILL.md",
+                        sessions=[session_entry(EARLIER_SESSION), session_entry(S1, date=self.run_date(S1))])
         self.assertIn("The guide repeats a step.", item["summary"])
         self.assertRegex(item["token"], r"^[0-9a-f]{8}$")
         self.assertItem(item["change"], branch=BRANCH, head=head, tests={"ran": None, "result": "42 passed"})
         self.assertItem(item["change"]["check"], sha=head, github_only=False)
         self.assertNoStagingRefs()
-        self.assertItem(self.only_listed_item(), id=1, label="approval", sessions=[S1], date=self.run_date(S1))
+        self.assertItem(self.only_listed_item(), id=1, label="approval", sessions=[EARLIER_SESSION, S1])
 
     def test_given_a_note_without_findings_when_reviewed_then_it_still_makes_one_item(self):
+        """Such a note can't name an item, so its branch is a first finding's and isn't kept (C3)."""
         # When
         self.review(S1, {"verdict": "note-only", "cause": "A rule is unclear.", "source": "README.md",
                            "target": str(self.repo), "branch": None})
@@ -664,29 +800,37 @@ class ImportTests(ReviewTestCase):
         # Then
         self.assertWithoutChange(self.item(1))
         self.assertIn("A rule is unclear.", self.item(1)["summary"])
-        self.assertItem(self.item(2), state="waiting", repo=PLUGIN)
-        self.assertEqual(self.item(2)["change"]["head"], self.committed(BRANCH))
+        self.assertWithoutChange(self.item(2))
+        self.assertItem(self.item(2), repo=PLUGIN, count=1)
+        self.assertIn("A step is missing.", self.item(2)["summary"])
+        self.assertEqual(set(self.items()), {"1", "2"})
+        self.assertEqual(self.quarantined(), {})
+        self.assertNoStagingRefs()
 
     def test_given_a_branch_named_like_an_existing_ref_when_reviewed_then_the_ref_and_its_item_do_not_change(self):
         # Given
         existing = self.prepared_branch()
         self.status()
         before = self.item(1)
+        self.seed()
 
         # When
-        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)),
-                    [commit(BRANCH, {"docs/clash.md": "Clash.\n"})])
+        self.review(S1, self.changed(self.repeat(2, BRANCH)), [commit(BRANCH, {"docs/clash.md": "Clash.\n"})])
 
         # Then
         self.assertNotEqual(self.committed(BRANCH), existing)
         self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, BRANCH): existing})
         self.assertEqual(self.item(1), before)
         self.assertWithoutChange(self.item(2))
+        self.assertSessions(2, EARLIER_SESSION, S1)
         self.assertNoStagingRefs()
 
     def test_given_a_branch_no_finding_names_when_reviewed_then_it_leaves_no_ref_and_no_item(self):
+        # Given
+        self.seed()
+
         # When
-        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)),
+        self.review(S1, self.changed(self.repeat(1, BRANCH)),
                     [commit(BRANCH), commit(loop_branch(PLUGIN, 1), {"docs/unnamed.md": "Unnamed.\n"})])
 
         # Then
@@ -709,11 +853,12 @@ class ImportTests(ReviewTestCase):
     def test_given_two_findings_that_name_one_branch_when_reviewed_then_neither_gets_it(self):
         # Given
         shared, own = loop_branch(PLUGIN, 0), loop_branch(PLUGIN, 1)
-        target = str(self.repo)
+        for _ in range(3):
+            self.seed()
 
         # When
-        self.review(S1, self.changed(finding(target=target, branch=shared), finding(target=target, branch=shared),
-                                       finding(target=target, branch=own)), [commit(shared), commit(own)])
+        self.review(S1, self.changed(self.repeat(1, shared), self.repeat(2, shared), self.repeat(3, own)),
+                    [commit(shared), commit(own)])
 
         # Then
         self.assertEqual(set(self.quarantined()), {fixtures.quarantine_ref(PLUGIN, own)})
@@ -726,16 +871,18 @@ class ImportTests(ReviewTestCase):
         # Given
         other = self.add_other_plugin()
         own_name, other_name = loop_branch(PLUGIN), loop_branch(OTHER_PLUGIN)
+        self.seed()
+        self.seed(OTHER_PLUGIN)
 
         # The first branch is in the target's clone under the other repo's name; the second is in the other clone.
 
         # When
-        self.review(S1, self.changed(finding(target=str(self.repo), branch=other_name),
-                                       finding(target=str(other), branch=own_name)),
+        self.review(S1, self.changed(self.repeat(1, other_name), self.repeat(2, own_name, target=str(other))),
                     [commit(other_name, repo=PLUGIN), commit(own_name, repo=PLUGIN)])
 
         # Then
-        self.assertEqual({item["repo"] for item in self.items().values()}, {PLUGIN, OTHER_PLUGIN})
+        self.assertEqual([self.item(number)["repo"] for number in (1, 2)], [PLUGIN, OTHER_PLUGIN])
+        self.assertEqual(len(self.items()), 2)
         for name in (PLUGIN, OTHER_PLUGIN):
             self.assertEqual(self.quarantined(name), {})
             self.assertNoStagingRefs(name)
@@ -745,9 +892,10 @@ class ImportTests(ReviewTestCase):
     def test_given_a_branch_without_commits_or_an_unknown_target_when_reviewed_then_there_is_no_change(self):
         # Given
         empty, unknown = loop_branch(PLUGIN, 0), loop_branch(PLUGIN, 1)
+        self.seed()
 
         # When
-        self.review(S1, self.changed(finding(target=str(self.repo), branch=empty),
+        self.review(S1, self.changed(self.repeat(1, empty),
                                        finding(target=str(self.sandbox.root / "elsewhere"), branch=unknown)),
                     [commit(empty, {}), commit(unknown)])
 
@@ -762,26 +910,52 @@ class ImportTests(ReviewTestCase):
         # Given
         existing = self.prepared_branch()
         good, refused = loop_branch(PLUGIN, 1), f"{BRANCH}/nested"
-        target = str(self.repo)
+        self.status()
+        self.seed()
+        self.seed()
 
         # When
-        self.review(S1, self.changed(finding(target=target, branch=good), finding(target=target, branch=refused)),
-                    [commit(good), commit(refused)])
+        self.review(S1, self.changed(self.repeat(2, good), self.repeat(3, refused)), [commit(good), commit(refused)])
 
         # Then
         self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, BRANCH): existing})
         self.assertWithoutChange(self.item(2))
         self.assertWithoutChange(self.item(3))
         self.assertNoStagingRefs()
+        for number in (2, 3):
+            self.assertSessions(number, EARLIER_SESSION, S1)
         self.assertEqual(set(self.listed()), {1, 2, 3})
+
+    def test_given_a_ref_transaction_that_fails_when_reviewed_then_the_log_names_each_branch_and_the_fix_stays_due(
+            self):
+        """C4: the commits were staged, and no quarantine ref holds them."""
+        # Given
+        self.prepared_branch()
+        good, refused = loop_branch(PLUGIN, 1), f"{BRANCH}/nested"
+        self.status()
+        self.seed()
+        self.seed()
+
+        # When
+        self.review(S1, self.changed(self.repeat(2, good), self.repeat(3, refused)),
+                    [commit(good), commit(refused, {"docs/refused.md": "Refused.\n"})])
+
+        # Then
+        self.assertNotKept(*((branch, PLUGIN, self.committed(branch)) for branch in (good, refused)))
+        later = loop_branch(PLUGIN, 2)
+        self.review(S2, self.changed(self.repeat(2, later)), [commit(later)])
+        self.assertEqual(self.fix_due_for(S2), {1: False, 2: True, 3: True})
+        self.assertItem(self.item(2), state="waiting", count=3)
+        self.assertItem(self.item(2)["change"], branch=later, head=self.committed(later))
 
     def test_given_checks_that_fail_when_reviewed_then_the_worker_stores_their_results(self):
         # Given
         branches = [loop_branch(PLUGIN, second) for second in range(3)]
         files = [AGENT_CHANGE, CI_CHANGE, {"docs/note.md": f"See {jira_style_key()}.\n"}]
+        numbers = [self.seed() for _ in branches]
 
         # When
-        self.review(S1, self.changed(*(finding(target=str(self.repo), branch=branch) for branch in branches)),
+        self.review(S1, self.changed(*map(self.repeat, numbers, branches)),
                     [commit(branch, content) for branch, content in zip(branches, files)])
 
         # Then
@@ -890,25 +1064,28 @@ class SameAsTests(ReviewTestCase):
         self.assertEqual([session["id"] for session in self.item(1)["sessions"]], [S1, S2])
         self.assertItem(self.item(1)["change"], branch=BRANCH, head=self.committed(BRANCH))
 
-    def test_given_a_target_with_a_change_when_named_with_a_branch_then_a_related_item_is_made(self):
+    def test_given_a_target_with_a_change_when_named_with_a_branch_then_it_keeps_its_first_change(self):
+        """R4-A6: one item has one change."""
         # Given
         first, second = loop_branch(PLUGIN, 0), loop_branch(PLUGIN, 1)
-        self.review(S1, self.changed(finding(target=str(self.repo), branch=first)), [commit(first)])
-        change = self.item(1)["change"]
+        self.seed()
+        self.review(S1, self.changed(self.repeat(1, first)), [commit(first)])
+        before = self.item(1)
 
         # When
-        self.review_again(finding(target=str(self.repo), same_as=1, branch=second),
-                          commits=[commit(second, {"docs/second.md": "Second.\n"})])
+        self.review_again(self.repeat(1, second), commits=[commit(second, {"docs/second.md": "Second.\n"})])
 
         # Then
-        self.assertItem(self.item(1), state="waiting", count=2, change=change)
-        self.assertItem(self.item(2), state="waiting", related=1)
-        self.assertItem(self.item(2)["change"], branch=second)
-        self.assertEqual(len(self.quarantined()), 2)
+        self.assertItem(before, state="waiting", count=2)
+        self.assertOnlyCounted(before, S2)
+        self.assertEqual(set(self.items()), {"1"})
+        self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, first): self.committed(first)})
+        self.assertNotKept((second, PLUGIN, self.committed(second)))
 
     def test_given_a_listed_target_when_named_without_a_branch_then_only_its_count_and_sessions_grow(self):
         # Given
-        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)])
+        self.seed()
+        self.review(S1, self.changed(self.repeat(1, BRANCH)), [commit(BRANCH)])
         before = self.item(1)
 
         # When
@@ -916,9 +1093,20 @@ class SameAsTests(ReviewTestCase):
 
         # Then
         self.assertEqual(set(self.items()), {"1"})
-        self.assertItem(self.item(1), count=2, **{key: before[key] for key in ("state", "reason", "change", "token")})
+        self.assertItem(self.item(1), count=3, **{key: before[key] for key in ("state", "reason", "change", "token")})
 
-    def test_given_a_done_target_when_named_then_it_stays_done_and_a_related_item_is_made(self):
+    def assertNewItemBeside(self, done):
+        """The done item is as it was, and the finding is a separate item at one session that names no other."""
+        self.assertEqual(done["state"], "done")
+        self.assertEqual(self.item(1), done)
+        self.assertEqual(set(self.items()), {"1", "2"})
+        self.assertWithoutChange(self.item(2))
+        self.assertSessions(2, S1)
+        self.assertItem(self.item(2), repo=PLUGIN, related=None)
+        self.assertEqual(self.quarantined(), {})
+
+    def test_given_a_done_target_when_named_then_it_stays_done_and_a_new_item_starts_at_one_session(self):
+        """R4-A9."""
         # Given
         self.prepared_branch()
         self.status()
@@ -927,12 +1115,30 @@ class SameAsTests(ReviewTestCase):
         done = self.item(1)
 
         # When
-        self.review(S1, self.noted(finding(target=str(self.repo), same_as=1)))
+        self.review(S1, self.noted(self.repeat(1)))
 
         # Then
-        self.assertEqual(done["state"], "done")
-        self.assertEqual(self.item(1), done)
-        self.assertItem(self.item(2), state="open", related=1, count=1)
+        self.assertNewItemBeside(done)
+
+    def test_given_a_target_that_became_done_during_the_run_when_named_with_a_branch_then_a_new_item_starts(self):
+        """R4-A9."""
+        # Given
+        self.prepared_branch()
+        self.status()
+        self.edit_item(1, sessions=[session_entry(EARLIER_SESSION)])
+        new = loop_branch(PLUGIN, 1)
+        review, release = self.start_gated_review(S1, self.changed(self.repeat(1, new)), [commit(new)])
+        fixtures.delete_quarantine_ref(self.sandbox, PLUGIN, BRANCH)
+        self.status()
+        done = self.item(1)
+
+        # When
+        release()
+        self.assertSucceeded(self.finish(review))
+
+        # Then
+        self.assertNewItemBeside(done)
+        self.assertNotKept((new, PLUGIN, self.committed(new)))
 
     def test_given_targets_that_are_unknown_or_in_another_repo_when_named_then_unrelated_items_are_made(self):
         # Given
@@ -948,44 +1154,347 @@ class SameAsTests(ReviewTestCase):
         self.assertItem(self.item(2), repo=OTHER_PLUGIN, related=None, count=1)
         self.assertItem(self.item(3), repo=PLUGIN, related=None, count=1)
 
-    def test_given_a_dismissed_fix_when_named_then_it_reopens_with_its_reason_and_without_the_old_change(self):
-        """P6 and R1-1."""
-        # Given
+    def dismissable_fix(self):
+        """A fix, item 1, for a problem an earlier session showed."""
         self.prepared_branch()
         self.status()
+        self.edit_item(1, sessions=[session_entry(EARLIER_SESSION)])
+
+    def test_given_a_dismissed_fix_when_named_with_and_without_a_branch_then_the_repeats_are_only_counted(self):
+        """R4-A3, O14."""
+        # Given
+        self.dismissable_fix()
         self.dismiss(1, "not a real problem")
         dismissed = self.item(1)
+        self.assertItem(dismissed, state="dismissed", count=1)
+        self.assertEqual(dismissed["change"]["branch"], BRANCH)
+        new = loop_branch(PLUGIN, 1)
 
         # When
-        self.review(S1, self.noted(finding(target=str(self.repo), same_as=1)))
+        without = self.review(S1, self.noted(self.repeat(1)))
+        counted_once = self.item(1)
+        self.assertOnlyCounted(dismissed, S1)
+        with_branch = self.review(S2, self.changed(self.repeat(1, new)), [commit(new)])
 
         # Then
-        self.assertEqual((dismissed["state"], dismissed["change"]["branch"]), ("dismissed", BRANCH))
-        self.assertItem(self.item(1), state="open", change=None, approval=None, pr=None, delivery=None, count=2)
+        self.assertOnlyCounted(counted_once, S2)
+        self.assertSessions(1, EARLIER_SESSION, S1, S2)
         self.assertEqual([(reply["via"], reply["text"]) for reply in self.item(1)["replies"]],
                          [("dismiss", "not a real problem")])
-        self.assertItem(self.only_listed_item(), id=1, label="finding", state="open")
+        self.assertEqual(set(self.items()), {"1"})
+        self.assertEqual(self.listed(), {})
+        for session, result in ((S1, without), (S2, with_branch)):
+            self.assertIn(f"{session[:8]}  done: item #1", result.stdout.splitlines())
+            self.assertEqual(self.fix_due_for(session), {1: False})
+        self.assertNotKept((new, PLUGIN, self.committed(new)))
 
-    def test_given_a_fix_dismissed_during_the_run_when_named_with_a_branch_then_the_new_ref_replaces_the_old(self):
-        """R1-1: no sweep has deleted the old ref when the import reopens the item."""
+        # And nothing ships.
+        self.assertSucceeded(self.improve("ship"))
+        self.assertNotShipped()
+        self.assertEqual(self.quarantined(), {})
+
+    def test_given_items_dismissed_during_the_run_when_named_with_a_branch_then_neither_gets_a_fix(self):
+        """R4-A3, C3: a fix was due for item 2 when the agent started. No sweep has deleted item 1's ref yet."""
         # Given
-        old, new = loop_branch(PLUGIN, 0), loop_branch(PLUGIN, 1)
-        self.prepared_branch(old)
-        self.status()
+        self.dismissable_fix()
+        self.seed()
+        first, second = loop_branch(PLUGIN, 1), loop_branch(PLUGIN, 2)
         review, release = self.start_gated_review(
-            S1, self.changed(finding(target=str(self.repo), same_as=1, branch=new)), [commit(new)])
+            S1, self.changed(self.repeat(1, first), self.repeat(2, second)), [commit(first), commit(second)])
         self.dismiss(1, "wrong fix")
-        self.assertEqual(set(self.quarantined()), {fixtures.quarantine_ref(PLUGIN, old)})
+        self.dismiss(2, "not a real problem")
+        dismissed = [self.item(1), self.item(2)]
+        self.assertEqual(set(self.quarantined()), {fixtures.quarantine_ref(PLUGIN, BRANCH)})
         release()
 
         # When
         self.assertSucceeded(self.finish(review))
 
         # Then
-        self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, new): self.committed(new)})
+        for before in dismissed:
+            self.assertEqual(before["state"], "dismissed")
+            self.assertOnlyCounted(before, S1)
+        self.assertEqual(set(self.items()), {"1", "2"})
+        self.assertEqual(self.quarantined(), {})
+        self.assertNoStagingRefs()
+        self.assertEqual(self.listed(), {})
+        self.assertNotKept(*((branch, PLUGIN, self.committed(branch)) for branch in (first, second)))
+        self.assertEqual(self.fix_due_for(S1), {2: True, 1: False})
+
+
+class CountingTests(ReviewTestCase):
+    """O17: a review prepares a fix only when another session already showed the problem."""
+
+    def test_given_a_first_finding_when_it_names_a_branch_then_only_the_finding_is_kept_and_the_log_names_the_commit(
+            self):
+        """R4-A4."""
+        # When
+        self.review(S1, self.changed(finding(target=str(self.repo), branch=BRANCH)), [commit(BRANCH)])
+
+        # Then
+        sha = self.committed(BRANCH)
         self.assertEqual(set(self.items()), {"1"})
-        self.assertItem(self.item(1), state="waiting", reason="ready-to-ship", count=2)
-        self.assertItem(self.item(1)["change"], branch=new)
+        self.assertWithoutChange(self.item(1))
+        self.assertSessions(1, S1)
+        self.assertEqual(self.quarantined(), {})
+        self.assertNoStagingRefs()
+        self.assertNotKept((BRANCH, PLUGIN, sha))
+        self.assertTrue(fixtures.has_commit(self.sandbox, self.repo, sha), "the commit can't be recovered")
+        self.assertItem(self.only_listed_item(), id=1, label="finding", state="open")
+
+    def test_given_a_finding_one_session_showed_when_two_others_name_it_then_the_first_of_them_gives_it_its_fix(self):
+        """R4-A6."""
+        # Given
+        self.review(S1, self.noted(finding(target=str(self.repo))))
+        first, second = loop_branch(PLUGIN, 0), loop_branch(PLUGIN, 1)
+        found = self.item(1)
+
+        # When
+        self.review(S2, self.changed(self.repeat(1, first)), [commit(first)])
+
+        # Then
+        self.assertEqual(self.fix_due_for(S2), {1: True})
+        fixed = self.item(1)
+        self.assertItem(fixed, state="waiting", reason="ready-to-ship", summary=found["summary"], token=found["token"])
+        self.assertItem(fixed["change"], branch=first, head=self.committed(first))
+        self.assertSessions(1, S1, S2)
+
+        # And when
+        self.review(S3, self.changed(self.repeat(1, second)), [commit(second, {"docs/second.md": "Second.\n"})])
+
+        # Then
+        self.assertOnlyCounted(fixed, S3)
+        self.assertEqual(set(self.items()), {"1"})
+        self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, first): self.committed(first)})
+        self.assertNotKept((second, PLUGIN, self.committed(second)))
+        self.assertEqual(self.fix_due_for(S3), {1: False})
+
+    def test_given_a_session_that_is_reviewed_again_when_it_names_its_finding_then_it_adds_nothing(self):
+        """R4-A7."""
+        # Given
+        self.review(S1, self.noted(finding(target=str(self.repo))))
+        before = self.item(1)
+
+        # When
+        self.review(S1, self.changed(self.repeat(1, BRANCH)), [commit(BRANCH)])
+
+        # Then
+        self.assertEqual({**self.item(1), "updated": None}, {**before, "updated": None})
+        self.assertEqual(set(self.items()), {"1"})
+        self.assertEqual(self.quarantined(), {})
+        self.assertNoStagingRefs()
+        self.assertNotKept((BRANCH, PLUGIN, self.committed(BRANCH)))
+        self.assertEqual(self.fix_due_for(S1), {1: False})
+
+    def test_given_two_findings_that_name_one_item_when_each_has_a_branch_then_the_first_is_kept(self):
+        """R4-A7: also when the finding before them has no branch that can be kept."""
+        # Given
+        self.prepared_branch()
+        self.status()
+        self.review(S1, self.noted(finding(target=str(self.repo))))
+        taken, first, second = (loop_branch(PLUGIN, number) for number in range(3))
+        self.assertEqual(taken, BRANCH)
+
+        # When
+        self.review(S2, self.changed(self.repeat(2), self.repeat(2, taken), self.repeat(2, first),
+                                     self.repeat(2, second)),
+                    [commit(branch, {"docs/fix.md": f"{branch}\n"}) for branch in (taken, second, first)])
+
+        # Then
+        self.assertEqual(set(self.items()), {"1", "2"})
+        self.assertSessions(2, S1, S2)
+        self.assertItem(self.item(2), state="waiting", reason="ready-to-ship")
+        self.assertItem(self.item(2)["change"], branch=first, head=self.committed(first))
+        self.assertEqual(set(self.quarantined()),
+                         {fixtures.quarantine_ref(PLUGIN, branch) for branch in (taken, first)})
+        self.assertNoStagingRefs()
+        self.assertNotKept(*((branch, PLUGIN, self.committed(branch)) for branch in (taken, second)))
+
+    def test_given_two_branches_at_one_commit_when_only_one_is_kept_then_the_log_names_neither(self):
+        """C4: a quarantine ref holds the commit, so nothing is lost."""
+        # Given
+        self.seed()
+        first, second = loop_branch(PLUGIN, 0), loop_branch(PLUGIN, 1)
+        when = {"GIT_AUTHOR_DATE": "2026-12-20T12:00:00+00:00", "GIT_COMMITTER_DATE": "2026-12-20T12:00:00+00:00"}
+
+        # When
+        self.review(S1, self.changed(self.repeat(1, first), self.repeat(1, second)), [commit(first), commit(second)],
+                    **when)
+
+        # Then
+        self.assertEqual(self.committed(first), self.committed(second), "the agent made two commits")
+        self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, first): self.committed(first)})
+        self.assertEqual(set(self.items()), {"1"})
+        self.assertNotKept()
+
+    def test_given_a_second_session_without_a_fix_when_a_third_brings_one_then_it_is_kept(self):
+        """R4-A8."""
+        # Given
+        self.review(S1, self.noted(finding("The cause S1 gave.", target=str(self.repo))))
+        found = self.item(1)
+
+        # When
+        self.review(S2, self.noted(self.repeat(1)))
+        self.assertOnlyCounted(found, S2)
+        self.assertWithoutChange(self.item(1))
+        self.assertIn("The cause S1 gave.", self.item(1)["summary"])
+        self.review(S3, self.changed(self.repeat(1, BRANCH)), [commit(BRANCH)])
+
+        # Then
+        self.assertEqual(self.fix_due_for(S3), {1: True})
+        self.assertItem(self.item(1), state="waiting", reason="ready-to-ship", summary=found["summary"])
+        self.assertItem(self.item(1)["change"], branch=BRANCH, head=self.committed(BRANCH))
+        self.assertSessions(1, S1, S2, S3)
+        self.assertEqual(set(self.items()), {"1"})
+
+    def test_given_two_sessions_and_no_change_when_one_of_them_is_reviewed_again_then_its_fix_is_kept(self):
+        """R4-A8: the item has another session, whichever of the two it is."""
+        # Given
+        self.review(S1, self.noted(finding(target=str(self.repo))))
+        self.review(S2, self.noted(self.repeat(1)))
+
+        # When
+        self.review(S1, self.changed(self.repeat(1, BRANCH)), [commit(BRANCH)])
+
+        # Then
+        self.assertEqual(self.fix_due_for(S1), {1: True})
+        self.assertSessions(1, S1, S2)
+        self.assertItem(self.item(1), state="waiting")
+        self.assertItem(self.item(1)["change"], branch=BRANCH, head=self.committed(BRANCH))
+
+    def test_given_a_pull_request_that_closed_unmerged_when_the_problem_recurs_then_a_new_fix_is_kept(self):
+        """R4-A8."""
+        # Given a protected fix, whose pull request ship leaves open.
+        self.review(S1, self.noted(finding(target=str(self.repo))))
+        first, second = loop_branch(PLUGIN, 0), loop_branch(PLUGIN, 1)
+        self.review(S2, self.changed(self.repeat(1, first)), [commit(first, AGENT_CHANGE)])
+        self.assertSucceeded(self.improve("ship"))
+        self.set_pull_request_state("CLOSED")
+        self.assertSucceeded(self.improve("ship"))
+        self.assertWithoutChange(self.item(1))
+        self.assertSessions(1, S1, S2)
+
+        # When
+        self.review(S3, self.changed(self.repeat(1, second)), [commit(second)])
+
+        # Then
+        self.assertEqual(self.fix_due_for(S3), {1: True})
+        self.assertSessions(1, S1, S2, S3)
+        self.assertItem(self.item(1), state="waiting", reason="ready-to-ship")
+        self.assertItem(self.item(1)["change"], branch=second, head=self.committed(second))
+        self.assertEqual(set(self.items()), {"1"})
+
+    def test_given_a_finding_without_a_change_when_the_next_session_is_reviewed_then_its_input_says_a_fix_is_due(self):
+        """R4-A13: the item has its repo's key, so the review can match it."""
+        # Given
+        self.review(S1, self.noted(finding(target=str(self.repo), same_as=None, branch=None)))
+
+        # When
+        self.review(S2, {"verdict": "clean"})
+
+        # Then
+        self.assertItem(self.item(1), state="open", repo=PLUGIN)
+        self.assertEqual(self.open_items_of(S2), [
+            {"id": 1, "repo": PLUGIN, "source": "skills/example/SKILL.md", "cause": "The guide repeats a step.",
+             "fix_due": True}])
+
+    def test_given_items_no_fix_is_due_for_when_one_note_names_them_all_then_only_the_due_one_gets_its_branch(self):
+        """C3, C4: the note decides `same_as` and `branch`, and the loop checks each."""
+        # Given a ready fix, a blocked one and a dismissed one from an earlier session, a finding only s1 showed, and
+        # one that is due.
+        held = [loop_branch(PLUGIN, number) for number in range(3)]
+        for branch, files in zip(held, (SKILL_CHANGE, CI_CHANGE, AGENT_CHANGE)):
+            self.prepared_branch(branch, files)
+        self.status()
+        numbers = {item["change"]["branch"]: item["id"] for item in self.items().values()}
+        ready, blocked, dismissed = (numbers[branch] for branch in held)
+        for number in (ready, blocked, dismissed):
+            self.edit_item(number, sessions=[session_entry(EARLIER_SESSION)])
+        self.dismiss(dismissed)
+        shown_by_s1 = self.seed(sessions=[session_entry(S1)])
+        due = self.seed()
+        named = {number: loop_branch(PLUGIN, 10 + number) for number in (ready, blocked, dismissed, shown_by_s1, due)}
+        before = {number: self.item(number) for number in named}
+        self.assertEqual([before[number]["state"] for number in named],
+                         ["waiting", "blocked", "dismissed", "open", "open"])
+        refs = self.quarantined()
+
+        # When
+        self.review(S1, self.changed(*(self.repeat(number, branch) for number, branch in named.items())),
+                    [commit(branch, {"docs/fix.md": f"{branch}\n"}) for branch in named.values()])
+
+        # Then
+        told = {number: number == due for number in named}
+        kept = named.pop(due)
+        self.assertEqual(self.quarantined(), {**refs, fixtures.quarantine_ref(PLUGIN, kept): self.committed(kept)})
+        self.assertItem(self.item(due), state="waiting", count=2)
+        self.assertItem(self.item(due)["change"], branch=kept, head=self.committed(kept))
+        for number in (ready, blocked, dismissed):
+            self.assertOnlyCounted(before[number], S1)
+        self.assertEqual({**self.item(shown_by_s1), "updated": None}, {**before[shown_by_s1], "updated": None})
+        self.assertEqual(len(self.items()), len(before))
+        self.assertNotKept(*((branch, PLUGIN, self.committed(branch)) for branch in named.values()))
+        self.assertEqual(self.fix_due_for(S1), told)
+
+    def test_given_a_note_that_names_the_item_its_own_first_finding_makes_when_reviewed_then_no_branch_is_kept(self):
+        """The next number can be guessed, and one session never makes a fix due."""
+        # When
+        self.review(S1, self.changed(finding(target=str(self.repo)), self.repeat(1, BRANCH)), [commit(BRANCH)])
+
+        # Then
+        self.assertSessions(1, S1)
+        self.assertEqual({item["state"] for item in self.items().values()}, {"open"})
+        self.assertEqual([item["change"] for item in self.items().values() if item["change"]], [])
+        self.assertEqual(self.quarantined(), {})
+        self.assertNotKept((BRANCH, PLUGIN, self.committed(BRANCH)))
+
+    def test_given_an_item_of_another_repo_when_named_with_a_branch_then_a_new_item_is_made_without_it(self):
+        """C6: a target in another repo is still refused, and the branch goes to neither item."""
+        # Given
+        other = self.add_other_plugin()
+        self.seed()
+        before, branch = self.item(1), loop_branch(OTHER_PLUGIN)
+
+        # When
+        self.review(S1, self.changed(self.repeat(1, branch, target=str(other))), [commit(branch, repo=OTHER_PLUGIN)])
+
+        # Then
+        self.assertEqual(self.item(1), before)
+        self.assertEqual(set(self.items()), {"1", "2"})
+        self.assertWithoutChange(self.item(2))
+        self.assertItem(self.item(2), repo=OTHER_PLUGIN)
+        self.assertSessions(2, S1)
+        for name in (PLUGIN, OTHER_PLUGIN):
+            self.assertEqual(self.quarantined(name), {})
+            self.assertNoStagingRefs(name)
+        self.assertNotKept((branch, OTHER_PLUGIN, self.committed(branch)))
+
+    def test_given_a_repeat_without_a_target_when_it_names_a_branch_then_it_is_counted_and_brings_no_branch(self):
+        """C6."""
+        # Given
+        self.seed()
+        before = self.item(1)
+
+        # When
+        self.review(S1, self.changed(self.repeat(1, BRANCH, target=None)), [commit(BRANCH)])
+
+        # Then
+        self.assertOnlyCounted(before, S1)
+        self.assertEqual(set(self.items()), {"1"})
+        self.assertEqual(self.quarantined(), {})
+        self.assertNoStagingRefs()
+
+    def test_given_a_count_that_an_earlier_version_raised_when_a_new_session_joins_then_it_is_the_number_of_sessions(
+            self):
+        """C2: 0.5.4 also counted repeats within one session."""
+        # Given
+        self.seed(count=5)
+
+        # When
+        self.review(S1, self.noted(self.repeat(1)))
+
+        # Then
+        self.assertSessions(1, EARLIER_SESSION, S1)
 
 
 class ImportAtomicityTests(ReviewTestCase):
@@ -994,15 +1503,16 @@ class ImportAtomicityTests(ReviewTestCase):
         branches = [loop_branch(PLUGIN, second) for second in range(2)]
         fixtures.slow_ref_changes(self.sandbox)
         self.status()
+        numbers = [self.seed() for _ in branches]
         review, release = self.start_gated_review(
-            S1, self.changed(*(finding(target=str(self.repo), branch=branch) for branch in branches)),
+            S1, self.changed(*map(self.repeat, numbers, branches)),
             [commit(branch) for branch in branches], STUB_GIT_DELAY="0.2")
         release()
 
         # When
         summaries, counts = set(), set()
         while review.poll() is None:
-            counts.add(len(self.listed()))
+            counts.add(len([item for item in self.listed().values() if item["head"]]))
             summaries |= {item["summary"] for item in self.items().values()}
         self.assertSucceeded(self.finish(review))
         summaries |= {item["summary"] for item in self.items().values()}
@@ -1011,7 +1521,8 @@ class ImportAtomicityTests(ReviewTestCase):
         self.assertTrue(counts, "no listing ran during the import")
         self.assertNotIn(FOUND_OUTSIDE, summaries)
         self.assertLessEqual(counts, {0, 2}, "a listing saw part of the import")
-        self.assertEqual([item["sessions"] for item in self.listed().values()], [[S1], [S1]])
+        self.assertEqual([(item["state"], item["sessions"]) for item in self.listed().values()],
+                         [("waiting", [EARLIER_SESSION, S1])] * 2)
 
 
 class SweepTests(ReviewTestCase):
@@ -1104,14 +1615,6 @@ class SweepTests(ReviewTestCase):
 
 
 class ShipOutcomeTests(ItemsTestCase):
-    def pull_request(self):
-        (pull_request,) = self.sandbox.prs()
-        return pull_request
-
-    def set_pull_request_state(self, state):
-        path = self.sandbox.gh_log.with_suffix(".prs.json")
-        path.write_text(json.dumps([{**self.pull_request(), "state": state}]), encoding="utf-8")
-
     def merge_on_github(self):
         result = run([str(self.sandbox.bin / "gh"), "pr", "merge", BRANCH, "--squash"], env=self.sandbox.env(),
                      cwd=self.repo)

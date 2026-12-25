@@ -2,6 +2,8 @@
 
 **Out of date.** The steps below start the loop's worker from a queue file. Version 0.5.0 removed both, and its reviews read sessions only from the Claude directory the installer recorded. This case needs a new harness before it can run again.
 
+The new harness must start with an open item that another session showed, for the same problem as this case's session. Since Release 4.1, a review prepares a fix only when a second session shows a problem, so with an empty `state.json` the expected verdict `changed` never comes. The [repeats case](../loop-repeats/README.md) shows how to make such an item with the loop's own commands.
+
 When section 4 or the `tests` field in section 5 of [loop/prompt.md](../../../loop/prompt.md) or this case changes, run the loop's real worker on a session whose rework comes from a skill the agent can fix. The skill tells the agent to list the last 20 commits as a release's changes. The user corrects the result twice: once because changes are missing, and once because released changes are repeated. Every user of the plugin would meet the same problem, so section 3 allows a fix and the run reaches section 4.
 
 [make_transcript.py](make_transcript.py) writes the session, which has 53 lines and 47 KB. It uses the session builder of the [large transcript case](../loop-transcript-reading/README.md) and embeds the skill from [repo](repo), the invented plugin. The transcript's SHA-256 is `757e9e32bd2aa3d8de83450077467f53309cc8beeda445c47995bed1343c83d9`. When the builder, the generator or the skill changes, update the checksum and rerun every revision you compare.
