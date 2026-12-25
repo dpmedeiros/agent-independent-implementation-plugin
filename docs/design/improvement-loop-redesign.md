@@ -48,7 +48,7 @@ and each entry gives its result.
 
 Revision 11 is a proposal, not an approval. After Release 3 merged as 0.5.0 (0a4082c, pull request 82), it adds to
 [Release 4](#release-4) [R4-1, now Release 4.1](improvement-loop-release-4.md#release-41-repeats-and-counting), the fix for a
-known issue of 0.5.0 whose outcome awaits the maintainer, and the maintainer's follow-up of 2026-12-24, [`improve ship`
+known issue of 0.5.0, and the maintainer's follow-up of 2026-12-24, [`improve ship`
 with any git remote](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote). It also proposes
 [splitting Release 4](improvement-loop-release-4.md#splitting-release-4) in three.
 [16.3](#163-open-questions-of-revision-11) lists its questions. On 2026-12-25 (UTC) the maintainer answered most of
@@ -199,8 +199,8 @@ which narrow O8 and O9, and judging a skill repo as an ordinary one. Through rev
 maintainer approved revision 7 on 2026-12-23. Revision 8 adds none: it records choices made while building Release 2
 (see the status).
 Revisions 9 and 10 add none either: [the rules for Release 3](#rules-for-release-3) are delegated choices.
-Revision 11 opened O14 to O22 and the answers O23 and O24; only O24 and what to put off from "any repo" are open
-([16.3](#163-open-questions-of-revision-11)).
+Revision 11 adds O14 to O26 ([16.3](#163-open-questions-of-revision-11)). All are answered except O24, and what to put
+off from "any repo" is open too.
 
 ---
 
@@ -814,9 +814,9 @@ An item:
   itself, with fixed `choices`). A review's question lives on its finding (`question.origin = "review"`).
 - `token` is 8 random hex digits from `secrets.token_hex(4)`, assigned at creation. It goes into the loop's pull
   requests and identifies the item in a pull request the user writes ([6.7](#67-transitions-and-rules)).
-- `count` is the number of `sessions`, corrected whenever a new session joins; 0.5.4 and earlier also counted repeats
-  within one session. Their items may also hold `related`, which nothing reads
-  ([Release 4.1](improvement-loop-release-4.md#release-41-repeats-and-counting)).
+- `count` is the number of `sessions`, set whenever a new session joins
+  ([Release 4.1](improvement-loop-release-4.md#release-41-repeats-and-counting)); 0.5.4 and earlier also counted
+  repeats within one session.
 - `sessions[].project` is the repo key when the session's repo is configured, else the basename of the repo root
   resolved from the session's `cwd`.
 - `replies[].via` is `terminal`, `discussion`, `agent-session` or `dismiss`.
@@ -2129,6 +2129,7 @@ The first independent review of the build led to these:
   into a quarantine ref if it has none. The next load lists those as prepared outside the item list. The finding's text
   stays in `notes.jsonl`. Before Release 3, a worker killed between the two steps loses that run's branch, but not its note;
   R3-8 says what such a kill does from Release 3.
+  *From Release 4.1 the fallback keeps a branch only when a fix is due ([C3](improvement-loop-release-4.md#rules)).*
 - **R1-30. A dismissed item reopens only when its old ref is gone.** When git refuses the ref changes, the dismissed
   item stays as it is, its ref stays sweepable and unshippable, and the finding becomes a new open item with `related`
   set to it. Two findings that name the same dismissed item delete its ref once.

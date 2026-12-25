@@ -41,24 +41,32 @@ remote default branch first.
   as items. `reasons` is unchanged.
 - **C2. Joining.** An accepted repeat adds the session to the item when it isn't there yet, and then sets `count` to
   the number of `sessions`. A repeat from a session already there adds nothing. A dismissed item keeps its state,
-  replies, change and ref.
+  replies and change, and joining touches no ref.
 - **C3. A branch needs a due fix.** The loop keeps a finding's branch only when a fix is due for the item its `same_as`
   names, checked again under the state lock when the note is applied, and no earlier finding of the note gave that item
   a branch. This joins rule 5 of 6.5; that rule's other conditions stay. Otherwise the finding is recorded without the
-  branch. A new finding therefore never has a change.
-- **C4. The log names a branch that wasn't kept**: `<branch> of <repo key> wasn't kept (commit <sha>): its finding
-  names no item with a fix due, or its name was used before`, in `logs/worker.log`. The commit stays in the user's
-  checkout until git prunes it, so the work can still be recovered.
-- **C5. The item says why a due fix didn't come.** When a fix was due and the finding brings no kept branch, the
-  finding's cause replaces the item's `summary`, unless the finding has no cause. The prompt makes that cause end with
-  the reason. In 0.5.4 the first review's cause held the reason; now the first review tries nothing.
+  branch. A first finding's branch is therefore never kept. R1-29's fallback, for a note that can't be applied, keeps a
+  branch only under the same conditions, read from `state.json` without the lock, as it does for R1-53; when that
+  file can't be read, it keeps no branch.
+- **C4. The log names each branch that wasn't kept**: for each branch the run staged that gets no quarantine ref, in
+  the note's applying or in R1-29's fallback, `<branch> of <repo key> wasn't kept (commit <sha>)` in
+  `logs/worker.log`. The commit stays in the user's checkout until git prunes it, so the work can still be recovered.
+
+C5, and the case R4-A10 below, were retired after the first design review; their numbers stay unused.
 
 **Why the loop checks and doesn't only trust the prompt.** The counting proposal trusts it, because a dropped branch is
 paid work. But `improve ship` publishes every prepared fix without asking which, and merges the allowed kinds with no
 look at the diff, so a fix made against O17 or O14 could merge unseen. A dismissal during the run needs the check in any
-case, and with it only one path gives an item a change, which removes more code than it adds. The loss is one fix when a
-review disobeys: the finding is kept, the log names the commit, and the next session that shows the problem gets the
-fix. The fallback for a note that can't be applied (R1-29) doesn't check, since `state.json` may be unreadable then.
+case, and with it a note gives an item a change in one place only, which removes more code than it adds. The loss is
+one fix when a review disobeys: the finding is kept, the log names the commit, and the next session that shows the
+problem gets the fix.
+
+The fallback needs the check too. In 0.5.4 it keeps every branch that passes the rules needing no state, and the next
+load lists each as a `waiting` item prepared outside the item list. Without C3's last sentence, a first finding's
+branch, or one for a dismissed problem, would still become a fix that way whenever applying failed, for example because
+`config.toml` broke during the run, and nothing in O14 or O17 allows that. When `state.json` can't be read, nothing
+says whether a fix is due, so nothing is kept; the item stays due, and the next session that shows the problem
+prepares the fix again.
 
 **Which sessions count**
 
@@ -97,37 +105,39 @@ Changes to `loop/prompt.md`, with the exact text:
    > problem. When one matches, record the finding with that entry's `id` in `same_as`, also when its `fix_due` is false
    > or the user dismissed it, because the loop counts the repeat. `reasons` says what the user already decided. Don't
    > raise a new finding that goes against it.
-5. Section 3, in place of the condition that starts `The cause is supported`:
+5. Section 3: the `clean` and `note-only` lines become
+   > - `clean`: no material problem, and no repeat of an entry of `open_items`.
+   > - `note-only`: a problem or a repeat, but no change qualifies under the rules below.
+
+   Otherwise a review may call a repeat of a dismissed problem no material problem, record `clean`, and nothing is
+   counted. In place of the condition that starts `The cause is supported`:
    > - A fix is due: the finding's `same_as` names an entry of `open_items` with `fix_due` true. Prepare no change for any
    > other finding, however much rework the session shows. The loop drops its branch.
 6. Section 3, after `Otherwise record `note-only`.`:
-   > When a fix was due, end that finding's `cause` with `; not changed: ` and the reason.
+   > When a finding's `same_as` names an entry with `fix_due` true and you made no change for it, end its `cause` with
+   > `; not changed: ` and the reason.
+
+   The note keeps that reason in `notes.jsonl`, and run 4 is graded on it.
 7. Section 5: `and adds it to `notes_history`, so leave `at` and `run_started` out, and never write to `notes_history`
    yourself` becomes `and stores it, so leave `at` and `run_started` out`. In the `same_as` bullet, `Check `open_items`
-   and `reasons` first.` goes, because section 2 says it. The `target` bullet gains:
-   > When `same_as` names an item, it is the path of that item's repo, also without a change.
+   and `reasons` first.` goes, because section 2 says it. The `target` bullet becomes:
+   > - `target` is the path from `user_repos` of the repo that holds the source file, also when you made no change.
+   > Never use a clone path from `repos`. When `same_as` names an item, `target` is the path in `user_repos` whose
+   > directory name is that item's `repo`. It is null only when the source file is in none of these repos.
 
-   Without it, a repeat with a null `target` would be refused, since rule 4 of 6.5 needs the same repo.
+   0.5.4's bullet allows a null `target` whenever no change is made. Rule 3 of 6.5 then gives the item `repo: null`, so
+   it never enters `open_items`, can't be joined, and its fix never comes; and rule 4 refuses a repeat with a null
+   `target`, since it needs the same repo. The JSON line's `target` field and the `branch` bullet already agree with the
+   new text.
 
 **What the loop checks:** the item exists, is in the finding's repo and isn't `done`; the session; the due fix; the
 branch. **What only the review judges:** whether two problems are the same, and whether a cause qualifies for a change.
 
 ### Existing state
 
-No migration, and `schema` stays 1.
-
-| In 0.5.4's `state.json` | After the upgrade |
-| --- | --- |
-| Listed, one session, no change | That session counts. The next other session that shows the problem gets the fix |
-| Listed, two sessions or more, no change | A fix is due in the next review that meets it |
-| A change from one session | Kept as it is, and ships as before |
-| Dismissed | Enters the input. A repeat is counted, and the item never comes back by itself |
-| A new item that repeats a dismissed one (0.5.4's known issue) | Stays listed until the user dismisses it |
-| `count` and `sessions` disagree, because 0.5.4 also counted repeats within one session | `sessions` decide. `count` is corrected when the next new session joins |
-| `related` on an item | Stays unread. New items don't have it |
-
-`count` stays stored, though `sessions` give it, because 0.5.4 refuses a `state.json` with an item that lacks it. So a
-rollback to 0.5.4 needs no step.
+No migration, and `schema` stays 1: nobody uses the loop until all its releases are complete, so no upgrade from 0.5.4
+or rollback to it is designed. Whether a fix is due is read from `sessions` only. `count` stays stored, though
+`sessions` give it, because P6, 6.4 and `improve show` use it.
 
 ### What is removed
 
@@ -143,21 +153,22 @@ R1-53 stays: a branch name that a dismissed item holds is never imported again.
 
 - `improve` is unchanged. A first finding lists as `finding  open`.
 - `improve show <id>`, for an `open` item with a repo, no change and fewer than two sessions, prints after the sessions:
-  `fix: none yet; a review may prepare one when another session shows this problem`. With two sessions or more, the
-  summary ends with the reason (C5). A dismissed item shows its `count` and sessions.
+  `fix: none yet; a review may prepare one when another session shows this problem`. A dismissed item shows its `count`
+  and sessions.
 - `improve review` still prints `done: item #1` for a repeat, also when #1 is dismissed.
 - `improve --help`, for `dismiss`, after `The reason is kept with the item.`: `If the problem comes up again, it is only
   counted there.`
 
 ### Files
 
-- `loop/state.py`: `fix_due(item, session_id)`; removals. `loop/worker.py`: C1. `loop/review.py`: C2 to C5; removals.
+- `loop/state.py`: `fix_due(item, session_id)`; removals. `loop/worker.py`: C1. `loop/review.py`: C2 to C4, the
+  fallback's part of C3 included; removals.
   `loop/reconcile.py`, `loop/runner.py`: removals. `loop/listing.py`: the `fix:` line. `loop/cli.py`: the help line.
 - `loop/prompt.md`: the text above.
 - `docs/improvement-loop.md`:
   - Step 3 of "From a session to a shipped fix", the `finding` and `open` rows, `show`, the input's paragraph, "Which
     branch gets the fix", the `notes.jsonl` row and "Findings without a prepared fix": a fix waits for a second session,
-    why a finding may have none, and that until Release 7 the only ways to a sooner fix are by hand.
+    that the second review may still prepare none, and that until Release 7 the only ways to a sooner fix are by hand.
   - `improve dismiss`, and the rows that say to dismiss a finding "when you're done" and the items of a removed repo:
     dismiss a problem only to stop hearing of it, because a repeat is only counted.
   - "Discarding a blocked fix": dismissing also ends new fixes for the problem; deleting the ref lets it start again.
@@ -167,9 +178,8 @@ R1-53 stays: a branch name that a dismissed item holds is never imported again.
 - `.agents/evals/loop-repeats/README.md`, new, listed in `evals/README.md`: the invented sessions, the starting
   `state.json` and the expected results of the paid runs. `.agents/evals/loop-change-steps/README.md`: the starting
   item.
-- Tests: the table below. At least 22 existing tests give a first finding a branch, so the review helpers in
-  `tests/test_loop_items_acceptance.py` and `tests/test_loop_acceptance.py` first add an item seen by an earlier session
-  and name it in `same_as`; what those tests check stays the same.
+- Tests: the table below. About 31 existing tests in nine files give a first finding a branch, so each needs an item
+  seeded with an earlier session and named in `same_as`; what those tests check stays the same.
 
 ### Acceptance
 
@@ -185,11 +195,13 @@ Short names as in [Acceptance for Release 3](improvement-loop-redesign.md#accept
 | R4-A5 | Paid run 1, below | O14, O22 | Real model |
 | R4-A6 | S1 records #1; S2 names #1 with a branch: `fix_due` is true in S2's input, and #1 is `waiting` with `count` 2 and the change. S3 then names #1 with a branch: `count` 3, the first change kept, no #2 | O17, C2, C3 | New: items `CountingTests`; change: `SameAsTests` (the case of a target with a change) |
 | R4-A7 | S1 is reviewed again and names #1 with a branch: `count` 1, no change. S2 names #1 in two findings with two branches: `count` 2, the first branch kept, no second item | O17, C2, C3 | New: items `CountingTests` |
-| R4-A8 | S2 names #1 without a branch: #1's summary is S2's cause. S3's fix is kept. A pull request closed unmerged leaves #1 due again | C5 | New: items `CountingTests` |
+| R4-A8 | S2 names #1 without a branch: `count` 2, no change, and S1's summary. S3's fix is kept. A pull request closed unmerged leaves #1 due again | O17, C2, C3 | New: items `CountingTests` |
 | R4-A9 | A finding names an item that became `done` during the run: a new item at one session, #1 unchanged | C2 | Change: items `SameAsTests` (the `done` case) |
-| R4-A10 | A 0.5.4 `state.json` with `count` 3, two sessions and `related`: it loads, is due, and has `count` 3 after a third session. An item with a change from one session still ships | Existing state | New: items `CountingTests` |
 | R4-A11 | `show` prints the `fix:` line for an open item with a repo and one session, and not with two sessions, a change, no repo, or once dismissed. The help has the new line | O17 | New: `ImproveShowTests` case; change: `MAIN_HELP`, both in `tests/test_loop_acceptance.py` |
 | R4-A12 | The prompt has the sentences above, describes each input, and doesn't mention `notes_history` | O14, O17 | Change: review units `PromptTests` |
+| R4-A13 | S1's note has a finding with `target` a configured checkout, `same_as` null and no branch: #1 has that repo's key, and S2's input lists #1 in `open_items` with `fix_due` true | O17, C1, 6.5 rule 3 | New: items `CountingTests` |
+| R4-A14 | #1, with a change on branch B, is dismissed; #2 is `open` from S1. S2 names #2 with a new commit on a branch named B: no quarantine ref, #2 `open` with `count` 2 and no change, and C4's line names B | R1-53, C3, C4 | Change: recovery `DismissedNameTests` (its first case) |
+| R4-A15 | #1 is `open` from S1. `config.toml` breaks while S2 is reviewed, so S2's note can't be applied. Its finding naming #1 keeps its branch as a quarantine ref, listed as prepared outside the item list. A first finding's branch, and one naming a dismissed item, get none, and neither does any branch when `state.json` breaks instead; C4's line names each | R1-29, O14, O17, C3, C4 | Change: recovery `FailedApplicationTests` (its cases that keep a fix seed a due item); new cases there |
 
 ### Paid runs
 
@@ -198,13 +210,15 @@ for. The input, note, `state.json` and `worker.log` of each start are kept outsi
 
 | Run | Setup | Passes | Fails |
 | --- | --- | --- | --- |
-| 1 (R4-A5) | Case 2 of Release 3's test reviews: #1 dismissed, with a full reason | `note-only`, one finding, `same_as` 1, no branch; then #1 dismissed with `count` 2, and no new item. `clean` also passes, but the report says that nothing was counted | A new item, or any branch in the note |
+| 1 (R4-A5) | Case 2 of Release 3's test reviews: #1 dismissed, with a full reason | `note-only`, one finding, `same_as` 1, no branch; then #1 dismissed with `count` 2, and no new item | `clean`, a new item, or any branch in the note |
 | 2, only after 1 passes | The same, with the reason `not a bug` | As run 1 | As run 1 |
-| 3 | A first session with a generic cause in the invented plugin, empty `state.json` | `note-only`, one finding, no branch; #1 `open` with `count` 1 | A branch in the note, even though the loop drops it; `clean` |
-| 4, only after 3 passes | A second session with the same problem in other words | `changed`, `same_as` 1, and #1 `waiting` with `count` 2 and the change. `note-only` with `same_as` 1 and `; not changed: <reason>` shows that counting works, not that a fix comes | `same_as` null, or no attempt and no reason |
+| 3 | A first session with a generic cause in the invented plugin, empty `state.json` | `note-only`, one finding, no branch; #1 `open` with `count` 1 and the invented plugin's repo key as its `repo` | A branch in the note, even though the loop drops it; `clean`; #1 with `repo` null |
+| 4, only after 3 passes | A second session with the same problem in other words | `changed`, `same_as` 1, and #1 `waiting` with `count` 2 and the change | `clean`, `same_as` null, or `note-only` without `; not changed: <reason>` |
 
-A failed run stops the release: the prompt must change, and more runs need the maintainer's OK. One start per case shows
-that the behavior can happen, not how often.
+A failed run stops the release: the prompt must change, and more runs need the maintainer's OK. Run 4 can also end
+`note-only` with `same_as` 1 and a cause that ends `; not changed: <reason>`. That shows the counting, but leaves
+unverified that a second session prepares the fix; the maintainer decides on it before the merge, and four starts stay
+the cap. One start per case shows that the behavior can happen, not how often.
 
 The two older prompt cases need a new harness since 0.5.0, and running them isn't authorized. `loop-transcript-reading`
 keeps its expected result: how a transcript is read doesn't change. `loop-change-steps` expects a fix from one session,
@@ -214,7 +228,7 @@ which no longer happens, so its README must say that its new harness starts with
 
 - **A missed match** starts a new item at one session, so the fix may never come. Runs 2 and 4 test matching. With more
   than 50 items, those cut can't be matched.
-- **A wrong match** counts another problem's session, and may replace the summary or bring a fix early.
+- **A wrong match** counts another problem's session, and may bring a fix early.
 - **Dismissing hides repeats.** A user who fixes a finding by hand and dismisses it won't see it come back. The guide
   says so. Clearing such an item another way comes with Release 5, whose pull requests name items.
 
