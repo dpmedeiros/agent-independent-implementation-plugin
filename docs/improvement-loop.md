@@ -726,6 +726,8 @@ Every loop process (`improve`, the installer and the `SessionStart` hook) drops 
 
 A review starts only when you run `improve review`, or when the timer runs `improve review --auto`. Ending a session starts nothing.
 
+The loop doesn't use the end of a session because it can't rely on it: the `SessionEnd` hook doesn't fire for a session you leave open. It judges by how long a session has been idle instead, and it reviews a session again when you resume it and add to it.
+
 **Which sessions qualify.** `improve review --dry-run` lists each recent session with a verdict, and [its table](#improve-review---dry-run) gives each reason. In short, a session qualifies when all of these hold:
 
 - Its last activity (the latest modification time of its transcript and its subagents' transcripts) is after you installed the loop and less than seven days ago, and it isn't one of the loop's own runs.
@@ -993,7 +995,9 @@ Don't remove the entry while the branch is on the origin or has a pull request. 
 
 ## Upgrade from 0.4.1
 
-Version 0.5.0 removes the `SessionEnd` hook and the queue behind it, so a session that ends is no longer reviewed on its own. You run `improve review`, or you turn the timer on. Your items, notes, repos and `config.toml` carry over unchanged.
+After you upgrade to 0.5.0, automatic reviews stop until you run `improve timer on`. That works on Linux, and on WSL2 with systemd. On macOS there is no timer yet, so you review by hand with `improve review`.
+
+Version 0.5.0 removes the `SessionEnd` hook and the queue behind it, so a session that ends is no longer reviewed on its own. Your items, notes, repos and `config.toml` carry over unchanged.
 
 1. Update the plugin, then restart the Claude Code sessions you have open. A session that started before the update keeps 0.4.1's hooks. Until the first session of 0.5.0 starts, or you run the installer, the `SessionEnd` hook of such a session still queues its session and starts 0.4.1's worker, which spends your tokens, paused or not. Either of the two replaces the `queue/` folder with an empty file named `queue`. After that, an older session's hook logs `FileExistsError` in `logs/hook_end.log` and starts nothing. A review that 0.4.1's worker is already running finishes, and then the worker ends. Its note is one 0.5.0 reads.
 2. Until you set up the loop again or turn the timer on, `improve` and each session's start message say `Automatic reviews now need the timer: run improve timer on. To keep reviewing by hand, ask Claude in a new session to set up the improvement loop again.` On macOS they say `Automatic reviews aren't available on macOS yet. To keep reviewing by hand with improve review, ask Claude in a new session to set up the improvement loop again.`
