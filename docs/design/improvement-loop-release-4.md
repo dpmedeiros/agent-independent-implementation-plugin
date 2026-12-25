@@ -472,7 +472,7 @@ This design replaces the plan that stood here. It follows D8, D9 and D13 and the
   or as a patch (O25, O26).
 - The marketplace is optional (D13).
 - `state.json`, `notes.jsonl` and `starts.jsonl` stop growing without end (O24).
-- Part A rebuilds the import; its rules are added here when it is released.
+- The import is rebuilt, and the loop's limits are refined (part A).
 
 **Version and parts.** 0.8.0, if 0.7.0 is still the newest on the remote default branch. 4.3 is four pull requests,
 each with its own patch version, and each leaves `main` working on its own: A first; then B, any git repo (K1 to K9);
@@ -609,6 +609,25 @@ and C change the prompt, so B carries paid runs 1 and 3 and C run 2 (O31).
 - **K31. An applied fix keeps its ref.** `state.owns` counts an `applied` item as owning its quarantine ref at its
   head, as R1-31 does a `shipped` one, so no load makes the ref a new item.
 
+**The import and limits (part A)**
+
+- **K17. The import** reads the branch and its objects within fixed limits and cleans up after itself: the branch's name
+  and commit id first, then its objects into a repository of the loop's own, at most 64 MiB of pack, then a fetch from
+  there into the checkout. All steps share the import's deadline. The log says `the branch can't be read` or `git
+  pack-objects failed`, else 0.7.0's text.
+- **K20.** Checks have a limit on path names: 1,000,000 names, 64 MiB of text, and 4,096 bytes for a changed path. Past
+  one, the fix is `too-large`.
+- **K21 and K29.** Results name a kind and place, at a fixed length: `credential in <place>` or `term <word> in
+  <place>`, at most ten matches, and at most 500 characters of `detail`. `CHECK_RULES` is 4.
+- **K22.** `notes.jsonl` and `starts.jsonl` are opened by one helper, and must be regular files; otherwise a run ends
+  before any session, exit 1.
+- **K23.** Test output in ship is kept to the last 64 KiB of standard error.
+- **K24.** The no-push environment is simplified: `GIT_SSH_COMMAND=false`, and `loop/ssh_no_push` goes.
+- **K26.** The deny list follows the user's configured locations, `GH_CONFIG_DIR` and `XDG_CONFIG_HOME`, also in the
+  timer's service.
+- **K27.** A clone timeout applies to the whole run.
+- **K28.** The privacy scan knows more credential forms.
+
 **Cleanup (part D)**
 
 - **K18. Cleanup** (O24) runs at the end of each review run, holding the run lock, and changes `state.json` under the
@@ -732,8 +751,7 @@ sentences, which part C adds.
 
 ### Acceptance
 
-"Any-repo" is `tests/test_loop_any_repo_acceptance.py` and "folder" `tests/test_loop_folder_acceptance.py`. Part A's
-rows are added when it is released.
+"Any-repo" is `tests/test_loop_any_repo_acceptance.py` and "folder" `tests/test_loop_folder_acceptance.py`.
 
 | # | Case and observable result | Traces | Tests |
 | --- | --- | --- | --- |
@@ -750,8 +768,10 @@ rows are added when it is released.
 | R4-A43 | `apply`: the paths, modes and findings, then `y`: files written, a backup of only those files, `done` with `applied`; `n`: nothing; after an edit to another file: nothing written, the files named, exit 1; while a review runs: exit 3; a path that holds a left-out file or a folder, or lies under a left-out file: nothing written or recorded, exit 1; a mode-only fix changes the mode; a 0600 file stays 0600; an item dismissed while `apply` asks: nothing written, exit 1; the same for an edit while it asks; a backup older than 14 days goes with the run logs | K14, O26 | New: folder `ApplyTests` |
 | R4-A44 | `--undo` restores, also after a later review and with a deleted 0600 file, whose bits come back, and removes the backup; a privacy-blocked fix applied by hand, then `apply` and `--undo`, is `blocked` again; after an edit since `apply`, or once the backup is gone, it refuses; a dismissed item is still dismissed afterwards | K15, O26 | `ApplyTests` |
 | R4-A45 | The patch applied by hand to a waiting fix and to one blocked for a private term (not a credential, whose file K10 leaves out): the next `improve` shows each `done` with `applied`; with the folder gone, a fix that only deletes stays; a mode-only fix isn't `done` until its mode is applied | K16, O26 | `ApplyTests` |
+| R4-A46 | Import cases: loose and packed refs, unusual clones, the size limit | K17 | Review hostile `HostileCloneTests`; review-git `StagingFetchTests`; review units `StagingCommandTests`, `CloneFileTests` |
 | R4-A47 | Cleanup with items `done` for 91 days, and dismissed with a last session and dismissal 366 days old: deleted with their refs, `next_id` unchanged, and the next load adds no item; a repeat of a deleted dismissed item makes a new item; old notes go but a session's newest non-failed note, its newest follow-up and the failed notes after it; starts older than 7 days go; an old item whose branch name a newer item holds: that ref stays; an old item with a `published.json` entry, and one with a change whose repo isn't configured, stay; a dismissal without a reason goes a year after it; an item whose ref can't be deleted stays | K18, O24 | New: items `CleanupTests` |
 | R4-A48 | One session's sixth new item, over two reviews, isn't made; its repeat of an item still joins | K19, O24 | New: items `CountingTests` case |
+| R4-A49, A80 to A91 | Each of the smaller rules, and H4 and H10's last details, has a test | K20 to K29, H4, H10 | Units, allowlist units, state units, review hostile, timer, acceptance and any-remote |
 | R4-A50 | `review --auto` with a session whose folder is a configured folder and a file changed in its window: selected; with no file changed: `no commits`; a session elsewhere that used the skill: selected by rule 4 | K30 | New: folder `SelectionTests` |
 | R4-A51 | An `applied` item with its ref still there: the next load adds no item | K31 | `ApplyTests` |
 | R4-A52 | `apply` and `--undo` killed after each write: the folder holds each path at its start or target; `apply` run again finishes, `--undo` run again restores, and either works after the other was killed, with the first backup kept; a dismissal at any point stays; an edit after the kill: both refuse and name the backup; no `.improve-tmp` is left after a command finishes without a refusal; also a rename in a folder of 1,000 files, and a kill while `--undo` deletes the backup | K32, K14, K15 | `ApplyTests` |
