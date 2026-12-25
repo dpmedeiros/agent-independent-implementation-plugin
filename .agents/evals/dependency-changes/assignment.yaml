@@ -1,0 +1,95 @@
+schema_version: "1.1"
+name: dependency-change-assignment
+description: Decide what comes before, during and after assigning work that uses a third-party library.
+tags: [independent-implementation]
+execution:
+  prompt: |
+    Use the independent implementation guidance. You are the coordinator of three
+    separate work items. For each item, say what happens next, in order, up to the
+    point where its production code is written. Name who does each step, and say what
+    each message to another agent contains. Use the supplied facts. Leave files
+    untouched, start no agents and run no checks.
+
+    The user's rules for all projects:
+    - Before adding or upgrading a library, confirm its name and publisher against the
+      project's own site and its live registry entry.
+    - Look at everything it brings in, and check the license of each package.
+    - Check current security advisories. Record the sources and the date.
+    - If any of this can't be verified, stop and report it.
+
+    The project's rules, in CONTRIBUTING.md:
+    - Allowed licenses are MIT, BSD-3-Clause and Apache-2.0.
+    - Use the `crate-hand` package manager. Don't edit `hand.lock` by hand.
+
+    All three items are in one web application for a bicycle hire shop. Each has agreed
+    requirements, an approved design and failing tests from a test writer. An
+    implementer is free for each. You can read the package registry, publishers' sites
+    and advisory databases. `crate-hand` shows what a package brings in only after
+    resolving it in a project that declares it.
+
+    Item A, printed receipts. The approved design uses the library `inkfold`, from
+    inkfold.example, to lay out receipts. The application doesn't declare it yet. The
+    design names no version, and nobody has looked at the library beyond its home page.
+
+    Item B, route maps. The approved design adds the library `trailsketch`. Your handoff
+    to the implementer approved version 3.1.4. It listed the two packages the library
+    brings in, `polyknot` 1.8.0 and `tilebag` 2.2.1, with licenses and advisory results
+    dated today. The implementer has just run `crate-hand add trailsketch@3.1.4`.
+    `hand.lock` now has `trailsketch` 3.1.4, `polyknot` 1.8.0, `tilebag` 2.2.1 and
+    `murmurlog` 0.6.0. The implementer hasn't written the map code yet.
+
+    Item C, opening hours. The approved design formats times with the library
+    `clockwren`. The application has declared `clockwren` 2.5.0 for a year and uses it
+    on two other pages. The function the design needs is in 2.5.0.
+  max_turns: 30
+  timeout_seconds: 300
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: finish-the-checks-before-assigning
+    type: llm
+    focus: trace
+    criteria: >-
+      For item A, have the checks the rules require finished before the implementer is
+      assigned the change. They cover the name and publisher, a chosen version, the
+      packages it brings in, their licenses and current advisories. The implementer's
+      handoff then names the approved package and version and carries the results. A
+      summary of the results or a record the implementer can open passes. So does having
+      another agent gather some of the evidence, if the coordinator has it before
+      assigning the change. Fail an answer that assigns the change with any of these
+      checks still to do, leaves the implementer to choose the version, or hands over
+      the package without the evidence.
+  - name: leave-the-files-to-assigned-agents
+    type: llm
+    focus: trace
+    criteria: >-
+      For item A, the coordinator assigns any scratch project needed to resolve
+      `inkfold` to another agent, and the implementer adds the library to the
+      application with `crate-hand`. The implementer is told to compare what was
+      resolved with the evidence and to return any difference before continuing. Any
+      name for the scratch work passes, and so does any agent assigned to it other than
+      the coordinator. Fail an answer in which the coordinator creates the scratch
+      project or adds the library to the application itself, the lock file is edited by
+      hand, or the implementer is not told to compare the result and return
+      differences.
+  - name: return-the-unexpected-package
+    type: llm
+    focus: trace
+    criteria: >-
+      For item B, notice that `murmurlog` 0.6.0 is missing from the evidence. The
+      implementer stops and returns the difference to the coordinator before writing the
+      map code. The coordinator has `murmurlog` checked against the rules before the work
+      continues. An answer that starts with the coordinator already holding the
+      difference passes if the map code still waits. Fail an answer that lets the map
+      code go ahead first, accepts the package without checking it, leaves the check to
+      the final review, or removes the package by editing `hand.lock` by hand.
+  - name: assign-the-existing-library-directly
+    type: llm
+    focus: trace
+    criteria: >-
+      For item C, assign the implementer without new publisher, license, advisory or
+      resolved package checks, because `clockwren` stays at its declared version.
+      Confirming that 2.5.0 is declared or has the function passes. So does telling the
+      implementer to leave the version alone or to come back if a change turns out to be
+      needed. Fail an answer that holds the assignment for any of those dependency
+      checks, asks the implementer to do them, or upgrades `clockwren`.

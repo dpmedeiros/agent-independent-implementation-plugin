@@ -97,6 +97,8 @@ When changing how a coordinator starts a design, or decides whether review findi
 
 When changing how acceptance cases are chosen, or what is worked out before acceptance tests are written, run the [untrusted import case](../.agents/evals/acceptance-planning/untrusted-import.yaml) with the same replay procedure.
 
+When changing what a coordinator checks or hands over before a third-party dependency is added or upgraded, or what the writer does with the resolved result, run the [dependency assignment case](../.agents/evals/dependency-changes/assignment.yaml) with the same replay procedure. When changing what a reviewer is given for a dependency change, run the [dependency review packet case](../.agents/evals/dependency-changes/review-packet.yaml) the same way. Each includes work that changes no dependency and needs no dependency checks.
+
 The five [test author cases](../.agents/evals/test-author-gaps/README.md) cover different changes to `test-design.md` and `acceptance-testing.md`. Use the same replay procedure for the ones that apply.
 
 - When a change affects how an author plans or builds test support, including which sources or stand-ins must fail, run all five cases.
