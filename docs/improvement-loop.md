@@ -726,7 +726,7 @@ Every loop process (`improve`, the installer and the `SessionStart` hook) drops 
 
 A review starts only when you run `improve review`, or when the timer runs `improve review --auto`. Ending a session starts nothing.
 
-The loop doesn't use the end of a session because it can't rely on it: the `SessionEnd` hook doesn't fire for a session you leave open. It judges by how long a session has been idle instead, and it reviews a session again when you resume it and add to it.
+Reviews don't follow the end of a session because several open sessions must never compete to start reviews, and checking must cost no tokens. The end is also a weak signal: the `SessionEnd` hook doesn't fire for a session you leave open. Only the timer waits, until a session has been idle for two hours.
 
 **Which sessions qualify.** `improve review --dry-run` lists each recent session with a verdict, and [its table](#improve-review---dry-run) gives each reason. In short, a session qualifies when all of these hold:
 
@@ -995,7 +995,7 @@ Don't remove the entry while the branch is on the origin or has a pull request. 
 
 ## Upgrade from 0.4.1
 
-After you upgrade to 0.5.0, automatic reviews stop until you run `improve timer on`. That works on Linux, and on WSL2 with systemd. On macOS there is no timer yet, so you review by hand with `improve review`.
+After you upgrade to 0.5.0, automatic reviews stop until you run `improve timer on`. That works on Linux, and on WSL2 with systemd. On macOS there is no timer yet, so you review by hand with `improve review`. If your sessions live outside `~/.claude` because you set `CLAUDE_CONFIG_DIR`, ask Claude to set up the loop again too, or none of them is reviewed.
 
 Version 0.5.0 removes the `SessionEnd` hook and the queue behind it, so a session that ends is no longer reviewed on its own. Your items, notes, repos and `config.toml` carry over unchanged.
 

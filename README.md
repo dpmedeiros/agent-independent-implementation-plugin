@@ -67,7 +67,7 @@ The improvement loop reviews your Claude Code sessions and prepares fixes for th
 
 Reviews start in one of two ways:
 
-- **Automatically, on a timer.** On Linux, and on WSL2 with systemd, `improve timer on` installs a timer. Every 15 minutes it reviews sessions you have left for two hours whose repos got commits, at most 2 each time and 10 a day. The timer is off until you turn it on, so after an upgrade from 0.4.1 reviews stop until you do.
+- **Automatically, on a timer.** On Linux, and on WSL2 with systemd, `improve timer on` installs a timer. Every 15 minutes it reviews sessions you have left for two hours whose repos got commits, at most 2 each time and 10 a day. The timer is off until you turn it on, so after an upgrade from a version before 0.5.0, automatic reviews stop until you do.
 - **By hand, in your terminal.** `improve review` reviews your recent sessions now, `improve review <session>` reviews one, and `improve review --dry-run` lists which sessions a review would cover and why, without reviewing anything. On macOS this is the only way.
 
 Ending a session starts no review. Either way, you read each prepared fix and run `improve ship` yourself, and nothing is pushed before that.
