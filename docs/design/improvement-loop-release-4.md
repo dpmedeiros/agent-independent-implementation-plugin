@@ -80,9 +80,9 @@ gets the fix.
 | One session, and that session is reviewed again (new work, a follow-up, a stop while its note was applied) | No |
 | Two findings of one session name the same item | The session counts once. One branch at most is kept, the first |
 | Two sessions and no change, because the second review couldn't prepare one | Yes, in the next review that meets the problem, also of one of the two sessions. Each such review tries again, as in 0.5.4 |
-| Has a change: ready, tests failed, blocked, conflicting, pull request open, or merged with a step left | No. One item has one change. The user ships it, deletes its ref or dismisses the item |
+| Has a change: ready, tests failed, blocked, conflicting, pull request open, or merged with a step left | No. One item has one change. The user ships it, deletes its ref before ship pushed it, closes its pull request, or dismisses the item |
 | Its pull request closed unmerged | Yes, once another session has shown it: the item is `open` with no change and keeps its sessions. A user who wants no other fix dismisses it |
-| `done`: shipped, or its ref was deleted | It isn't in the input. A repeat starts a new, unlinked item at one session |
+| `done`: shipped, or its ref was deleted before ship pushed it | It isn't in the input. A repeat starts a new, unlinked item at one session |
 | Dismissed | Never |
 
 An earlier session has no age limit (O18). The second review reads the current source before it changes anything.
