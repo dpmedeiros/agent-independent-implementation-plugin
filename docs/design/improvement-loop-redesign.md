@@ -199,7 +199,7 @@ which narrow O8 and O9, and judging a skill repo as an ordinary one. Through rev
 maintainer approved revision 7 on 2026-12-23. Revision 8 adds none: it records choices made while building Release 2
 (see the status).
 Revisions 9 and 10 add none either: [the rules for Release 3](#rules-for-release-3) are delegated choices.
-Revision 11 adds O14 to O28 ([16.3](#163-open-questions-of-revision-11)). All are answered except O24, and what to put
+Revision 11 adds O14 to O29 ([16.3](#163-open-questions-of-revision-11)). All are answered except O24, and what to put
 off from "any repo" is open too.
 
 ---
@@ -4231,7 +4231,7 @@ column lists where the design applies it.
 
 ### 16.3 Open questions of revision 11
 
-O14 to O28, with the maintainer's answers of 2026-12-25 (UTC), are in
+O14 to O29, with the maintainer's answers of 2026-12-25 (UTC), are in
 [the design of Release 4](improvement-loop-release-4.md#163-open-questions-of-revision-11). O18 to O20 are accepted as
 recommended, and Release 4 has its own design file. O24 and what to put off from "any repo" are open, for
 Release 4.3.

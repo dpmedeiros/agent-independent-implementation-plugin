@@ -266,8 +266,8 @@ which no longer happens, so its README must say that its new harness starts with
 
 ## Release 4.2: `improve ship` with any git remote
 
-This design replaces revision 11's plan. It follows the maintainer's direction of 2026-12-24 and O15, O16, O23, O25
-and O27.
+This design replaces revision 11's plan. It follows the maintainer's direction of 2026-12-24 and O15, O16, O23, O25,
+O27 and O29.
 
 ### Goal
 
@@ -284,68 +284,77 @@ H2 was retired after the first design review; its number stays unused.
 
 - **H1. Two paths.** As in 0.6.0, ship reads `git remote get-url origin`. It takes the GitHub path when that URL
   normalizes to `github.com/<owner>/<name>` and `gh auth token --hostname github.com`, asked once per ship with its
-  output discarded unread, exits 0: it reads `gh`'s stored login for the host's active account, offline. Otherwise
-  it takes the push path. An expired login stays on the GitHub path, where `gh pr list`, the first `gh` call, fails
-  before any push, as in 0.6.0; after `gh auth login` the next ship ships the fix.
+  output discarded unread, exits 0: `gh` has a stored login for the host's active account, read offline.
+  Otherwise it takes the push path. An expired login stays on the GitHub path, where `gh pr list`, the first `gh` call,
+  fails before any push, as in 0.6.0; after `gh auth login` the next ship ships the fix.
 - **H3. The push path** runs 0.6.0's steps up to the push, with H5 and H8, and puts `"push_only": true` in the pending
-  `published.json` entry. Then it records `done` with the new reason `pushed`, prints `pushed to origin; merge it
-  there` (on github.com: `pushed to origin; no gh login, so open the pull request there`; a later login opens none),
-  and cleans up as 0.6.0 does after a merge: the ref, then the entry, go only while the ref is at `imported_sha`;
-  otherwise both stay, the item waits as `commit-changed`, and ship reports `kept: commits after the pushed one`
-  (R1-11). `state.owns` lets a `pushed` item own a leftover ref at its head, as R1-31 does for `shipped`. No `gh` call,
-  no remote branch deleted, no local branch made (O25), no dismissal asked after the push.
+  `published.json` entry. A failed push keeps that entry, since it may have reached an origin, so the next ship pushes
+  the same commit (H4). After the push, ship records `done` with the new reason `pushed`, prints `pushed to origin;
+  merge it there` (on github.com: `pushed to origin; no gh login, so open the pull request there`; a later login opens
+  none) with H13's link, and cleans up as after a merge: the ref, then the entry, go only while the ref is at
+  `imported_sha`; otherwise both stay, the item waits as `commit-changed`, and ship reports `kept: commits after the
+  pushed one` (R1-11). `state.owns` lets a `pushed` item own a leftover ref at its head, as R1-31 does for `shipped`. No
+  `gh` call, remote branch deletion or local branch (O25), and no dismissal asked after the push.
 - **H4. Settling follows the path an entry records,** never the current one. An entry without `push_only` is settled
-  as in 0.6.0; without a `gh` login it fails with `failed: gh isn't signed in; run gh auth login, then improve ship`,
-  changing nothing. A `push_only` entry:
+  as in 0.6.0, and without a `gh` login fails with `failed: gh isn't signed in; run gh auth login, then improve ship`,
+  changing nothing. A `push_only` entry, in this order, after a fetch:
 
   | Entry | What ship does |
   | --- | --- |
-  | Not pending | Finishes as H3, with no network call |
-  | Pending, its item dismissed | Pushes nothing, drops the entry: `skipped: dismissed while it shipped; its branch may be on origin` |
-  | Pending, its commit missing | Drops the entry and ships the branch as ready, as 0.6.0 does |
-  | Pending | Scans the recorded commit again, pushes it again without force, and finishes as H3 |
+  | Not pending | Finishes as H3, with no further network call |
+  | Pending; item dismissed, or quarantine ref gone | Drops the entry, pushes nothing: `skipped: its branch may be on origin` |
+  | Pending; ref moved from `imported_sha`, or recorded commit missing | Drops the entry and ships the ref's tip as ready |
+  | Pending | Scans the recorded commit again and pushes it again without force; success finishes as H3 |
 
-  The second push changes nothing where the branch is at the commit, makes it where missing, also for several push
-  URLs, and is refused where another commit is there (`failed: git push failed`). So a stop before the flag is cleared
-  pushes again, and a later one finishes offline. A pushed entry never gets a pull request. A listing leaves a
-  `ready-to-ship` item with a `push_only` entry as it is.
-- **H5. Already on the default branch.** When the rebased branch differs from the base only in the manifests'
-  `version` values, ship pushes nothing and fails the branch, on both paths: `failed: no change is left on top of
-  <default>; to drop it, run improve dismiss <id>`. Nothing is recorded or deleted, so a fix reverted upstream isn't
-  lost; the cost is exit 1 on each ship until the user dismisses it. It catches a cherry-picked fix and the
-  version-only commit of one applied by hand, which 0.6.0 pushes and on GitHub merges.
+  That push changes nothing where the branch is at the commit, makes it where missing, also for several push URLs, and
+  is refused where another commit is there. So a push whose reply was lost, or that reached one of two URLs, completes.
+  One refused for good, by a server rule or a lack of permission, fails each ship until the user dismisses the item,
+  deletes the ref to let the problem start over, or points it at an amended commit, which then ships as ready; none of
+  this edits `published.json`. A pushed entry never gets a pull request. A load names no reason from a `push_only`
+  entry: a `ready-to-ship` item stays so, and an item rebuilt for its ref starts so.
+- **H5. Nothing left.** On both paths, ship pushes nothing and fails the branch with `failed: no change is left on top
+  of <default>; to drop it, run improve dismiss <id>` when the rebased branch, before ship's bump, equals the base, or
+  when the imported fix changed more than the manifests' `version` values and only those are left: a cherry-picked fix,
+  or one applied by hand without its bump, whose version-only commit 0.6.0 pushes and on GitHub merges. A fix that only
+  bumps the version, an allowed kind (O8), still ships. Nothing is recorded or deleted, so a fix reverted upstream isn't
+  lost; the cost is exit 1 on each ship until the user dismisses it.
 - **H6. The base** is `common.base_ref(checkout)`: the ref `git symbolic-ref --quiet refs/remotes/origin/HEAD` prints,
   if it is under `refs/remotes/origin/` and names a commit, or, when it prints nothing, `refs/remotes/origin/main` if
   that exists. Reviews and listings read it with R3-19's bounded reads, ship after its fetch. Without a base a repo is
-  unreadable, as without `origin/main` in 0.6.0, and ship prints `<repo>: can't tell the default branch; run git remote
-  set-head origin --auto` and exits 1. The name may hold `$`, `;`, quotes, `` ` `` or a leading `-`: git gets only the
+  unreadable, as without `origin/main` in 0.6.0; ship prints `<repo>: can't tell the default branch; run git remote
+  set-head origin --auto` and exits 1. The name may hold `$`, `;`, quotes, `` ` `` or a leading `-`, so git gets the
   full ref, `gh` gets `--base=<name>`, messages sanitize it, and no shell, printed command or prompt holds it. The
   marketplace keeps `main` (0.5.4's S-4).
-- **H7. The review clone** fetches `+refs/remotes/origin/*:refs/remotes/origin/*` and, when the base is another ref,
-  also `^refs/remotes/origin/main` and `+<base>:refs/remotes/origin/main`. It checks out its own `origin/main` as
-  before, so the prompt's `origin/main` is the checkout's base. Its steps run with `GIT_ALLOW_PROTOCOL=file`; one that
-  times out marks the checkout unreadable for the run.
+- **H7. The review clone** fetches `+refs/remotes/origin/*:refs/remotes/origin/*` but `refs/remotes/origin/main` and
+  `refs/remotes/origin/main/*` (negative refspecs), then, in a second fetch, `+<base>:refs/remotes/origin/main`, and
+  checks that out as before. So the prompt's `origin/main` is the base whatever its name, `main/x` included. The other
+  branches stay, since the prompt's `commits` may name commits only they hold. Clone steps run with
+  `GIT_ALLOW_PROTOCOL=file`.
 - **H8. Blocked before any checkout or push.** A pushed branch runs its host's CI with the project's secrets.
-  `privacy.CI_DIRECTORY` becomes `CI_PATHS`, matched at the repo root as `.github/` is. It holds each host's folder and
-  the default places where the CI of each host and of each service 8.7 names reads its configuration: `.github/`,
+  `privacy.CI_DIRECTORY` becomes `CI_PATHS`, matched at the repo root as `.github/` is: each host's folder, and the
+  default places where the CI of each host and of each service 8.7 names reads its configuration. That is `.github/`,
   `.gitea/`, `.forgejo/`, `.gitlab/`, `.gitlab-ci.yml`, `bitbucket-pipelines.yml`, `azure-pipelines.yml`,
   `azure-pipelines.yaml`\*, SourceHut's `.build.yml`, `.build.yaml`\* and `.builds/`, Codeberg's `.woodpecker.yml`,
   `.woodpecker.yaml` and `.woodpecker/`, `.circleci/`, `Jenkinsfile`, `.buildkite/`, and `buildkite.yml`, `.yaml` and
   `.json`\*, from memory of their documentation, \* the least sure. A change to `.lfsconfig` at the root or a
   `.gitattributes` at any depth is blocked too: it configures git, and the user makes such a change by hand. All give
-  `ci-config`, now `changes CI or git configuration`, on both paths: a GitHub fix with such a change is now blocked
-  where 0.6.0 opened its pull request, on purpose. `common.CHECK_RULES` rises to 3.
+  `ci-config`, now `changes CI or git configuration`, on both paths. `common.CHECK_RULES` rises to 3.
 - **H9. The marketplace check runs only when a branch of the run takes the GitHub path,** since only that path pins
-  (O23).
+  (O23). A GitHub entry without a login doesn't count: it fails before any pin (H4).
 - **H10. URLs.** No message of ship or the installer prints a remote's URL; they print `<owner>/<name>` or `origin`,
-  and cut each URL in git's own text to its host and path, since git hides a password but prints a query.
+  and cut each URL in git's own text to its host and path, without a user part, which can be a token, or a query.
   `common.normalize_repo_url` returns None for a URL it can't parse.
 - **H11. The installer** doesn't need `gh`. It accepts a repo or marketplace whose `git remote get-url origin` works,
   and refuses others with `not a git checkout with an origin: <paths>`. Discovery still matches by GitHub URL;
   `--repos` names a checkout on another host.
 - **H12. New calls.** `symbolic-ref` and `remote get-url` read local state. `gh auth token` writes to `/dev/null`, so
   no token is captured, logged or printed. The second push runs as ship's push: as the user, with `common.HARDENING`,
-  no tags and no submodules. The clone's fetch stays in the no-push environment.
+  no tags and no submodules. The clone's fetches stay in the no-push environment.
+- **H13. The host's link (O29).** After a push on the push path, ship adds to H3's line, sanitized, the first word of
+  git's `remote:` lines (the host's reply) that starts with `https://`, has no user part and has at most 1,000
+  characters, and nothing else of the reply. GitHub, GitLab, Bitbucket and Gitea list the link that opens a request
+  first, from memory. H10 doesn't cut its query, which GitLab's link needs: H10 keeps the user's configuration out of
+  messages, and this is the host's own text, built from the repository and branch names.
 
 **After the push** the item leaves the list unmerged; the user merges it and updates the marketplace (D4, D10, O23).
 
@@ -356,22 +365,24 @@ H2 was retired after the first design review; its number stays unused.
 | The fix's files and commits | The review agent | An unscanned push; a change to CI or git configuration; a version-only release (H5, H8) |
 | The default branch's name | The origin's owner; the user | The name in a shell, an option or the prompt; network in a review or listing (H6, H7) |
 | `origin`'s URLs and `gh`'s login | The user | A printed token; a pull request for a pushed entry; a GitHub-path entry ended without `gh` (H4, H10) |
+| The host's reply | The origin's owner | More of it printed than one checked link (H13) |
 | `published.json`, a stop | A crash, the user | Two commits pushed to one branch; a lost fix (H3, H4) |
 
 ### What the user sees
 
-Ship's new lines are H3's to H6's; `pushed` and `skipped` end as intended. Exit codes keep their meanings (2 now for a
-missing `git` or sandbox only). `improve show` gives `done: pushed to origin; merge it there`. Ship's help names H8's
-blocks and the default branch, and says that without a `gh` login or off GitHub ship stops at the push.
+Ship's new lines are H3's to H6's; `pushed`, with H13's link, and `skipped` end as intended. Exit codes keep their
+meanings (2 now for a missing `git` or sandbox only). `improve show` gives `done: pushed to origin; merge it there`.
+Ship's help names H8's blocks and the default branch, and says ship stops at the push without a `gh` login or off
+GitHub.
 
 ### Probes
 
-On git 2.43.0 with local bare repositories: `clone` sets `origin/HEAD`, `remote add` with `fetch` doesn't;
-`symbolic-ref --quiet` prints nothing for a missing or plain one; `$(id);a|b` and `-x` are valid ref names; H7's
-refspecs fail without the negative one; H4's second push behaves as stated, also with two push URLs; git's errors drop
-a URL's password, not its query. Offline, `gh` 2.89's `auth token --hostname github.com` exits 0 for a stored token or
-`GH_TOKEN`, 1 for none or another host's. An H5 prototype on 0.6.0's helpers works. Not probed: other hosts, git 2.32
-and 2.48, older `gh`, keyrings, macOS.
+On git 2.43.0 with local bare repositories, as the rules state: `origin/HEAD` after `clone`, `remote add` and `fetch`;
+`symbolic-ref --quiet`; ref names `$(id);a|b` and `-x`; H7's fetches for a base `trunk` beside `main/dev` and for
+`main/x`, which one fetch can't serve; H4's second push, also to two URLs; a URL's query in git's errors (the user part
+was dropped when tried); the padded `remote:` lines of a `--quiet` push, and none for a branch already there. Offline,
+`gh` 2.89's `auth token --hostname github.com` exits 0 for a stored token or `GH_TOKEN`, 1 otherwise. An H5 prototype on
+0.6.0's helpers works. Not probed: real hosts and replies, git 2.32 and 2.48, older `gh`, keyrings, macOS.
 
 ### What is removed
 
@@ -381,19 +392,19 @@ github.com rule; `common.BASE_REF` (the marketplace code keeps its own `refs/rem
 
 **Left out.** Merge detection, `--merged`, the revert check and the pin after a merge ship didn't make: O23. The
 amended bump: it served merge detection. `set-head --auto` at each ship and a name pattern: H7 keeps the name from the
-prompt. A push-URL check: the GitHub path keeps 0.6.0's choice (O15), and H4's second push needs none. A new end state
-for H5: it would lose a fix reverted upstream. Other hosts' credential names: ship pushes as the user. Discovery on
-other hosts, a marketplace off `main` and the CI list in the prompt: Release 4.3.
+prompt. A push-URL check: the GitHub path keeps 0.6.0's choice (O15), and H4 needs none. A new end state for H5: it
+would lose a fix reverted upstream. Other hosts' credential names: ship pushes as the user. Discovery on other hosts, a
+marketplace off `main` and the CI list in the prompt: Release 4.3.
 
 ### Files
 
 - `loop/`: `improve.py`, `common.py`, `checks.py`, `refs.py`, `listing.py`, `worker.py`, `privacy.py`, `state.py`,
   `shiplog.py`, `reconcile.py`, `install.py`, `cli.py`. Both manifests: 0.7.0. The main design's false sentences.
-- `docs/improvement-loop.md`: `gh` optional; ship's steps and outcomes; H5, H6 and H8; which addresses count as GitHub; the risks; Troubleshooting.
-  The repair section, for `published branch has no PR` and a refused second push, has the user compare `pushed_sha`
-  in `published.json` with the origin's branch, then either open the pull request on GitHub (`gh pr create --head
-  <branch> --base <default branch>`) and run `improve ship`, or merge or delete the branch on the host, remove the
-  entry while no ship runs, and delete the quarantine ref or dismiss the item.
+- `docs/improvement-loop.md`: `gh` optional; ship's steps and outcomes; H4's ways out; H5, H6, H8 and H13; which
+  addresses count as GitHub; the risks; Troubleshooting. The repair section, for `published branch has no PR` and a
+  refused second push, has the user compare `pushed_sha` in `published.json` with the origin's branch, then open the
+  pull request on GitHub (`gh pr create --head <branch> --base <default branch>`) and run `improve ship`, or merge or
+  delete the branch on the host, remove the entry while no ship runs, and delete the ref or dismiss the item.
 - Unchanged: `loop/prompt.md`, the setup skill, `README.md`, the evals.
 
 ### Acceptance
@@ -404,36 +415,40 @@ other hosts, a marketplace off `main` and the CI list in the prompt: Release 4.3
 | # | Case and observable result | Traces | Tests |
 | --- | --- | --- | --- |
 | R4-A18 | Another host, also with `gh` signed in: the tested commit is pushed; H3's line, exit 0; `done`/`pushed`; no ref, entry, local branch or `gh` call but `auth token`; the marketplace isn't fetched | H1, H3, H9 | New: any-remote `PushPathTests` |
-| R4-A19 | github.com without a login: as R4-A18, the github.com line; a later login opens nothing. An expired one: `pr list` fails, exit 1, nothing changed; signed in, the next ship ships it. Signed in: 0.6.0's tests pass, `--base=main` | H1, H3, O15 | `PushPathTests`; change: acceptance `ImproveShipHappyPathTests`, `ImproveShipLifecycleTests` |
-| R4-A20 | Another host with one `pushurl`, and with two: each gets the branch, also from H4's second push. Origin `https://[x/y`: no traceback | H3, H4, H10 | New: any-remote `ShipPathTests` |
+| R4-A19 | github.com without a login: as R4-A18 with the github.com line; a later login opens nothing. Expired: `pr list` fails, exit 1, nothing changed; signed in, the next ship ships it. Signed in: 0.6.0's tests pass, `--base=main` | H1, H3, O15 | `PushPathTests`; change: acceptance `ImproveShipHappyPathTests`, `ImproveShipLifecycleTests` |
+| R4-A20 | Another host with one `pushurl`, and with two: each gets the branch, also from H4's push. Origin `https://[x/y`: no traceback | H3, H4, H10 | New: any-remote `ShipPathTests` |
 | R4-A21 | A pull request open; without a login, H4's line, exit 1, no `gh pr` call; after a login, it settles. A pushed `push_only` entry gets no pull request once signed in | H4, O15 | `ShipPathTests` |
-| R4-A22 | Killed after the pending entry, the push, the flag, `done` or the ref's deletion: one branch at the commit, `done`, no ref or entry; no item added by a listing between. Pending with another commit there: `git push failed`, exit 1; dismissed: `skipped`, no push or entry; commit gone: shipped as ready | H3, H4, R1-31 | New: any-remote `PushRecoveryTests` |
-| R4-A23 | A cherry-picked fix, and one applied without its bump, on both paths: no commit or push; H5's line with the id, exit 1, item and ref unchanged, also next time. A changed `description` ships | H5 | New: any-remote `AlreadyOnDefaultTests` |
-| R4-A24 | `origin/HEAD` at `trunk` beside a stale `origin/main`: the clone's `origin/main` is trunk; ship rebases onto it, `--base=trunk`. None: `origin/main`. Dangling, `refs/heads/x`, no base: H6's line, exit 1. A default branch `$(id);a\|b` prints as it is, with no `uid=`. No network git in reviews or listings | H6, H7 | New: any-remote `DefaultBranchTests` |
+| R4-A22 | Killed after the pending entry, the push, the flag, `done` or the ref's deletion; a lost reply; one of two URLs failing: one more push of the same commit, then `done`, no ref or entry; no item added by a listing between. Pending with another commit there: exit 1, also next time, until a dismissal, a deleted or an amended ref | H3, H4, R1-31 | New: any-remote `PushRecoveryTests` |
+| R4-A23 | A cherry-picked fix, and one applied without its bump, on both paths: no commit or push; H5's line with the id, exit 1, item and ref unchanged, also next time. A fix that only bumps the version ships, and on GitHub merges; a changed `description` ships | H5, O8 | New: any-remote `AlreadyOnDefaultTests` |
+| R4-A24 | `origin/HEAD` at `trunk`, beside a stale `origin/main` and a `main/dev`, and at `main/x`: the clone's `origin/main` is the base; ship rebases onto it, `--base=<name>`. None: `origin/main`. Dangling, `refs/heads/x` or no base: H6's line, exit 1. A base `$(id);a\|b` prints as it is, no `uid=`. No network git in reviews or listings | H6, H7 | New: any-remote `DefaultBranchTests` |
 | R4-A25 | Each `CI_PATHS` entry, `.lfsconfig` and `a/.gitattributes` give `ci-config` before any worktree or push, on both paths; `Docs/.gitlab-ci.yml`, `sub/Jenkinsfile` don't. A check at `rules: 2` runs again | H8 | New: allowlist units `CiPathTests`; change: `CheckRulesTests`, `ImproveCiConfigurationTests` |
-| R4-A26 | Clone steps get `GIT_ALLOW_PROTOCOL=file`; a timeout marks the checkout unreadable | H7 | Change: review-git `CloneFromCheckoutTests`, `FailedCloneTests` |
+| R4-A26 | Clone steps get `GIT_ALLOW_PROTOCOL=file` | H7 | Change: review-git `CloneFromCheckoutTests` |
 | R4-A27 | No `gh`; origins on another host, `file://`, a path, scp form: installs, never naming `gh`; no origin: refused; a neighbor at `https://[x/y` doesn't stop discovery | H10, H11 | New: any-remote `InstallAnyRemoteTests`; change: `InstallTests` |
-| R4-A28 | Origin `...?private_token=SECRET`: no output holds `SECRET`, for a failed push or fetch or an unmatched marketplace entry | H10 | New: recovery `PrintedTextTests` case |
+| R4-A28 | Origins `https://SECRET@...` and `...?private_token=SECRET`: no output holds `SECRET`, for a failed push or fetch or an unmatched marketplace entry | H10 | New: recovery `PrintedTextTests` case |
 | R4-A29 | After #1's push, a session showing the problem starts a new item; the next one gets a fix | O17, O18, O23 | New: items `CountingTests` case |
 | R4-A30 | Ship's help has the new steps; `missing required tools` names only `git` | H3, H11 | Change: `ShipHelpTests`, `ImproveShipPreflightTests` |
 | R4-A31 | The ref moved after its import: after the push, ref and entry kept, `commit-changed`, the `kept` line, exit 1; with the ref deleted, the next ship finishes | H3, R1-11 | `PushPathTests` |
+| R4-A32 | A reply with padded `remote:` lines, two links and a control character: H3's line, the first link sanitized, nothing more. An `http://` link, a user part, over 1,000 characters, or a branch already there: the plain line | H13, O29 | `PushPathTests` |
 
-**Not covered by tests:** real hosts and CI; real `gh` with a keyring, an old version or several accounts; git 2.32
-and 2.48 or later, whose fetch may create `origin/HEAD`; macOS.
+**Not covered by tests:** real hosts, their CI and replies; real `gh` with a keyring, an old version or several
+accounts; git 2.32, and git 2.48 or later, whose fetch may create `origin/HEAD`; macOS.
 
 ### Risks
 
 - **No `gh` login** on github.com, or one `gh` can't read (a locked keyring, a `gh` without `auth token`), means the
   push path (O27).
-- **A repeat after a push:** until the merge, a session that shows the problem starts a new item, and the one after
-  may prepare a second fix (O17, O18).
+- **A repeat after a push:** until the merge, a session that shows the problem starts a new item, and the next may
+  prepare a second fix (O17, O18).
+- **Two fixes to one plugin** in one push-path ship get the same version.
+- **A GitHub entry that can't settle**, its origin off GitHub or its login gone for good, fails each ship until the
+  guide's repair section is followed.
 - **A stale `origin/HEAD`** after a rename on the remote keeps the old base until the user runs `set-head`.
-- **A merge before recovery:** after a stop between the push and clearing the flag, a branch the user merged and
-  deleted meanwhile is pushed again.
+- **A merge before recovery:** after a push that didn't clear its flag, a branch merged and deleted meanwhile comes
+  back.
 - **CI not covered:** other paths, services outside H8's rule such as Drone's `.drone.yml` and Travis's `.travis.yml`,
   CI that includes ordinary files, and test code ([12](improvement-loop-redesign.md#12-security)).
 - **A `pushurl`** to a repository without the base gets base commits the scan doesn't read, as in 0.6.0. A URL's path
-  is printed, a token there too.
+  is printed, a token there too. H13's link is the origin owner's text.
 - **GitHub not recognized:** an SSH host alias, `ssh.github.com`, GitHub Enterprise and `github.com:<owner>/<name>` take
   the push path, so no pull request is opened. The guide says to use a plain github.com address to get one.
 - **A pushed branch reveals** its diff, messages, identities, times and name, for good, as on GitHub in 0.6.0.
@@ -504,11 +519,10 @@ Plan only; the maintainer asked for it on 2026-12-25 (O28). It gets its own desi
   which the privacy scan must cover; what H4's second push does when the merge request exists.
 - **Verify first**, on a real GitLab project: the option's behavior, from memory so far, and what the push prints.
 - **Left out.** `glab`, merging on GitLab, and the marketplace step after a merge there.
-- **Consider here, for every host.** After a push, many hosts answer with a link that opens a merge or pull request. If
-  ship showed that answer, sanitized, the user would have the link on any host, with no account or tool of that host.
 - **Bitbucket, later and without a release number.** The maintainer is open to it but has no account to test with.
-  Bitbucket already gets pushed branches from Release 4.2. From memory, it has no push option that opens a pull request,
-  so that would need its API and a token. It waits until someone can test it on a real repository.
+  Bitbucket already gets pushed branches, and the link its reply gives (H13, O29), from Release 4.2. From memory, it has
+  no push option that opens a pull request, so that would need its API and a token. It waits until someone can test it
+  on a real repository.
 
 ## Splitting Release 4
 
@@ -544,6 +558,7 @@ The maintainer answered these on 2026-12-25 (UTC). O18 to O20 and the design fil
 | O26 | Decided by the maintainer on 2026-12-25: how does the user apply a fix to a skill folder without git? Either way: `improve apply <id>` applies it and keeps a temporary backup, or a command writes the fix as a patch file and the user applies it | The loop changes such a folder only when the user runs `improve apply`. The maintainer accepted these details for Release 4.3: `improve show <id> --patch` prints the patch, for example into `fix.patch`; the backup is kept for 14 days, as run logs are, and `apply` prints where it is; `improve apply <id> --undo` restores it while it exists, and refuses if the folder has changed since `apply`; `apply` changes nothing when the folder has changed since the review, and says which files differ; and when the user applied the patch by hand, the loop finds that the folder matches the fix and marks the item done |
 | O27 | Decided by the maintainer on 2026-12-25: on github.com, is `gh` without a login the same as no `gh`? Yes | Ship pushes the branch and the item is finished. A later login opens no pull request for it. An expired login is not this case: ship fails before the push and keeps the item (H1) |
 | O28 | Decided by the maintainer on 2026-12-25: should ship open merge requests on GitLab? Yes, with GitLab's push option, after Release 4.3 | [Release 4.4](#release-44-merge-requests-on-gitlab). `glab` isn't used |
+| O29 | Decided by the maintainer on 2026-12-25: "show the pull request link after every push" | After a push that opens no pull request, ship prints the link the host's reply gives ([Release 4.2](#release-42-improve-ship-with-any-git-remote), H13). On the GitHub path it already prints the pull request's URL |
 | Design file | Release 4 gets its own design file, this one, because the main design is too long | The main design points here |
 
 For Release 4, once independent reviews and the full test suite pass, the coordinating session may merge this
