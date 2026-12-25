@@ -152,7 +152,7 @@ def import_step(directory: Path, deadline: float, common_dir: Path, *arguments: 
 def import_steps(base: str, clone: Path, suffix: str) -> list[tuple[str, ...]]:
     """Return the arguments of the import's first three git commands: make the bare repository, tell it what the
     checkout has, and fetch the branch."""
-    fetch = ("-c", "fetch.fsckObjects=false", "-c", "transfer.fsckObjects=false", *common.NO_BUNDLE_URI,
+    fetch = ("-c", "fetch.fsckObjects=false", "-c", "transfer.fsckObjects=false",
              "-c", "core.alternateRefsCommand=true", "-c", "fetch.unpackLimit=1", "fetch", "--quiet", "--no-tags",
              "--no-recurse-submodules", "--no-auto-maintenance", str(clone),
              f"+refs/heads/{common.LOOP_BRANCH_PREFIX}{suffix}:refs/import")

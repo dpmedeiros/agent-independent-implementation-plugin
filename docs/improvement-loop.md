@@ -533,7 +533,7 @@ Publishes every prepared fix that you haven't dismissed. It doesn't ask which, s
 1. `git` and `gh` are on `PATH` (exit 2 if not).
 2. The test sandbox can run the test interpreter and `git` (exit 2 if not). On Linux, an interpreter or `git` installed in a directory the sandbox hides, such as your home, stops ship here.
 3. No review or other ship is running (exit 3, with [the lock text](#improve-review) that says what runs, since when and who started it). Ship holds the run lock while it runs, so a review never imports a branch halfway through a ship. When the holder is a short sweep, ship waits up to five seconds for it instead.
-4. The marketplace checkout is on `main`, has no uncommitted or unpushed changes and holds a readable `marketplace.json` (exit 1 with `cannot ship: ...`).
+4. The marketplace checkout is the root of a git checkout, is on `main`, has no uncommitted or unpushed changes and holds a readable `marketplace.json` (exit 1 with `cannot ship: ...`).
 5. `published.json` parses (exit 1 with `cannot ship: ...`). Ship would otherwise write it from nothing and lose the record of what it pushed.
 
 **Then it sweeps dismissed fixes, and settles pushed branches**, so an earlier merge is bumped before a newer one (see [Running ship again](#running-ship-again)), **and handles each ready branch in order:**
@@ -977,7 +977,7 @@ Every git command that the loop runs has repo hooks and fsmonitor turned off. Ev
 | `N repo(s) skipped — see ...` | `logs/worker.log` says why: no readable origin, git identity not set in the repo, or a failed clone. |
 | `A review started at ... is running. Try again when it ends; run improve to see it.`, exit 3 (`improve review` and `improve ship`) | A review, ship or sweep holds the run lock. Wait for it. With `A process started by the agent may still hold the lock.` or `A process started by an earlier run still holds the run lock.`, a process the review started is still running: find it and stop it. |
 | `cannot run branch tests in a sandbox: ...`, exit 2 | The sandbox can't run the interpreter or `git`. Install them where the sandbox can see them; on Linux, not in your home. |
-| `cannot ship: the marketplace checkout ... is not on branch main`, `has uncommitted changes`, or `has unpushed commits` | Put the marketplace checkout on a clean `main` that matches the origin. |
+| `cannot ship: the marketplace checkout ... is not on branch main`, `has uncommitted changes`, `has unpushed commits`, or `is not the root of a git checkout` | Put the marketplace checkout on a clean `main` that matches the origin. For the last, set `marketplace` to the checkout's root. |
 | `failed: ... tests failed ...` | The branch's tests fail in the sandbox. Fix the branch, or discard it. |
 | `failed: ... rebase onto origin/main failed ...` | The branch conflicts with `origin/main` in more than the manifests. Ship aborted the rebase. Discard the branch; a later review can try again. |
 | `failed: ... git push failed` | The origin refused the push, for example because a same-named branch exists. |

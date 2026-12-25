@@ -17,8 +17,8 @@ cleanup, and a closed one's quarantine ref is deleted. The pin is a commit on th
 git objects without a working tree; the marketplace checkout then only moves forward. Nothing here reads or runs git in
 a review's run directory.
 
-Every git command runs with repo hooks and fsmonitor disabled (common.HARDENING), and diffs and logs use no external
-diff.
+Every git command runs with repo hooks, fsmonitor and bundle downloads disabled (common.HARDENING), and diffs and logs
+use no external diff.
 """
 
 import sys
@@ -231,6 +231,8 @@ def marketplace_problem(config: dict) -> str | None:
     path = Path(value)
     if not path.is_dir():
         return f"the marketplace checkout {path} does not exist"
+    if not common.is_checkout(path):
+        return f"the marketplace checkout {path} is not the root of a git checkout"
     if common.git_output(path, "symbolic-ref", "--quiet", "--short", "HEAD") != "main":
         return f"the marketplace checkout {path} is not on branch main"
     status = common.git(path, "status", "--porcelain")
@@ -242,7 +244,7 @@ def marketplace_problem(config: dict) -> str | None:
 
 
 def unpushed_commits_problem(path: Path) -> str | None:
-    fetched = common.git(path, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin")
+    fetched = common.git(path, "fetch", "--quiet", "--no-recurse-submodules", "origin")
     if fetched.returncode != 0:
         return f"git fetch origin failed in {path}: {fetched.stderr.strip()}"
     ahead = common.git_output(path, "rev-list", "--count", "refs/remotes/origin/main..refs/heads/main")
@@ -591,7 +593,7 @@ def run_test_command(wrapped: list[str], command: list[str], checkout: Path, env
 def prepare_branch(repo: Path, quarantined: str) -> str:
     """Rebase the quarantined commit, settle its version, check the manifests and run the tests. Return the prepared
     commit, read before the tests run, so a commit they make is never pushed."""
-    run_step(repo, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin",
+    run_step(repo, "fetch", "--quiet", "--no-recurse-submodules", "origin",
              failure="git fetch origin failed")
     with ship_worktree(repo, quarantined) as run:
         rebase_onto_origin_main(run.worktree)
@@ -711,7 +713,7 @@ def ship_to_marketplace(marketplace: Path, repo: Path, sha: str) -> str:
 
     The pin is made without a working tree, so a failure changes nothing of the user's.
     """
-    run_step(marketplace, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin",
+    run_step(marketplace, "fetch", "--quiet", "--no-recurse-submodules", "origin",
              failure="marketplace git fetch failed")
     # Read once: the catalog and the pin's parent are of one commit, whatever moves the ref meanwhile.
     base = object_id(marketplace, "rev-parse", "--verify", f"{common.BASE_REF}^{{commit}}",
@@ -733,7 +735,7 @@ def pin_entries(marketplace: Path, base: str, repo: Path, sha: str) -> str:
     if not entries:
         return f"no marketplace entry matches {repo_url}; marketplace not bumped"
 
-    run_step(repo, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin",
+    run_step(repo, "fetch", "--quiet", "--no-recurse-submodules", "origin",
              failure="git fetch origin failed")
     forward, included = split_by_ancestry(repo, entries, sha)
     notes = [f"marketplace already includes {sha[:12]} ({entry.get('name')})" for entry in included]
@@ -768,7 +770,7 @@ def catalog_at(checkout: Path, commit: str) -> tuple[str, tuple[dict, dict]]:
 
 def tree_entries(checkout: Path, tree: str) -> dict[bytes, list[bytes]]:
     """Return {name: [mode, type, object id]} for the entries of a tree, in git's order, names as git stores them."""
-    listing = read_git(checkout, "ls-tree", "-z", "--full-tree", tree, failure="could not list the marketplace's tree")
+    listing = read_git(checkout, "ls-tree", "-z", tree, failure="could not list the marketplace's tree")
     pairs = (entry.split(b"\t", 1) for entry in listing.split(b"\0") if entry)
     return {name: details.split(b" ") for details, name in pairs}
 
@@ -795,8 +797,10 @@ def publish_marketplace(checkout: Path, base: str, trees: tuple[dict, dict], tex
     """Commit the new marketplace.json text on top of `base` and push the commit to main.
 
     Only unreferenced objects are written in the checkout. Git runs there, so that its identity and signing settings
-    apply; some may hold only on main, so nothing is pushed unless main is still checked out after the commit.
+    apply; some may hold only on main, so main must be checked out before them and again before the push, which a
+    signing program can delay. The push is refused unless origin's main is still `base`.
     """
+    require_on_main(checkout)
     root, folder = trees
     folder_name, file_name = (os.fsencode(part) for part in MARKETPLACE_FILE.parts)
     blob = object_id(checkout, "hash-object", "-w", "--stdin", stdin=text.encode("utf-8"),
@@ -805,11 +809,17 @@ def publish_marketplace(checkout: Path, base: str, trees: tuple[dict, dict], tex
     commit = object_id(checkout, "commit-tree", *signing_options(checkout), "-p", base, "-m", message, tree,
                        failure="marketplace commit failed")
 
+    require_on_main(checkout)
+    run_step(checkout, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no",
+             f"--force-with-lease=refs/heads/main:{base}", "origin", f"{commit}:refs/heads/main",
+             failure="marketplace push failed")
+
+
+def require_on_main(checkout: Path) -> None:
+    """Raise ShipFailure with off_main_note's words unless the checkout has main checked out."""
     off_main = off_main_note(checkout)
     if off_main:
         raise ShipFailure(off_main)
-    run_step(checkout, "push", "--quiet", "--no-follow-tags", "--recurse-submodules=no", "origin",
-             f"{commit}:refs/heads/main", failure="marketplace push failed")
 
 
 def signing_options(checkout: Path) -> tuple[str, ...]:
@@ -1006,7 +1016,7 @@ def ship_published_without_pr(repo: Path, branch: str, marketplace: Path) -> Out
     """
     entry = published_entry(repo, branch)
     pushed = entry.get("pushed_sha")
-    run_step(repo, *common.NO_BUNDLE_URI, "fetch", "--quiet", "--no-recurse-submodules", "origin",
+    run_step(repo, "fetch", "--quiet", "--no-recurse-submodules", "origin",
              failure="git fetch origin failed")
     on_origin = origin_branch_sha(repo, branch)
     if entry.get("pending") and on_origin is None:

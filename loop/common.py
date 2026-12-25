@@ -47,8 +47,9 @@ HOOK_EVENTS = (
     "post-rewrite", "sendemail-validate", "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist",
     "p4-post-changelist", "p4-pre-submit", "post-index-change",
 )
-# Run every git command with repo hooks and fsmonitor off, so a repo's configuration can't run a program.
-HARDENING = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+# Run every git command with repo hooks and fsmonitor off, so a repo's configuration can't run a program, and with no
+# bundle URI, so none downloads one, a partial clone's on-demand fetch included (R3-16).
+HARDENING = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "fetch.bundleURI=",
              *(part for event in HOOK_EVENTS for part in ("-c", f"hook.{event}.enabled=false")))
 # A no-push environment's git configuration: no credential helper or extra header, no signing, and every push URL
 # rewritten to a scheme git can't reach. An empty credential.helper resets the list the global configuration builds.
@@ -112,8 +113,6 @@ BOUNDED_ENVIRONMENT = {
 MIB = 1024 * 1024
 OUTPUT_LIMIT, MEMORY_LIMIT = 64 * MIB, 1024 * MIB
 SCAN_TIMEOUT_VARIABLE, DEFAULT_SCAN_SECONDS = "IMPROVEMENT_LOOP_SCAN_TIMEOUT", 20
-# R3-16: no fetch or pull downloads a bundle URI, and none reaches a submodule's remote.
-NO_BUNDLE_URI = ("-c", "fetch.bundleURI=")
 LOG_ROTATION_BYTES = 1024 * 1024
 RUN_LOG_DAYS = 14
 # What json.loads raises for text that doesn't parse: a very deep nesting raises RecursionError, not ValueError, and a
@@ -203,6 +202,11 @@ def normalize_repo_url(url: str) -> str | None:
 def is_safe_session_id(value: object) -> bool:
     """Tell whether a session id can be used as a file name."""
     return isinstance(value, str) and len(value) <= 200 and bool(SAFE_SESSION_ID.fullmatch(value))
+
+
+def is_checkout(path: Path) -> bool:
+    """Tell whether a folder is the root of a git checkout: it has its own .git, a directory or a file."""
+    return (path / ".git").exists()
 
 
 def git_raw(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = True,
