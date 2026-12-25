@@ -3860,6 +3860,10 @@ reviewed again. The release note says so.
 0.5.3 it could drop their worktree entries, discard or publish edits in the marketplace checkout, and replace or delete
 a branch of theirs. From 0.5.4 it builds everything in its own worktrees, so there is nothing to roll back.
 
+On 2026-12-25 (UTC) the maintainer asked for this fix before Release 4, and agreed that ship leaves every local branch
+alone, also after a merge or close. An independent design review passed. That real `gh` opens the pull request with no
+local branch isn't tested yet.
+
 - **S-1. Ship makes, moves and deletes no local branch.** It prepares each fix in a detached worktree of the quarantine
   ref, reads the prepared commit's id before the tests run, then scans that commit, records it as `pushed_sha` and
   pushes it as `<commit>:refs/heads/<branch>`, without `-u`. A local branch of that name counts as the user's, whoever

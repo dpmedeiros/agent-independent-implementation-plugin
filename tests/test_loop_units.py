@@ -2189,7 +2189,7 @@ class ReplacedSandboxDirectoryTests(unittest.TestCase):
         self.addCleanup(subprocess.run, ["chmod", "-R", "u+rwX", str(self.root)], check=True)
 
         # When
-        with load("improve").ship_worktree(repo, "main", detach=True) as run:
+        with load("improve").ship_worktree(repo, "main") as run:
             inner = run.worktree / "inner"
             inner.mkdir()
             (inner / "directory").symlink_to(self.outside, target_is_directory=True)
@@ -2253,22 +2253,24 @@ class ReplacedSandboxDirectoryTests(unittest.TestCase):
         git(repo, "init", "-q", "-b", "main")
         commit_all(repo, "base")
         improve, common = load("improve"), load("common")
-        real_git, removals = common.git, []
+        real_git, tested, named = common.git, [], []
 
         def replace_then_git(checkout, *arguments, **options):
-            if arguments[:2] == ("worktree", "remove"):
-                removals.append(arguments)
-                self.replace_with_link(Path(arguments[-1]))
+            command = " ".join(str(part) for part in (checkout, *arguments))
+            if any(str(base) in command and os.path.lexists(base) for base in tested):
+                named.append(arguments)
+                self.replace_with_link(tested[0] / "worktree")
             return real_git(checkout, *arguments, **options)
 
         # When
         with mock.patch.object(common, "git", replace_then_git):
-            with improve.ship_worktree(repo, "main", detach=True) as run:
+            with improve.ship_worktree(repo, "main") as run:
                 shutil.copy(run.worktree / ".git", self.outside / ".git")
+                tested.append(run.worktree.parent)
 
         # Then
         self.assertEqual(sorted(path.name for path in self.outside.iterdir()), [".git", "keep.txt"])
-        self.assertEqual(removals, [], "git was run on the test directories")
+        self.assertEqual(named, [], "git named the run directory while the tests could still change it")
         self.assertFalse(run.worktree.parent.exists())
         listed = common.git(repo, "worktree", "list", "--porcelain").stdout
         self.assertEqual(listed.count("worktree "), 1, listed)

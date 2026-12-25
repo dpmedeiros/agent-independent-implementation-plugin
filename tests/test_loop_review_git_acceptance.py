@@ -804,16 +804,16 @@ class ShipFlagsTests(ImproveTestCase):
                 self.assertNotIn("refs/bundles/", fixtures.local_refs(sandbox, checkout))
                 self.assertFalse(fixtures.has_commit(sandbox, checkout / fixtures.SUBMODULE_PATH, moved))
 
-        # And every fetch, pull and push passed the flags.
+        # And every fetch and push passed the flags, and nothing was pulled or cloned.
         seen = set()
         for argv in (call["argv"] for call in read_json_lines(log)):
             name = subcommand(argv)
-            if name in ("fetch", "pull", "push"):
+            if name in ("fetch", "push", "pull", "clone"):
                 seen.add(name)
                 self.assertIn("--recurse-submodules=no" if name == "push" else "--no-recurse-submodules", argv)
-            if name in ("fetch", "pull"):
+            if name == "fetch":
                 self.assertIn(("-c", "fetch.bundleURI="), list(zip(argv, argv[1:])))
-        self.assertEqual(seen, {"fetch", "pull", "push"})
+        self.assertEqual(seen, {"fetch", "push"})
 
 
 if __name__ == "__main__":

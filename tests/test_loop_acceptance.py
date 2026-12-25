@@ -2433,7 +2433,7 @@ class ImproveTestCase(LoopCommandTestCase):
             self.assertEqual(fixtures.quarantine_sha(sandbox, PLUGIN, branch), sha)
 
     def assertCleanedUp(self, sandbox=None, branch=BRANCH):
-        """A50 cleanup: the user-repo branch, its quarantine ref and its published.json entry are gone."""
+        """The quarantine ref and the published.json entry are gone, and ship left no local branch in the user repo."""
         sandbox = sandbox or self.sandbox
         user_repo = sandbox.root / "work" / PLUGIN
         self.assertIsNone(fixtures.branch_sha(sandbox, user_repo, branch))
@@ -3238,9 +3238,12 @@ class ImproveShipHappyPathTests(ImproveTestCase):
         calls = sandbox.gh_calls()
         create = calls_named(calls, "pr create")
         self.assertEqual(len(create), 1)
+        arguments = without_repo_flag(create[0]["argv"])
+        self.assertEqual(arguments[:2], ["pr", "create"])
+        self.assertNotIn("--fill", arguments)
         self.assertEqual(
-            sorted(without_repo_flag(create[0]["argv"])),
-            sorted(["pr", "create", "--fill", "--base", "main", "--head", BRANCH]),
+            sorted(zip(arguments[2::2], arguments[3::2], strict=True)),
+            [("--base", "main"), ("--body", ""), ("--head", BRANCH), ("--title", "Improve the guidance")],
         )
         self.assertTrue(create[0]["head_on_origin"], "the branch was not pushed before the PR was created")
         merge = calls_named(calls, "pr merge")
@@ -3260,7 +3263,7 @@ class ImproveShipHappyPathTests(ImproveTestCase):
         self.assertEqual(fixtures.origin_file(sandbox, PLUGIN, "UPSTREAM.md"), "upstream")
         self.assertIn("First line, improved.", fixtures.origin_file(sandbox, PLUGIN, fixtures.GUIDE_PATH))
 
-        # And the marketplace entry matched by URL carries the merge commit, committed on top of the pulled main.
+        # And the marketplace entry matched by URL carries the merge commit, committed on top of origin's main.
         merge_commit = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
         document_before["plugins"][0]["source"]["sha"] = merge_commit
         marketplace_bare = str(fixtures.bare_path(sandbox, fixtures.MARKETPLACE_NAME))
@@ -3270,9 +3273,10 @@ class ImproveShipHappyPathTests(ImproveTestCase):
                                       "main"), f"Ship {PLUGIN} 1.2.4")
         self.assertEqual(fixtures.origin_ref(sandbox, fixtures.MARKETPLACE_NAME, "main^"), upstream_marketplace)
 
-        # And the branch, its quarantine ref, the temporary ship worktree and the published entry are gone.
+        # And no local branch, quarantine ref, published entry or temporary worktree is left.
         self.assertCleanedUp()
-        self.assertEqual(fixtures.worktree_paths(sandbox, self.repo), [self.repo.resolve()])
+        for checkout in (self.repo, self.marketplace):
+            self.assertEqual(fixtures.worktree_paths(sandbox, checkout), [checkout.resolve()])
 
     def test_given_two_marketplace_entries_for_the_repo_when_shipped_then_both_get_the_merge_commit(self):
         # Given
@@ -3348,7 +3352,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
     def published_and_merged(self):
         """Publish the branch and squash it onto origin main by hand, as an earlier ship would have."""
         head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-        tree = fixtures.git(self.sandbox, self.repo, "rev-parse", f"{BRANCH}^{{tree}}")
+        tree = fixtures.git(self.sandbox, self.repo, "rev-parse", f"{head}^{{tree}}")
         bare = str(fixtures.bare_path(self.sandbox, PLUGIN))
         commit = fixtures.git(self.sandbox, self.sandbox.root, "--git-dir", bare, "commit-tree", tree, "-p", "main",
                               "-m", "Squash")
@@ -3445,7 +3449,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         self.assertEqual(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH), later)
         self.assertEqual(self.marketplace_shas()[0], merge_commit)
 
-    def test_given_a_published_branch_whose_pr_closed_when_shipped_then_its_local_refs_go_and_the_origin_stays(self):
+    def test_given_a_published_branch_whose_pr_closed_when_shipped_then_the_quarantine_ref_goes_and_origin_stays(self):
         # Given
         fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
@@ -3455,13 +3459,39 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         # When
         result = self.improve("ship")
 
-        # Then (A58) the imported branch and the quarantine ref are deleted; the origin branch is left alone.
+        # Then (A58) the quarantine ref is deleted; the origin branch is left alone.
         self.assertSucceeded(result)
-        self.assertIn("closed without merge", result.stdout + result.stderr)
+        self.assertIn("closed without merge; deleted its quarantine ref; the origin branch is kept",
+                      result.stdout + result.stderr)
         self.assertNothingPushedOrCreated(branch_on_origin=head)
-        self.assertIsNone(fixtures.branch_sha(self.sandbox, self.repo, BRANCH))
-        self.assertIsNone(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH))
+        self.assertCleanedUp()
         self.assertEqual(self.marketplace_main(), marketplace_main)
+
+    def test_given_local_branches_that_an_older_ship_made_when_their_prs_ended_then_only_those_branches_stay(self):
+        # Given 0.5.3 left a local branch for each fix it pushed; one's PR merged and the other's closed.
+        sandbox, closed = self.sandbox, loop_branch(PLUGIN, 30)
+        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
+        fixtures.create_branch(sandbox, self.clone, closed, {"docs/notes.md": "# Notes\n\nClearer.\n"})
+        merged_head, merge_commit = self.published_and_merged()
+        closed_head = fixtures.publish_branch(sandbox, self.repo, closed)
+        sandbox.seed_pr(BRANCH, "MERGED", merge_commit, head_oid=merged_head)
+        sandbox.seed_pr(closed, "CLOSED", head_oid=closed_head)
+        heads = {BRANCH: merged_head, closed: closed_head}
+        for branch, head in heads.items():
+            fixtures.git(sandbox, self.repo, "update-ref", f"refs/heads/{branch}", head)
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual({branch: fixtures.branch_sha(sandbox, self.repo, branch) for branch in heads}, heads)
+        self.assertEqual({branch: fixtures.quarantine_sha(sandbox, PLUGIN, branch) for branch in heads},
+                         {BRANCH: None, closed: None})
+        self.assertEqual(fixtures.read_published(sandbox), {})
+        self.assertEqual({branch: fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{branch}") for branch in heads},
+                         {BRANCH: None, closed: closed_head})
+        self.assertEqual(self.marketplace_shas()[0], merge_commit)
 
     def test_given_a_pushed_branch_without_a_pr_when_shipped_then_its_pr_is_created_and_merged(self):
         # Given an earlier ship pushed and recorded the branch, then stopped before `gh pr create`.
@@ -3948,7 +3978,7 @@ def marker_script(path, markers, name):
 class ImproveShipHardeningTests(ImproveTestCase):
     """What ship must not let repo configuration or the GitHub side do, and what it runs afterwards."""
 
-    def test_given_a_ready_branch_when_shipped_then_it_is_pushed_with_an_explicit_refspec(self):
+    def test_given_a_ready_branch_when_shipped_then_its_commit_is_pushed_by_id_without_tracking(self):
         # Given
         fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         logging, log = install_git_call_logger(self.sandbox)
@@ -3958,7 +3988,8 @@ class ImproveShipHardeningTests(ImproveTestCase):
 
         # Then
         self.assertSucceeded(result)
-        refspec = f"refs/heads/{BRANCH}:refs/heads/{BRANCH}"
+        (pull_request,) = self.sandbox.prs()
+        refspec = f"{pull_request['headRefOid']}:refs/heads/{BRANCH}"
         pushes = [call["argv"] for call in git_calls_naming(log, "push") if BRANCH in " ".join(call["argv"])]
         self.assertTrue(pushes, "no git push named the branch")
         deletions = [argv for argv in pushes
@@ -3968,7 +3999,7 @@ class ImproveShipHardeningTests(ImproveTestCase):
         push = branch_pushes[0]
         self.assertIn(refspec, push)
         self.assertIn("--no-follow-tags", push)
-        self.assertTrue({"-u", "--set-upstream"} & set(push), push)
+        self.assertFalse({"-u", "--set-upstream"} & set(push), push)
         self.assertIn("origin", push)
 
     def test_given_hooks_and_helpers_planted_in_the_repos_when_shipped_then_none_of_them_runs(self):
@@ -5034,8 +5065,9 @@ Guide: {guide}
 """
 SHIP_HELP_MANUAL_MERGES = re.compile(r"(?ms)^Changes you merge yourself:\n.*?\n\n")
 # SHA-256 of `improve ship --help` without its section on manual merges, which says since Release 1.1 that only fixes of
-# the allowed kinds merge by themselves. The rest is 0.2.81's text, but for exit code 3's line, which is Release 3's.
-SHIP_HELP_DIGEST = "684e418b9d0a178541b148a07896d3035f30a87445773614f49325633afc7d13"
+# the allowed kinds merge by themselves. The rest is 0.2.81's text, but for exit code 3's line, which is Release 3's,
+# and the end of step 6, which since 0.5.4 names only the branch on origin.
+SHIP_HELP_DIGEST = "ec03e380f846e143e9866cd863467a657b244fc9c5128eb4b369d2c511e5cbe5"
 
 
 class ImproveHelpTests(ImproveTestCase):

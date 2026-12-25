@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 import resource
+import shlex
 import shutil
 import subprocess
 import sys
@@ -18,10 +19,10 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import REAL_GIT, install_git_call_logger, read_json_lines  # noqa: E402
+from loop_sandbox import REAL_GIT, read_json_lines, write_executable  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
-    BRANCH, IMPROVE, INSTALL, PLATFORM_FAKE, PLUGIN, InstallTestCase, git_calls_naming, is_test_run,
-    jira_style_key, loop_branch,
+    BRANCH, IMPROVE, INSTALL, PLATFORM_FAKE, PLUGIN, InstallTestCase, is_test_run, jira_style_key,
+    loop_branch,
 )
 from test_loop_items_acceptance import AGENT_CHANGE, S1, S2, SKILL_CHANGE, commit, finding  # noqa: E402
 from test_loop_recovery_acceptance import CLEAN, RecoveryTestCase  # noqa: E402
@@ -1082,8 +1083,23 @@ class MergedRootCommitTests(ManualMergeTestCase):
         self.assertEqual(merges.split(), [])
 
 
+# Runs git after logging its command, with the run directories that it names, in which tests have run and which still
+# exist. The branch's own test writes the list of the run directories it ran in.
+WATCHING_GIT = """
+import json, os, sys
+tested, log, git, *arguments = sys.argv[1:]
+runs = open(tested, encoding="utf-8").read().splitlines() if os.path.exists(tested) else []
+command = " ".join([os.getcwd(), *arguments])
+entry = {"command": command, "after_tests": [run for run in runs if run in command and os.path.lexists(run)]}
+with open(log, "a", encoding="utf-8") as calls:
+    calls.write(json.dumps(entry) + "\\n")
+os.execv(git, ["git", *arguments])
+"""
+
+
 class ProtectedTestAreaTests(HostileInputTestCase):
-    """R1-67: whatever the tests leave in the worktree, ship frees the branch and its worktree entry."""
+    """R1-67: whatever the tests leave in the worktree, ship drops its worktree entry, and once they ran, git never gets
+    a path in their run directory while that directory exists."""
 
     READ_ONLY = "os.chmod('.', 0o555)"
     # Goes down one directory at a time, holding one open, because the whole path would be too long to name.
@@ -1098,7 +1114,11 @@ class ProtectedTestAreaTests(HostileInputTestCase):
     def setUp(self):
         super().setUp()
         self.addCleanup(self.remove_test_area)
-        self.git_log, self.log = install_git_call_logger(self.sandbox)
+        self.tested, self.log = self.sandbox.root / "tested-runs", self.sandbox.root / "watched-git.jsonl"
+        watcher = self.sandbox.root / "watching_git.py"
+        watcher.write_text(WATCHING_GIT, encoding="utf-8")
+        command = shlex.join([sys.executable, str(watcher), str(self.tested), str(self.log), REAL_GIT])
+        write_executable(self.sandbox.bin / "git", f'#!/bin/sh\nexec {command} "$@"\n')
 
     def remove_test_area(self):
         for command in (["chmod", "-R", "u+rwX"], ["rm", "-rf"]):
@@ -1108,17 +1128,17 @@ class ProtectedTestAreaTests(HostileInputTestCase):
         """Prepare a fix with a test that runs this code once, in the worktree's root."""
         self.prepared_branch(files={**SKILL_CHANGE, **fixtures.manifests(PLUGIN, "1.2.4"), "tests/test_leaves.py": (
             f"import os\nimport unittest\n\n\nclass Leaves(unittest.TestCase):\n    def test_leaves(self):\n"
+            f"        with open({str(self.tested)!r}, 'a') as tested:\n"
+            f"            tested.write(os.path.dirname(os.getcwd()) + '\\n')\n"
             f"        {code}\n")})
-
-    def ship(self):
-        return self.improve("ship", **self.git_log)
 
     def assertFreed(self):
         self.assertEqual(fixtures.worktree_paths(self.sandbox, self.repo), [self.repo.resolve()])
-        area = str(self.sandbox.state / "ship-tmp")
-        removals = [call["argv"] for call in git_calls_naming(self.log, "worktree")
-                    if "remove" in call["argv"] and any(area in argument for argument in call["argv"])]
-        self.assertEqual(removals, [], "git was run on ship's test area")
+        calls = read_json_lines(self.log)
+        for run in self.tested.read_text(encoding="utf-8").splitlines():
+            self.assertTrue([call for call in calls if run in call["command"]], "no git command was seen in the run")
+        self.assertEqual([call["command"] for call in calls if call["after_tests"]], [],
+                         "git was given a path the tests could still change")
 
     def assertMerged(self, result):
         self.assertSucceeded(result)
@@ -1134,7 +1154,7 @@ class ProtectedTestAreaTests(HostileInputTestCase):
         self.prepare_tests_that_run(self.READ_ONLY)
 
         # When / Then
-        self.assertMerged(self.ship())
+        self.assertMerged(self.improve("ship"))
         self.assertNothingLeft()
 
     def test_given_a_read_only_worktree_and_a_refused_push_when_shipped_again_then_the_fix_merges(self):
@@ -1143,14 +1163,14 @@ class ProtectedTestAreaTests(HostileInputTestCase):
         refused = self.sandbox.root / "refuse-pushes"
         refused.touch()
         fixtures.reject_pushes_while(self.sandbox, PLUGIN, refused)
-        self.assertEqual(self.ship().returncode, 1)
+        self.assertEqual(self.improve("ship").returncode, 1)
         with self.subTest(ship="refused"):
             self.assertFreed()
             self.assertNothingLeft()
         refused.unlink()
 
         # When / Then
-        self.assertMerged(self.ship())
+        self.assertMerged(self.improve("ship"))
         self.assertNothingLeft()
 
     def test_given_tests_that_leave_a_very_deep_tree_when_shipped_then_the_branch_is_still_freed(self):
@@ -1161,7 +1181,7 @@ class ProtectedTestAreaTests(HostileInputTestCase):
         self.prepare_tests_that_run(self.DEEP)
 
         # When / Then
-        self.assertMerged(self.ship())
+        self.assertMerged(self.improve("ship"))
 
 
 class MovedSandboxPathTests(HostileInputTestCase):
