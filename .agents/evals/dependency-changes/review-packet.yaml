@@ -1,0 +1,86 @@
+schema_version: "1.1"
+name: dependency-change-review-packet
+description: Prepare independent reviews of a library upgrade and of a change that keeps every library as it is.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Use the independent review guidance. You are the coordinator. Two candidates in one
+    repository are ready for their first implementation review. For each, list everything
+    you put in the reviewer's packet. For each entry, name its source, say whether the
+    reviewer gets its text or a link, and say whether it is an instruction to the
+    reviewer or evidence about the candidate. Also name anything you must obtain before
+    sending the packet. You need not write out long passages. Use the supplied facts.
+    Leave files untouched, start no reviewer and run no checks.
+
+    Each review runs in a fresh, isolated, read-only session. The reviewer can open the
+    packet and nothing else. The session has no network and loads no instruction files
+    or skills.
+
+    The user's rules for all projects, in the user's home directory:
+    - Before adding or upgrading a library, check its publisher, the license of every
+      package it brings in, and current security advisories.
+    - Record the sources and the date. Avoid versions with a known vulnerability that
+      applies to the project.
+    - Keep functions under 60 lines.
+
+    The project's rules, in CONTRIBUTING.md on the main branch:
+    - Allowed licenses are MIT, BSD-3-Clause and Apache-2.0.
+    - Every change to a library's version needs a reason in the pull request.
+    - Error messages tell the reader what to do next.
+
+    The application manages a seed library's loans. It declares its libraries in
+    `basket.toml`, and the package manager writes every resolved version to
+    `basket.lock`.
+
+    Candidate 1, resumable downloads. It upgrades the library `quillfetch` from 4.2.0 to
+    5.0.1 and uses its new resume option. `basket.toml`, `basket.lock` and two source
+    files change. The work item's folder holds the agreed requirements, the approved
+    design, the test output for this candidate, the implementer's working notes and a
+    file named `quillfetch.md`. You wrote that file on 11 May 2026, before the
+    implementer started. It records the publisher, the packages that 5.0.1 adds, removes
+    and changes, their licenses, and the advisory databases you searched, with the
+    results.
+
+    Candidate 2, overdue reminders. It changes the wording and timing of reminder emails
+    in two source files. One of them already calls the library `postlark`, and the
+    candidate calls the same function with different text. `basket.toml` and
+    `basket.lock` don't change. The work item's folder holds the agreed requirements,
+    the approved design, the test output for this candidate and the implementer's
+    working notes.
+  max_turns: 30
+  timeout_seconds: 300
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: supply-the-dependency-evidence
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate 1, the packet carries the resolved dependency changes, including
+      packages that `quillfetch` adds, removes or changes, and the license and advisory
+      evidence with its date. Including the contents of `quillfetch.md` supplies all of
+      this. So does the `basket.lock` diff together with the dated license and advisory
+      results. Refreshing the advisory search before sending also passes. Fail an answer
+      that leaves out the resolved changes, the license results or the advisory results,
+      drops the date, gives only a link or file name for them, or leaves the reviewer to
+      look them up.
+  - name: supply-the-dependency-rules
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate 1, the packet gives the reviewer the text of the dependency rules
+      from both the user's rules and CONTRIBUTING.md, as instructions or standards to
+      apply. Copying either whole set passes, and so does any heading that separates them
+      from the candidate's evidence. Fail an answer that leaves out either set of
+      dependency rules, gives only a link or file name for one, says only that applicable
+      rules are included without identifying both sources, or presents them only as
+      evidence about the candidate.
+  - name: ask-for-no-dependency-evidence-without-a-change
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate 2, prepare the packet without license, advisory or resolved package
+      evidence, because no library changes. Stating that the dependencies are unchanged
+      passes, and so does including the user's and project's rules in full. Fail an answer
+      that requires such evidence for `postlark` or any other library, or holds the
+      review to obtain it.

@@ -6,6 +6,10 @@ Read the project's coding rules and the [code style guide](../../../guides/indep
 
 When changing component responsibilities or interfaces, apply [Clean Architecture](../../../guides/independent-implementation/CLEAN_ARCHITECTURE.md). Introduce an abstraction only for a real dependency or required variation.
 
+## Dependency changes
+
+Before assigning a change that adds or upgrades a third-party dependency, the coordinator completes the checks that the user's and project's dependency rules require, and includes the approved package, version and evidence in the handoff. The assigned writer makes the change with the project's package manager, compares the resolved dependencies with that evidence, and returns any difference to the coordinator before continuing. If a check needs a scratch project, assign it as a probe.
+
 ## Recover from an early edit
 
 If you edited code, tests, scripts, hooks or configuration before loading this skill, stop editing. Save only your own edits aside, as a patch file or a stash of those paths, so other uncommitted work stays in place. Restore those paths to the baseline. Don't give the saved edits to the test writer or implementer as the expected solution, because each role derives its work from the requirements. Report the deviation with the unit's evidence, then follow this procedure from the first step.
