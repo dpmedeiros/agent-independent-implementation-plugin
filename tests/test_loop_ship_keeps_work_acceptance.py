@@ -37,11 +37,11 @@ BODY_LIMIT = 32_000
 GH_READS = {("auth", "status"), ("pr", "list"), ("pr", "view")}
 SECOND_BRANCH = loop_branch(PLUGIN, 1)
 SECOND_CHANGE = {fixtures.GUIDE_PATH: "# Widget\n\nFirst line, improved.\nSecond line.\n"}
-# What a checkout's user can see change, apart from the files' contents: where HEAD is, every local branch, what is
-# staged and what is modified.
+# What a checkout's user can see change, apart from the contents of files git doesn't track: where HEAD is, every local
+# branch, the stashes, what is staged, what is modified and which other files there are.
 STATE_COMMANDS = (
     ("rev-parse", "HEAD"), ("rev-parse", "--symbolic-full-name", "HEAD"), ("for-each-ref", "refs/heads"),
-    ("ls-files", "--stage"), ("status", "--porcelain"),
+    ("stash", "list"), ("ls-files", "--stage"), ("diff",), ("status", "--porcelain", "--ignored"),
 )
 SCOPED_ADDRESS = "plugins@example.org"
 SIGNING_KEY = "0123456789ABCDEF"
@@ -68,7 +68,9 @@ def option(argv, name):
 
 
 class KeepsWorkTestCase(RecoveryTestCase):
-    """A plugin repo and a marketplace, with the user's actions as shell commands and a ship that can be killed."""
+    """A plugin repo and a marketplace, with the user's actions as shell commands and a ship that can be killed.
+
+    S-5: every ship here that ends by itself must leave the marketplace checkout exactly as the user did."""
 
     def setUp(self):
         super().setUp()
@@ -76,6 +78,15 @@ class KeepsWorkTestCase(RecoveryTestCase):
         self.ship_pid = self.sandbox.root / "ship.pid"
         self.acted, self.late = self.sandbox.root / "acted", self.sandbox.root / "too-late"
         self.add_to_marketplace({README: "# Plugins\n", ".gitignore": "*.local\n"})
+
+    def improve(self, *arguments, **env):
+        """Run improve, and check that nothing but the user's own actions changed the marketplace checkout."""
+        left = self.state_the_user_left()
+        left.write_text(self.state_of(self.marketplace), encoding="utf-8")
+        result = super().improve(*arguments, **env)
+        self.assertEqual(self.state_of(self.marketplace), left.read_text(encoding="utf-8"),
+                         f"improve changed the marketplace checkout: {result.stdout}{result.stderr}")
+        return result
 
     # The user
 
@@ -97,13 +108,18 @@ class KeepsWorkTestCase(RecoveryTestCase):
         result = run(self.user_command(*self.state_lines(checkout)), env=self.sandbox.env())
         return result.stdout + result.stderr
 
-    def ship_while_user(self, checkout, *lines):
-        """Ship while the user does this just before the fix is merged. Return the result and the checkout's state as
-        the user left it."""
-        left = self.sandbox.root / "state-the-user-left.txt"
-        record = "{ " + "; ".join(self.state_lines(checkout)) + f"; }} > {shlex.quote(str(left))}"
-        result = self.ship_with_hook("pr merge", self.user_command(*lines, record))
-        return result, left.read_text(encoding="utf-8")
+    def state_the_user_left(self):
+        """The file with the marketplace checkout's state since the user last acted there."""
+        return self.sandbox.root / "state-the-user-left.txt"
+
+    def act_in_marketplace(self, *lines):
+        """The command that does this as the user in the marketplace checkout and records the state it is then in."""
+        record = "; ".join(self.state_lines(self.marketplace))
+        return self.user_command(*lines, f"{{ {record}; }} > {shlex.quote(str(self.state_the_user_left()))}")
+
+    def ship_while_user(self, *lines):
+        """Ship while the user does this in the marketplace checkout just before the fix is merged."""
+        return self.ship_with_hook("pr merge", self.act_in_marketplace(*lines))
 
     def commit_on_branch(self, branch=BRANCH):
         """Commit work of the user's on a new local branch and leave main checked out. Return the commit."""
@@ -183,7 +199,7 @@ class KeepsWorkTestCase(RecoveryTestCase):
         read_main = git_line(fixtures.bare_path(self.sandbox, MARKETPLACE), "rev-parse", "refs/heads/main")
         unmoved = f'[ "$({read_main})" = {self.origin_main_of(MARKETPLACE)} ]'
         acted, late = shlex.quote(str(self.acted)), shlex.quote(str(self.late))
-        act = f"{shlex.join(self.user_command(*lines))} < /dev/null > /dev/null && : > {acted}"
+        act = f"{shlex.join(self.act_in_marketplace(*lines))} < /dev/null > /dev/null && : > {acted}"
         return f"if [ ! -e {acted} ] && [ ! -e {late} ]; then if {unmoved}; then {act}; else : > {late}; fi; fi"
 
     def ship_acting_before_call(self, number, *lines):
@@ -243,6 +259,7 @@ exec {shlex.quote(REAL_GIT)} "$@"
 
     def assertShipped(self, result):
         self.assertSucceeded(result)
+        self.assertNotIn(str(self.marketplace), result.stdout)  # There is nothing to say about the checkout.
         self.assertStates("MERGED")
         self.assertIn("Prefer the shorter form.", fixtures.origin_file(self.sandbox, PLUGIN, fixtures.SKILL_PATH))
         self.assertIsNone(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH))
@@ -258,11 +275,12 @@ exec {shlex.quote(REAL_GIT)} "$@"
         self.assertEqual(changed, MARKETPLACE_FILE)
 
     def assertNotPinned(self, result, before, reason=""):
-        """The fix merged, its pin failed for this reason, and the marketplace's origin is as it was."""
+        """The fix merged, its pin failed for this reason and waits, and the marketplace's origin is as it was."""
         self.assertEqual(self.origin_main_of(MARKETPLACE), before)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertStates("MERGED")
         self.assertIn(f"merged; marketplace bump failed (sha {self.origin_main_of(PLUGIN)}): {reason}", result.stdout)
+        self.assertIn(f"{PLUGIN}/{BRANCH}", fixtures.read_published(self.sandbox))
 
     def pin_commit(self):
         """The commit on the marketplace's main as git stores it."""
@@ -272,12 +290,6 @@ exec {shlex.quote(REAL_GIT)} "$@"
         people = re.findall(r"^(author|committer) (.*) <(.*)> \d+ \S+$", self.pin_commit(), re.MULTILINE)
         self.assertEqual(people, [("author", "Loop Tester", SCOPED_ADDRESS),
                                   ("committer", "Loop Tester", SCOPED_ADDRESS)])
-
-    def assertCheckoutLeft(self, result, reason):
-        """The outcome says that the marketplace checkout was left as it was, and why."""
-        note = f"; left the marketplace checkout {self.marketplace} as it was: "
-        self.assertIn(note, result.stdout)
-        self.assertRegex(result.stdout.split(note, 1)[1], reason)
 
 
 class WorktreeEntryTests(KeepsWorkTestCase):
@@ -289,8 +301,8 @@ class WorktreeEntryTests(KeepsWorkTestCase):
         fixtures.git(self.sandbox, checkout, "worktree", "add", "-q", "-b", "my-work", str(worktree), "origin/main")
         fixtures.write_files(worktree, {"staged.txt": "mine\n"})
         fixtures.git(self.sandbox, worktree, "add", "staged.txt")
-        before = self.own_state_of(worktree)
-        self.assertEqual(before[-1], "A  staged.txt")
+        before = self.state_of(worktree)
+        self.assertEqual(before.splitlines()[-1], "A  staged.txt")
         moved = worktree.rename(self.sandbox.root / "moved-away")
         self.prepared_branch()
 
@@ -300,12 +312,8 @@ class WorktreeEntryTests(KeepsWorkTestCase):
 
         # Then
         self.assertShipped(result)
-        self.assertEqual(self.own_state_of(worktree), before)
+        self.assertEqual(self.state_of(worktree), before)
         self.assertEqual((self.own_entries(self.repo), self.own_entries(self.marketplace)), ([], []))
-
-    def own_state_of(self, worktree):
-        """The worktree's state in lines, without main, which ship may move forward in the marketplace checkout."""
-        return [line for line in self.state_of(worktree).splitlines() if not line.endswith("refs/heads/main")]
 
     def test_given_a_plugin_worktree_that_was_moved_away_when_shipped_then_it_works_once_it_is_back(self):
         self.assertMovedWorktreeSurvives(self.repo)
@@ -420,63 +428,50 @@ class RunDirectoryTests(KeepsWorkTestCase):
 class MarketplaceEditTests(KeepsWorkTestCase):
     """S-4 and S-5: what the user edits in the marketplace checkout during a ship is neither lost nor published."""
 
-    EDIT = "# Plugins\n\nA line I am writing.\n"
-
     def setUp(self):
         super().setUp()
         self.prepared_branch()
         self.document = self.marketplace_document()
-        self.catalog = (self.marketplace / MARKETPLACE_FILE).read_bytes()
-        self.before = self.origin_main_of(MARKETPLACE)
+        entry = fixtures.marketplace_entry("my-plugin", "https://github.com/acme/my-plugin.git")
+        catalog = json.dumps({**self.document, "plugins": [*self.document["plugins"], entry]}, indent=4) + "\n"
+        self.edits = {MARKETPLACE_FILE: catalog, README: "# Plugins\n\nA line I am writing.\n",
+                      "untracked.txt": "mine\n", "settings.local": "mine\n"}
+        # A marketplace that moved on, so a checkout that was brought level with it shows, with a file that the user has
+        # too and git ignores.
+        self.before = fixtures.push_upstream_change(self.sandbox, MARKETPLACE, self.add_ignored_file)
 
-    def edit_lines(self, staged, path=README, text=EDIT):
-        lines = [write_line(self.marketplace / path, text)]
-        return [*lines, git_line(self.marketplace, "add", path)] if staged else lines
+    def add_ignored_file(self, clone):
+        fixtures.write_files(clone, {"settings.local": "theirs\n"})
+        fixtures.git(self.sandbox, clone, "add", "-f", "settings.local")
 
-    def assertEditKeptAndPinned(self, staged):
-        # When
-        result, _ = self.ship_while_user(self.marketplace, *self.edit_lines(staged))
-
-        # Then
-        self.assertShipped(result)
-        self.assertPinAlone(self.before, self.document)
-        self.assertEqual((self.marketplace / README).read_text(encoding="utf-8"), self.EDIT)
-        state = self.state_of(self.marketplace).splitlines()
-        self.assertEqual(state[-1], f"M  {README}" if staged else f" M {README}")
-
-        # And the checkout, which nothing held back, has the pin too.
-        self.assertEqual(state[0], self.origin_main_of(MARKETPLACE))
-        self.assertNotIn("left the marketplace checkout", result.stdout)
+    def ship_while_editing(self):
+        """Ship while the user stages an edit of the catalog and goes on with it, and edits and adds other files."""
+        staged = [write_line(self.marketplace / MARKETPLACE_FILE, "{}\n"),
+                  git_line(self.marketplace, "add", MARKETPLACE_FILE)]
+        result = self.ship_while_user(
+            *staged, *(write_line(self.marketplace / path, text) for path, text in self.edits.items()))
+        self.assertEqual({path: (self.marketplace / path).read_text(encoding="utf-8") for path in self.edits},
+                         self.edits)
         self.assertEqual((self.own_entries(self.marketplace), self.run_directories()), ([], []))
+        return result
 
-    def test_given_an_unstaged_edit_during_a_ship_when_the_pin_is_pushed_then_the_edit_is_there_unstaged(self):
-        self.assertEditKeptAndPinned(staged=False)
+    def test_given_edits_during_a_ship_when_the_pin_is_pushed_then_they_stay_and_the_pin_goes_out_alone(self):
+        self.assertShipped(self.ship_while_editing())
+        self.assertPinAlone(self.before, self.document)
 
-    def test_given_a_staged_edit_during_a_ship_when_the_pin_is_pushed_then_the_edit_is_there_staged(self):
-        self.assertEditKeptAndPinned(staged=True)
-
-    def assertNothingChangedAndPinnedLater(self, staged, stop_the_pin):
-        """Ship while the pin can't be published, then again once it can and the user's edit is put away.
+    def assertPinnedLater(self, stop_the_pin):
+        """Ship while the pin can't be published, then again once it can and the user's edits are put away.
 
         stop_the_pin() makes the pin fail and returns what lets it through again."""
-        # Given a marketplace that moved on, so a checkout that was brought level with it shows.
-        self.before = fixtures.push_upstream_commit(self.sandbox, MARKETPLACE, {"CHANGELOG.md": "News.\n"})
+        # Given
         allow_the_pin = stop_the_pin()
 
-        # When
-        result, left = self.ship_while_user(self.marketplace, *self.edit_lines(staged))
-
-        # Then
-        self.assertEqual((self.marketplace / README).read_text(encoding="utf-8"), self.EDIT)
-        self.assertEqual(self.state_of(self.marketplace), left)
-        self.assertEqual((self.marketplace / MARKETPLACE_FILE).read_bytes(), self.catalog)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn(f"merged; marketplace bump failed (sha {self.origin_main_of(PLUGIN)}): ", result.stdout)
-        self.assertEqual(self.origin_main_of(MARKETPLACE), self.before)
+        # When / Then
+        self.assertNotPinned(self.ship_while_editing(), self.before)
 
         # And the next ship pins.
         allow_the_pin()
-        fixtures.git(self.sandbox, self.marketplace, "stash", "-q")
+        fixtures.git(self.sandbox, self.marketplace, "stash", "-q", "-u")
         self.assertShipped(self.improve("ship"))
         self.assertPinAlone(self.before, self.document)
 
@@ -486,14 +481,11 @@ class MarketplaceEditTests(KeepsWorkTestCase):
     def fail_the_commit(self):
         return self.sign_marketplace_commits_with("#!/bin/sh\nexit 1\n")
 
-    def test_given_an_unstaged_edit_during_a_ship_when_the_marketplace_push_is_refused_then_nothing_changes(self):
-        self.assertNothingChangedAndPinnedLater(False, self.refuse_the_pin)
+    def test_given_edits_during_a_ship_when_the_marketplace_push_is_refused_then_they_stay_and_the_next_one_pins(self):
+        self.assertPinnedLater(self.refuse_the_pin)
 
-    def test_given_a_staged_edit_during_a_ship_when_the_marketplace_push_is_refused_then_nothing_changes(self):
-        self.assertNothingChangedAndPinnedLater(True, self.refuse_the_pin)
-
-    def test_given_a_staged_edit_during_a_ship_when_the_commit_of_the_pin_fails_then_nothing_changes(self):
-        self.assertNothingChangedAndPinnedLater(True, self.fail_the_commit)
+    def test_given_edits_during_a_ship_when_the_commit_of_the_pin_fails_then_they_stay_and_the_next_one_pins(self):
+        self.assertPinnedLater(self.fail_the_commit)
 
     def test_given_a_ship_killed_while_it_commits_the_pin_when_shipped_again_then_the_next_one_pins(self):
         # Given
@@ -510,7 +502,6 @@ class MarketplaceEditTests(KeepsWorkTestCase):
 
     def test_given_a_marketplace_that_cannot_be_fetched_after_the_merge_when_shipped_then_the_failure_says_so(self):
         # Given an origin that goes away during the ship.
-        before = self.state_of(self.marketplace)
         bare, away = fixtures.bare_path(self.sandbox, MARKETPLACE), self.sandbox.root / "away.git"
 
         # When
@@ -519,143 +510,86 @@ class MarketplaceEditTests(KeepsWorkTestCase):
         away.rename(bare)
 
         # Then
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        merged = re.escape(f"merged; marketplace bump failed (sha {self.origin_main_of(PLUGIN)}): ")
-        self.assertRegex(result.stdout, merged + r"marketplace git fetch failed: \S")
-        self.assertEqual(self.state_of(self.marketplace), before)
+        self.assertNotPinned(result, self.before, "marketplace git fetch failed: ")
+        self.assertRegex(result.stdout, r"marketplace git fetch failed: \S")
 
         # And the next ship pins.
         self.assertShipped(self.improve("ship"))
         self.assertPinAlone(self.before, self.document)
 
-    def assertCatalogEditStays(self, staged):
-        # Given an entry the user is adding.
-        entry = fixtures.marketplace_entry("my-plugin", "https://github.com/acme/my-plugin.git")
-        text = json.dumps({**self.document, "plugins": [*self.document["plugins"], entry]}, indent=4) + "\n"
-
-        # When
-        result, left = self.ship_while_user(self.marketplace, *self.edit_lines(staged, MARKETPLACE_FILE, text))
-
-        # Then
-        self.assertEqual((self.marketplace / MARKETPLACE_FILE).read_text(encoding="utf-8"), text)
-        self.assertEqual(self.state_of(self.marketplace), left)
-        self.assertPinAlone(self.before, self.document)
-        self.assertShipped(result)
-        self.assertCheckoutLeft(result, r"overwritten by merge")
-        self.assertEqual(self.own_entries(self.marketplace), [])
-
-    def test_given_an_edit_of_the_catalog_during_a_ship_when_shipped_then_it_stays_and_the_pin_goes_out_alone(self):
-        self.assertCatalogEditStays(staged=False)
-
-    def test_given_a_staged_edit_of_the_catalog_when_shipped_then_it_stays_staged_and_the_pin_goes_out_alone(self):
-        self.assertCatalogEditStays(staged=True)
-
-    def test_given_merges_that_stash_edits_by_default_when_the_catalog_is_edited_then_nothing_is_stashed(self):
-        fixtures.git(self.sandbox, self.marketplace, "config", "merge.autoStash", "true")
-        self.assertCatalogEditStays(staged=False)
-        self.assertEqual(fixtures.git(self.sandbox, self.marketplace, "stash", "list"), "")
-
 
 class MarketplaceBranchTests(KeepsWorkTestCase):
-    """S-4 and S-5: ship publishes no commit of the user's from the marketplace checkout, and moves no branch."""
-
-    NOT_ON_MAIN = r"^it is not on branch main"
+    """S-4 and S-5: ship publishes no commit of the user's from the marketplace checkout, and pins only from main."""
 
     def setUp(self):
         super().setUp()
         self.document = self.marketplace_document()
         self.before = self.origin_main_of(MARKETPLACE)
 
-    def assertLeftAlone(self, lines, reason):
-        # Given
-        self.prepared_branch()
-
-        # When
-        result, left = self.ship_while_user(self.marketplace, *lines)
-
-        # Then the pin is published, on the main that the origin had, and nothing of the user's moved.
-        self.assertPinAlone(self.before, self.document)
-        self.assertEqual(self.state_of(self.marketplace), left)
-        self.assertShipped(result)
-        self.assertCheckoutLeft(result, reason)
-
     def commit_lines(self):
         return [write_line(self.marketplace / README, "# My plugins\n"),
                 git_line(self.marketplace, "commit", "-q", "-a", "-m", "My own work")]
 
+    def leave_main(self):
+        return git_line(self.marketplace, "switch", "-q", "-c", "my-work")
+
     def test_given_a_commit_on_main_during_a_ship_when_shipped_then_it_is_not_pushed_and_the_pin_is(self):
-        self.assertLeftAlone(self.commit_lines(), r"Not possible to fast-forward")
+        self.prepared_branch()
+        self.assertShipped(self.ship_while_user(*self.commit_lines()))
+        self.assertPinAlone(self.before, self.document)
 
     def assertPinsOnlyOnMain(self, *lines):
-        # Given
         self.prepared_branch()
-
-        # When
-        result, left = self.ship_while_user(self.marketplace, *lines)
-
-        # Then nothing is published, and nothing of the user's moved.
-        self.assertEqual(self.state_of(self.marketplace), left)
-        self.assertSwitchStoppedThePin(result)
-
-        # And the next ship pins once main is checked out again.
+        self.assertSwitchStoppedThePin(self.ship_while_user(*lines))
         self.assertPinsBackOnMain()
 
     def assertSwitchStoppedThePin(self, result):
-        reason = f"left the marketplace checkout {self.marketplace} as it was: it is not on branch main"
-        self.assertNotPinned(result, self.before, reason)
-        self.assertIn(f"{PLUGIN}/{BRANCH}", fixtures.read_published(self.sandbox))
+        self.assertNotPinned(result, self.before, f"the marketplace checkout {self.marketplace} is not on branch main")
 
     def assertPinsBackOnMain(self):
+        """The next ship pins once main is checked out again."""
         fixtures.git(self.sandbox, self.marketplace, "switch", "-q", "main")
         self.assertShipped(self.improve("ship"))
         self.assertPinAlone(self.before, self.document)
 
     def test_given_another_branch_checked_out_during_a_ship_when_shipped_then_nothing_is_pinned_until_main_is(self):
-        self.assertPinsOnlyOnMain(git_line(self.marketplace, "switch", "-q", "-c", "my-work"), *self.commit_lines())
+        self.assertPinsOnlyOnMain(self.leave_main(), *self.commit_lines())
 
     def test_given_a_detached_head_during_a_ship_when_shipped_then_nothing_is_pinned_until_main_is_back(self):
         self.assertPinsOnlyOnMain(git_line(self.marketplace, "switch", "-q", "--detach"))
 
-    def assertNoBranchMoved(self):
-        """Both main and the branch that the user made from it are where they were before the ship."""
-        listing = fixtures.git(self.sandbox, self.marketplace, "for-each-ref",
-                               "--format=%(refname:short) %(objectname)", "refs/heads")
-        self.assertEqual(listing.splitlines(), [f"main {self.before}", f"my-work {self.before}"])
-
     def test_given_another_branch_checked_out_while_the_pin_is_pushed_when_shipped_then_the_pin_is_out(self):
         # Given
         self.prepared_branch()
-        switch = self.user_command(git_line(self.marketplace, "switch", "-q", "-c", "my-work"))
         write_executable(fixtures.bare_path(self.sandbox, MARKETPLACE) / "hooks" / "pre-receive",
-                         f"#!/bin/sh\nexec {shlex.join(switch)}\n")
+                         f"#!/bin/sh\nexec {shlex.join(self.act_in_marketplace(self.leave_main()))}\n")
 
         # When
         result = self.improve("ship")
 
         # Then
-        self.assertNoBranchMoved()
         self.assertShipped(result)
         self.assertPinAlone(self.before, self.document)
-        self.assertCheckoutLeft(result, self.NOT_ON_MAIN)
 
-    def test_given_no_entry_to_pin_when_the_user_leaves_main_during_a_ship_then_no_branch_moves(self):
-        # Given a marketplace that dropped the plugin.
-        text = json.dumps({**self.document, "plugins": self.document["plugins"][1:]}, indent=2) + "\n"
-        upstream = fixtures.push_upstream_commit(self.sandbox, MARKETPLACE, {MARKETPLACE_FILE: text})
-        self.prepared_branch()
+    def test_given_no_entry_to_pin_when_shipped_on_main_or_off_it_then_nothing_is_pushed_and_the_fix_is_done(self):
+        for lines in ((), (self.leave_main(),)):
+            with self.subTest(leaves_main=bool(lines)):
+                # Given a marketplace that dropped the plugin.
+                self.setUp()
+                text = json.dumps({**self.document, "plugins": self.document["plugins"][1:]}, indent=2) + "\n"
+                upstream = fixtures.push_upstream_commit(self.sandbox, MARKETPLACE, {MARKETPLACE_FILE: text})
+                self.prepared_branch()
 
-        # When
-        result, _ = self.ship_while_user(self.marketplace, git_line(self.marketplace, "switch", "-q", "-c", "my-work"))
+                # When
+                result = self.ship_while_user(*lines)
 
-        # Then
-        self.assertNoBranchMoved()
-        self.assertShipped(result)
-        self.assertEqual(self.origin_main_of(MARKETPLACE), upstream)
-        self.assertCheckoutLeft(result, self.NOT_ON_MAIN)
-
+                # Then
+                self.assertShipped(result)
+                self.assertEqual(self.origin_main_of(MARKETPLACE), upstream)
+        
     def sign_after(self, *lines):
         """Sign the marketplace's commits with a program that first does this as the user."""
-        act = shlex.join(self.user_command(*lines))
+        act = shlex.join(self.act_in_marketplace(*lines))
         self.sign_marketplace_commits_with(f"#!/bin/sh\n{act} < /dev/null >&2\n{SIGN}")
 
     def test_given_a_signing_program_that_returns_to_main_when_shipped_then_no_pin_has_another_branchs_address(self):
@@ -663,12 +597,8 @@ class MarketplaceBranchTests(KeepsWorkTestCase):
         switch = self.prepare_switch()
         self.sign_after(git_line(self.marketplace, "switch", "-q", "main"))
 
-        # When
-        result, _ = self.ship_while_user(self.marketplace, *switch)
-
-        # Then
-        self.assertSwitchStoppedThePin(result)
-        self.assertNoBranchMoved()
+        # When / Then
+        self.assertSwitchStoppedThePin(self.ship_while_user(*switch))
 
         # And the next ship's pin has the address for main.
         self.assertPinsBackOnMain()
@@ -679,12 +609,8 @@ class MarketplaceBranchTests(KeepsWorkTestCase):
         self.prepared_branch()
         self.sign_after(git_line(self.marketplace, "switch", "-q", "-C", "my-work"))
 
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertSwitchStoppedThePin(result)
-        self.assertNoBranchMoved()
+        # When / Then
+        self.assertSwitchStoppedThePin(self.improve("ship"))
 
         # And the next ship pins, with a program that stays on main.
         self.sign_marketplace_commits_with(f"#!/bin/sh\n{SIGN}")
@@ -700,7 +626,7 @@ class MarketplaceBranchTests(KeepsWorkTestCase):
                 self.prepared_branch()
                 self.on_origin(remove)
                 bare = fixtures.bare_path(self.sandbox, MARKETPLACE)
-                refs, left = fixtures.local_refs(self.sandbox, bare), self.state_of(self.marketplace)
+                refs = fixtures.local_refs(self.sandbox, bare)
 
                 # When
                 result = self.improve("ship")
@@ -709,8 +635,6 @@ class MarketplaceBranchTests(KeepsWorkTestCase):
                 self.assertEqual(fixtures.local_refs(self.sandbox, bare), refs)
                 self.assertNotPinned(result, None)
                 self.assertIn("failed to push some refs", result.stdout)
-                self.assertIn(f"{PLUGIN}/{BRANCH}", fixtures.read_published(self.sandbox))
-                self.assertEqual(self.state_of(self.marketplace), left)
 
                 # And the next ship pins once main is back.
                 self.on_origin(restore)
@@ -727,89 +651,41 @@ class MarketplaceBranchTests(KeepsWorkTestCase):
         """Prepare a fix, and an address for main alone. Return the lines that check out another branch."""
         self.prepared_branch()
         self.configure_where("onbranch:main", f"[user]\n\temail = {SCOPED_ADDRESS}\n")
-        return [git_line(self.marketplace, "switch", "-q", "-c", "my-work")]
+        return [self.leave_main()]
 
     def test_given_an_address_for_main_alone_when_the_user_leaves_main_at_any_point_then_no_pin_has_another(self):
         for number, result in self.ships_acting_at_every_point(self.prepare_switch):
             with self.subTest(switched_before_git_call=number):
-                self.assertNoBranchMoved()
                 if result.returncode == 0:
-                    self.assertCheckoutLeft(result, self.NOT_ON_MAIN)
+                    self.assertShipped(result)
                 else:
                     self.assertSwitchStoppedThePin(result)
                     self.assertPinsBackOnMain()
                 self.assertPinAlone(self.before, self.document)
                 self.assertPinHasScopedAddress()
 
-    def test_given_an_ignored_file_that_the_marketplace_now_has_when_shipped_then_the_users_file_stays(self):
-        # Given
-        mine = self.marketplace / "settings.local"
-        mine.write_text("mine\n", encoding="utf-8")
-        before = self.state_of(self.marketplace)
-
-        def add_ignored_file(clone):
-            fixtures.write_files(clone, {"settings.local": "theirs\n"})
-            fixtures.git(self.sandbox, clone, "add", "-f", "settings.local")
-        self.before = fixtures.push_upstream_change(self.sandbox, MARKETPLACE, add_ignored_file)
+    def test_given_a_checkout_left_behind_when_a_second_fix_ships_then_it_is_pinned_on_top_and_a_pull_catches_up(self):
+        # Given a checkout that lacks the pin of a first fix.
         self.prepared_branch()
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertEqual(mine.read_text(encoding="utf-8"), "mine\n")
-        self.assertEqual(self.state_of(self.marketplace), before)
-        self.assertShipped(result)
-        self.assertPinAlone(self.before, self.document)
-        self.assertCheckoutLeft(result, r"settings\.local")
-
-    def assertCheckoutAtPin(self, result):
-        """The marketplace checkout has main at the pin on origin, with nothing staged, modified or left to say."""
-        pin = self.origin_main_of(MARKETPLACE)
-        self.assertEqual(self.pinned_sha(), self.origin_main_of(PLUGIN))
-        self.assertEqual(fixtures.git(self.sandbox, self.marketplace, "status", "--porcelain"), "")
-        self.assertEqual(self.state_of(self.marketplace).splitlines()[:2], [pin, "refs/heads/main"])
-        self.assertNotIn("left the marketplace checkout", result.stdout)
-        self.assertSucceeded(result)
-
-    def test_given_merge_options_of_the_users_for_main_when_shipped_then_the_checkout_is_exactly_at_the_pin(self):
-        for options in ("--squash", "--no-ff", "-s ours"):
-            with self.subTest(merge_options=options):
-                # Given
-                self.setUp()
-                self.prepared_branch()
-                self.configure_globally(f'[branch "main"]\n\tmergeOptions = {options}\n')
-
-                # When
-                result = self.improve("ship")
-
-                # Then
-                self.assertPinAlone(self.before, self.document)
-                self.assertCheckoutAtPin(result)
-                if options == "--squash":
-                    self.assertSecondFixShips()
-
-    def assertSecondFixShips(self):
+        self.assertShipped(self.improve("ship"))
+        first = self.origin_main_of(MARKETPLACE)
+        self.assertNotEqual(self.state_of(self.marketplace).splitlines()[0], first)
         fixtures.git(self.sandbox, self.clone, "fetch", "-q", "origin")
         fixtures.create_branch(self.sandbox, self.clone, SECOND_BRANCH, SECOND_CHANGE)
-        result = self.improve("ship")
-        self.assertStates("MERGED", "MERGED")
-        self.assertCheckoutAtPin(result)
-
-    def test_given_no_entry_to_pin_when_shipped_then_the_checkout_still_moves_forward(self):
-        # Given a marketplace that dropped the plugin.
-        text = json.dumps({**self.document, "plugins": self.document["plugins"][1:]}, indent=2) + "\n"
-        upstream = fixtures.push_upstream_commit(self.sandbox, MARKETPLACE, {MARKETPLACE_FILE: text})
-        self.prepared_branch()
 
         # When
         result = self.improve("ship")
 
         # Then
-        self.assertShipped(result)
-        self.assertEqual(self.origin_main_of(MARKETPLACE), upstream)
-        self.assertEqual(self.state_of(self.marketplace).splitlines()[0], upstream)
-        self.assertEqual((self.marketplace / MARKETPLACE_FILE).read_text(encoding="utf-8"), text)
+        self.assertSucceeded(result)
+        self.assertStates("MERGED", "MERGED")
+        self.assertPinAlone(first, self.document)
+
+        # And a plain pull brings the checkout level.
+        fixtures.git(self.sandbox, self.marketplace, "pull", "-q", "--ff-only")
+        self.assertEqual(self.state_of(self.marketplace).splitlines()[:2],
+                         [self.origin_main_of(MARKETPLACE), "refs/heads/main"])
+        self.assertEqual(fixtures.git(self.sandbox, self.marketplace, "status", "--porcelain"), "")
 
 
 class MarketplaceCatalogTests(KeepsWorkTestCase):
@@ -837,29 +713,14 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
         self.assertShipped(self.improve("ship"))
         self.assertPinAlone(restored, self.document)
 
-    def assertLinkRefused(self, make, target=None, user_lines=()):
-        """Ship while origin/main has the link that make(clone) puts there. target is a file outside the marketplace's
-        repository that the link leads to, and user_lines are what the user does during the ship."""
+    def assertLinkRefused(self, make, *user_lines):
+        """Ship while origin/main has the link that make(clone) puts there and the user does this."""
         # Given
         linked = fixtures.push_upstream_change(self.sandbox, MARKETPLACE, make, "Link the catalog")
         self.prepared_branch()
 
-        # When
-        result, left = self.ship_while_user(self.marketplace, *user_lines, *self.copy_lines(target))
-
-        # Then
-        if target is not None:
-            self.assertEqual(target.read_bytes(), self.copy_of_target().read_bytes())
-        self.assertEqual(self.state_of(self.marketplace), left)
-        self.assertNotPinned(result, linked, self.NOT_REGULAR)
-        self.assertEqual((self.own_entries(self.marketplace), self.run_directories()), ([], []))
-
-    def copy_of_target(self):
-        return self.sandbox.root / "target-the-user-left.json"
-
-    def copy_lines(self, target):
-        """Shell that keeps a copy of the link's target as it is just before the fix is merged."""
-        return [] if target is None else [f"cat {shlex.quote(str(target))} > {shlex.quote(str(self.copy_of_target()))}"]
+        # When / Then
+        self.assertNotPinned(self.ship_while_user(*user_lines), linked, self.NOT_REGULAR)
 
     def link_catalog_to(self, target):
         """The change of a marketplace that replaces marketplace.json with a link."""
@@ -872,7 +733,8 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
         target = self.sandbox.root / "elsewhere" / "catalog.json"
         target.parent.mkdir(exist_ok=True)
         target.write_bytes(self.catalog)
-        self.assertLinkRefused(self.link_catalog_to(target), target)
+        self.assertLinkRefused(self.link_catalog_to(target))
+        self.assertEqual(target.read_bytes(), self.catalog)
         self.assertPinsOnceRestored()
 
     def test_given_a_catalog_that_links_to_the_users_checkout_when_they_edit_it_then_their_edit_stays(self):
@@ -882,7 +744,7 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
         text = json.dumps({**self.document, "plugins": [*self.document["plugins"], entry]}, indent=4) + "\n"
 
         # When / Then
-        self.assertLinkRefused(self.link_catalog_to(target), target, [write_line(target, text)])
+        self.assertLinkRefused(self.link_catalog_to(target), write_line(target, text))
         self.assertEqual(target.read_text(encoding="utf-8"), text)
 
         # And the next ship pins, once the edit is put away.
@@ -910,7 +772,6 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
         upstream = fixtures.push_upstream_change(
             self.sandbox, MARKETPLACE, lambda clone: (clone / MARKETPLACE_FILE).write_bytes(changed))
         self.prepared_branch()
-        before = self.state_of(self.marketplace)
 
         # When
         result = self.improve("ship")
@@ -918,7 +779,6 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
         # Then
         self.assertNotPinned(result, upstream)
         self.assertNotIn("Traceback", result.stdout + result.stderr)
-        self.assertEqual(self.state_of(self.marketplace), before)
         self.assertPinsOnceRestored()
 
     def entries_on_origin(self, commit):
@@ -998,9 +858,6 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
                 # Then
                 self.assertShipped(result)
                 self.assertPinAlone(upstream, self.document)
-                self.assertEqual(self.state_of(self.marketplace).splitlines()[0], self.origin_main_of(MARKETPLACE))
-                self.assertEqual({path: (self.marketplace / path).read_text(encoding="utf-8") for path in changes},
-                                 changes)
 
     def serve_bundle(self):
         """Serve a bundle of the marketplace over HTTP on this computer. Return its address and a list that gets the
@@ -1053,7 +910,7 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
         self.add_to_marketplace({f"nested/{MARKETPLACE_FILE}": self.catalog.decode("utf-8")})
         self.sandbox.write_config([self.repo], nested)
         fix = self.prepared_branch()
-        before = self.origin_main_of(PLUGIN), self.origin_main_of(MARKETPLACE), self.state_of(self.marketplace)
+        before = self.origin_main_of(PLUGIN), self.origin_main_of(MARKETPLACE)
 
         # When
         result = self.improve("ship")
@@ -1064,8 +921,7 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
                       result.stderr)
         self.assertNotShipped(sha=fix)
         self.assertLessEqual({tuple(call["argv"][:2]) for call in self.sandbox.gh_calls()}, GH_READS)
-        self.assertEqual((self.origin_main_of(PLUGIN), self.origin_main_of(MARKETPLACE),
-                          self.state_of(self.marketplace)), before)
+        self.assertEqual((self.origin_main_of(PLUGIN), self.origin_main_of(MARKETPLACE)), before)
 
     def test_given_a_marketplace_in_a_linked_worktree_when_shipped_then_the_pin_goes_out(self):
         # Given a worktree with main, whose .git is a file, while the repository's first folder has another branch.
@@ -1073,7 +929,7 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
         fixtures.git(self.sandbox, self.marketplace, "switch", "-q", "-c", "my-work")
         fixtures.git(self.sandbox, self.marketplace, "worktree", "add", "-q", str(worktree), "main")
         self.sandbox.write_config([self.repo], worktree)
-        before = self.origin_main_of(MARKETPLACE)
+        before, left = self.origin_main_of(MARKETPLACE), self.state_of(worktree)
         self.prepared_branch()
 
         # When
@@ -1082,7 +938,7 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
         # Then
         self.assertShipped(result)
         self.assertPinAlone(before, self.document)
-        self.assertEqual(self.state_of(worktree).splitlines()[0], self.origin_main_of(MARKETPLACE))
+        self.assertEqual(self.state_of(worktree), left)
 
 
 class MarketplaceSettingsTests(KeepsWorkTestCase):
