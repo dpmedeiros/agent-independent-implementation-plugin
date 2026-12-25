@@ -494,7 +494,9 @@ and C change the prompt, so B carries paid runs 1 and 3 and C run 2 (O31).
 
 - **K1. Names.** A repo's name is its folder's name, as in 0.7.0. It must match `[A-Za-z0-9][A-Za-z0-9._-]{0,99}`, hold
   no `..` and not end in `.lock`, so it works in refs and in the review's branch names. No two configured repos have
-  names that differ only in letter case (O30). Otherwise the installer and `repos add` refuse: `<path>: the folder name
+  names that differ only in letter case (O30), and no two are the same checkout: `<path> is already configured as
+  <other path>`. A repo's refs, items and entries are found by the configured path's own name, never by the name of
+  what a link leads to, and by one function everywhere. Otherwise the installer and `repos add` refuse: `<path>: the folder name
   can't be used in git refs; rename the folder`, or `<path>: another configured repo is named <name>`.
 - **K2. What can be added.** A git checkout, with its own `.git`, whose `git remote get-url origin` works; from part C
   also a folder without `.git` that holds a regular `SKILL.md` at its top and has no `.git` in any folder above it. The
@@ -507,9 +509,10 @@ and C change the prompt, so B carries paid runs 1 and 3 and C run 2 (O31).
 - **K4. `improve repos add <path>`** runs only in a terminal and outside an agent session (exit 2 otherwise). It checks
   K1 and K2, prints `The loop may change <path>, a <kind> repo. Nothing leaves this computer until you run improve
   ship. Every fix passes the privacy scan first, so in a work repo most fixes stay here for you to apply by hand.`, and
-  asks `Add <name>? [y/N]`. For a folder, the second sentence is `The loop keeps fixes for it in a copy of its own and
-  changes the folder only when you run improve apply.` On `y` it adds the path through `config.with_install` and exits
-  0; otherwise it changes nothing and exits 1.
+  asks `Add <name>? [y/N]`. The article fits the kind: `an ordinary repo`. For a folder, the second sentence is `The
+  loop keeps fixes for it in a copy of its own and changes the folder only when you run improve apply.` On `y` it
+  checks K1 and K2 again while it holds the state lock, adds the path through `config.with_install` and exits 0;
+  otherwise it changes nothing and exits 1. It never creates `config.toml`.
 - **K5. `improve repos remove <path>`** (O32) has K4's gates and asks `Remove <name> and delete the loop's <n> items and
   <m> branches for it? [y/N]`, where the items are all of the repo's, dismissed and done ones too, and the branches are
   its quarantine refs. On `y`, holding the run lock (exit 3 while a
@@ -517,7 +520,8 @@ and C change the prompt, so B carries paid runs 1 and 3 and C run 2 (O31).
   quarantine and staging refs, in its checkout or store, and its `published.json` entries; a folder's store; the repo's
   items; and last the path's entry and table in `config.toml`. It prints `removed <name>; deleted <n> items and <m>
   branches` and exits 0. A kill leaves the path configured with part of its data gone, and `repos remove` again finishes
-  the rest. It never touches the repo or folder itself, its branches, the branches ship pushed or their pull requests;
+  the rest. It deletes only what carries exactly this repo's name, and a ref itself, never what a symbolic ref
+  points to. It never touches the repo or folder itself, its branches, the branches ship pushed or their pull requests;
   notes of reviewed sessions, backups and run logs stay until they expire. A repo taken out of `config.toml` by hand is
   treated as 0.7.0 treats it: its items stay listed, and nothing reviews or ships them. When the checkout is gone or
   can't be read, the question gives only `<n> items`, the refs stay, and it prints `removed <name>; deleted <n> items;
@@ -709,6 +713,11 @@ sentences, which part C adds.
    > `SKILL_AUTHORING.md` guide it names. If that skill is unavailable, read
    > `guides/independent-implementation/SKILL_AUTHORING.md` from the clone in `repos` that contains that file, and apply
    > it. Identify the clone by the file, not by its directory name. Its review step is done outside you, so skip it.
+8. "Make, review and commit the change": step 1 gains, at its end, and step 6, at its start:
+   > Then run `git -C <worktree> clean -fd` to delete what the run left behind.
+
+   > Run `git -C <worktree> clean -fd` to delete what the last test run left behind; everything the reviewer passed is
+   > staged.
 
 ### Who controls what
 
