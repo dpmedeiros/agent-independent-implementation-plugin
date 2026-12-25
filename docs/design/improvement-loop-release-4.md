@@ -303,14 +303,15 @@ H2 was retired after the first design review; its number stays unused.
   | --- | --- |
   | Not pending | Finishes as H3, with no further network call |
   | Pending; item dismissed, or quarantine ref gone | Drops the entry, pushes nothing: `skipped: its branch may be on origin` |
-  | Pending; ref moved from `imported_sha`, or recorded commit missing | Drops the entry and ships the ref's tip as ready |
+  | Pending; ref moved from `imported_sha`, or recorded commit missing | Drops the entry and ships the ref's tip as ready, on the path H1 gives |
   | Pending | Scans the recorded commit again and pushes it again without force; success finishes as H3 |
 
   That push changes nothing where the branch is at the commit, makes it where missing, also for several push URLs, and
   is refused where another commit is there. So a push whose reply was lost, or that reached one of two URLs, completes.
-  One refused for good, by a server rule or a lack of permission, fails each ship until the user dismisses the item,
-  deletes the ref to let the problem start over, or points it at an amended commit, which then ships as ready; none of
-  this edits `published.json`. A pushed entry never gets a pull request. A load names no reason from a `push_only`
+  One refused for good, by a server rule or a lack of permission, fails each ship
+  until the user dismisses the item, deletes the ref to let the problem start over, or points it at an amended commit,
+  which then ships as ready; none of this edits `published.json`. While the origin's branch holds another commit, an
+  amended one is refused too: the user dismisses the item or deletes that branch on the host. A pushed entry never gets a pull request. A load names no reason from a `push_only`
   entry: a `ready-to-ship` item stays so, and an item rebuilt for its ref starts so.
 - **H5. Nothing left.** On both paths, ship pushes nothing and fails the branch with `failed: no change is left on top
   of <default>; to drop it, run improve dismiss <id>` when the rebased branch, before ship's bump, equals the base, or
@@ -340,7 +341,8 @@ H2 was retired after the first design review; its number stays unused.
   `.gitattributes` at any depth is blocked too: it configures git, and the user makes such a change by hand. All give
   `ci-config`, now `changes CI or git configuration`, on both paths. `common.CHECK_RULES` rises to 3.
 - **H9. The marketplace check runs only when a branch of the run takes the GitHub path,** since only that path pins
-  (O23). A GitHub entry without a login doesn't count: it fails before any pin (H4).
+  (O23). A GitHub entry without a login doesn't count: it fails before
+  any pin (H4). A `push_only` entry whose ref moved counts by its new path.
 - **H10. URLs.** No message of ship or the installer prints a remote's URL; they print `<owner>/<name>` or `origin`,
   and cut each URL in git's own text to its host and path, without a user part, which can be a token, or a query.
   `common.normalize_repo_url` returns None for a URL it can't parse.
@@ -350,11 +352,12 @@ H2 was retired after the first design review; its number stays unused.
 - **H12. New calls.** `symbolic-ref` and `remote get-url` read local state. `gh auth token` writes to `/dev/null`, so
   no token is captured, logged or printed. The second push runs as ship's push: as the user, with `common.HARDENING`,
   no tags and no submodules. The clone's fetches stay in the no-push environment.
-- **H13. The host's link (O29).** After a push on the push path, ship adds to H3's line, sanitized, the first word of
-  git's `remote:` lines (the host's reply) that starts with `https://`, has no user part and has at most 1,000
-  characters, and nothing else of the reply. GitHub, GitLab, Bitbucket and Gitea list the link that opens a request
-  first, from memory. H10 doesn't cut its query, which GitLab's link needs: H10 keeps the user's configuration out of
-  messages, and this is the host's own text, built from the repository and branch names.
+- **H13. The host's link (O29).** After a push on the push path, ship looks in git's `remote:` lines, the host's reply,
+  for the first word that starts with `https://`, has no user part and at most 1,000 characters, and holds the pushed
+  branch's name once percent-decoded. It adds that word to H3's line, sanitized, and nothing else of the reply. The
+  name tells the link that opens a request from others, such as one to a renamed repository or in an administrator's
+  message. From memory, GitHub's, GitLab's, Bitbucket's and Gitea's links hold it. H10 doesn't cut the link's query,
+  which GitLab's needs: H10 keeps the user's configuration out of messages, and this is the host's own text.
 
 **After the push** the item leaves the list unmerged; the user merges it and updates the marketplace (D4, D10, O23).
 
@@ -418,7 +421,7 @@ marketplace off `main` and the CI list in the prompt: Release 4.3.
 | R4-A19 | github.com without a login: as R4-A18 with the github.com line; a later login opens nothing. Expired: `pr list` fails, exit 1, nothing changed; signed in, the next ship ships it. Signed in: 0.6.0's tests pass, `--base=main` | H1, H3, O15 | `PushPathTests`; change: acceptance `ImproveShipHappyPathTests`, `ImproveShipLifecycleTests` |
 | R4-A20 | Another host with one `pushurl`, and with two: each gets the branch, also from H4's push. Origin `https://[x/y`: no traceback | H3, H4, H10 | New: any-remote `ShipPathTests` |
 | R4-A21 | A pull request open; without a login, H4's line, exit 1, no `gh pr` call; after a login, it settles. A pushed `push_only` entry gets no pull request once signed in | H4, O15 | `ShipPathTests` |
-| R4-A22 | Killed after the pending entry, the push, the flag, `done` or the ref's deletion; a lost reply; one of two URLs failing: one more push of the same commit, then `done`, no ref or entry; no item added by a listing between. Pending with another commit there: exit 1, also next time, until a dismissal, a deleted or an amended ref | H3, H4, R1-31 | New: any-remote `PushRecoveryTests` |
+| R4-A22 | Killed after the pending entry, the push, the flag, `done` or the ref's deletion; a lost reply; one of two URLs failing: one more push of the same commit, then `done`, no ref or entry; no item added by a listing between. A push the server's rule refuses: exit 1, also next time, until a dismissal, a deleted ref, or an amended one, which ships. Pending with another commit there: exit 1, also with an amended ref, until a dismissal or the branch's deletion on origin. Commit gone: the ref's tip ships as ready | H3, H4, R1-31 | New: any-remote `PushRecoveryTests` |
 | R4-A23 | A cherry-picked fix, and one applied without its bump, on both paths: no commit or push; H5's line with the id, exit 1, item and ref unchanged, also next time. A fix that only bumps the version ships, and on GitHub merges; a changed `description` ships | H5, O8 | New: any-remote `AlreadyOnDefaultTests` |
 | R4-A24 | `origin/HEAD` at `trunk`, beside a stale `origin/main` and a `main/dev`, and at `main/x`: the clone's `origin/main` is the base; ship rebases onto it, `--base=<name>`. None: `origin/main`. Dangling, `refs/heads/x` or no base: H6's line, exit 1. A base `$(id);a\|b` prints as it is, no `uid=`. No network git in reviews or listings | H6, H7 | New: any-remote `DefaultBranchTests` |
 | R4-A25 | Each `CI_PATHS` entry, `.lfsconfig` and `a/.gitattributes` give `ci-config` before any worktree or push, on both paths; `Docs/.gitlab-ci.yml`, `sub/Jenkinsfile` don't. A check at `rules: 2` runs again | H8 | New: allowlist units `CiPathTests`; change: `CheckRulesTests`, `ImproveCiConfigurationTests` |
@@ -428,7 +431,7 @@ marketplace off `main` and the CI list in the prompt: Release 4.3.
 | R4-A29 | After #1's push, a session showing the problem starts a new item; the next one gets a fix | O17, O18, O23 | New: items `CountingTests` case |
 | R4-A30 | Ship's help has the new steps; `missing required tools` names only `git` | H3, H11 | Change: `ShipHelpTests`, `ImproveShipPreflightTests` |
 | R4-A31 | The ref moved after its import: after the push, ref and entry kept, `commit-changed`, the `kept` line, exit 1; with the ref deleted, the next ship finishes | H3, R1-11 | `PushPathTests` |
-| R4-A32 | A reply with padded `remote:` lines, two links and a control character: H3's line, the first link sanitized, nothing more. An `http://` link, a user part, over 1,000 characters, or a branch already there: the plain line | H13, O29 | `PushPathTests` |
+| R4-A32 | A reply with padded `remote:` lines, a link without the branch's name, then two with it, the first percent-encoded (`%2F`) and holding a control character: H3's line and that link, sanitized, nothing more. Only an `http://` link, one with a user part, one over 1,000 characters or one without the name, or a branch already there: the plain line | H13, O29 | `PushPathTests` |
 
 **Not covered by tests:** real hosts, their CI and replies; real `gh` with a keyring, an old version or several
 accounts; git 2.32, and git 2.48 or later, whose fetch may create `origin/HEAD`; macOS.
