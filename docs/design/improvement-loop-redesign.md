@@ -2931,37 +2931,48 @@ dry run, `review`, `review <session>` and `--auto`.
     (a read of R3-19's kind) and makes a directory with `tempfile.mkdtemp(prefix="import-")` in `<state>/runs/`, which
     the agent's sandbox never lets it write. There it runs, through `common.git_within` with R1-60's limit, without
     `common.LOCATING_VARIABLES` and with `refs.IMPORT_ENVIRONMENT` (`GIT_CONFIG_GLOBAL=/dev/null`,
-    `GIT_CONFIG_SYSTEM=/dev/null`, `GIT_NO_LAZY_FETCH=1`) and `GIT_OBJECT_DIRECTORY=<common dir>/objects`:
-    `git init --quiet --bare --template= .`; `git update-ref refs/base <origin/main's sha>`; `git -c
-    fetch.fsckObjects=false -c transfer.fsckObjects=false -c fetch.bundleURI= -c core.alternateRefsCommand=true -c
-    fetch.unpackLimit=1 fetch --quiet --no-tags --no-recurse-submodules --no-auto-maintenance <clone>
-    +refs/heads/auto-improve/<suffix>:refs/import`; and `git rev-parse --verify --quiet refs/import`. `refs.update_refs`
-    then writes that sha to the staging ref, and `common.remove_tree` removes the directory; one a crash leaves goes
-    with the rest of an ordinary `runs/` at the next run's start. A step that fails stages nothing and returns git's
-    message, or, for the first read, `git rev-parse failed: …`.
+    `GIT_CONFIG_SYSTEM=/dev/null`, `GIT_NO_LAZY_FETCH=1`), `GIT_OBJECT_DIRECTORY=<common dir>/objects` and
+    `GIT_SHALLOW_FILE=<common dir>/shallow`: `git init --quiet --bare --template= .`; `git update-ref refs/base
+    <origin/main's sha>`; `git -c fetch.fsckObjects=false -c transfer.fsckObjects=false -c fetch.bundleURI= -c
+    core.alternateRefsCommand=true -c fetch.unpackLimit=1 fetch --quiet --no-tags --no-recurse-submodules
+    --no-auto-maintenance <clone> +refs/heads/auto-improve/<suffix>:refs/import`; and `git rev-parse --verify --quiet
+    refs/import`. `refs.update_refs` then writes that sha to the staging ref, and `common.remove_tree` removes the
+    directory; one a crash leaves goes with the rest of an ordinary `runs/` at the next run's start. A step that fails
+    stages nothing. The first read returns `git rev-parse failed: …` with git's message, since the agent can't write the
+    checkout; each later step returns a fixed text, `git <step> failed (exit <status>)`, or `the fetch left no branch`
+    for the last read, and never git's.
   - Why each part is there. The bare repository's configuration is git's defaults and the two files are empty, so
     nothing from the checkout or the user is read, and R1-77's and R3-16's settings stay only because those rules name
     them. The objects go straight into the checkout's store, whose alternates git follows. `refs/base` tells the fetch
     what the checkout has: without it, a fetch from the clone of a 100,000-commit history copied and indexed all of it
-    again (41 MB in 2.8 seconds, so a history ten times longer would use up the 300 seconds), and with it only the
-    fix's objects came, in 0.02 seconds. It also lets through the shallow boundary of a shallow checkout's clone, while
-    a tip the agent writes into its clone's `.git/shallow` still makes git refuse the branch. With no promisor remote,
-    a commit naming an object that neither side has is refused, never downloaded. `--no-auto-maintenance`: maintenance
-    there would take the checkout's objects for its own, with two refs. `core.alternateRefsCommand=true`: without it,
-    in a checkout with alternates, the fetch ran `git for-each-ref` in each alternate repository, under that
-    repository's configuration. `fetch.unpackLimit=1` keeps the objects in one pack in the existing `objects/pack/`: a
-    loose object's new directory got the loop's umask, which shuts out the group of a checkout with
-    `core.sharedRepository`. `GIT_NO_LAZY_FETCH=1` is for the clone's side: the agent can make its clone a partial
-    clone whose promisor remote runs a program, and with the variable at 0 its upload-pack ran it. `--no-tags` keeps
-    the fetch to the named branch (R1-45).
+    again (41 MB in 2.8 seconds, so a history ten times longer would use up the 300 seconds), and with it only the fix's
+    objects came, in 0.02 seconds. `GIT_SHALLOW_FILE` gives the import the boundary where `refs/base`'s history ends in
+    a shallow checkout: without it, when the checkout's `origin/main` moved past its clone's boundary during the review,
+    by a `--depth` fetch or a force push, the fetch refused the branch and the fix was lost. Git only reads that file,
+    since the fetch neither deepens nor takes `--update-shallow`; git clears the variable for the clone's upload-pack;
+    and a checkout without the file has no boundary. A copy of the file would need the loop to refuse a FIFO and bound a
+    large file, which git's own read leaves to R1-60's limit. A tip the agent writes into its clone's `.git/shallow`
+    still makes git refuse the branch. With no promisor remote, a commit naming an object that neither side has is
+    refused, never downloaded. `--no-auto-maintenance`: maintenance there would take the checkout's objects for its own,
+    with two refs. `core.alternateRefsCommand=true`: without it, in a checkout with alternates, the fetch ran `git
+    for-each-ref` in each alternate repository, under that repository's configuration. `fetch.unpackLimit=1` keeps the
+    objects in one pack in the existing `objects/pack/`: a loose object's new directory got the loop's umask, which
+    shuts out the group of a checkout with `core.sharedRepository`. `GIT_NO_LAZY_FETCH=1` is for the clone's side: the
+    agent can make its clone a partial clone whose promisor remote runs a program, and with the variable at 0 its
+    upload-pack ran it. `--no-tags` keeps the fetch to the named branch (R1-45). The fixed texts: git, outside the
+    sandbox, quotes the lines of a clone file it can't parse, and the agent can link its clone's `shallow`,
+    `packed-refs` or `objects/info/alternates` to a file its sandbox denies, such as `~/.git-credentials`; `worker.log`,
+    which a later review can read, then held that file's lines (E6).
   - The clone's side. The fetch starts only `git-upload-pack` there, which reads the clone's configuration, but git
     restricts what that can run (git(1), SECURITY), and the fetch asks for no packfile URI, bundle URI or promisor
     remote. A `.git` file in the clone sends the fetch to another local repository, which must then hold the named
     branch; a FIFO reaches R1-60's limit. Probe E5 found that no setting of the two review rounds, in any of those
     files, and none of the agent's files ran a program or reached a network, in a full, a `blob:none`, a shallow, a
-    linked-worktree and an alternates checkout; that each staged the fix and kept its `FETCH_HEAD`; and that `git fsck`
-    and `git gc` found nothing wrong afterwards. A sha256 checkout never gets this far: its clone, which `git init`
-    makes sha1, fails with `mismatched algorithms`, and the repo is left out as above.
+    linked-worktree and an alternates checkout; that each staged the fix and kept its `FETCH_HEAD` while its
+    `origin/main` stayed where the clone had it; and that `git fsck` and `git gc` found nothing wrong afterwards. E6
+    found that without `GIT_SHALLOW_FILE` a shallow checkout lost the fix when its `origin/main` moved, and that with
+    the fixed texts no linked clone file reached a log. A sha256 checkout never gets this far: its clone, which `git
+    init` makes sha1, fails with `mismatched algorithms`, and the repo is left out as above.
   - The clone's fetch, `refs.update_refs` and R3-19's reads keep their way. The clone's fetch runs in the clone, whose
     configuration the loop writes, and only its upload-pack runs in the checkout; the other two run in the checkout
     but open no transport and run no maintenance. With every setting above in the checkout, E3 and E5 found that none
@@ -3328,7 +3339,7 @@ terminal.` R2-18's entry goes.
 | `loop.worker` | `create_clone(repo: Path, clone: Path, environment: dict) -> str \| None`; `claude_arguments(prompt, run_dir, model, marketplace_name, claude_directory, home) -> list[str]`; `build_input(...)`, `write_input(run_dir, data) -> Path`, `build_prompt(path) -> str`; `finish_review(state, note, apply) -> dict`; `INPUT_CAPS = {"commits": 100, "open_items": 50, "reasons": 50}`; `CLONE_SECONDS = 600` |
 | `loop.review` | `apply_note(...) -> list[int]`, the ids of the items the note created or joined |
 | `loop.checks` | `inspect_git(checkout, *arguments, stdin=None)`; `budget(fetch_missing: bool = False)`, which `ship` opens with `True`; `TooLarge`; `COMMAND_SECONDS = 30`, `COMMAND_BYTES = 67108864`, `FIX_SECONDS = 60`, `FIX_BYTES = 134217728` |
-| `loop.refs` | `stage(repo_path, clone, run_id, key, suffix) -> str \| None`, R3-11's staging fetch, in a bare repository it makes under `<state>/runs/`; `IMPORT_ENVIRONMENT`; `STAGING_ENVIRONMENT` and `UPLOAD_PACK` are gone |
+| `loop.refs` | `stage(repo_path, clone, run_id, key, suffix) -> str \| None`, R3-11's staging fetch, in a bare repository it makes under `<state>/runs/`, which returns a fixed text for a step after the first read; `IMPORT_ENVIRONMENT`; `STAGING_ENVIRONMENT` and `UPLOAD_PACK` are gone |
 | `loop.state` | `failed_runs(notes: list[dict], starts: list[dict], now: float, lock_started: str \| None) -> int`: the `failed` notes, those with `unapplied` and R3-7's failed tries whose `at` is at most 24 hours before `now`, a later time included |
 | `loop.timer` (new) | `service_text(shim: str, path: str, xdg_state_home: str \| None) -> str`; `timer_text() -> str`; `unit_quote(text: str, command: bool = False) -> str`, raising `UnitTextError`; `unit_paths(home: Path) -> list[Path]`; `is_on(home: Path) -> bool`; `timer_on(state: Path) -> int`; `timer_off(state: Path) -> int`; `NO_SYSTEMD_MESSAGE`; `MANAGER_SECONDS = 30` |
 | `loop.commands` | `pause(state: Path) -> int`; `resume(state: Path) -> int` |
@@ -3386,7 +3397,7 @@ delegation, through Release 3's reviews; the maintainer hasn't approved it line 
 
 | # | Never | Controls |
 | --- | --- | --- |
-| T1 | Text in a transcript or a repo makes the review run a command outside the sandbox, read a denied credential path, reach the network from Bash or load an MCP server or a hook, or makes the loop's own git run a program a repo's configuration names | 0.2.81's sandbox settings, `--strict-mcp-config`, `dontAsk` (WebFetch and WebSearch aren't allowed), R3-14, `HARDENING` (R3-17), the clones' empty global configuration and template (R3-11), `no_push_environment`, the staging fetch's own bare repository and empty global and system files (R3-11) |
+| T1 | Text in a transcript or a repo makes the review run a command outside the sandbox, read a denied credential path, itself or through the loop's messages, reach the network from Bash or load an MCP server or a hook, or makes the loop's own git run a program a repo's configuration names | 0.2.81's sandbox settings, `--strict-mcp-config`, `dontAsk` (WebFetch and WebSearch aren't allowed), R3-14, `HARDENING` (R3-17), the clones' empty global configuration and template (R3-11), `no_push_environment`, the staging fetch's own bare repository, empty global and system files and fixed failure texts (R3-11) |
 | T2 | A value from a transcript, a note, a repo or a commit becomes a git option, a path written outside the run directory, or control text in a terminal or the journal | Release 2's rules; the input is JSON in a file (R3-12); the sanitizer on every printed value, `install.py`'s included; R3-1 refuses a Claude directory with a control character |
 | T3 | Two runs hold the run lock at once; the timer waits on or fails for the lock; the lock stays held after every process of a run has ended | flock (R3-5 step 1); the agent holds the descriptor; R3-7 kills the agent's group on a stop |
 | T4 | A session or repo that always fails, or always kills `improve`, is retried without limit, or keeps the others from being reviewed | 6.5 rule 1, counting a start with no note as a try (R3-7); R3-3's limits, which count only recorded starts; R3-2: a timeout marks its folder or repo for the run, a session starts no git after 20 seconds, and a configured repo's commands count towards no session; R3-9; R3-11 (a failed repo is left out of one review) |
@@ -3534,7 +3545,7 @@ as for A46's 0.4.1 worker, and `session_block` reads that record.
 | A22 | `claude_directory` reads `claude_dir`, else `$HOME/.claude`, whatever `CLAUDE_CONFIG_DIR` says; the stub `claude` sees `CLAUDE_CONFIG_DIR` from `claude_dir`, and none for an empty file; `install.py` writes and shows `claude_dir`; the consent screen, the setup skill's step 2 and `timer on` give the same sentences; `install.py` with `CLAUDE_CONFIG_DIR` holding ESC or a newline writes an empty `claude_dir` and shows `~/.claude`'s directory; a `claude_dir` holding `\x1b[2K` gives `$HOME/.claude`, and neither `timer on` nor the consent screen prints a control character, one in `$HOME` included | Unit and command | R3-1, T2, T10, D16 | Covered: dir `ReviewDirectoryTests`, `ClaudeDirectoryUnitTests`. Change: `InstallDirectoryTests` (the new sentences) |
 | A23 | The hook prints R3-1's fixed text when its `CLAUDE_CONFIG_DIR` differs from `claude_dir`'s directory, also with no `status.json` and an older `plugin_root`, and nothing when they match after `realpath` or the variable isn't one absolute line; it writes no `claude_config_dir`, and `improve` prints no mismatch line. It records its own root and ignores `CLAUDE_PLUGIN_ROOT`; with no `claude_dir` and a custom `CLAUDE_CONFIG_DIR`, it records its root under `<custom>/plugins/` | Unit and command | R3-1, T10 | Covered: dir `HookMismatchTests`, `HookRootTests`. Change: `test_loop_sessions_acceptance.py` `ClaudeDirectoryTests` (nothing recorded). Delete: dir `ListedMismatchTests` |
 | A24 | `claude_arguments` holds `--strict-mcp-config` and R3-14's deny rules, each also at its resolved path through linked folders, once each and in order | Unit | R3-14, T1 | Covered: dir `LoginRulesTests` |
-| A25 | A private repo is reviewed with no network: a newer commit on the stub GitHub isn't in the clone, whose `origin/main` is the checkout's; the checkout's `git for-each-ref` output is unchanged by the run but for the loop's own refs; no git command names a URL or a credential helper, and no `gh` runs; the clone has no remote and a detached `origin/main`; a submodule that the agent's branch moves isn't fetched by the staging fetch. With the checkout's `.git/config` holding, in turn, `url.ext::<recorder> .insteadOf=/` with `protocol.ext.allow=always`, `url.ssh://git@example.invalid/.insteadOf=/` with a recording `core.sshCommand`, `url.file::x.insteadOf=/` with `alias.remote-file=!<recorder>`, `core.alternateRefsCommand` with an alternates file, `gc.recentObjectsHook` with `gc.auto=1`, `maintenance.strategy=gc` and six loose objects under `objects/17/`, or `fetch.uriProtocols=http` while the agent sets its clone's `uploadpack.blobPackfileUri` to a listener on 127.0.0.1, and with the `file::` and URI settings also in a file the checkout includes and in the user's global file, a review whose agent stages a fix records nothing, the listener is never reached, the fix is staged and `FETCH_HEAD` is unchanged; the sweep and the next clone record nothing either. Linked-worktree and alternates checkouts stage the fix. In a `blob:none` checkout whose `origin` is an SSH URL with a recording `core.sshCommand`, an agent that writes its tip into its clone's `.git/shallow`, or whose fix names a blob neither its clone nor the checkout has, leaves nothing recorded and nothing staged, and `worker.log` says `could not import` | Command | R3-11, T1, T14 | Change: git `CloneFromCheckoutTests` (its first and last cases; the other two go); git `StagingFetchTests` (every setting stages the fix; add the `file::` alias, the packfile URI, the included and global files, `FETCH_HEAD`, the worktree and alternates checkouts and the missing blob); units `StagingCommandTests`: the user repo has an `origin/main`; the fetch runs in a new directory under `<state>/runs/` after `update-ref refs/base <origin/main's sha>`, with `IMPORT_ENVIRONMENT`, `GIT_OBJECT_DIRECTORY` and none of `LOCATING_VARIABLES` whatever the user set, and with `fetch.unpackLimit=1`, `--no-auto-maintenance`, `core.alternateRefsCommand=true` and R1-77's and R3-16's settings; only `rev-parse` and `update-ref` run in the checkout; units `GitObjectTests`' `…lacks_an_object…` case gives its user repo an `origin/main`, so it reaches the fetch |
+| A25 | A private repo is reviewed with no network: a newer commit on the stub GitHub isn't in the clone, whose `origin/main` is the checkout's; the checkout's `git for-each-ref` output is unchanged by the run but for the loop's own refs; no git command names a URL or a credential helper, and no `gh` runs; the clone has no remote and a detached `origin/main`; a submodule that the agent's branch moves isn't fetched by the staging fetch. With the checkout's `.git/config` holding, in turn, `url.ext::<recorder> .insteadOf=/` with `protocol.ext.allow=always`, `url.ssh://git@example.invalid/.insteadOf=/` with a recording `core.sshCommand`, `url.file::x.insteadOf=/` with `alias.remote-file=!<recorder>`, `core.alternateRefsCommand` with an alternates file, `gc.recentObjectsHook` with `gc.auto=1`, `maintenance.strategy=gc` and six loose objects under `objects/17/`, or `fetch.uriProtocols=http` while the agent sets its clone's `uploadpack.blobPackfileUri` to a listener on 127.0.0.1, and with the `file::` and URI settings also in a file the checkout includes and in the user's global file, a review whose agent stages a fix records nothing, the listener is never reached, the fix is staged and `FETCH_HEAD` is unchanged; the sweep and the next clone record nothing either. Linked-worktree and alternates checkouts stage the fix. In a `blob:none` checkout whose `origin` is an SSH URL with a recording `core.sshCommand`, an agent that writes its tip into its clone's `.git/shallow`, or whose fix names a blob neither its clone nor the checkout has, leaves nothing recorded and nothing staged, and `worker.log` says `could not import`. A `--depth 1` checkout whose `origin/main` moves while the agent works, by a `--depth 1` fetch of three new commits or by a force push, stages the fix and keeps its `shallow` file unchanged. An agent that links its clone's `.git/shallow`, or its `objects/info/alternates` with the branch deleted, to a file outside the run directory makes `worker.log` say `could not import … git fetch failed (exit 128)`, and that file's text appears in no file under the state directory | Command | R3-11, T1, T14 | Change: git `CloneFromCheckoutTests` (its first and last cases; the other two go); git `StagingFetchTests` (every setting stages the fix; add the `file::` alias, the packfile URI, the included and global files, `FETCH_HEAD`, the worktree and alternates checkouts and the missing blob; add `…a_shallow_checkout_whose_main_moves…`, for a depth fetch and a force push, and `…a_clone_file_linked_outside…`, for `shallow` and `alternates`); units `StagingCommandTests`: the user repo has an `origin/main`; the fetch runs in a new directory under `<state>/runs/` after `update-ref refs/base <origin/main's sha>`, with `IMPORT_ENVIRONMENT`, `GIT_OBJECT_DIRECTORY`, `GIT_SHALLOW_FILE=<common dir>/shallow` and none of `LOCATING_VARIABLES` whatever the user set, and with `fetch.unpackLimit=1`, `--no-auto-maintenance`, `core.alternateRefsCommand=true` and R1-77's and R3-16's settings; only `rev-parse` and `update-ref` run in the checkout; a step after the first read that fails returns `git <step> failed (exit <status>)` whatever git wrote; units `GitObjectTests`' `…lacks_an_object…` case gives its user repo an `origin/main`, so it reaches the fetch |
 | A26 | A clone step that fails, as for a checkout without `origin/main`, leaves that repo out with `skipping` and the `note:`; a filter from the user's configuration or from `GIT_TEMPLATE_DIR` doesn't run; a shallow checkout is cloned; a partial checkout that lacks an object is left out with no network use, and one that lacks none is cloned | Command | R3-11, T1, T4 | Covered: git `FailedCloneTests`, `PlantedFilterTests`, `UnusualCheckoutTests` |
 | A27 | With `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG` and `GIT_TEMPLATE_DIR` exported, `review`, `--auto` and `install.py` leave the scratch repo and file unchanged, `install.py` reads the checkout's origin, and the stub `claude` sees none of them; `drop_git_variables` keeps exactly `KEPT_GIT_VARIABLES`; `ship` with populated submodules, `submodule.recurse=true` and a bundle URI reaches only its `origin` | Unit and command | R3-15, R3-16, T15 | Change: git `InheritedVariableTests`, units `EntryPointTests` (the worker and session-end cases go). Covered: units `DropGitVariablesTests`, git `ShipFlagsTests` |
 | A28 | Named hooks in the user's and the checkout's configuration, on `pre-commit`, `post-commit`, `reference-transaction`, `post-checkout`, `post-rewrite` and `pre-push`, leave no marker through a review with a staged fix, the listing's checks and `ship`; `HARDENING` holds the 28 events | Unit and command | R3-17, T1 | Covered: units `HardeningTests`, hostile `ReviewHookTests`, `ShipHookTests` |
@@ -3727,16 +3738,32 @@ login. `P` and `W` are new scratch directories.
   it; a partial clone lacking a blob, whose remote is a program; alternates; a `.git` file to the checkout; and a FIFO
   as `config`, `shallow` or `packed-refs`.
   **Result:** no program ran and the listener got no request; the fetch it replaces ran the `file::` helper and
-  requested the packfile URI. Each checkout but sha256, whose clone fails, staged the fix, rewrites included, and
-  kept its `FETCH_HEAD`; a shallow tip, a hidden parent, a missing blob or a `.git` file staged nothing; a FIFO raised
-  `ImportTimedOut` after the limit with no process left. `git fsck` and `git gc` reported nothing afterwards, a
-  hidden parent's commit included, and 40 imports beside a loop of the user's commits, `gc`, `repack`, `fetch` and
-  `pack-refs` all staged. Without `refs/base` a 100,000-commit history took 2.8 seconds and 41 MB, against 0.02
-  seconds and one 2.7 KB pack; without `core.alternateRefsCommand=true` the fetch ran `for-each-ref` in the
-  checkout's alternate; without `GIT_NO_LAZY_FETCH=1`, and with the user's set to 0, the agent's promisor program
-  ran; without `fetch.unpackLimit=1` a `core.sharedRepository=group` checkout got 0755 directories; without
-  `--no-auto-maintenance` the fetch started `git maintenance run --auto` over the checkout's objects. On a copy of
-  the repository, only the A25 and A30 tests named there failed.
+  requested the packfile URI. Each checkout but sha256, whose clone fails, staged the fix, rewrites included, and kept
+  its `FETCH_HEAD`, while `origin/main` stayed where the clone had it (E6 moves it); a shallow tip, a hidden parent, a
+  missing blob or a `.git` file staged nothing; a FIFO raised `ImportTimedOut` after the limit with no process left.
+  `git fsck` and `git gc` reported nothing afterwards, a hidden parent's commit included, and 40 imports beside a loop
+  of the user's commits, `gc`, `repack`, `fetch` and `pack-refs` all staged. Without `refs/base` a 100,000-commit
+  history took 2.8 seconds and 41 MB, against 0.02 seconds and one 2.7 KB pack; without `core.alternateRefsCommand=true`
+  the fetch ran `for-each-ref` in the checkout's alternate; without `GIT_NO_LAZY_FETCH=1`, and with the user's set to 0,
+  the agent's promisor program ran; without `fetch.unpackLimit=1` a `core.sharedRepository=group` checkout got 0755
+  directories; without `--no-auto-maintenance` the fetch started `git maintenance run --auto` over the checkout's
+  objects. On a copy of the repository, only the A25 and A30 tests named there failed.
+- **E6. Do the staging fetch's messages or a moved `origin/main` break it?** On 2026-12-24 the designer ran 8ecfa5d's
+  `refs.stage`, and a copy with R3-11's fixed texts and `GIT_SHALLOW_FILE`, on git 2.56.1. The agent's clone had, in
+  turn, 12 of its `.git` files, or `.git` itself, linked to a fake credentials file, with the branch present and, for
+  `shallow`, `packed-refs` and `alternates`, deleted or missing a blob, and whole reviews ran with `shallow`,
+  `packed-refs` or `alternates` linked, or with the run's `note.jsonl`, `input.json`, a leftover file and a file of the
+  clone linked. Full, `--depth 1`, `--depth 3` and `--no-single-branch` shallow checkouts had `origin/main` moved after
+  the agent's commit by fetches of 0 to 10 commits, by `--depth 1` fetches of one or three and by a force push.
+  **Result:** 8ecfa5d returned git's message quoting the credentials in 7 of 19 cases, and in each whole review
+  `worker.log` held them; the copy returned `git fetch failed (exit 128)` or nothing, and no file under the state
+  directory held them, nor after a linked note, input, leftover or clone file. 8ecfa5d lost the fix in 8 of 41 moves,
+  each a `--depth 1` fetch of three commits or a force push over a depth-1 checkout; the copy staged all 41, as did
+  copying the shallow file in. With the checkout's git directory and `shallow` read-only, both moves staged, the file's
+  inode, time and contents stayed, and `fsck` and `gc` found nothing; git's trace showed the variable unset for
+  upload-pack. A tip the agent lists in its clone's `shallow`, with or without a hidden parent, in shallow, full and
+  partial checkouts, staged nothing. The checkout's `shallow` staged as 200,000 lines in 5.9 seconds and as a link, and
+  as a FIFO raised `ImportTimedOut`. On a copy of the repository only `StagingCommandTests`' two A25 cases failed.
 
 #### Upgrade from 0.4.1
 
