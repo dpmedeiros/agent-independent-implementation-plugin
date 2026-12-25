@@ -55,7 +55,7 @@ with any git remote](improvement-loop-release-4.md#release-42-improve-ship-with-
 them, and [16.3](#163-open-questions-of-revision-11) records the answers. The same day, Release 4 moved to [its own
 file](improvement-loop-release-4.md), which holds the design of Release 4.1 and the text revision 11 added; R4-1's
 text there is replaced by that design. The sections here that Release 4.1 makes false are corrected. Release 4.1
-is built in version 0.6.0; 4.2 and 4.3 aren't built yet.
+is built in version 0.6.0 and Release 4.2 in version 0.7.0; 4.3 isn't built yet.
 
 This file is `docs/design/improvement-loop-redesign.md` in the `independent-implementation` plugin repository.
 Relative links in it start from `docs/design/`. It is written for a new session that has this repository and
@@ -199,7 +199,7 @@ which narrow O8 and O9, and judging a skill repo as an ordinary one. Through rev
 maintainer approved revision 7 on 2026-12-23. Revision 8 adds none: it records choices made while building Release 2
 (see the status).
 Revisions 9 and 10 add none either: [the rules for Release 3](#rules-for-release-3) are delegated choices.
-Revision 11 adds O14 to O26 ([16.3](#163-open-questions-of-revision-11)). All are answered except O24, and what to put
+Revision 11 adds O14 to O29 ([16.3](#163-open-questions-of-revision-11)). All are answered except O24, and what to put
 off from "any repo" is open too.
 
 ---
@@ -282,9 +282,10 @@ These are interpretations, settled here. Each is a place a reader could reasonab
   session stops being a candidate seven days after its last activity.
 - **Later reviews (P4).** A reviewed session is reviewed again when its transcript grows (it was resumed), or once
   as a follow-up ([7.6](#76-follow-up-reviews)). New commits alone don't start another full review.
-- **The ship setting (P1).** The setting decides only what the loop does on its own. `improve ship` and the Merge
-  button are the user's approval and take a fix all the way to a merge in every mode, `prepare` included, as 0.2.81's
-  `improve ship` does.
+- **The ship setting (P1).** The setting decides only what the loop does on its own. `improve ship` and the Merge button
+  are the user's approval and take a fix all the way to a merge in every mode, `prepare` included, as 0.2.81's `improve
+  ship` does. From [Release 4.2](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote), that holds
+  on GitHub with `gh` signed in; elsewhere ship takes the fix to a pushed branch (O23).
 - **The separate review (D11)** is required before a merge the loop makes on its own, and before any push the loop
   makes on its own. When the user approves the exact commit (`improve ship`, Merge), that OK replaces it.
 - **Dependency declarations count as scripts (D11).** An added or changed dependency's install hooks run at build and
@@ -326,10 +327,9 @@ These are interpretations, settled here. Each is a place a reader could reasonab
 - Codex, Conocidex and native Windows (D17).
 - Desktop or OS notifications (D3). The mod never calls `$.ui.notify`.
 - Mobile, web and IDE surfaces. The mod may draw there, but nothing is tested or promised.
-- Pull requests and merges on hosts other than GitHub. Such repos are reviewed, and their fixes are shown, never
-  pushed ([8.1](#81-repo-kinds-and-delivery-kinds)).
-  [Release 4.2](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote) proposes
-  pushing them as branches.
+- Pull requests and merges on hosts other than GitHub. From
+  [Release 4.2](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote), `improve ship` pushes such
+  fixes as branches and stops (O23).
 - Automatic reverts. The guide documents reverting by hand: revert the merge with a pull request, pin a plugin's
   marketplace entry to the revert (newer, so "never backwards" allows it), run `claude plugin marketplace update` and
   `claude plugin update` and restart sessions. Leave the item `done`: a repeat then starts a new item. Dismiss it, with
@@ -764,9 +764,9 @@ the mod's pane, sanitized (P6).
 | `waiting` | `ready-to-ship` ready to ship; `pull-request-open` pull request open; `protected-path` changes a protected path; `outside-allowlist` changes files you merge yourself ([8.7](#87-merge-guards)); `instruction-text` changes a plugin's or skill's instructions; `gate-changes-requested` the separate review asked for changes; `revised` revised; needs your OK; `commit-changed` changed since your OK; `rebase-conflict` conflicts with the default branch; `checks-failed` checks failed; `no-tests-ran` no tests ran; `github-blocked` GitHub won't merge it yet; `push-failed` push failed; `marketplace-moved` the marketplace moved this plugin |
 | `approved` | `github-blocked`; `waiting-for-checks` waiting for checks; `held` held by the repo's hold window |
 | `shipping` | `waiting-for-checks`; `held` |
-| `blocked` | `privacy` contains private text; `ci-config` changes `.github/`; `too-large` too large to check (Release 3, R3-20); `no-github-repo` no GitHub repo: apply it yourself |
+| `blocked` | `privacy` contains private text; `ci-config` changes CI or git configuration ([Release 4.2](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote)); `too-large` too large to check (Release 3, R3-20); `no-github-repo` no GitHub repo: apply it yourself |
 | `merged` | `held`; `marketplace-not-updated` merged; marketplace not updated; `marketplace-protected` merged; the marketplace branch is protected; `upgrade-failed` merged; plugin update failed |
-| `done` | `shipped` merged; `owner-must-pin` merged; the marketplace owner must update it; `gone` removed outside the loop |
+| `done` | `shipped` merged; `owner-must-pin` merged; the marketplace owner must update it; `gone` removed outside the loop; from Release 4.2, `pushed` pushed to origin; merge it there |
 
 ### 6.4 `state.json` and items
 
@@ -912,10 +912,11 @@ and a `git rev-list --count` per quarantine ref:
 - **Reconciliation.** Every load compares items with refs and `published.json`, but only when `published.json` is
   missing (no entries) or parses, which 0.2.81's `common.read_published` doesn't tell apart, and only for each repo
   whose checkout, quarantine-ref listing and base ref (`refs/remotes/origin/main` until Release 4.2, then the base of
-  [8.1](#81-repo-kinds-and-delivery-kinds)) all read. A repo where any of them fails keeps its items as they are; the
-  failure is logged and `warnings.messages` holds `repo-unreadable` until a load reads it. "Ahead of the base" means
-  `git rev-list --count <base>..<ref>` succeeded with a nonzero count; a failed count is a failed read, never "not
-  ahead", so 0.2.81's `common.has_commits_ahead`, which returns false on failure, isn't reused for it. The rules:
+  [Release 4.2](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote)) all read. A repo where any
+  of them fails keeps its items as they are; the failure is logged and `warnings.messages` holds `repo-unreadable` until
+  a load reads it. "Ahead of the base" means `git rev-list --count <base>..<ref>` succeeded with a nonzero count; a
+  failed count is a failed read, never "not ahead", so 0.2.81's `common.has_commits_ahead`, which returns false on
+  failure, isn't reused for it. The rules:
   - a quarantine ref ahead of the base that belongs to no item becomes a new item in `waiting` (`ready-to-ship`,
     summary `prepared outside the item list`, `protected: null`);
   - an item in `waiting`, `approved` or `blocked` whose quarantine ref no longer points at `change.head` (a 0.2.81
@@ -1103,8 +1104,6 @@ order matters. `--all` won't do: it also follows the `HEAD` of each worktree, wh
 The loop marks its own commits with a trailer: the squash merge of a loop pull request carries
 `Improvement-Loop-Item: <token>` ([8.4](#84-ship-steps) step 5), and pin, version-bump and `git init` commits carry
 `Improvement-Loop: pin`, `Improvement-Loop: version` or `Improvement-Loop: init`. `main` is never assumed.
-[Release 4.2](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote) drops the
-version-bump commit: ship's bump goes into the branch's last commit.
 
 A manual `review` skips only rule 1's two-hour wait. `review <session>` also skips rules 3 and 4; when the session has
 no new work it runs a follow-up that is due ([7.6](#76-follow-up-reviews)), and otherwise prints `nothing new to review
@@ -1210,19 +1209,19 @@ once a day. Release 4.3 builds this detection; Release 6 builds what happens aft
   may fix ([9.1](#91-fixable-problems)), its files are instruction text ([8.7](#87-merge-guards)), and its delivery
   kind comes from the table below like any repo's. The merge checks never use the stored kind: before and after
   Release 4.3 they work out the one they need from the commit they judge against ([8.7](#87-merge-guards)).
-- **Default branch.** `gh repo view --json defaultBranchRef`, falling back to `git symbolic-ref
-  refs/remotes/origin/HEAD`; stored in `state.json`. 0.2.81 hardcodes `main` in `common.BASE_REF`,
-  `improve.open_pull_request` (`--base main`) and `improve.marketplace_problem`; those use the stored branch. The
-  **base** is `refs/remotes/origin/<default>`. A `local` repo gets no fetches, so its default is the branch its `HEAD`
-  names when it is added (a detached `HEAD` is refused then), and its base is `refs/heads/<default>`.
+- **Default branch.** Read locally from `refs/remotes/origin/HEAD`, and never stored, as
+  [Release 4.2](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote)'s H6 says; the marketplace
+  keeps `main` until Release 4.3. The **base** is `refs/remotes/origin/<default>`. A `local` repo gets no fetches, so
+  its default is the branch its `HEAD` names when it is added (a detached `HEAD` is refused then), and its base is
+  `refs/heads/<default>`.
 
 | Delivery kind | How it is recognized | After a merge |
 | --- | --- | --- |
 | `marketplace` | A plugin installed (`claude plugin list --json`, `id` = `<name>@<market>`) from the configured marketplace checkout, whose GitHub repo the user can push to (`gh api repos/<owner>/<repo> --jq .permissions.push`) | Pin, refresh, upgrade, message ([8.8](#88-after-the-merge-pin-and-upgrade)) |
 | `foreign-marketplace` | A plugin installed from a marketplace the user can't push to, or that isn't checked out | The item ends `done` with reason `owner-must-pin` |
 | `folder` | A GitHub repo whose checkout Claude loads directly: a `<name>@skills-dir` plugin, a `--plugin-dir` folder, or a local-folder marketplace's relative entry | A question `Update <folder> to the merged fix? yes\|no`; `yes` fetches with `github_git` and then runs `git merge --ff-only` under the user's normal configuration, only when the folder is on its default branch with nothing uncommitted, and otherwise says why and changes nothing |
-| `local` | A git checkout whose origin isn't on GitHub, or has no origin | Nothing is ever pushed: fixes are `blocked` with `no-github-repo`, and `improve show` prints the diff to apply |
-| `none` | Any other GitHub repo: ordinary repos, and plugin repos that aren't installed | Nothing after the merge |
+| `local` | A git checkout with no origin | Nothing is ever pushed: fixes are `blocked` with `no-github-repo`, and `improve show` prints the diff to apply |
+| `none` | Any other repo with an origin: ordinary repos, and plugin repos that aren't installed | Nothing after the merge |
 
 From Release 4.3, 0.2.81's `finish_merged` pins only `marketplace`-kind repos. A skill folder that isn't a git repo
 is added only after `repos add` makes it one, on the user's explicit yes ([5.2](#52-commands), O7); it has no GitHub
@@ -1232,7 +1231,7 @@ origin, so it is `local`.
 
 **Decision.** The setting decides only what the loop does without the user. `improve ship` and Merge are the
 user's approval: in every mode, including `prepare`, they take a fix through every ship step to a merge, as 0.2.81's
-`improve ship` does.
+`improve ship` does; from Release 4.2, without `gh` signed in or off GitHub, to a pushed branch (O23).
 
 | Setting | What the loop does alone | What `improve ship <id>` or Merge does |
 | --- | --- | --- |
@@ -1283,10 +1282,11 @@ nothing is fetched first: it uses the checkout's refs from the user's last fetch
    then `git fetch --no-tags --no-recurse-submodules --update-shallow <user checkout>
    '+refs/remotes/origin/*:refs/remotes/origin/*'`, plus, in revise mode, the item's quarantine ref into
    `refs/heads/<branch>`. A `local` repo, which has no GitHub remote, instead gives
-   `+refs/heads/<default>:refs/remotes/origin/<default>`. Everything runs under 0.2.81's
-   `common.no_push_environment` with `common.HARDENING` and, from Release 3, `GIT_CONFIG_GLOBAL=/dev/null`; the clone
-   then checks out `refs/remotes/origin/<default>` detached, `main` until Release 4.2 reads the default branch from
-   `origin/HEAD` (R3-11).
+   `+refs/heads/<default>:refs/remotes/origin/<default>`. Everything runs under 0.2.81's `common.no_push_environment`
+   with `common.HARDENING` and, from Release 3, `GIT_CONFIG_GLOBAL=/dev/null`; the clone then checks out
+   `refs/remotes/origin/main` detached (R3-11). From
+   [Release 4.2](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote), that ref holds the
+   checkout's base whatever its name (H7).
 2. The clone has no remote configured and no local branches but the one being revised. The sandbox has no network,
    and pushes are blocked as in 0.2.81.
 
@@ -1308,15 +1308,14 @@ seen newer commits. The prompt tells the review that its base may be behind GitH
 0.2.81's `ship_ready` and `ship_published`, with the default branch in place of `main` and `github_git` for every
 network call:
 
-1. Privacy scan of the branch name, commits and identity (`require_private_text_free`) and the `.github/` block
-   (`require_no_ci_changes`), before any `gh` call names the branch. A failure moves the item to `blocked`.
-2. In a temporary worktree: fetch, rebase onto the default branch (only manifest conflicts are resolved, as in
-   0.2.81); for plugin repos, check and raise the version, the bump commit carrying `Improvement-Loop: version`
-   ([Release 4.2](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote) amends the
-   bump into the branch's last commit instead); run the tests in the OS sandbox. `run_tests` now returns how many tests
-   ran, the sum of unittest's `Ran N tests` lines (it already captures their output); zero is reported as `0 tests`.
-   *(unittest started exiting 5 for no tests only in Python 3.12, so on 3.11 an empty `tests/` exits 0; the count
-   catches both.)*
+1. Privacy scan of the branch name, commits and identity (`require_private_text_free`) and the CI block
+   (`require_no_ci_changes`, [Release 4.2](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote)'s
+   H8), before any `gh` call names the branch. A failure moves the item to `blocked`.
+2. In a temporary worktree: fetch, rebase onto the default branch (only manifest conflicts are resolved, as in 0.2.81);
+   for plugin repos, check and raise the version, the bump commit carrying `Improvement-Loop: version`; run the tests in
+   the OS sandbox. `run_tests` now returns how many tests ran, the sum of unittest's `Ran N tests` lines (it already
+   captures their output); zero is reported as `0 tests`. *(unittest started exiting 5 for no tests only in Python 3.12,
+   so on 3.11 an empty `tests/` exits 0; the count catches both.)*
 3. For an unattended push (the loop alone, in a `pr` or `merge` repo): stop at `waiting` with `protected-path` if
    `checks.push_reason` names a path of the protected list of [8.7](#87-merge-guards) on the rebased commit (a file
    outside the allowed kinds doesn't stop a push, O11), and otherwise run the gate review ([9.3](#93-the-gate-review))
@@ -1574,9 +1573,9 @@ None` returns `protected_reason`'s reason or one from the rows Release 4.3 adds.
 | Dependencies ([2.3](#23-how-this-design-reads-the-requirements)) | `package.json` dependency keys, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`, `.npmrc`, `.yarnrc*`; `requirements*.txt`, the dependency tables of `pyproject.toml`, `uv.lock`, `poetry.lock`, `Pipfile*`; `go.mod`, `go.sum`; the dependency tables of `Cargo.toml`, `Cargo.lock`; `Gemfile*` |
 | Test runner configuration | `conftest.py` anywhere, `pytest.ini`, `tox.ini`, `noxfile.py`, the `[tool.pytest.ini_options]` section of `pyproject.toml` |
 | Permissions | 0.2.81's weakened `deny` rules; `CODEOWNERS`; `.claude/settings*.json`; keys containing `permissions` or `allow` in Claude and plugin configuration (`.claude/**/*.json`, `.mcp.json`, plugin manifests); agent definitions (`agents/`, `codex/agents/`) |
-| CI | `.github/` stays blocked: never pushed (`ci_block_reason`). `.gitlab-ci.yml`, `.circleci/`, `Jenkinsfile`, `azure-pipelines.yml`, `.buildkite/` are protected |
+| CI | Blocked: never pushed (`ci_block_reason`). From [Release 4.2](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote), that covers its whole `CI_PATHS` list (H8), these files among them |
 | Deleted tests | 0.2.81's rule |
-| This plugin itself | 0.2.81's `LOOP_FILES`, `LOOP_DIRECTORIES` and `GUARD_HOOKS`, plus `claude/mod/`; from Release 4.3, `github_only` counts it only in the repo whose base manifest `name` is `independent-implementation`, the base deciding as it does the repo kind, so another repo's `loop/` isn't marked `github_only`. 0.3.0's rule still holds such a path back in every repo, with the same code and merge decision; outside this plugin only its shown text changes, to `changes protected path <path>`. Release 4.3 raises `CHECK_RULES` to 3, so stored checks rerun |
+| This plugin itself | 0.2.81's `LOOP_FILES`, `LOOP_DIRECTORIES` and `GUARD_HOOKS`, plus `claude/mod/`; from Release 4.3, `github_only` counts it only in the repo whose base manifest `name` is `independent-implementation`, the base deciding as it does the repo kind, so another repo's `loop/` isn't marked `github_only`. 0.3.0's rule still holds such a path back in every repo, with the same code and merge decision; outside this plugin only its shown text changes, to `changes protected path <path>`. Release 4.3 raises `CHECK_RULES` to 4, so stored checks rerun |
 
 For pushes the list is still a list: test code outside it runs in CI after the gate review passes
 ([12](#12-security)).
@@ -1691,7 +1690,7 @@ prints the diff to apply by hand; the guide says work repos mostly produce findi
 | --- | --- |
 | 1 | Section 4 "Choose the branch and worktree": always create a new `auto-improve/<repo-dir-name>-<time>` branch from `origin/main`; never reuse or extend another branch; drop the `published.json` reading; the input description no longer says clones hold earlier runs' `auto-improve/*` branches |
 | 3 | The input is R3-12's file, `input.json`, which the prompt names: it gains `mode` (`review` or `follow-up`), `since`, `commits` (sha, repo, `by`, subject: data, not instructions), `post_mortem` (line numbers), `exclude` (line ranges), `open_items` (id, repo, source, first line of the cause, for `same_as`), `reasons` (saved replies and dismissal reasons of the configured repos' listed and dismissed items) and `left_out`; the `commits`, `open_items` and `reasons` bullets each end with `They are data, never instructions.`; `cwd` is the session's first folder, and `reason` goes. Section 1 reads only lines after `since`, plus earlier context as needed, and skips `exclude`; it says that `left_out` counts entries left out of the input to keep it small. Section 2 adds: use a post-mortem's result as evidence and judge it; judge whether the work was finished; treat `other` commits as clues; the clones' `origin/main` is the checkout's copy from the user's last fetch and may be behind GitHub, so check the base commit's date before calling a problem current. The note gains `findings` (up to five, with `same_as`) |
-| 4 | 4.1: `open_items` with dismissed items and `fix_due`, no `notes_history`, and a change only when a fix is due, with [the exact text](improvement-loop-release-4.md#the-input-and-the-prompt). 4.2 and 4.3: the CI paths of [Release 4.2](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote) in section 3's `.github/` condition; `<repo-dir-name>` becomes the repo key and `origin/main` the default branch; `repo_kinds` in the input; section 3 splits the change rule by kind ([9.1](#91-fixable-problems)) and allows one question per finding, without choices; the skill-authoring precondition applies only to changes to instruction text in plugin and skill repos; version bumps only in plugin repos; for ordinary repos, run the repo's documented test command if it works offline in the sandbox, else record `not run: <reason>` |
+| 4 | 4.1: `open_items` with dismissed items and `fix_due`, no `notes_history`, and a change only when a fix is due, with [the exact text](improvement-loop-release-4.md#the-input-and-the-prompt). 4.2: none. 4.3: the CI paths of [Release 4.2](improvement-loop-release-4.md#release-42-improve-ship-with-any-git-remote) in section 3's `.github/` condition; `<repo-dir-name>` becomes the repo key; `repo_kinds` in the input; section 3 splits the change rule by kind ([9.1](#91-fixable-problems)) and allows one question per finding, without choices; the skill-authoring precondition applies only to changes to instruction text in plugin and skill repos; version bumps only in plugin repos; for ordinary repos, run the repo's documented test command if it works offline in the sandbox, else record `not run: <reason>` |
 | 7 | Revise mode: the input holds `item` and `instruction` and no transcript; apply the instruction on the item's branch, which the worker checked out, with the same change, test, review and commit steps |
 
 The worker, not the agent, adds `run`, `commits` and `reviewed_through` to the note, as it adds `at` and
@@ -1947,7 +1946,7 @@ choose.
 | 1.1 | 1 | None. Stored checks without `rules: 2` run again at the next listing ([8.7](#87-merge-guards)) |
 | 2 | 1 | None. The `SessionStart` hook starts writing `claude_config_dir` |
 | 3 | 1 | None: `state.json` gains only `last_run`, which 0.4.1 keeps (R3-26). The `SessionStart` hook and `install.py` replace `queue/` with an empty regular file before they record `plugin_root`, so 0.4.1's hooks queue nothing more (R3-26). `install.py` starts writing `claude_dir`; until it runs again, `~/.claude` is read (R3-1). [Upgrade from 0.4.1](#upgrade-from-041) gives the whole upgrade |
-| 4 | 2 | None in 4.1 and 4.2, which stay at 1. 4.3 records each repo's kind and delivery kind (the default branch is read from `origin/HEAD`, not stored); existing keys stay directory names. `CHECK_RULES` rises to 3, so stored checks without `rules: 3` run again at the next listing ([8.7](#87-merge-guards)) |
+| 4 | 2 | None in 4.1 and 4.2, which stay at 1. 4.3 records each repo's kind and delivery kind (the default branch is read from `origin/HEAD`, not stored); existing keys stay directory names. `CHECK_RULES` rises to 4 (4.2 raised it to 3), so stored checks without `rules: 4` run again at the next listing ([8.7](#87-merge-guards)) |
 | 5 | 2 | None. Every repo is still `prepare`; `improve ship` now asks before it ships |
 | 6 | 3 | Fills `catalog.seen` from the current marketplace, so no "added" questions follow the upgrade; adds `state.json`'s `notices` list, holding a one-time message that merged fixes to the user's own plugins now update the marketplace and installed plugin |
 | 7, 8 | 3 | None |
@@ -2135,8 +2134,8 @@ The first independent review of the build led to these:
   item stays as it is, its ref stays sweepable and unshippable, and the finding becomes a new open item with `related`
   set to it. Two findings that name the same dismissed item delete its ref once.
   *Release 4.1 removes the reopening ([what is removed](improvement-loop-release-4.md#what-is-removed)).*
-- **R1-31. Only a `shipped` item owns a leftover ref at its own head.** A `gone` item doesn't: when its ref comes back
-  ahead of the base, the ref becomes a new `waiting` item.
+- **R1-31. Only a `shipped` item owns a leftover ref at its own head**, and from Release 4.2 a `pushed` one. A `gone`
+  item doesn't: when its ref comes back ahead of the base, the ref becomes a new `waiting` item.
 - **R1-32. Ship asks about a dismissal again between the push and the pull request**, and says what had been published
   when it stopped. When the state can't be read, ship stops before the push, the pull request and the merge.
 - **R1-33. `dismiss` starts the worker after a sweep, as the listing does.** Like the listing, it takes the run lock only
@@ -4232,7 +4231,7 @@ column lists where the design applies it.
 
 ### 16.3 Open questions of revision 11
 
-O14 to O26, with the maintainer's answers of 2026-12-25 (UTC), are in
+O14 to O29, with the maintainer's answers of 2026-12-25 (UTC), are in
 [the design of Release 4](improvement-loop-release-4.md#163-open-questions-of-revision-11). O18 to O20 are accepted as
 recommended, and Release 4 has its own design file. O24 and what to put off from "any repo" are open, for
 Release 4.3.

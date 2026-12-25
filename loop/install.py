@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 import textwrap
@@ -36,7 +35,7 @@ if sys.version_info < (3, 11):
 
 from loop import common, config as loop_config, privacy, state as loop_state, timer  # noqa: E402
 
-REQUIRED_TOOLS = ("git", "jq", "claude", "gh")
+REQUIRED_TOOLS = ("git", "jq", "claude")
 MARKETPLACE_FILE = Path(".claude-plugin") / "marketplace.json"
 SHIM_MODE = 0o755
 IDENTITY_FIELDS = ("user.name", "user.email")
@@ -108,8 +107,7 @@ def refuse_codex_session() -> None:
 
 def missing_requirements() -> list[str]:
     """Return each missing tool, including bwrap and socat on Linux for Claude Code's sandbox, a ship test sandbox
-    (bwrap on Linux, sandbox-exec on macOS) that can't run a command, plus gh when it is present but not
-    authenticated."""
+    (bwrap on Linux, sandbox-exec on macOS) that can't run a command."""
     missing = [tool for tool in REQUIRED_TOOLS if shutil.which(tool) is None]
     absent = common.missing_sandbox_tools()
     missing += [f"{tool} (Claude Code's sandbox needs it on Linux)" for tool in absent]
@@ -117,19 +115,17 @@ def missing_requirements() -> list[str]:
         problem = common.sandbox_works(sys.platform, SHIP_TEST_PROFILE)
         if problem:
             missing.append(f"a working {common.sandbox_tool(sys.platform)} ({problem})")
-    if "gh" not in missing and not gh_authenticated():
-        missing.append("gh (not authenticated; run gh auth login)")
     return missing
 
 
-def gh_authenticated() -> bool:
-    result = subprocess.run(["gh", "auth", "status"], capture_output=True, stdin=subprocess.DEVNULL, check=False)
-    return result.returncode == 0
+def origin_url(path: Path) -> str | None:
+    """Return the URL of a checkout's origin, or None when it has none."""
+    return common.git_output(path, "remote", "get-url", "origin") if common.is_checkout(path) else None
 
 
 def origin_repo(path: Path) -> str | None:
     """Return the normalized github.com origin of a checkout, or None."""
-    url = common.git_output(path, "remote", "get-url", "origin") if common.is_checkout(path) else None
+    url = origin_url(path)
     return common.normalize_repo_url(url) if url else None
 
 
@@ -191,10 +187,10 @@ def validate(repos: list[Path], marketplace: Path, configured: list[Path]) -> No
     collisions = colliding_names([*configured, *(repo for repo in repos if repo not in configured)])
     if collisions:
         raise InstallError(f"configured repos share a directory name: {', '.join(collisions)}; rename one checkout")
-    invalid = [path for path in [*repos, marketplace] if origin_repo(path) is None]
+    invalid = [path for path in [*repos, marketplace] if not origin_url(path)]
     if invalid:
         listing = ", ".join(str(path) for path in invalid)
-        raise InstallError(f"not a git checkout with a github.com origin: {listing}")
+        raise InstallError(f"not a git checkout with an origin: {listing}")
     if not (marketplace / MARKETPLACE_FILE).is_file():
         raise InstallError(f"{marketplace} has no {MARKETPLACE_FILE}")
     private = private_identity_fields([*repos, marketplace])

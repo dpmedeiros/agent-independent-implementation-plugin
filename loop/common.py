@@ -26,9 +26,18 @@ LOOP_BRANCH_PREFIX = "auto-improve/"
 # The worker imports the agent's auto-improve/<suffix> branches into the user repo as
 # refs/improvement-loop/quarantine/<repo directory name>/<suffix>, which nothing checks out.
 QUARANTINE = "refs/improvement-loop/quarantine"
-BASE_REF = "refs/remotes/origin/main"
+ORIGIN_REFS = "refs/remotes/origin/"
+ORIGIN_HEAD = f"{ORIGIN_REFS}HEAD"
+FALLBACK_BASE = f"{ORIGIN_REFS}main"
+NO_DEFAULT_BRANCH = "can't tell the default branch; run git remote set-head origin --auto"
 SCP_URL = re.compile(r"[^@/\s]+@([^:/\s]+):(.+)")
 URL_SCHEMES = {"http", "https", "ssh", "git"}
+# A scheme is short, so each start of the scan ends within SCHEME_LENGTH characters; a URL ends at white space only, so
+# a quote in its user part or its query is cut with it.
+SCHEME_LENGTH = 32
+URL_IN_TEXT = re.compile(rf"[A-Za-z][A-Za-z0-9+.-]{{0,{SCHEME_LENGTH - 1}}}://\S+")
+# The most characters of a failed command's text that a message holds.
+FAILURE_TEXT_LIMIT = 2000
 SAFE_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 CONTROL_CHARACTER = re.compile("[\x00-\x1f\x7f]")
 PRIVATE_DIRECTORY_MODE = 0o700
@@ -84,8 +93,9 @@ INSPECTION_FLAGS = (
 # Only `log` has a mailmap: a .mailmap in the checkout could otherwise show a private author address as another.
 LOG_FLAGS = ("--no-mailmap",)
 # The version of the merge rules a stored check was made under. A check made under another version is run again. It
-# rises with any later released change to the rules in checks.py that decide which changes merge without a person.
-CHECK_RULES = 2
+# rises with any later released change to the rules in checks.py or privacy.py that decide which changes merge or ship
+# without a person.
+CHECK_RULES = 3
 # Claude Code's sandbox needs these on Linux; macOS needs nothing extra.
 LINUX_SANDBOX_TOOLS = ("bwrap", "socat")
 SANDBOX_CHECK_SECONDS = 30
@@ -180,16 +190,21 @@ def shim_path() -> Path:
 
 
 def normalize_repo_url(url: str) -> str | None:
-    """Return "github.com/<owner>/<name>" in lowercase for a GitHub remote URL, else None."""
+    """Return "github.com/<owner>/<name>" in lowercase for a GitHub remote URL, else None, also for one that doesn't
+    parse."""
     text = url.strip().lower()
     scp = SCP_URL.fullmatch(text)
     if scp and "://" not in text:
         host, path = scp.group(1), scp.group(2)
     else:
-        parts = urlsplit(text)
+        try:
+            parts = urlsplit(text)
+            host = parts.hostname or ""
+        except ValueError:
+            return None
         if parts.scheme not in URL_SCHEMES:
             return None
-        host, path = parts.hostname or "", parts.path
+        path = parts.path
     if host != "github.com":
         return None
 
@@ -197,6 +212,27 @@ def normalize_repo_url(url: str) -> str | None:
     if len(segments) != 2 or not all(segments):
         return None
     return f"github.com/{segments[0]}/{segments[1]}"
+
+
+def failure_text(text: str) -> str:
+    """Return what a failed command said, as a message holds it: each URL of the whole text cut to its host and path
+    first, then the first FAILURE_TEXT_LIMIT characters (H10)."""
+    return cut_urls(text.strip())[:FAILURE_TEXT_LIMIT]
+
+
+def cut_urls(text: str) -> str:
+    """Return text with each URL cut to its host and path. The user part, which can be a token, the query and the
+    fragment go, and a URL that doesn't parse becomes `origin`. For git's and gh's own text, which names the remote's
+    URL as the user wrote it (H10)."""
+    return URL_IN_TEXT.sub(host_and_path, text)
+
+
+def host_and_path(match: re.Match) -> str:
+    try:
+        parts = urlsplit(match.group())
+    except ValueError:
+        return "origin"
+    return parts.netloc.rpartition("@")[2] + parts.path
 
 
 def is_safe_session_id(value: object) -> bool:
@@ -361,6 +397,22 @@ def checkout_output(repo: Path, *arguments: str) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
+def base_ref(checkout: Path) -> str | None:
+    """Return the full ref of the checkout's default branch, or None when it can't be told (H6).
+
+    That is the ref `git symbolic-ref --quiet refs/remotes/origin/HEAD` prints, when it is under
+    refs/remotes/origin/ and names a commit, or `refs/remotes/origin/main` when origin/HEAD is no symbolic ref and that
+    names a commit. It is a local read, bounded like every read of a configured checkout, and never fetches. The
+    branch's name is the origin owner's text: callers pass this ref to git as it is, never to a shell, and never print
+    it unsanitized. Raises CheckoutUnreadable when a read runs out of time or prints too much."""
+    named = checkout_output(checkout, "symbolic-ref", "--quiet", ORIGIN_HEAD)
+    ref = named or FALLBACK_BASE
+    if not ref.startswith(ORIGIN_REFS):
+        return None
+    committed = checkout_output(checkout, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    return ref if committed else None
+
+
 def kill_process_group(process: subprocess.Popen) -> None:
     """Kill every process in the group that `process` leads, then reap it. The process must have been started with
     start_new_session, so the group is its own: one that is this process's own group is never killed.
@@ -498,9 +550,14 @@ def write_published(state: Path, entries: dict[str, dict]) -> None:
 
 
 def ready_branches(repo: Path, state: Path) -> list[str]:
-    """Return auto-improve/<suffix> for each quarantine ref in the user repo that is ahead of origin/main and has no
-    published.json entry, pending or not. A missing repo, or one without origin/main, has no ready branches."""
-    if not is_directory(repo) or git_output(repo, "rev-parse", "--verify", "--quiet", BASE_REF) is None:
+    """Return auto-improve/<suffix> for each quarantine ref in the user repo that is ahead of its default branch and has
+    no published.json entry, pending or not. A missing repo, or one whose default branch can't be told or read, has no
+    ready branches."""
+    try:
+        base = base_ref(repo) if is_directory(repo) else None
+    except CheckoutUnreadable:
+        base = None
+    if base is None:
         return []
     prefix = f"{QUARANTINE}/{Path(repo).name}/"
     listing = git(repo, "for-each-ref", "--format=%(refname)", prefix)
@@ -510,7 +567,7 @@ def ready_branches(repo: Path, state: Path) -> list[str]:
     branches = [LOOP_BRANCH_PREFIX + ref.removeprefix(prefix) for ref in names if ref]
     return [
         branch for branch in branches
-        if published_key(repo, branch) not in published and has_commits_ahead(repo, quarantine_ref(repo, branch))
+        if published_key(repo, branch) not in published and has_commits_ahead(repo, base, quarantine_ref(repo, branch))
     ]
 
 
@@ -523,8 +580,8 @@ def published_branches(repo: Path, state: Path) -> list[str]:
     )
 
 
-def has_commits_ahead(repo: Path, ref: str) -> bool:
-    count = git_output(repo, "rev-list", "--count", f"{BASE_REF}..{ref}")
+def has_commits_ahead(repo: Path, base: str, ref: str) -> bool:
+    count = git_output(repo, "rev-list", "--count", f"{base}..{ref}")
     return count is not None and count.isdigit() and int(count) > 0
 
 

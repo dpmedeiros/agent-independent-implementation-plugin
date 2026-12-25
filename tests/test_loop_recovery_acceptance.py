@@ -6,7 +6,9 @@ choice in section 14 of docs/design/improvement-loop-redesign.md; C and R4-A num
 Release 4.1 in docs/design/improvement-loop-release-4.md.
 """
 
+from contextlib import contextmanager
 import fcntl
+import itertools
 import json
 import os
 from pathlib import Path
@@ -1424,7 +1426,8 @@ class PrintedTextTests(RecoveryTestCase):
             self.assertIn(text, shown.stdout)
 
     def test_given_control_characters_in_a_fetch_error_when_ship_cannot_start_then_they_are_not_printed(self):
-        # Given
+        # Given a fix for GitHub, without which ship doesn't read the marketplace (H9 of Release 4.2).
+        self.prepared_branch()
         self.status()
         write_executable(self.sandbox.bin / "git", f"""#!/bin/sh
 if [ "$2" = {shlex.quote(str(self.marketplace))} ]; then
@@ -1444,6 +1447,101 @@ exec {shlex.quote(REAL_GIT)} "$@"
         self.assertIn("fetch refused", result.stderr)
         for character in ("\x1b", "\x07", "\u202e"):
             self.assertNotIn(character, result.stdout + result.stderr)
+
+    # A remote's URL with a token as its user name, as its password and in its query.
+    TOKEN_URLS = ("https://{token}@{path}", "https://user:{token}@{path}", "https://{path}?private_token={token}")
+
+    def refuse(self, checkout, subcommand, url):
+        """Make the sandbox's git refuse this command in the checkout as git does, naming the remote's URL, and serve
+        the plugin's origin from its local repository for every other command. `git remote get-url` still prints it."""
+        local = f"url.{fixtures.bare_path(self.sandbox, PLUGIN).as_uri()}.insteadOf={url}"
+        write_executable(self.sandbox.bin / "git", f"""#!/bin/sh
+case " $* " in
+    *" {subcommand} "*)
+        if [ "$2" = {shlex.quote(str(checkout))} ]; then
+            printf '%s\\n' {shlex.quote(f"fatal: unable to access '{url}': refused for the test")} >&2; exit 128
+        fi ;;
+esac
+case " $* " in
+    *" fetch "*|*" push "*|*" ls-remote "*) exec {shlex.quote(REAL_GIT)} -c {shlex.quote(local)} "$@" ;;
+esac
+exec {shlex.quote(REAL_GIT)} "$@"
+""")
+
+    def assertNoToken(self, token, *results):
+        for result in results:
+            self.assertNotIn(token, result.stdout + result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
+
+    @contextmanager
+    def in_token_world(self, form, host="github.com", **case):
+        """A subtest with a sandbox of its own, whose plugin checkout has one prepared fix. Give the token, the URL's
+        host and path, and the URL, which the caller gives to a remote."""
+        with self.subTest(host=host, form=form, **case):
+            self.sandbox = self.new_sandbox()
+            self.repo, self.marketplace = self.build_world(self.sandbox)
+            self.clone = fixtures.clone_path(self.sandbox, PLUGIN)
+            self.prepared_branch()
+            # Without the rule that serves https://github.com/, `git remote get-url` prints the URL as it is set.
+            for scope in ("--global", "--local"):
+                fixtures.git(self.sandbox, self.repo, "config", scope, "--remove-section",
+                             f"url.{self.sandbox.remotes.as_uri()}/")
+            token, path = "tok" + "en-SECRET-1", f"{host}/{fixtures.OWNER}/{PLUGIN}.git"
+            yield token, path, form.format(token=token, path=path)
+
+    def test_given_a_token_in_origins_url_when_a_push_or_fetch_fails_then_only_the_host_and_path_are_printed(self):
+        """R4-A28, H10."""
+        hosts = ("github.com", "git.example.invalid")
+        for subcommand, host, form in itertools.product(("fetch", "push"), hosts, self.TOKEN_URLS):
+            with self.in_token_world(form, host, command=subcommand) as (token, path, url):
+                # Given
+                fixtures.git(self.sandbox, self.repo, "remote", "set-url", "origin", url)
+                self.refuse(self.repo, subcommand, url)
+
+                # When
+                result = self.improve("ship")
+
+                # Then
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNoToken(token, result, self.improve("show", "1"))
+                self.assertIn("refused for the test", result.stdout + result.stderr)
+                self.assertIn(path, result.stdout + result.stderr)
+
+    def test_given_a_token_in_the_marketplaces_url_when_its_fetch_fails_then_it_is_not_printed(self):
+        """R4-A28, H10."""
+        for form in self.TOKEN_URLS:
+            with self.in_token_world(form) as (token, path, url):
+                # Given
+                self.refuse(self.marketplace, "fetch", url)
+
+                # When
+                result = self.improve("ship")
+
+                # Then
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertNoToken(token, result)
+                self.assertIn("refused for the test", result.stderr)
+                self.assertIn(path, result.stderr)
+
+    def test_given_a_token_in_origins_url_when_no_marketplace_entry_matches_then_only_owner_and_name_are_printed(self):
+        """R4-A28, H10."""
+        for form in self.TOKEN_URLS:
+            with self.in_token_world(form) as (token, _path, url):
+                # Given a marketplace that lists another plugin only.
+                entry = fixtures.marketplace_entry("other", f"https://github.com/{fixtures.OWNER}/other-plugin.git")
+                text = json.dumps(fixtures.marketplace_document([entry]))
+                fixtures.push_upstream_commit(self.sandbox, fixtures.MARKETPLACE_NAME,
+                                              {".claude-plugin/marketplace.json": text})
+                fixtures.git(self.sandbox, self.repo, "remote", "set-url", "origin", url)
+                self.refuse(self.repo, "nothing", url)
+
+                # When
+                result = self.improve("ship")
+
+                # Then
+                self.assertEqual([entry["state"] for entry in self.sandbox.prs()], ["MERGED"], result.stdout)
+                self.assertNoToken(token, result)
+                self.assertRegex(result.stdout, rf"no marketplace entry matches (?:{fixtures.OWNER}/{PLUGIN}|origin)\b")
 
     def test_given_tests_that_fail_when_shipped_then_the_report_keeps_their_lines(self):
         # Given

@@ -69,32 +69,41 @@ def is_plain_text(name: str) -> bool:
     return True
 
 
+def checkout_base(repo_path: Path) -> str | None:
+    """Return the ref of a configured checkout's default branch, or None when it can't be told or read."""
+    try:
+        return common.base_ref(repo_path)
+    except common.CheckoutUnreadable:
+        return None
+
+
 def commits_ahead(repo_path: Path, sha: str) -> bool | None:
-    """Tell whether a commit is ahead of the base ref, or None when git couldn't count: a failed count is a failed
-    read, never "not ahead"."""
-    result = checkout_read(repo_path, "rev-list", "--count", f"{common.BASE_REF}..{sha}")
+    """Tell whether a commit is ahead of the default branch, or None when git couldn't count or there is no default
+    branch: a failed count is a failed read, never "not ahead"."""
+    base = checkout_base(repo_path)
+    return None if base is None else commits_over(repo_path, base, sha)
+
+
+def commits_over(repo_path: Path, base: str, sha: str) -> bool | None:
+    result = checkout_read(repo_path, "rev-list", "--count", f"{base}..{sha}")
     count = result.stdout.strip() if result else ""
     return int(count) > 0 if result and result.returncode == 0 and count.isdigit() else None
 
 
 def read_repo(repo: Repo) -> dict[str, QuarantinedRef] | None:
-    """Return {branch: its quarantine ref} for a configured repo, or None when its checkout, its base ref, its ref
+    """Return {branch: its quarantine ref} for a configured repo, or None when its checkout, its default branch, its ref
     listing or any commit count can't be read. A ref whose name isn't text is left out: the loop never makes one."""
-    if not common.is_directory(repo.path) or ref_sha(repo.path, common.BASE_REF) is None:
+    base = checkout_base(repo.path) if common.is_directory(repo.path) else None
+    if base is None:
         return None
     present = listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/")
     if present is None:
         return None
     present = {suffix: sha for suffix, sha in present.items() if is_plain_text(suffix)}
-    counted = {suffix: commits_ahead(repo.path, sha) for suffix, sha in present.items()}
+    counted = {suffix: commits_over(repo.path, base, sha) for suffix, sha in present.items()}
     if None in counted.values():
         return None
     return {common.LOOP_BRANCH_PREFIX + suffix: QuarantinedRef(present[suffix], counted[suffix]) for suffix in present}
-
-
-def ref_sha(repo_path: Path, ref: str) -> str | None:
-    result = checkout_read(repo_path, "rev-parse", "--verify", "--quiet", ref)
-    return result.stdout.strip() if result and result.returncode == 0 else None
 
 
 def commit_subject(repo_path: Path, sha: str) -> str | None:
@@ -184,7 +193,7 @@ def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str, stag
 
     The import runs in a bare repository made under <state>/runs/, with empty global and system configuration files
     and git's own defaults, so no setting of the checkout or the user applies (R3-11). Its objects go straight into
-    the checkout's store, and it knows the checkout's origin/main, so only the fix's objects come. A fix naming an
+    the checkout's store, and it knows the checkout's default branch, so only the fix's objects come. A fix naming an
     object neither side has isn't imported. Only the staging ref is written in the checkout, and the directory is
     removed however this ends.
 
@@ -198,13 +207,15 @@ def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str, stag
     seconds = import_seconds()
     deadline = time.monotonic() + seconds
     try:
-        read = common.checkout_git(
-            repo_path, "rev-parse", "--path-format=absolute", "--git-common-dir", common.BASE_REF)
+        base_name = common.base_ref(repo_path)
+        if base_name is None:
+            return f"git rev-parse failed: {common.NO_DEFAULT_BRANCH}"
+        read = common.checkout_git(repo_path, "rev-parse", "--path-format=absolute", "--git-common-dir", base_name)
     except common.CheckoutUnreadable as error:
         return f"git rev-parse failed: {error}"
     common_dir, _, base = read.stdout.strip().partition("\n")
     if read.returncode != 0 or not base:
-        return f"git rev-parse failed: {read.stderr.strip() or 'no ' + common.BASE_REF}"
+        return f"git rev-parse failed: {common.failure_text(read.stderr) or 'the default branch is gone'}"
 
     directory = Path(tempfile.mkdtemp(prefix="import-", dir=common.state_dir() / "runs"))
     try:

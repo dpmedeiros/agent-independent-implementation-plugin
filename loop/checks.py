@@ -127,11 +127,23 @@ class Check(NamedTuple):
     rules: int = common.CHECK_RULES
 
 
+def base_of(checkout: Path) -> str:
+    """Return the ref of the checkout's default branch (H6). Raises ShipFailure when it can't be told, and TooLarge when
+    reading it reached a limit of R3-19."""
+    try:
+        base = common.base_ref(checkout)
+    except common.CheckoutUnreadable as problem:
+        raise TooLarge(str(problem)) from None
+    if base is None:
+        raise ShipFailure(common.NO_DEFAULT_BRANCH)
+    return base
+
+
 def run_inspection(checkout: Path, subcommand: str, *arguments: str, failure: str) -> str:
     """Run a diff or log of branch content with common.inspection_arguments, raising ShipFailure on failure."""
     result = common.as_text(inspect_git(checkout, *common.inspection_options(subcommand, *arguments)))
     if result.returncode != 0:
-        raise ShipFailure(f"{failure}: {(result.stderr or result.stdout).strip()}")
+        raise ShipFailure(f"{failure}: {problem_text(result)}")
     return result.stdout.strip()
 
 
@@ -139,7 +151,7 @@ def inspect_step(checkout: Path, *arguments: str, failure: str) -> str:
     """Run a read of a branch's commits with inspect_git and return its stdout, raising ShipFailure on failure."""
     result = common.as_text(inspect_git(checkout, *arguments))
     if result.returncode != 0:
-        raise ShipFailure(f"{failure}: {(result.stderr or result.stdout).strip()}")
+        raise ShipFailure(f"{failure}: {problem_text(result)}")
     return result.stdout.strip()
 
 
@@ -148,15 +160,20 @@ def run_step(repo: Path, *arguments: str, failure: str, env: dict | None = None)
     it is for `improve.py`'s own steps, such as `push`; the checks of a branch's commits use inspect_step (R3-20)."""
     result = common.git(repo, *arguments, env=env)
     if result.returncode != 0:
-        raise ShipFailure(f"{failure}: {(result.stderr or result.stdout).strip()}")
+        raise ShipFailure(f"{failure}: {problem_text(result)}")
     return result.stdout.strip()
+
+
+def problem_text(result: subprocess.CompletedProcess) -> str:
+    """Return what a failed command said, as a message holds it (H10)."""
+    return common.failure_text(result.stderr or result.stdout)
 
 
 # Privacy scan and manual-merge rules
 
 
 def privacy_hits(checkout: Path, branch: str, head: str) -> list[str]:
-    """Scan everything the branch would publish: its name and every commit from origin/main to head.
+    """Scan everything the branch would publish: its name and every commit from the default branch to head.
 
     The commits are read three ways, because each shows what the others hide (R1-62). As the log prints them, `--cc`
     shows merge commits' own changes and `--text` the files git would treat as binary. As the bytes git pushes, which
@@ -164,9 +181,10 @@ def privacy_hits(checkout: Path, branch: str, head: str) -> list[str]:
     paths that changed, unquoted, since git's quoting puts digits beside a non-ASCII letter. A commit that can't be read
     as text is a hit of its own.
     """
-    log = run_inspection(checkout, "log", "-p", "--cc", "--text", "--format=fuller", "--no-color",
-                         f"{common.BASE_REF}..{head}", failure=UNREADABLE_BRANCH)
-    shas = published_commits(checkout, head)
+    base = base_of(checkout)
+    log = run_inspection(checkout, "log", "-p", "--cc", "--text", "--format=fuller", "--no-color", f"{base}..{head}",
+                         failure=UNREADABLE_BRANCH)
+    shas = published_commits(checkout, base, head)
     commits = raw_commits(checkout, shas)
     problems = [f"unreadable commit {sha[:12]} ({problem})" for sha, raw in commits
                 if (problem := privacy.commit_problem(raw))]
@@ -175,11 +193,11 @@ def privacy_hits(checkout: Path, branch: str, head: str) -> list[str]:
     return [*privacy.scan(text, common.private_terms()), *problems]
 
 
-def published_commits(checkout: Path, head: str) -> list[str]:
-    """Return the ids of the commits from origin/main to head, which are the ones a push of head sends."""
-    listed = inspect_git(checkout, "rev-list", f"{common.BASE_REF}..{head}")
+def published_commits(checkout: Path, base: str, head: str) -> list[str]:
+    """Return the ids of the commits from the base to head, which are the ones a push of head sends."""
+    listed = inspect_git(checkout, "rev-list", f"{base}..{head}")
     if listed.returncode != 0:
-        raise ShipFailure(f"{UNREADABLE_BRANCH}: {listed.stderr.decode('utf-8', errors='replace').strip()}")
+        raise ShipFailure(f"{UNREADABLE_BRANCH}: {problem_text(common.as_text(listed))}")
     return listed.stdout.decode("ascii", errors="replace").split()
 
 
@@ -203,14 +221,24 @@ def raw_commits(checkout: Path, shas: list[str]) -> list[tuple[str, bytes]]:
 def changed_paths(checkout: Path, shas: list[str]) -> list[str]:
     """Return the paths each commit changes, as git stores them: unquoted, one per NUL, each side of a rename on its
     own, and a merge's changes against every parent."""
+    return tree_paths(checkout, shas, "-m")
+
+
+def combined_paths(checkout: Path, shas: list[str]) -> list[str]:
+    """Return the paths each commit changes like changed_paths, but for a merge commit only the paths that differ from
+    every parent."""
+    return tree_paths(checkout, shas, "-c")
+
+
+def tree_paths(checkout: Path, shas: list[str], merge_option: str) -> list[str]:
     if not shas:
         return []
     result = inspect_git(
-        checkout, *common.inspection_options("diff-tree", "--stdin", "-r", "-m", "--root", "--no-renames",
+        checkout, *common.inspection_options("diff-tree", "--stdin", "-r", merge_option, "--root", "--no-renames",
                                              "--no-commit-id", "--name-only", "-z"),
         stdin="".join(f"{sha}\n" for sha in shas).encode())
     if result.returncode != 0:
-        raise ShipFailure(f"{UNREADABLE_BRANCH}: {result.stderr.decode('utf-8', errors='replace').strip()}")
+        raise ShipFailure(f"{UNREADABLE_BRANCH}: {problem_text(common.as_text(result))}")
     return result.stdout.decode("utf-8", errors="replace").split("\0")
 
 
@@ -230,28 +258,43 @@ def changed_files(checkout: Path, base: str, head: str) -> list[tuple[str, str]]
     result = inspect_git(checkout, *common.inspection_options("diff", "--no-color", "-z", "--name-status", "-M", base,
                                                               head))
     if result.returncode != 0:
-        raise ShipFailure(f"{failure}: {result.stderr.decode('utf-8', errors='replace').strip()}")
+        raise ShipFailure(f"{failure}: {problem_text(common.as_text(result))}")
     try:
         return privacy.parse_name_status_z(result.stdout.decode("utf-8", errors="replace"))
     except ValueError as error:
         raise ShipFailure(f"{failure}: {error}") from error
 
 
-def require_no_ci_changes(checkout: Path, head: str) -> None:
-    """Raise ShipFailure with the `blocked: ...` status when the change from origin/main to head touches `.github/`.
+def configuring_path(checkout: Path, default: str, head: str, changed: list[tuple[str, str]]) -> str | None:
+    """Return the first path that configures CI or git (H8): in `changed`, the whole change of the fix, or in any one
+    of its commits over the default branch `default`. A merge commit adds only the paths that differ from every
+    parent, so merging a newer default branch whose CI changed adds none. A file that a later commit undoes counts."""
+    return privacy.ci_path(changed) or privacy.ci_path([("", path) for path in commit_paths(checkout, default, head)])
 
-    A workflow runs on push with the branch's token, so this check must come before any push.
+
+def commit_paths(checkout: Path, default: str, head: str) -> list[str]:
+    """Return the paths that each commit of head over the default branch `default` changes."""
+    commits = inspect_step(checkout, "rev-list", f"{default}..{head}", failure=UNREADABLE_BRANCH)
+    return combined_paths(checkout, commits.split())
+
+
+def require_no_ci_changes(checkout: Path, head: str) -> None:
+    """Raise ShipFailure with the `blocked: ...` status when the change from the default branch to head, or one commit
+    of it, touches what configures CI or git (H8).
+
+    A pushed branch runs its host's CI with the project's secrets, so this check must come before any checkout or push.
     """
-    base = inspect_step(checkout, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
-    status = privacy.ci_block_reason(changed_files(checkout, base, head))
-    if status:
-        raise ShipFailure(status)
+    default = base_of(checkout)
+    base = inspect_step(checkout, "merge-base", default, head, failure="could not find the merge base")
+    path = configuring_path(checkout, default, head, changed_files(checkout, base, head))
+    if path:
+        raise ShipFailure(privacy.ci_block_message(path))
 
 
 def merge_reason(checkout: Path, head: str) -> str | None:
-    """Return why the change from origin/main to head needs a manual merge, or None: the older rules' reason, else the
-    allowed kinds' reason."""
-    base = inspect_step(checkout, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
+    """Return why the change from the default branch to head needs a manual merge, or None: the older rules' reason,
+    else the allowed kinds' reason."""
+    base = inspect_step(checkout, "merge-base", base_of(checkout), head, failure="could not find the merge base")
     return merge_reason_over(checkout, base, head, changed_files(checkout, base, head))
 
 
@@ -285,7 +328,7 @@ def tree_names(checkout: Path, ref: str) -> set[str]:
     the tree."""
     result = inspect_git(checkout, "ls-tree", "-r", "-z", "--name-only", "--full-tree", ref)
     if result.returncode != 0:
-        reason = result.stderr.decode("utf-8", errors="replace").strip()
+        reason = problem_text(common.as_text(result))
         raise ShipFailure(f"could not list the files of {ref}: {reason}")
     names: set[str] = set()
     for path in result.stdout.decode("utf-8", errors="replace").split("\0"):
@@ -847,7 +890,7 @@ def list_entries(checkout: Path, base: str, head: str) -> list[Entry] | None:
     git setting, `diff.orderFile` included, can change which one comes first."""
     result = inspect_git(checkout, *common.inspection_options("diff", "--raw", "-z", "--no-renames", base, head, "--"))
     if result.returncode != 0:
-        error = result.stderr.decode("utf-8", errors="replace").strip()
+        error = problem_text(common.as_text(result))
         raise ShipFailure(f"could not list the changed files: {error}")
     fields = result.stdout.split(b"\0")
     if fields.pop() != b"" or len(fields) % 2:
@@ -926,8 +969,9 @@ def branch_status(repo: Path, branch: str) -> str:
 
 
 def evaluate(repo: Path, branch: str, head: str) -> Check | None:
-    """Run the privacy scan, the `.github/` block and the manual-merge rules on a commit, in that order, and return
-    what they found, or None when a git read failed: a check that can't run says nothing, and the next listing retries.
+    """Run the privacy scan, the CI and git configuration block and the manual-merge rules on a commit, in that order,
+    and return what they found, or None when a git read failed: a check that can't run says nothing, and the next
+    listing retries.
 
     `github_only` looks at every changed path, so a loop file behind another protected file still counts. A limit of
     R3-20 gives `too-large`, with the limit's text.
@@ -945,9 +989,10 @@ def evaluate_within(repo: Path, branch: str, head: str) -> Check:
     hits = privacy_hits(repo, branch, head)
     if hits:
         return Check(head, "privacy", ", ".join(hits), None)
-    base = inspect_step(repo, "merge-base", common.BASE_REF, head, failure="could not find the merge base")
+    default = base_of(repo)
+    base = inspect_step(repo, "merge-base", default, head, failure="could not find the merge base")
     changed = changed_files(repo, base, head)
-    path = privacy.ci_path(changed)
+    path = configuring_path(repo, default, head, changed)
     if path:
         return Check(head, "ci-config", path, None)
     status, reason = merge_status(repo, base, head, changed)

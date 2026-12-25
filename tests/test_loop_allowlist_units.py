@@ -3,6 +3,7 @@ older rules, and the help text that describes it. Every tree is a commit in a te
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -919,14 +920,14 @@ class LayerTests(AllowlistTestCase):
         for name, (base, head, status, detail, github_only) in cases.items():
             with self.subTest(case=name):
                 self.assertEqual(self.evaluate(base, head)._asdict(), {
-                    "sha": "HEAD", "status": status, "detail": detail, "github_only": github_only, "rules": 2})
+                    "sha": "HEAD", "status": status, "detail": detail, "github_only": github_only, "rules": 3})
 
     def test_given_a_change_that_is_blocked_when_evaluated_then_the_check_still_names_its_rules(self):
         cases = {"ci-config": {".github/workflows/ci.yml": PLAIN}, "privacy": {"docs/x.md": b"password: sample\n"}}
         for status, head in cases.items():
             with self.subTest(status=status):
                 check = self.evaluate({}, head)
-                self.assertEqual((check.status, check.github_only, check.rules), (status, None, 2))
+                self.assertEqual((check.status, check.github_only, check.rules), (status, None, 3))
 
     def test_given_a_read_of_the_allowed_kinds_that_fails_when_evaluated_then_the_check_stays_unset(self):
         path = "docs/x.md"
@@ -941,10 +942,96 @@ class LayerTests(AllowlistTestCase):
             checks.merge_reason(self.repo, "HEAD")
 
 
+class CiPathTests(AllowlistTestCase):
+    """R4-A25: the files H8 of Release 4.2 blocks before any push, because a push runs them or they configure git."""
+
+    CI_FILES = (
+        ".gitlab-ci.yml", "bitbucket-pipelines.yml", "azure-pipelines.yml", "azure-pipelines.yaml", ".build.yml",
+        ".build.yaml", ".woodpecker.yml", ".woodpecker.yaml", "Jenkinsfile", "buildkite.yml", "buildkite.yaml",
+        "buildkite.json",
+    )
+    CI_FOLDERS = (".github", ".gitea", ".forgejo", ".gitlab", ".builds", ".woodpecker", ".circleci", ".buildkite")
+    GIT_FILES = (".lfsconfig", ".gitattributes", "a/.gitattributes", "docs/deep/er/.gitattributes")
+    BLOCKED = (*CI_FILES, *(f"{folder}/deep/x.yml" for folder in CI_FOLDERS), *GIT_FILES)
+    NEAR_MISSES = (
+        *(f"sub/{path}" for path in CI_FILES), *(f"{path}.bak" for path in CI_FILES),
+        *(f"sub/{folder}/x.yml" for folder in CI_FOLDERS), *(f"{folder}x/x.yml" for folder in CI_FOLDERS),
+        "Docs/.gitlab-ci.yml", "docs/Jenkinsfile.txt", "gitlab-ci.yml", "xJenkinsfile",
+        "sub/.lfsconfig", ".lfsconfig.bak", "a/.gitattributes.bak", "a/x.gitattributes", ".gitattributes.d/x",
+    )
+
+    def check(self, base, head):
+        self.change({"kept.txt": PLAIN, **base}, {"kept.txt": PLAIN, **head})
+        return load("checks").evaluate(self.repo, "auto-improve/sample", "HEAD")
+
+    def assertBlocked(self, check, path):
+        self.assertEqual((check.status, check.detail, check.github_only), ("ci-config", path, None))
+
+    def test_given_a_file_that_configures_ci_or_git_when_added_or_edited_then_the_check_names_it(self):
+        for path in self.BLOCKED:
+            for name, base in (("added", {}), ("edited", {path: PLAIN})):
+                with self.subTest(path=path, change=name):
+                    self.assertBlocked(self.check(base, {path: EDITED}), path)
+
+    def test_given_such_a_file_when_deleted_then_the_check_names_it(self):
+        for path in self.BLOCKED:
+            with self.subTest(path=path):
+                self.assertBlocked(self.check({path: PLAIN}, {}), path)
+
+    def test_given_such_a_file_when_renamed_from_or_to_an_ordinary_name_then_the_check_names_it(self):
+        ordinary = "notes/ordinary.txt"
+        for path in self.BLOCKED:
+            for name, source, target in (("from", path, ordinary), ("to", ordinary, path)):
+                with self.subTest(path=path, renamed=name):
+                    check = self.check({source: PLAIN}, {target: PLAIN})
+                    changed = load("checks").changed_files(self.repo, "HEAD~1", "HEAD")
+                    self.assertEqual({status[:1] for status, _path in changed}, {"R"}, "git saw no rename")
+                    self.assertBlocked(check, path)
+
+    def test_given_a_link_in_place_of_a_ci_folder_when_checked_then_the_check_names_it(self):
+        for folder in self.CI_FOLDERS:
+            with self.subTest(folder=folder):
+                self.assertBlocked(self.check({}, {folder: Link("docs")}), folder)
+
+    def test_given_a_ci_path_in_other_letters_when_checked_then_it_is_blocked_as_github_is(self):
+        for path in (".GitHub/x.yml", ".GitLab-CI.yml", "jenkinsfile", ".CircleCI/config.yml"):
+            with self.subTest(path=path):
+                self.assertBlocked(self.check({}, {path: PLAIN}), path)
+
+    def test_given_a_ci_file_behind_an_ordinary_one_when_checked_then_the_ci_file_is_named(self):
+        self.assertBlocked(self.check({}, {"a.txt": PLAIN, "Jenkinsfile": PLAIN, "z.txt": PLAIN}), "Jenkinsfile")
+
+    def test_given_a_path_that_only_resembles_one_when_checked_then_it_is_not_blocked(self):
+        for path in self.NEAR_MISSES:
+            with self.subTest(path=path):
+                check = self.check({}, {path: PLAIN})
+                self.assertEqual((check.status, check.detail), ("outside-allowlist", waits(f"adds {path}")))
+
+    def test_given_each_path_among_the_changed_ones_when_asked_then_exactly_the_blocked_ones_are_returned(self):
+        """privacy.ci_path(changed), which ship and the listing both ask."""
+        privacy = load("privacy")
+        for path in self.BLOCKED:
+            with self.subTest(path=path):
+                self.assertEqual(privacy.ci_path([("M", "README.md"), ("M", path)]), path)
+        for path in self.NEAR_MISSES:
+            with self.subTest(path=path):
+                self.assertIsNone(privacy.ci_path([("A", path)]))
+
+
 class CheckRulesTests(unittest.TestCase):
+    def test_given_a_check_made_before_the_ci_paths_grew_when_read_then_it_runs_again(self):
+        """R4-A25: a fix that `rules: 2` found ready may change a file that is blocked now."""
+        state, head = load("state"), "a" * 40
+        for rules, due in ((2, True), (3, False)):
+            with self.subTest(rules=rules):
+                check = {"sha": head, "status": "ready", "detail": None, "github_only": False, "rules": rules}
+                item = {"state": "waiting", "change": {"branch": "auto-improve/x", "head": head, "check": check}}
+                self.assertIs(state.check_is_due(item), due)
+                self.assertEqual(state.current_check(item), None if due else check)
+
     def test_given_a_check_without_rules_when_made_then_it_gets_the_current_ones(self):
         checks, common = load("checks"), load("common")
-        self.assertEqual(common.CHECK_RULES, 2)
+        self.assertEqual(common.CHECK_RULES, 3)
         self.assertEqual(checks.Check("a" * 40, "ready", None, False).rules, common.CHECK_RULES)
         self.assertEqual(checks.Check._fields, ("sha", "status", "detail", "github_only", "rules"))
 
@@ -961,6 +1048,37 @@ class ShipHelpTests(unittest.TestCase):
         self.assertRegex(words, r"\bkinds?\b")
         self.assertIn("guide", words)
         self.assertNotIn("100644", words, "the guide's table is repeated")
+
+    def sentences(self):
+        """The help's sentences and list entries, in lowercase and each on one line."""
+        text = " ".join(load("cli").SHIP_HELP.split()).lower()
+        return re.split(r"(?<=[.:;])\s+", text)
+
+    def assertSaidTogether(self, *patterns):
+        """One sentence of the help matches every pattern."""
+        self.assertTrue([sentence for sentence in self.sentences()
+                         if all(re.search(pattern, sentence) for pattern in patterns)], patterns)
+
+    def test_given_the_ship_help_when_read_then_it_says_what_is_blocked_before_a_push(self):
+        """R4-A30, H8."""
+        self.assertSaidTogether(r"\bci\b", r"\bgit\b", r"\bconfig")
+
+    def test_given_the_ship_help_when_read_then_the_base_is_the_default_branch(self):
+        """R4-A30, H6."""
+        self.assertSaidTogether(r"\brebase", r"\bdefault branch\b")
+        self.assertNotIn("rebase it onto origin/main", " ".join(self.sentences()))
+
+    def test_given_the_ship_help_when_read_then_it_says_where_ship_stops_at_the_push(self):
+        """R4-A30, H3: without a login, and on another host than GitHub."""
+        self.assertSaidTogether(r"\bgh\b", r"\b(log ?in|logged in|sign(ed)? in)\b")
+        self.assertSaidTogether(r"\bgithub\b", r"\bpush", r"\b(stops?|ends?|only|finish\w*|done)\b")
+
+    def test_given_the_ship_help_when_read_then_a_missing_gh_is_no_reason_to_exit_2(self):
+        """R4-A30, H1: ship works without `gh`."""
+        code_2 = re.search(r"^  2  (.*?)^  3  ", load("cli").SHIP_HELP, re.MULTILINE | re.DOTALL)
+        self.assertIsNotNone(code_2, "the help has no exit code 2")
+        self.assertRegex(code_2.group(1), r"\bgit\b")
+        self.assertNotRegex(code_2.group(1), r"\bgh\b")
 
 
 if __name__ == "__main__":

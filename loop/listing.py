@@ -210,10 +210,17 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
         return []
     if repo_path is None:
         return ["the change can't be read: its repo is not configured"]
-    result = common.git(repo_path, *common.inspection_arguments(
-        "diff", "--no-color", "--text", f"{common.BASE_REF}...{change['head']}"))
+    try:
+        base = common.base_ref(repo_path)
+    except common.CheckoutUnreadable as problem:
+        return [loop_state.sanitize(f"the change can't be read: {problem}")]
+    if base is None:
+        return [f"the change can't be read: {common.NO_DEFAULT_BRANCH}"]
+    result = common.git(repo_path, *common.inspection_arguments("diff", "--no-color", "--text",
+                                                                f"{base}...{change['head']}"))
     if result.returncode != 0:
-        return [loop_state.sanitize(f"the change can't be read: {result.stderr.strip() or 'git diff failed'}")]
+        problem = common.failure_text(result.stderr) or "git diff failed"
+        return [loop_state.sanitize(f"the change can't be read: {problem}")]
     return ["diff:", loop_state.visible(result.stdout).rstrip()]
 
 

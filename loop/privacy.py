@@ -33,7 +33,16 @@ LOOP_FILES = ("hooks/hooks.json", "hooks/hook_end.py", "hooks/hook_start.py")
 LOOP_DIRECTORIES = ("loop/", "skills/improvement-loop-setup/", "claude/skills/improvement-loop-setup/")
 HOOKS_DIRECTORY = "hooks/"
 AGENT_DIRECTORIES = ("agents/", "codex/agents/")
-CI_DIRECTORY = ".github/"
+# What a push runs with the project's secrets: each host's folder and the default places where the CI of each host and
+# service reads its configuration, matched at the repo root as `.github/` is.
+CI_PATHS = (
+    ".github/", ".gitea/", ".forgejo/", ".gitlab/", ".gitlab-ci.yml", "bitbucket-pipelines.yml", "azure-pipelines.yml",
+    "azure-pipelines.yaml", ".build.yml", ".build.yaml", ".builds/", ".woodpecker.yml", ".woodpecker.yaml",
+    ".woodpecker/", ".circleci/", "Jenkinsfile", ".buildkite/", "buildkite.yml", "buildkite.yaml", "buildkite.json",
+)
+# These configure git, and the user makes such a change by hand: `.lfsconfig` at the root, `.gitattributes` anywhere.
+GIT_CONFIGURATION_ROOT_FILE = ".lfsconfig"
+GIT_CONFIGURATION_FILE = ".gitattributes"
 # The manifests, spelled as git stores them, and the directory of one. Another spelling of either, in letter case only,
 # is the same file on a case-insensitive file system (R1-56).
 MANIFEST_FILES = ("plugin.json", ".claude-plugin/plugin.json")
@@ -230,21 +239,23 @@ def is_discovered_name(path: str) -> bool:
 
 
 def ci_path(changed: list[tuple[str, str]]) -> str | None:
-    """Return the first changed path that is the root `.github` or lies under it, else None.
+    """Return the first changed path that configures CI or git (H8): one of CI_PATHS, a `.lfsconfig` at the root or a
+    `.gitattributes` at any depth, or a link or submodule in the place of a folder of CI_PATHS.
 
     `changed` holds (status, path) pairs from `parse_name_status_z`, which lists a rename's source too.
     """
-    return next((path for _status, path in changed if is_at(path, CI_DIRECTORY)), None)
+    return next((path for _status, path in changed if configures_ci_or_git(path)), None)
 
 
-def ci_block_reason(changed: list[tuple[str, str]]) -> str | None:
-    """Return the `blocked: ...` listing status when any changed path is the root `.github` or lies under it, else None.
+def configures_ci_or_git(path: str) -> bool:
+    return (any(is_at(path, target) for target in (*CI_PATHS, GIT_CONFIGURATION_ROOT_FILE))
+            or folded(path).rsplit("/", 1)[-1] == GIT_CONFIGURATION_FILE)
 
-    CI files block shipping rather than needing a manual merge: a workflow runs on push with the branch's token,
-    before any merge.
-    """
-    path = ci_path(changed)
-    return f"blocked: changes CI configuration under {CI_DIRECTORY} ({path})" if path else None
+
+def ci_block_message(path: str) -> str:
+    """Return the `blocked: ...` listing status for a path that configures CI or git. These files block shipping rather
+    than needing a manual merge: a pushed branch runs its host's CI with the project's secrets before any merge."""
+    return f"blocked: changes CI or git configuration ({path})"
 
 
 def touches_loop_files(changed: list[tuple[str, str]]) -> bool:

@@ -30,6 +30,8 @@ LISTED_STATES = ("open", "revising", "waiting", "blocked", "approved", "shipping
 CHECKED_STATES = ("waiting", "approved", "blocked")
 FIX_STATES = ("revising", "approved", "shipping", "merged", "done")
 BLOCKING_STATUSES = ("privacy", "ci-config", "too-large")
+# The reasons of a `done` item whose fix reached its origin, as a merge or as a branch.
+PUBLISHED_REASONS = ("shipped", "pushed")
 # The check statuses, and item reasons, that hold a change back from merging by itself.
 MERGE_CODES = ("protected-path", "outside-allowlist")
 FINISHED_DAYS = 7
@@ -75,13 +77,14 @@ REASON_TEXTS = {
     "waiting-for-checks": "waiting for checks",
     "held": "held by the repo's hold window",
     "privacy": "contains private text",
-    "ci-config": "changes .github/",
+    "ci-config": "changes CI or git configuration",
     "too-large": "too large to check",
     "no-github-repo": "no GitHub repo: apply it yourself",
     "marketplace-not-updated": "merged; marketplace not updated",
     "marketplace-protected": "merged; the marketplace branch is protected",
     "upgrade-failed": "merged; plugin update failed",
     "shipped": "merged",
+    "pushed": "pushed to origin; merge it there",
     "owner-must-pin": "merged; the marketplace owner must update it",
     "gone": "removed outside the loop",
 }
@@ -236,10 +239,11 @@ def snapshot(item: dict) -> str:
 
 def owns(item: dict, sha: str | None) -> bool:
     """Tell whether an item still holds its branch's ref: any unfinished item does. A `done` item does only when it
-    shipped and the ref is still at the commit it shipped (R1-31); a ref that comes back after `gone` is new."""
+    shipped or pushed its branch and the ref is still at the commit it published (R1-31); a ref that comes back after
+    `gone` is new."""
     if item.get("state") != "done":
         return True
-    return item.get("reason") == "shipped" and sha is not None and item["change"].get("head") == sha
+    return item.get("reason") in PUBLISHED_REASONS and sha is not None and item["change"].get("head") == sha
 
 
 def holders_of(document: dict, repo_key: str, branch: str, sha: str | None = None) -> list[dict]:

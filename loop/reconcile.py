@@ -44,10 +44,19 @@ def apply(loaded: loop_state.Loaded) -> bool:
     return True
 
 
-def published_branches(repo: Repo, entries: dict) -> set[str]:
+def repo_entries(repo: Repo, entries: dict) -> list[dict]:
     prefix = f"{repo.path.name}/"
-    return {entry["branch"] for key, entry in entries.items()
-            if key.startswith(prefix) and isinstance(entry.get("branch"), str)}
+    return [entry for key, entry in entries.items() if key.startswith(prefix) and isinstance(entry.get("branch"), str)]
+
+
+def published_branches(repo: Repo, entries: dict) -> set[str]:
+    return {entry["branch"] for entry in repo_entries(repo, entries)}
+
+
+def pull_request_branches(repo: Repo, entries: dict) -> set[str]:
+    """Return the published branches whose entry is of the GitHub path. An entry of the push path (`push_only`) never
+    gets a pull request, so no item of it is `pull-request-open` (H4)."""
+    return {entry["branch"] for entry in repo_entries(repo, entries) if not entry.get("push_only")}
 
 
 def reconcile_repo(loaded: loop_state.Loaded, repo: Repo, entries: dict) -> None:
@@ -84,27 +93,28 @@ def restore_items(document: dict, key: str, kept: tuple[dict, int]) -> None:
 
 
 def reconcile_reads(loaded: loop_state.Loaded, repo: Repo, reads: dict[str, QuarantinedRef], entries: dict) -> None:
-    published = published_branches(repo, entries)
+    published, with_pull_request = published_branches(repo, entries), pull_request_branches(repo, entries)
     document = loaded.document
     for item in [item for item in loop_state.all_items(document) if item.get("repo") == repo.key]:
         if isinstance(item.get("change"), dict):
-            reconcile_item(item, repo, reads, published)
-    add_new_items(loaded, repo, reads, published)
+            reconcile_item(item, repo, reads, published, with_pull_request)
+    add_new_items(loaded, repo, reads, with_pull_request)
     loaded.dismissed_refs += dismissed_refs(document, repo, reads)
 
 
-def reconcile_item(item: dict, repo: Repo, reads: dict[str, QuarantinedRef], published: set[str]) -> None:
+def reconcile_item(item: dict, repo: Repo, reads: dict[str, QuarantinedRef], published: set[str],
+                   with_pull_request: set[str]) -> None:
     before = loop_state.snapshot(item)
     branch = item["change"].get("branch")
     ref = reads.get(branch)
     if item["state"] in loop_state.CHECKED_STATES:
-        reconcile_unfinished(item, ref, branch in published)
+        reconcile_unfinished(item, ref, branch in published, branch in with_pull_request)
     elif item["state"] == "open" and ref is None and branch not in published:
         item["change"] = None
     loop_state.finish(item, before)
 
 
-def reconcile_unfinished(item: dict, ref: QuarantinedRef | None, is_published: bool) -> None:
+def reconcile_unfinished(item: dict, ref: QuarantinedRef | None, is_published: bool, has_pull_request: bool) -> None:
     """Apply the design's 6.6 rules to an item in `waiting`, `approved` or `blocked`."""
     if ref is None or not ref.ahead:
         if not is_published:
@@ -116,9 +126,9 @@ def reconcile_unfinished(item: dict, ref: QuarantinedRef | None, is_published: b
         item["change"]["head_date"] = None
         loop_state.set_state(item, "waiting", "commit-changed")
         item["approval"] = None
-    elif item["state"] == "waiting" and item["reason"] == "ready-to-ship" and is_published:
+    elif item["state"] == "waiting" and item["reason"] == "ready-to-ship" and has_pull_request:
         loop_state.set_state(item, "waiting", "pull-request-open")
-    elif item["state"] == "waiting" and item["reason"] == "pull-request-open" and not is_published:
+    elif item["state"] == "waiting" and item["reason"] == "pull-request-open" and not has_pull_request:
         settle_without_entry(item)
 
 
@@ -130,22 +140,23 @@ def settle_without_entry(item: dict) -> None:
         loop_state.place(item, check, False)
 
 
-def add_new_items(loaded: loop_state.Loaded, repo: Repo, reads: dict[str, QuarantinedRef], published: set[str]) -> None:
+def add_new_items(loaded: loop_state.Loaded, repo: Repo, reads: dict[str, QuarantinedRef],
+                  with_pull_request: set[str]) -> None:
     document = loaded.document
     for branch in sorted(reads):
         ref = reads[branch]
         if ref.ahead and loop_state.owner_of(document, repo.key, branch, ref.sha) is None:
-            add_item_for_ref(loaded, repo, branch, ref, branch in published)
+            add_item_for_ref(loaded, repo, branch, ref, branch in with_pull_request)
 
 
 def add_item_for_ref(loaded: loop_state.Loaded, repo: Repo, branch: str, ref: QuarantinedRef,
-                     is_published: bool) -> None:
+                     has_pull_request: bool) -> None:
     """Add a `waiting` item for a quarantine ref no item holds. A first load that migrates 0.2.81's state summarizes
     it by its head commit's subject; a later load says it was prepared outside the item list."""
     summary = FOUND_OUTSIDE
     if loaded.fresh:
         summary = (refs.commit_subject(repo.path, ref.sha) or branch)[:500]
-    reason = "pull-request-open" if is_published else "ready-to-ship"
+    reason = "pull-request-open" if has_pull_request else "ready-to-ship"
     item = loop_state.new_item(loaded.document, state="waiting", reason=reason, repo=repo.key, summary=summary)
     item["change"] = loop_state.new_change(branch, ref.sha, refs.commit_date(repo.path, ref.sha))
 

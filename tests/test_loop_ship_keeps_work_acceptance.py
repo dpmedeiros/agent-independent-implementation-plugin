@@ -34,7 +34,7 @@ KEPT_NAMES = SUPPORT / "kept_names"
 CATALOG_FOLDER, CATALOG_NAME = MARKETPLACE_FILE.split("/")
 TITLE_LIMIT = 256
 BODY_LIMIT = 32_000
-GH_READS = {("auth", "status"), ("pr", "list"), ("pr", "view")}
+GH_READS = {("auth", "status"), ("auth", "token"), ("pr", "list"), ("pr", "view")}
 SECOND_BRANCH = loop_branch(PLUGIN, 1)
 SECOND_CHANGE = {fixtures.GUIDE_PATH: "# Widget\n\nFirst line, improved.\nSecond line.\n"}
 # What a checkout's user can see change, apart from the contents of files git doesn't track: where HEAD is, every local
@@ -63,8 +63,11 @@ def write_line(path, text):
 
 
 def option(argv, name):
-    """The value of an option in a command's arguments, or None when it isn't there."""
-    return argv[argv.index(name) + 1] if name in argv else None
+    """The value of an option in a command's arguments, given as `name value` or `name=value`, or None when it isn't
+    there."""
+    if name in argv:
+        return argv[argv.index(name) + 1]
+    return next((word.removeprefix(f"{name}=") for word in argv if word.startswith(f"{name}=")), None)
 
 
 class KeepsWorkTestCase(RecoveryTestCase):
@@ -251,7 +254,8 @@ exec {shlex.quote(REAL_GIT)} "$@"
                 if path.is_relative_to(self.area.resolve())]
 
     def run_directories(self):
-        return sorted(path.name for path in self.area.iterdir())
+        """The runs' directories that are left. A ship that needed none may not have made the folder for them."""
+        return sorted(path.name for path in self.area.iterdir()) if self.area.exists() else []
 
     def assertStates(self, *states):
         """The pull requests opened so far are in these states, oldest first."""

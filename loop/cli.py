@@ -112,40 +112,51 @@ Usage:
   improve ship
   improve ship -h | --help
 
-Run it in your own terminal. It pushes branches and merges pull requests, so
-it refuses to run inside an agent session.
+Run it in your own terminal. It pushes branches, and on GitHub merges pull
+requests, so it refuses to run inside an agent session.
 
 For each ready branch, in this order:
-  1. Scan the branch for private text and for changes under .github/. A
-     branch that fails either is blocked and nothing is pushed.
-  2. Rebase it onto origin/main, raise the version if needed and check the
-     plugin manifests.
+  1. Scan the branch for private text and for changes to the files that
+     configure CI or git: each host's CI folders and files, such as .github/,
+     .gitlab-ci.yml and Jenkinsfile, .lfsconfig and .gitattributes. A branch
+     that fails is blocked, and nothing is checked out or pushed.
+  2. Rebase it onto the default branch that origin/HEAD names, raise the
+     version if needed and check the plugin manifests. A fix the default
+     branch already has stops here, and you drop it with improve dismiss.
   3. Run the repo's tests in an OS sandbox, if it has a tests/ folder.
-  4. Push the branch and open a pull request.
-  5. Merge the pull request with a squash merge.
-  6. Point the marketplace entry at the merge commit, push the marketplace,
+  4. Push the branch to origin.
+  Without a gh login, or when origin is not on github.com, ship ends at the
+  push. The item is done once the branch is pushed, and you open or merge the
+  request on the host. Ship prints the link the host gives for it.
+  With a gh login and an origin on github.com, it goes on:
+  5. Open a pull request, based on the default branch.
+  6. Merge the pull request with a squash merge.
+  7. Point the marketplace entry at the merge commit, push the marketplace,
      and delete the branch on origin.
 
-Before it starts, ship checks that the marketplace checkout is on main with
-nothing uncommitted or unpushed. It first settles branches an earlier ship
-published.
+Before it settles or ships a branch on the GitHub path, ship checks that the
+marketplace checkout is on main with nothing uncommitted or unpushed. It first
+settles branches an earlier ship published, each on the path it was pushed on.
 
 Changes you merge yourself:
-  Only a fix of the allowed kinds merges by itself: edited text under a few
-  folders, a version bump and new tests. For any other fix, ship opens the
-  pull request, prints its URL and leaves the merge to you. A fix of the
-  allowed kinds still waits when it edits the loop's setup skill or a text
-  file that the plugin manifest registers for hooks, MCP or LSP or as an
-  agent, edits a file that has a letter-case twin, or removes a deny line.
-  The guide's "Changes you merge yourself" section has the table of
-  allowed kinds. After you merge a fix, run `improve ship` again to update
-  the marketplace and clean up.
+  On GitHub with gh signed in, ship opens the pull request. Only a fix of
+  the allowed kinds merges by itself: edited text under a few folders, a
+  version bump and new tests. For any other fix, ship prints the pull
+  request's URL and leaves the merge to you. A fix of the allowed kinds
+  still waits when it edits the loop's setup skill or a text file that the
+  plugin manifest registers for hooks, MCP or LSP or as an agent, edits a
+  file that has a letter-case twin, or removes a deny line. The guide's
+  "Changes you merge yourself" section has the table of allowed kinds.
+  After you merge a fix, run `improve ship` again to update the marketplace
+  and clean up. Without gh or off GitHub, ship merges nothing: it pushes the
+  branch and you merge it.
 
 Exit codes:
-  0  Each branch was merged or left for you to merge, or none was ready.
-  1  A branch failed or was blocked, or the marketplace can't take a bump.
-  2  Not run in your own terminal, git or gh is missing, the test sandbox
-     doesn't work, or the arguments are wrong.
+  0  Each branch was pushed, merged or left for you to merge, or none was ready.
+  1  A branch failed or was blocked, a default branch can't be told, or the
+     marketplace can't take a bump.
+  2  Not run in your own terminal, git is missing, the test sandbox doesn't
+     work, or the arguments are wrong.
   3  Another review or ship is running. Try again later.
 
 Example:
