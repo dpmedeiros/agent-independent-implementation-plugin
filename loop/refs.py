@@ -136,15 +136,17 @@ def import_seconds() -> int:
     return common.seconds_from_environment(IMPORT_TIMEOUT_VARIABLE, DEFAULT_IMPORT_SECONDS)
 
 
-def import_step(directory: Path, deadline: float, objects: Path, *arguments: str) -> subprocess.CompletedProcess:
-    """Run one git command of the import in its bare repository, in the time left before `deadline`. Raises
-    subprocess.TimeoutExpired when none is left or the command runs out of it."""
+def import_step(directory: Path, deadline: float, common_dir: Path, *arguments: str) -> subprocess.CompletedProcess:
+    """Run one git command of the import in its bare repository, in the time left before `deadline`. Its objects go
+    into the checkout's store, and it has the checkout's shallow boundary. Raises subprocess.TimeoutExpired when no time
+    is left or the command runs out of it."""
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise subprocess.TimeoutExpired(arguments, 0)
     return common.git_within(
         directory, *arguments, seconds=remaining, drop=common.LOCATING_VARIABLES,
-        env={**IMPORT_ENVIRONMENT, "GIT_OBJECT_DIRECTORY": str(objects)})
+        env={**IMPORT_ENVIRONMENT, "GIT_OBJECT_DIRECTORY": str(common_dir / "objects"),
+             "GIT_SHALLOW_FILE": str(common_dir / "shallow")})
 
 
 def import_steps(base: str, clone: Path, suffix: str) -> list[tuple[str, ...]]:
@@ -157,25 +159,27 @@ def import_steps(base: str, clone: Path, suffix: str) -> list[tuple[str, ...]]:
     return [("init", "--quiet", "--bare", "--template=", "."), ("update-ref", "refs/base", base), fetch]
 
 
-def run_import(directory: Path, deadline: float, objects: Path,
+def run_import(directory: Path, deadline: float, common_dir: Path,
                steps: list[tuple[str, ...]]) -> tuple[str | None, str]:
     """Run the import's steps in its bare repository, then read refs/import. Return (the fetched sha, "") or (None,
-    the message of the step that failed). Raises subprocess.TimeoutExpired when the time runs out."""
+    a fixed text naming the step that failed: git's own text is never kept). Raises subprocess.TimeoutExpired when the
+    time runs out."""
     for arguments in steps:
-        result = import_step(directory, deadline, objects, *arguments)
+        result = import_step(directory, deadline, common_dir, *arguments)
         if result.returncode != 0:
-            return None, result.stderr.strip() or f"git {common.subcommand_of(arguments)} failed"
-    result = import_step(directory, deadline, objects, "rev-parse", "--verify", "--quiet", "refs/import")
+            return None, f"git {common.subcommand_of(arguments)} failed (exit {result.returncode})"
+    result = import_step(directory, deadline, common_dir, "rev-parse", "--verify", "--quiet", "refs/import")
     fetched = result.stdout.strip()
     if result.returncode != 0 or not fetched:
-        return None, result.stderr.strip() or "the fetch left no branch"
+        return None, "the fetch left no branch"
     return fetched, ""
 
 
 def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> str | None:
-    """Fetch one auto-improve/<suffix> branch of a run clone into the run's staging namespace. Return git's message
-    when it failed, else None. The caller passes only names it checked. The clone is only a source: the import reads
-    it and runs no hook there.
+    """Fetch one auto-improve/<suffix> branch of a run clone into the run's staging namespace. Return a message
+    when it failed, else None. A step after the first read fails with a fixed text, never git's: the agent controls
+    what git would say about its clone. The caller passes only names it checked. The clone is only a source: the
+    import reads it and runs no hook there.
 
     The import runs in a bare repository made under <state>/runs/, with empty global and system configuration files
     and git's own defaults, so no setting of the checkout or the user applies (R3-11). Its objects go straight into
@@ -203,7 +207,7 @@ def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str) -> s
 
     directory = Path(tempfile.mkdtemp(prefix="import-", dir=common.state_dir() / "runs"))
     try:
-        fetched, problem = run_import(directory, deadline, Path(common_dir) / "objects",
+        fetched, problem = run_import(directory, deadline, Path(common_dir),
                                       import_steps(base, clone, suffix))
     except subprocess.TimeoutExpired as error:
         raise ImportTimedOut(f"reading {clone} took more than {seconds} seconds") from error
