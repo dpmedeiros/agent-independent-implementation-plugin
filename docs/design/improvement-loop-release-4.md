@@ -566,6 +566,7 @@ The maintainer answered these on 2026-12-25 (UTC). O18 to O20 and the design fil
 | O27 | Decided by the maintainer on 2026-12-25: on github.com, is `gh` without a login the same as no `gh`? Yes | Ship pushes the branch and the item is finished. A later login opens no pull request for it. An expired login is not this case: ship fails before the push and keeps the item (H1) |
 | O28 | Decided by the maintainer on 2026-12-25: should ship open merge requests on GitLab? Yes, with GitLab's push option, after Release 4.3 | [Release 4.4](#release-44-merge-requests-on-gitlab). `glab` isn't used |
 | O29 | Decided by the maintainer on 2026-12-25: "show the pull request link after every push" | After a push that opens no pull request, ship prints the link the host's reply gives ([Release 4.2](#release-42-improve-ship-with-any-git-remote), H13). On the GitHub path it already prints the pull request's URL |
+| O30 | Decided by the maintainer on 2026-12-25: may Release 4.3 leave out hold windows, cloning repos for the user, git repos with no `origin`, and two checkouts with the same folder name? Yes, all four | Hold windows (P8, O3, P9) move to Release 5, which pushes without the user. `--clone-to` and `repos add <url>` (D12, P2, P3) move to Release 6. The loop refuses a git repo with no `origin`, and a second checkout with a folder name already in use, and says why. Skill folders without git stay in 4.3 (O25, O26) |
 | Design file | Release 4 gets its own design file, this one, because the main design is too long | The main design points here |
 
 For Release 4, once independent reviews and the full test suite pass, the coordinating session may merge this
@@ -577,8 +578,6 @@ Still open:
   forever. No item is ever deleted today, and O14 relies on dismissed items being kept. To settle: how long to keep
   `done` and dismissed items, and what a repeat does after its dismissed item is deleted. Item numbers must not be
   reused.
-- **What to put off from "any repo"**: hold windows (P8, O3, P9), `--clone-to` and `repos add <url>` (D12, P2, P3), and
-  repos with no `origin` (D9, D13, P10).
 
 The maintainer also said on 2026-12-25 that nobody plans to use the loop until all its releases are complete. So no
 part needs to come earlier for users' sake: the optional marketplace (D13) stays in Release 4.3.
