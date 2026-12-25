@@ -1376,7 +1376,7 @@ class ReviewHelpTests(ImproveTestCase):
     def test_given_the_help_when_read_then_it_names_the_two_hours_once_and_nothing_of_other_releases(self):
         text = " ".join(self.help.split())
         self.assertEqual(text.count("two hours"), 1)
-        for gone in ("exists yet", "Reviews nothing", "waiting merges", "when it ends", "improve repos"):
+        for gone in ("exists yet", "Reviews nothing", "waiting merges", "when it ends"):
             with self.subTest(text=gone):
                 self.assertNotIn(gone, text)
 

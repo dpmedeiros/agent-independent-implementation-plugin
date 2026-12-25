@@ -1,4 +1,5 @@
-"""The reading and dismissing commands: `improve`, `improve show`, `improve dismiss` and `improve review --dry-run`.
+"""The reading and dismissing commands: `improve`, `improve show`, `improve dismiss` and `improve review --dry-run`,
+and the commands that list, add and remove repos (`improve repos`, `improve repos add` and `improve repos remove`).
 
 Each one loads state through `loop.reconcile` or `loop.state`, which take the state lock only for local work. The
 commands raise the loading errors (a newer schema, a file that doesn't parse, a value the config can't keep) for
@@ -12,11 +13,14 @@ import sys
 import time
 
 from loop import (
-    common, config as loop_config, listing, reconcile, runner, selection, state as loop_state, timer,
+    checks, common, config as loop_config, install, listing, reconcile, refs, runner, selection, state as loop_state,
+    timer,
 )
 
 NO_ITEM = "improve: no item {number}"
 EXIT_USAGE = 2
+EXIT_LOCK_HELD = 3
+REPOS_NO_TERMINAL = "repos add and repos remove ask you to confirm; run them in a terminal"
 PAUSED_TEXT = "Paused: automatic reviews stop on this computer until improve resume. A review that is running finishes."
 RESUMED_TEXT = "Resumed: the next timer run reviews again."
 RESUMED_WITHOUT_TIMER = "Resumed. No timer is installed: run improve timer on, or review by hand with improve review."
@@ -183,3 +187,164 @@ def resume(state: Path) -> int:
     rewrite_status(state)
     print(resume_text())
     return 0
+
+
+# repos (K3 to K5)
+
+
+def repo_line(repo: loop_config.Repo) -> str:
+    """Return a repo's line for `improve repos`: its name, kind and path, with why when its kind can't be read."""
+    try:
+        return f"{repo.key}  {checks.kind_of_checkout(repo.path)}  {repo.path}"
+    except checks.RepoUnreadable as problem:
+        return f"{repo.key}  unknown  {repo.path}; can't be read: {problem or 'git gave no reason'}"
+
+
+def list_repos(state: Path) -> int:
+    """Print one line for each configured repo. It changes nothing, so an agent session may run it."""
+    repos = loop_config.repos(require_configured(state))
+    for repo in repos:
+        print(loop_state.sanitize(repo_line(repo)))
+    if not repos:
+        print("No repos are configured; run improve repos add <path>.")
+    return 0
+
+
+def at_terminal() -> bool:
+    """Tell whether a person can answer: input and output are a terminal. Say so on stderr when they aren't."""
+    if sys.stdin.isatty() and sys.stdout.isatty():
+        return True
+    print(f"improve: {REPOS_NO_TERMINAL}", file=sys.stderr)
+    return False
+
+
+def confirmed(question: str) -> bool:
+    """Ask a yes-or-no question, and tell whether the answer was `y`."""
+    print(loop_state.sanitize(f"{question} [y/N] "), end="", flush=True)
+    answer = sys.stdin.readline().strip()
+    print()
+    return answer == "y"
+
+
+def add_repo(state: Path, text: str) -> int:
+    """`improve repos add <path>`: refuse what K1 and K2 refuse, say what the loop may then do, ask, and add the path to
+    config.toml. Return 0 when the repo is configured, 1 when the user said no, 2 for a refusal."""
+    if not at_terminal():
+        return EXIT_USAGE
+    settings = require_configured(state)
+    path = Path(text).resolve()
+    known = [Path(entry) for entry in loop_config.repo_paths(settings)]
+    if any(entry.resolve() == path for entry in known):
+        print(loop_state.sanitize(f"{path} is already configured"))
+        return 0
+    refusal = install.repo_refusal(path, known) or install.identity_refusal([path])
+    try:
+        kind = None if refusal else checks.kind_of_checkout(path)
+    except checks.RepoUnreadable as problem:
+        refusal = f"{path} can't be read: {problem}"
+    if refusal:
+        print(loop_state.sanitize(refusal), file=sys.stderr)
+        return EXIT_USAGE
+    print(loop_state.sanitize(
+        f"The loop may change {path}, a {kind} repo. Nothing leaves this computer until you run improve ship. Every "
+        "fix passes the privacy scan first, so in a work repo most fixes stay here for you to apply by hand."))
+    if not confirmed(f"Add {path.name}?"):
+        print("Cancelled; nothing was changed.")
+        return 1
+    with loop_state.state_lock(state):
+        document = loop_config.load(state) or {}
+        common.write_atomically(state / "config.toml",
+                                loop_config.dump(loop_config.with_install(document, [str(path)], None)))
+    print(loop_state.sanitize(f"added {path.name}"))
+    return 0
+
+
+def counted(count: int, one: str, many: str) -> str:
+    return f"{count} {one if count == 1 else many}"
+
+
+def quarantine_prefix(path: Path) -> str:
+    return f"{common.QUARANTINE}/{path.name}/"
+
+
+def loop_refs(path: Path, key: str) -> tuple[dict[str, str], list[str]] | None:
+    """Return the repo's quarantine refs, as {suffix: sha}, and the full names of its staging refs, or None when the
+    checkout is gone or its refs can't be listed. A missing default branch doesn't matter here."""
+    if not refs.is_own_checkout(path):
+        return None
+    quarantined = refs.listing(path, quarantine_prefix(path))
+    staged = refs.listing(path, f"{refs.STAGING}/")
+    if quarantined is None or staged is None:
+        return None
+    # A staging ref is <run id>/<repo key>/<suffix>.
+    return quarantined, [f"{refs.STAGING}/{name}" for name in staged if name.split("/")[1:2] == [key]]
+
+
+def refused_deletion(path: Path) -> int:
+    print(loop_state.sanitize(f"improve: git refused to delete the loop's refs in {path}; nothing else was deleted and "
+                              "the repo stays configured"), file=sys.stderr)
+    return 1
+
+
+def delete_repo_data(state: Path, path: Path, key: str, entries: list[str]) -> int:
+    """Delete a repo's data in K5's order, holding the run lock: its refs and published.json entries, its items, and
+    last its entry in config.toml. Whatever a stop leaves, a second run finishes."""
+    published = common.published_state(state)
+    if published is None:
+        print(loop_state.sanitize(f"improve: {state / 'published.json'} does not parse; fix or move it away"),
+              file=sys.stderr)
+        return 1
+    found = loop_refs(path, key)
+    branches = len(found[0]) if found else None
+    if found and (found[0] or found[1]):
+        doomed = [f"delete {quarantine_prefix(path)}{suffix}" for suffix in found[0]]
+        if not refs.update_refs(path, [*doomed, *(f"delete {name}" for name in found[1])]):
+            return refused_deletion(path)
+    kept = {name: entry for name, entry in published.items() if not name.startswith(f"{path.name}/")}
+    with loop_state.state_lock(state):
+        if kept != published:
+            common.write_published(state, kept)
+    with loop_state.transaction(state) as loaded:
+        names = loop_state.repo_item_names(loaded.document, key)
+        for name in names:
+            del loaded.document["items"][name]
+    with loop_state.state_lock(state):
+        document = loop_config.load(state) or {}
+        common.write_atomically(state / "config.toml", loop_config.dump(loop_config.without_repos(document, entries)))
+    if branches is None:
+        leftover = f"; couldn't delete its branches in {path}"
+    else:
+        leftover = f" and {counted(branches, 'branch', 'branches')}"
+    print(loop_state.sanitize(f"removed {key}; deleted {counted(len(names), 'item', 'items')}{leftover}"))
+    return 0
+
+
+def remove_repo(state: Path, text: str) -> int:
+    """`improve repos remove <path>`: ask, then delete the loop's data for a configured repo and take it out of
+    config.toml, while no review or ship runs. The repo itself, its branches and the pull requests are not touched.
+    Return 0 when done, 1 when the user said no or a step failed, 2 for a refusal and 3 while a run holds the lock."""
+    if not at_terminal():
+        return EXIT_USAGE
+    settings = require_configured(state)
+    path = Path(text).resolve()
+    entries = [entry for entry in loop_config.repo_paths(settings) if Path(entry).resolve() == path]
+    if not entries:
+        print(loop_state.sanitize(f"improve: {path} isn't a configured repo; run improve repos to list them"),
+              file=sys.stderr)
+        return EXIT_USAGE
+    loop_config.dump(loop_config.without_repos(settings, entries))  # Refuses a config the loop can't rewrite.
+    key = loop_config.repo_key(settings, entries[0])
+    found = loop_refs(path, key)
+    items = len(loop_state.repo_item_names(loop_state.read_document(state) or {"items": {}}, key))
+    what = counted(items, 'item', 'items') + (f" and {counted(len(found[0]), 'branch', 'branches')}" if found else "")
+    if not confirmed(f"Remove {key} and delete the loop's {what} for it?"):
+        print("Cancelled; nothing was changed.")
+        return 1
+    lock = common.acquire_worker_lock(state, "cleanup", "user")
+    if lock is None:
+        print(listing.held_text(state), file=sys.stderr)
+        return EXIT_LOCK_HELD
+    try:
+        return delete_repo_data(state, path, key, entries)
+    finally:
+        common.release_worker_lock(lock)

@@ -13,8 +13,11 @@ _PRODUCT = "vc" + "rm"
 _HOST_LABELS = (_COMPANY + "dev", _COMPANY + "crmdo", _COMPANY + "crmdev")
 
 # An internal host is a run of dot-separated labels that ends in one of these. It is found from the end, over each
-# run once, because a pattern that starts at every label and reads on to the end of the run takes quadratic time.
-HOST_LABEL_RUN = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*", re.IGNORECASE)
+# run once, because a pattern that starts at every label and reads on to the end of the run takes quadratic time. A
+# run is cut from the characters of labels and dots, because a pattern that repeats a group once for each label holds
+# memory for each repetition.
+HOST_CHARACTERS = re.compile(r"[a-z0-9.-]+", re.IGNORECASE)
+DOT_RUN = re.compile(r"\.{2,}")
 INTERNAL_HOST_ENDING = re.compile(r"\.(?:" + "|".join(_HOST_LABELS) + r")\.com", re.IGNORECASE)
 COMPANY_TERMS = re.compile("|".join((_COMPANY + "dev", _COMPANY, _PRODUCT)), re.IGNORECASE)
 JIRA_KEY = re.compile(r"\b([A-Z][A-Z0-9]+)-\d{3,}\b")
@@ -155,6 +158,7 @@ class PatchFiles:
     def __init__(self, patch: str, extra_terms: list[str]):
         self.patch, self.extra_terms = patch, extra_terms
         self.part, self.name = (0, 0), "a path"
+        self.names: dict[int, str] = {}
 
     def __call__(self, position: int) -> tuple[str, int]:
         if not self.part[0] <= position < self.part[1]:
@@ -169,7 +173,9 @@ class PatchFiles:
             return (0, len(patch)), "a path"
         end = patch.find("\ndiff ", begin)
         end = len(patch) if end < 0 else end + 1
-        return (begin, end), self.name_in(patch[begin:end])
+        if begin not in self.names:
+            self.names[begin] = self.name_in(patch[begin:end])
+        return (begin, end), self.names[begin]
 
     def name_in(self, part: str) -> str:
         added = re.search(r"^\+\+\+ (.*)$", part, re.MULTILINE)
@@ -192,12 +198,23 @@ def scan_patch(patch: str, extra_terms: list[str], limit: int = MATCH_LIMIT) -> 
 def internal_hosts(text: str, position: int = 0) -> Iterator[Match]:
     """Return each internal host in text from `position`: the labels of its run up to the last internal ending the run
     holds, with at least one label before the ending."""
-    for run in HOST_LABEL_RUN.finditer(text, position):
-        ending = None
-        for found in INTERNAL_HOST_ENDING.finditer(run.group(0)):
-            ending = found if found.start() > 0 else ending
-        if ending:
-            yield Match("internal host", run.start())
+    for start, run in host_runs(text, position):
+        if any(found.start() > 0 for found in INTERNAL_HOST_ENDING.finditer(run)):
+            yield Match("internal host", start)
+
+
+def host_runs(text: str, position: int) -> Iterator[tuple[int, str]]:
+    """Return each run of labels from `position`, with where it starts: labels of letters, digits and hyphens that
+    single dots separate. Two dots in a row end a run, and a dot at either end isn't part of it."""
+    for span in HOST_CHARACTERS.finditer(text, position):
+        body, begin = span.group(0), 0
+        for gap in [*DOT_RUN.finditer(body), None]:
+            end = gap.start() if gap else len(body)
+            piece = body[begin:end] if (begin, end) != (0, len(body)) else body
+            trimmed = piece.strip(".")
+            if trimmed:
+                yield span.start() + begin + (len(piece) - len(piece.lstrip(".")) if piece[0] == "." else 0), trimmed
+            begin = gap.end() if gap else end
 
 
 def whole_word(term: str) -> re.Pattern:

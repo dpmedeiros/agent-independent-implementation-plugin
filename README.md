@@ -63,7 +63,7 @@ Use a dedicated profile if you want approval prompts for commits that add a scri
 
 ## Improvement loop (opt-in, Claude Code)
 
-The improvement loop reviews your Claude Code sessions and prepares fixes for the plugin repos you choose. It's off until you install it, and it works with Claude Code only, on macOS, Linux and Windows through WSL2. Reviews use your Claude tokens.
+The improvement loop reviews your Claude Code sessions and prepares fixes for the git repos you choose: plugin repos, repos of skills or ordinary repos. It's off until you install it, and it works with Claude Code only, on macOS, Linux and Windows through WSL2. Reviews use your Claude tokens.
 
 Reviews start in one of two ways:
 
@@ -72,7 +72,7 @@ Reviews start in one of two ways:
 
 Ending a session starts no review. Either way, you read each prepared fix and run `improve ship` yourself, and nothing is pushed before that. A fix comes once a second session shows the problem.
 
-To set it up, ask Claude Code to set up the improvement loop. The [improvement loop guide](docs/improvement-loop.md) covers installing, every `improve` command, what the loop may read and write, and uninstalling.
+Add any git repo with `improve repos add <path>`, and list or remove repos with `improve repos` and `improve repos remove <path>`. A marketplace is optional. To set it up, ask Claude Code to set up the improvement loop. The [improvement loop guide](docs/improvement-loop.md) covers installing, every `improve` command, what the loop may read and write, and uninstalling.
 
 ## Evaluate the plugin
 

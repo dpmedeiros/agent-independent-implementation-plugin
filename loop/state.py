@@ -196,6 +196,11 @@ def all_items(document: dict) -> list[dict]:
     return sorted(items, key=lambda item: item["id"])
 
 
+def repo_item_names(document: dict, key: str) -> list[str]:
+    """Return the names, in the document's `items`, of every item of a repo, whatever its state (K5)."""
+    return [name for name, item in document["items"].items() if isinstance(item, dict) and item.get("repo") == key]
+
+
 def is_integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 

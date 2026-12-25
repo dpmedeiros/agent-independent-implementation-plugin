@@ -17,6 +17,7 @@ from typing import NamedTuple
 from loop import common, privacy, sessiongit
 
 MANIFESTS = privacy.MANIFEST_FILES
+SKILL_FILE = "SKILL.md"
 # Manifest keys whose string values name files Claude Code runs or loads.
 EXTENSION_KEYS = ("hooks", "mcpServers", "lspServers", "agents")
 # Manifest keys that only describe the plugin. A change to any other key may add something Claude Code loads or runs.
@@ -185,7 +186,7 @@ def problem_text(result: subprocess.CompletedProcess) -> str:
 
 def privacy_hits(checkout: Path, branch: str, head: str) -> list[str]:
     """Scan everything the branch would publish: its name and every commit from the default branch to head. Return each
-    match as its kind and its place, never a credential's text, at most MATCH_LIMIT of them.
+    match as its kind and its place, none of the text found, at most MATCH_LIMIT of them.
 
     The commits are read in parts, because each shows what the others hide (R1-62). The patch, as git prints it for
     the commits: `--cc` shows a merge only where it differs from every parent, `--text` prints a file git would call
@@ -745,7 +746,7 @@ def covers(head: object, base: object) -> bool:
 # Allowed kinds (O8 to O13): the files a change may touch and still merge without a person
 
 
-PLUGIN, ORDINARY = "plugin", "ordinary"
+PLUGIN, SKILL, ORDINARY = "plugin", "skill", "ordinary"
 DOCUMENT_DIRECTORIES = ("skills/", "guides/", "docs/")
 EDITED_TEXT_MODES = (("100644", "100644"),)
 UNCHANGED_FILE_MODES = (("100644", "100644"), ("100755", "100755"))
@@ -939,7 +940,7 @@ def allowlist_reason(checkout: Path, base: str, head: str) -> str | None:
         return "changes files the check can't list" + NOT_BY_ITSELF
     if not entries:
         return "changes no file" + NOT_BY_ITSELF
-    repo = repo_kind(checkout, base)
+    repo = PLUGIN if repo_kind(checkout, base) == PLUGIN else ORDINARY
     for entry in sorted(entries, key=lambda entry: entry.path):
         reason = entry_reason(checkout, base, head, repo, entry)
         if reason:
@@ -972,10 +973,34 @@ def parse_entry(header: bytes, path: bytes) -> Entry | None:
 
 
 def repo_kind(checkout: Path, base: str) -> str:
-    """Return `plugin` when the base commit holds a manifest as a regular file, else `ordinary`. The head never
-    decides, so a change can't choose a looser kind."""
+    """Return `plugin` when the base commit holds a manifest as a regular file, else `skill` when it holds a regular
+    `SKILL.md` at its top, else `ordinary`. The head never decides, so a change can't choose a looser kind."""
     modes = (tree_entry_mode(checkout, base, manifest) for manifest in MANIFESTS)
-    return PLUGIN if any(mode in REGULAR_FILE_MODES for mode in modes) else ORDINARY
+    if any(mode in REGULAR_FILE_MODES for mode in modes):
+        return PLUGIN
+    return SKILL if tree_entry_mode(checkout, base, SKILL_FILE) in REGULAR_FILE_MODES else ORDINARY
+
+
+class RepoUnreadable(Exception):
+    """A configured repo's kind can't be read. The text says why, and is fit to print after it is sanitized."""
+
+
+def kind_of_checkout(checkout: Path) -> str:
+    """Return the kind of a configured checkout, read at its default branch (K3). Raises RepoUnreadable when the folder
+    or its git data can't be read, or when it has no default branch."""
+    if not common.is_directory(checkout):
+        raise RepoUnreadable("the folder doesn't exist")
+    try:
+        opened = common.checkout_git(checkout, "rev-parse", "--git-dir")
+        if opened.returncode != 0:
+            raise RepoUnreadable(common.failure_text(opened.stderr).splitlines()[0] if opened.stderr.strip()
+                                 else "git can't read it")
+        base = common.base_ref(checkout)
+        if base is None:
+            raise RepoUnreadable(common.NO_DEFAULT_BRANCH)
+        return repo_kind(checkout, base)
+    except (common.CheckoutUnreadable, ShipFailure, TooLarge) as problem:
+        raise RepoUnreadable(str(problem)) from None
 
 
 def entry_reason(checkout: Path, base: str, head: str, repo: str, entry: Entry) -> str | None:

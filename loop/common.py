@@ -796,16 +796,6 @@ def run_sandbox_check(failure: str, command: list[str], cwd: Path, environment: 
     return None
 
 
-def marketplace_name(marketplace: Path) -> str | None:
-    """Return the `name` in the marketplace checkout's .claude-plugin/marketplace.json, or None."""
-    try:
-        document = json.loads((Path(marketplace) / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
-    except (OSError, *JSON_ERRORS):
-        return None
-    name = document.get("name") if isinstance(document, dict) else None
-    return name if isinstance(name, str) and name else None
-
-
 def skipped_count(state: Path) -> int:
     """Return how many repos the last worker run skipped, from skipped.json."""
     try:

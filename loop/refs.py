@@ -58,6 +58,16 @@ def checkout_read(repo_path: Path, *arguments: str, text: bool = True) -> subpro
         return None
 
 
+def is_own_checkout(repo_path: Path) -> bool:
+    """Tell whether git reads the folder as a checkout with its own `.git`, and not as part of a folder above it, which
+    a damaged `.git` leaves git to find."""
+    if not common.is_checkout(repo_path):
+        return False
+    result = checkout_read(repo_path, "rev-parse", "--show-toplevel")
+    return (result is not None and result.returncode == 0
+            and Path(result.stdout.strip()).resolve() == repo_path.resolve())
+
+
 def listing(repo_path: Path, prefix: str) -> dict[str, str] | None:
     """Return {ref name without the prefix: sha} for the refs under a prefix ending in "/", or None when git failed.
 

@@ -1,11 +1,11 @@
 """The `improve` command: list the loop's items, show or dismiss one, review sessions, or ship the prepared fixes.
 
-`improve`, `improve show`, `improve dismiss`, `improve pause` and `improve resume` live in loop/commands.py, `improve
-review` in loop/runner.py and `improve timer` in loop/timer.py; this module holds `improve ship`, which pushes each
-ready branch to its origin and, on GitHub with `gh` signed in, opens and merges its pull request and bumps the
-marketplace entry. It is the only part of the loop that pushes or calls a GitHub write API. It records each branch's
-outcome on its item (loop/shiplog.py) before 0.2.81's cleanup deletes the refs, and stops before it publishes a branch
-whose item was dismissed.
+`improve`, `improve show`, `improve dismiss`, `improve pause`, `improve resume` and `improve repos` live in
+loop/commands.py, `improve review` in loop/runner.py and `improve timer` in loop/timer.py; this module holds `improve
+ship`, which pushes each ready branch to its origin and, on GitHub with `gh` signed in, opens and merges its pull
+request and, when a marketplace is configured, bumps the marketplace entry. It is the only part of the loop that
+pushes or calls a GitHub write API. It records each branch's outcome on its item (loop/shiplog.py) before 0.2.81's
+cleanup deletes the refs, and stops before it publishes a branch whose item was dismissed.
 
 A review's agent commits on auto-improve/* branches in per-run clones, and the review imports them into the user
 repo as quarantine refs, refs/improvement-loop/quarantine/<repo>/<suffix>. A ready branch is a quarantine ref ahead of
@@ -57,9 +57,9 @@ from loop import (  # noqa: E402
     commands, common, config as loop_config, listing, reconcile, runner, shiplog, state as loop_state, timer,
 )
 from loop.checks import (  # noqa: E402
-    DIRECTORY_MODE, REGULAR_FILE_MODES, ShipFailure, TooLarge, base_of, budget, changed_files, inspect_step,
-    merge_reason, problem_text, require_no_ci_changes, require_private_text_free, require_regular_manifests,
-    run_inspection, run_step,
+    DIRECTORY_MODE, PLUGIN, REGULAR_FILE_MODES, ShipFailure, TooLarge, base_of, budget, changed_files, inspect_step,
+    merge_reason, problem_text, repo_kind, require_no_ci_changes, require_private_text_free,
+    require_regular_manifests, run_inspection, run_step,
 )
 from loop.checks import branch_status  # noqa: E402,F401  (only the tests call it, as improve.branch_status)
 from loop.shiplog import Dismissed  # noqa: E402
@@ -85,6 +85,7 @@ SHIP_TOOLS = ("git",)
 PR_FIELDS = "number,state,mergeCommit,url,headRefOid,isCrossRepository"
 GH_LOGIN_SECONDS = 30
 NOT_SIGNED_IN = "gh isn't signed in; run gh auth login, then improve ship"
+NO_MARKETPLACE = "no marketplace configured"
 PUSHED_TO_ORIGIN = "pushed to origin; merge it there"
 PUSHED_NO_LOGIN = "pushed to origin; no gh login, so open the pull request there"
 KEPT_AFTER_PUSH = "kept: commits after the pushed one"
@@ -241,13 +242,15 @@ def is_ancestor(repo: Path, older: str, newer: str) -> bool:
 
 
 def marketplace_problem(config: dict) -> str | None:
-    """Return why the marketplace checkout can't take a bump, or None when it can.
+    """Return why the marketplace checkout can't take a bump, or None when it can, or when none is configured (K6).
 
     It must exist, be on main with nothing uncommitted or unpushed, and hold a parseable marketplace.json.
     """
     value = config.get("marketplace")
-    if not isinstance(value, str) or not value:
-        return "config.toml names no marketplace checkout"
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        return "config.toml's marketplace is not a path"
     path = Path(value)
     if not path.is_dir():
         return f"the marketplace checkout {path} does not exist"
@@ -437,8 +440,9 @@ def default_branch(base: str) -> str:
     return base.removeprefix("refs/remotes/")
 
 
-def rebase_onto_base(checkout: Path, base: str) -> None:
-    """Rebase the checked-out branch onto the base, resolving conflicts that touch only the manifests.
+def rebase_onto_base(checkout: Path, base: str, plugin: bool = True) -> None:
+    """Rebase the checked-out branch onto the base. In a `plugin` repo, conflicts that touch only the manifests are
+    resolved.
 
     A manifest conflict means the default branch released a version meanwhile, so the branch takes its manifest at the
     next patch version. Any other failure aborts the rebase and raises ShipFailure with git's message.
@@ -451,7 +455,7 @@ def rebase_onto_base(checkout: Path, base: str) -> None:
         for _ in range(MAX_REBASE_STOPS):
             if result.returncode == 0:
                 return
-            resolve_manifest_conflicts(checkout, result, base)
+            resolve_manifest_conflicts(checkout, result, base, plugin)
             # Git skips the editor for ":" without running a program, so no `true` binary is needed on PATH.
             result = common.git(checkout, *REBASE_OPTIONS, "rebase", "--continue", env={"GIT_EDITOR": ":"})
         raise ShipFailure(f"rebase onto {default_branch(base)} stopped more than {MAX_REBASE_STOPS} times")
@@ -460,12 +464,14 @@ def rebase_onto_base(checkout: Path, base: str) -> None:
         raise
 
 
-def resolve_manifest_conflicts(checkout: Path, stopped: subprocess.CompletedProcess, base: str) -> None:
-    """Resolve a rebase stop whose only conflicts are manifests, or raise ShipFailure for any other stop."""
+def resolve_manifest_conflicts(checkout: Path, stopped: subprocess.CompletedProcess, base: str,
+                               plugin: bool = True) -> None:
+    """Resolve a rebase stop whose only conflicts are manifests of a `plugin` repo, or raise ShipFailure for any other
+    stop."""
     listing = common.git_raw(checkout, *common.inspection_arguments("diff", "--name-only", "--diff-filter=U", "-z"))
     conflicted = ([path for path in listing.stdout.decode("utf-8", errors="replace").split("\0") if path]
                   if listing.returncode == 0 else [])
-    if not conflicted or not set(conflicted) <= set(MANIFESTS):
+    if not plugin or not conflicted or not set(conflicted) <= set(MANIFESTS):
         listing = f" (conflicts: {', '.join(conflicted)})" if conflicted else ""
         message = problem_text(stopped)
         raise ShipFailure(f"rebase onto {default_branch(base)} failed{listing}; rebase aborted: {message}")
@@ -636,33 +642,37 @@ def run_test_command(wrapped: list[str], command: list[str], checkout: Path, env
 def prepare_branch(repo: Path, branch: str, quarantined: str) -> str:
     """Rebase the quarantined commit onto the default branch, settle its version, check the manifests and run the tests.
     Return the prepared commit, read before the tests run, so a commit they make is never pushed. Raise ShipFailure when
-    the default branch already holds the change (H5)."""
+    the default branch already holds the change (H5). Only a `plugin` repo, judged at the base, has its manifests
+    checked and its version raised (K8)."""
     run_step(repo, "fetch", "--quiet", "--no-recurse-submodules", "origin",
              failure="git fetch origin failed")
     base = base_of(repo)
+    plugin = repo_kind(repo, base) == PLUGIN
     with ship_worktree(repo, quarantined) as run:
-        rebase_onto_base(run.worktree, base)
-        if not change_is_left(run.worktree, base, quarantined):
+        rebase_onto_base(run.worktree, base, plugin)
+        if not change_is_left(run.worktree, base, quarantined, plugin):
             raise ShipFailure(no_change_left(repo, branch, base))
-        require_regular_manifests(run.worktree, "HEAD")
-        raise_version_if_needed(run.worktree, base)
-        error = check_manifests(run.worktree, base)
-        if error:
-            raise ShipFailure(f"manifest check failed: {error}")
+        if plugin:
+            require_regular_manifests(run.worktree, "HEAD")
+            raise_version_if_needed(run.worktree, base)
+            error = check_manifests(run.worktree, base)
+            if error:
+                raise ShipFailure(f"manifest check failed: {error}")
         prepared = run_step(run.worktree, "rev-parse", "HEAD", failure="could not read the prepared commit")
         run_tests(run)
     return prepared
 
 
-def change_is_left(checkout: Path, base: str, imported: str) -> bool:
+def change_is_left(checkout: Path, base: str, imported: str, plugin: bool = True) -> bool:
     """Tell whether the rebased branch still holds a change that is more than the manifests' `version` values, unless
     the imported fix is itself only that: a fix that only bumps the version is an allowed kind (O8). None is left when
     the branch has the same files as the base, however many commits it holds, as when the fix was cherry-picked onto
-    the default branch (H5). Nothing is committed here."""
+    the default branch (H5). In a repo that isn't a `plugin` repo, a file named like a manifest is an ordinary file, so
+    any difference from the base is a change (K8). Nothing is committed here."""
     trees = inspect_step(checkout, "rev-parse", f"{base}^{{tree}}", "HEAD^{tree}", failure="could not read the branch")
     if len(set(trees.split())) == 1:
         return False
-    if not only_versions_differ(checkout, base, "HEAD"):
+    if not plugin or not only_versions_differ(checkout, base, "HEAD"):
         return True
     fork = inspect_step(checkout, "merge-base", base, imported, failure="could not find the merge base")
     return only_versions_differ(checkout, fork, imported)
@@ -1001,7 +1011,7 @@ def imported_sha(repo: Path, branch: str, pull_request: PullRequest) -> str | No
     return published_entry(repo, branch).get("imported_sha") or pull_request.head_oid
 
 
-def finish_merged(repo: Path, branch: str, marketplace: Path, merged: PullRequest) -> Outcome:
+def finish_merged(repo: Path, branch: str, marketplace: Path | None, merged: PullRequest) -> Outcome:
     """Pin the marketplace to a merged pull request, then delete the branch on the origin and its quarantine ref.
 
     When the pin fails, the published.json entry is kept, so a re-run finds the merged pull request and retries it.
@@ -1011,7 +1021,7 @@ def finish_merged(repo: Path, branch: str, marketplace: Path, merged: PullReques
     """
     shiplog.merged(repo, branch, merged.merge_commit, merged.url)
     try:
-        summary = ship_to_marketplace(marketplace, repo, merged.merge_commit)
+        summary = NO_MARKETPLACE if marketplace is None else ship_to_marketplace(marketplace, repo, merged.merge_commit)
     except (ShipFailure, OSError, *common.JSON_ERRORS) as failure:
         raise ShipFailure(f"merged; marketplace bump failed (sha {merged.merge_commit}): {failure}") from failure
 
@@ -1099,7 +1109,7 @@ def takes_github_path(repo: Path) -> bool:
     return origin_on_github(repo) is not None and signed_in_to_github()
 
 
-def ship_ready(repo: Path, branch: str, marketplace: Path) -> Outcome:
+def ship_ready(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
     """Ship a quarantined branch: scan it, then on the push path prepare and push it, or on the GitHub path check it
     has no PR, prepare and push it with a pending published.json entry, open its pull request and maybe merge it. The
     scan and the block on CI and git configuration come before any gh call names the branch and before any checkout,
@@ -1107,7 +1117,8 @@ def ship_ready(repo: Path, branch: str, marketplace: Path) -> Outcome:
     quarantined = common.quarantine_ref(repo, branch)
     require_private_text_free(repo, branch, quarantined)
     require_no_ci_changes(repo, quarantined)
-    require_regular_manifests(repo, quarantined)
+    if repo_kind(repo, base_of(repo)) == PLUGIN:
+        require_regular_manifests(repo, quarantined)
     if not takes_github_path(repo):
         return push_ready(repo, branch, quarantined)
 
@@ -1125,7 +1136,7 @@ def ship_ready(repo: Path, branch: str, marketplace: Path) -> Outcome:
     return merge_and_finish(repo, branch, marketplace, url)
 
 
-def merge_and_finish(repo: Path, branch: str, marketplace: Path, url: str | None) -> Outcome:
+def merge_and_finish(repo: Path, branch: str, marketplace: Path | None, url: str | None) -> Outcome:
     """Merge the branch's pull request and settle the marketplace, unless the item was dismissed before the merge, or
     its state can't be read (R1-32).
 
@@ -1137,7 +1148,7 @@ def merge_and_finish(repo: Path, branch: str, marketplace: Path, url: str | None
     return finish_merged(repo, branch, marketplace, merge_pull_request(repo, branch, url))
 
 
-def ship_published(repo: Path, branch: str, marketplace: Path) -> Outcome:
+def ship_published(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
     """Settle a branch an earlier ship pushed, or was pushing, by the path its entry records (H4). An entry of the
     GitHub path is settled from its newest pull request's state, and never pushes the branch; without a `gh` login it
     fails and changes nothing."""
@@ -1163,7 +1174,7 @@ def ship_published(repo: Path, branch: str, marketplace: Path) -> Outcome:
     raise ShipFailure(f"pull request {pull_request.url} is in an unexpected state: {pull_request.state}")
 
 
-def settle_pushed(repo: Path, branch: str, marketplace: Path, entry: dict) -> Outcome:
+def settle_pushed(repo: Path, branch: str, marketplace: Path | None, entry: dict) -> Outcome:
     """Settle an entry of the push path, after a fetch (H4). One that isn't pending ends as H3 says. A pending one,
     whose push may have reached an origin, is dropped when its item was dismissed or its ref is gone, and ships the
     ref's tip as ready when the ref moved or the recorded commit is missing. Otherwise the recorded commit passes the
@@ -1216,7 +1227,7 @@ def origin_branch_sha(repo: Path, branch: str) -> str | None:
     return listing.split()[0] if listing else None
 
 
-def ship_published_without_pr(repo: Path, branch: str, marketplace: Path) -> Outcome:
+def ship_published_without_pr(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
     """Handle a recorded branch with no pull request.
 
     When the origin branch is the recorded push, open the missing pull request and go on as for a ready branch.
@@ -1264,7 +1275,7 @@ def unpushed_note(repo: Path, branch: str, published_sha: str | None) -> str:
     return f"; {count or 'some'} local commit(s) not pushed"
 
 
-def attempt(ship_one, repo: Path, branch: str, marketplace: Path) -> bool:
+def attempt(ship_one, repo: Path, branch: str, marketplace: Path | None) -> bool:
     """Ship one branch with ship_one and report the outcome. Return whether it ended as intended."""
     try:
         with budget(fetch_missing=True):
@@ -1340,7 +1351,7 @@ def ship_all(config: dict) -> int:
             print(f"cannot ship: {loop_state.sanitize(problem)}", file=sys.stderr)
             return 1
 
-    marketplace = Path(str(config.get("marketplace") or ""))
+    marketplace = Path(config["marketplace"]) if config.get("marketplace") else None
     attempts = [(ship_published, repo, branch) for repo, branch in published]
     attempts += [(ship_ready, repo, branch) for repo, branch in ready]
     if not attempts and not any(problems.values()):
@@ -1419,6 +1430,11 @@ def dispatch(request: cli.Request) -> int:
         return commands.show_item(state, request.number, request.as_json)
     if request.command == "dismiss":
         return commands.dismiss_item(state, request.number, request.reason)
+    if request.command == "repos":
+        return commands.list_repos(state)
+    if request.command in ("repos-add", "repos-remove"):
+        add = request.command == "repos-add"
+        return (commands.add_repo if add else commands.remove_repo)(state, request.path)
     commands.check_state(state)
     return ship(loop_config.load(state))
 

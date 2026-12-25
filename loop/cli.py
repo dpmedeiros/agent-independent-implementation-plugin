@@ -16,7 +16,7 @@ GUIDE = PLUGIN_ROOT / "docs" / "improvement-loop.md"
 SUPPORTED_PLATFORMS = ("linux", "darwin")
 HELP_WORDS = ("-h", "--help", "help")
 HELP_FLAGS = ("-h", "--help")
-COMMAND_WORDS = ("show", "dismiss", "ship", "review", "pause", "resume", "timer")
+COMMAND_WORDS = ("show", "dismiss", "ship", "review", "pause", "resume", "timer", "repos")
 EXIT_USAGE = 2
 REVIEW_REFUSAL = ("run improve review in your own terminal; it spends tokens, and agent sessions only preview it "
                   "with --dry-run")
@@ -27,9 +27,12 @@ AGENT_REFUSALS = {
     "pause": "run improve pause in your own terminal; agent sessions only read the loop's state",
     "resume": "run improve resume in your own terminal; agent sessions only read the loop's state",
     "timer": "run improve timer in your own terminal; it installs or removes a background service",
+    "repos": "run improve repos add and improve repos remove in your own terminal; they change which repos the loop "
+             "may change, and agent sessions only list them",
 }
 AGENT_COMMANDS = {"review": "review", "auto": "review", "pause": "pause", "resume": "resume", "timer-on": "timer",
-                  "timer-off": "timer", "ship": "ship", "dismiss": "dismiss"}
+                  "timer-off": "timer", "ship": "ship", "dismiss": "dismiss", "repos-add": "repos",
+                  "repos-remove": "repos"}
 LINUX_ONLY = " Linux only for now."
 UNSUPPORTED_PLATFORM = ("improvement loop isn't supported on this platform; it supports macOS, Linux and Windows "
                         "through WSL2")
@@ -64,6 +67,11 @@ Commands:
                                 Take an item off the list and delete its prepared change. The
                                 reason is kept with the item. If the problem comes up again,
                                 it is only counted there.
+  improve repos                 List the repos the loop may change, with the kind of each.
+  improve repos add <path>      Let the loop change the repo at <path>. Asks first.
+  improve repos remove <path>   Stop the loop from changing the repo at <path>, and delete
+                                the loop's items and branches for it. Asks first. The repo
+                                itself is not touched.
   improve pause                 Stop the loop's automatic reviews on this computer. A
                                 running review finishes. Commands you run yourself still
                                 work.
@@ -169,13 +177,15 @@ class UsageError(Exception):
 
 class Request(NamedTuple):
     """A parsed command line. `command` is help, ship-help, list, dry-run, review, auto, show, dismiss, ship, pause,
-    resume, timer-on or timer-off. `session` is the argument of a `review`, as typed."""
+    resume, timer-on, timer-off, repos, repos-add or repos-remove. `session` is the argument of a `review`, as
+    typed, and `path` that of `repos add` or `repos remove`."""
 
     command: str
     number: int | None = None
     as_json: bool = False
     reason: str | None = None
     session: str | None = None
+    path: str | None = None
 
 
 def state_dir() -> Path:
@@ -252,6 +262,22 @@ def parse_timer(arguments: list[str]) -> Request:
     return Request(f"timer-{arguments[0]}")
 
 
+def parse_repos(arguments: list[str]) -> Request:
+    """Parse the arguments after `repos`: nothing, or `add` or `remove` with one path. A path that starts with `-` is
+    an option, so the path of such a folder is written with `./`."""
+    if not arguments:
+        return Request("repos")
+    if arguments[0] not in ("add", "remove"):
+        raise unknown(arguments[0])
+    if len(arguments) == 1:
+        raise UsageError(f"improve: repos {arguments[0]} needs a path; run `improve --help` for usage")
+    if arguments[1].startswith("-"):
+        raise unknown(arguments[1])
+    if len(arguments) > 2:
+        raise unknown(arguments[2])
+    return Request(f"repos-{arguments[0]}", path=arguments[1])
+
+
 def parse_plain(command: str, arguments: list[str]) -> Request:
     """Parse the arguments after a command that takes none."""
     if arguments:
@@ -276,6 +302,8 @@ def parse(arguments: list[str]) -> Request:
         return parse_review(arguments[1:])
     if arguments[0] == "timer":
         return parse_timer(arguments[1:])
+    if arguments[0] == "repos":
+        return parse_repos(arguments[1:])
     if arguments[0] in ("pause", "resume"):
         return parse_plain(arguments[0], arguments[1:])
     if arguments == ["ship"]:

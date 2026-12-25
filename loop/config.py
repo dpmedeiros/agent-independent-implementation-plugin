@@ -136,10 +136,25 @@ def with_defaults(document: dict) -> dict:
     return merged
 
 
-def with_install(document: dict, repos: list[str], marketplace: str) -> dict:
+def without_repos(document: dict, paths: list[str]) -> dict:
+    """Return the document without these paths in `repos` and without their [repo] tables, and keep everything else.
+    A `repos` or `repo` value of another shape raises ConfigError, as the writer would refuse it."""
+    known = document.get("repos", [])
+    if not isinstance(known, list):
+        raise ConfigError(REFUSAL + "repos")
+    merged = {**document, "repos": [repo for repo in known if repo not in paths]}
+    if REPO_TABLE in document:
+        if not isinstance(document[REPO_TABLE], dict):
+            raise ConfigError(REFUSAL + REPO_TABLE)
+        merged[REPO_TABLE] = {path: table for path, table in document[REPO_TABLE].items() if path not in paths}
+    return merged
+
+
+def with_install(document: dict, repos: list[str], marketplace: str | None) -> dict:
     """Return the document with the given repos added to `repos` (those already there stay where they are, and a path
-    spelled differently counts as the one already there) and the marketplace set, and the defaults of with_defaults for
-    everything. A `repos` value that isn't a list of strings raises ConfigError, never loses an entry."""
+    spelled differently counts as the one already there) and the marketplace set when one is given (without one, the
+    document's own stays, if it has one), and the defaults of with_defaults for everything. A `repos` value that isn't
+    a list of strings raises ConfigError, never loses an entry."""
     known = document.get("repos", [])
     if not isinstance(known, list) or not all(isinstance(repo, str) for repo in known):
         raise ConfigError(REFUSAL + "repos")
@@ -149,4 +164,7 @@ def with_install(document: dict, repos: list[str], marketplace: str) -> dict:
         if Path(repo) not in listed:
             listed.add(Path(repo))
             added.append(repo)
-    return with_defaults({**document, "repos": [*known, *added], "marketplace": marketplace})
+    merged = {**document, "repos": [*known, *added]}
+    if marketplace is not None:
+        merged["marketplace"] = marketplace
+    return with_defaults(merged)

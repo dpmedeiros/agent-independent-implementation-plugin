@@ -3072,11 +3072,10 @@ class SandboxWorksTests(unittest.TestCase):
 
 
 class AgentModelTests(unittest.TestCase):
-    """A65: worker.agent_model(config: dict) -> str and common.marketplace_name(marketplace: Path) -> str | None."""
+    """A65: worker.agent_model(config: dict) -> str."""
 
     def setUp(self):
-        self.root = make_temp_dir(self)
-        isolated_environment(self, self.root)
+        isolated_environment(self, make_temp_dir(self))
 
     def test_given_a_config_with_or_without_model_when_resolved_then_the_configured_or_default_model_is_used(self):
         for config, expected in (({}, "claude-opus-5-5"), ({"model": "sample-model-2"}, "sample-model-2")):
@@ -3086,18 +3085,6 @@ class AgentModelTests(unittest.TestCase):
 
                 # Then
                 self.assertEqual(result, expected)
-
-    def test_given_a_marketplace_checkout_when_its_name_is_read_then_the_manifest_name_is_returned(self):
-        # Given
-        manifest = self.root / "marketplace" / ".claude-plugin" / "marketplace.json"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text(json.dumps({"name": "sample-marketplace", "plugins": []}), encoding="utf-8")
-
-        # When
-        result = load("common").marketplace_name(self.root / "marketplace")
-
-        # Then
-        self.assertEqual(result, "sample-marketplace")
 
 
 class SelectNoteFileTypeTests(unittest.TestCase):
@@ -3217,26 +3204,6 @@ class LockStillHeldTests(unittest.TestCase):
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
-class CollidingRepoNamesTests(unittest.TestCase):
-    """A67: install.colliding_names(repos: list[Path]) -> list[str], directory names used by more than one repo."""
-
-    def setUp(self):
-        isolated_environment(self, make_temp_dir(self))
-
-    def test_given_repos_with_and_without_shared_directory_names_when_checked_then_only_shared_names_are_returned(self):
-        cases = (
-            ([Path("/work/a/plugin"), Path("/work/b/plugin"), Path("/work/c/other")], ["plugin"]),
-            ([Path("/work/a/plugin"), Path("/work/b/other")], []),
-        )
-        for repos, expected in cases:
-            with self.subTest(repos=repos):
-                # When
-                result = load("install").colliding_names(repos)
-
-                # Then
-                self.assertEqual(list(result), expected)
-
-
 class InstallerTestCase(unittest.TestCase):
     """The installer's functions, with a marketplace checkout and repos beside it."""
 
@@ -3296,6 +3263,9 @@ class RepoNameTests(InstallerTestCase):
                              f"{other_case}: another configured repo is named Widget")
         with self.subTest("the configured repo itself"):
             self.assertIsNone(self.refusal([first], [first]))
+
+    def test_given_two_new_repos_with_different_names_when_checked_then_both_are_taken(self):
+        self.assertIsNone(self.refusal([self.checkout("widget"), self.checkout("gadget")]))
 
 
 class InstallerErrorTextTests(InstallerTestCase):
