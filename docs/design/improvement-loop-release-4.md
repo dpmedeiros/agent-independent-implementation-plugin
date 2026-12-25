@@ -1,21 +1,19 @@
 # Improvement loop: Release 4
 
-**Status.** Release 4 is three releases (O21). [The first](#first-release-repeats-and-counting) is designed here and
-awaits its design review. Nothing in this file is built yet. The other two parts moved here unchanged from
+**Status.** Release 4 is three releases (O21), in this order:
+
+1. [Release 4.1](#release-41-repeats-and-counting), repeats and counting: designed here, in its design review.
+2. [Release 4.2](#release-42-improve-ship-with-any-git-remote), `improve ship` with any git remote: planned.
+3. [Release 4.3](#release-43-any-repo), any repo: planned.
+
+Nothing in this file is built yet. The plans of 4.2 and 4.3 moved here from
 [the main design](improvement-loop-redesign.md), and each gets its own design before it is built. Where they disagree
 with [an answer](#163-open-questions-of-revision-11), the answer holds. The main design still holds the requirements
 (D, P), the earlier decisions (O1 to O13) and the rules of earlier releases (R1 to R3); a section number without a link
-means a section there. "R4-1" in the later parts means the first release.
-
-**Names.** The three are Release 4.1 (repeats and counting), Release 4.2 (any git remote) and Release 4.3 (any repo).
-Where this file says the first, second or third release, it means these. "Release 4.1" is never section 4.1 of the main
-design.
-
-Parts: [the first release](#first-release-repeats-and-counting), [any repo](#release-4-any-repo) (the third),
-[any git remote](#follow-up-improve-ship-with-any-git-remote) (the second), [the split](#splitting-release-4) and
+means a section there. After the releases come [the reasons for the split](#splitting-release-4) and
 [the questions and answers](#163-open-questions-of-revision-11).
 
-## First release: repeats and counting
+## Release 4.1: repeats and counting
 
 ### Goal
 
@@ -228,61 +226,7 @@ which no longer happens, so its README must say that its new harness starts with
 - O24, cleaning up `state.json`: nothing here stands in its way. A repeat of a deleted item starts a new one, and
   counting reads only the item's own `sessions`.
 
-## Release 4: any repo
-
-- **Files.** `loop/improve.py` (`repos`, `repos add/remove`, the `git init` offer for skill folders (O7), `repos set`
-  with `--hold` and `--no-hold`; holds enforced for `ship`; delivery-kind detection of
-  [8.1](improvement-loop-redesign.md#81-repo-kinds-and-delivery-kinds); marketplace preflight and `finish_merged`'s pin
-  only for `marketplace`-kind repos; manifest checks only for plugin repos; the default branch in place of `main`);
-  `loop/config.py` (repo tables, keys); `loop/common.py` (`BASE_REF` replaced; repo keys in `quarantine_ref` and
-  `published_key`; `CHECK_RULES` raised to 3, because `github_only` and the loop-file reason's text change);
-  `loop/worker.py` (repo keys in clone paths and refs; the plugin id for `enabledPlugins` from `claude plugin list
-  --json`); `loop/privacy.py` and `loop/checks.py` (`push_reason`, with the rows the protected list of
-  [8.7](improvement-loop-redesign.md#87-merge-guards) adds, for unattended pushes only; merges keep 0.3.0's rules, and
-  only the loop-file reason's text changes outside this plugin, which the base manifest's `name` identifies);
-  `loop/install.py` (`--clone-to`, discovery from `claude plugin list --json` and skills-dir plugins, pointing one
-  without git at `improve repos add`, marketplace optional, `colliding_names` removed); `loop/prompt.md` (Release 4 row
-  of [9.2](improvement-loop-redesign.md#92-changes-to-promptmd)); `claude/skills/improvement-loop-setup/SKILL.md` (asks
-  which times to hold, P9's last question).
-- **Behavior.** Any git repo can be added (D9); keys are unique; ordinary repos skip manifest checks and bumps (P8);
-  hold windows block `improve ship` and nothing local (P8, O3); repos without an `origin` are `local`, and other hosts
-  get pushes ([the follow-up](#follow-up-improve-ship-with-any-git-remote)); installs work with no marketplace (D13);
-  the full privacy scan runs in every repo (O1).
-  `install.py --clone-to DIR` lists, in the consent screen, each installed plugin whose GitHub repo `--search` didn't
-  find, with its target `DIR/<name>`, and clones it after the OK, as
-  [8.3](improvement-loop-redesign.md#83-git-and-network) says (D12).
-- **Migration.** `schema` 2: each repo's kind and delivery kind. The default branch isn't stored: the loop reads it
-  from `origin/HEAD` ([the follow-up](#follow-up-improve-ship-with-any-git-remote)).
-- **Consent text.** Adds the repos to clone and their targets, and: `The loop may change any repo you add. Each starts
-  at prepare: nothing leaves this computer until you run improve ship. Every fix passes the privacy scan first, so
-  in a work repo most fixes stay here for you to apply by hand.`
-- **Acceptance.** Two repos with the same directory name get distinct keys, and a review, a ship and a dismissal of the
-  second use its key end to end; `--clone-to` clones a missing plugin repo into an empty target and refuses a non-empty
-  one, two clones racing for one target leave one clone and one refusal, and a killed clone's directory is reported,
-  never removed (D12); a repo whose default branch is `master` ships against it; a hold window blocks a push at 10:00 on
-  a Tuesday in its zone and allows it at 19:00, a wrapped day range works, a malformed window exits 2, and a review
-  during the window still prepares a fix (P8, O3); `checks.push_reason` gives a reason for each protected group,
-  including a changed lockfile and a new `package.json` dependency, while `merge_reason` gives what it gave in Release
-  1.1, so a new regular `tests/test_cli.py` whose first line is `#!` still merges on `improve ship` (D11, O11), and an
-  ordinary repo's `loop/x.py` change still waits as `protected-path` but reads `changes protected path loop/x.py`
-  and isn't marked `github_only`, also when a fixture `state.json` holds that fix's Release 1.1 check (`rules: 2`,
-  `github_only: true`, the loop-file text) at its current head, which runs again at the next listing; a fix that adds
-  a manifest named `independent-implementation` to an ordinary repo leaves its `loop/x.py` change unmarked
-  `github_only`; with no marketplace, `improve ship` merges an ordinary
-  repo's fix that edits an existing `docs/x.md`, without pinning, and the headless agent gets a
-  valid plugin id (D13); `repos add` on a skill folder without git asks first, makes one repository with one commit on
-  `y` and changes nothing on `n` or without a terminal, while another folder without git, or a skill folder inside
-  another repository, exits 2 (O7); a skill folder with only `SKILL.md`, used by a session in an unconfigured repo, is
-  kind `skill`, gets a fix shown as `no-remote`, and gets no manifest check or version bump (O7, D13); a `local`
-  repo's items reconcile against `refs/heads/<default>` (D4); a private repo's fix with a company term is `blocked` with
-  `privacy` (O1); the setup skill asks for hold times (P9).
-- **Verify first.** `claude plugin list --json` fields (`id`, `installPath`, `scope`, `version`); the
-  `<name>@skills-dir` id form; how a `--plugin-dir` folder shows up, if at all. Before `push_reason` is written, settle
-  whether the Scripts and build row's `scripts/` matches at any depth (`tests/scripts/test_x.py`,
-  `skills/x/scripts/a.md`) or only at the top, record it in 8.7, and add an acceptance case for it; it affects pushes
-  only.
-
-## Follow-up: `improve ship` with any git remote
+## Release 4.2: `improve ship` with any git remote
 
 *Proposed in revision 11 from the maintainer's direction of 2026-12-24: "make improve ship work with any git remote,
 not just GitHub. Ship runs the tests and privacy check, pushes the fix as a branch to origin, and stops there. On
@@ -317,7 +261,7 @@ behavior is the maintainer's; the rest are this design's proposals. O23 in
   match `[A-Za-z0-9][A-Za-z0-9._/-]{0,99}` with no `..`, no `//`, no trailing `/` and no `.lock` ending. Any other name,
   or no `origin/HEAD`, makes the repo unreadable with `can't tell <repo>'s default branch; run git remote set-head
   origin --auto`. It replaces every `main` and `origin/main`, the marketplace checkout's included. 8.1's `gh repo view`
-  goes, and Release 4's `schema` 2 stores no default branch.
+  goes, and Release 4.3's `schema` 2 stores no default branch.
 - **Telling whether a fix merged.** Without the extra, ship settles each `pushed` branch after its fetch with two local
   checks against the fetched default branch, through `checks.inspect_git` with R3-20's limits, reading at most 500
   commits since `base_sha`:
@@ -456,17 +400,71 @@ behavior is the maintainer's; the rest are this design's proposals. O23 in
   `normalize_repo_url`; `gh` signed out while the extra's pull request is open; and `published.json` entries from
   before `base_sha`.
 
+## Release 4.3: any repo
+
+- **Files.** `loop/improve.py` (`repos`, `repos add/remove`, the `git init` offer for skill folders (O7), `repos set`
+  with `--hold` and `--no-hold`; holds enforced for `ship`; delivery-kind detection of
+  [8.1](improvement-loop-redesign.md#81-repo-kinds-and-delivery-kinds); marketplace preflight and `finish_merged`'s pin
+  only for `marketplace`-kind repos; manifest checks only for plugin repos; the default branch in place of `main`);
+  `loop/config.py` (repo tables, keys); `loop/common.py` (`BASE_REF` replaced; repo keys in `quarantine_ref` and
+  `published_key`; `CHECK_RULES` raised to 3, because `github_only` and the loop-file reason's text change);
+  `loop/worker.py` (repo keys in clone paths and refs; the plugin id for `enabledPlugins` from `claude plugin list
+  --json`); `loop/privacy.py` and `loop/checks.py` (`push_reason`, with the rows the protected list of
+  [8.7](improvement-loop-redesign.md#87-merge-guards) adds, for unattended pushes only; merges keep 0.3.0's rules, and
+  only the loop-file reason's text changes outside this plugin, which the base manifest's `name` identifies);
+  `loop/install.py` (`--clone-to`, discovery from `claude plugin list --json` and skills-dir plugins, pointing one
+  without git at `improve repos add`, marketplace optional, `colliding_names` removed); `loop/prompt.md` (Release 4.3 row
+  of [9.2](improvement-loop-redesign.md#92-changes-to-promptmd)); `claude/skills/improvement-loop-setup/SKILL.md` (asks
+  which times to hold, P9's last question).
+- **Behavior.** Any git repo can be added (D9); keys are unique; ordinary repos skip manifest checks and bumps (P8);
+  hold windows block `improve ship` and nothing local (P8, O3); repos without an `origin` are `local`, and other hosts
+  get pushes ([Release 4.2](#release-42-improve-ship-with-any-git-remote)); installs work with no marketplace (D13);
+  the full privacy scan runs in every repo (O1).
+  `install.py --clone-to DIR` lists, in the consent screen, each installed plugin whose GitHub repo `--search` didn't
+  find, with its target `DIR/<name>`, and clones it after the OK, as
+  [8.3](improvement-loop-redesign.md#83-git-and-network) says (D12).
+- **Migration.** `schema` 2: each repo's kind and delivery kind. The default branch isn't stored: the loop reads it
+  from `origin/HEAD` ([Release 4.2](#release-42-improve-ship-with-any-git-remote)).
+- **Consent text.** Adds the repos to clone and their targets, and: `The loop may change any repo you add. Each starts
+  at prepare: nothing leaves this computer until you run improve ship. Every fix passes the privacy scan first, so
+  in a work repo most fixes stay here for you to apply by hand.`
+- **Acceptance.** Two repos with the same directory name get distinct keys, and a review, a ship and a dismissal of the
+  second use its key end to end; `--clone-to` clones a missing plugin repo into an empty target and refuses a non-empty
+  one, two clones racing for one target leave one clone and one refusal, and a killed clone's directory is reported,
+  never removed (D12); a repo whose default branch is `master` ships against it; a hold window blocks a push at 10:00 on
+  a Tuesday in its zone and allows it at 19:00, a wrapped day range works, a malformed window exits 2, and a review
+  during the window still prepares a fix (P8, O3); `checks.push_reason` gives a reason for each protected group,
+  including a changed lockfile and a new `package.json` dependency, while `merge_reason` gives what it gave in Release
+  1.1, so a new regular `tests/test_cli.py` whose first line is `#!` still merges on `improve ship` (D11, O11), and an
+  ordinary repo's `loop/x.py` change still waits as `protected-path` but reads `changes protected path loop/x.py`
+  and isn't marked `github_only`, also when a fixture `state.json` holds that fix's Release 1.1 check (`rules: 2`,
+  `github_only: true`, the loop-file text) at its current head, which runs again at the next listing; a fix that adds
+  a manifest named `independent-implementation` to an ordinary repo leaves its `loop/x.py` change unmarked
+  `github_only`; with no marketplace, `improve ship` merges an ordinary
+  repo's fix that edits an existing `docs/x.md`, without pinning, and the headless agent gets a
+  valid plugin id (D13); `repos add` on a skill folder without git asks first, makes one repository with one commit on
+  `y` and changes nothing on `n` or without a terminal, while another folder without git, or a skill folder inside
+  another repository, exits 2 (O7); a skill folder with only `SKILL.md`, used by a session in an unconfigured repo, is
+  kind `skill`, gets a fix shown as `no-remote`, and gets no manifest check or version bump (O7, D13); a `local`
+  repo's items reconcile against `refs/heads/<default>` (D4); a private repo's fix with a company term is `blocked` with
+  `privacy` (O1); the setup skill asks for hold times (P9).
+- **Verify first.** `claude plugin list --json` fields (`id`, `installPath`, `scope`, `version`); the
+  `<name>@skills-dir` id form; how a `--plugin-dir` folder shows up, if at all. Before `push_reason` is written, settle
+  whether the Scripts and build row's `scripts/` matches at any depth (`tests/scripts/test_x.py`,
+  `skills/x/scripts/a.md`) or only at the top, record it in 8.7, and add an acceptance case for it; it affects pushes
+  only.
+
 ## Splitting Release 4
 
-With R4-1 and the follow-up, Release 4 holds three parts of different size and risk. Release 3 showed what one large
+Release 4 holds three parts of different size and risk. Release 3 showed what one large
 release costs in review rounds, so this design proposes three releases, in this order:
 
-1. **R4-1**, small: the input, the prompt and rules 4 and 5, with its paid test runs (O22). If the counting proposal is
+1. **Release 4.1**, small: the input, the prompt and rules 4 and 5, with its paid test runs (O22). If the counting proposal is
    adopted, it goes here too, because it changes the same prompt section and input.
-2. **Any remote**, the follow-up: ship's core path, the installer, the default branch and the CI list. It comes before
+2. **Release 4.2**, any git remote: ship's core path, the installer, the default branch and the CI list. It comes before
    the rest because the rest builds on its base and its ship.
-3. **Any repo**, the rest of Release 4 as written above: repo keys, the `repos` commands, holds, `--clone-to`, kinds,
-   `push_reason` and the setup skill's hold question. The default-branch detection moves from it to part 2.
+3. **Release 4.3**, any repo: repo keys, the `repos` commands, holds, `--clone-to`, kinds,
+   `push_reason` and the setup skill's hold question. The default-branch detection moves from it to 4.2.
 
 ## 16.3 Open questions of revision 11
 
@@ -479,13 +477,13 @@ The maintainer answered these on 2026-12-25 (UTC). O18 to O20 and the design fil
 | O16 | Keep `improve ship` | The user's OK for each publication stays |
 | O17 | Yes: prepare a fix only once a second, separate session shows the problem | One session with concrete rework is no longer enough |
 | O18 | An earlier session counts until the item is dismissed or done | No time window |
-| O19 | Accept the gap: before Release 7 nobody can ask for an earlier fix. Counting is built now, with R4-1 | A problem seen once is fixed by hand or waits for a second session |
+| O19 | Accept the gap: before Release 7 nobody can ask for an earlier fix. Counting is built now, with Release 4.1 | A problem seen once is fixed by hand or waits for a second session |
 | O20 | A forked session counts as a second session | At worst a fix comes one session early |
 | O21 | Yes: three releases, in the recommended order | Each gets its own design review |
 | O22 | Yes to (1) and (3), and to (2) once (1) passes: at most four starts, on Haiku | No other paid run is approved |
-| O23 | New question: without `gh`, or on another host, is an item finished once ship has pushed its branch? Yes | The item ends when the branch is pushed, so it leaves the list before it is merged (D4), and the user updates the marketplace for a plugin fix (D10). GitHub with `gh` is unchanged. In [the follow-up](#follow-up-improve-ship-with-any-git-remote), telling whether a fix merged, `--merged`, the revert check and the marketplace step after a merge ship didn't make are no longer needed |
-| O25 | Asked by the maintainer on 2026-12-25: must a skill folder be a git repository? No. Tracking changes is the user's choice, and the loop strongly recommends it | Replaces O7: the loop never runs `git init` in a user's folder, offers to, or makes it a condition. The third release's design says how the loop reviews such a folder, where it keeps a fix and how the user applies it |
-| O26 | Decided by the maintainer on 2026-12-25: how does the user apply a fix to a skill folder without git? Either way: `improve apply <id>` applies it and keeps a temporary backup, or a command writes the fix as a patch file and the user applies it | The loop changes such a folder only when the user runs `improve apply`. The maintainer accepted these details for the third release: `improve show <id> --patch` prints the patch, for example into `fix.patch`; the backup is kept for 14 days, as run logs are, and `apply` prints where it is; `improve apply <id> --undo` restores it while it exists, and refuses if the folder has changed since `apply`; `apply` changes nothing when the folder has changed since the review, and says which files differ; and when the user applied the patch by hand, the loop finds that the folder matches the fix and marks the item done |
+| O23 | New question: without `gh`, or on another host, is an item finished once ship has pushed its branch? Yes | The item ends when the branch is pushed, so it leaves the list before it is merged (D4), and the user updates the marketplace for a plugin fix (D10). GitHub with `gh` is unchanged. In [Release 4.2](#release-42-improve-ship-with-any-git-remote), telling whether a fix merged, `--merged`, the revert check and the marketplace step after a merge ship didn't make are no longer needed |
+| O25 | Asked by the maintainer on 2026-12-25: must a skill folder be a git repository? No. Tracking changes is the user's choice, and the loop strongly recommends it | Replaces O7: the loop never runs `git init` in a user's folder, offers to, or makes it a condition. Release 4.3's design says how the loop reviews such a folder, where it keeps a fix and how the user applies it |
+| O26 | Decided by the maintainer on 2026-12-25: how does the user apply a fix to a skill folder without git? Either way: `improve apply <id>` applies it and keeps a temporary backup, or a command writes the fix as a patch file and the user applies it | The loop changes such a folder only when the user runs `improve apply`. The maintainer accepted these details for Release 4.3: `improve show <id> --patch` prints the patch, for example into `fix.patch`; the backup is kept for 14 days, as run logs are, and `apply` prints where it is; `improve apply <id> --undo` restores it while it exists, and refuses if the folder has changed since `apply`; `apply` changes nothing when the folder has changed since the review, and says which files differ; and when the user applied the patch by hand, the loop finds that the folder matches the fix and marks the item done |
 | Design file | Release 4 gets its own design file, this one, because the main design is too long | The main design points here |
 
 For Release 4, once independent reviews and the full test suite pass, the coordinating session may merge this
@@ -493,7 +491,7 @@ repository's pull requests to `main` and update the marketplace without asking e
 
 Still open:
 
-- **O24, for the third release: cleaning up `state.json`.** The maintainer asked on 2026-12-25 that it doesn't grow
+- **O24, for Release 4.3: cleaning up `state.json`.** The maintainer asked on 2026-12-25 that it doesn't grow
   forever. No item is ever deleted today, and O14 relies on dismissed items being kept. To settle: how long to keep
   `done` and dismissed items, and what a repeat does after its dismissed item is deleted. Item numbers must not be
   reused.
@@ -501,19 +499,19 @@ Still open:
   repos with no `origin` (D9, D13, P10).
 
 The maintainer also said on 2026-12-25 that nobody plans to use the loop until all its releases are complete. So no
-part needs to come earlier for users' sake: the optional marketplace (D13) stays in the third release.
+part needs to come earlier for users' sake: the optional marketplace (D13) stays in Release 4.3.
 
 The questions as they were asked follow; each row says what this design recommended and what the other answer would
 change. Nothing here changes D1 to D17, O1 to O13 or the 7.8 rule except as the answers above say.
 
 | # | Question | Recommended | Under the other answer | Where |
 | --- | --- | --- | --- | --- |
-| O14 | When a review meets a problem the user has already dismissed, should the loop count the repeat on the dismissed item, which stays dismissed, or reopen the item, as the requirement P6 says ("return if they recur after dismissal")? | Count it on the dismissed item, which stays dismissed and gets no fix, and remove the code that would reopen it. The user's dismissal reason is a later and more specific decision than that requirement, which was proposed and not objected to, but never confirmed | The item reopens with its saved reason, and R4-1's tests expect it open. With counting adopted, the review is also told that a reopened item gets no fix while its reason still settles the problem | [R4-1](#first-release-repeats-and-counting), 2.2 (P6), 6.5, 6.7 |
-| O15 | On GitHub, should `improve ship` also open the pull request and merge it when it holds only the allowed kinds of change (in plugin repos, edits to existing Markdown files under `skills/`, `guides/` and `docs/` that keep their frontmatter, version-only bumps and new test files; in other repos, `docs/` Markdown edits and new tests) whenever the GitHub command-line tool `gh` is signed in, so that signing in turns merging on, or only in repos that opt in? | Whenever `gh` is signed in, so 0.5.0's users see no change. Without it, ship pushes the branch and stops | A per-repo setting, off by default: ship pushes and stops everywhere unless it is on | [The follow-up](#follow-up-improve-ship-with-any-git-remote) |
-| O16 | Now that ship pushes a branch and stops, should `improve ship` stay the command that publishes each fix, or should the loop open ordinary pull requests by itself? | Keep `improve ship`. Running it is the user's OK for each publication, and what it publishes is an ordinary branch, or on GitHub an ordinary pull request, that the user reviews and merges as usual | The loop opens pull requests without the user, which is Release 5's `pr` mode. That needs credentials that work with no terminal, which only GitHub with `gh` gives, and a gate review before every push | [The follow-up](#follow-up-improve-ship-with-any-git-remote), 8.2 |
+| O14 | When a review meets a problem the user has already dismissed, should the loop count the repeat on the dismissed item, which stays dismissed, or reopen the item, as the requirement P6 says ("return if they recur after dismissal")? | Count it on the dismissed item, which stays dismissed and gets no fix, and remove the code that would reopen it. The user's dismissal reason is a later and more specific decision than that requirement, which was proposed and not objected to, but never confirmed | The item reopens with its saved reason, and Release 4.1's tests expect it open. With counting adopted, the review is also told that a reopened item gets no fix while its reason still settles the problem | [Release 4.1](#release-41-repeats-and-counting), 2.2 (P6), 6.5, 6.7 |
+| O15 | On GitHub, should `improve ship` also open the pull request and merge it when it holds only the allowed kinds of change (in plugin repos, edits to existing Markdown files under `skills/`, `guides/` and `docs/` that keep their frontmatter, version-only bumps and new test files; in other repos, `docs/` Markdown edits and new tests) whenever the GitHub command-line tool `gh` is signed in, so that signing in turns merging on, or only in repos that opt in? | Whenever `gh` is signed in, so 0.5.0's users see no change. Without it, ship pushes the branch and stops | A per-repo setting, off by default: ship pushes and stops everywhere unless it is on | [Release 4.2](#release-42-improve-ship-with-any-git-remote) |
+| O16 | Now that ship pushes a branch and stops, should `improve ship` stay the command that publishes each fix, or should the loop open ordinary pull requests by itself? | Keep `improve ship`. Running it is the user's OK for each publication, and what it publishes is an ordinary branch, or on GitHub an ordinary pull request, that the user reviews and merges as usual | The loop opens pull requests without the user, which is Release 5's `pr` mode. That needs credentials that work with no terminal, which only GitHub with `gh` gives, and a gate review before every push | [Release 4.2](#release-42-improve-ship-with-any-git-remote), 8.2 |
 | O17 | Should a review prepare a fix only when a second, separate session shows the same problem, instead of after one session? | Yes, at two sessions. For each item it lists, the review is told whether a fix is due: the item has no fix yet and another session already showed the problem. The rule that one session with concrete rework is enough goes, and so does the review's search of its earlier notes for the same problem. Its main cost: when a review fails to recognize a repeat, the problem starts again at one session, so its fix may never come | One session with concrete rework stays enough, as in 0.5.0 | The counting proposal (handoff records, `improvement-loop-r4/counting-proposal.md`); 9.2 |
 | O18 | With O17, how long does an earlier session count toward the two? | Until the item is dismissed or done. The second review checks the current code before it changes anything, so an old first session can't cause a fix for a problem already gone | A time window, such as 30 days from each session's date | The counting proposal |
-| O19 | With O17, the user has no way to ask for an early fix until Release 7 adds `improve answer <id>`, so until then a problem seen once is fixed by hand or waits for a second session. Accept that gap, or build counting with Release 7? | Accept the gap, and build counting with the fix for dismissed repeats (R4-1) | Counting waits for Release 7 | The counting proposal, [Splitting Release 4](#splitting-release-4) |
+| O19 | With O17, the user has no way to ask for an early fix until Release 7 adds `improve answer <id>`, so until then a problem seen once is fixed by hand or waits for a second session. Accept that gap, or build counting with Release 7? | Accept the gap, and build counting with the fix for dismissed repeats (Release 4.1) | Counting waits for Release 7 | The counting proposal, [Splitting Release 4](#splitting-release-4) |
 | O20 | With O17, a session forked with `--fork-session` gets a new id, so it counts as a second session though it copies the first one's conversation. Accept, or count it once? | Accept: at worst a fix comes one session early, and telling forks apart would need the transcripts' content | Count forks once, which needs a way to tell a fork from its parent that the loop doesn't have | The counting proposal |
-| O21 | Should Release 4 become three releases: first the fix for dismissed repeats (R4-1, with counting if O17 is adopted), then `improve ship` with any git remote, then the rest of "any repo" (repo keys, the `repos` commands, hold windows, `--clone-to`, repo kinds)? | Yes, in that order. Each part is smaller to review and test, and Release 3 showed what one large release costs in review rounds. Shipping to any remote comes before the rest because the rest builds on its ship and its default-branch detection | One Release 4 with all three parts: one migration and one release, but a far larger review | [Splitting Release 4](#splitting-release-4) |
-| O22 | May these paid real reviews run, each on Haiku? (1) R4-A5, one start: it repeats case 2 of Release 3's test reviews and shows whether a repeat of a dismissed problem is counted on that item, with no new item and no fix. (2) Optional, a second start of R4-A5 with a terse dismissal reason such as `not a bug`: it shows whether the review still recognizes the problem from its place and cause alone. (3) With O17, two starts, one after the other, on two sessions with the same problem: they show that the first only records it and the second prepares the fix. Release 3's three starts recorded time and tool calls, not tokens or money: 3 min 7 s for the review that prepared a fix, 36 s for case 2, which (1) repeats, and 11 s for a clean session | Yes to (1) and, with O17, to (3); run (2) only after (1) passes, since a failed (1) already means the prompt must change. By those times, (1) and (2) each cost about what case 2 did, and (3) about what case 2 and the fixing review did together | R4-1 and counting rest on unit and prompt tests only, though case 2 showed that a real review can still do what the prompt doesn't intend | [R4-1](#first-release-repeats-and-counting) (R4-A5), the counting proposal |
+| O21 | Should Release 4 become three releases: first the fix for dismissed repeats (Release 4.1, with counting if O17 is adopted), then `improve ship` with any git remote, then the rest of "any repo" (repo keys, the `repos` commands, hold windows, `--clone-to`, repo kinds)? | Yes, in that order. Each part is smaller to review and test, and Release 3 showed what one large release costs in review rounds. Shipping to any remote comes before the rest because the rest builds on its ship and its default-branch detection | One Release 4 with all three parts: one migration and one release, but a far larger review | [Splitting Release 4](#splitting-release-4) |
+| O22 | May these paid real reviews run, each on Haiku? (1) R4-A5, one start: it repeats case 2 of Release 3's test reviews and shows whether a repeat of a dismissed problem is counted on that item, with no new item and no fix. (2) Optional, a second start of R4-A5 with a terse dismissal reason such as `not a bug`: it shows whether the review still recognizes the problem from its place and cause alone. (3) With O17, two starts, one after the other, on two sessions with the same problem: they show that the first only records it and the second prepares the fix. Release 3's three starts recorded time and tool calls, not tokens or money: 3 min 7 s for the review that prepared a fix, 36 s for case 2, which (1) repeats, and 11 s for a clean session | Yes to (1) and, with O17, to (3); run (2) only after (1) passes, since a failed (1) already means the prompt must change. By those times, (1) and (2) each cost about what case 2 did, and (3) about what case 2 and the fixing review did together | Release 4.1 and counting rest on unit and prompt tests only, though case 2 showed that a real review can still do what the prompt doesn't intend | [Release 4.1](#release-41-repeats-and-counting) (R4-A5), the counting proposal |
