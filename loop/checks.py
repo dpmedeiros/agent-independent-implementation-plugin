@@ -187,16 +187,20 @@ def privacy_hits(checkout: Path, branch: str, head: str) -> list[str]:
     """Scan everything the branch would publish: its name and every commit from the default branch to head. Return each
     match as its kind and its place, never a credential's text, at most MATCH_LIMIT of them.
 
-    The text a commit publishes is read in parts, because each shows what the others hide (R1-62). The patch, as git
-    prints it, with `--cc` showing merge commits' own changes and `--text` the files git would treat as binary. Each
-    commit object's bytes as git pushes them, which hold what a log leaves out: an extra header, text after a NUL, a
-    message in another character set; its header and its message are scanned apart. And the paths each commit changes,
-    unquoted, since git's quoting puts digits beside a non-ASCII letter. A commit that can't be read as text is a hit of
-    its own.
+    The commits are read in parts, because each shows what the others hide (R1-62). The patch, as git prints it for
+    the commits: `--cc` shows a merge only where it differs from every parent, `--text` prints a file git would call
+    binary as text, and `core.quotePath=false` prints each name as it is. Each commit object's bytes as git pushes
+    them, which hold what the patch leaves out: an extra header, text after a NUL, a message in another character
+    set; its header and its message are scanned apart. And the paths each commit changes, unquoted, since git's quoting
+    puts digits beside a non-ASCII letter. A commit that can't be read as text is a hit of its own.
     """
     base = base_of(checkout)
-    patch = run_inspection(checkout, "log", "-p", "--cc", "--text", "--format=", "--no-color", f"{base}..{head}",
-                           failure=UNREADABLE_BRANCH)
+    printed = inspect_git(checkout, *common.inspection_options(
+        "log", "-p", "--cc", "--text", "--format=", "--no-color", f"{base}..{head}",
+        settings=("-c", "core.quotePath=false")))
+    if printed.returncode != 0:
+        raise ShipFailure(f"{UNREADABLE_BRANCH}: {problem_text(common.as_text(printed))}")
+    patch = printed.stdout.decode("utf-8", errors="replace")
     shas = published_commits(checkout, base, head)
     commits = raw_commits(checkout, shas)
     problems = [f"unreadable commit {sha[:12]} ({problem})" for sha, raw in commits

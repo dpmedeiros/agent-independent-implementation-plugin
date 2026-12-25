@@ -162,17 +162,18 @@ def prepare_state(state: Path) -> None:
     runs/, which a user may point at another disk, is used and never emptied, since what it leads to may hold files the
     loop never made (R1-81). One that leads to no directory raises NotADirectoryError, which ends the run. A notes.jsonl
     that can't be made fails at the first append. A notes.jsonl or starts.jsonl that is a link or not a regular file
-    ends the run (NotRegularFile).
+    (NotRegularFile), or that exists and can't be read, ends the run.
     """
     common.keep_logs_small(state)
     common.make_private_directory(state / "logs")
-    for name in ("notes.jsonl", "starts.jsonl"):
+    for path in (state / "notes.jsonl", state / "starts.jsonl"):
         try:
-            os.close(common.open_note_file(state / name, os.O_RDONLY | os.O_CREAT))
+            os.close(common.open_note_file(path, os.O_RDONLY | os.O_CREAT))
         except common.NotRegularFile:
             raise
-        except OSError:
-            pass
+        except OSError as error:
+            if os.path.lexists(path):
+                raise OSError(f"{path} can't be read") from error
     prepare_runs(state)
 
 

@@ -5,7 +5,9 @@ systemctl is always a stub (tests/loop_acceptance_support/stub_systemctl.py). On
 files in a scratch directory, is the computer's own.
 """
 
+from itertools import product
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -336,15 +338,16 @@ class TimerOnTests(TimerCommandTestCase):
                          self.expected_service())
         self.assertGreater(text.index(added[0]), text.index("[Service]"))
 
-    def test_given_a_newline_in_a_credential_folder_when_turned_on_then_it_refuses_and_writes_nothing(self):
+    def test_given_a_credential_folder_no_unit_file_can_hold_when_turned_on_then_it_refuses_and_writes_nothing(self):
         """R4-A85, K26: as for XDG_STATE_HOME."""
-        for name in ("GH_CONFIG_DIR", "XDG_CONFIG_HOME"):
-            with self.subTest(variable=name):
+        values = {"a newline": "/config\nNice=5", "a byte that isn't UTF-8": os.fsdecode(b"/config-\xff")}
+        for name, kind in product(("GH_CONFIG_DIR", "XDG_CONFIG_HOME"), values):
+            with self.subTest(variable=name, value=kind):
                 # Given
                 self.new_world()
 
                 # When
-                result = self.timer_on(**{name: "/config\nExecStartPost=/bin/true"})
+                result = self.timer_on(**{name: values[kind]})
 
                 # Then
                 self.assertEnded(result, 2, f"improve: {name} holds a character a unit file can't hold")

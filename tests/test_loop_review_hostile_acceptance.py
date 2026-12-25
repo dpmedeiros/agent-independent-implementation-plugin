@@ -483,24 +483,14 @@ class HostileCloneTests(ManualReviewTestCase):
     def kept(self, branch):
         return fixtures.refs_under(self.sandbox, "api", fixtures.QUARANTINE).get(fixtures.quarantine_ref("api", branch))
 
-    def name_programs(self, dot_git, _branch):
-        """Name a recording program in each setting and hook of the clone that git could use to read it."""
-        program = self.sandbox.root / "program"
-        write_executable(program, f'#!/bin/sh\necho "$0 $*" >> {shlex.quote(str(self.recorded))}\nexit 1\n')
-        for name, value in (
-                ("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "promisor"),
-                ("remote.promisor.promisor", "true"), ("remote.promisor.url", f"ext::{program} %S"),
-                ("protocol.ext.allow", "always"), ("core.fsmonitor", str(program)), ("core.sshCommand", str(program)),
-                ("uploadpack.packObjectsHook", str(program))):
-            self.git(dot_git.parent, "config", name, value)
-        (dot_git / "hooks").mkdir(exist_ok=True)
-        (dot_git / "hooks" / "pre-upload-pack").symlink_to(program)
+    def test_given_a_clone_whose_settings_git_refuses_when_reviewed_then_the_fix_is_kept(self):
+        """No git runs in the clone once its agent has ended, so none of its settings applies."""
+        def refuse(dot_git, _branch):
+            with open(dot_git / "config", "a", encoding="utf-8") as config:
+                config.write("[core]\n\trepositoryFormatVersion = 99\n\tcompression = none\n\tbare = neither\n")
 
-    def test_given_a_clone_that_names_programs_when_reviewed_then_the_fix_is_kept_and_none_runs(self):
-        self.recorded = self.sandbox.root / "recorded"
-        branch, tip = self.reviewed_after(self.name_programs, GIT_NO_LAZY_FETCH="0")
+        branch, tip = self.reviewed_after(refuse)
         self.assertEqual(self.kept(branch), tip, self.worker_log())
-        self.assertFalse(self.recorded.exists(), "a program that the clone names ran")
 
     def test_given_a_ref_that_leads_elsewhere_when_reviewed_then_no_fix_is_kept_and_the_log_says_so(self):
         def link(dot_git, branch):
@@ -595,6 +585,25 @@ class LinkedNoteFileTests(ManualReviewTestCase):
         for name in self.FILES:
             with self.in_new_world(name):
                 self.assertRefused(REVIEW_SESSION, name, "link")
+
+    @unittest.skipIf(os.geteuid() == 0, "root can read any file")
+    def test_given_a_file_that_can_only_be_written_when_reviewed_then_the_run_ends_and_no_agent_starts(self):
+        for name in self.FILES:
+            for command in (REVIEW, REVIEW_SESSION):
+                with self.in_new_world(name, command):
+                    # Given
+                    transcript = self.agent_writes(self.session_with_work())
+                    path = self.sandbox.state / name
+                    path.touch()
+                    path.chmod(0o200)
+
+                    # When
+                    result = self.run_out(command, transcript)
+
+                    # Then
+                    self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                    self.assertIn(f"improve: {path} can't be read", result.stderr.splitlines())
+                    self.assertEqual(self.runs(), [])
 
 
 class LinkedDirectoryTests(ManualReviewTestCase):

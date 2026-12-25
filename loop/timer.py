@@ -132,15 +132,25 @@ def no_timer_text(state: Path, hook: bool = False) -> str | None:
 
 
 def unit_quote(text: str, command: bool = False) -> str:
-    """Return text as a unit file reads it between double quotes. Raises UnitTextError for a character below U+0020 or
-    U+007F, and for `\\`, `"` and `'` in a command's path (`command`). `%` becomes `%%`, and in any other value `\\`
-    becomes `\\\\` and `"` becomes `\\"`; `$` stays."""
+    """Return text as a unit file reads it between double quotes. Raises UnitTextError for text that isn't UTF-8, for a
+    character below U+0020 or U+007F, and for `\\`, `"` and `'` in a command's path (`command`). `%` becomes `%%`, and
+    in any other value `\\` becomes `\\\\` and `"` becomes `\\"`; `$` stays."""
     unholdable = "\\\"'" if command else ""
-    if any(ord(character) < 0x20 or ord(character) == 0x7F or character in unholdable for character in text):
+    if not is_utf8(text) or any(ord(character) < 0x20 or ord(character) == 0x7F or character in unholdable
+                                for character in text):
         raise UnitTextError("a character a unit file can't hold")
     if not command:
         text = text.replace("\\", "\\\\").replace('"', '\\"')
     return text.replace("%", "%%")
+
+
+def is_utf8(text: str) -> bool:
+    """Tell whether text can be written as UTF-8. A byte of the environment that isn't UTF-8 is a lone surrogate."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def quoted(name: str, text: str, command: bool = False) -> str:

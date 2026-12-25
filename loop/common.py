@@ -574,10 +574,11 @@ def inspection_arguments(subcommand: str, *arguments: str) -> list[str]:
     return [*HARDENING, *inspection_options(subcommand, *arguments)]
 
 
-def inspection_options(subcommand: str, *arguments: str) -> list[str]:
-    """Return inspection_arguments without HARDENING, for a call that adds it itself, as git_within does."""
+def inspection_options(subcommand: str, *arguments: str, settings: tuple[str, ...] = ()) -> list[str]:
+    """Return inspection_arguments without HARDENING, for a call that adds it itself, as git_within does. `settings` are
+    `-c <name>=<value>` words that come after INSPECTION_OVERRIDES, and so win over them."""
     log_flags = LOG_FLAGS if subcommand == "log" else ()
-    return [*INSPECTION_OVERRIDES, subcommand, *INSPECTION_FLAGS, *log_flags, *arguments]
+    return [*INSPECTION_OVERRIDES, *settings, subcommand, *INSPECTION_FLAGS, *log_flags, *arguments]
 
 
 def is_directory(path: Path) -> bool:
@@ -1529,14 +1530,13 @@ def failed_runs_message(state: Path, count: int) -> str:
     return f"{count} loop run(s) failed — see {state}/logs"
 
 
-def no_push_environment(base: Mapping[str, str], plugin_root: Path) -> dict[str, str]:
+def no_push_environment(base: Mapping[str, str]) -> dict[str, str]:
     """Return a copy of base in which git can't push with ambient credentials and gh is unauthenticated.
 
     Used for the headless agent, the worker's clone, and the repo tests `improve ship` runs. Credential
     variables and any GIT_CONFIG_* pairs in base are removed, NO_PUSH_CONFIG is set through GIT_CONFIG_COUNT, and ssh is
     off (GIT_SSH_COMMAND=false): reviews and ship's tests need none. This removes ambient credentials for pushing; it is
-    not a sandbox. GH_CONFIG_DIR is a new empty directory that the caller removes when the process ends. `plugin_root`
-    is the plugin's folder, which the environment doesn't need.
+    not a sandbox. GH_CONFIG_DIR is a new empty directory that the caller removes when the process ends.
     """
     environment = {
         name: value for name, value in base.items()

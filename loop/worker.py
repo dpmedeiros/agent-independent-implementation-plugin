@@ -178,7 +178,7 @@ def prepare_clones(config: dict, state: Path, run_dir: Path, unreadable: dict) -
     clones = common.make_private_directory(run_dir / "clones")
     workspace = Workspace([], [], [])
     skipped = []
-    environment = {**common.no_push_environment(os.environ, PLUGIN_ROOT), "GIT_CONFIG_GLOBAL": "/dev/null",
+    environment = {**common.no_push_environment(os.environ), "GIT_CONFIG_GLOBAL": "/dev/null",
                    "GIT_ALLOW_PROTOCOL": "file", "GIT_DEFAULT_REF_FORMAT": "files"}
     try:
         for repo in loop_config.repos(loop_config.with_defaults(config)):
@@ -425,7 +425,7 @@ def run_claude(state: Path, arguments: list[str], run_dir: Path, log, lock) -> t
     Session variables such as CLAUDECODE pass through unchanged. Raises Stopped on SIGINT, SIGHUP or SIGTERM, after
     killing the agent's group (R3-7)."""
     command = shlex.split(os.environ.get("IMPROVEMENT_LOOP_CLAUDE", "claude"))
-    environment = {**common.no_push_environment(common.claude_environment(state, os.environ), PLUGIN_ROOT),
+    environment = {**common.no_push_environment(common.claude_environment(state, os.environ)),
                    "IMPROVEMENT_LOOP_WORKER": "1"}
     environment.pop(common.ALLOW_TEMP_STATE, None)
     handled = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)

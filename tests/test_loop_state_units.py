@@ -505,7 +505,7 @@ HEAD = "a" * 40
 MERGE_CODES = ("protected-path", "outside-allowlist")
 CHECK_DETAILS = {"ready": None, "protected-path": "changes guard hook hooks/read_gate.py",
                  "outside-allowlist": "changes src/app.py, which doesn't merge by itself",
-                 "privacy": "credential in docs/x.txt:3", "ci-config": ".github/workflows/ci.yml",
+                 "privacy": "credential in docs/x.txt", "ci-config": ".github/workflows/ci.yml",
                  "too-large": "git printed more than 64 MiB"}
 
 

@@ -310,19 +310,19 @@ def read_checkout(repo_path: Path) -> tuple[Path, str]:
 def stage(repo_path: Path, clone: Path, run_id: str, key: str, suffix: str, staged: dict[str, str]) -> str | None:
     """Import one auto-improve/<suffix> branch of a run clone into the checkout and its run's staging namespace. Return
     a message when it failed, else None, and then record the staged commit in `staged` under the suffix, so the caller
-    needs no second read of the checkout. A step after the first read fails with a fixed text, never git's: the agent
-    controls what git would say about its clone. The caller passes only names it checked.
+    needs no second read of the checkout. A step after the first read fails with a fixed text, never git's. The caller
+    passes only names it checked.
 
-    The branch's name passes `git check-ref-format`, and its commit id is read from the clone's files (`clone_commit`).
-    No git runs in the clone, so none of its settings, hooks or remotes applies. Its objects are packed by one command
-    that reads them, and the pack goes through `index-pack` into a repository of the loop's own, under <state>/runs/,
-    with at most PACK_LIMIT bytes of input. Then a `git fetch` from that repository stores the objects in the checkout's
-    object store and refuses any that don't match (R3-11). It knows the checkout's default branch, so only the fix's
-    objects come. Only the staging ref is written in the checkout, and the directory is removed however this ends.
+    The import reads files and objects only. The branch's name passes `git check-ref-format`, and its commit id is read
+    from the clone's files (`clone_commit`). One command packs the clone's objects, and the pack goes through
+    `index-pack` into a repository of the loop's own, under <state>/runs/, with at most PACK_LIMIT bytes of input. Then
+    a `git fetch` from that repository stores the objects in the checkout's object store and refuses any that don't
+    match (R3-11). It knows the checkout's default branch, so only the fix's objects come. Only the staging ref is
+    written in the checkout, and the directory is removed however this ends.
 
     Every git command runs with empty global and system configuration files and git's own defaults, in a process
-    group of its own and within one time limit, and nothing a step started survives it (R1-60). The agent controls the
-    clone's files, and a FIFO in place of one would make git wait for ever. Raises ImportTimedOut when the limit passes.
+    group of its own and within one time limit, and nothing a step started survives it (R1-60). Raises ImportTimedOut
+    when the limit passes.
     """
     seconds = import_seconds()
     deadline = time.monotonic() + seconds

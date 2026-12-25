@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from loop_sandbox import (  # noqa: E402
-    PLUGIN_ROOT, REAL_GIT, install_stub_git, read_json_lines, write_executable,
+    PLUGIN_ROOT, REAL_GIT, install_stub_git, read_json_lines,
 )
 from test_loop_acceptance import (  # noqa: E402
     HOOK_START, IMPROVE, INSTALL, SESSION_CWD, ImproveTestCase, InstallTestCase, directory_entries, prompt_section,
@@ -420,6 +420,12 @@ def parsed(call):
 
 
 UNREADABLE = "the branch can't be read"
+# Appends its own limit of private memory, in bytes, to the file it is given.
+MEMORY_PROBE = """
+import resource, sys
+with open(sys.argv[1], "a") as record:
+    print(resource.getrlimit(resource.RLIMIT_DATA)[0], file=record)
+"""
 
 
 class StagingTestCase(unittest.TestCase):
@@ -589,6 +595,22 @@ class StagingCommandTests(StagingTestCase):
         self.assertTrue([word for word in fetch.arguments if word.startswith(("refs/import", "+refs/import"))],
                         fetch.arguments)
         self.assertNotEqual(source, fetch.folder)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "only Linux limits a command's memory")
+    def test_given_an_import_when_it_runs_then_each_command_has_one_gibibyte_of_memory(self):
+        """K17.6: read by a program that each command's stand-in starts, which has the command's own limit."""
+        # Given
+        records = {command: self.root / f"limit-{command}" for command in self.STEPS}
+        rules = [{"words": [command], "run": [sys.executable, "-c", MEMORY_PROBE, str(record)]}
+                 for command, record in records.items()]
+
+        # When
+        self.assertImported(self.stage(*rules))
+
+        # Then
+        for command, record in records.items():
+            with self.subTest(command=command):
+                self.assertEqual(set(record.read_text(encoding="utf-8").split()), {str(1024 * MIB)})
 
     def test_given_an_import_when_it_runs_then_its_fetch_keeps_its_settings_and_flags(self):
         # When
@@ -904,33 +926,18 @@ class CloneFileTests(StagingTestCase):
         self.assertTrue((problem or "").startswith("git pack-objects failed"), problem)
         self.assertNotImported(before)
 
-    def name_programs(self):
-        """Name a program that records its use in every setting and hook of the clone that git could use there, and a
-        remote that serves missing objects through it."""
-        self.recorded = self.root / "recorded"
-        program = self.root / "program"
-        write_executable(program, f'#!/bin/sh\necho "$0 $*" >> "{self.recorded}"\nexit 1\n')
-        for name, value in (
-                ("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "promisor"),
-                ("remote.promisor.promisor", "true"), ("remote.promisor.url", f"ext::{program} %S"),
-                ("protocol.ext.allow", "always"), ("core.fsmonitor", str(program)), ("core.sshCommand", str(program)),
-                ("core.alternateRefsCommand", str(program)), ("uploadpack.packObjectsHook", str(program)),
-                ("core.pager", str(program)), ("credential.helper", f"!{program}")):
-            self.git(self.clone, "config", name, value)
-        hooks = self.dot_git / "hooks"
-        hooks.mkdir(exist_ok=True)
-        for name in ("pre-upload-pack", "post-upload-pack", "reference-transaction", "post-index-change",
-                     "pre-auto-gc", "post-checkout"):
-            (hooks / name).symlink_to(program)
-
-    def test_given_a_clone_that_names_programs_when_staged_then_the_fix_is_imported_and_none_runs(self):
-        self.name_programs()
-        self.assertImported(self.stage(GIT_NO_LAZY_FETCH="0"))
-        self.assertFalse(self.recorded.exists(), "a program that the clone names ran")
+    def test_given_a_clone_whose_settings_git_refuses_when_staged_then_the_fix_is_imported(self):
+        """No git runs in the clone, so none of its settings applies."""
+        with open(self.dot_git / "config", "a", encoding="utf-8") as config:
+            config.write("[core]\n\trepositoryFormatVersion = 99\n\tcompression = none\n\tbare = neither\n")
+        self.assertImported(self.stage())
 
     def test_given_a_fix_that_lacks_an_object_when_staged_then_no_remote_of_the_clone_is_asked(self):
-        # Given
-        self.name_programs()
+        # Given a clone that names a remote which has the object
+        self.git(self.root, "clone", "-q", "--bare", str(self.clone), "whole.git")
+        for name, value in (("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "whole"),
+                            ("remote.whole.url", str(self.root / "whole.git"))):
+            self.git(self.clone, "config", name, value)
         blob = self.git(self.clone, "rev-parse", "HEAD:fix.txt")
         (self.dot_git / "objects" / blob[:2] / blob[2:]).unlink()
         before = self.stored()
@@ -941,12 +948,6 @@ class CloneFileTests(StagingTestCase):
         # Then
         self.assertIsNotNone(problem)
         self.assertNotImported(before)
-        self.assertFalse(self.recorded.exists(), "a program that the clone names ran")
-
-        # And the fixture would show it: git in the clone asks that remote.
-        subprocess.run([REAL_GIT, "-C", str(self.clone), "-c", "core.fsmonitor=false", "cat-file", "-p", blob],
-                       env={**os.environ, "GIT_NO_LAZY_FETCH": "0"}, capture_output=True, timeout=30, check=False)
-        self.assertTrue(self.recorded.exists(), "git in the clone never asked its remote")
 
 
 class CheckLimitTests(unittest.TestCase):

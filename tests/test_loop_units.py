@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import fcntl
 import importlib
 import io
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -565,21 +566,46 @@ class CredentialFormTests(PublishedFixTestCase):
 
 
 class PrivacyPlaceTests(PublishedFixTestCase):
-    """R4-A80: a match is kept as its kind and place, never as a credential's text (K21)."""
+    """R4-A80: a match is kept as its kind and place, never as a credential's text (K21). In a patch, the place is the
+    file."""
 
-    def test_given_a_credential_line_of_any_length_when_checked_then_the_result_names_its_line_alone(self):
+    FILE = "docs/x.txt"
+    TOKEN = "gh" + "p_" + LETTERS[:20]
+
+    def test_given_a_credential_line_of_any_length_when_checked_then_the_result_names_its_file_alone(self):
         long_line = "to" + "ken=" + "x" * (20 * 1024 * 1024)
         for name, line in {"short": self.SECRET, "20 MiB": long_line}.items():
             with self.subTest(line=name):
-                self.fix({"docs/x.txt": f"One.\nTwo.\n{line}\n"})
-                self.assertPrivate("credential in docs/x.txt:3")
+                self.fix({self.FILE: f"One.\nTwo.\n{line}\n"})
+                self.assertPrivate("credential in docs/x.txt")
 
-    def test_given_a_private_word_when_checked_then_the_result_names_the_word_and_its_line(self):
+    def test_given_a_private_word_when_checked_then_the_result_names_the_word_and_its_file(self):
         (self.home / "vaultdev" / "zorblax").mkdir(parents=True)
         for word in ("zorblax", TICKET_KEY):
             with self.subTest(word=word):
-                self.fix({"docs/x.txt": f"One.\nAbout {word} here.\n"})
-                self.assertPrivate(f"term {word} in docs/x.txt:2")
+                self.fix({self.FILE: f"One.\nAbout {word} here.\n"})
+                self.assertPrivate(f"term {word} in docs/x.txt")
+
+    def test_given_a_private_word_on_a_line_with_a_credential_when_checked_then_the_word_is_not_shown(self):
+        (self.home / "vaultdev" / "zorblax").mkdir(parents=True)
+        cases = {
+            "a term in a token": "to" + "ken=zorblax." + LETTERS[:10],
+            "a ticket in a URL's password": f"https://user:{TICKET_KEY}" + "@example.com",
+            "a token as a host's label": "gl" + f"pat-{LETTERS[:20]}.{DEV_DOMAIN}.com",
+            "a term after a password's colon": "pass" + "word: zorblax",
+            "a term before a credential": f"The zorblax one: {self.SECRET}",
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                self.fix({self.FILE: f"One.\n{text}\n"})
+                self.assertPrivate("credential in docs/x.txt", "term in docs/x.txt")
+
+    def test_given_a_private_word_on_the_line_after_a_credential_when_checked_then_the_word_is_shown(self):
+        (self.home / "vaultdev" / "zorblax").mkdir(parents=True)
+        for name, line in {"a password": "pass" + "word: hunter22", "another form": self.SECRET}.items():
+            with self.subTest(name):
+                self.fix({self.FILE: f"{line}\nAbout zorblax here.\n"})
+                self.assertPrivate("credential in docs/x.txt", "term zorblax in docs/x.txt")
 
     def test_given_a_credential_in_a_commits_own_text_when_checked_then_the_result_names_that_part(self):
         with self.subTest("message"):
@@ -591,53 +617,147 @@ class PrivacyPlaceTests(PublishedFixTestCase):
 
     def test_given_a_credential_in_the_branch_name_when_checked_then_the_result_says_so(self):
         self.fix()
-        self.assertPrivate("credential in the branch name", branch="auto-improve/gh" + "p_" + LETTERS[:20])
+        self.assertPrivate("credential in the branch name", branch=f"auto-improve/{self.TOKEN}")
 
     def test_given_a_path_that_is_a_credential_when_checked_then_the_path_is_not_shown(self):
-        path = "docs/gh" + "p_" + LETTERS[:20] + ".txt"
-        with self.subTest("the path alone"):
-            sha = self.fix({path: "Plain.\n"})
-            self.assertPrivate(f"credential in a path in {sha}")
-        with self.subTest("and a line of its file"):
-            sha = self.fix({path: f"One.\n{self.SECRET}\n"})
-            self.assertPrivate(f"credential in a path in {sha}", "credential in a path:2")
+        """The patch prints the path too, so its place there is `a path`."""
+        paths = {"a token": (f"docs/{self.TOKEN}.txt", "Plain.\n"),
+                 "a key after a letter beyond ASCII": ("docs/\u00e9AS" + "IA" + "ABCDEFGHIJ234567.txt", "Plain.\n"),
+                 "a binary file": (f"docs/{self.TOKEN}.bin", "One\0two\n"),
+                 "and a line of its file": (f"docs/{self.TOKEN}.txt", f"One.\n{self.SECRET}\n")}
+        for name, (path, content) in paths.items():
+            with self.subTest(name):
+                sha = self.fix({path: content})
+                self.assertPrivate(f"credential in a path in {sha}", "credential in a path")
 
-    def test_given_a_removed_credential_when_checked_then_the_result_names_its_line_on_the_old_side(self):
-        self.set_base({"docs/x.txt": f"One.\nTwo.\n{self.SECRET}\nFour.\n"})
-        self.fix({"docs/x.txt": "New.\nOne.\nTwo.\nFour.\n"})
-        self.assertPrivate("credential in docs/x.txt:3")
-
-    def test_given_a_credential_in_a_hunks_header_when_checked_then_the_result_names_the_hunks_first_new_line(self):
-        """Git repeats the last line above a hunk that starts with a letter in the hunk's header."""
-        lines = [self.SECRET, *(f"  line {number}" for number in range(2, 21))]
-        self.set_base({"docs/x.txt": "\n".join(lines) + "\n"})
-        lines[14] = "  changed"
-        self.fix({"docs/x.txt": "\n".join(lines) + "\n"})
-        self.assertPrivate("credential in docs/x.txt:12")
-
-    def test_given_a_credential_a_merge_removes_when_checked_then_the_result_names_the_first_parents_line(self):
-        # Given a credential at line 3 of the fix and at line 5 of the newer default branch, which the merge drops
-        lines = ["One.", "Two.", self.SECRET, *(f"Line {number}." for number in range(4, 20))]
-        self.set_base({"docs/x.txt": "\n".join(lines) + "\n"})
-        base = self.read("rev-parse", "HEAD")
-        self.set_base({"docs/x.txt": "\n".join(["New.", "Newer.", *lines]) + "\n"})
-        newer = self.read("rev-parse", "HEAD")
-        git(self.repo, "reset", "-q", "--hard", base)
-        self.write({"docs/x.txt": "\n".join([*lines, "Fixed."]) + "\n"})
-        commit_all(self.repo, "Fix")
-        git(self.repo, "merge", "-q", "--no-commit", newer)
-        merged = ["New.", "Newer.", *(line for line in lines if line != self.SECRET), "Fixed."]
-        self.write({"docs/x.txt": "\n".join(merged) + "\n"})
-        commit_all(self.repo, "Merge")
-        self.assertEqual(len(self.read("rev-list", "--parents", "-1", "HEAD").split()), 3, "no merge was made")
+    def test_given_a_file_renamed_to_a_credential_when_checked_then_the_path_is_not_shown(self):
+        # Given
+        self.set_base({"docs/old.txt": "Plain.\n" * 20})
+        self.fix()
+        git(self.repo, "mv", "docs/old.txt", f"docs/{self.TOKEN}.txt")
+        commit_all(self.repo, "Rename")
+        sha = self.read("rev-parse", "HEAD")[:12]
 
         # When / Then
-        self.assertPrivate("credential in docs/x.txt:3")
+        self.assertPrivate(f"credential in a path in {sha}", "credential in a path")
 
-    def test_given_eleven_matches_when_checked_then_ten_are_kept(self):
-        self.fix({"docs/x.txt": f"{self.SECRET}\n" * 11})
-        detail = self.evaluate().detail
-        self.assertEqual(detail.count("credential in docs/x.txt:"), 10, detail[:500])
+    def test_given_a_name_git_prints_in_its_own_way_when_its_file_holds_a_credential_then_the_place_is_right(self):
+        """Git quotes a name with a quote or a tab in it, and with core.quotePath=false no other letter."""
+        for path, place in {'docs/a"b.txt': "a path", "docs/a\tb.txt": "a path", "docs/\u00e9.txt": "docs/\u00e9.txt",
+                            "docs/two words.txt": "docs/two words.txt"}.items():
+            with self.subTest(path=path):
+                self.fix({path: f"One.\n{self.SECRET}\n"})
+                self.assertPrivate(f"credential in {place}")
+
+    def test_given_a_removed_credential_when_checked_then_the_result_names_its_file(self):
+        for name, content in {"the line": "One.\n", "the file": None}.items():
+            with self.subTest(removed=name):
+                self.set_base({self.FILE: f"One.\n{self.SECRET}\n"})
+                self.fix({"kept.txt": "Kept too.\n"})
+                if content is None:
+                    (self.repo / self.FILE).unlink()
+                else:
+                    self.write({self.FILE: content})
+                commit_all(self.repo, "Remove")
+                self.assertPrivate("credential in docs/x.txt")
+
+    def test_given_text_that_reads_as_a_line_of_a_patch_when_checked_then_no_credential_text_is_kept(self):
+        lines = {"added": f"++ b/other {self.TOKEN}", "after a carriage return": f"One.\r+++ b/other {self.TOKEN}",
+                 "a file's first line after a carriage return": f"One.\rdiff --git a/{self.TOKEN} b/{self.TOKEN}",
+                 "after a line separator": f"One.\u2028+++ b/other {self.TOKEN}"}
+        for name, line in lines.items():
+            with self.subTest(line=name):
+                self.fix({self.FILE: f"{line}\n{self.SECRET}\n"})
+                self.assertTokenKeptOut()
+        with self.subTest(line="removed"):
+            self.set_base({self.FILE: f"-- a/other {self.TOKEN}\nTwo.\n"})
+            self.fix({self.FILE: f"Two.\n{self.SECRET}\n"})
+            self.assertTokenKeptOut()
+
+    def assertTokenKeptOut(self):
+        check = self.evaluate()
+        self.assertEqual(check.status, "privacy", check.detail)
+        self.assertNotIn(self.TOKEN, check.detail)
+        self.assertNotIn(self.SECRET, check.detail)
+
+    def test_given_matches_when_checked_then_each_result_is_kept_once_and_at_most_ten(self):
+        with self.subTest("eleven in one file"):
+            self.fix({self.FILE: f"{self.SECRET}\n" * 11})
+            self.assertPrivate("credential in docs/x.txt")
+        with self.subTest("eleven files"):
+            files = {f"docs/{number:02}.txt": f"{self.SECRET}\n" for number in range(11)}
+            self.fix(files)
+            detail = self.evaluate().detail
+            kept = set(detail.split(", "))
+            self.assertEqual(len(kept), 10, detail)
+            self.assertLessEqual(kept, {f"credential in {path}" for path in files})
+
+
+class MergeScanTests(PublishedFixTestCase):
+    """R4-A80: the whole text git prints for a merge commit, and for the commits after it, is scanned (K21), also when
+    a hunk's header counts lines that git leaves out."""
+
+    TEXTS = {
+        "GitHub token": "gh" + "p_" + LETTERS[:20],
+        "password": "pass" + "word: hunter22",
+        "AWS key": "AK" + "IA" + "ABCDEFGHIJ234567",
+        "PEM header": "-----BEGIN " + "RSA PRIVATE" + " KEY-----",
+        "private term": "zorblax",
+        "GitLab token": "gl" + "pat-" + LETTERS[:20],
+    }
+    LINES = [f"l{number}" for number in range(1, 31)]
+
+    def setUp(self):
+        super().setUp()
+        (self.home / "vaultdev" / "zorblax").mkdir(parents=True)
+        self.start = self.read("rev-parse", "HEAD")
+
+    def merge(self, newer, fix, merged):
+        """Make `a` hold LINES, change these files on the main side and in the fix, and merge main into the fix, where
+        `a` gets these lines. Return the merge's patch."""
+        git(self.repo, "reset", "-q", "--hard", self.start)
+        self.set_base({"a": self.text(self.LINES)})
+        base = self.read("rev-parse", "HEAD")
+        self.set_base(newer)
+        git(self.repo, "reset", "-q", "--hard", base)
+        self.write(fix)
+        commit_all(self.repo, "Fix")
+        git(self.repo, "merge", "-q", "--no-commit", "refs/remotes/origin/main")
+        self.write({"a": self.text(merged)})
+        commit_all(self.repo, "Merge")
+        return self.read("show", "--cc", "--format=", "HEAD")
+
+    def text(self, lines):
+        return "".join(f"{line}\n" for line in lines)
+
+    def assertFound(self, name, place):
+        kind = "term zorblax" if name == "private term" else "credential"
+        self.assertPrivate(f"{kind} in {place}")
+
+    def test_given_a_merge_that_drops_a_line_of_main_when_it_adds_private_text_below_then_it_is_found(self):
+        for (name, text), below in product(self.TEXTS.items(), ("l7", "l27")):
+            with self.subTest(text=name, above=below):
+                # Given
+                merged = [line for line in self.LINES if line != "l4"]
+                merged.insert(merged.index(below), text)
+                patch = self.merge({"a": self.text(["top", *self.LINES])}, {"f.txt": "Fixed.\n"}, merged)
+                self.assertNotIn("top", patch, "git printed the dropped line")
+
+                # When / Then
+                self.assertFound(name, "a")
+
+    def test_given_a_merge_that_drops_lines_of_the_fix_when_an_earlier_commit_adds_private_text_then_it_is_found(self):
+        for name, text in self.TEXTS.items():
+            with self.subTest(text=name):
+                # Given
+                added = [f"new {line}" for line in range(40)]
+                merged = [line if line != "l4" else "l4, edited" for line in self.LINES]
+                patch = self.merge({"k.txt": "Newer.\n"},
+                                   {"a": self.text([*added, *self.LINES]), "docs/a.md": f"{text}\n"}, merged)
+                self.assertNotIn(added[-1], patch, "git printed the dropped lines")
+
+                # When / Then
+                self.assertFound(name, "docs/a.md")
 
 
 SCAN_SCRIPT = """
@@ -1128,12 +1248,11 @@ class NoPushEnvironmentTests(unittest.TestCase):
     def setUp(self):
         self.root = make_temp_dir(self)
         isolated_environment(self, self.root)
-        self.plugin_root = self.root / "plugin"
         self.base = {name: f"value-of-{name}" for name in self.REMOVED}
         self.base.update({"KEEP_ME": "kept", "PATH": "/usr/bin:/bin", "GIT_TERMINAL_PROMPT": "1"})
 
     def build(self):
-        result = load("common").no_push_environment(self.base, self.plugin_root)
+        result = load("common").no_push_environment(self.base)
         config_dir = result.get("GH_CONFIG_DIR")
         if config_dir and Path(config_dir).is_dir():
             self.addCleanup(shutil.rmtree, config_dir, True)
@@ -1203,7 +1322,6 @@ class NoPushEnvironmentTests(unittest.TestCase):
                                       encoding="utf-8")
         (fake_bin / "ssh").chmod(0o755)
         self.base["PATH"] = f"{fake_bin}{os.pathsep}{os.environ['PATH']}"
-        self.plugin_root = PLUGIN_ROOT
         environment = self.build()
         for url in ("ssh://git@example.invalid/x.git", "example.invalid:x.git"):
             for arguments in (("push", url, "main"), ("ls-remote", url)):
@@ -1660,6 +1778,16 @@ class SelectNoteTests(unittest.TestCase):
                 # Then
                 self.assertEqual((selected["verdict"], selected.get("cause")), ("note-only", note["cause"]))
                 self.assertEqual(stored, [note])
+
+    def test_given_a_link_as_the_stored_history_when_notes_are_read_then_no_note_of_its_target_is_used(self):
+        """R4-A81: every reader of notes.jsonl opens it through the one helper, which follows no link (K22)."""
+        # Given
+        note = json.dumps({"session": self.SESSION, "verdict": "clean"})
+        write_lines(self.root / "theirs.jsonl", [note])
+        (self.root / "notes.jsonl").symlink_to(self.root / "theirs.jsonl")
+
+        # When / Then
+        self.assertEqual(load("state").common_notes(self.root), [])
 
     def test_given_invalid_lines_before_valid_ones_when_selected_then_the_first_valid_line_gets_a_fresh_at(self):
         # Given

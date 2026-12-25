@@ -542,7 +542,7 @@ def ship_test_environment(base: Mapping[str, str], tmp: Path, home: Path) -> dic
 
     The caller removes GH_CONFIG_DIR afterwards.
     """
-    environment = common.no_push_environment(base, PLUGIN_ROOT)
+    environment = common.no_push_environment(base)
     for name in (*SESSION_BUS_VARIABLES, "GH_TOKEN"):
         environment.pop(name, None)
     environment.update(IMPROVEMENT_LOOP_SHIP_SANDBOX="1", TMPDIR=str(tmp), HOME=str(home))

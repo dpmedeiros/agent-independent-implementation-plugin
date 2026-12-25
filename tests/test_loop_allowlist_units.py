@@ -1105,13 +1105,13 @@ class PathBudgetTests(AllowlistTestCase):
     NAMES = 1000000
     LONGEST = 4096
 
-    def limited(self, *arguments):
-        """Run LIMITED_SCRIPT and return its result, having checked its memory."""
-        result = subprocess.run([sys.executable, "-B", "-c", LIMITED_SCRIPT, str(PLUGIN_ROOT), str(self.MEMORY_MIB),
+    def limited(self, *arguments, memory=MEMORY_MIB):
+        """Run LIMITED_SCRIPT within this many MiB and return its result, having checked its memory."""
+        result = subprocess.run([sys.executable, "-B", "-c", LIMITED_SCRIPT, str(PLUGIN_ROOT), str(memory),
                                  *arguments], capture_output=True, text=True, timeout=50, check=False)
-        self.assertEqual(result.returncode, 0, f"within {self.MEMORY_MIB} MiB: {result.stderr[-300:]}")
+        self.assertEqual(result.returncode, 0, f"within {memory} MiB: {result.stderr[-300:]}")
         value, peak = json.loads(result.stdout)
-        self.assertLess(peak, self.MEMORY_MIB * 2**20)
+        self.assertLess(peak, memory * 2**20)
         return value
 
     def change_beside(self, tree_entries):
@@ -1157,6 +1157,16 @@ class PathBudgetTests(AllowlistTestCase):
         for names, expected in (("deep", "too-large"), (self.NAMES, self.NAMES), (self.NAMES + 1, "too-large")):
             with self.subTest(names=names):
                 self.assertEqual(self.limited("candidates", str(names)), expected)
+
+    def test_given_a_file_of_2000000_blank_lines_at_15_paths_when_checked_then_it_takes_under_a_gibibyte(self):
+        """R4-A80: the scan keeps nothing for each line of a patch (K21)."""
+        blob = store_object(self.repo, "blob", b"\n" * 2000000)
+        base = self.commit(store_tree(self.repo, {"kept.txt": store_object(self.repo, "blob", PLAIN)}), [])
+        docs = store_tree(self.repo, {f"{number:02}.md": blob for number in range(15)})
+        head = self.commit(store_tree(self.repo, {"docs": (docs,)}), [base])
+        git(self.repo, "update-ref", "refs/remotes/origin/main", base)
+        git(self.repo, "update-ref", "refs/heads/main", head)
+        self.assertIsNotNone(self.limited("evaluate", str(self.repo), memory=1024))
 
     def path_of(self, size, character="a", ending=".json"):
         """A path of this many bytes, in folders of at most 200 bytes."""

@@ -1,6 +1,6 @@
 """The privacy scan and the manual-merge rules that gate `improve ship`."""
 
-from bisect import bisect_right
+from collections.abc import Callable
 from itertools import islice
 import posixpath
 import re
@@ -98,9 +98,6 @@ class Match(NamedTuple):
     word: str
     start: int
 
-    def at(self, place: str) -> str:
-        return f"credential in {place}" if self.kind == "credential" else f"term {self.word} in {place}"
-
 
 def scan(text: str, extra_terms: list[str], limit: int = MATCH_LIMIT) -> list[Match]:
     """Return at most `limit` private strings found in text, each with its kind and where it starts, in pattern
@@ -123,86 +120,89 @@ def found_by(pattern: re.Pattern, kind: str, text: str) -> Iterator[Match]:
     return (Match(kind, match.group(0), match.start()) for match in pattern.finditer(text))
 
 
-HUNK_HEADER = re.compile(r"(@{2,}) ((?:-\d+(?:,\d+)? )+)\+(\d+)(?:,(\d+))? @{2,}(?: (.*))?")
+def overlaps_credential(text: str, match: Match) -> bool:
+    """Tell whether a term's word is to be left out of a result: it overlaps a credential, holds one, or stands on a
+    line in which the scan finds one. The credentials are looked for in the match's line and the lines beside it."""
+    end = match.start + len(match.word)
+    line_start = text.rfind("\n", 0, match.start) + 1
+    first = text.rfind("\n", 0, max(line_start - 1, 0)) + 1
+    line_end = text.find("\n", end)
+    last = text.find("\n", line_end + 1) if line_end >= 0 else -1
+    region = text[first:len(text) if last < 0 else last]
+    line_end = len(text) if line_end < 0 else line_end
+    spans = [found.span() for pattern in CREDENTIALS for found in pattern.finditer(region)]
+    if any((a + first < end and match.start < b + first) or line_start <= a + first <= line_end for a, b in spans):
+        return True
+    return any(pattern.search(match.word) for pattern in CREDENTIALS)
 
 
-class Hunk:
-    """The line counts of one hunk of a patch, ordinary or combined: where the next line of the result and of each
-    parent is, and how many lines of each remain. A line holds one column for each parent, before its text."""
-
-    def __init__(self, header: re.Match):
-        self.columns = len(header.group(1)) - 1
-        ranges = [part[1:].split(",") for part in header.group(2).split()]
-        self.parent_next = [int(part[0]) for part in ranges]
-        self.parent_left = [int(part[1]) if len(part) > 1 else 1 for part in ranges]
-        self.result_next = int(header.group(3))
-        self.result_left = int(header.group(4)) if header.group(4) is not None else 1
-
-    def is_open(self) -> bool:
-        return self.result_left > 0 or any(left > 0 for left in self.parent_left)
-
-    def take(self, line: str) -> tuple[int, str]:
-        """Take the next line of the hunk. Return the line's number and its text. The number is the result's, or, for a
-        line the result lacks, the first parent's that holds it."""
-        marks = line[:self.columns].ljust(self.columns)
-        removed = "-" in marks
-        holders = [column for column, mark in enumerate(marks) if mark == ("-" if removed else " ")]
-        number = self.parent_next[holders[0]] if removed else self.result_next
-        if not removed:
-            self.result_next += 1
-            self.result_left -= 1
-        for column in holders:
-            self.parent_next[column] += 1
-            self.parent_left[column] -= 1
-        return number, line[self.columns:]
+def describe(text: str, match: Match, place: str) -> str:
+    """Return a match as its kind and place; a term's word is left out when it overlaps a credential."""
+    if match.kind == "credential":
+        return f"credential in {place}"
+    return f"term in {place}" if overlaps_credential(text, match) else f"term {match.word} in {place}"
 
 
-def patch_lines(patch: str) -> Iterator[tuple[str | None, int, str]]:
-    """Return (file, line number, text) for each line of a patch that carries text a commit publishes, and for the text
-    of a hunk's header, which is placed at the hunk's first line of the result. Headers and counts are read, never
-    scanned. A hunk ends where its counts say, so a line of text that looks like a header is read as text."""
-    path, hunk = None, None
-    for line in patch.split("\n"):
-        if hunk is not None and hunk.is_open():
-            if not line.startswith("\\"):
-                number, text = hunk.take(line)
-                yield path, number, text
+def results(text: str, extra_terms: list[str], place_of: Callable[[int], str]) -> list[str]:
+    """Return what a scan of the text finds, each as its kind and place, each result once, at most MATCH_LIMIT. The
+    place is looked up only for a match that is kept, and a word at a place is described once."""
+    found: dict[str, None] = {}
+    seen: set[tuple[str, str, str]] = set()
+    for match in matches_in(text, extra_terms):
+        place = place_of(match.start)
+        if (match.kind, match.word if match.kind == "term" else "", place) in seen:
             continue
-        header = HUNK_HEADER.fullmatch(line)
-        if header:
-            hunk = Hunk(header)
-            if header.group(5):
-                yield path, hunk.result_next, header.group(5)
-        elif line.startswith("diff "):
-            path = None
-        elif line.startswith(("--- ", "+++ ")):
-            name = line[4:].split("\t")[0].removeprefix('"').removesuffix('"')
-            if name != "/dev/null" and (line.startswith("+++ ") or path is None):
-                path = name[2:] if name[:2] in ("a/", "b/") else name
-
-
-def scan_patch(patch: str, extra_terms: list[str]) -> list[str]:
-    """Return what a scan of the text of a patch finds, each as the kind and the place, `<file>:<line>`. A file whose
-    own name matches is written `a path`. At most MATCH_LIMIT matches, each place once."""
-    pieces, starts, places, size = [], [], [], 0
-    for path, number, text in patch_lines(patch):
-        pieces.append(text)
-        starts.append(size)
-        places.append((path, number))
-        size += len(text) + 1
-    names = {}
-    found = []
-    for match in scan("\n".join(pieces), extra_terms):
-        path, number = places[bisect_right(starts, match.start) - 1]
-        if path not in names:
-            names[path] = "a path" if scan(path or "", extra_terms) else path
-        found.append(match.at(f"{names[path]}:{number}"))
-    return list(dict.fromkeys(found))
+        seen.add((match.kind, match.word if match.kind == "term" else "", place))
+        found[describe(text, match, place)] = None
+        if len(found) >= MATCH_LIMIT:
+            break
+    return list(found)
 
 
 def scan_in(place: str, text: str, extra_terms: list[str]) -> list[str]:
     """Return what a scan of a text finds, each as the kind and the place."""
-    return list(dict.fromkeys(match.at(place) for match in scan(text, extra_terms)))
+    return results(text, extra_terms, lambda _start: place)
+
+
+class PatchFiles:
+    """Names the file a position of a patch lies in, from the text around it. A file's part begins at a line that starts
+    with `diff ` and ends before the next one; its name is the first `+++ ` line's, or the `--- ` line's when that says
+    /dev/null. A file without either line, such as a rename or a binary file, one whose name git quotes, and one whose
+    own name matches, is written `a path`."""
+
+    def __init__(self, patch: str, extra_terms: list[str]):
+        self.patch, self.extra_terms = patch, extra_terms
+        self.part, self.name = (0, 0), "a path"
+
+    def __call__(self, position: int) -> str:
+        if not self.part[0] <= position < self.part[1]:
+            self.part, self.name = self.find(position)
+        return self.name
+
+    def find(self, position: int) -> tuple[tuple[int, int], str]:
+        patch = self.patch
+        line = patch.rfind("\n", 0, position) + 1
+        begin = line if patch.startswith("diff ", line) else patch.rfind("\ndiff ", 0, position) + 1
+        if begin == 0 and not patch.startswith("diff "):
+            return (0, len(patch)), "a path"
+        end = patch.find("\ndiff ", begin)
+        end = len(patch) if end < 0 else end + 1
+        return (begin, end), self.name_in(patch[begin:end])
+
+    def name_in(self, part: str) -> str:
+        added = re.search(r"^\+\+\+ (.*)$", part, re.MULTILINE)
+        if added is None:
+            return "a path"
+        header = added if added.group(1) != "/dev/null" else re.search(r"^--- (.*)$", part, re.MULTILINE)
+        name = header.group(1).split("\t")[0] if header else ""
+        name = name[2:] if name[:2] in ("a/", "b/") else name
+        quoted = name.startswith('"') or name in ("", "/dev/null")
+        return "a path" if quoted or scan(name, self.extra_terms) else name
+
+
+def scan_patch(patch: str, extra_terms: list[str]) -> list[str]:
+    """Return what a scan of the text git prints for a patch finds, each as its kind and the file it lies in."""
+    return results(patch, extra_terms, PatchFiles(patch, extra_terms))
 
 
 def internal_hosts(text: str) -> list[Match]:
