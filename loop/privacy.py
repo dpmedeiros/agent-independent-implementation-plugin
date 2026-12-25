@@ -1,8 +1,10 @@
 """The privacy scan and the manual-merge rules that gate `improve ship`."""
 
+from bisect import bisect_right
+from itertools import islice
 import posixpath
 import re
-from typing import Iterable
+from typing import Iterable, Iterator, NamedTuple
 
 # Company and product terms are assembled from fragments so this file never holds them literally.
 _COMPANY = "vee" + "va"
@@ -16,13 +18,41 @@ INTERNAL_HOST_ENDING = re.compile(r"\.(?:" + "|".join(_HOST_LABELS) + r")\.com",
 COMPANY_TERMS = re.compile("|".join((_COMPANY + "dev", _COMPANY, _PRODUCT)), re.IGNORECASE)
 JIRA_KEY = re.compile(r"\b([A-Z][A-Z0-9]+)-\d{3,}\b")
 JIRA_LOOKALIKE_PROJECTS = {"SHA", "ISO", "RFC", "UTF", "PEP", "CVE"}
-CREDENTIALS = (
-    re.compile(r"password\s*[:=]", re.IGNORECASE),
-    re.compile(r"(?:api[_-]?key|token|secret)\s*[:=]\s*\S{8,}", re.IGNORECASE),
-    re.compile(r"gh[pousr]_[A-Za-z0-9]{20,}", re.IGNORECASE),
-    re.compile(r"AKIA[0-9A-Z]{16}", re.IGNORECASE),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----", re.IGNORECASE),
+# The credential forms, as regular expressions. `Q` stands for a quote, with or without a backslash before it. The
+# first group is matched without regard to letter case.
+QUOTE = r"""(?:\\?["'])"""
+CREDENTIAL_FORMS_ANY_CASE = (
+    r"password\s*[:=]",
+    r"(?:api[_-]?key|token|secret)\s*[:=]\s*\S{8,}",
+    r"gh[pousr]_[A-Za-z0-9]{20,}",
+    r"AKIA[0-9A-Z]{16}",
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    r"passwd\s*[:=]",
+    r"""passw(?:or)?dQ\s*[:=]\s*Q[^"'\s\\]{4,}""",
+    r"""(?:api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|token|secret)Q?\s*[:=]\s*Q[^"'\s\\]{8,}""",
+    r"(?:access|private)[_-]?key\s*[:=]\s*(?=[A-Za-z/+=_-]{0,256}[0-9])[A-Za-z0-9/+=_-]{16,}",
+    r"""://[^\s/:@"'<>]{0,256}:[^\s/@"'<>{}$]{1,256}@""",
 )
+CREDENTIAL_FORMS = (
+    r"(?<=[A-Za-z0-9_-]{10})\.eyJ[A-Za-z0-9_-]{10,}\.",
+    r"(?<![A-Za-z0-9])ASIA[0-9A-Z]{16}(?![A-Za-z0-9])",
+    r"github_pat_[A-Za-z0-9_]{22,}",
+    r"glpat-[A-Za-z0-9_-]{20,}",
+    r"xox[abposr]-[A-Za-z0-9-]{10,}",
+    r"AIza[A-Za-z0-9_-]{35}",
+    r"[sr]k_live_[A-Za-z0-9]{24,}",
+    r"sk-(?:ant|proj)-[A-Za-z0-9_-]{20,}",
+    r"GOCSPX-[A-Za-z0-9_-]{20,}",
+    r"npm_[A-Za-z0-9]{36}",
+    r"pypi-[A-Za-z0-9_-]{50,}",
+    r"-----BEGIN PGP PRIVATE KEY BLOCK-----",
+)
+CREDENTIALS = (
+    *(re.compile(form.replace("Q", QUOTE), re.IGNORECASE) for form in CREDENTIAL_FORMS_ANY_CASE),
+    *(re.compile(form) for form in CREDENTIAL_FORMS),
+)
+# The most matches a scan returns, and so the most a result stores.
+MATCH_LIMIT = 10
 WORD_CHARACTER = "[A-Za-z0-9_-]"
 
 GUARD_HOOKS = ("hooks/shell_guard.py", "hooks/read_gate.py", "hooks/gate_rules.py")
@@ -60,23 +90,129 @@ REGISTRATION_FILES = (".mcp.json", ".lsp.json")
 RENAME_OR_COPY = ("R", "C")
 
 
-def scan(text: str, extra_terms: list[str]) -> list[str]:
-    """Return each distinct private string found in text, in pattern order."""
-    patterns = [COMPANY_TERMS, *CREDENTIALS, *(whole_word(term) for term in extra_terms if term)]
-    matches = internal_hosts(text)
-    matches += [match.group(0) for pattern in patterns for match in pattern.finditer(text)]
-    matches += jira_keys(text)
-    return list(dict.fromkeys(matches))
+class Match(NamedTuple):
+    """A private string found in a text: `kind` is `credential` or `term`, `word` the text found, and `start` where it
+    starts. A stored result names the kind and the place only: a credential's text is never kept."""
+
+    kind: str
+    word: str
+    start: int
+
+    def at(self, place: str) -> str:
+        return f"credential in {place}" if self.kind == "credential" else f"term {self.word} in {place}"
 
 
-def internal_hosts(text: str) -> list[str]:
+def scan(text: str, extra_terms: list[str], limit: int = MATCH_LIMIT) -> list[Match]:
+    """Return at most `limit` private strings found in text, each with its kind and where it starts, in pattern
+    order."""
+    return list(islice(matches_in(text, extra_terms), limit))
+
+
+def matches_in(text: str, extra_terms: list[str]) -> Iterator[Match]:
+    yield from internal_hosts(text)
+    yield from found_by(COMPANY_TERMS, "term", text)
+    for pattern in CREDENTIALS:
+        yield from found_by(pattern, "credential", text)
+    for term in extra_terms:
+        if term:
+            yield from found_by(whole_word(term), "term", text)
+    yield from jira_keys(text)
+
+
+def found_by(pattern: re.Pattern, kind: str, text: str) -> Iterator[Match]:
+    return (Match(kind, match.group(0), match.start()) for match in pattern.finditer(text))
+
+
+HUNK_HEADER = re.compile(r"(@{2,}) ((?:-\d+(?:,\d+)? )+)\+(\d+)(?:,(\d+))? @{2,}(?: (.*))?")
+
+
+class Hunk:
+    """The line counts of one hunk of a patch, ordinary or combined: where the next line of the result and of each
+    parent is, and how many lines of each remain. A line holds one column for each parent, before its text."""
+
+    def __init__(self, header: re.Match):
+        self.columns = len(header.group(1)) - 1
+        ranges = [part[1:].split(",") for part in header.group(2).split()]
+        self.parent_next = [int(part[0]) for part in ranges]
+        self.parent_left = [int(part[1]) if len(part) > 1 else 1 for part in ranges]
+        self.result_next = int(header.group(3))
+        self.result_left = int(header.group(4)) if header.group(4) is not None else 1
+
+    def is_open(self) -> bool:
+        return self.result_left > 0 or any(left > 0 for left in self.parent_left)
+
+    def take(self, line: str) -> tuple[int, str]:
+        """Take the next line of the hunk. Return the line's number and its text. The number is the result's, or, for a
+        line the result lacks, the first parent's that holds it."""
+        marks = line[:self.columns].ljust(self.columns)
+        removed = "-" in marks
+        holders = [column for column, mark in enumerate(marks) if mark == ("-" if removed else " ")]
+        number = self.parent_next[holders[0]] if removed else self.result_next
+        if not removed:
+            self.result_next += 1
+            self.result_left -= 1
+        for column in holders:
+            self.parent_next[column] += 1
+            self.parent_left[column] -= 1
+        return number, line[self.columns:]
+
+
+def patch_lines(patch: str) -> Iterator[tuple[str | None, int, str]]:
+    """Return (file, line number, text) for each line of a patch that carries text a commit publishes, and for the text
+    of a hunk's header, which is placed at the hunk's first line of the result. Headers and counts are read, never
+    scanned. A hunk ends where its counts say, so a line of text that looks like a header is read as text."""
+    path, hunk = None, None
+    for line in patch.split("\n"):
+        if hunk is not None and hunk.is_open():
+            if not line.startswith("\\"):
+                number, text = hunk.take(line)
+                yield path, number, text
+            continue
+        header = HUNK_HEADER.fullmatch(line)
+        if header:
+            hunk = Hunk(header)
+            if header.group(5):
+                yield path, hunk.result_next, header.group(5)
+        elif line.startswith("diff "):
+            path = None
+        elif line.startswith(("--- ", "+++ ")):
+            name = line[4:].split("\t")[0].removeprefix('"').removesuffix('"')
+            if name != "/dev/null" and (line.startswith("+++ ") or path is None):
+                path = name[2:] if name[:2] in ("a/", "b/") else name
+
+
+def scan_patch(patch: str, extra_terms: list[str]) -> list[str]:
+    """Return what a scan of the text of a patch finds, each as the kind and the place, `<file>:<line>`. A file whose
+    own name matches is written `a path`. At most MATCH_LIMIT matches, each place once."""
+    pieces, starts, places, size = [], [], [], 0
+    for path, number, text in patch_lines(patch):
+        pieces.append(text)
+        starts.append(size)
+        places.append((path, number))
+        size += len(text) + 1
+    names = {}
+    found = []
+    for match in scan("\n".join(pieces), extra_terms):
+        path, number = places[bisect_right(starts, match.start) - 1]
+        if path not in names:
+            names[path] = "a path" if scan(path or "", extra_terms) else path
+        found.append(match.at(f"{names[path]}:{number}"))
+    return list(dict.fromkeys(found))
+
+
+def scan_in(place: str, text: str, extra_terms: list[str]) -> list[str]:
+    """Return what a scan of a text finds, each as the kind and the place."""
+    return list(dict.fromkeys(match.at(place) for match in scan(text, extra_terms)))
+
+
+def internal_hosts(text: str) -> list[Match]:
     """Return each internal host in text: the labels of its run up to the last internal ending the run holds, with at
     least one label before the ending."""
     hosts = []
     for run in HOST_LABEL_RUN.finditer(text):
         endings = [ending for ending in INTERNAL_HOST_ENDING.finditer(run.group(0)) if ending.start() > 0]
         if endings:
-            hosts.append(run.group(0)[:endings[-1].end()])
+            hosts.append(Match("term", run.group(0)[:endings[-1].end()], run.start()))
     return hosts
 
 
@@ -85,9 +221,10 @@ def whole_word(term: str) -> re.Pattern:
     return re.compile(f"(?<!{WORD_CHARACTER}){re.escape(term)}(?!{WORD_CHARACTER})", re.IGNORECASE)
 
 
-def jira_keys(text: str) -> list[str]:
+def jira_keys(text: str) -> list[Match]:
     """Return Jira-style keys, skipping standard names with the same shape, such as SHA-256."""
-    return [match.group(0) for match in JIRA_KEY.finditer(text) if match.group(1) not in JIRA_LOOKALIKE_PROJECTS]
+    return [Match("term", match.group(0), match.start()) for match in JIRA_KEY.finditer(text)
+            if match.group(1) not in JIRA_LOOKALIKE_PROJECTS]
 
 
 def commit_problem(raw: bytes) -> str | None:

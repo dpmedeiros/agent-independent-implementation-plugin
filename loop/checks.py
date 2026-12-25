@@ -5,7 +5,7 @@ runs them again before anything leaves the machine. Every git command runs with 
 (common.HARDENING), and diffs and logs pass --no-ext-diff, so no checkout's configuration runs a program.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 import json
 from pathlib import Path
@@ -42,6 +42,9 @@ UNREADABLE = object()
 # What the git commands that check a branch's commits may use (R3-20): each one, and all of one fix's together.
 COMMAND_SECONDS, COMMAND_BYTES = 30, 64 * 1024 * 1024
 FIX_SECONDS, FIX_BYTES = 60, 128 * 1024 * 1024
+# The most characters of a result's `detail`, and the most paths and bytes of path names a check reads (K20).
+DETAIL_LIMIT = 500
+NAME_LIMIT, NAME_TEXT_LIMIT, PATH_LIMIT = 1_000_000, 64 * 2**20, 4096
 READY = "ready"
 PROTECTED = "protected-path"
 OUTSIDE_ALLOWLIST = "outside-allowlist"
@@ -113,18 +116,26 @@ def inspect_git(checkout: Path, *arguments: str, stdin: bytes | None = None) -> 
     return result
 
 
-class Check(NamedTuple):
-    """What the listing checks found for a change at one commit. `status` is `ready`, `protected-path`,
-    `outside-allowlist`, `privacy`, `ci-config` or `too-large`; `detail` names the paths or terms behind a status other
-    than `ready`, or the limit a `too-large` check reached; `github_only` says the change touches this plugin's own
-    loop files, and is None for a status that stopped the checks before they looked; `rules` is the version of the
-    merge rules that made the result."""
-
+class CheckFields(NamedTuple):
     sha: str
     status: str
     detail: str | None
     github_only: bool | None
-    rules: int = common.CHECK_RULES
+    rules: int
+
+
+class Check(CheckFields):
+    """What the listing checks found for a change at one commit. `status` is `ready`, `protected-path`,
+    `outside-allowlist`, `privacy`, `ci-config` or `too-large`; `detail` names the paths or the kinds and places of the
+    matches behind a status other than `ready`, or the limit a `too-large` check reached, in at most DETAIL_LIMIT
+    characters; `github_only` says the change touches this plugin's own loop files, and is None for a status that
+    stopped the checks before they looked; `rules` is the version of the merge rules that made the result."""
+
+    __slots__ = ()
+
+    def __new__(cls, sha: str, status: str, detail: str | None, github_only: bool | None,
+                rules: int = common.CHECK_RULES):
+        return super().__new__(cls, sha, status, None if detail is None else detail[:DETAIL_LIMIT], github_only, rules)
 
 
 def base_of(checkout: Path) -> str:
@@ -173,24 +184,32 @@ def problem_text(result: subprocess.CompletedProcess) -> str:
 
 
 def privacy_hits(checkout: Path, branch: str, head: str) -> list[str]:
-    """Scan everything the branch would publish: its name and every commit from the default branch to head.
+    """Scan everything the branch would publish: its name and every commit from the default branch to head. Return each
+    match as its kind and its place, never a credential's text, at most MATCH_LIMIT of them.
 
-    The commits are read three ways, because each shows what the others hide (R1-62). As the log prints them, `--cc`
-    shows merge commits' own changes and `--text` the files git would treat as binary. As the bytes git pushes, which
-    hold what a log leaves out: an extra header, text after a NUL, a message in another character set. And as the
-    paths that changed, unquoted, since git's quoting puts digits beside a non-ASCII letter. A commit that can't be read
-    as text is a hit of its own.
+    The text a commit publishes is read in parts, because each shows what the others hide (R1-62). The patch, as git
+    prints it, with `--cc` showing merge commits' own changes and `--text` the files git would treat as binary. Each
+    commit object's bytes as git pushes them, which hold what a log leaves out: an extra header, text after a NUL, a
+    message in another character set; its header and its message are scanned apart. And the paths each commit changes,
+    unquoted, since git's quoting puts digits beside a non-ASCII letter. A commit that can't be read as text is a hit of
+    its own.
     """
     base = base_of(checkout)
-    log = run_inspection(checkout, "log", "-p", "--cc", "--text", "--format=fuller", "--no-color", f"{base}..{head}",
-                         failure=UNREADABLE_BRANCH)
+    patch = run_inspection(checkout, "log", "-p", "--cc", "--text", "--format=", "--no-color", f"{base}..{head}",
+                           failure=UNREADABLE_BRANCH)
     shas = published_commits(checkout, base, head)
     commits = raw_commits(checkout, shas)
     problems = [f"unreadable commit {sha[:12]} ({problem})" for sha, raw in commits
                 if (problem := privacy.commit_problem(raw))]
-    text = "\n".join([branch, log, *(raw.decode("utf-8", errors="replace") for _sha, raw in commits),
-                      *changed_paths(checkout, shas)])
-    return [*privacy.scan(text, common.private_terms()), *problems]
+    terms = common.private_terms()
+    matches = privacy.scan_in("the branch name", branch, terms)
+    for sha, raw in commits:
+        header, _, message = raw.decode("utf-8", errors="replace").partition("\n\n")
+        matches += privacy.scan_in(f"the header of {sha[:12]}", header, terms)
+        matches += privacy.scan_in(f"the message of {sha[:12]}", message, terms)
+        matches += privacy.scan_in(f"a path in {sha[:12]}", "\n".join(changed_paths(checkout, [sha])), terms)
+    matches += privacy.scan_patch(patch, terms)
+    return [*dict.fromkeys(matches)][:privacy.MATCH_LIMIT] + problems
 
 
 def published_commits(checkout: Path, base: str, head: str) -> list[str]:
@@ -252,7 +271,8 @@ def changed_files(checkout: Path, base: str, head: str) -> list[tuple[str, str]]
     """Return the (status, path) pairs changed from base to head, renames detected. A rename lists both paths.
 
     The names come from NUL-separated output and are never stripped, so a name that ends or starts with white space or
-    holds a tab or a newline is read exactly (R1-68).
+    holds a tab or a newline is read exactly (R1-68). Raises TooLarge when a path is longer than PATH_LIMIT bytes,
+    before any command gets it as an argument.
     """
     failure = "could not list the changed files"
     result = inspect_git(checkout, *common.inspection_options("diff", "--no-color", "-z", "--name-status", "-M", base,
@@ -260,9 +280,12 @@ def changed_files(checkout: Path, base: str, head: str) -> list[tuple[str, str]]
     if result.returncode != 0:
         raise ShipFailure(f"{failure}: {problem_text(common.as_text(result))}")
     try:
-        return privacy.parse_name_status_z(result.stdout.decode("utf-8", errors="replace"))
+        changed = privacy.parse_name_status_z(result.stdout.decode("utf-8", errors="replace"))
     except ValueError as error:
         raise ShipFailure(f"{failure}: {error}") from error
+    if any(len(path.encode()) > PATH_LIMIT for _status, path in changed):
+        raise TooLarge(f"a changed path is longer than {PATH_LIMIT:,} bytes")
+    return changed
 
 
 def configuring_path(checkout: Path, default: str, head: str, changed: list[tuple[str, str]]) -> str | None:
@@ -330,13 +353,38 @@ def tree_names(checkout: Path, ref: str) -> set[str]:
     if result.returncode != 0:
         reason = problem_text(common.as_text(result))
         raise ShipFailure(f"could not list the files of {ref}: {reason}")
-    names: set[str] = set()
-    for path in result.stdout.decode("utf-8", errors="replace").split("\0"):
-        # A name already listed was reached from a longer path, so its directories are listed too.
-        while path and path not in names:
+    names = Names()
+    for path in null_separated(result.stdout):
+        while path and path not in names.listed:
             names.add(path)
             path = path.rpartition("/")[0]
-    return names
+    return names.listed
+
+
+class Names:
+    """The distinct names a check has listed. Each is counted once, as it is added, so a tree that passes the limits
+    stops the check where it is, not after it has been read whole (K20)."""
+
+    def __init__(self) -> None:
+        self.listed: set[str] = set()
+        self.size = 0
+
+    def add(self, name: str) -> None:
+        """Raises TooLarge when the names pass NAME_LIMIT or hold more than NAME_TEXT_LIMIT characters."""
+        self.listed.add(name)
+        self.size += len(name)
+        if len(self.listed) > NAME_LIMIT:
+            raise TooLarge(f"the files and folders have more than {NAME_LIMIT:,} names")
+        if self.size > NAME_TEXT_LIMIT:
+            raise TooLarge(f"the names of the files and folders hold more than {NAME_TEXT_LIMIT // 2**20} MiB")
+
+
+def null_separated(data: bytes) -> Iterator[str]:
+    """Return the NUL-terminated names of git's output one at a time, so that no list of them is made."""
+    start = 0
+    while (end := data.find(b"\0", start)) >= 0:
+        yield data[start:end].decode("utf-8", errors="replace")
+        start = end + 1
 
 
 def letter_case_twins(checkout: Path, base: str, head: str, changed: list[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -498,10 +546,10 @@ def candidate_names(paths: list[str]) -> dict[str, list[str]]:
     """Return {name as it is compared: its spellings} for each path and each directory above one. Two names that become
     equal once their quotes and backslashes are removed are both listed (R1-80)."""
     names: dict[str, list[str]] = {}
-    listed: set[str] = set()
+    listed = Names()
     for path in paths:
         # A path already listed was reached from a longer one, so its directories are listed too.
-        while path and path not in listed:
+        while path and path not in listed.listed:
             listed.add(path)
             if name := comparable(path):
                 names.setdefault(name, []).append(path)

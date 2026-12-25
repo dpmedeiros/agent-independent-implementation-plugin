@@ -73,6 +73,9 @@ VERSION = re.compile(r"\d+(?:\.\d+)*")
 VERSION_FIELD = re.compile(r'("version"\s*:\s*")[^"\\]*(")')
 NO_TESTS_FOUND = 5
 TEST_TIMEOUT_SECONDS = 1800
+# What ship keeps of a test run's standard error, and shows of it when the run failed.
+TEST_OUTPUT_KEPT = 64 * 1024
+FAILURE_TEXT_SHOWN = 2000
 # The setting leaves the rebase to move only the checked-out branch; `-c` works on every git, which `--no-update-refs`
 # (git 2.38) doesn't.
 REBASE_OPTIONS = ("-c", "rebase.updateRefs=false")
@@ -605,7 +608,8 @@ def require_unmoved(directories: list[Path], identities: list[tuple[int, int] | 
 
 def run_test_command(wrapped: list[str], command: list[str], checkout: Path, environment: dict) -> None:
     """Run the wrapped test command in a new session, then kill its whole process group, however the run ended: on a
-    timeout ShipFailure is raised, and a process the tests left behind doesn't outlive the run.
+    timeout ShipFailure is raised, and a process the tests left behind doesn't outlive the run. The run's standard
+    output goes to /dev/null, and of its standard error ship keeps the last TEST_OUTPUT_KEPT bytes (K23).
 
     A process that starts a session of its own is not in the group. On Linux the sandbox's PID namespace ends it with
     the run; on macOS only the sandbox profile limits it, which is why ship resolves nothing again afterwards (R1-61).
@@ -613,18 +617,20 @@ def run_test_command(wrapped: list[str], command: list[str], checkout: Path, env
     description = " ".join(command[2:])
     try:
         process = subprocess.Popen(wrapped, cwd=checkout, env=environment, stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
-                                   start_new_session=True)
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, start_new_session=True)
     except OSError as error:
         raise ShipFailure(f"could not run the sandboxed tests: {error}") from error
     try:
-        _, stderr = process.communicate(timeout=TEST_TIMEOUT_SECONDS)
+        stderr = common.read_tail(process, TEST_TIMEOUT_SECONDS, TEST_OUTPUT_KEPT)
     except subprocess.TimeoutExpired as timeout:
         raise ShipFailure(f"tests timed out: {description}") from timeout
     finally:
-        common.kill_process_group(process)
+        common.kill_group(process)
+        process.stderr.close()
+        process.wait()
     if process.returncode not in (0, NO_TESTS_FOUND):
-        raise ShipFailure(f"tests failed: {description}\n{stderr.strip()[-2000:]}")
+        text = stderr.decode("utf-8", errors="replace").strip()[-FAILURE_TEXT_SHOWN:]
+        raise ShipFailure(f"tests failed: {description}\n{text}")
 
 
 def prepare_branch(repo: Path, branch: str, quarantined: str) -> str:
@@ -695,12 +701,12 @@ def prepare_commit(repo: Path, branch: str, quarantined: str) -> tuple[str, str]
     return imported, prepare_branch(repo, branch, imported)
 
 
-def require_pushable(repo: Path, branch: str, prepared: str) -> None:
-    """Scan the commit for private text and for CI and git configuration, then stop for a dismissal: the last steps
-    before a commit is pushed, the first time or again."""
+def require_pushable(repo: Path, branch: str, prepared: str, published: str = shiplog.NOTHING_PUBLISHED) -> None:
+    """Scan the commit for private text and for CI and git configuration, then stop for a dismissal, saying what had
+    been published: the last steps before a commit is pushed, the first time or again."""
     require_private_text_free(repo, branch, prepared)
     require_no_ci_changes(repo, prepared)
-    shiplog.stop_if_dismissed(repo, branch)
+    shiplog.stop_if_dismissed(repo, branch, published)
 
 
 def push_branch(repo: Path, branch: str, sha: str) -> str:
@@ -1169,13 +1175,13 @@ def settle_pushed(repo: Path, branch: str, marketplace: Path, entry: dict) -> Ou
 
     if shiplog.is_dismissed(repo, branch, shiplog.NOTHING_PUBLISHED) or quarantine_tip(repo, branch) is None:
         forget_published(repo, branch)
-        return Outcome(True, "skipped: its branch may be on origin")
+        return Outcome(True, f"skipped: {shiplog.MAY_BE_ON_ORIGIN}")
     if entry_is_outdated(repo, branch, entry):
         forget_published(repo, branch)
         return ship_ready(repo, branch, marketplace)
 
     pushed = entry["pushed_sha"]
-    require_pushable(repo, branch, pushed)
+    require_pushable(repo, branch, pushed, shiplog.MAY_BE_ON_ORIGIN)
     reply = push_branch(repo, branch, pushed)
     record_published(repo, branch, pushed, entry.get("imported_sha"), push_only=True)
     return finish_pushed(repo, branch, reply)

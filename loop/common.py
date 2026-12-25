@@ -2,13 +2,13 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import errno
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import selectors
-import shlex
 import shutil
 import signal
 import stat
@@ -20,7 +20,7 @@ from typing import Mapping
 from urllib.parse import urlsplit
 
 from loop import cli
-from loop.transcripts import read_regular_file
+from loop.transcripts import read_bytes, read_regular_file
 
 LOOP_BRANCH_PREFIX = "auto-improve/"
 # The worker imports the agent's auto-improve/<suffix> branches into the user repo as
@@ -95,7 +95,7 @@ LOG_FLAGS = ("--no-mailmap",)
 # The version of the merge rules a stored check was made under. A check made under another version is run again. It
 # rises with any later released change to the rules in checks.py or privacy.py that decide which changes merge or ship
 # without a person.
-CHECK_RULES = 3
+CHECK_RULES = 4
 # Claude Code's sandbox needs these on Linux; macOS needs nothing extra.
 LINUX_SANDBOX_TOOLS = ("bwrap", "socat")
 SANDBOX_CHECK_SECONDS = 30
@@ -134,6 +134,9 @@ LOCK_STARTERS = ("timer", "session-end", "user")
 CLEANUP_WAIT_SECONDS = 5
 # How long a process that was killed is waited for before the wait gives up on its pipes.
 KILL_WAIT_SECONDS = 10
+# How often read_tail looks whether its process has ended, and the most it reads of a pipe after that.
+END_CHECK_SECONDS = 0.25
+PIPE_DRAIN_BYTES = 1024 * 1024
 # remove_tree makes at most this many passes over a tree and works at most this long (R1-67): a process that keeps
 # writing in the tree can't keep it busy for ever.
 REMOVAL_PASSES = 3
@@ -228,11 +231,17 @@ def cut_urls(text: str) -> str:
 
 
 def host_and_path(match: re.Match) -> str:
+    """Return a URL as its host and path. What follows the last `@` of the whole text, cut at the first `?` or `#`, when
+    it holds one: a password may hold any character but white space. Otherwise the host and path of what `urlsplit`
+    reads, and `origin` when it reads none."""
+    url = match.group()
+    if "@" in url:
+        return re.split("[?#]", url.partition("://")[2].rpartition("@")[2], maxsplit=1)[0]
     try:
-        parts = urlsplit(match.group())
+        parts = urlsplit(url)
     except ValueError:
         return "origin"
-    return parts.netloc.rpartition("@")[2] + parts.path
+    return parts.netloc + parts.path
 
 
 def is_safe_session_id(value: object) -> bool:
@@ -317,6 +326,49 @@ def read_limited(process: subprocess.Popen, seconds: float, limit: int) -> tuple
                 pieces[key.fd].append(data)
     process.wait(timeout=max(deadline - time.monotonic(), 0))
     return b"".join(pieces[process.stdout.fileno()]), b"".join(pieces[process.stderr.fileno()])
+
+
+def drain_within(pipes: list, seconds: float, limit: int) -> None:
+    """Read each pipe to its end and keep none of it. Raises subprocess.TimeoutExpired when they aren't all at their end
+    within `seconds` of this call, and OutputTooLarge when together they hold more than `limit` bytes; the caller kills
+    their processes."""
+    deadline = time.monotonic() + seconds
+    total = 0
+    with selectors.DefaultSelector() as selector:
+        for pipe in pipes:
+            selector.register(pipe, selectors.EVENT_READ)
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired("drain", seconds)
+            for key, _ in selector.select(remaining):
+                data = os.read(key.fd, 65536)
+                total += len(data)
+                if total > limit:
+                    raise OutputTooLarge(f"more than {limit} bytes of output")
+                if not data:
+                    selector.unregister(key.fileobj)
+
+
+def read_below(root: Path, relative: str, limit: int) -> bytes:
+    """Return the content of the regular file at root/relative, of at most `limit` bytes. No link is followed at any
+    component, `root` included, and a FIFO or a device is never waited for. Raises FileNotFoundError when a component is
+    missing, and another OSError for anything else that stops the read."""
+    *directories, name = relative.split("/")
+    opened = []
+    try:
+        opened.append(os.open(root, DIRECTORY_FLAGS))
+        for directory in directories:
+            opened.append(os.open(directory, DIRECTORY_FLAGS, dir_fd=opened[-1]))
+        descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=opened[-1])
+        opened.append(descriptor)
+        status = os.fstat(descriptor)
+        if not stat.S_ISREG(status.st_mode) or status.st_size > limit:
+            raise OSError(errno.EINVAL, f"{relative} is not a regular file of at most {limit} bytes")
+        return read_bytes(descriptor, status.st_size)
+    finally:
+        for descriptor in opened:
+            os.close(descriptor)
 
 
 def git_within(repo: Path, *arguments: str, seconds: float, env: dict | None = None, text: bool = True,
@@ -420,16 +472,56 @@ def kill_process_group(process: subprocess.Popen) -> None:
     A process that left the group, by starting a session of its own, is not reached. It could keep the pipes open, so
     the wait for them is bounded.
     """
+    kill_group(process)
+    try:
+        process.communicate(timeout=KILL_WAIT_SECONDS)
+    except subprocess.TimeoutExpired:
+        process.kill()
+
+
+def kill_group(process: subprocess.Popen) -> None:
+    """Kill every process in the group that `process` leads. The process must have been started with start_new_session,
+    so the group is its own: one that is this process's own group is never killed."""
     if process.pid != os.getpgrp():
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             # An empty group is gone. macOS also refuses a group whose only members are zombies.
             pass
-    try:
-        process.communicate(timeout=KILL_WAIT_SECONDS)
-    except subprocess.TimeoutExpired:
-        process.kill()
+
+
+def read_tail(process: subprocess.Popen, seconds: float, keep: int) -> bytes:
+    """Read the stderr of a process while it runs and return the last `keep` bytes of it, once the process has ended,
+    with what it had written by then. The pipe isn't read to its end, since a process that left the group may hold the
+    pipe open for ever, and at most one pipe's worth is read after the end. Raises subprocess.TimeoutExpired when the
+    process hasn't ended within `seconds` of this call.
+
+    A process's end can't be waited for together with its pipe on every platform, so the wait is in slices."""
+    pipe = process.stderr
+    os.set_blocking(pipe.fileno(), False)
+    deadline = time.monotonic() + seconds
+    tail, ended, budget = b"", False, PIPE_DRAIN_BYTES
+    with selectors.DefaultSelector() as selector:
+        selector.register(pipe, selectors.EVENT_READ)
+        while not (ended and budget <= 0):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(process.args, seconds)
+            ended = process.poll() is not None
+            if not selector.select(0 if ended else min(remaining, END_CHECK_SECONDS)):
+                if ended:
+                    break
+                continue
+            try:
+                data = os.read(pipe.fileno(), 65536)
+            except BlockingIOError:
+                break
+            if not data:
+                break
+            tail = (tail + data)[-keep:]
+            budget -= len(data) if ended else 0
+    process.wait(timeout=max(deadline - time.monotonic(), 0))
+    return tail
 
 
 def seconds_from_environment(name: str, default: int) -> int:
@@ -1112,6 +1204,43 @@ def open_private_append(path: Path):
     return os.fdopen(descriptor, "a", encoding="utf-8", errors="backslashreplace")
 
 
+class NotRegularFile(OSError):
+    """A file the loop keeps is a link, a folder or another kind of entry."""
+
+    def __init__(self, path: Path):
+        super().__init__(f"{path} is a link or not a regular file; move the file back")
+
+
+def open_note_file(path: Path, flags: int) -> int:
+    """Open notes.jsonl or starts.jsonl, to read or to append, and return the descriptor. No link is followed, a FIFO is
+    never waited for, and only a regular file is returned. Raises NotRegularFile for a link, a folder or another kind
+    of entry, and another OSError when the file can't be opened."""
+    try:
+        descriptor = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, PRIVATE_FILE_MODE)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.EISDIR, errno.ENXIO):
+            raise NotRegularFile(path) from error
+        raise
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        raise NotRegularFile(path)
+    return descriptor
+
+
+def append_to_note_file(path: Path, text: str) -> None:
+    """Append text to a file opened by open_note_file, creating it readable and writable only by the user. A character
+    UTF-8 can't encode, such as a lone surrogate, is written as an escape instead of raising."""
+    descriptor = open_note_file(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+    with os.fdopen(descriptor, "a", encoding="utf-8", errors="backslashreplace") as file:
+        file.write(text)
+
+
+def read_note_file(path: Path) -> str:
+    """Return the text of a file opened by open_note_file; a byte that isn't UTF-8 becomes U+FFFD."""
+    with os.fdopen(open_note_file(path, os.O_RDONLY), "rb") as file:
+        return file.read().decode("utf-8", errors="replace")
+
+
 def log_line(state: Path, message: str) -> None:
     """Append a timestamped line to logs/worker.log, creating logs/ readable only by the user."""
     logs = make_private_directory(state / "logs")
@@ -1404,10 +1533,10 @@ def no_push_environment(base: Mapping[str, str], plugin_root: Path) -> dict[str,
     """Return a copy of base in which git can't push with ambient credentials and gh is unauthenticated.
 
     Used for the headless agent, the worker's clone, and the repo tests `improve ship` runs. Credential
-    variables and any GIT_CONFIG_* pairs in base are removed, NO_PUSH_CONFIG is set through GIT_CONFIG_COUNT, and
-    ssh goes through loop/ssh_no_push, which refuses pushes and passes fetches on. This removes ambient
-    credentials for pushing; it is not a sandbox. GH_CONFIG_DIR is a new empty directory that the caller removes
-    when the process ends.
+    variables and any GIT_CONFIG_* pairs in base are removed, NO_PUSH_CONFIG is set through GIT_CONFIG_COUNT, and ssh is
+    off (GIT_SSH_COMMAND=false): reviews and ship's tests need none. This removes ambient credentials for pushing; it is
+    not a sandbox. GH_CONFIG_DIR is a new empty directory that the caller removes when the process ends. `plugin_root`
+    is the plugin's folder, which the environment doesn't need.
     """
     environment = {
         name: value for name, value in base.items()
@@ -1418,7 +1547,7 @@ def no_push_environment(base: Mapping[str, str], plugin_root: Path) -> dict[str,
         GIT_TERMINAL_PROMPT="0",
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_COUNT=str(len(NO_PUSH_CONFIG)),
-        GIT_SSH_COMMAND=shlex.quote(str(Path(plugin_root) / "loop" / "ssh_no_push")),
+        GIT_SSH_COMMAND="false",
     )
     for index, (key, value) in enumerate(NO_PUSH_CONFIG):
         environment[f"GIT_CONFIG_KEY_{index}"] = key

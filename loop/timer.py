@@ -10,7 +10,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
-from typing import NamedTuple
+from typing import Mapping, NamedTuple
 
 from loop import common, sessions, state as loop_state
 
@@ -37,6 +37,8 @@ NO_TIMER_HOOK = ("automatic reviews need the timer - run improve timer on, or, t
                  "Claude in a new session to set up the improvement loop again")
 NO_TIMER_HOOK_MACOS = ("automatic reviews aren't available on macOS yet - to keep reviewing by hand, ask Claude in a "
                        "new session to set up the improvement loop again")
+# The variables that move the credential folders a review may not read, which the service needs as the shell has them.
+CONFIG_VARIABLES = ("GH_CONFIG_DIR", "XDG_CONFIG_HOME")
 SERVICE_TEMPLATE = """\
 [Unit]
 Description=Improvement loop: automatic reviews
@@ -148,12 +150,15 @@ def quoted(name: str, text: str, command: bool = False) -> str:
         raise UnitTextError(f"{name} holds a character a unit file can't hold") from None
 
 
-def service_text(shim: str, path: str, xdg_state_home: str | None) -> str:
-    """Return the service file's text. Raises UnitTextError, naming the value, when one can't be held."""
-    state_home = (f'Environment="XDG_STATE_HOME={quoted("XDG_STATE_HOME", xdg_state_home)}"\n'
-                  if xdg_state_home else "")
+def service_text(shim: str, path: str, xdg_state_home: str | None, config_folders: Mapping[str, str] | None = None
+                 ) -> str:
+    """Return the service file's text. `config_folders` holds the values of the variables in CONFIG_VARIABLES that are
+    set, which the service gets as the shell has them. Raises UnitTextError, naming the value, when one can't be
+    held."""
+    variables = {"XDG_STATE_HOME": xdg_state_home, **(config_folders or {})}
+    lines = "".join(f'Environment="{name}={quoted(name, value)}"\n' for name, value in variables.items() if value)
     return SERVICE_TEMPLATE.format(shim=quoted("the improve command's path", shim, command=True),
-                                   path=quoted("PATH", path), state_home=state_home)
+                                   path=quoted("PATH", path), state_home=lines)
 
 
 def timer_text() -> str:
@@ -161,9 +166,11 @@ def timer_text() -> str:
 
 
 def unit_files() -> list[tuple[Path, str]]:
-    """Return each unit file's path and text for this environment: the shim, `$PATH` and `$XDG_STATE_HOME`. Raises
-    UnitTextError."""
-    service = service_text(str(common.shim_path()), os.environ.get("PATH", ""), os.environ.get("XDG_STATE_HOME"))
+    """Return each unit file's path and text for this environment: the shim, `$PATH`, `$XDG_STATE_HOME` and the
+    variables in CONFIG_VARIABLES that are set. Raises UnitTextError."""
+    config_folders = {name: os.environ[name] for name in CONFIG_VARIABLES if os.environ.get(name)}
+    service = service_text(str(common.shim_path()), os.environ.get("PATH", ""), os.environ.get("XDG_STATE_HOME"),
+                           config_folders)
     return list(zip(unit_paths(home_directory()), (service, timer_text())))
 
 

@@ -134,8 +134,7 @@ def read_note_file(note_path: Path) -> str:
 
 
 def append_note(state: Path, note: dict) -> None:
-    with common.open_private_append(state / "notes.jsonl") as notes:
-        notes.write(json.dumps(note) + "\n")
+    common.append_to_note_file(state / "notes.jsonl", json.dumps(note) + "\n")
 
 
 def failed_note(session_id: str, cause: str, run_started: str, run: str) -> dict:
@@ -180,7 +179,7 @@ def prepare_clones(config: dict, state: Path, run_dir: Path, unreadable: dict) -
     workspace = Workspace([], [], [])
     skipped = []
     environment = {**common.no_push_environment(os.environ, PLUGIN_ROOT), "GIT_CONFIG_GLOBAL": "/dev/null",
-                   "GIT_ALLOW_PROTOCOL": "file"}
+                   "GIT_ALLOW_PROTOCOL": "file", "GIT_DEFAULT_REF_FORMAT": "files"}
     try:
         for repo in loop_config.repos(loop_config.with_defaults(config)):
             problem = unreadable.get(repo.path) or clone_repo(repo, clones / repo.path.name, environment, unreadable)
@@ -210,7 +209,8 @@ def create_clone(repo: Path, clone: Path, environment: dict) -> str | None:
     """Make a clone of the checkout's `origin/*` refs, checked out at its default branch, which the clone calls
     origin/main whatever its name. Return the problem met, or None. The clone holds no branch of the agent's, and no
     step reaches the network (R3-11). Raises CheckoutUnreadable when reading the identity or the default branch ran out
-    of time or printed too much (R3-19).
+    of time or printed too much (R3-19), or a clone step ran out of time: the repo is then left out for the rest of the
+    run (K27).
 
     The identity is checked first, so no clone is made for a repo that can't commit under the user's identity. The
     first fetch leaves out the checkout's own `main` and the branches below it, which the second fetch's `main` could
@@ -237,7 +237,7 @@ def create_clone(repo: Path, clone: Path, environment: dict) -> str | None:
             result = common.git_within(directory, name, *arguments, seconds=CLONE_SECONDS, env=environment,
                                        inherit=False)
         except subprocess.TimeoutExpired:
-            return f"git {name} ran out of time after {seconds_text(CLONE_SECONDS)}"
+            raise common.CheckoutUnreadable(f"git {name} ran out of time after {seconds_text(CLONE_SECONDS)}") from None
         if result.returncode != 0:
             return f"git {name} failed: {first_line(common.failure_text(result.stderr), f'exit {result.returncode}')}"
     return None
@@ -341,11 +341,25 @@ def agent_model(config: dict) -> str:
 def denied_paths(claude_directory: Path, home: Path) -> list[str]:
     """Return the credential paths the agent may not read (R3-14), in Claude Code's `//<path>` form: the user's under
     `home`, Claude Code's login in its directory and the default login under `home`. Each is listed as written and, when
-    that differs, at its real path; for a folder (`/**`), the folder before `/**` is resolved. Each appears once."""
+    that differs, at its real path; for a folder (`/**`), the folder before `/**` is resolved. Each appears once.
+
+    The files of `gh` and git's credential store follow the user's configured folders: `$GH_CONFIG_DIR`, and
+    `$XDG_CONFIG_HOME/gh` and `$XDG_CONFIG_HOME/git/credentials`, each when its variable holds an absolute path
+    (K26)."""
     written = [*(f"{home}/{path}" for path in CREDENTIAL_PATHS),
                f"{claude_directory}/.credentials.json", f"{claude_directory}/.claude.json",
-               f"{home}/.claude/.credentials.json", f"{home}/.claude.json"]
+               f"{home}/.claude/.credentials.json", f"{home}/.claude.json", *configured_credential_paths()]
     return [f"//{path.lstrip('/')}" for path in dict.fromkeys(chain.from_iterable(map(with_real_path, written)))]
+
+
+def configured_credential_paths() -> list[str]:
+    """Return the credential paths under the folders GH_CONFIG_DIR and XDG_CONFIG_HOME name, for each that is set to an
+    absolute path."""
+    gh_folder, config_home = (os.environ.get(name, "") for name in ("GH_CONFIG_DIR", "XDG_CONFIG_HOME"))
+    paths = [f"{gh_folder.rstrip('/')}/**"] if os.path.isabs(gh_folder) else []
+    if os.path.isabs(config_home):
+        paths += [f"{config_home.rstrip('/')}/gh/**", f"{config_home.rstrip('/')}/git/credentials"]
+    return paths
 
 
 def with_real_path(path: str) -> tuple[str, str]:
@@ -363,8 +377,8 @@ def claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: s
     `--setting-sources ""` keeps user, project and local settings out, so the settings below enable the plugin
     the prompt needs. The sandbox lets Bash write only in the cwd, the run directory, and the allow-list lets the
     agent read anywhere and edit only there. `Edit(//<path>/**)` is Claude Code's form for an absolute path.
-    The deny list names the user's credential files under `home`, and Claude Code's own login (R3-14), each as
-    written and by its real path.
+    The deny list names the user's credential files under `home` and the folders they configured, and Claude Code's own
+    login (R3-14), each as written and by its real path.
     """
     paths = denied_paths(Path(claude_directory), Path(home))
     settings = {
