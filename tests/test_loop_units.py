@@ -179,6 +179,81 @@ class NormalizeRepoUrlTests(unittest.TestCase):
                 # Then
                 self.assertIsNone(result)
 
+    def test_given_a_url_that_cannot_be_parsed_when_normalized_then_none_is_returned(self):
+        """H10 of Release 4.2."""
+        for url in ("https://[x/y", "https://x]/y", "ssh://git@[github.com/owner/name.git", "https://[github.com]/o/n",
+                    "https://[::1/owner/name.git"):
+            with self.subTest(url=url):
+                self.assertIsNone(load("common").normalize_repo_url(url))
+
+
+class BaseRefTests(unittest.TestCase):
+    """H6 of Release 4.2: common.base_ref(checkout) returns the full ref of the default branch, or None."""
+
+    HEAD, MAIN = "refs/remotes/origin/HEAD", "refs/remotes/origin/main"
+
+    def setUp(self):
+        self.root = make_temp_dir(self)
+        isolated_environment(self, self.root)
+
+    def checkout(self, number, refs, head=None):
+        """A checkout with these remote refs at its commit, and origin/HEAD as a symbolic ref to `head`."""
+        repo = self.root / f"repo-{number}"
+        git(self.root, "init", "-q", "-b", "work", str(repo))
+        commit_all(repo, "base")
+        for ref in refs:
+            git(repo, "update-ref", ref, "HEAD")
+        if head:
+            git(repo, "symbolic-ref", self.HEAD, head)
+        return repo
+
+    def test_given_origin_head_when_it_names_a_branch_of_origin_then_that_branch_is_the_base(self):
+        names = ("trunk", "main", "release/2", "$(id);a|b", "-x", "`id`'\"")
+        for number, name in enumerate(names):
+            with self.subTest(branch=name):
+                branch = f"refs/remotes/origin/{name}"
+                repo = self.checkout(number, {self.MAIN, branch}, branch)
+                self.assertEqual(load("common").base_ref(repo), branch)
+
+    def test_given_a_default_branch_below_main_when_read_then_it_is_the_base(self):
+        branch = f"{self.MAIN}/x"
+        self.assertEqual(load("common").base_ref(self.checkout(0, [branch], branch)), branch)
+
+    def test_given_no_symbolic_origin_head_when_origin_main_exists_then_it_is_the_base(self):
+        with self.subTest(origin_head="missing"):
+            self.assertEqual(load("common").base_ref(self.checkout(0, [self.MAIN])), self.MAIN)
+        with self.subTest(origin_head="a plain ref"):
+            self.assertEqual(load("common").base_ref(self.checkout(1, [self.MAIN, self.HEAD])), self.MAIN)
+
+    def test_given_origin_head_that_names_no_branch_of_origin_when_read_then_there_is_no_base(self):
+        """origin/main is there too: only an origin/HEAD that says nothing falls back to it."""
+        elsewhere = ("refs/heads/work", "refs/remotes/upstream/main", "refs/remotes/originx/main", "refs/tags/v1")
+        for number, target in enumerate(elsewhere):
+            with self.subTest(names=target):
+                self.assertIsNone(load("common").base_ref(self.checkout(number, {self.MAIN, target}, target)))
+        with self.subTest(names="a branch that is gone"):
+            repo = self.checkout(len(elsewhere), [self.MAIN], "refs/remotes/origin/gone")
+            self.assertIsNone(load("common").base_ref(repo))
+
+    def test_given_origin_head_at_something_else_than_a_commit_when_read_then_there_is_no_base(self):
+        repo, blob = self.checkout(0, [self.MAIN]), "refs/remotes/origin/blob"
+        (repo / "file").write_text("text\n", encoding="utf-8")
+        commit_all(repo, "a file")
+        git(repo, "update-ref", blob, "HEAD:file")
+        git(repo, "symbolic-ref", self.HEAD, blob)
+        self.assertIsNone(load("common").base_ref(repo))
+
+    def test_given_neither_origin_head_nor_origin_main_when_read_then_there_is_no_base(self):
+        repo = self.checkout(0, ["refs/remotes/origin/trunk", "refs/heads/main"])
+        self.assertIsNone(load("common").base_ref(repo))
+
+
+class RemovedNamesTests(unittest.TestCase):
+    def test_given_the_names_release_4_2_removes_when_the_modules_are_read_then_they_are_gone(self):
+        for module, name in (("common", "BASE_REF"), ("privacy", "CI_DIRECTORY"), ("install", "gh_authenticated")):
+            with self.subTest(module=module, name=name):
+                self.assertFalse(hasattr(load(module), name))
+
 
 class PrivacyScanTests(unittest.TestCase):
     def setUp(self):
@@ -2812,12 +2887,12 @@ class ControlNestingTests(unittest.TestCase):
         self.assertLessEqual(depth, 2)
 
 
-CI_BLOCK_PREFIX = "blocked: changes CI configuration under .github/"
+CI_BLOCK_PREFIX = "blocked: changes CI or git configuration"
 
 
 class CiConfigBlockTests(unittest.TestCase):
     """A78: privacy.ci_block_reason(changed: list[tuple[str, str]]) -> str | None, the listing status
-    `blocked: changes CI configuration under .github/ (<path>)`, or None."""
+    `blocked: changes CI or git configuration (<path>)` since H8 of Release 4.2, or None."""
 
     def setUp(self):
         isolated_environment(self, make_temp_dir(self))
@@ -3200,6 +3275,23 @@ class InstallSandboxCheckTests(unittest.TestCase):
 
                 # Then
                 self.assertEqual(any("sandbox-exec" in entry for entry in missing), reported, missing)
+
+    def test_given_no_gh_or_no_login_when_requirements_are_checked_then_nothing_is_missing(self):
+        """H11 of Release 4.2."""
+        self.stub("sandbox-exec", 0)
+        self.stub("gh", 1)
+        for gh in ("without a login", "absent"):
+            with self.subTest(gh=gh):
+                # Given
+                if gh == "absent":
+                    (self.bin / "gh").unlink()
+
+                # When
+                with mock.patch.object(sys, "platform", "darwin"):
+                    missing = load("install").missing_requirements()
+
+                # Then
+                self.assertEqual(missing, [])
 
 
 class ShipInAgentSessionTests(unittest.TestCase):

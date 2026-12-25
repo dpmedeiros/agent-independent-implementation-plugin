@@ -34,7 +34,7 @@ KEPT_NAMES = SUPPORT / "kept_names"
 CATALOG_FOLDER, CATALOG_NAME = MARKETPLACE_FILE.split("/")
 TITLE_LIMIT = 256
 BODY_LIMIT = 32_000
-GH_READS = {("auth", "status"), ("pr", "list"), ("pr", "view")}
+GH_READS = {("auth", "status"), ("auth", "token"), ("pr", "list"), ("pr", "view")}
 SECOND_BRANCH = loop_branch(PLUGIN, 1)
 SECOND_CHANGE = {fixtures.GUIDE_PATH: "# Widget\n\nFirst line, improved.\nSecond line.\n"}
 # What a checkout's user can see change, apart from the contents of files git doesn't track: where HEAD is, every local

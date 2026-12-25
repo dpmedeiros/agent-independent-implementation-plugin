@@ -1,19 +1,23 @@
 """Stand-in for the gh command, with a history of pull requests per head branch.
 
-Each call appends {"argv", "cwd", "head_on_origin"} to STUB_GH_LOG. The remote side lives in local bare
-repositories under FAKE_SSH_ROOT, found from the origin URL of the repository in the current directory.
+Each call appends {"argv", "cwd", "head_on_origin", "stdout_discarded"} to STUB_GH_LOG. The remote side lives in local
+bare repositories under FAKE_SSH_ROOT, found from the origin URL of the repository in the current directory.
 Pull requests live in `<STUB_GH_LOG without suffix>.prs.json` as a list of
-{"number", "head", "state", "mergeCommit", "url", "headRefOid", "isCrossRepository"}.
+{"number", "head", "base", "state", "mergeCommit", "url", "headRefOid", "isCrossRepository"}; no "base" means main.
+- STUB_GH_LOGIN: "none" stands for a gh without a login, "expired" for one whose stored token GitHub refuses. Without it
+  gh is signed in. `auth token` reads the stored token offline, so it succeeds for an expired one; `pr` commands don't.
 - `--repo`/`-R <owner>/<name>` picks the bare origin; without it, the origin of the current directory is used.
-- `auth status` exits with STUB_GH_AUTH_EXIT (default 0).
+- `auth status` exits 0 only when signed in.
+- `auth token --hostname github.com` prints STUB_GH_TOKEN, or `DEFAULT_TOKEN`, and exits 0 when a token is stored. For
+  another host, or with none stored, it prints nothing on stdout and exits 1.
 - `auth git-credential get` prints STUB_GH_CREDENTIAL, the lines git's credential protocol asks for, when it is set.
 - `pr list --head <branch> --state all --json ...` prints a JSON list of that head's PRs, newest first.
 - `pr view <branch> --json ...` prints the newest PR for the head, or the field selected with `-q`/`--jq`
   (`.state`, `.mergeCommit.oid`); it exits 1 when the head has no PR.
-- `pr create ... --head <branch>` fails when the head already has a same-repository PR. Otherwise it records whether the
-  branch was already on the origin and opens a PR whose headRefOid is the origin branch's commit.
-- `pr merge <branch> --squash` squashes the head's open same-repository PR onto main in the bare origin and
-  marks it MERGED.
+- `pr create ... --head <branch> [--base=<branch>]` fails when the head already has a same-repository PR. Otherwise it
+  records whether the branch was already on the origin and opens a PR whose headRefOid is the origin branch's commit.
+- `pr merge <branch> --squash` squashes the head's open same-repository PR onto its base in the bare origin
+  and marks it MERGED.
   The origin branch is deleted only with `--delete-branch`. STUB_GH_MERGE_EXIT sets the exit code after a
   successful merge.
 - `pr view`/`pr merge` accept a PR URL in place of the branch; it stands for that PR's head.
@@ -30,6 +34,7 @@ import subprocess
 import sys
 
 HOOK_SECONDS = 20
+DEFAULT_TOKEN = "stub-gh-stored-token"
 VALUED_FLAGS = {
     "--json", "-q", "--jq", "--head", "--base", "--title", "--body", "--state", "--limit", "-L",
     "-t", "-b", "-H", "-B", "-R", "-s", "--repo",
@@ -57,6 +62,9 @@ def option(argv, *names):
     for name in names:
         if name in argv and argv.index(name) + 1 < len(argv):
             return argv[argv.index(name) + 1]
+        joined = next((item for item in argv if name.startswith("--") and item.startswith(f"{name}=")), None)
+        if joined is not None:
+            return joined.removeprefix(f"{name}=")
     return None
 
 
@@ -123,7 +131,7 @@ def view(head, argv):
     return 0
 
 
-def create(bare, head):
+def create(bare, head, base):
     prs = load_prs()
     existing = [pr for pr in prs_for(head) if not pr.get("isCrossRepository")]
     if existing:
@@ -132,8 +140,8 @@ def create(bare, head):
     number = len(prs) + 1
     url = f"https://github.com/example/pull/{number}"
     head_oid = origin_branch_commit(bare, head)
-    prs.append({"number": number, "head": head, "state": "OPEN", "mergeCommit": None, "url": url,
-                "headRefOid": head_oid, "isCrossRepository": False})
+    prs.append({"number": number, "head": head, "base": base, "state": "OPEN", "mergeCommit": None,
+                "url": url, "headRefOid": head_oid, "isCrossRepository": False})
     save_prs(prs)
     print(url)
     return 0
@@ -148,9 +156,10 @@ def merge(bare, head, delete_branch):
         print(f"no open pull request for branch \"{head}\"", file=sys.stderr)
         return 1
     tree = git("--git-dir", str(bare), "rev-parse", f"{open_prs[0]['headRefOid']}^{{tree}}")
-    parent = git("--git-dir", str(bare), "rev-parse", "refs/heads/main")
+    target = f"refs/heads/{open_prs[0].get('base', 'main')}"
+    parent = git("--git-dir", str(bare), "rev-parse", target)
     commit = git("--git-dir", str(bare), "commit-tree", tree, "-p", parent, "-m", f"Squash {head}")
-    git("--git-dir", str(bare), "update-ref", "refs/heads/main", commit)
+    git("--git-dir", str(bare), "update-ref", target, commit)
     if delete_branch:
         git("--git-dir", str(bare), "update-ref", "-d", f"refs/heads/{head}")
     open_prs[0].update(state="MERGED", mergeCommit=commit)
@@ -158,8 +167,13 @@ def merge(bare, head, delete_branch):
     return int(os.environ.get("STUB_GH_MERGE_EXIT", "0"))
 
 
+def stdout_is_discarded():
+    return os.fstat(1).st_rdev == os.stat(os.devnull).st_rdev
+
+
 def log_call(argv, head_on_origin):
-    entry = {"argv": argv, "cwd": os.getcwd(), "head_on_origin": head_on_origin}
+    entry = {"argv": argv, "cwd": os.getcwd(), "head_on_origin": head_on_origin,
+             "stdout_discarded": stdout_is_discarded()}
     with open(os.environ["STUB_GH_LOG"], "a", encoding="utf-8") as log:
         log.write(json.dumps(entry) + "\n")
 
@@ -177,12 +191,36 @@ def run_hook_once(command):
     output.write_text(json.dumps(document))
 
 
+def print_token(login, host):
+    if login == "none" or host != "github.com":
+        print(f"no oauth token found for {host}", file=sys.stderr)
+        return 1
+    print(os.environ.get("STUB_GH_TOKEN", DEFAULT_TOKEN))
+    return 0
+
+
+def login_problem(command, login):
+    """What gh says about a `pr` command that its login can't run, or None."""
+    if login is None or not command.startswith("pr "):
+        return None
+    return {"none": "To get started with GitHub CLI, please run:  gh auth login",
+            "expired": "HTTP 401: Bad credentials (https://api.github.com/graphql)\nTry authenticating with:  "
+                       "gh auth login"}[login]
+
+
 def respond(command, arguments, bare, head):
+    login = os.environ.get("STUB_GH_LOGIN")
     if command == os.environ.get("STUB_GH_FAIL_ON"):
         print(f"{command} failed for the test", file=sys.stderr)
         return 1
+    problem = login_problem(command, login)
+    if problem:
+        print(problem, file=sys.stderr)
+        return 1
     if command == "auth status":
-        return int(os.environ.get("STUB_GH_AUTH_EXIT", "0"))
+        return 1 if login else 0
+    if command == "auth token":
+        return print_token(login, option(arguments, "--hostname", "-h"))
     if command == "auth git-credential":
         print(os.environ.get("STUB_GH_CREDENTIAL", "") if arguments[2:3] == ["get"] else "")
         return 0
@@ -191,7 +229,7 @@ def respond(command, arguments, bare, head):
     if command == "pr view":
         return view(head, arguments)
     if command == "pr create":
-        return create(bare, head)
+        return create(bare, head, option(arguments, "--base", "-B") or "main")
     if command == "pr merge":
         return merge(bare, head, "--delete-branch" in arguments)
     return 0

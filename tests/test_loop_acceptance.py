@@ -9,7 +9,6 @@ import ast
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,7 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import (  # noqa: E402
-    PLUGIN_ROOT, REAL_GIT, SUPPORT, Sandbox, install_git_call_logger, run, write_executable,
+    PLUGIN_ROOT, REAL_GIT, SUPPORT, Sandbox, install_git_call_logger, install_stub_git, run, write_executable,
 )
 
 SESSION_CWD = PLUGIN_ROOT
@@ -1930,29 +1929,28 @@ class InstallTests(InstallTestCase):
         self.assertTrue((self.sandbox.state / "config.toml").is_file())
         self.assertTrue(self.shim.is_file())
 
-    def test_given_a_path_that_is_not_a_github_checkout_when_installing_then_it_is_reported_and_nothing_written(self):
+    def test_given_a_path_without_an_origin_when_installing_then_it_is_reported_and_nothing_written(self):
         # Given
         repo, marketplace = self.create_installable_checkouts()
-        gitlab = self.sandbox.root / "work" / "gitlab-plugin"
-        gitlab.mkdir(parents=True)
-        fixtures.git(self.sandbox, gitlab, "init", "-q", "-b", "main")
-        fixtures.git(self.sandbox, gitlab, "remote", "add", "origin", "https://gitlab.example.com/acme/plugin.git")
+        unpublished = self.sandbox.root / "work" / "unpublished-plugin"
+        unpublished.mkdir(parents=True)
+        fixtures.git(self.sandbox, unpublished, "init", "-q", "-b", "main")
         plain = self.sandbox.root / "work" / "plain-directory"
         plain.mkdir()
 
-        for bad in (gitlab, plain):
+        for bad in (unpublished, plain):
             with self.subTest(path=bad.name):
                 # When
                 result = self.install(bad, marketplace)
 
                 # Then
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertIn(str(bad), result.stdout + result.stderr)
+                self.assertIn(f"not a git checkout with an origin: {bad}\n", result.stderr)
                 self.assertNothingInstalled()
 
     def test_given_missing_tools_when_installing_then_each_is_named_and_nothing_is_written(self):
         repo, marketplace = self.create_installable_checkouts()
-        cases = (("git",), ("jq",), ("claude",), ("gh",), ("jq", "gh"))
+        cases = (("git",), ("jq",), ("claude",), ("jq", "claude"))
         for missing in cases:
             with self.subTest(missing=missing):
                 # Given
@@ -1968,19 +1966,19 @@ class InstallTests(InstallTestCase):
                     self.assertRegex(result.stdout + result.stderr, rf"\b{tool}\b")
                 self.assertNothingInstalled()
 
-    def test_given_gh_is_not_authenticated_when_installing_then_nothing_is_written(self):
+    def test_given_a_gh_without_a_login_when_installing_then_the_loop_is_installed_without_naming_gh(self):
         # Given
         repo, marketplace = self.create_installable_checkouts()
-        env = self.sandbox.env(STUB_GH_AUTH_EXIT="1")
         arguments = ["--repos", str(repo), "--marketplace", str(marketplace), "--yes"]
 
         # When
-        result = self.run_command(INSTALL, arguments, env=env)
+        result = self.run_command(INSTALL, arguments, env=self.sandbox.env(STUB_GH_LOGIN="none"))
 
         # Then
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertRegex(result.stdout + result.stderr, r"\bgh\b")
-        self.assertNothingInstalled()
+        self.assertSucceeded(result)
+        self.assertNotRegex(result.stdout + result.stderr, r"\bgh\b")
+        self.assertTrue((self.sandbox.state / "config.toml").is_file())
+        self.assertTrue(self.shim.is_file())
 
     def test_given_the_shim_directory_on_or_off_path_when_installing_then_only_the_off_path_run_warns(self):
         # Given
@@ -3308,9 +3306,11 @@ class ImproveShipHappyPathTests(ImproveTestCase):
         arguments = without_repo_flag(create[0]["argv"])
         self.assertEqual(arguments[:2], ["pr", "create"])
         self.assertNotIn("--fill", arguments)
+        self.assertEqual(arguments.count("--base=main"), 1, arguments)
+        arguments.remove("--base=main")
         self.assertEqual(
             sorted(zip(arguments[2::2], arguments[3::2], strict=True)),
-            [("--base", "main"), ("--body", ""), ("--head", BRANCH), ("--title", "Improve the guidance")],
+            [("--body", ""), ("--head", BRANCH), ("--title", "Improve the guidance")],
         )
         self.assertTrue(create[0]["head_on_origin"], "the branch was not pushed before the PR was created")
         merge = calls_named(calls, "pr merge")
@@ -3857,10 +3857,56 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         self.assertCleanedUp()
 
 
+    def files_holding(self, text):
+        """Every file under HOME, the state home and the user's checkouts that holds the text."""
+        roots = (self.sandbox.home, self.sandbox.state_home, self.sandbox.root / "work")
+        return [str(path) for root in roots for path in root.rglob("*")
+                if path.is_file() and text.encode() in path.read_bytes()]
+
+    def test_given_a_login_and_two_fixes_when_shipped_then_it_is_asked_for_once_and_its_token_is_kept_nowhere(self):
+        # Given
+        token, second = "stub-token-0f3a9c", loop_branch(PLUGIN, 30)
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
+        fixtures.create_branch(self.sandbox, self.clone, second, {"docs/notes.md": "# Notes\n\nClearer.\n"})
+
+        # When
+        result = self.improve("ship", STUB_GH_TOKEN=token)
+
+        # Then
+        self.assertSucceeded(result)
+        asked = calls_named(self.sandbox.gh_calls(), "auth token")
+        self.assertEqual([call["argv"] for call in asked], [["auth", "token", "--hostname", "github.com"]])
+        self.assertTrue(asked[0]["stdout_discarded"], "ship could read the token that gh printed")
+        self.assertEqual([pr["state"] for pr in self.sandbox.prs()], ["MERGED", "MERGED"])
+        self.assertNotIn(token, result.stdout + result.stderr)
+        self.assertEqual(self.files_holding(token), [])
+
+    def test_given_an_expired_login_when_shipped_then_nothing_changes_and_the_fix_ships_after_a_new_login(self):
+        # Given
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
+        self.assertSucceeded(self.improve())
+        item = self.stored_items()
+
+        # When
+        expired = self.improve("ship", STUB_GH_LOGIN="expired")
+
+        # Then
+        self.assertEqual(expired.returncode, 1, expired.stdout + expired.stderr)
+        self.assertIn("gh pr list failed", expired.stdout)
+        self.assertNotShipped(sha=sha)
+        self.assertEqual(self.stored_items(), item)
+
+        # And once signed in again, the next ship ships it.
+        self.assertSucceeded(self.improve("ship"))
+        self.assertEqual([pr["state"] for pr in self.sandbox.prs()], ["MERGED"])
+        self.assertCleanedUp()
+
+
 class ImproveShipPreflightTests(ImproveTestCase):
     def assertPreflightStopped(self, result, sandbox, repo):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual(sandbox.gh_calls(), [])
+        # The marketplace is checked once a branch is known to take the GitHub path, which asks gh for a login first.
+        self.assertEqual([call["argv"] for call in sandbox.gh_calls() if call["argv"][:2] != ["auth", "token"]], [])
         self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
         self.assertIsNotNone(fixtures.quarantine_sha(sandbox, PLUGIN, BRANCH))
 
@@ -3898,6 +3944,17 @@ class ImproveShipPreflightTests(ImproveTestCase):
 
                 # Then
                 self.assertPreflightStopped(result, sandbox, repo)
+
+    def test_given_neither_git_nor_gh_when_shipping_then_only_git_is_named_and_exit_is_2(self):
+        # Given
+        tools = self.sandbox.install_tools(("python3",), self.sandbox.root / "bin-without-git-and-gh")
+        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
+
+        # When
+        result = self.improve("ship", path=str(tools))
+
+        # Then
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (2, "", "missing required tools: git\n"))
 
 
 class ImproveShipUpstreamVersionTests(ImproveTestCase):
@@ -4928,7 +4985,11 @@ class ShipSandboxProfileTests(unittest.TestCase):
 
 
 class ImproveCiConfigurationTests(ImproveTestCase):
-    """A78: a branch that touches anything under .github/ is blocked before any push, like a privacy hit."""
+    """A78, and R4-A25 of Release 4.2: a branch that touches what configures CI or git is blocked before any checkout or
+    push, like a privacy hit, whichever path ship takes."""
+
+    BLOCKED = "changes CI or git configuration"
+    PATHS = {"GitHub": None, "push": f"ssh://git.example.invalid/{fixtures.OWNER}/{PLUGIN}.git"}
 
     WORKFLOW = ".github/workflows/ci.yml"
     WORKFLOW_TEXT = "name: ci\non: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: true\n"
@@ -4941,6 +5002,8 @@ class ImproveCiConfigurationTests(ImproveTestCase):
             ("modify", {self.WORKFLOW: changed}, self.WORKFLOW),
             ("delete", {self.WORKFLOW: None}, self.WORKFLOW),
             ("rename source", {self.WORKFLOW: None, "docs/ci.yml": self.WORKFLOW_TEXT}, self.WORKFLOW),
+            *((f"add {path}", {path: "x: 1\n"}, path) for path in (
+                ".gitlab-ci.yml", "Jenkinsfile", ".circleci/config.yml", ".lfsconfig", "a/.gitattributes")),
         ]
 
     def ci_world(self, files, base_files=None):
@@ -4962,33 +5025,49 @@ class ImproveCiConfigurationTests(ImproveTestCase):
                 # Then
                 self.assertSucceeded(listed)
                 self.assertEqual([row[:2] for row in listed_rows(listed.stdout).values()],
-                                 [["finding", "blocked: changes .github/"]])
+                                 [["finding", f"blocked: {self.BLOCKED}"]])
                 self.assertSucceeded(shown)
                 self.assertIn(path, shown.stdout.split("diff --git")[0])
 
-    def test_given_a_branch_that_changes_ci_configuration_when_shipped_then_nothing_is_pushed(self):
-        for label, files, path in self.ci_cases():
-            with self.subTest(change=label):
-                # Given
-                sandbox, repo, sha = self.ci_world(files)
-                pushes = sandbox.root / "pushes.log"
-                fixtures.record_pushes(sandbox, PLUGIN, pushes)
-                origin_main = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
+    def test_given_a_branch_that_changes_ci_configuration_when_shipped_then_nothing_is_checked_out_or_pushed(self):
+        for path_name, url in self.PATHS.items():
+            for label, files, path in self.ci_cases():
+                with self.subTest(ship_path=path_name, change=label):
+                    # Given
+                    sandbox, repo, sha = self.ci_world(files)
+                    if url:
+                        fixtures.git(sandbox, repo, "remote", "set-url", "origin", url)
+                    pushes = sandbox.root / "pushes.log"
+                    fixtures.record_pushes(sandbox, PLUGIN, pushes)
+                    origin_main = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
+                    git_log = install_stub_git(sandbox.bin, sandbox.root)
+
+                    # When
+                    result = self.improve("ship", sandbox=sandbox)
+
+                    # Then (treated like a privacy hit: reported, exit 1, no worktree, no push, no pull request)
+                    output = result.stdout + result.stderr
+                    self.assertEqual(result.returncode, 1, output)
+                    self.assertIn(self.BLOCKED, output)
+                    self.assertIn(path, output)
+                    self.assertNotShipped(sandbox, sha=sha, repo=repo)
+                    self.assertEqual(git_calls_naming(git_log, "worktree"), [])
+                    self.assertFalse(pushes.exists() and pushes.read_text(encoding="utf-8").strip(),
+                                     "the plugin origin received a push")
+                    self.assertEqual(fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main"), origin_main)
+
+    def test_given_ci_files_of_another_folder_when_shipped_then_the_fix_goes_out(self):
+        for path in ("Docs/.gitlab-ci.yml", "sub/Jenkinsfile"):
+            with self.subTest(path=path):
+                # Given a path no host reads.
+                sandbox, _, _ = self.ci_world({path: "x: 1\n"})
 
                 # When
                 result = self.improve("ship", sandbox=sandbox)
 
-                # Then (treated like a privacy hit: reported, exit 1, no push, no rebase push, no pull request)
-                output = result.stdout + result.stderr
-                self.assertEqual(result.returncode, 1, output)
-                self.assertIn("changes CI configuration under .github/", output)
-                self.assertIn(path, output)
-                self.assertNotShipped(sandbox, sha=sha, repo=repo)
-                self.assertFalse(pushes.exists() and pushes.read_text(encoding="utf-8").strip(),
-                                 "the plugin origin received a push")
-                self.assertEqual(fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main"), origin_main)
-                self.assertEqual(calls_named(sandbox.gh_calls(), "pr create"), [])
-                self.assertEqual(calls_named(sandbox.gh_calls(), "pr merge"), [])
+                # Then
+                self.assertSucceeded(result)
+                self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr create")), 1)
 
     def test_given_a_file_named_after_github_outside_the_directory_when_shipped_then_it_merges(self):
         # Given a path that only looks like CI configuration.
@@ -5132,10 +5211,16 @@ State: {state}
 Guide: {guide}
 """
 SHIP_HELP_MANUAL_MERGES = re.compile(r"(?ms)^Changes you merge yourself:\n.*?\n\n")
-# SHA-256 of `improve ship --help` without its section on manual merges, which says since Release 1.1 that only fixes of
-# the allowed kinds merge by themselves. The rest is 0.2.81's text, but for exit code 3's line, which is Release 3's,
-# and the end of step 6, which since 0.5.4 names only the branch on origin.
-SHIP_HELP_DIGEST = "ec03e380f846e143e9866cd863467a657b244fc9c5128eb4b369d2c511e5cbe5"
+# The parts of `improve ship --help` that Release 4.2 leaves as they were, word for word. It changes the others: the
+# steps (H3, H6 and H8), what is checked before the first one (H9), and the exit codes that name gh or a merge (H3 and
+# H11).
+SHIP_HELP_KEPT = (
+    "improve ship - publish the fixes the loop prepared\n\nUsage:\n  improve ship\n  improve ship -h | --help\n\n",
+    "in your own terminal", "refuses to run inside an agent session",
+    "Run the repo's tests in an OS sandbox, if it has a tests/ folder.",
+    "\n  3  Another review or ship is running. Try again later.",
+    "\nExample:\n  improve ship        Publish every ready branch.\n",
+)
 
 
 class ImproveHelpTests(ImproveTestCase):
@@ -5217,13 +5302,14 @@ class ImproveHelpTests(ImproveTestCase):
                     text = self.help_text(*arguments, **variables)
                     self.assertEqual(self.unwrapped(text), self.unwrapped(expected))
 
-    def test_given_each_ship_help_form_when_run_then_all_but_its_manual_merges_section_is_the_exact_text(self):
+    def test_given_each_ship_help_form_when_run_then_what_release_4_2_leaves_alone_is_the_exact_text(self):
         for arguments in self.SHIP_HELP_FORMS:
-            with self.subTest(arguments=arguments):
-                # When / Then
-                text, sections = SHIP_HELP_MANUAL_MERGES.subn("", self.help_text(*arguments))
-                self.assertEqual(sections, 1)
-                self.assertEqual(hashlib.sha256(text.encode()).hexdigest(), SHIP_HELP_DIGEST, text)
+            text = self.help_text(*arguments)
+            joined = " ".join(text.split())
+            for part in SHIP_HELP_KEPT:
+                with self.subTest(arguments=arguments, part=part):
+                    # Then a part with line breaks keeps them; a sentence may wrap elsewhere.
+                    self.assertIn(part, text if "\n" in part else joined)
 
     def test_given_the_ship_help_when_read_then_it_says_only_allowed_kinds_merge_and_points_to_the_guide(self):
         # When
@@ -6148,7 +6234,8 @@ class GuideDiscardTests(ImproveTestCase):
         listed = self.improve()
         self.assertSucceeded(listed)
         self.assertEqual(sorted(row[1] for row in listed_rows(listed.stdout).values()),
-                         ["blocked: changes .github/", "blocked: contains private text", "waiting: ready to ship"])
+                         ["blocked: changes CI or git configuration", "blocked: contains private text",
+                          "waiting: ready to ship"])
         return ci, private, ready
 
     def test_given_the_guide_when_read_then_it_says_to_discard_a_blocked_fix_with_dismiss(self):

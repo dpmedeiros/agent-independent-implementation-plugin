@@ -91,13 +91,6 @@ class ReviewGitTestCase(ManualReviewTestCase):
         for name, value in settings.items():
             self.git(checkout, "config", name.replace("__", "."), value)
 
-    def first_error_line(self, directory, *arguments):
-        """The first line this git prints on stderr for a command that fails, run as the loop would."""
-        result = subprocess.run([REAL_GIT, *arguments], cwd=directory, capture_output=True, text=True, timeout=60,
-                                env=self.sandbox.env(GIT_CONFIG_GLOBAL="/dev/null"), check=False)
-        self.assertNotEqual(result.returncode, 0, "the command was to fail")
-        return result.stderr.strip().splitlines()[0]
-
     def notes_printed(self, result, transcript):
         start = f"{transcript.short_id}  note: "
         return [line.removeprefix(start) for line in result.stdout.splitlines() if line.startswith(start)]
@@ -158,6 +151,64 @@ class CloneFromCheckoutTests(ReviewGitTestCase):
                 self.assertNotIn("credential", json.dumps(calls))
                 self.assertEqual(self.sandbox.gh_calls(), [])
 
+    def test_given_a_review_when_it_makes_the_clone_then_every_step_allows_only_local_files(self):
+        """R4-A26."""
+        for path in BY_HAND:
+            with self.in_new_world(path):
+                # Given
+                transcript = self.session_to_review()
+
+                # When
+                result = self.run_path(path, transcript, **self.logged())
+
+                # Then
+                self.assertReviewed(result, transcript)
+                (clone,) = self.sandbox.claude_runs()[0]["clones"]
+                steps = [call for call in read_json_lines(self.git_log)
+                         if clone in call["argv"] and "core.hooksPath=/dev/null" in call["argv"]]
+                self.assertLessEqual({"init", "config", "fetch", "checkout"},
+                                     {subcommand(call["argv"]) for call in steps})
+                self.assertEqual([(subcommand(call["argv"]), call["env"].get("GIT_ALLOW_PROTOCOL")) for call in steps
+                                  if call["env"].get("GIT_ALLOW_PROTOCOL") != "file"], [])
+
+    def fetched_branches(self, names):
+        """Give the checkout these remote branches, each at a commit of its own, in place of the ones it has. Return
+        {name: sha}."""
+        for ref in self.refs(self.api, ORIGIN_REFS):
+            self.git(self.api, "update-ref", "--no-deref", "-d", ref)
+        branches = {}
+        for name in names:
+            branches[name] = self.git(self.api, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", f"On {name}")
+            self.git(self.api, "update-ref", f"{ORIGIN_REFS}{name}", branches[name])
+        return branches
+
+    def test_given_a_default_branch_of_any_name_when_reviewed_then_the_clones_origin_main_is_that_branch(self):
+        """H7: the prompt says `origin/main`, whatever the base is called. The clone can't hold `main/...` beside it."""
+        cases = {
+            "trunk": ("trunk", "main/dev", "feature/x"),
+            "main/x": ("main/x", "main/dev", "trunk"),
+            "trunk beside a stale main": ("trunk", "main", "feature/x"),
+            "main": ("main", "trunk", "feature/x"),
+        }
+        for case, names in cases.items():
+            with self.in_new_world(case):
+                # Given
+                transcript = self.session_to_review()
+                branches = self.fetched_branches(names)
+                base = names[0]
+                self.git(self.api, "symbolic-ref", f"{ORIGIN_REFS}HEAD", f"{ORIGIN_REFS}{base}")
+
+                # When
+                result = self.run_path(BY_HAND[0], transcript)
+
+                # Then
+                self.assertReviewed(result, transcript)
+                clone = self.the_clone()
+                others = {f"{ORIGIN_REFS}{name}": sha for name, sha in branches.items() if name.split("/")[0] != "main"}
+                self.assertEqual({name: sha for name, sha in clone["refs"].items() if name != f"{ORIGIN_REFS}HEAD"},
+                                 {**others, f"{ORIGIN_REFS}main": branches[base]})
+                self.assertEqual((clone["head_ref"], clone["head_sha"]), (None, branches[base]))
+
     def assertSubmoduleUntouched(self, contacts, sha):
         self.assertFalse(contacts.exists(), "the submodule's remote was read")
         self.assertFalse(fixtures.has_commit(self.sandbox, self.api / fixtures.SUBMODULE_PATH, sha),
@@ -200,10 +251,6 @@ class FailedCloneTests(ReviewGitTestCase):
                 self.git(docs, "update-ref", "-d", f"{ORIGIN_REFS}main")
                 self.configure(docs, self.api)
                 transcript = self.session_to_review()
-                empty = self.sandbox.root / "empty"
-                self.git(self.sandbox.root, "init", "-q", str(empty))
-                problem = "git checkout failed: " + self.first_error_line(
-                    empty, "checkout", "--quiet", "--no-recurse-submodules", "--detach", f"{ORIGIN_REFS}main")
 
                 # When
                 result = self.run_path(path, transcript)
@@ -213,9 +260,10 @@ class FailedCloneTests(ReviewGitTestCase):
                 (data,) = self.inputs()
                 self.assertEqual(data["user_repos"], [str(self.api)])
                 self.assertEqual([Path(repo).name for repo in data["repos"]], ["api"])
-                self.assertIn(f"skipping {docs}: {problem}", self.worker_log())
+                logged = re.findall(rf"skipping {re.escape(str(docs))}: (.+)", self.worker_log())
+                self.assertEqual(len(logged), 1, self.worker_log())
                 self.assertEqual(self.notes_printed(result, transcript),
-                                 [f"docs wasn't available to the review: {problem}"])
+                                 [f"docs wasn't available to the review: {logged[0]}"])
 
 
 class PlantedFilterTests(ReviewGitTestCase):

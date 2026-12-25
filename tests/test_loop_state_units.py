@@ -458,19 +458,20 @@ class ReasonTextTests(unittest.TestCase):
         "waiting-for-checks": "waiting for checks",
         "held": "held by the repo's hold window",
         "privacy": "contains private text",
-        "ci-config": "changes `.github/`",
+        "ci-config": "changes CI or git configuration",  # H8 of Release 4.2
         "too-large": "too large to check",  # R3-20
         "no-github-repo": "no GitHub repo: apply it yourself",
         "marketplace-not-updated": "merged; marketplace not updated",
         "marketplace-protected": "merged; the marketplace branch is protected",
         "upgrade-failed": "merged; plugin update failed",
         "shipped": "merged",
+        "pushed": "pushed to origin; merge it there",  # H3 of Release 4.2
         "owner-must-pin": "merged; the marketplace owner must update it",
         "gone": "removed outside the loop",
     }
 
     def test_given_the_reason_texts_when_read_then_they_are_exactly_the_designs_codes_and_texts(self):
-        # Given the design's table is Markdown, so the backticks around .github/ may be its formatting.
+        # Given the design's table is Markdown, so backticks in a text may be its formatting.
         texts = {code: text.replace("`", "") for code, text in load("state").REASON_TEXTS.items()}
 
         # Then
@@ -510,7 +511,7 @@ CHECK_DETAILS = {"ready": None, "protected-path": "changes guard hook hooks/read
 
 def make_check(status, **changes):
     """A stored check of the item's head, made with the current rules. A None in `changes` leaves its field out."""
-    check = {"sha": HEAD, "status": status, "detail": CHECK_DETAILS[status], "github_only": False, "rules": 2,
+    check = {"sha": HEAD, "status": status, "detail": CHECK_DETAILS[status], "github_only": False, "rules": 3,
              **changes}
     return {name: value for name, value in check.items() if name not in changes or value is not None}
 
@@ -587,9 +588,10 @@ class CurrentCheckTests(unittest.TestCase):
             "none stored": None,
             "no rules": make_check("ready", rules=None),
             "null rules": {**make_check("ready"), "rules": None},
-            "older rules": make_check("ready", rules=1),
-            "later rules": make_check("ready", rules=3),
-            "rules as text": make_check("ready", rules="2"),
+            "much older rules": make_check("ready", rules=1),
+            "older rules": make_check("ready", rules=2),
+            "later rules": make_check("ready", rules=4),
+            "rules as text": make_check("ready", rules="3"),
             "another head": make_check("ready", sha="b" * 40),
         }
         for name, check in cases.items():
@@ -601,10 +603,10 @@ class CurrentCheckTests(unittest.TestCase):
 
     def test_given_the_rules_change_when_a_stored_check_is_read_then_it_is_due_again(self):
         state, item = load("state"), self.item(make_check("ready"))
-        with mock.patch.object(load("common"), "CHECK_RULES", 3, create=True):
+        with mock.patch.object(load("common"), "CHECK_RULES", 4, create=True):
             self.assertIsNone(state.current_check(item))
             self.assertIs(state.check_is_due(item), True)
-            self.assertIsNotNone(state.current_check(self.item(make_check("ready", rules=3))))
+            self.assertIsNotNone(state.current_check(self.item(make_check("ready", rules=4))))
 
     def test_given_an_old_check_on_an_item_no_check_moves_when_asked_then_none_is_due(self):
         for item_state in ("open", "revising", "shipping", "merged", "done", "dismissed"):
@@ -634,6 +636,31 @@ class CurrentCheckTests(unittest.TestCase):
             with self.subTest(status=status):
                 self.assertIs(load("state").protected_flag(make_check(status)), flag)
         self.assertIsNone(load("state").protected_flag(None))
+
+
+class OwnsTests(unittest.TestCase):
+    """state.owns(item, sha): whether an item still holds its branch's ref, which is at `sha`."""
+
+    OTHER = "b" * 40
+
+    def finished(self, reason):
+        return {**make_item("done", change=True), "reason": reason}
+
+    def test_given_a_pushed_or_shipped_item_when_its_ref_is_left_over_then_it_owns_it_only_at_its_own_commit(self):
+        """H3 of Release 4.2, and R1-31: a ref at another commit is later work, which needs an item of its own."""
+        for reason in ("pushed", "shipped"):
+            for sha, owned in ((HEAD, True), (self.OTHER, False), (None, False)):
+                with self.subTest(reason=reason, ref=sha):
+                    self.assertIs(load("state").owns(self.finished(reason), sha), owned)
+
+    def test_given_a_finished_item_with_another_reason_when_a_ref_comes_back_then_it_does_not_own_it(self):
+        self.assertIs(load("state").owns(self.finished("gone"), HEAD), False)
+
+    def test_given_an_unfinished_item_when_asked_then_it_owns_its_ref_at_any_commit(self):
+        for item_state in ("waiting", "blocked", "dismissed"):
+            for sha in (HEAD, self.OTHER, None):
+                with self.subTest(state=item_state, ref=sha):
+                    self.assertIs(load("state").owns(make_item(item_state, change=True), sha), True)
 
 
 class LabelTests(unittest.TestCase):

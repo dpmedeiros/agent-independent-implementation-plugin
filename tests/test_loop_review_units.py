@@ -474,6 +474,13 @@ class StagingCommandTests(unittest.TestCase):
     def in_import(self, calls):
         return [call for call in calls if call.folder != str(self.user)]
 
+    def reads_before(self, calls):
+        """The calls in the checkout before the import's first one. They may only read the base and git's directory."""
+        first = next((index for index, call in enumerate(calls) if call.folder != str(self.user)), len(calls))
+        reads = [call for call in calls[:first] if call.command != "update-ref"]
+        self.assertLessEqual({call.command for call in reads}, {"symbolic-ref", "rev-parse"})
+        return reads
+
     def staged_tip(self):
         result = subprocess.run([REAL_GIT, "-C", str(self.user), "rev-parse", "--verify", "--quiet", self.BRANCH_REF],
                                 capture_output=True, text=True, timeout=30, check=False)
@@ -506,13 +513,16 @@ class StagingCommandTests(unittest.TestCase):
         # When
         self.stage()
 
-        # Then the checkout is read once before the import and written once after it, and nothing else runs there.
+        # Then the checkout is only read before the import and written once after it, and nothing else runs there.
         calls = self.calls()
-        self.assertEqual([("checkout" if call.folder == str(self.user) else "import", call.command) for call in calls],
-                         [("checkout", "rev-parse"), ("import", "init"), ("import", "update-ref"),
-                          ("import", "fetch"), ("import", "rev-parse"), ("checkout", "update-ref")])
-        self.assertEqual(set(calls[0].arguments),
-                         {"--path-format=absolute", "--git-common-dir", "refs/remotes/origin/main"})
+        reads = self.reads_before(calls)
+        self.assertEqual([("checkout" if call.folder == str(self.user) else "import", call.command)
+                          for call in calls[len(reads):]],
+                         [("import", "init"), ("import", "update-ref"), ("import", "fetch"), ("import", "rev-parse"),
+                          ("checkout", "update-ref")])
+        (directory,) = [call for call in reads if "--git-common-dir" in call.arguments]
+        self.assertIn("--path-format=absolute", directory.arguments)
+        self.assertIn("symbolic-ref", [call.command for call in reads], "origin/HEAD was not read")
 
     def test_given_a_staging_fetch_when_it_runs_then_it_runs_in_a_new_bare_repository_under_runs(self):
         # When
@@ -536,6 +546,21 @@ class StagingCommandTests(unittest.TestCase):
         self.assertIn(str(self.clone), fetch.arguments)
         self.assertIn("+refs/heads/auto-improve/widget-1:refs/import", fetch.arguments)
         self.assertIn("refs/import", read.arguments)
+
+    def test_given_another_default_branch_when_staged_then_the_import_is_told_that_branchs_commit(self):
+        """H6 of Release 4.2: the base is the branch origin/HEAD names, not a stale origin/main."""
+        # Given
+        self.git(self.user, "commit", "-q", "--allow-empty", "-m", "Newer")
+        self.git(self.user, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+        self.git(self.user, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+
+        # When
+        problem = self.stage()
+
+        # Then
+        self.assertIsNone(problem)
+        self.assertEqual(self.in_import(self.calls())[1].arguments,
+                         ["refs/base", self.git(self.user, "rev-parse", "HEAD")])
 
     def test_given_a_staging_fetch_when_it_runs_then_it_keeps_its_settings_and_flags(self):
         # When
@@ -576,7 +601,8 @@ class StagingCommandTests(unittest.TestCase):
                 self.assertEqual(call.env.get("GIT_OBJECT_DIRECTORY"), objects)
                 self.assertEqual(call.env.get("GIT_SHALLOW_FILE"), shallow)
                 self.assertEqual([name for name in others if name in call.env], [])
-        self.assertEqual([name for name in common.LOCATING_VARIABLES if name in self.in_checkout(calls)[0].env], [])
+        for call in self.reads_before(calls):
+            self.assertEqual([name for name in common.LOCATING_VARIABLES if name in call.env], [])
 
     def test_given_a_staged_branch_when_it_ends_then_the_import_directory_is_gone(self):
         # When
@@ -596,7 +622,8 @@ class StagingCommandTests(unittest.TestCase):
                 self.assertEqual(problem, self.FIXED_TEXTS[step])
                 self.assertNotIn("boom", problem)
                 self.assertIsNone(self.staged_tip())
-                self.assertEqual([call.command for call in self.in_checkout(self.calls())], ["rev-parse"])
+                calls = self.calls()
+                self.assertEqual(self.in_checkout(calls), self.reads_before(calls))
                 self.assertNoImportDirectory()
 
     def test_given_a_first_read_that_fails_when_staging_then_it_says_so_and_makes_no_directory(self):
@@ -616,7 +643,8 @@ class StagingCommandTests(unittest.TestCase):
 
         # Then
         self.assertIsNone(self.staged_tip())
-        self.assertEqual([call.command for call in self.in_checkout(self.calls())], ["rev-parse"])
+        calls = self.calls()
+        self.assertEqual(self.in_checkout(calls), self.reads_before(calls))
         self.assertNoImportDirectory()
 
 
@@ -748,7 +776,7 @@ class CheckLimitTests(unittest.TestCase):
                 check = self.evaluate()
                 self.assertIsNotNone(check, "the check stays unset, so every listing runs it again")
                 self.assertEqual(check._asdict(), {"sha": self.head, "status": "too-large", "detail": text,
-                                                   "github_only": None, "rules": 2})
+                                                   "github_only": None, "rules": 3})
 
     def test_given_any_check_when_it_runs_git_then_no_transport_or_lazy_fetch_is_allowed_and_no_variable_moves_it(self):
         """The selector's environment, so a missing object is a failed read (R3-20)."""

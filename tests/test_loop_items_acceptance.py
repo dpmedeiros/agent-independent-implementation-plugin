@@ -1500,6 +1500,39 @@ class CountingTests(ReviewTestCase):
         # Then
         self.assertSessions(1, EARLIER_SESSION, S1)
 
+    def test_given_a_pushed_fix_when_the_problem_recurs_then_a_new_item_starts_and_the_next_session_brings_a_fix(self):
+        """R4-A29: a pushed fix is finished, so what its sessions showed no longer counts."""
+        # Given a fix that ship pushed and left there, as nobody is signed in to gh.
+        first, second = loop_branch(PLUGIN, 0), loop_branch(PLUGIN, 1)
+        self.review(S1, self.noted(finding(target=str(self.repo))))
+        self.review(S2, self.changed(self.repeat(1, first)), [commit(first)])
+        self.assertSucceeded(self.improve("ship", STUB_GH_FAIL_ON="auth token"))
+        self.assertState(1, "done", "pushed")
+        self.assertIsNotNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{first}"))
+        self.assertIn("pushed to origin; merge it there", self.improve("show", "1").stdout)
+        pushed = self.item(1)
+
+        # When
+        self.review(S3, self.noted(self.repeat(1)))
+
+        # Then
+        self.assertEqual(self.open_items_of(S3), [])
+        self.assertEqual(self.item(1), pushed)
+        self.assertEqual(set(self.items()), {"1", "2"})
+        self.assertWithoutChange(self.item(2))
+        self.assertSessions(2, S3)
+
+        # And when
+        self.review(S4, self.changed(self.repeat(2, second)), [commit(second)])
+
+        # Then
+        self.assertEqual(self.fix_due_for(S4), {2: True})
+        self.assertState(2, "waiting", "ready-to-ship")
+        self.assertItem(self.item(2)["change"], branch=second, head=self.committed(second))
+        self.assertSessions(2, S3, S4)
+        self.assertEqual(self.item(1), pushed)
+        self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, second): self.committed(second)})
+
 
 class ImportAtomicityTests(ReviewTestCase):
     def test_given_listings_during_an_import_when_refs_change_slowly_then_no_ref_is_seen_without_its_item(self):
