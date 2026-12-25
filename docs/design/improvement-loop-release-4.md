@@ -266,7 +266,8 @@ which no longer happens, so its README must say that its new harness starts with
 
 ## Release 4.2: `improve ship` with any git remote
 
-This design replaces revision 11's plan. It follows the maintainer's direction of 2026-12-24 and O15, O16, O23 and O25.
+This design replaces revision 11's plan. It follows the maintainer's direction of 2026-12-24 and O15, O16, O23, O25
+and O27.
 
 ### Goal
 
@@ -388,7 +389,7 @@ other hosts, a marketplace off `main` and the CI list in the prompt: Release 4.3
 
 - `loop/`: `improve.py`, `common.py`, `checks.py`, `refs.py`, `listing.py`, `worker.py`, `privacy.py`, `state.py`,
   `shiplog.py`, `reconcile.py`, `install.py`, `cli.py`. Both manifests: 0.7.0. The main design's false sentences.
-- `docs/improvement-loop.md`: `gh` optional; ship's steps and outcomes; H5, H6 and H8; the risks; Troubleshooting.
+- `docs/improvement-loop.md`: `gh` optional; ship's steps and outcomes; H5, H6 and H8; which addresses count as GitHub; the risks; Troubleshooting.
   The repair section, for `published branch has no PR` and a refused second push, has the user compare `pushed_sha`
   in `published.json` with the origin's branch, then either open the pull request on GitHub (`gh pr create --head
   <branch> --base <default branch>`) and run `improve ship`, or merge or delete the branch on the host, remove the
@@ -423,7 +424,7 @@ and 2.48 or later, whose fetch may create `origin/HEAD`; macOS.
 ### Risks
 
 - **No `gh` login** on github.com, or one `gh` can't read (a locked keyring, a `gh` without `auth token`), means the
-  push path (Q1).
+  push path (O27).
 - **A repeat after a push:** until the merge, a session that shows the problem starts a new item, and the one after
   may prepare a second fix (O17, O18).
 - **A stale `origin/HEAD`** after a rename on the remote keeps the old base until the user runs `set-head`.
@@ -432,14 +433,10 @@ and 2.48 or later, whose fetch may create `origin/HEAD`; macOS.
 - **CI not covered:** other paths, services outside H8's rule such as Drone's `.drone.yml` and Travis's `.travis.yml`,
   CI that includes ordinary files, and test code ([12](improvement-loop-redesign.md#12-security)).
 - **A `pushurl`** to a repository without the base gets base commits the scan doesn't read, as in 0.6.0. A URL's path
-  is printed, a token there too. GitHub Enterprise and `github.com:<owner>/<name>` take the push path.
+  is printed, a token there too.
+- **GitHub not recognized:** an SSH host alias, `ssh.github.com`, GitHub Enterprise and `github.com:<owner>/<name>` take
+  the push path, so no pull request is opened. The guide says to use a plain github.com address to get one.
 - **A pushed branch reveals** its diff, messages, identities, times and name, for good, as on GitHub in 0.6.0.
-
-### Question
-
-**Q1. Is `gh` without a github.com login the same as no `gh`?** Asked, not yet answered. Recommended: yes, as O15
-("whenever `gh` is signed in") and O23 read; this design is built for it. It concerns only a user who signed out or
-never signed in (H1). Under the other answer ship refuses a github.com repo's fixes while `gh` has no login.
 
 ## Release 4.3: any repo
 
@@ -525,6 +522,7 @@ The maintainer answered these on 2026-12-25 (UTC). O18 to O20 and the design fil
 | O23 | New question: without `gh`, or on another host, is an item finished once ship has pushed its branch? Yes | The item ends when the branch is pushed, so it leaves the list before it is merged (D4), and the user updates the marketplace for a plugin fix (D10). GitHub with `gh` is unchanged. In [Release 4.2](#release-42-improve-ship-with-any-git-remote), telling whether a fix merged, `--merged`, the revert check and the marketplace step after a merge ship didn't make are no longer needed |
 | O25 | Asked by the maintainer on 2026-12-25: must a skill folder be a git repository? No. Tracking changes is the user's choice, and the loop strongly recommends it | Replaces O7: the loop never runs `git init` in a user's folder, offers to, or makes it a condition. Release 4.3's design says how the loop reviews such a folder, where it keeps a fix and how the user applies it |
 | O26 | Decided by the maintainer on 2026-12-25: how does the user apply a fix to a skill folder without git? Either way: `improve apply <id>` applies it and keeps a temporary backup, or a command writes the fix as a patch file and the user applies it | The loop changes such a folder only when the user runs `improve apply`. The maintainer accepted these details for Release 4.3: `improve show <id> --patch` prints the patch, for example into `fix.patch`; the backup is kept for 14 days, as run logs are, and `apply` prints where it is; `improve apply <id> --undo` restores it while it exists, and refuses if the folder has changed since `apply`; `apply` changes nothing when the folder has changed since the review, and says which files differ; and when the user applied the patch by hand, the loop finds that the folder matches the fix and marks the item done |
+| O27 | Decided by the maintainer on 2026-12-25: on github.com, is `gh` without a login the same as no `gh`? Yes | Ship pushes the branch and the item is finished. A later login opens no pull request for it. An expired login is not this case: ship fails before the push and keeps the item (H1) |
 | Design file | Release 4 gets its own design file, this one, because the main design is too long | The main design points here |
 
 For Release 4, once independent reviews and the full test suite pass, the coordinating session may merge this
