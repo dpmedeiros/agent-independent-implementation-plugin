@@ -3858,11 +3858,13 @@ reviewed again. The release note says so.
 
 `improve ship` works in two checkouts of the user's, for up to an hour a branch, while the user may work there too. In
 0.5.3 it could drop their worktree entries, discard or publish edits in the marketplace checkout, and replace or delete
-a branch of theirs. From 0.5.4 it builds everything outside their checkouts, so there is nothing to roll back.
+a branch of theirs. From 0.5.4 it builds everything without touching their files or branches, so there is nothing to
+roll back.
 
 On 2026-12-25 (UTC) the maintainer asked for this fix before Release 4, and agreed that ship leaves every local branch
-alone, also after a merge or close. An independent design review passed. That real `gh` opens the pull request with no
-local branch isn't tested yet.
+alone, also after a merge or close. An independent review of this revision found two gaps in S-4, partial clones and a
+branch switched during the ship; both are corrected here. That real `gh` opens the pull request with no local branch
+isn't tested yet.
 
 - **S-1. Ship makes, moves and deletes no local branch.** It prepares each fix in a detached worktree of the quarantine
   ref, reads the prepared commit's id before the tests run, then scans that commit, records it as `pushed_sha` and
@@ -3878,22 +3880,28 @@ local branch isn't tested yet.
   there, so R1-61 holds. When the directory could be neither removed nor renamed, ship runs nothing and the entry stays.
 - **S-4. The pin is a commit on `origin/main`, made without a working tree.** After the merge ship fetches the
   marketplace and reads once which commit `refs/remotes/origin/main` names. It reads `marketplace.json` there, refuses
-  anything but a regular file, writes the new text (`git hash-object`), its two trees (`git mktree`) and the commit
-  (`git commit-tree`), and pushes `<commit>:refs/heads/main`. No link is followed, no filter runs, and a failure or a
-  kill leaves only unreferenced objects. Git runs in the user's checkout, so the identity and signing settings are those
-  that apply there at that moment. `commit-tree` ignores `commit.gpgSign`, so ship reads it and passes `-S`.
-- **S-5. The checkout only moves forward.** After S-4 without a failure, also when nothing needed a pin, ship runs `git
-  merge --ff-only --no-autostash --no-overwrite-ignore refs/remotes/origin/main` there if `main` is checked out. When it
-  isn't, or git refuses, ship changes nothing there, adds a note and still counts the branch as shipped.
+  anything but a regular file, writes the new text (`git hash-object`), its two trees with the file's mode kept (`git
+  mktree --missing`, because a partial clone lacks objects) and the commit (`git commit-tree`), and pushes
+  `<commit>:refs/heads/main`. No link is followed, no filter runs, and a failure or a kill leaves only unreferenced
+  objects. An empty object id stops ship: an empty commit id would make that push a deletion. Git runs in the user's
+  checkout, so the identity and signing settings are those that apply there, some perhaps only on `main`. So just before
+  `commit-tree` ship checks that `main` is checked out, and otherwise the pin fails. `commit-tree` ignores
+  `commit.gpgSign`, so ship reads it and passes `-S`; a value git can't read fails the pin.
+  Every `ls-tree` uses `--full-tree`, so a marketplace configured as a subdirectory can't lose the files outside it.
+- **S-5. The checkout only moves forward.** After S-4 without a failure, also when nothing needed a pin, ship checks
+  again that `main` is checked out, because a merge moves whichever branch is, and runs `git merge --ff-only
+  --no-autostash --no-overwrite-ignore refs/remotes/origin/main` there. When it isn't, or git refuses, ship changes
+  nothing there, adds a note and still counts the branch as shipped.
 - **S-6. Cleanup keeps 0.5.3's rules for everything but the local branch.** The origin branch, the quarantine ref and
   the `published.json` entry go when they did, also when the user pushed more commits to the pull request. A local
   branch that 0.5.3 made stays; the guide says how to delete it.
 
 **Messages.** The note of S-5 follows `; ` in the outcome: `left the marketplace checkout <path> as it was: it is not on
 branch main`, or git's own message after the colon. A closed pull request reads `closed without merge; deleted its
-quarantine ref; the origin branch is kept`. A failed fetch reads `marketplace git fetch failed: <git's message>`, and a
-link `.claude-plugin/marketplace.json is not a regular file on the marketplace's origin/main`, inside 0.5.3's `merged;
-marketplace bump failed (sha <sha>): …`. The checks at the start of ship and their messages stay.
+quarantine ref; the origin branch is kept`. A failed pin reads as in 0.5.3, `merged; marketplace bump failed (sha
+<sha>): …`, ending for a failed fetch `marketplace git fetch failed: <git's message>`, for a link
+`.claude-plugin/marketplace.json is not a regular file on the marketplace's origin/main`, and off `main` the same words
+as the note. The checks at the start of ship and their messages stay.
 
 **Rejected**, each probed on git 2.43:
 
@@ -3908,8 +3916,8 @@ marketplace bump failed (sha <sha>): …`. The checks at the start of ship and t
 **Files.** `loop/improve.py`: `ship_worktree` (always detached), `release_run`, `move_aside`, `prepare_branch`,
 `import_and_prepare`, `record_published`, `open_pull_request`, `ship_to_marketplace`, `clean_up`, `ship_published`,
 `published_merge_reason`, `ship_published_without_pr`, `bump_marketplace` (text in and out), `pin_entries` and
-`publish_marketplace` change; `catalog_at` and `tree_with` are new; `branch_tip`, `find_worktree`, `main_worktree`,
-`abandon_branch`, `delete_local_branch` and `remove_linked_worktree` go.
+`publish_marketplace` change; `advance_checkout`, `catalog_at` and `tree_with` are new; `branch_tip`, `find_worktree`,
+`main_worktree`, `abandon_branch`, `delete_local_branch` and `remove_linked_worktree` go.
 `loop/cli.py`: step 6 of ship's help ends `and delete the branch on origin.` Also `docs/improvement-loop.md`.
 
 | Case | Observable result |
@@ -3922,7 +3930,10 @@ marketplace bump failed (sha <sha>): …`. The checks at the start of ship and t
 | The global configuration sets one address, and an `includeIf` for the checkout's `.git` or for branch `main` another | The pin's author and committer have the scoped address |
 | Such an `includeIf` sets `commit.gpgSign`, `user.signingKey` and `gpg.program` | The pin is signed by that program with that key |
 | During a ship the user edits `marketplace.json` | The edit stays and isn't in the pushed commit, which holds the pin alone; the note gives git's message; exit 0 |
-| During a ship the user commits on the marketplace's `main`, or switches to another branch | Their commit isn't pushed and no branch of theirs moves; the pin is on origin; the note says why; exit 0 |
+| During a ship the user commits on the marketplace's `main` | Their commit isn't pushed and `main` stays at it; the pin is on origin; the note gives git's message; exit 0 |
+| During a ship the user switches the marketplace checkout to another branch, or detaches it, before the pin | Nothing is pushed and no branch moves; the pin fails as not on `main`; exit 1; the `published.json` entry stays; once `main` is checked out, the next ship pins |
+| The same when nothing needs a pin, or after the pin's commit is made | No branch moves; the note says it is not on `main`; exit 0 |
+| The marketplace is a partial clone (`blob:none` or `tree:0`), and `origin/main` gained a file whose content it lacks | The pin is pushed and changes `marketplace.json` alone; the checkout moves forward |
 | `origin/main` of the marketplace adds a file that is ignored and present in the checkout | The user's file is unchanged; the note names it |
 | A local `<branch>` exists before the ship, checked out in a worktree or not | The fix ships; the branch, its worktree and that worktree's ignored files are unchanged |
 | The tests fail, or the push is refused | No local branch, no `published.json` entry; the quarantine ref stays; the next ship can ship it |
