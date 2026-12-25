@@ -504,6 +504,11 @@ Plan only; the maintainer asked for it on 2026-12-25 (O28). It gets its own desi
   which the privacy scan must cover; what H4's second push does when the merge request exists.
 - **Verify first**, on a real GitLab project: the option's behavior, from memory so far, and what the push prints.
 - **Left out.** `glab`, merging on GitLab, and the marketplace step after a merge there.
+- **Consider here, for every host.** After a push, many hosts answer with a link that opens a merge or pull request. If
+  ship showed that answer, sanitized, the user would have the link on any host, with no account or tool of that host.
+- **Bitbucket, later and without a release number.** The maintainer is open to it but has no account to test with.
+  Bitbucket already gets pushed branches from Release 4.2. From memory, it has no push option that opens a pull request,
+  so that would need its API and a token. It waits until someone can test it on a real repository.
 
 ## Splitting Release 4
 
