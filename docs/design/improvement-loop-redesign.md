@@ -2129,7 +2129,8 @@ The first independent review of the build led to these:
   into a quarantine ref if it has none. The next load lists those as prepared outside the item list. The finding's text
   stays in `notes.jsonl`. Before Release 3, a worker killed between the two steps loses that run's branch, but not its note;
   R3-8 says what such a kill does from Release 3.
-  *From Release 4.1 the fallback keeps a branch only when a fix is due ([C3](improvement-loop-release-4.md#rules)).*
+  *Release 4.1 removes the fallback: a note that can't be applied keeps no branch
+  ([what is removed](improvement-loop-release-4.md#what-is-removed)).*
 - **R1-30. A dismissed item reopens only when its old ref is gone.** When git refuses the ref changes, the dismissed
   item stays as it is, its ref stays sweepable and unshippable, and the finding becomes a new open item with `related`
   set to it. Two findings that name the same dismissed item delete its ref once.
@@ -2908,11 +2909,11 @@ dry run, `review`, `review <session>` and `--auto`.
   raises an `Exception`, it logs the traceback to `logs/worker.log` and adds `"unapplied": "<the exception's class
   name>: <the first line of its message>"`, cut to 300 characters, or the class name alone when the message is empty.
   Then it appends the note and returns it. A review's `apply` is `apply_review`, which keeps the note's branches by
-  R1-29 before it raises again. When `apply` raises anything else, such as the `KeyboardInterrupt` of Ctrl+C, it appends
+  R1-29 before it raises again, until Release 4.1 removes that. When `apply` raises anything else, such as the `KeyboardInterrupt` of Ctrl+C, it appends
   nothing and raises it again, and the start has no note (R3-7). A note with `unapplied`:
   - counts as reviewed for the selection, so the session isn't reviewed again for that work and can't retry without end;
   - keeps its findings in `notes.jsonl`, and the next load lists its branches' quarantine refs as prepared outside the
-    item list (R1-29);
+    item list (R1-29; from Release 4.1 no branch is kept, and the log names each commit);
   - counts as failed in `warnings.failed_runs` and for R3-9;
   - makes `review` print `<id8>  failed: its note couldn't be applied; see <state>/logs/worker.log; it is kept in
     <state>/notes.jsonl` and exit 1.
@@ -3473,7 +3474,7 @@ delegation, through Release 3's reviews; the maintainer hasn't approved it line 
 | Run lock | Held: `review` exits 3, `--auto` exits 0. Can't be opened: exit 1 | 6.8's text; `improve: can't open <path>: <error>` |
 | Run clone | A step fails or times out: that repo is left out of the review | The `note:` line; `skipped.json`'s count |
 | `claude` | Can't start, or writes no valid note: a failed note. Exits nonzero or runs out of its hour with a valid note: the note is applied | The `failed:` line, `failed_runs`, R3-9 after two sessions; or the `note:` line |
-| Applying the note | Raises an `Exception`: the branches are kept and the note is recorded with `unapplied` (R3-8). Anything else, Ctrl+C included: no note, so a failed try | `its note couldn't be applied` and exit 1; or `stopped; <id8> wasn't reviewed` |
+| Applying the note | Raises an `Exception`: the branches are kept (none from Release 4.1) and the note is recorded with `unapplied` (R3-8). Anything else, Ctrl+C included: no note, so a failed try | `its note couldn't be applied` and exit 1; or `stopped; <id8> wasn't reviewed` |
 | A stop or a kill | No note; the start counts towards the day and as one of the session's two tries | `stopped; <id8> wasn't reviewed`; nothing for a kill |
 | One review | Any other `OSError` before the note is recorded: a failed note, and the run goes on (R3-6) | `failed: couldn't run the review: <error>` |
 | Checks of a staged commit | A limit is reached: the item is `blocked` with `too-large`, and `ship` refuses it (R3-20) | `too large to check`; `ship`'s `the checks stopped:` line |
@@ -3523,7 +3524,7 @@ delegation, through Release 3's reviews; the maintainer hasn't approved it line 
   clone of a shallow checkout is shallow too, and a partial-clone checkout that lacks objects is left out, as is a
   sha256 checkout (R3-11).
 - A note that can't be applied isn't reviewed again: its findings stay in `notes.jsonl`, and its branches as quarantine
-  refs outside the item list (R3-8).
+  refs outside the item list (R3-8) until Release 4.1, which keeps none.
 - R3-15 also removes a user's other `GIT_*` settings, such as `GIT_TRACE` or `GIT_SSL_NO_VERIFY`, from `ship`'s
   commands; the same settings in the user's git configuration still apply.
 - `ship`'s own git reads, `show`'s diff, `install.py` and `update-ref` have no time limit (R3-19), and `show` and the

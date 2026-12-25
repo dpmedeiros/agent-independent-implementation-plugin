@@ -45,12 +45,17 @@ remote default branch first.
 - **C3. A branch needs a due fix.** The loop keeps a finding's branch only when a fix is due for the item its `same_as`
   names, checked again under the state lock when the note is applied, and no earlier finding of the note gave that item
   a branch. This joins rule 5 of 6.5; that rule's other conditions stay. Otherwise the finding is recorded without the
-  branch. A first finding's branch is therefore never kept. R1-29's fallback, for a note that can't be applied, keeps a
-  branch only under the same conditions, read from `state.json` without the lock, as it does for R1-53; when that
-  file can't be read, it keeps no branch.
-- **C4. The log names each branch that wasn't kept**: for each branch the run staged that gets no quarantine ref, in
-  the note's applying or in R1-29's fallback, `<branch> of <repo key> wasn't kept (commit <sha>)` in
-  `logs/worker.log`. The commit stays in the user's checkout until git prunes it, so the work can still be recovered.
+  branch. A first finding's branch is therefore never kept. A note that can't be applied keeps no branch: R1-29's
+  fallback goes ([what is removed](#what-is-removed)).
+- **C4. The log names each branch that wasn't kept.** When applying a note ends, also by a failure, the worker writes
+  `<branch> of <repo key> wasn't kept (commit <sha>)` to `logs/worker.log` for each branch the run staged whose commit
+  no quarantine ref holds. The commit stays in the user's checkout until git prunes it, so the work can still be
+  recovered.
+- **C6. A repeat with no target.** When a finding's `target` is null and its `same_as` names an existing item that
+  isn't `done`, in a configured repo, the finding takes that item's repo and joins it. This is the only change to rule
+  4 of 6.5: a non-null `target` in another repo is still refused, and a null `target` still brings no branch. A repo
+  whose clone was left out of the review isn't in `user_repos`, but its items are in `open_items`, so without C6 such
+  a repeat would become a new item with `repo: null`.
 
 C5, and the case R4-A10 below, were retired after the first design review; their numbers stay unused.
 
@@ -61,12 +66,12 @@ case, and with it a note gives an item a change in one place only, which removes
 one fix when a review disobeys: the finding is kept, the log names the commit, and the next session that shows the
 problem gets the fix.
 
-The fallback needs the check too. In 0.5.4 it keeps every branch that passes the rules needing no state, and the next
-load lists each as a `waiting` item prepared outside the item list. Without C3's last sentence, a first finding's
-branch, or one for a dismissed problem, would still become a fix that way whenever applying failed, for example because
-`config.toml` broke during the run, and nothing in O14 or O17 allows that. When `state.json` can't be read, nothing
-says whether a fix is due, so nothing is kept; the item stays due, and the next session that shows the problem
-prepares the fix again.
+R1-29's fallback goes. It turns a failed note's branches into quarantine refs, which the next load lists as `waiting`
+items prepared outside the item list, linked to no item. Even a due fix kept that way leaves its item `open` with only
+its earlier sessions: in the second design review a later session then prepared a second fix, and one `improve ship`
+merged both. Dismissing the item leaves the kept fix ready to ship, against O14. Without the fallback, the note is
+still recorded with `unapplied`, C4 names each commit, the item stays due, and the next session that shows the problem
+gets the fix.
 
 **Which sessions count**
 
@@ -123,12 +128,13 @@ Changes to `loop/prompt.md`, with the exact text:
    and `reasons` first.` goes, because section 2 says it. The `target` bullet becomes:
    > - `target` is the path from `user_repos` of the repo that holds the source file, also when you made no change.
    > Never use a clone path from `repos`. When `same_as` names an item, `target` is the path in `user_repos` whose
-   > directory name is that item's `repo`. It is null only when the source file is in none of these repos.
+   > directory name is that item's `repo`. It is null when no path in `user_repos` fits.
 
    0.5.4's bullet allows a null `target` whenever no change is made. Rule 3 of 6.5 then gives the item `repo: null`, so
    it never enters `open_items`, can't be joined, and its fix never comes; and rule 4 refuses a repeat with a null
-   `target`, since it needs the same repo. The JSON line's `target` field and the `branch` bullet already agree with the
-   new text.
+   `target`, since it needs the same repo. Null stays right when no path fits, for example when the item's repo was left
+   out of the review: C6 then joins the repeat. The JSON line's `target` field and the `branch` bullet already agree
+   with the new text.
 
 **What the loop checks:** the item exists, is in the finding's repo and isn't `done`; the session; the due fix; the
 branch. **What only the review judges:** whether two problems are the same, and whether a cause qualifies for a change.
@@ -146,6 +152,12 @@ or rollback to it is designed. Whether a fix is due is read from `sessions` only
   dismissed item, and no finding becomes a second item that points to the first.
 - The change and check parts of `review.add_item`, and `related` in `loop_state.new_item`.
 - `notes_history` in `runner.review_input`.
+- R1-29's fallback: `review.quarantine_unapplied`, `review.readable_document`, `worker.keep_unapplied_fixes`, and the
+  `except` clause of `worker.apply_review` that calls it; `worker.finish_review` still records the note. The protection
+  that goes is the one R1-29 gave paid work: a fix prepared by a review whose note couldn't be applied. That is
+  acceptable because such a fix is linked to no item, so it can ship twice or after a dismissal, and the item stays due,
+  so the next session that shows the problem prepares the fix again. The loss is one fix, and C4's line names its
+  commit.
 
 R1-53 stays: a branch name that a dismissed item holds is never imported again.
 
@@ -161,8 +173,8 @@ R1-53 stays: a branch name that a dismissed item holds is never imported again.
 
 ### Files
 
-- `loop/state.py`: `fix_due(item, session_id)`; removals. `loop/worker.py`: C1. `loop/review.py`: C2 to C4, the
-  fallback's part of C3 included; removals.
+- `loop/state.py`: `fix_due(item, session_id)`; removals. `loop/worker.py`: C1, C4's line in `apply_review`, before
+  the staging refs are deleted; removals. `loop/review.py`: C2, C3, C6; removals.
   `loop/reconcile.py`, `loop/runner.py`: removals. `loop/listing.py`: the `fix:` line. `loop/cli.py`: the help line.
 - `loop/prompt.md`: the text above.
 - `docs/improvement-loop.md`:
@@ -171,6 +183,8 @@ R1-53 stays: a branch name that a dismissed item holds is never imported again.
     that the second review may still prepare none, and that until Release 7 the only ways to a sooner fix are by hand.
   - `improve dismiss`, and the rows that say to dismiss a finding "when you're done" and the items of a removed repo:
     dismiss a problem only to stop hearing of it, because a repeat is only counted.
+  - "When the note can't be applied" in "What a review does around the session": no fix is kept; the log names each
+    commit.
   - "Discarding a blocked fix": dismissing also ends new fixes for the problem; deleting the ref lets it start again.
   - Ship's step 7 and the troubleshooting row for `cannot ship: the marketplace checkout ...`: with commits of your own
     on the marketplace's `main`, run `git pull --rebase` and push them. `git pull --ff-only` fails there.
@@ -201,7 +215,8 @@ Short names as in [Acceptance for Release 3](improvement-loop-redesign.md#accept
 | R4-A12 | The prompt has the sentences above, describes each input, and doesn't mention `notes_history` | O14, O17 | Change: review units `PromptTests` |
 | R4-A13 | S1's note has a finding with `target` a configured checkout, `same_as` null and no branch: #1 has that repo's key, and S2's input lists #1 in `open_items` with `fix_due` true | O17, C1, 6.5 rule 3 | New: items `CountingTests` |
 | R4-A14 | #1, with a change on branch B, is dismissed; #2 is `open` from S1. S2 names #2 with a new commit on a branch named B: no quarantine ref, #2 `open` with `count` 2 and no change, and C4's line names B | R1-53, C3, C4 | Change: recovery `DismissedNameTests` (its first case) |
-| R4-A15 | #1 is `open` from S1. `config.toml` breaks while S2 is reviewed, so S2's note can't be applied. Its finding naming #1 keeps its branch as a quarantine ref, listed as prepared outside the item list. A first finding's branch, and one naming a dismissed item, get none, and neither does any branch when `state.json` breaks instead; C4's line names each | R1-29, O14, O17, C3, C4 | Change: recovery `FailedApplicationTests` (its cases that keep a fix seed a due item); new cases there |
+| R4-A15 | #1 is `open` from S1. `config.toml` breaks while S2 is reviewed, so S2's note, which names #1 with a branch, can't be applied: it is recorded with `unapplied`, no quarantine or staging ref is left, C4's line names the branch and its commit, and #1 stays `open` with S1 only. S3 then names #1 with a branch: its fix is kept. The same when `published.json` breaks or a session directory can't be read. With the state directory read-only, the save fails after the ref transaction: the fix is listed as prepared outside the item list (the risk below) | R1-29, O17, C3, C4 | Change, in recovery `FailedApplicationTests`, each seeding a due item: `test_given_a_config_that_breaks_during_a_run_when_it_ends_then_the_session_fails_once_and_its_fix_is_kept`, `test_given_published_json_that_breaks_during_a_run_when_it_ends_then_the_session_fails_once` and `test_given_a_session_directory_that_cannot_be_read_when_reviewed_then_its_finding_is_kept_in_one_run` expect no ref and C4's line; `test_given_state_that_cannot_be_saved_when_a_run_ends_then_the_session_fails_once_and_its_fix_is_kept` keeps its result. Goes: recovery `ReusedBranchNameTests.test_given_a_note_that_cannot_be_applied_when_it_names_a_pushed_branch_then_the_branch_is_not_kept`, whose mechanism is removed |
+| R4-A16 | The clone of #1's repo is skipped before S2's review. S2 names #1 with `target` null: #1 has `count` 2, and there is no new item, both when #1 is `open` and when it is dismissed. With `same_as` 1 and `target` another configured checkout, the finding is still a new item | O14, O17, C6 | New: items `UnreadableRepoTests` case |
 
 ### Paid runs
 
@@ -218,7 +233,9 @@ for. The input, note, `state.json` and `worker.log` of each start are kept outsi
 A failed run stops the release: the prompt must change, and more runs need the maintainer's OK. Run 4 can also end
 `note-only` with `same_as` 1 and a cause that ends `; not changed: <reason>`. That shows the counting, but leaves
 unverified that a second session prepares the fix; the maintainer decides on it before the merge, and four starts stay
-the cap. One start per case shows that the behavior can happen, not how often.
+the cap. Any other result not listed under "Passes" is a fail. A start that leaves no valid note shows nothing about
+the prompt, but it still counts as one of the four, and repeating it needs the maintainer's OK within the four. One
+start per case shows that the behavior can happen, not how often.
 
 The two older prompt cases need a new harness since 0.5.0, and running them isn't authorized. `loop-transcript-reading`
 keeps its expected result: how a transcript is read doesn't change. `loop-change-steps` expects a fix from one session,
@@ -229,6 +246,11 @@ which no longer happens, so its README must say that its new harness starts with
 - **A missed match** starts a new item at one session, so the fix may never come. Runs 2 and 4 test matching. With more
   than 50 items, those cut can't be matched.
 - **A wrong match** counts another problem's session, and may bring a fix early.
+- **A failure after the ref transaction.** When applying raises, or the process is killed, after C3's refs are made
+  and before `state.json` is saved, the refs stay, and the next load lists each as a `waiting` item prepared outside
+  the item list, with the harms that made the fallback go. Deleting them in the failure path can't tell that failure
+  from one in writing `status.json` after `state.json` was saved, when the items hold the refs, and a kill runs no
+  code. So it is accepted: the window is one state write.
 - **Dismissing hides repeats.** A user who fixes a finding by hand and dismisses it won't see it come back. The guide
   says so. Clearing such an item another way comes with Release 5, whose pull requests name items.
 
