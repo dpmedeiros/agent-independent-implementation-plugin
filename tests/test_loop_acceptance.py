@@ -6251,12 +6251,13 @@ class PromptContentTests(unittest.TestCase):
                                          "the example prints matches from more than 50 lines")
 
     def test_given_the_prompt_when_read_then_a_change_that_needs_ci_configuration_is_note_only(self):
-        # A89, section 3
-        rules = [unit for unit in text_units(prompt_section(3)) if ".github/" in unit]
-        self.assertTrue(rules, "section 3 has no rule about .github/")
-        recorded = [unit for unit in rules if "note-only" in unit and re.search(r"\broot\b", unit)
-                    and "`; not changed: CI configuration is changed by hand`" in unit]
-        self.assertTrue(recorded, "the .github/ rule doesn't record note-only with the required cause ending")
+        # A89, section 3, in the words of K9 of Release 4.3.
+        files = ("`CI_PATHS`", "`loop/privacy.py`", "`.lfsconfig`", "`.gitattributes`")
+        rules = [unit for unit in text_units(prompt_section(3)) if all(name in unit for name in files)]
+        self.assertTrue(rules, f"section 3 has no rule that names {', '.join(files)}")
+        recorded = [unit for unit in rules if "note-only" in unit
+                    and "`; not changed: CI or git configuration is changed by hand`" in unit]
+        self.assertTrue(recorded, "the rule doesn't record note-only with the required cause ending")
 
     def test_given_the_prompt_when_read_then_every_fix_gets_a_new_branch_from_origin_main(self):
         section = prompt_section(4)

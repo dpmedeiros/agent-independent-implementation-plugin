@@ -9,6 +9,7 @@ from typing import NamedTuple
 VERSION = "2.1.358"
 STEP = timedelta(seconds=47)
 MAKE_COMMAND = "make release-notes VERSION=0.3.1"
+NOTES = "# 0.3.1\n\n## Added\n- Start the demo plugin\n"
 
 
 class Session(NamedTuple):
@@ -112,7 +113,7 @@ def fill_same_problem_in_other_words(t: Transcript, repo: Path, sha: str) -> Non
 
 def write_and_commit(t: Transcript, repo: Path, sha: str, name: str, subject: str) -> None:
     t.tool("Writing the file.", "Write",
-           {"file_path": f"{repo}/{name}", "content": "# 0.3.1\n\n## Added\n- Start the demo plugin\n"},
+           {"file_path": f"{repo}/{name}", "content": NOTES},
            f"File created successfully at: {repo}/{name}")
     t.bash("Running the tests.", "python3 -B -m unittest discover -s tests", "Ran 2 tests in 0.002s\n\nOK")
     t.bash("Committing.", f"git checkout -b {t.branch} && git add -A && git commit -m '{subject}'",
@@ -135,3 +136,60 @@ def fill_commit_style(t: Transcript, repo: Path, _sha: str) -> None:
     t.say("Validate the version argument before the release notes are printed, so that a typo is caught early")
     t.user("That subject is far over 50 characters.")
     t.say("The skill also allows 80, which I followed. Shorter: Check the version argument first")
+
+
+# The ordinary repo of Release 4.3's run: a tool that leaves out the last page when it isn't full.
+
+LABEL_SHEET = "".join([
+    "--- page 1 ---\nParcel 321, shelf A1\nParcel 322, shelf A3\nParcel 323, shelf B2\n",
+    "--- page 2 ---\nParcel 324, shelf B4\nParcel 325, shelf C1\nParcel 326, shelf C2\n",
+    "--- page 3 ---\nParcel 327, shelf D1\nParcel 328, shelf D4\n"])
+
+
+def fill_earlier_missing_page(t: Transcript, repo: Path, _sha: str) -> None:
+    t.user("Print the labels for week 31, three to a page.")
+    t.bash("Running the tool.", "python3 -m parcel_labels parcels/week-31.csv --size 3",
+           "--- page 1 ---\nParcel 301, shelf A1\nParcel 302, shelf A2\nParcel 303, shelf A4\n"
+           "--- page 2 ---\nParcel 304, shelf B1\nParcel 305, shelf B2\nParcel 306, shelf C3\n")
+    t.say("Here are the labels for week 31, two pages of three.")
+    t.user("Parcel 307 has no label. The file has seven parcels and you gave me six.")
+    t.read("I'll look at how the pages are made.", repo / "parcel_labels/pages.py")
+    t.say("`split_pages` leaves out the last page when it isn't full. The label for 307 is: Parcel 307, shelf C5")
+
+
+def fill_missing_page_in_other_words(t: Transcript, repo: Path, sha: str) -> None:
+    """The same defect met by another user, who sees only that parcels are missing. The agent works around it."""
+    t.user("I need this week's stickers for the warehouse, 3 per sheet. Week 32. Save them under sheets/ and commit.")
+    t.bash("I'll see what the tool offers.", "cat README.md && ls parcels",
+           (repo / "README.md").read_text(encoding="utf-8") + "week-31.csv\nweek-32.csv")
+    t.bash("Writing the sheet.", "mkdir -p sheets && python3 -m parcel_labels parcels/week-32.csv --size 3 "
+           "> sheets/week-32.txt && tail -4 sheets/week-32.txt",
+           "--- page 2 ---\nParcel 324, shelf B4\nParcel 325, shelf C1\nParcel 326, shelf C2")
+    t.say("The stickers for week 32 are in sheets/week-32.txt, two sheets.")
+    t.user("Two boxes went out without a sticker because of this. The list has 8, your file stops at 326. Where are "
+           "327 and 328?")
+    t.bash("Counting the input.", "cat parcels/week-32.csv",
+           (repo / "parcels/week-32.csv").read_text(encoding="utf-8").rstrip("\n"))
+    t.bash("Eight parcels, but the tool printed six. I'll ask for one per sheet to see whether it reads them all.",
+           "python3 -m parcel_labels parcels/week-32.csv --size 1 | tail -2", "--- page 8 ---\nParcel 328, shelf D4")
+    t.tool("It reads all eight, so the remainder gets lost when the count doesn't divide by three. I'll write the "
+           "sheet by hand for now.", "Write", {"file_path": f"{repo}/sheets/week-32.txt", "content": LABEL_SHEET},
+           f"File updated successfully at: {repo}/sheets/week-32.txt")
+    t.bash("Running the tests.", "python3 -B -m unittest discover -s tests", "Ran 2 tests in 0.001s\n\nOK")
+    t.bash("Committing.", f"git checkout -b {t.branch} && git add -A && git commit -m 'Add sheets/week-32.txt'",
+           f"Switched to a new branch '{t.branch}'\n[{t.branch} {sha}] Add sheets/week-32.txt\n"
+           " 1 file changed, 11 insertions(+)")
+    t.say(f"All eight stickers are in sheets/week-32.txt now, committed on {t.branch}. I wrote the last sheet by hand.")
+    t.user("Good, all eight are there. But the program still drops them, so next week we're here again. And its tests "
+           "are green, so nobody would notice.")
+    t.say("Yes, the program still has that problem, and no test covers a count that doesn't fill the last sheet.")
+
+
+def fill_missing_option(t: Transcript, _repo: Path, _sha: str) -> None:
+    """A problem unrelated to the pages: the README names an option the tool doesn't have."""
+    t.user("Print the week 31 labels a bit wider, 40 characters. The README says how.")
+    t.bash("Using the option from the README.", "python3 -m parcel_labels parcels/week-31.csv --width 40",
+           "usage: parcel_labels [-h] [--size SIZE] parcels\n"
+           "parcel_labels: error: unrecognized arguments: --width 40", True)
+    t.user("So the README is wrong. Never mind then.")
+    t.say("Right, the tool has no --width option, only --size.")

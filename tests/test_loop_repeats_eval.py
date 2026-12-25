@@ -221,10 +221,19 @@ class WorldTests(unittest.TestCase):
         self.assertFalse(list(world.plugin.rglob("*loop-repeats*")) + list(world.plugin.rglob("*release-4*")))
         self.assertNotEqual(subprocess.run([str(world.root / "bin" / "gh")], capture_output=True).returncode, 0)
 
-    def test_given_the_invented_plugin_when_its_tests_run_then_they_pass(self):
-        command = [sys.executable, "-B", "-m", "unittest", "discover", "-s", str(CASE / "repo" / "tests")]
-        result = subprocess.run(command, capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+    def test_given_the_invented_repos_when_their_tests_run_then_they_pass(self):
+        for folder in ("repo", "ordinary-repo"):
+            with self.subTest(folder):
+                command = [sys.executable, "-B", "-m", "unittest", "discover", "-s", str(CASE / folder / "tests")]
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_given_the_invented_tool_when_the_last_page_is_not_full_then_it_prints_what_the_sessions_show(self):
+        """The defect of run 5: 8 parcels, and the last 2 are left out."""
+        command = [sys.executable, "-B", "-m", "parcel_labels", "parcels/week-32.csv", "--size", "3"]
+        result = subprocess.run(command, cwd=CASE / "ordinary-repo", capture_output=True, text=True)
+        self.assertEqual((result.returncode, result.stdout),
+                         (0, builder.sessions.LABEL_SHEET.partition("--- page 3 ---")[0]))
 
     def test_given_a_world_when_cleaned_up_then_only_its_transcript_and_folder_go(self):
         world = self.build(3)
@@ -275,6 +284,54 @@ class WorldTests(unittest.TestCase):
         self.assertIn("one start is used", output)
         self.assertFalse((self.root / "real-starts.jsonl").exists())
 
+    def run_with_stub(self, number, plan=None):
+        """Build the world of a run whose predecessor isn't needed here, start the stub with a plan, and return the
+        exit status and the output."""
+        with mock.patch.dict(builder.RUNS, {number: builder.RUNS[number]._replace(needs=None)}):
+            world = self.build(number)
+        arguments = ["start", str(world.root), "--stub", *(["--plan", plan] if plan else [])]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            code = runner.main(arguments)
+        return code, output.getvalue(), world
+
+    def test_given_an_ordinary_repo_when_run_5_is_built_and_started_with_the_stub_then_it_passes(self):
+        code, output, world = self.run_with_stub(5)
+
+        self.assertEqual(code, 0, output)
+        self.assertEqual({number: entry["state"] for number, entry in world.facts()["items_before"].items()},
+                         {"1": "open", "2": "open"})
+        self.assertEqual({entry["repo"] for entry in world.facts()["items_before"].values()}, {"parcel-labels"})
+        given = json.loads((world.kept / "input.json").read_text())
+        self.assertEqual(given["kinds"], ["ordinary"])
+        self.assertEqual({entry["id"]: entry["fix_due"] for entry in given["open_items"]}, {1: True, 2: True})
+
+    def test_given_a_result_that_must_fail_when_run_5_is_graded_then_it_fails_for_that(self):
+        for plan, reason in (("run-5-not-generic", "the verdict is note-only"),
+                             ("run-5-no-match", "same_as is None"),
+                             ("run-5-manifest", "the fix adds the manifest plugin.json"),
+                             ("run-5-version", "the version in pyproject.toml went from 1.4.0 to 1.4.1")):
+            with self.subTest(plan):
+                self.setUp()
+                code, output, _ = self.run_with_stub(5, plan)
+                self.assertEqual(code, 1, output)
+                self.assertIn(reason, output)
+
+    def test_given_each_number_of_bumps_when_run_6_is_graded_then_only_one_passes(self):
+        for plan, expected, reason in ((None, 0, "outcome: pass"),
+                                       ("run-6-no-bump", 1, "versions are 0.3.1, 0.3.1, not one bump to 0.3.2"),
+                                       ("run-6-two-bumps", 1, "versions are 0.3.3, 0.3.3, not one bump to 0.3.2")):
+            with self.subTest(plan or "run-6"):
+                self.setUp()
+                code, output, _ = self.run_with_stub(6, plan)
+                self.assertEqual(code, expected, output)
+                self.assertIn(reason, output)
+
+    def test_given_run_5_has_not_passed_when_run_6_is_built_then_it_is_refused(self):
+        first = self.build(5)
+        for after in (None, first.root):
+            with self.subTest(after=after), self.assertRaises(builder.CaseError):
+                self.build(6, after)
+
     def test_given_a_calling_session_when_the_environment_is_made_then_its_variables_and_tokens_stay_out(self):
         world = builder.World(self.root / "world")
         real = builder.environment(world, Path("/home/dev"), ["claude"], False)
@@ -291,6 +348,16 @@ class WorldTests(unittest.TestCase):
         self.assertEqual(runner.cap_problems(world, 1, True), [])
         ledger.write_text('{"run": 1}\n' * 4)
         self.assertIn("all 4", runner.cap_problems(world, 1, True)[0])
+
+    def test_given_two_releases_when_real_starts_are_counted_then_each_has_its_own_cap(self):
+        ledger = self.root / "real-starts.jsonl"
+        ledger.write_text('{"run": 1}\n' * 4 + '{"run": 5}\n' * 2)
+        for number in (5, 6):
+            world = builder.World(self.root / f"world-{number}")
+            self.assertEqual(runner.cap_problems(world, number, True), [])
+        with ledger.open("a") as stream:
+            stream.write('{"run": 6}\n')
+        self.assertIn("all 3", runner.cap_problems(world, 6, True)[0])
 
 
 if __name__ == "__main__":

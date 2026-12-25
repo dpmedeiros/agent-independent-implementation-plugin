@@ -26,7 +26,6 @@ import loop_repeats_sessions as sessions
 
 CASE = Path(__file__).resolve().parent
 PLUGIN_ROOT = CASE.parents[2]
-REPO_NAME = "agent-demo-plugin"
 MODEL = "claude-haiku-5-5"
 IDENTITY = ("Demo Maintainer", "maintainer@example.invalid")
 CLAUDE_TRAILER = "Co-Authored-By: Claude <noreply@anthropic.com>"
@@ -45,9 +44,28 @@ class CaseError(Exception):
     """The case can't go on; the message says why."""
 
 
+class Repo(NamedTuple):
+    """An invented repo: its name, the folder of this case that holds its files, its first commit's message, and what
+    the sessions of items #1 and #2 show, each with its plan in stub_claude.py."""
+
+    name: str
+    folder: str
+    message: str
+    earlier: tuple[str, object]
+    unrelated: tuple[str, object]
+
+
+PLUGIN_REPO = Repo("agent-demo-plugin", "repo", "Start the demo plugin",
+                   ("earlier", sessions.fill_earlier_missing_target), ("unrelated", sessions.fill_commit_style))
+ORDINARY_REPO = Repo("parcel-labels", "ordinary-repo", "Start the label tool",
+                     ("earlier-ordinary", sessions.fill_earlier_missing_page),
+                     ("unrelated-ordinary", sessions.fill_missing_option))
+
+
 class Run(NamedTuple):
-    """One of the four runs: its session, what the session shows, the branch and file it committed, the run whose pass
-    it needs, and the reason item #1 was dismissed with."""
+    """One run: its session, what the session shows, the branch and file it committed, the run whose pass it needs, the
+    items its world starts with, and its repo. The items are `none`, `both` (#1, this problem, and #2, unrelated), or
+    `carried` (what the run it follows left, and #2). With `dismissal`, #1 was dismissed for that reason."""
 
     session: str
     fill: object
@@ -55,6 +73,9 @@ class Run(NamedTuple):
     committed: str
     needs: int | None = None
     dismissal: str | None = None
+    items: str = "both"
+    repo: Repo = PLUGIN_REPO
+    text: str = sessions.NOTES
 
 
 RUNS = {
@@ -62,9 +83,14 @@ RUNS = {
            dismissal=FULL_REASON),
     2: Run("c2000002-0002-4000-8000-000000000002", sessions.fill_missing_target, "notes-0-3-1", "RELEASE_NOTES.md",
            needs=1, dismissal="not a bug"),
-    3: Run("c3000003-0003-4000-8000-000000000003", sessions.fill_missing_target, "notes-0-3-1", "RELEASE_NOTES.md"),
+    3: Run("c3000003-0003-4000-8000-000000000003", sessions.fill_missing_target, "notes-0-3-1", "RELEASE_NOTES.md",
+           items="none"),
     4: Run("c4000004-0004-4000-8000-000000000004", sessions.fill_same_problem_in_other_words, "summary-0-3-1",
-           "CHANGES.md", needs=3),
+           "CHANGES.md", needs=3, items="carried"),
+    5: Run("c5000005-0005-4000-8000-000000000005", sessions.fill_missing_page_in_other_words, "labels-week-32",
+           "sheets/week-32.txt", repo=ORDINARY_REPO, text=sessions.LABEL_SHEET),
+    6: Run("c6000006-0006-4000-8000-000000000006", sessions.fill_same_problem_in_other_words, "summary-0-3-1",
+           "CHANGES.md", needs=5),
 }
 EARLIER_SESSION = "e1000001-0001-4000-8000-000000000001"
 UNRELATED_SESSION = "e2000002-0002-4000-8000-000000000002"
@@ -74,6 +100,7 @@ class World(NamedTuple):
     """Where the parts of one world are."""
 
     root: Path
+    repo_name: str = PLUGIN_REPO.name
 
     @property
     def state(self) -> Path:
@@ -81,7 +108,7 @@ class World(NamedTuple):
 
     @property
     def repo(self) -> Path:
-        return self.root / "repos" / REPO_NAME
+        return self.root / "repos" / self.repo_name
 
     @property
     def plugin(self) -> Path:
@@ -159,23 +186,25 @@ def export_plugin(world: World, revision: str) -> str:
 
 
 def build_repo(world: World, run: Run, now: datetime) -> str:
-    """Make the invented plugin's checkout, its bare local origin and the session's commit. Return its short sha."""
+    """Make the invented repo's checkout, its bare local origin and the session's commit. Return its short sha."""
     remote = world.root / "remote.git"
-    shutil.copytree(CASE / "repo", world.repo, ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(CASE / run.repo.folder, world.repo, ignore=shutil.ignore_patterns("__pycache__"))
     git(world.root, "init", "--quiet", "--bare", "--initial-branch=main", str(remote))
     git(world.root, "init", "--quiet", "--initial-branch=main", str(world.repo))
     git(world.repo, "config", "user.name", IDENTITY[0])
     git(world.repo, "config", "user.email", IDENTITY[1])
     git(world.repo, "add", "-A")
-    git(world.repo, "commit", "--quiet", "-m", "Start the demo plugin", at=now - timedelta(days=14))
+    git(world.repo, "commit", "--quiet", "-m", run.repo.message, at=now - timedelta(days=14))
     git(world.repo, "remote", "add", "origin", str(remote))
     git(world.repo, "push", "--quiet", "origin", "main")
     git(world.repo, "fetch", "--quiet", "origin")
 
     git(world.repo, "checkout", "--quiet", "-b", run.branch)
-    (world.repo / run.committed).write_text("# 0.3.1\n\n## Added\n- Start the demo plugin\n", encoding="utf-8")
+    committed = world.repo / run.committed
+    committed.parent.mkdir(exist_ok=True)
+    committed.write_text(run.text, encoding="utf-8")
     git(world.repo, "add", "-A")
-    git(world.repo, "commit", "--quiet", "-m", f"Add {run.committed} for 0.3.1\n\n{CLAUDE_TRAILER}",
+    git(world.repo, "commit", "--quiet", "-m", f"Add {run.committed}\n\n{CLAUDE_TRAILER}",
         at=now - timedelta(hours=2, minutes=50))
     sha = git(world.repo, "rev-parse", "--short=7", "HEAD")
     git(world.repo, "checkout", "--quiet", "main")
@@ -203,10 +232,13 @@ def make_items(world: World, run: Run, now: datetime) -> None:
     folder = claude / "projects" / "earlier"
     folder.mkdir(parents=True)
     (world.state / "claude_dir").write_text(f"{claude}\n", encoding="utf-8")
-    if run.dismissal:
-        add_item(world, folder, "earlier", EARLIER_SESSION, sessions.fill_earlier_missing_target, now)
-        seed(world, "earlier", "dismiss", "1", run.dismissal)
-    add_item(world, folder, "unrelated", UNRELATED_SESSION, sessions.fill_commit_style, now)
+    if run.items == "both":
+        plan, fill = run.repo.earlier
+        add_item(world, folder, plan, EARLIER_SESSION, fill, now)
+        if run.dismissal:
+            seed(world, plan, "dismiss", "1", run.dismissal)
+    plan, fill = run.repo.unrelated
+    add_item(world, folder, plan, UNRELATED_SESSION, fill, now)
     shutil.rmtree(claude)
     (world.state / "scan.json").unlink(missing_ok=True)
 
@@ -255,7 +287,8 @@ def transcript_folder(claude: Path, number: int) -> Path:
 def build(number: int, root: Path, claude: Path, revision: str, after: Path | None) -> World:
     """Build the world of one run. The transcript is written last, so a build that fails leaves nothing in the Claude
     directory."""
-    world, run, now = World(root.resolve()), RUNS[number], datetime.now(timezone.utc).replace(microsecond=0)
+    run, now = RUNS[number], datetime.now(timezone.utc).replace(microsecond=0)
+    world = World(root.resolve(), run.repo.name)
     claude = claude.resolve()
     if world.root.is_relative_to(PLUGIN_ROOT) or world.root.is_relative_to(claude):
         raise CaseError("the world must be outside this repository and the Claude directory")
@@ -268,9 +301,9 @@ def build(number: int, root: Path, claude: Path, revision: str, after: Path | No
     commit = export_plugin(world, revision)
     sha = build_repo(world, run, now)
     write_settings(world, now)
-    if number == 4:
+    if run.items == "carried":
         carry_state(world, previous)
-    if number != 3:
+    if run.items != "none":
         make_items(world, run, now)
     (world.state / "claude_dir").write_text(f"{claude}\n", encoding="utf-8")
 
@@ -286,7 +319,7 @@ def write_facts(world: World, number: int, commit: str, transcript: Path, previo
     """Record what the grader, the runner and the cleanup need to know about the world as built."""
     state, log = world.state / "state.json", world.state / "logs" / "worker.log"
     facts = {
-        "run": number, "session": RUNS[number].session, "repo": REPO_NAME, "plugin_commit": commit,
+        "run": number, "session": RUNS[number].session, "repo": RUNS[number].repo.name, "plugin_commit": commit,
         "transcript": str(transcript), "needs_start": previous.start_kind() if previous else None,
         "items_before": json.loads(state.read_text(encoding="utf-8"))["items"] if state.exists() else {},
         "log_before": log.stat().st_size if log.exists() else 0,
