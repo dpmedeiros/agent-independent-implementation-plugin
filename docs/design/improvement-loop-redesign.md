@@ -54,8 +54,8 @@ with any git remote](improvement-loop-release-4.md#release-42-improve-ship-with-
 [16.3](#163-open-questions-of-revision-11) lists its questions. On 2026-12-25 (UTC) the maintainer answered most of
 them, and [16.3](#163-open-questions-of-revision-11) records the answers. The same day, Release 4 moved to [its own
 file](improvement-loop-release-4.md), which holds the design of Release 4.1 and the text revision 11 added; R4-1's
-text there is replaced by that design. The sections here that Release 4.1 makes false are corrected. Nothing in
-Release 4 is built yet.
+text there is replaced by that design. The sections here that Release 4.1 makes false are corrected. Release 4.1
+is built in version 0.6.0; 4.2 and 4.3 aren't built yet.
 
 This file is `docs/design/improvement-loop-redesign.md` in the `independent-implementation` plugin repository.
 Relative links in it start from `docs/design/`. It is written for a new session that has this repository and

@@ -154,9 +154,11 @@ def named_branches(note: dict, repos: list[Repo]) -> dict[str, list[str]]:
     return wanted
 
 
-def stage_branches(state: Path, pairs: list[tuple[Repo, Path]], run_id: str, note: dict) -> dict[str, dict[str, str]]:
-    """Fetch the branches the note names from each clone into the run's staging refs, and nothing else. Return
-    {repo key: {suffix: sha}}. The agent controls every other branch, and its name, so none is fetched (R1-45).
+def stage_branches(state: Path, pairs: list[tuple[Repo, Path]], run_id: str, note: dict,
+                   staged: dict[str, dict[str, str]]) -> None:
+    """Fetch the branches the note names from each clone into the run's staging refs, and nothing else. The agent
+    controls every other branch, and its name, so none is fetched (R1-45). Each branch is recorded in `staged`,
+    {repo key: {suffix: sha}}, the moment it is staged, so the caller knows what was staged however this ends.
 
     A clone that can't be read in time fails its repo's import (R1-60): the other repos are still imported, and then
     ImportTimedOut is raised, so the worker handles the note as one it couldn't apply.
@@ -165,25 +167,21 @@ def stage_branches(state: Path, pairs: list[tuple[Repo, Path]], run_id: str, not
     timed_out = []
     for repo, clone in pairs:
         try:
-            import_branches(state, repo, clone, run_id, wanted.get(repo.key, []))
+            import_branches(state, repo, clone, run_id, wanted.get(repo.key, []), staged.setdefault(repo.key, {}))
         except refs.ImportTimedOut as error:
             common.log_line(state, f"could not import into {repo.path}: {error}")
             timed_out.append(repo.key)
     if timed_out:
         raise refs.ImportTimedOut(f"the clones of {', '.join(timed_out)} could not be read in time")
-    return staged_branches([repo for repo, _clone in pairs], run_id)
 
 
-def import_branches(state: Path, repo: Repo, clone: Path, run_id: str, branches: list[str]) -> None:
+def import_branches(state: Path, repo: Repo, clone: Path, run_id: str, branches: list[str],
+                    staged: dict[str, str]) -> None:
     for branch in branches:
-        problem = refs.stage(repo.path, clone, run_id, repo.key, branch.removeprefix(common.LOOP_BRANCH_PREFIX))
+        suffix = branch.removeprefix(common.LOOP_BRANCH_PREFIX)
+        problem = refs.stage(repo.path, clone, run_id, repo.key, suffix, staged)
         if problem:
             common.log_line(state, f"could not import {branch} into {repo.path}: {problem}")
-
-
-def staged_branches(repos: list[Repo], run_id: str) -> dict[str, dict[str, str]]:
-    """Return {repo key: {suffix: sha}} for what the run has staged so far."""
-    return {repo.key: refs.staged(repo.path, run_id, repo.key) for repo in repos}
 
 
 def delete_staging(repos: list[Repo], run_id: str) -> None:
@@ -387,14 +385,14 @@ def apply_note(state_dir: Path, note: dict, session: SessionInfo, staged: dict[s
         return apply_resolved(loaded, resolved, session, inspected, tests, imported)
 
 
-def unkept_branches(repos: list[Repo], run_id: str) -> list[tuple[str, str, str]]:
-    """Return (branch, repo key, commit) for each branch that wasn't kept: the run staged it and no quarantine ref of
-    its repo holds its commit. They are read from the staging refs, so a note that raised is covered too. A listing git
-    can't give is read as holding nothing: a line that turns out needless costs less than a commit nobody is told of."""
+def unkept_branches(repos: list[Repo], staged: dict[str, dict[str, str]]) -> list[tuple[str, str, str]]:
+    """Return (branch, repo key, commit) for each branch that wasn't kept: the run staged it, as `staged` records, and
+    no quarantine ref of its repo holds its commit. A listing git can't give is read as holding nothing: a line that
+    turns out needless costs less than a commit nobody is told of."""
     found = []
     for repo in repos:
         held = set((refs.listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/") or {}).values())
-        for suffix, sha in sorted(refs.staged(repo.path, run_id, repo.key).items()):
+        for suffix, sha in sorted(staged.get(repo.key, {}).items()):
             if sha not in held:
                 found.append((f"{common.LOOP_BRANCH_PREFIX}{suffix}", repo.key, sha))
     return found

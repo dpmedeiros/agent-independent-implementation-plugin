@@ -6,6 +6,7 @@ choice in section 14 of docs/design/improvement-loop-redesign.md; C and R4-A num
 Release 4.1 in docs/design/improvement-loop-release-4.md.
 """
 
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -81,6 +82,11 @@ class RecoveryTestCase(ReviewTestCase):
         lock = self.repo / ".git" / f"{self.ref(branch)}.lock"
         lock.touch()
         return lock
+
+    def assertStaged(self, branch, name=PLUGIN):
+        """Wait until the running review has staged this commit of its agent in the checkout."""
+        self.assertTrue(wait_until(lambda: self.committed(branch) in fixtures.refs_under(
+            self.sandbox, name, fixtures.INCOMING).values(), 20), f"the review never staged {branch}")
 
     def make_unreachable(self, path):
         """Take every permission from a directory. Return the environment in which pathlib raises for it."""
@@ -218,6 +224,32 @@ class FailedApplicationTests(RecoveryTestCase):
 
         # Then
         self.assertFailedOnceAndFixStaysDue()
+
+    def test_given_a_checkout_that_goes_away_after_the_branch_was_staged_when_applied_then_the_log_names_the_commit(self):
+        """C4: the user finds the commit there once the checkout is back."""
+        # Given a review that staged its branch and can't apply its note before it gets the state lock.
+        review, release = self.start_gated_review(S1, self.fix(), [commit(BRANCH)])
+        away = self.repo.with_name("away")
+        with open(self.sandbox.state / "state.lock", "a", encoding="utf-8") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            release()
+            self.assertStaged(BRANCH)
+
+            # When
+            self.repo.rename(away)
+            self.assertIsNone(review.poll(), "the review ended without the state lock")
+        try:
+            result = self.finish(review)
+        finally:
+            away.rename(self.repo)
+
+        # Then
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(self.quarantined(), {})
+        self.assertItem(self.item(1), state="open", change=None)
+        self.assertSessions(1, EARLIER_SESSION, S1)
+        self.assertTrue(fixtures.has_commit(self.sandbox, self.repo, self.committed(BRANCH)))
+        self.assertNotKept((BRANCH, PLUGIN, self.committed(BRANCH)))
 
     def test_given_a_repo_removed_from_the_config_during_a_run_when_it_ends_then_its_fix_is_not_kept(self):
         """C4: the run staged the branch, and the note applies without the repo."""
@@ -835,6 +867,43 @@ class BlockedImportTests(RecoveryTestCase):
         self.assertEqual(self.items(), before)
         self.assertNotKept((staged, OTHER_PLUGIN, self.committed(staged)))
         self.assertTrue(fixtures.has_commit(self.sandbox, other, self.committed(staged)))
+
+    def test_given_a_staged_checkout_that_goes_away_when_another_clone_never_ends_then_the_log_names_its_commit(self):
+        """C4: applying the note fails, and the checkout that has the commit can't be read either."""
+        # Given a review that has staged the plugin's branch and waits for the other clone.
+        other = self.add_other_plugin()
+        self.status()
+        self.seed()
+        self.seed(OTHER_PLUGIN)
+        before, hung = self.items(), loop_branch(OTHER_PLUGIN)
+        self.addCleanup(self.stop_git)
+        review, release = self.start_gated_review(
+            S1, self.changed(self.repeat(1, BRANCH), self.repeat(2, hung, target=str(other))),
+            [commit(BRANCH, repo=PLUGIN), commit(hung, repo=OTHER_PLUGIN)], IMPROVEMENT_LOOP_IMPORT_TIMEOUT="5")
+        clone = next(Path(path) for path in self.sandbox.claude_runs()[0]["clones"] if Path(path).name == OTHER_PLUGIN)
+        (clone / ".git" / "HEAD").unlink()
+        os.mkfifo(clone / ".git" / "HEAD")
+        release()
+        self.assertStaged(BRANCH)
+        away = self.repo.with_name("away")
+
+        # When
+        self.repo.rename(away)
+        try:
+            self.assertIsNone(review.poll(), "the review ended before the checkout went away")
+            result = self.finish(review)
+        finally:
+            away.rename(self.repo)
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        for name in (PLUGIN, OTHER_PLUGIN):
+            self.assertEqual(self.quarantined(name), {})
+        self.status()
+        self.assertEqual(self.items(), before)
+        self.assertTrue(fixtures.has_commit(self.sandbox, self.repo, self.committed(BRANCH)))
+        self.assertNotKept((BRANCH, PLUGIN, self.committed(BRANCH)))
 
     def test_given_a_head_file_that_never_ends_when_reviewed_then_the_import_gives_up(self):
         self.assertImportGivesUp("HEAD")

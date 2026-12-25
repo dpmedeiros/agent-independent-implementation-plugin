@@ -473,20 +473,21 @@ def apply_review(state: Path, note: dict, workspace: Workspace, session: review.
     created or joined. However this ends, it logs each branch that wasn't kept and then deletes the staging refs. A note
     that can't be applied keeps no branch."""
     pairs = list(zip(workspace.user_repos, workspace.clones))
+    staged: dict[str, dict[str, str]] = {}
     try:
-        staged = review.stage_branches(state, pairs, run_id, note)
+        review.stage_branches(state, pairs, run_id, note, staged)
         return review.apply_note(state, note, session, staged)
     finally:
-        log_unkept_branches(state, workspace.user_repos, run_id)
+        log_unkept_branches(state, workspace.user_repos, staged)
         review.delete_staging(workspace.user_repos, run_id)
 
 
-def log_unkept_branches(state: Path, repos: list[Repo], run_id: str) -> None:
+def log_unkept_branches(state: Path, repos: list[Repo], staged: dict[str, dict[str, str]]) -> None:
     """Name in logs/worker.log each branch that wasn't kept; its commit stays in the user's checkout until git prunes
     it. A log that can't be written is all there is to lose: it must not keep the staging refs, nor fail a note that
     was applied."""
     try:
-        for branch, key, sha in review.unkept_branches(repos, run_id):
+        for branch, key, sha in review.unkept_branches(repos, staged):
             log_line(state, f"{branch} of {key} wasn't kept (commit {sha})")
     except OSError:
         pass

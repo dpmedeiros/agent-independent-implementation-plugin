@@ -453,11 +453,16 @@ class StagingCommandTests(unittest.TestCase):
                               text=True, timeout=30).stdout.strip()
 
     def stage(self, *rules, **environment):
-        """Stage the clone's branch with the stub git, which follows these rules, and return what `refs.stage` does."""
+        """Stage the clone's branch with the stub git, which follows these rules, and return what `refs.stage` does.
+        The dict it is given must match the staging ref."""
         self.log = install_stub_git(self.bin, self.root, *rules)
         self.log.unlink(missing_ok=True)
         with mock.patch.dict(os.environ, {"PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", **environment}):
-            return load("refs").stage(self.user, self.clone, "run1", "widget", "widget-1")
+            staged = {}
+            problem = load("refs").stage(self.user, self.clone, "run1", "widget", "widget-1", staged)
+        tip = self.staged_tip()
+        self.assertEqual(staged, {"widget-1": tip} if tip else {})
+        return problem
 
     def calls(self):
         """The calls the stub logged, in order."""
