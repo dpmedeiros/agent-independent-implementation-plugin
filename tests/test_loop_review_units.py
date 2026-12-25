@@ -358,11 +358,13 @@ class HardeningTests(unittest.TestCase):
         self.assertEqual(len(events), 28)
         self.assertEqual(set(events), self.EVENTS)
 
-    def test_given_the_hardening_when_read_then_it_turns_off_the_hooks_folder_fsmonitor_and_each_event(self):
+    def test_given_the_hardening_when_read_then_it_turns_off_hooks_fsmonitor_and_bundle_downloads(self):
         events = needed(self, "common", "HOOK_EVENTS")
-        settings = ["core.hooksPath=/dev/null", "core.fsmonitor=false",
+        settings = ["core.hooksPath=/dev/null", "core.fsmonitor=false", "fetch.bundleURI=",
                     *(f"hook.{event}.enabled=false" for event in events)]
-        self.assertEqual(list(load("common").HARDENING), [word for each in settings for word in ("-c", each)])
+        words = list(load("common").HARDENING)
+        self.assertEqual(words[::2], ["-c"] * len(settings))
+        self.assertCountEqual(words[1::2], settings)
 
     def test_given_each_way_the_loop_runs_git_when_called_then_the_hardening_comes_before_the_command(self):
         # Given

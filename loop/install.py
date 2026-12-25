@@ -127,13 +127,9 @@ def gh_authenticated() -> bool:
     return result.returncode == 0
 
 
-def is_checkout(path: Path) -> bool:
-    return (path / ".git").exists()
-
-
 def origin_repo(path: Path) -> str | None:
     """Return the normalized github.com origin of a checkout, or None."""
-    url = common.git_output(path, "remote", "get-url", "origin") if is_checkout(path) else None
+    url = common.git_output(path, "remote", "get-url", "origin") if common.is_checkout(path) else None
     return common.normalize_repo_url(url) if url else None
 
 
@@ -158,7 +154,7 @@ def discover(search: Path) -> dict:
     if not search.is_dir():
         raise InstallError(f"search directory does not exist: {search}")
     candidates = [search, *sorted(child for child in search.iterdir() if child.is_dir())]
-    checkouts = [path.resolve() for path in candidates if is_checkout(path)]
+    checkouts = [path.resolve() for path in candidates if common.is_checkout(path)]
     marketplace = next((path for path in checkouts if (path / MARKETPLACE_FILE).is_file()), None)
     listed = marketplace_repos(marketplace) if marketplace else set()
     repos = [path for path in checkouts if path != marketplace and origin_repo(path) in listed]

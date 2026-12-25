@@ -259,10 +259,10 @@ def write_published_entry(sandbox, repo, branch, sha, pending=False):
 
 
 def publish_branch(sandbox, repo, branch, record=True, pending=False):
-    """Do what an earlier ship did: create the branch from its quarantine ref, push it, record it."""
-    git(sandbox, repo, "update-ref", f"refs/heads/{branch}", quarantine_ref(repo.name, branch))
-    git(sandbox, repo, "push", "-q", "-u", "origin", branch)
-    sha = git(sandbox, repo, "rev-parse", branch)
+    """Do what an earlier ship did: push the quarantined commit to the branch by its id and record it. That leaves no
+    local branch in the user repo."""
+    sha = quarantine_sha(sandbox, repo.name, branch)
+    git(sandbox, repo, "push", "-q", "origin", f"{sha}:refs/heads/{branch}")
     if record:
         write_published_entry(sandbox, repo, branch, sha, pending)
     return sha

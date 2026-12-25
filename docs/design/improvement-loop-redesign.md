@@ -50,8 +50,10 @@ Revision 11 is a proposal, not an approval. After Release 3 merged as 0.5.0 (0a4
 [Release 4](#release-4-any-repo) [R4-1](#r4-1-a-finding-that-repeats-a-dismissed-item), the fix for a known issue of
 0.5.0 whose outcome awaits the maintainer, and the maintainer's follow-up of 2026-12-24,
 [`improve ship` with any git remote](#follow-up-improve-ship-with-any-git-remote). It also proposes
-[splitting Release 4](#splitting-release-4) in three. [16.3](#163-open-questions-of-revision-11) lists the questions
-it leaves open.
+[splitting Release 4](#splitting-release-4) in three. [16.3](#163-open-questions-of-revision-11) lists its questions.
+On 2026-12-25 (UTC) the maintainer answered most of them, and [16.3](#163-open-questions-of-revision-11) records the
+answers. Where the Release 4 text below disagrees with an answer, the answer holds; each release's own design applies it.
+Nothing in Release 4 is built yet.
 
 This file is `docs/design/improvement-loop-redesign.md` in the `independent-implementation` plugin repository.
 Relative links in it start from `docs/design/`. It is written for a new session that has this repository and
@@ -1252,8 +1254,7 @@ table of the changes that merge by themselves instead of repeating it (O9).
 **Decision.** One helper, `common.github_git(repo, *arguments)`, makes every network git call the loop makes from
 Release 5 (Release 3 makes none, and Release 4 adds the clones), from a terminal or from the
 timer: fetch, `ls-remote`, push and push `--delete`. A pull is a `github_git` fetch followed by `git merge --ff-only`
-under the user's normal configuration, for the marketplace checkout as for a folder update
-([8.1](#81-repo-kinds-and-delivery-kinds)).
+under the user's normal configuration, for a folder update alone ([8.1](#81-repo-kinds-and-delivery-kinds)).
 
 - It names `https://github.com/<owner>/<name>.git` (from the normalized origin, `common.normalize_repo_url`) instead
   of `origin`, and fetches give explicit refspecs that write `refs/remotes/origin/*`.
@@ -1323,7 +1324,7 @@ network call:
    never `--admin`. The explicit subject and body put the trailer in the squash commit whatever the repo's default
    message is; `--match-head-commit` refuses if the branch moved since the push.
 6. After a merge: record `merged` and the merge commit on the item, then delete the remote branch (deferred while a
-   hold applies) and the local refs, and continue to [8.8](#88-after-the-merge-pin-and-upgrade) for plugin repos.
+   hold applies) and the quarantine ref, and continue to [8.8](#88-after-the-merge-pin-and-upgrade) for plugin repos.
 
 A revised fix whose pull request is already open goes through the same steps after its new approval and replaces
 the branch on GitHub with `--force-with-lease=<branch>:<pushed_sha>` (`pushed_sha` is in its `published.json`
@@ -1601,10 +1602,12 @@ running plugin's own files.
    `required_signatures`, `required_deployments`, `update`, or their classic equivalents and push restrictions. Blocking
    force pushes or deletions doesn't stop a plain push; an unreadable answer counts as protected. If protected, the item
    stays `merged` with `marketplace-protected` and `improve show` prints how to pin through a pull request. Otherwise
-   0.2.81's `ship_to_marketplace` runs (preflight, the fast-forward of [8.3](#83-git-and-network), point entries at the
-   merge commit, never backwards, commit with `Improvement-Loop: pin`, push). A push whose output reports a bypassed
-   rule marks the branch protected from then on. A failed preflight leaves `marketplace-not-updated`, retried each run.
-2. **Refresh.** `claude plugin marketplace update <market>`.
+   `ship_to_marketplace` runs as in [0.5.4](#054-ship-keeps-the-users-work) (preflight, fetch, point entries at
+   the merge commit, never backwards, commit on `origin/main` with `Improvement-Loop: pin`, push). A push whose output
+   reports a bypassed rule marks the branch protected from then on. A failed preflight leaves
+   `marketplace-not-updated`, retried each run.
+2. **Refresh.** `claude plugin marketplace update <market>`. When Claude loads the marketplace from the checkout's own
+   folder instead of GitHub, this step waits until the user has pulled the pin there, and `improve` says so.
 3. **Upgrade.** `claude plugin update <plugin>@<market>`. Its help says a restart is required to apply. When the
    plugin is `independent-implementation` itself, `improve` then rewrites `plugin_root` from that plugin's
    `installPath` in `claude plugin list --json`, so the timer runs the new version.
@@ -2199,7 +2202,9 @@ The fifth review led to these:
   passes, the whole process group is killed and the import counts as failed for that repo.
 - **R1-61. Ship runs nothing but its own file removal on the test directories after the tests.** The sandbox command
   takes R1-54's resolved paths as given and resolves nothing again. Ship removes the run directory without following
-  links and prunes the worktree entry, and doesn't call `git worktree remove`.
+  links and then drops the worktree's entry, and runs no git on a path that still exists there. Before 0.5.4 it pruned
+  every entry whose folder was missing; now it names only its own (S-3 in
+  [0.5.4](#054-ship-keeps-the-users-work)).
 - **R1-62. The privacy scan reads what is published, not only how git prints it**: each commit's raw bytes, and each
   changed path unquoted, beside the diff and the log. A commit with a header the loop doesn't expect, a declared
   encoding or a NUL in its message is blocked as unreadable.
@@ -2214,8 +2219,8 @@ The sixth review led to these:
 - **R1-66. One failed session never holds up the queue.** Whatever goes wrong while a session is processed, it moves to
   `queue/failed/` and the next one runs. A run directory that can't be removed is left, logged, and never reused.
 - **R1-67. One helper removes run and ship directories.** It restores the permissions it needs on the directories inside,
-  follows no link, and doesn't depend on how deep the tree is. Ship always frees the branch and drops the worktree's
-  entry, even when files stay behind, and never calls `git worktree remove` on a path in its own test area.
+  follows no link, and doesn't depend on how deep the tree is. Ship drops the worktree's entry even when files stay
+  behind, and calls `git worktree remove` on a path in its own test area only once nothing is there (S-3).
 - **R1-68. File names are read exactly**, from NUL-separated git output, with nothing stripped. No renamed test becomes an
   `__init__.py` without a manual merge.
 - **R1-69. A twin the base already holds counts too**: editing, adding or deleting a file whose path equals another's
@@ -2239,7 +2244,8 @@ The reviews of those fixes led to these:
   no separator, space or nesting of quotes hides a path. A string that names only the plugin root itself protects
   nothing more.
 - **R1-75. When files stay behind, ship renames its run directory, not the worktree in it.** The tests can write neither
-  the run directory nor its name, so the path git recorded is gone and the branch is always freed.
+  the run directory nor its name, so the path git recorded is gone and its entry can be dropped. Since 0.5.4 no branch
+  is checked out there (S-1).
 - **R1-76. `--uninstall --purge` empties the directory a linked state directory leads to**, then removes the link. The
   worker never does that for `runs/`: see R1-81.
 - **R1-77. The staging fetch turns object checks off explicitly**, whatever the user's `fetch.fsckObjects` or
@@ -3054,16 +3060,18 @@ dry run, `review`, `review <session>` and `--auto`.
   made the clone steps change the repo it named, and an exported `GIT_CONFIG` made `git config` write the clone's
   identity to its file. The acceptance tests' stub git logs to `STUB_GIT_CALL_LOG`.
 - **R3-16. No fetch, pull or push reaches a submodule's remote or a bundle URI.** Every fetch and pull the loop runs
-  passes `--no-recurse-submodules` and `-c fetch.bundleURI=`, and every push `--recurse-submodules=no`: the clone's
+  passes `--no-recurse-submodules`, every git command `-c fetch.bundleURI=` (in `common.HARDENING` since 0.5.4, because
+  a partial clone fetches in other commands too), and every push `--recurse-submodules=no`: the clone's
   fetch, the staging fetch, and `ship`'s and the marketplace's `origin` commands, which keep the user's configuration
-  until Release 5. Under git 2.56, a fetch or pull fetched a populated submodule from its own remote when the fetched
-  commits moved its gitlink, a push under `submodule.recurse=true` pushed the submodule's new commit, and
-  `fetch.bundleURI` downloaded a bundle and wrote `refs/bundles/*`.
+  until Release 5. Since 0.5.4 ship fetches the marketplace where it pulled, so no pull is left (S-4). Under git 2.56, a
+  fetch or pull fetched a populated submodule from its own remote when the fetched commits moved its gitlink, a push
+  under `submodule.recurse=true` pushed the submodule's new commit, and `fetch.bundleURI` downloaded a bundle and wrote
+  `refs/bundles/*`.
 - **R3-17. No git command of the loop runs a hook.** `common.HARDENING` is `-c core.hooksPath=/dev/null -c
-  core.fsmonitor=false`, then `-c hook.<event>.enabled=false` for each of `common.HOOK_EVENTS`, the 28 events of git
-  2.56's githooks(5). Every git command the loop starts passes it, through `common.git_raw`, `git`, `git_output`,
-  `git_within` and `refs.update_refs`; only `ship`'s repo tests, `gh`'s own git and the agent's don't. Checked on git
-  2.56.1: `core.hooksPath` doesn't turn off a hook defined in configuration (`hook.<name>.command` with
+  core.fsmonitor=false -c fetch.bundleURI=`, then `-c hook.<event>.enabled=false` for each of `common.HOOK_EVENTS`, the
+  28 events of git 2.56's githooks(5). Every git command the loop starts passes it, through `common.git_raw`, `git`,
+  `git_output`, `git_within` and `refs.update_refs`; only `ship`'s repo tests, `gh`'s own git and the agent's don't.
+  Checked on git 2.56.1: `core.hooksPath` doesn't turn off a hook defined in configuration (`hook.<name>.command` with
   `hook.<name>.event`), and the event switches stop it even against the repo's own `enabled=true`, but not a hook in
   `.git/hooks`, so both stay. A local push's receiving repository still runs its own hooks; the loop pushes only to
   `origin`.
@@ -3502,9 +3510,7 @@ delegation, through Release 3's reviews; the maintainer hasn't approved it line 
 - A note that can't be applied isn't reviewed again: its findings stay in `notes.jsonl`, and its branches as quarantine
   refs outside the item list (R3-8).
 - R3-15 also removes a user's other `GIT_*` settings, such as `GIT_TRACE` or `GIT_SSL_NO_VERIFY`, from `ship`'s
-  commands; the same settings in the user's git configuration still apply. With `submodule.recurse=true` in the
-  marketplace checkout, R3-16's pull leaves a submodule that moved showing as changed, so the next `ship` stops there
-  until the user updates it.
+  commands; the same settings in the user's git configuration still apply.
 - `ship`'s own git reads, `show`'s diff, `install.py` and `update-ref` have no time limit (R3-19), and `show` and the
   diff `ship <id>` prints read the whole diff without R3-20's limits: a cut diff would hide what the user approves, and
   the user starts all of them. Like its rebase, `ship`'s checks may download an object a partial clone lacks (R3-20).
@@ -3847,6 +3853,104 @@ reviewed again. The release note says so.
 | R3-42 `config.toml` read again | R3-5 step 3 | |
 | R3-44 reads in a configured checkout | R3-19 | The refresh's reads went |
 
+### 0.5.4: ship keeps the user's work
+
+`improve ship` works in two checkouts of the user's, for up to an hour a branch, while the user may work there too. In
+0.5.3 it could drop their worktree entries, discard or publish edits in the marketplace checkout, and replace or delete
+a branch of theirs. From 0.5.4 it builds everything without touching their files or branches, so there is nothing to
+roll back.
+
+On 2026-12-25 (UTC) the maintainer asked for this fix before Release 4, and agreed that ship leaves every local branch
+alone, also after a merge or close. Independent reviews of the revised S-4 and S-5 and of their code found further gaps
+(links, identity and signing settings, partial clones, a branch switched during the ship, a moved or missing `main`,
+bundle downloads); all are corrected here. That real `gh` opens the pull request with no local branch
+isn't tested yet.
+
+- **S-1. Ship makes, moves and deletes no local branch.** It prepares each fix in a detached worktree of the quarantine
+  ref, reads the prepared commit's id before the tests run, then scans that commit, records it as `pushed_sha` and
+  pushes it as `<commit>:refs/heads/<branch>`, without `-u`. A local branch of that name counts as the user's, whoever
+  made it. A failed push removes the pending entry; an interrupted ship leaves nothing the next one trips over.
+  `git switch <branch>` still makes a tracking branch from `origin/<branch>` in a clone that fetches every branch.
+- **S-2. The pull request's text comes from the fix's first commit**, the oldest that `origin/main` lacks: its subject,
+  cut to 256 characters, is `--title` and its message body, cut to 32,000, `--body` (one argument holds 128 KiB on
+  Linux, and GitHub takes 65,536 characters), as [8.4](#84-ship-steps) step 4 plans for the title. `--fill` reads a
+  local branch of that name, which ship no longer has.
+- **S-3. Ship drops only its own worktree entry.** Once its run directory is removed or renamed, it runs `git worktree
+  remove <the recorded path>`, without `--force`. Nothing is at that path by then, and the tests can't put anything
+  there, so R1-61 holds. When the directory could be neither removed nor renamed, ship runs nothing and the entry stays.
+- **S-4. The pin is a commit on `origin/main`, made without a working tree.** After the merge ship fetches the
+  marketplace and reads once which commit `refs/remotes/origin/main` names. It reads `marketplace.json` there, refuses
+  anything but a regular file, writes the new text (`git hash-object`), its two trees with the file's mode kept (`git
+  mktree --missing`, because a partial clone lacks objects) and the commit (`git commit-tree`), and pushes
+  `<commit>:refs/heads/main` with `--force-with-lease=refs/heads/main:<the commit read>`, so a `main` that moved, or was
+  renamed or deleted there, refuses the pin instead of being made again. No link is followed, no filter runs, and a
+  failure or a kill leaves only unreferenced objects. An empty object id stops ship: an empty commit id would make that
+  push a deletion. Git runs in the user's checkout, so the identity and signing settings are those that apply there,
+  some perhaps only on `main`. So ship checks that `main` is checked out before it makes these objects and again before
+  the push, because a signing program can wait for the user; otherwise the pin fails. `commit-tree` ignores
+  `commit.gpgSign`, so ship reads it and passes `-S`; a value git can't read fails the pin. A marketplace folder without
+  its own `.git` is refused at the start, as the installer does, because these paths start at the repository's root.
+- **S-5. Ship never touches the marketplace checkout's files, index or branches.** It stays behind `origin/main` until
+  the user pulls. Nothing in ship needs it level: the pin starts from `refs/remotes/origin/main`, and the checks at the
+  start pass while it is behind.
+- **S-6. Cleanup keeps 0.5.3's rules for everything but the local branch.** The origin branch, the quarantine ref and
+  the `published.json` entry go when they did, also when the user pushed more commits to the pull request. A local
+  branch that 0.5.3 made stays; the guide says how to delete it.
+
+**Messages.** A closed pull request reads `closed without merge; deleted its quarantine ref; the origin branch is kept`.
+A failed pin reads as in 0.5.3, `merged; marketplace bump failed (sha <sha>): …`, ending for a failed fetch `marketplace
+git fetch failed: <git's message>`, for a link `.claude-plugin/marketplace.json is not a regular file on the
+marketplace's origin/main`, and off `main` as the check at the start does, `the marketplace checkout <path> is not on
+branch main`. The checks at the start of ship and their messages stay, with one more: `cannot ship: the marketplace
+checkout <path> is not the root of a git checkout`.
+
+**Rejected**, each probed on git 2.43:
+
+- `git worktree prune`: it dropped a user's worktree whose folder was away, and its index with it.
+- `git reset --keep`: after a failed commit it left the pin in the file; with that file edited it refused, exit 128.
+- A detached worktree for the pin: a link in `origin/main` led the write out of it, and `includeIf` settings for the
+  checkout's path or branch didn't apply. Refusing links and passing the identity on still lost the signing settings.
+- Moving the marketplace checkout forward with `git merge --ff-only`: it followed the user's configuration.
+  `merge.autostash` left conflict markers in an edit, and `branch.main.mergeOptions` or `pull.twohead` staged the pin or
+  made a merge commit. A list of settings to switch off would keep growing, and `main` there is the user's branch.
+- Making the local branch only if there is none, and deleting it only when the pull request holds its commits: a ship
+  cut off after making it blocked the next one, and with commits pushed from another clone the second check exited 128.
+
+**Files.** `loop/improve.py`: `ship_worktree` (always detached), `release_run`, `move_aside`, `prepare_branch`,
+`import_and_prepare`, `record_published`, `open_pull_request`, `ship_to_marketplace`, `clean_up`, `ship_published`,
+`published_merge_reason`, `ship_published_without_pr`, `bump_marketplace` (text in and out), `pin_entries` and
+`publish_marketplace` change; `catalog_at` and `tree_with` are new; `branch_tip`, `find_worktree`, `main_worktree`,
+`abandon_branch`, `delete_local_branch` and `remove_linked_worktree` go.
+`marketplace_problem` checks for `.git` with `is_checkout`, which moves from `loop/install.py` to `loop/common.py`.
+`common.HARDENING` takes the bundle setting, and `NO_BUNDLE_URI` goes, also from `loop/refs.py`.
+`loop/cli.py`: step 6 of ship's help ends `and delete the branch on origin.` Also `docs/improvement-loop.md`.
+
+| Case | Observable result |
+| --- | --- |
+| A linked worktree with a staged file is moved away, a ship runs, and it is moved back | `git status` there shows the staged file; the ship's own entry is gone |
+| The run directory can't be removed | It is renamed to `left-behind-<hex>` and no entry is left; if it can't be renamed either, no git command names it |
+| During a ship the user edits a tracked file in the marketplace checkout, staged or not; the marketplace push works, or is refused | The edit is there, staged as before. Pushed: `main` holds the pin. Refused: `HEAD`, the index and `marketplace.json` are unchanged, exit 1; once the edit is put away, the next ship pins |
+| The commit of the pin fails (a signing program that fails) | The same as refused |
+| The marketplace's `origin/main` holds `marketplace.json` as a link, to a file outside the repository or in it; or `.claude-plugin` as a link to a folder that has one | Nothing is written through the link or pushed; the outcome says it is not a regular file; exit 1 |
+| The global configuration sets one address, and an `includeIf` for the checkout's `.git` or for branch `main` another | The pin's author and committer have the scoped address |
+| Such an `includeIf` sets `commit.gpgSign`, `user.signingKey` and `gpg.program` | The pin is signed by that program with that key |
+| During a ship the user edits `marketplace.json` | The edit stays and isn't in the pushed commit, which holds the pin alone; exit 0 |
+| During a ship the user commits on the marketplace's `main` | Their commit isn't pushed and `main` stays at it; the pin is on origin; exit 0 |
+| During a ship the user switches the marketplace checkout to another branch, or detaches it, before the pin's push | Nothing is pushed and no branch moves; the pin fails as not on `main`; exit 1; the `published.json` entry stays; once `main` is checked out, the next ship pins |
+| The same when nothing needs a pin, or during the pin's push | No branch moves; the outcome doesn't mention it; exit 0 |
+| The marketplace is a partial clone (`blob:none` or `tree:0`), and `origin/main` gained a file whose content it lacks | The pin is pushed and changes `marketplace.json` alone |
+| The user is off `main` when the pin starts, and back on it while the signing program waits | As the row on switching before the pin's push: no pin with settings of another branch goes out |
+| The marketplace's `main` was renamed or deleted on its origin, and the checkout still has the old `origin/main` | No `main` is made there; the pin fails with git's message; exit 1; the `published.json` entry stays |
+| The marketplace is a `tree:0` clone with `fetch.bundleURI` set | Nothing asks the bundle's server, and no `refs/bundles/*` appears |
+| `config.toml` names a subdirectory of the marketplace's repository | Ship stops at the start, before anything is pushed or merged; exit 1 |
+| `origin/main` of the marketplace adds a file that is ignored and present in the checkout | The user's file is unchanged; the pin is on origin; exit 0 |
+| A local `<branch>` exists before the ship, checked out in a worktree or not | The fix ships; the branch, its worktree and that worktree's ignored files are unchanged |
+| The tests fail, or the push is refused | No local branch, no `published.json` entry; the quarantine ref stays; the next ship can ship it |
+| A ship was killed in its tests, leaving its run directory and entry; or a pending entry whose push never arrived | The next ship ships the fix |
+| The user commits on `<branch>` after the push, and the pull request closes, or merges with or without those commits | The local branch stays at their commit; the origin branch goes only after a merge; the quarantine ref and the entry go |
+| A fix of one commit, and one with ship's version commit on top | `gh pr create` gets the fix commit's subject and body, `--base main --head <branch>` and no `--fill` |
+| A fix whose message body is 40,000 four-byte characters | `gh pr create` gets the first 32,000; the fix ships |
+
 ### Release 4: any repo
 
 - **Files.** `loop/improve.py` (`repos`, `repos add/remove`, the `git init` offer for skill folders (O7), `repos set`
@@ -3901,7 +4005,8 @@ reviewed again. The release note says so.
 
 #### R4-1. A finding that repeats a dismissed item
 
-*Proposed in revision 11. The rule's outcome awaits the maintainer (O14 in [16.3](#163-open-questions-of-revision-11)).*
+*Proposed in revision 11. The maintainer chose the recommended outcome, counted and still dismissed (O14 in
+[16.3](#163-open-questions-of-revision-11)).*
 
 **The known issue of 0.5.0.** In case 2 of Release 3's real test reviews (2026-12-24, Haiku), the review read a
 dismissal reason that settled the problem and prepared no change, but it still recorded the finding. The finding became
@@ -3982,7 +4087,8 @@ in the same transaction as today, and the recovery tests keep their reopening ch
 *Proposed in revision 11 from the maintainer's direction of 2026-12-24: "make improve ship work with any git remote,
 not just GitHub. Ship runs the tests and privacy check, pushes the fix as a branch to origin, and stops there. On
 GitHub, opening and merging the pull request stays as an optional extra when gh is available." Plan only. The base
-behavior is the maintainer's; the rest are this design's proposals.*
+behavior is the maintainer's; the rest are this design's proposals. O23 in
+[16.3](#163-open-questions-of-revision-11) has since dropped everything that follows a merge ship didn't make.*
 
 - **Base behavior, on every remote.** `improve ship` runs [8.4](#84-ship-steps)'s steps 1 and 2 as 0.5.0 does (the
   privacy scan and the CI block; then a fetch, the rebase onto the default branch, the version bump for plugin repos
@@ -4065,8 +4171,8 @@ behavior is the maintainer's; the rest are this design's proposals.*
   version <v>, which the marketplace already has; raise the version on <default>, then run improve ship <id> --merged
   <that commit>`. On a `merged` item, `--merged` also checks that the named commit contains the recorded one. Each ship
   checks again, so a later release the user pins also settles it. The marketplace checkout must be on its own default
-  branch, clean and fast-forward from `origin`; the pin is a plain push in the ship the user runs, as in 0.5.0, and
-  Release 6 adds the rule reading on GitHub only. Then ship deletes the local branch and quarantine ref as 0.5.0's
+  branch, clean and without unpushed commits; the pin is a plain push in the ship the user runs, as in 0.5.0, and
+  Release 6 adds the rule reading on GitHub only. Then ship deletes the quarantine ref as 0.5.4's
   cleanup does. A repo with no marketplace step ends `done` with `shipped`.
 - **CI files.** A pushed branch runs the host's CI with the project's secrets, so the main hosts' CI configuration is
   blocked from every push, as `.github/` is today. That replaces 8.7's split into a blocked `.github/` and protected
@@ -4419,9 +4525,32 @@ column lists where the design applies it.
 
 ### 16.3 Open questions of revision 11
 
-Revision 11 is not approved. These questions need the maintainer; each row says what this design recommends and what
-changes under the other answer. Nothing here changes D1 to D17, O1 to O13 or the 7.8 rule until the maintainer
-answers.
+The maintainer answered these on 2026-12-25 (UTC):
+
+| # | Answer | Consequence |
+| --- | --- | --- |
+| O14 | Count the repeat on the dismissed item, which stays dismissed | It gets no fix, and `improve show <id>` shows the count. The reopening code goes. P6's "return if they recur after dismissal" no longer holds |
+| O15 | Whenever `gh` is signed in, as in 0.5.0 | No new setting |
+| O16 | Keep `improve ship` | The user's OK for each publication stays |
+| O17 | Yes: prepare a fix only once a second, separate session shows the problem | One session with concrete rework is no longer enough |
+| O21 | Yes: three releases, in the recommended order | Each gets its own design review |
+| O22 | Yes to (1) and (3), and to (2) once (1) passes: at most four starts, on Haiku | No other paid run is approved |
+| O23 | New question: without `gh`, or on another host, is an item finished once ship has pushed its branch? Yes | The item ends when the branch is pushed, so it leaves the list before it is merged (D4), and the user updates the marketplace for a plugin fix (D10). GitHub with `gh` is unchanged. In [the follow-up](#follow-up-improve-ship-with-any-git-remote), telling whether a fix merged, `--merged`, the revert check and the marketplace step after a merge ship didn't make are no longer needed |
+
+For Release 4, once independent reviews and the full test suite pass, the coordinating session may merge this
+repository's pull requests to `main` and update the marketplace without asking each time.
+
+Still open:
+
+- **O18 to O20**, with the recommendations below. The first release needs them.
+- **O24, new: cleaning up `state.json`.** The maintainer asked on 2026-12-25 that it doesn't grow forever. No item is ever
+  deleted today, and O14 relies on dismissed items being kept. To settle: how long to keep `done` and dismissed items,
+  what a repeat does after its dismissed item is deleted, and which release builds it. Item numbers must not be reused.
+- **What to put off from "any repo"**: hold windows (P8, O3, P9), `--clone-to` and `repos add <url>` (D12, P2, P3), the
+  `git init` offer (O7, D13), and repos with no `origin` (D9, D13, P10).
+
+The questions as they were asked follow; each row says what this design recommended and what the other answer would
+change. Nothing here changes D1 to D17, O1 to O13 or the 7.8 rule except as the answers above say.
 
 | # | Question | Recommended | Under the other answer | Where |
 | --- | --- | --- | --- | --- |

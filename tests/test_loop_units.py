@@ -1028,9 +1028,6 @@ class BumpMarketplaceTests(unittest.TestCase):
     def setUp(self):
         self.root = make_temp_dir(self)
         isolated_environment(self, self.root)
-        self.marketplace = self.root / "marketplace"
-        self.manifest = self.marketplace / ".claude-plugin" / "marketplace.json"
-        self.manifest.parent.mkdir(parents=True)
 
     def plugin_entry(self, name, url, sha):
         return {
@@ -1040,20 +1037,20 @@ class BumpMarketplaceTests(unittest.TestCase):
             "source": {"source": "url", "url": url, "sha": sha},
         }
 
-    def write_marketplace(self, plugins):
+    def marketplace(self, plugins):
+        """Return a marketplace document with these entries, and its text."""
         document = {"name": "sample-marketplace", "owner": {"name": "Sample Owner"}, "plugins": plugins}
-        self.manifest.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        return document
+        return document, json.dumps(document, indent=2, ensure_ascii=False) + "\n"
 
-    def bump(self, repo_url):
-        return load("improve").bump_marketplace(self.marketplace, repo_url, self.NEW_SHA)
+    def bump(self, text, repo_url):
+        return load("improve").bump_marketplace(text, repo_url, self.NEW_SHA)
 
     def test_given_entries_matching_by_normalized_url_when_bumped_then_only_they_get_the_new_sha(self):
         # Given two entries for the same repo in different URL forms, an unrelated entry with non-ASCII text,
         # and entries without a URL source object, which must be skipped.
         unrelated = self.plugin_entry("unrelated", "https://github.com/owner/other-plugin.git", self.UNRELATED_SHA)
         unrelated["description"] = "Café résumé tools."
-        document = self.write_marketplace([
+        document, text = self.marketplace([
             self.plugin_entry("alpha", "https://github.com/Owner/Sample-Plugin.git", self.OLD_SHA),
             unrelated,
             {"name": "local-source", "source": "./plugins/sample-plugin"},
@@ -1064,29 +1061,29 @@ class BumpMarketplaceTests(unittest.TestCase):
         document["plugins"][4]["source"]["sha"] = self.NEW_SHA
 
         # When
-        result = self.bump("git@github.com:owner/sample-plugin.git")
+        new_text, names = self.bump(text, "git@github.com:owner/sample-plugin.git")
 
         # Then
-        self.assertCountEqual(result, ["alpha", "alpha-mirror"])
+        self.assertCountEqual(names, ["alpha", "alpha-mirror"])
         expected_text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
-        self.assertEqual(self.manifest.read_text(encoding="utf-8"), expected_text)
+        self.assertEqual(new_text, expected_text)
 
     def test_given_no_matching_entry_when_bumped_then_nothing_changes_and_no_names_are_returned(self):
         for repo_url in ("https://github.com/owner/missing-plugin.git", "https://gitlab.com/owner/sample-plugin.git"):
             with self.subTest(repo_url=repo_url):
                 # Given a GitHub entry and a non-GitHub entry, neither for the requested repo.
-                self.write_marketplace([
+                document, _ = self.marketplace([
                     self.plugin_entry("alpha", "https://github.com/owner/sample-plugin.git", self.OLD_SHA),
                     self.plugin_entry("elsewhere", "https://gitlab.com/other/thing.git", self.OLD_SHA),
                 ])
-                before = self.manifest.read_text(encoding="utf-8")
+                before = json.dumps(document)  # On one line, unlike a text that was written anew.
 
                 # When
-                result = self.bump(repo_url)
+                new_text, names = self.bump(before, repo_url)
 
                 # Then
-                self.assertEqual(result, [])
-                self.assertEqual(json.loads(self.manifest.read_text(encoding="utf-8")), json.loads(before))
+                self.assertEqual(names, [])
+                self.assertEqual(new_text, before)
 
 
 def values_after(arguments, flag):
@@ -2189,7 +2186,7 @@ class ReplacedSandboxDirectoryTests(unittest.TestCase):
         self.addCleanup(subprocess.run, ["chmod", "-R", "u+rwX", str(self.root)], check=True)
 
         # When
-        with load("improve").ship_worktree(repo, "main", detach=True) as run:
+        with load("improve").ship_worktree(repo, "main") as run:
             inner = run.worktree / "inner"
             inner.mkdir()
             (inner / "directory").symlink_to(self.outside, target_is_directory=True)
@@ -2253,22 +2250,24 @@ class ReplacedSandboxDirectoryTests(unittest.TestCase):
         git(repo, "init", "-q", "-b", "main")
         commit_all(repo, "base")
         improve, common = load("improve"), load("common")
-        real_git, removals = common.git, []
+        real_git, tested, named = common.git, [], []
 
         def replace_then_git(checkout, *arguments, **options):
-            if arguments[:2] == ("worktree", "remove"):
-                removals.append(arguments)
-                self.replace_with_link(Path(arguments[-1]))
+            command = " ".join(str(part) for part in (checkout, *arguments))
+            if any(str(base) in command and os.path.lexists(base) for base in tested):
+                named.append(arguments)
+                self.replace_with_link(tested[0] / "worktree")
             return real_git(checkout, *arguments, **options)
 
         # When
         with mock.patch.object(common, "git", replace_then_git):
-            with improve.ship_worktree(repo, "main", detach=True) as run:
+            with improve.ship_worktree(repo, "main") as run:
                 shutil.copy(run.worktree / ".git", self.outside / ".git")
+                tested.append(run.worktree.parent)
 
         # Then
         self.assertEqual(sorted(path.name for path in self.outside.iterdir()), [".git", "keep.txt"])
-        self.assertEqual(removals, [], "git was run on the test directories")
+        self.assertEqual(named, [], "git named the run directory while the tests could still change it")
         self.assertFalse(run.worktree.parent.exists())
         listed = common.git(repo, "worktree", "list", "--porcelain").stdout
         self.assertEqual(listed.count("worktree "), 1, listed)
