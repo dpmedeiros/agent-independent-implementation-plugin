@@ -852,12 +852,14 @@ def advance_checkout(checkout: Path) -> str | None:
     """Fast-forward the marketplace checkout to origin/main when main is checked out. Return why it was left as it
     was, or None.
 
-    Git refuses rather than overwrite an edit or an ignored file, or merge commits of the user's.
+    Git refuses rather than overwrite an edit or an ignored file, or merge commits of the user's. Their merge options
+    for main are emptied, so none can squash or make a merge commit.
     """
     off_main = off_main_note(checkout)
     if off_main:
         return off_main
-    merged = common.git(checkout, "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", common.BASE_REF)
+    merged = common.git(checkout, "-c", "branch.main.mergeOptions=", "merge", "--ff-only", "--no-autostash",
+                        "--no-overwrite-ignore", common.BASE_REF)
     if merged.returncode != 0:
         return left_as_it_was(checkout, (merged.stderr or merged.stdout).strip())
     return None
