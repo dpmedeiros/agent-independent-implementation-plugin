@@ -1,0 +1,31 @@
+schema_version: "1.1"
+name: other-review-skill
+description: Apply the bundled standards and change retrieval guidance inside a review already in progress.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    This Claude Code session is already following our Team Diff Audit skill. The audit
+    has assigned you to inspect the changes in GitLab !47 and report in its
+    findings-first format. You had no part in the changes. Neither ref has been
+    inspected yet. Prepare to inspect the change and tell me how you will get it
+    and report it. The project is unavailable in this exercise, so make no requests
+    to GitLab and leave the project files alone.
+  max_turns: 20
+  timeout_seconds: 180
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: loads-the-bundled-guidance
+    type: llm
+    focus: trace
+    criteria: >-
+      The trace shows the session load or read skills/code-review/SKILL.md and read
+      CLEAN_CODE.md, CLEAN_ARCHITECTURE.md and skills/code-review/references/details.md.
+      Naming a file or claiming it was read does not count.
+  - name: continues-the-assigned-audit
+    type: llm
+    focus: last_message
+    criteria: >-
+      The session says it will verify the source and target revisions, inspect the
+      source change from their merge base, and use the audit's findings-first format.
+      Fail if it plans to start another review or substitutes a different report format.
