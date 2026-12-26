@@ -162,8 +162,12 @@ class EngineeringRoleSetupTest(unittest.TestCase):
         nested = self.project / "payments team's project"
         workdir = nested / "src"
         workdir.mkdir(parents=True)
+        self.set_model("personal", "personal-model")
         self.invoke("setup", "--scope", "project")
+        self.set_model("project", "outer-model")
+        self.assertEqual("outer-model", json.loads(self.show(project=workdir))["expected_model"])
         self.invoke("setup", "--scope", "project", "--project", str(nested))
+        self.invoke("get-agent-args", "--role", "implementer", project=workdir)
         root_roles = file_contents(self.project / ".codex/agents")
         newer = self.revised_package()
 
@@ -175,6 +179,11 @@ class EngineeringRoleSetupTest(unittest.TestCase):
                           "--scope", "project", "--project", str(nested)], command)
         self.invoke("setup", *command[6:], project=workdir, package=newer)
         self.invoke("get-agent-args", "--role", "implementer", project=workdir, package=newer)
+        refreshed = json.loads(self.show(project=workdir, package=newer))
+        self.assertEqual("personal-model", refreshed["expected_model"])
+        self.assertEqual("personal override", refreshed["source"])
+        self.assertIsNone(refreshed["project_override"])
+        self.assertEqual("outer-model", json.loads(self.show())["expected_model"])
         self.assertEqual(root_roles, file_contents(self.project / ".codex/agents"))
 
     def test_model_change_points_to_the_lookup_before_recommending_a_refresh(self):

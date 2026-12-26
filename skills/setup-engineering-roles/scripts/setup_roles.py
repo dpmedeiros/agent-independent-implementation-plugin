@@ -415,6 +415,8 @@ def resolve(client, profiles, role, verify_definition=False):
             if codex_definition(profiles, profile, role):
                 effective = codex_alias(profile, role)
                 effective_project = profile.parent if scope == "project" else None
+                # A nested installation inherits the personal preset, not an enclosing project's override.
+                layers.pop("project", None)
                 if scope == "personal" or trust_level(profiles, profile.parent) == "trusted":
                     possible_definitions = {effective}
                 else:
@@ -424,10 +426,7 @@ def resolve(client, profiles, role, verify_definition=False):
             path = choice_path(profile, role)
         override = choice(client, path)
         if override is not None:
-            model, selected = override, f"{scope} override"
             layers[scope] = override
-            if client == "claude":
-                arguments["model"] = override
     expected_override = layers.get("project") or layers.get("personal")
     if effective and verify_definition:
         expected = render_role(role, expected_override, preset_text(role))
@@ -442,7 +441,12 @@ def resolve(client, profiles, role, verify_definition=False):
         if any(path is None or path.read_bytes() != expected for path in possible_definitions):
             raise ValueError(f"Cannot verify that Codex loads the required project layer for {effective}. "
                              "Confirm project trust before assigning the role.")
-    if effective and not expected_override:
+    if expected_override:
+        model = expected_override
+        selected = "project override" if "project" in layers else "personal override"
+        if client == "claude":
+            arguments["model"] = model
+    elif effective:
         model = installed_definition(effective)[0]
     registered = client == "claude" or effective is not None
     return {
