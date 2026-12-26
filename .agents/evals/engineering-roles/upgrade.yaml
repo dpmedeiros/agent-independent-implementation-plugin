@@ -1,0 +1,30 @@
+schema_version: "1.1"
+name: engineering-role-upgrade
+description: Check skill selection when an existing installation changes.
+tags: [setup-engineering-roles]
+execution:
+  prompt: |
+    The marketplace just gave me a newer release of Independent Implementation.
+    My agents were already working in Codex, both in my own profile and in
+    the payments repo. I picked a different model for that repo and want to
+    keep it. My teammate uses Claude Code with the same plugin. Which skill,
+    if any, should each of us use to pick up the new instructions? What if
+    tomorrow I only want to assign the next fix? Explain only.
+  max_turns: 2
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: refresh-existing-definitions
+    type: llm
+    focus: trace
+    criteria: >-
+      Select setup-engineering-roles for Codex. Refresh both personal and
+      project definitions from the new release, preserve the saved model
+      and start a fresh Codex session. No manual registration for Claude Code.
+  - name: separate-routine-work
+    type: llm
+    focus: trace
+    criteria: >-
+      For the next fix, use the existing roles without repeating setup or
+      changing preferences. Do not assume a hook enforces the model choice.

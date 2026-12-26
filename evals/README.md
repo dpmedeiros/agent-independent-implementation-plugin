@@ -48,6 +48,7 @@ Offline tests check the selection and grading logic. Run the affected scenarios 
 
 ## Evaluate engineering role setup
 
+For the [upgrade case](../.agents/evals/engineering-roles/upgrade.yaml), supply only the catalog of skill names and descriptions before the agent chooses a skill. Then provide the selected instructions.
 Use the [role setup case](../.agents/evals/engineering-roles/case.yaml) with the setup skill and the
 [routine assignment case](../.agents/evals/engineering-roles/assignment.yaml) with the engineering handoff.
 Follow the portable replay procedure below in fresh sessions after freezing the guidance. Check how the agent explains
