@@ -108,13 +108,13 @@ class EngineeringRoleSetupTest(unittest.TestCase):
                 self.assertEqual("shared-model", definition["model"])
                 self.assertEqual(instructions, definition["developer_instructions"])
 
-    def test_dispatch_requires_the_installed_definition_to_match_the_selected_package_revision(self):
+    def test_agent_args_require_the_installed_definition_to_match_the_selected_package_revision(self):
         newer = self.revised_package()
         self.trust_project()
         self.invoke("setup", "--scope", "project", package=newer)
-        self.invoke("dispatch", "--role", "implementer", package=newer)
+        self.invoke("get-agent-args", "--role", "implementer", package=newer)
 
-        result = self.invoke("dispatch", "--role", "implementer", success=False)
+        result = self.invoke("get-agent-args", "--role", "implementer", success=False)
 
         self.assertNotEqual(result.returncode, 0, result.stdout)
 
@@ -149,13 +149,13 @@ class EngineeringRoleSetupTest(unittest.TestCase):
             with self.subTest(operation=when):
                 self.assertEqual(original["developer_instructions"], definition["developer_instructions"])
 
-    def test_trusted_nested_configuration_with_the_same_role_blocks_codex_dispatch(self):
+    def test_trusted_nested_configuration_with_the_same_role_blocks_codex_agent_args(self):
         repo_marker = self.project / ".git"
         repo_marker.mkdir()
         (repo_marker / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
         self.trust_project()
         self.invoke("setup", "--scope", "project")
-        self.invoke("dispatch", "--role", "implementer")
+        self.invoke("get-agent-args", "--role", "implementer")
         subproject = self.project / "tools"
         config = subproject / ".codex"
         config.mkdir(parents=True)
@@ -165,23 +165,23 @@ class EngineeringRoleSetupTest(unittest.TestCase):
         nested = subproject / "src"
         nested.mkdir()
 
-        result = self.invoke("dispatch", "--role", "implementer", project=nested, success=False)
+        result = self.invoke("get-agent-args", "--role", "implementer", project=nested, success=False)
 
         self.assertNotEqual(result.returncode, 0, result.stdout)
 
-    def test_codex_dispatch_holds_a_saved_model_change_until_the_alias_is_updated(self):
+    def test_codex_rejects_stale_agent_args_after_a_model_change(self):
         self.trust_project()
         self.invoke("setup", "--scope", "project")
-        self.invoke("dispatch", "--role", "implementer")
+        self.invoke("get-agent-args", "--role", "implementer")
         choice = self.project / ".codex/role-setup" / PLUGIN / "models/implementer.toml"
         choice.parent.mkdir(parents=True, exist_ok=True)
         choice.write_text('model = "new-project-model"\n', encoding="utf-8")
 
-        result = self.invoke("dispatch", "--role", "implementer", success=False)
+        result = self.invoke("get-agent-args", "--role", "implementer", success=False)
 
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.set_model("project", "new-project-model")
-        self.invoke("dispatch", "--role", "implementer")
+        self.invoke("get-agent-args", "--role", "implementer")
 
     def test_unwritable_personal_choice_leaves_current_roles_and_saved_model_intact(self):
         self.set_model("personal", "original-model")
@@ -207,16 +207,16 @@ class EngineeringRoleSetupTest(unittest.TestCase):
         self.set_model("personal", "new-model")
         self.assertEqual("new-model", read_toml(saved)["model"])
 
-    def test_dispatch_holds_a_different_project_model_until_project_trust_is_known(self):
+    def test_agent_args_require_trust_for_a_different_project_model(self):
         self.set_model("personal", "personal-model")
         self.set_model("project", "project-model")
-        self.invoke("dispatch", "--role", "implementer", project=self.other)
+        self.invoke("get-agent-args", "--role", "implementer", project=self.other)
 
-        uncertain = self.invoke("dispatch", "--role", "implementer", success=False)
+        uncertain = self.invoke("get-agent-args", "--role", "implementer", success=False)
 
         self.assertNotEqual(0, uncertain.returncode, uncertain.stdout)
         self.trust_project()
-        self.invoke("dispatch", "--role", "implementer")
+        self.invoke("get-agent-args", "--role", "implementer")
 
     def test_explicit_non_git_project_from_a_subdirectory_reports_the_saved_choice_and_required_session_root(self):
         self.trust_project()
@@ -346,22 +346,22 @@ class EngineeringRoleSetupTest(unittest.TestCase):
 
         self.assertEqual(before, [codex_role_definitions(profile) for profile in profiles])
 
-    def test_only_codex_needs_local_role_definitions_before_dispatch(self):
+    def test_only_codex_needs_local_role_definitions_for_agent_args(self):
         role = "defect-investigator"
-        self.assertIsNone(json.loads(self.show(role))["dispatch"])
-        self.assertNotEqual(0, self.invoke("dispatch", "--role", role, success=False).returncode)
+        self.assertIsNone(json.loads(self.show(role))["agent_args"])
+        self.assertNotEqual(0, self.invoke("get-agent-args", "--role", role, success=False).returncode)
 
-        claude = self.invoke("dispatch", "--role", role, client="claude")
+        claude = self.invoke("get-agent-args", "--role", role, client="claude")
         self.assertEqual({"subagent_type": f"{PLUGIN}:{role}"}, json.loads(claude.stdout))
         self.assertEqual({}, file_contents(self.scratch))
 
         self.trust_project()
         self.invoke("setup", "--scope", "project")
-        codex = self.invoke("dispatch", "--role", role)
+        codex = self.invoke("get-agent-args", "--role", role)
         self.assertEqual({"agent_type": f"{PLUGIN}-{role}"}, json.loads(codex.stdout))
-        self.assertIsNone(json.loads(self.show(role, project=self.other))["dispatch"])
+        self.assertIsNone(json.loads(self.show(role, project=self.other))["agent_args"])
 
-    def test_repeated_dispatch_reads_saved_choices_without_rewriting_settings(self):
+    def test_repeated_lookups_read_saved_choices_without_rewriting_settings(self):
         self.trust_project()
         self.invoke("setup", "--scope", "project")
         self.set_model("project", "opus", client="claude")
@@ -371,20 +371,22 @@ class EngineeringRoleSetupTest(unittest.TestCase):
 
         before = snapshot()
         for client in ("codex", "claude"):
-            first = self.invoke("dispatch", "--role", "implementer", client=client)
-            again = self.invoke("dispatch", "--role", "implementer", client=client)
+            first = self.invoke("get-agent-args", "--role", "implementer", client=client)
+            again = self.invoke("get-agent-args", "--role", "implementer", client=client)
             self.assertEqual(first.stdout, again.stdout)
+            report = json.loads(self.show(client=client))
+            self.assertEqual(report["agent_args"], json.loads(first.stdout))
         after = snapshot()
         self.assertEqual(before.keys(), after.keys())
         for path, previous in before.items():
             self.assertEqual(previous.st_ino, after[path].st_ino, path)
             self.assertEqual(previous.st_mtime_ns, after[path].st_mtime_ns, path)
 
-    def test_claude_scoped_dispatch_selects_the_packaged_agent_and_effective_alias(self):
+    def test_claude_agent_args_include_the_packaged_agent_and_effective_alias(self):
         self.exercise_scopes("claude", "opus", "haiku")
 
         def arguments():
-            return json.loads(self.invoke("dispatch", "--role", "implementer", client="claude").stdout)
+            return json.loads(self.invoke("get-agent-args", "--role", "implementer", client="claude").stdout)
 
         agent = {"subagent_type": f"{PLUGIN}:implementer"}
         self.assertEqual(agent, arguments())

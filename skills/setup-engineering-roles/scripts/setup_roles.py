@@ -397,7 +397,7 @@ def packaged_model(client, role):
     return read_config(PACKAGE / "codex/agents" / f"{role}.toml")["model"]
 
 
-def resolve(client, profiles, role, verify_dispatch=False):
+def resolve(client, profiles, role, verify_definition=False):
     scoped = f"{PLUGIN}-{role}" if client == "codex" else f"{PLUGIN}:{role}"
     field = "subagent_type" if client == "claude" else "agent_type"
     arguments = {field: scoped}
@@ -425,20 +425,20 @@ def resolve(client, profiles, role, verify_dispatch=False):
             if client == "claude":
                 arguments["model"] = override
     expected_override = layers.get("project") or layers.get("personal")
-    if effective and verify_dispatch:
+    if effective and verify_definition:
         expected = render_role(role, expected_override, preset_text(role))
         if effective.read_bytes() != expected:
             raise ValueError(f"Role differs from the selected package or model setting: {effective}. Rerun setup.")
         if any(path is None or path.read_bytes() != expected for path in possible_definitions):
             raise ValueError(f"Cannot verify that Codex loads the required project layer for {effective}. "
-                             "Dispatch is on hold until project trust is confirmed.")
+                             "Confirm project trust before assigning the role.")
     if effective and not expected_override:
         model = installed_definition(effective)[0]
     registered = client == "claude" or effective is not None
     return {
         "role": scoped, "expected_model": model, "source": selected,
         "personal_override": layers.get("personal"), "project_override": layers.get("project"),
-        "dispatch": arguments if registered else None,
+        "agent_args": arguments if registered else None,
     }
 
 
@@ -450,7 +450,7 @@ def main():
         "set": "Choose a model for one role.",
         "reset": "Remove one model choice and inherit the default.",
         "show": "Inspect saved choices and expected models without making changes.",
-        "dispatch": "Return arguments for an agent call without starting it.",
+        "get-agent-args": "Print the JSON arguments for an agent call without starting the agent.",
     }
     for command, help_text in commands.items():
         operation = sub.add_parser(command, help=help_text, description=help_text)
@@ -459,48 +459,50 @@ def main():
         if command in ("setup", "set", "reset"):
             operation.add_argument("--scope", choices=("personal", "project"), required=True)
         if command != "setup":
-            operation.add_argument("--role", choices=ROLES, required=command not in ("show",))
+            operation.add_argument("--role", choices=ROLES, required=command != "show")
         if command == "set":
             operation.add_argument("--model", required=True)
 
     args = parser.parse_args()
     try:
         profiles = Profiles.locate(args.client, args.project)
+        if args.command == "get-agent-args":
+            agent_args = resolve(args.client, profiles, args.role, verify_definition=True)["agent_args"]
+            if agent_args is None:
+                raise ValueError("Run Codex role setup and start a fresh session before requesting agent arguments.")
+            print(json.dumps(agent_args, ensure_ascii=False))
+            return
+
         roles = (args.role,) if getattr(args, "role", None) else ROLES
         report_profiles = profiles
-        if (args.client == "codex" and args.project and args.command != "dispatch"
+        if (args.client == "codex" and args.project
                 and not profiles.project.parent.is_relative_to(profiles.discovery_root)):
             root = profiles.project.parent
             report_profiles = Profiles(profiles.personal, profiles.project, root, root, profiles.repository)
             print(f"Reporting settings for {root}. Open a session at that project root to use them.", file=sys.stderr)
         setting = codex_choice_path if args.client == "codex" else choice_path
-        if args.command not in ("show", "dispatch"):
+        if args.command in ("setup", "set", "reset"):
             if args.project:
                 for role in roles:
                     choice(args.client, setting(profiles.project, role))
                     if report_profiles != profiles:
                         resolve(args.client, report_profiles, role)
             update(args, profiles, roles)
-        results = [resolve(args.client, report_profiles, role, args.command == "dispatch") for role in roles]
-        if args.project and args.command != "dispatch":
+        results = [resolve(args.client, report_profiles, role) for role in roles]
+        if args.project:
             for role, result in zip(roles, results):
                 result["saved_project_override"] = choice(args.client, setting(profiles.project, role))
                 result["project_profile"] = str(profiles.project)
-        if args.command == "dispatch":
-            if results[0]["dispatch"] is None:
-                raise ValueError("Run Codex role setup and start a fresh session before dispatch.")
-            print(json.dumps(results[0]["dispatch"], ensure_ascii=False))
-        else:
-            print(json.dumps(results[0] if len(results) == 1 else results, indent=2, ensure_ascii=False))
-            if args.client == "codex" and args.command == "setup":
-                target = getattr(profiles, args.scope)
-                print(f"Codex role files: {target / 'agents'}", file=sys.stderr)
-                print(f"Personal preset cache: {profiles.personal / 'role-setup' / PLUGIN / 'presets'}", file=sys.stderr)
-            if args.client == "codex" and args.command in ("setup", "set", "reset"):
-                print("Start a fresh Codex session before dispatching a role.", file=sys.stderr)
-            if args.client == "codex":
-                print("Project settings apply only when the host trusts and loads this project's configuration.",
-                      file=sys.stderr)
+        print(json.dumps(results[0] if len(results) == 1 else results, indent=2, ensure_ascii=False))
+        if args.client == "codex" and args.command == "setup":
+            target = getattr(profiles, args.scope)
+            print(f"Codex role files: {target / 'agents'}", file=sys.stderr)
+            print(f"Personal preset cache: {profiles.personal / 'role-setup' / PLUGIN / 'presets'}", file=sys.stderr)
+        if args.client == "codex" and args.command in ("setup", "set", "reset"):
+            print("Start a fresh Codex session before assigning a role.", file=sys.stderr)
+        if args.client == "codex":
+            print("Project settings apply only when the host trusts and loads this project's configuration.",
+                  file=sys.stderr)
     except (OSError, ValueError) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
 

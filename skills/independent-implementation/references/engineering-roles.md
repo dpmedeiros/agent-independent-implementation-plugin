@@ -37,14 +37,14 @@ Never resume a reviewer for a new verdict, including a re-review after fixes. Fo
 
 ## Select the configured role
 
-**For routine assignments, use `dispatch`.** It reads the current settings and returns the arguments for the agent call. It leaves files untouched and starts no agent.
+Before assigning a `designer`, `implementer` or `defect-investigator`, **run `get-agent-args`**. It reads the current settings and prints the arguments for the agent call as JSON. It leaves files untouched and starts no agent.
 
-Before assigning a `designer`, `implementer` or `defect-investigator`, run the installed [script](../../setup-engineering-roles/scripts/setup_roles.py) from the session’s working directory to include nested settings. Use its absolute path for `$script`. These examples look up the implementer.
+Run the installed [script](../../setup-engineering-roles/scripts/setup_roles.py) from the session’s working directory to include nested settings. Use its absolute path for `$script`. These examples look up the implementer.
 
 | Client | Read the settings | Fields to pass unchanged |
 | --- | --- | --- |
-| Codex | `python3 -B "$script" dispatch --client codex --role implementer` | `spawn_agent.agent_type` |
-| Claude Code | `python3 -B "$script" dispatch --client claude --role implementer` | `Agent.subagent_type` and `Agent.model` when present |
+| Codex | `python3 -B "$script" get-agent-args --client codex --role implementer` | `spawn_agent.agent_type` |
+| Claude Code | `python3 -B "$script" get-agent-args --client claude --role implementer` | `Agent.subagent_type` and `Agent.model` when present |
 
 Check that the returned name is available in the session. If Codex trust or project discovery is managed externally, verify which settings loaded. Leave trust decisions to the user. If the lookup fails, the role is missing or the host cannot enforce required file restrictions, hold the assignment and explain why. Otherwise pass the returned fields with the authorized assignment.
 
