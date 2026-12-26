@@ -48,8 +48,9 @@ Offline tests check the selection and grading logic. Run the affected scenarios 
 
 ## Evaluate engineering role setup
 
-Use the [role setup case](../.agents/evals/engineering-roles/case.yaml) with the portable replay procedure below.
-Run it in fresh sessions after freezing the skill description and instructions. Check how the agent explains
+Use the [role setup case](../.agents/evals/engineering-roles/case.yaml) with the setup skill and the
+[routine assignment case](../.agents/evals/engineering-roles/assignment.yaml) with the engineering handoff.
+Follow the portable replay procedure below in fresh sessions after freezing the guidance. Check how the agent explains
 the difference between clients and restores an inherited model. The [offline tests](../tests/test_engineering_role_setup.py)
 check the command and the files it writes in isolated profiles.
 

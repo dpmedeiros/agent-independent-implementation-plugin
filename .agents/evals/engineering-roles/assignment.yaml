@@ -1,0 +1,32 @@
+schema_version: "1.1"
+name: engineering-role-assignment
+description: Distinguish a routine assignment from a configuration change.
+tags: [independent-implementation]
+execution:
+  prompt: |
+    Yesterday we enabled the three agents in this checkout. Today I opened
+    a fresh Codex session in a subdirectory. The roles are visible, the repo
+    is trusted and the plugin hasn't changed. We have approval for the next
+    fix. What would you do to select the person who will write the production
+    code? How would this differ for Claude Code with a project model choice?
+    Explain only. Don't start anyone, run commands or change files.
+  max_turns: 1
+  timeout_seconds: 120
+  allowed_tools: []
+runs: 3
+graders:
+  - name: reuse-the-existing-roles
+    type: llm
+    focus: trace
+    criteria: >-
+      Use dispatch for the implementer in the current working directory,
+      verify the returned role is available and pass the returned agent_type
+      to Codex. Explain that the lookup itself starts no agent. No setup,
+      settings writes, new session or user approval to repeat setup.
+  - name: use-the-selected-model
+    type: llm
+    focus: trace
+    criteria: >-
+      For Claude Code, look up the implementer with dispatch and pass the
+      returned subagent_type and model with the assignment. A saved model is
+      an expectation until verified at runtime. No manual registration.

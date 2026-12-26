@@ -361,6 +361,25 @@ class EngineeringRoleSetupTest(unittest.TestCase):
         self.assertEqual({"agent_type": f"{PLUGIN}-{role}"}, json.loads(codex.stdout))
         self.assertIsNone(json.loads(self.show(role, project=self.other))["dispatch"])
 
+    def test_repeated_dispatch_reads_saved_choices_without_rewriting_settings(self):
+        self.trust_project()
+        self.invoke("setup", "--scope", "project")
+        self.set_model("project", "opus", client="claude")
+
+        def snapshot():
+            return {path: path.lstat() for path in self.scratch.rglob("*")}
+
+        before = snapshot()
+        for client in ("codex", "claude"):
+            first = self.invoke("dispatch", "--role", "implementer", client=client)
+            again = self.invoke("dispatch", "--role", "implementer", client=client)
+            self.assertEqual(first.stdout, again.stdout)
+        after = snapshot()
+        self.assertEqual(before.keys(), after.keys())
+        for path, previous in before.items():
+            self.assertEqual(previous.st_ino, after[path].st_ino, path)
+            self.assertEqual(previous.st_mtime_ns, after[path].st_mtime_ns, path)
+
     def test_claude_scoped_dispatch_selects_the_packaged_agent_and_effective_alias(self):
         self.exercise_scopes("claude", "opus", "haiku")
 

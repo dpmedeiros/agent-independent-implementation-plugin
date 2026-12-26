@@ -37,12 +37,18 @@ Never resume a reviewer for a new verdict, including a re-review after fixes. Fo
 
 ## Select the configured role
 
-Before assigning a designer, implementer or defect investigator, run the installed [role setup command](../../setup-engineering-roles/scripts/setup_roles.py) from the session’s working directory with `dispatch --client CLIENT --role ROLE`. Use `codex` or `claude` and the role’s short name. The command returns the arguments to use for the assignment.
+**For routine assignments, use `dispatch`.** It reads the current settings and returns the arguments for the agent call. It leaves files untouched and starts no agent.
 
-- **Codex** uses `spawn_agent.agent_type`. Running from the session directory includes nested project settings. If trust or project discovery is managed externally, verify which settings Codex loaded. If the command cannot verify the active definition, keep the assignment pending. Leave trust decisions to the user.
-- **Claude Code** uses `Agent.subagent_type` and, when a model choice applies, `Agent.model`.
+Before assigning a `designer`, `implementer` or `defect-investigator`, run the installed [script](../../setup-engineering-roles/scripts/setup_roles.py) from the session’s working directory to include nested settings. Use its absolute path for `$script`. These examples look up the implementer.
 
-Check the returned name against the session’s available roles. For missing roles or model changes, follow [role setup](../../setup-engineering-roles/SKILL.md). Pass the returned fields unchanged with the authorized assignment. If the user requires file restrictions the host cannot enforce, hold the assignment and explain the limitation.
+| Client | Read the settings | Fields to pass unchanged |
+| --- | --- | --- |
+| Codex | `python3 -B "$script" dispatch --client codex --role implementer` | `spawn_agent.agent_type` |
+| Claude Code | `python3 -B "$script" dispatch --client claude --role implementer` | `Agent.subagent_type` and `Agent.model` when present |
+
+Check that the returned name is available in the session. If Codex trust or project discovery is managed externally, verify which settings loaded. Leave trust decisions to the user. If the lookup fails, the role is missing or the host cannot enforce required file restrictions, hold the assignment and explain why. Otherwise pass the returned fields with the authorized assignment.
+
+**When setup is needed.** Run [Codex setup](../../setup-engineering-roles/SKILL.md) once per scope and again after an upgrade. Claude Code loads the plugin roles automatically. Change a saved model only when requested.
 
 If a configured assignment needs a substitute, identify the assignment, the expected role and model, and the proposed agent and model. Resolve unknown identities or models first. Wait for the user’s approval before launching a substitute or handing the assignment to an existing worker, even if the substitute uses the same model. Apply the same rule when resuming or delegating again. Continue unrelated authorized work while waiting.
 

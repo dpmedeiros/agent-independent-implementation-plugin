@@ -5,7 +5,7 @@ description: Use when setting up the designer, implementer or defect investigato
 
 # Set up engineering roles
 
-The **designer** proposes a change, the **implementer** makes it, and the **defect investigator** reproduces a failure. This skill configures those three agents. It never starts them.
+The **designer** proposes a change, the **implementer** makes it, and the **defect investigator** reproduces a failure. This skill configures those three agents. For routine assignments, the coordinator uses a [read-only lookup](../independent-implementation/references/engineering-roles.md#select-the-configured-role). Skip setup when assigning work.
 
 - **Codex** looks for named agents in its configuration directories. Installing the plugin gives you the skills. Run setup to put the three role definitions where Codex can find them.
 - **Claude Code** reads the enabled plugin’s `agents/` directory directly. Open a fresh session after installation. You can skip this skill unless you want to check or change a model.
