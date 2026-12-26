@@ -13,7 +13,7 @@ Read the authorized request or work record, governing requirements and project r
 - **Delegated design.** Follow the [design procedure](references/delegate-design.md).
 - **Delegated defect investigation.** For a failing check, job or running system whose cause is unknown, the coordinator dispatches the defect investigator under the [coordinator boundary](#coordinator-boundary).
 - **Assigned defect investigator.** If you were assigned the investigator role, follow the [investigation procedure](references/investigate-defect.md).
-- **Independent review.** When the project or user requires it, [select the reviewer, qualify the runner and verify the verdict](references/review.md).
+- **Review.** Use [Code Review](../code-review/SKILL.md) for every code review, including one run through another skill. For formal reviews and before acting on findings, including after context compaction, read [Independent review](references/review.md).
 
 ## Coordinator boundary
 

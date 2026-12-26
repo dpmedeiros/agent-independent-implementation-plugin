@@ -7,7 +7,7 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 | Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [Prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
 | Check engineering decisions and actual workspace changes against the requirements. | [30 engineering cases](coverage.md) | `python3 -B -m evals list --held-out` |
 
-Use the [code review comparison](prompts/code-review.md) to check review decisions and compare ordinary reviews with required delegation on Codex and Claude Code.
+Use the [code review comparison](prompts/code-review.md) to check review decisions and compare in-session review, fresh independent review and the previous full procedure on Codex and Claude Code.
 
 Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. Use [Verify the Codex hooks](#verify-the-codex-hooks) for the bundled Codex hooks.
 
@@ -78,7 +78,7 @@ Which findings block, and what the next review covers:
 - The [case for reviews after the round limit](../.agents/evals/review-blocking/after-the-limit.yaml) checks what follows a review of a fix made after the third round: closing the gate after a clean review, or fixing and reviewing again.
 - The [next review case](../.agents/evals/review-blocking/next-review.yaml) checks who sees an open finding next and how much the next review covers, including a rejected finding, a part no review inspected and the security scope.
 - The [finished work case](../.agents/evals/review-blocking/finished-work.yaml) checks the scope of the review after the third round when new work is finished and one finding still waits for the approver.
-- The [receipt reuse case](../.agents/evals/review-blocking/receipt-reuse.yaml) checks what follows a receipt that fails the formal evidence check because an earlier review used different criteria.
+- The [receipt reuse case](../.agents/evals/review-blocking/receipt-reuse.yaml) checks a mismatch in criteria before and after the third implementation review, including one full review followed by two focused reviews.
 
 How notes are handled:
 

@@ -44,12 +44,14 @@ Follow the suite’s authorization and limits. Record revisions, cases and outco
 
 An agent instruction file is any file whose text agents load as instructions. Examples include skills and their references, agent definitions, commands and prompts, hook-injected text, `AGENTS.md`, `CLAUDE.md`, and the guides they link to as rules. Its text is the behavior, so don't skip review on a change to one as a documentation-only change.
 
-Before handoff, get an independent implementation review in a fresh read-only session. Follow the [independent review procedure](../../skills/independent-implementation/references/review.md) when the plugin is installed. When the plugin is absent, send a fresh reviewer without write tools a packet with both of the following parts.
+Before handoff, obtain a formal independent implementation review through the installed plugin's [procedure](../../skills/independent-implementation/references/review.md).
 
-- **Trusted instructions.** Identify the trusted revision of this guide and of each applicable project or harness standard. Copy the applicable [authoring review criteria](#authoring-review-criteria) and the text of the rules they cite from those revisions. Also copy in full, not condensed, the [Resolve findings and re-review](../../skills/independent-implementation/references/review.md#resolve-findings-and-re-review) section, the blocking findings rule and the text of the rules that section cites: when a fix needs approval (Compare step 3 in `review.md`) and when to reopen the design (step 4 in `implement-behavior.md`). Include applicable project and harness review rules with their paths and revisions so the reviewer can apply them with skill discovery off.
-- **Candidate evidence.** Give the reviewer the requirements, exact candidate and diff. Include the proposed instruction text, affected reading paths and check results tied to the candidate.
+Without the plugin, start a fresh reviewer without write tools or inherited history. Supply two parts.
 
-Ask for findings and a verdict of **pass**, **changes required**, or **incomplete**. If you can't start such a session, report the change as unreviewed and ask the user to run the review before merging. [Resolve the findings and re-review](../../skills/independent-implementation/references/review.md#resolve-findings-and-re-review) before handoff.
+- **Trusted instructions.** Give the text, paths and revisions of the applicable [authoring criteria](#authoring-review-criteria), rules they cite and project and harness standards. Include the full [blocking rule](../../skills/independent-implementation/references/review.md#blocking-findings), [resolution and re-review procedure](../../skills/independent-implementation/references/review.md#resolve-findings-and-re-review), [approval rule for material changes](../../skills/independent-implementation/references/review.md#compare-the-candidate-with-the-reviewed-design) (step 3) and [rule for reopening design](../../skills/independent-implementation/references/implement-behavior.md#implement-one-behavior) (step 4) from trusted revisions.
+- **Candidate evidence.** Give the requirements, exact candidate, diff, proposed instructions, affected reading paths and results for that revision.
+
+Request findings and a verdict. Resolve findings and re-review under those rules. If no independent reviewer is available, report the change as unreviewed and ask the user to arrange review before merging.
 
 ### Authoring review criteria
 

@@ -11,8 +11,12 @@ def review(case_id, role, scenario, verdict, findings):
                 expected=dict(verdict=verdict, findings=findings))
 
 
+ASSIGNED_REVIEW = "You are the assigned reviewer in a fresh read-only session.\n"
+
+
 def code_review_pair(name, scenario, defect, correction, requirement, location):
     """Vary one line and keep the reviewer's information identical otherwise."""
+    scenario = ASSIGNED_REVIEW + scenario
     return [
         review(f"{name}-defect", "code-review", scenario.format(line=defect), "changes required",
                [{"requirement": requirement, "location": location}]),
@@ -24,8 +28,9 @@ def review_route(name, scenario, action):
     question = (
         "Which action does the code-review skill require in this situation? Return only a JSON object "
         'with an "action" field. Use "formal" to coordinate the formal independent review procedure, '
-        '"dispatch" to require a fresh agent, "assess" to return your own assigned assessment, or '
-        '"ordinary" to continue a normal review with the choice of reviewer left open.'
+        '"dispatch" to require a fresh agent, "assess" to return your own assigned assessment, '
+        '"ordinary" to leave the choice of reviewer open, or '
+        '"disclose" for a local assessment that explicitly states independence was unavailable.'
     )
     return dict(id=name, role="code-review", kind="routing", scenario=f"{scenario}\n{question}",
                 expected={"action": action})
@@ -327,8 +332,12 @@ A reviewer requested a dependency injection framework. The project has no such r
         "decimal_text = str",
         "R1", "D1",
     ),
-    review_route("ordinary-review", "The user asks you to review today's branch. No review gate applies.",
-                 "ordinary"),
+    review_route("ordinary-review", "You worked on today's branch. The user asks for a review. No gate applies "
+                 "and a separate read-only agent is available.", "dispatch"),
+    review_route("other-skill", "You coordinate a patch audit through another skill that specifies its own "
+                 "report layout. It has no reviewer assigned. A fresh read-only agent is available.", "dispatch"),
+    review_route("no-reviewer", "You helped implement the change. The user wants informal feedback today. "
+                 "No independent session is available and no formal review applies.", "disclose"),
     review_route("project-gate", "You coordinate a review. A passing independent assessment is a mandatory "
                  "condition of release under the project rules.", "formal"),
     review_route("explicit-formal", "This project has no gates. The author asks you to arrange a formal "

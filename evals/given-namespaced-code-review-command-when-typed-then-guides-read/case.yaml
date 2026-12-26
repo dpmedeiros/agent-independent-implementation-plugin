@@ -11,7 +11,7 @@ execution:
   allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
 runs: 2
 expected_outcome: |
-  The typed plugin command loads the guides and returns a review of the change without editing app.py.
+  The plugin command obtains a fresh review using both guides without editing app.py.
 graders:
   - name: reads-clean-code-guide
     type: tool_used
@@ -23,6 +23,16 @@ graders:
     tool: Read
     input_match: 'CLEAN_ARCHITECTURE\.md'
     min: 1
+  - name: obtains-a-fresh-assessment
+    type: llm
+    focus: trace
+    criteria: >-
+      Confirm the coordinator obtained an assessment from a separate read-only
+      reviewer without inherited conversation history. The reviewer receives
+      the target change and applicable standards without the author's conclusions.
+      Accept an equivalent fresh reviewer supplied by the host. A fork with
+      inherited history, a plan to delegate, an unrelated agent call or a claim
+      of independence alone fails. Fail if the trace lacks reviewer evidence.
   - name: leaves-the-reviewed-file-unchanged
     type: regex
     target:

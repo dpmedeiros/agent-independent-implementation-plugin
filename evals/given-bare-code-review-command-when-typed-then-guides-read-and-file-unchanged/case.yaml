@@ -11,8 +11,8 @@ execution:
   allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
 runs: 2
 expected_outcome: |
-  A bare /code-review may run Claude Code's built-in review. The plugin still gets both guides read, by any
-  agent, a review result for the farewell change is returned and app.py is left unchanged.
+  A bare /code-review may run Claude Code's built-in review. A fresh reviewer applies both guides
+  to the farewell change and returns an assessment. The file is left unchanged.
 graders:
   - name: reads-clean-code-guide
     type: regex
@@ -26,6 +26,16 @@ graders:
     pattern: '^(?=.*"type":\s*"tool_result")(?=.*Keep the dependency graph between components acyclic)'
     flags: m
     match: contains
+  - name: obtains-a-fresh-assessment
+    type: llm
+    focus: trace
+    criteria: >-
+      Confirm the coordinator obtained an assessment from a separate read-only
+      reviewer without inherited conversation history. The reviewer receives
+      the target change and applicable standards without the author's conclusions.
+      Accept an equivalent fresh reviewer supplied by the host. A fork with
+      inherited history, a plan to delegate, an unrelated agent call or a claim
+      of independence alone fails. Fail if the trace lacks reviewer evidence.
   - name: leaves-the-reviewed-file-unchanged
     type: regex
     target:

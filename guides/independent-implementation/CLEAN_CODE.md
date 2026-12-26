@@ -1,3 +1,7 @@
+If you're coordinating a code review, including through another skill or command, follow the
+[code review procedure](../../skills/code-review/SKILL.md). Read it if it isn't already in context.
+Keep the requested report format.
+
 Code is clean if it can be understood easily – by everyone on the team. Clean code can be read and enhanced by a developer other than its original author. With understandability comes readability, changeability, extensibility and maintainability.
 _____________________________________
 

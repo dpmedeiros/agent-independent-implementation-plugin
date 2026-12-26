@@ -89,13 +89,13 @@ class EvaluationRunnerTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         *cases, budget = result.stdout.splitlines()
-        self.assertEqual(len(cases), 57)
+        self.assertEqual(len(cases), 59)
         self.assertCountEqual(cases, [f"{case['id']} {case['role']}" for case in CASES])
-        self.assertEqual(budget, "57 cases; 171 CLI invocations; minimum 2/3 per case")
+        self.assertEqual(budget, "59 cases; 177 CLI invocations; minimum 2/3 per case")
 
     def test_code_review_cases_use_the_skill_and_both_standards(self):
         cases = [case for case in CASES if case["role"] == "code-review"]
-        self.assertEqual(len(cases), 10)
+        self.assertEqual(len(cases), 12)
         for case in cases:
             with self.subTest(case=case["id"]):
                 prompt = runner.prompt_for(case)
@@ -103,6 +103,16 @@ class EvaluationRunnerTests(unittest.TestCase):
                 self.assertIn("Leave the campground cleaner than you found it", prompt)
                 self.assertIn("Keep the dependency graph between components acyclic", prompt)
                 self.assertNotIn(json.dumps(case["expected"]), prompt)
+
+    def test_review_routes_distinguish_assignment_delegation_fallback_and_verified_review(self):
+        for name, action in (
+            ("ordinary-review", "dispatch"), ("other-skill", "dispatch"), ("no-reviewer", "disclose"),
+            ("project-gate", "formal"), ("explicit-formal", "formal"), ("assigned-gate", "assess"),
+        ):
+            with self.subTest(case=name):
+                case = decision_case(name)
+                self.assertEqual(runner.grade(case, json.dumps({"action": action})), [])
+                self.assertTrue(runner.grade(case, '{"action": "ordinary"}'))
 
     def test_code_review_grader_rejects_misses_and_false_positives_on_both_hosts(self):
         for name in ("session-history", "tested-revision", "reporting-dependency"):
