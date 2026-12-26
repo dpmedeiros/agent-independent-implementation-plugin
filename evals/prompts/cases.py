@@ -346,18 +346,16 @@ A reviewer requested a dependency injection framework. The project has no such r
                  "You are already the qualified reviewer with the complete review packet.", "assess"),
 ]
 
+GUIDES = "../../../guides/independent-implementation"
+STYLE = f"{GUIDES}/CODE_STYLE.md"
+TESTS = ("acceptance-testing.md", "test-design.md", f"{GUIDES}/code-style/testing.md")
 REFERENCES = {
-    "code-review": (
-        "../../code-review/SKILL.md",
-        "../../../guides/independent-implementation/CLEAN_CODE.md",
-        "../../../guides/independent-implementation/CLEAN_ARCHITECTURE.md",
-    ),
-    "acceptance-author": ("../SKILL.md", "acceptance-testing.md", "engineering-roles.md", "test-design.md"),
-    "coordinator": ("../SKILL.md", "acceptance-testing.md", "engineering-roles.md", "implement-behavior.md",
-                    "test-design.md"),
-    "implementation-reviewer": ("review.md", "review-implementation.md"),
-    "design-reviewer": ("review.md", "review-design.md"),
-    "integration-reviewer": ("review.md", "review-integration.md"),
+    "code-review": ("../../code-review/SKILL.md", STYLE),
+    "acceptance-author": ("../SKILL.md", "engineering-roles.md", STYLE, *TESTS),
+    "coordinator": ("../SKILL.md", "engineering-roles.md", "implement-behavior.md", STYLE, *TESTS),
+    "implementation-reviewer": ("review.md", "review-implementation.md", STYLE, *TESTS),
+    "design-reviewer": ("review.md", "review-design.md", f"{GUIDES}/CLEAN_ARCHITECTURE.md", *TESTS),
+    "integration-reviewer": ("review.md", "review-integration.md", STYLE, *TESTS),
 }
 
 DECISION_FORMAT = """Return only JSON with action and role. Use these action labels:

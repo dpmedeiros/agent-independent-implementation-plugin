@@ -370,12 +370,20 @@ class EvaluationTests(unittest.TestCase):
     def copy_plugin(self):
         plugin = self.root / "alternate"
         plugin.mkdir()
-        for folder in ("skills", "agents", "codex", ".claude-plugin"):
+        for folder in ("skills", "agents", "codex", ".claude-plugin", "guides"):
             shutil.copytree(ROOT / folder, plugin / folder)
         if (ROOT / "claude").is_dir():
             shutil.copytree(ROOT / "claude", plugin / "claude")
         shutil.copyfile(ROOT / "plugin.json", plugin / "plugin.json")
         return plugin
+
+    def test_guide_edits_change_the_fingerprint_even_inside_code_style(self):
+        plugin = self.copy_plugin()
+        for name in ("CODE_STYLE.md", "code-style/testing.md", "SKILL_AUTHORING.md"):
+            with self.subTest(name=name):
+                before = workspace.plugin_identity(plugin)
+                (plugin / "guides/independent-implementation" / name).write_text("changed", encoding="utf-8")
+                self.assertNotEqual(workspace.plugin_identity(plugin), before)
 
     def test_plugin_identity_changes_when_a_file_under_the_claude_folder_changes(self):
         plugin = self.copy_plugin()
@@ -464,14 +472,21 @@ class EvaluationTests(unittest.TestCase):
             self.assertFalse(self.work.exists())
             self.assertFalse(self.private.exists())
 
-    def test_only_test_writer_and_coordinator_bundles_include_test_design_on_both_hosts(self):
+    def test_applicable_standards_reach_isolated_roles_on_both_hosts(self):
         cases = json.loads((ROOT / "evals/cases.json").read_text(encoding="utf-8"))
         by_role = {case["role"]: name for name, case in cases.items()}
         source = ROOT / "skills/independent-implementation/references/test-design.md"
         for host, role in product(("codex", "claude"), by_role):
             with self.subTest(host=host, role=role):
                 self.prepare(by_role[role], session=f"{host}-{role}", host=host)
-                expected = role in {"test-writer", "coordinator"}
+                if role in {"implementer", "fixer", "test-writer", "coordinator"} or role.endswith("-review"):
+                    self.assertTrue((self.work / "CODE_STYLE.md").is_file())
+                    self.assertTrue((self.work / "testing.md").is_file())
+                if role == "coordinator" or role.endswith("-review"):
+                    self.assertTrue((self.work / "acceptance-testing.md").is_file())
+                self.assertFalse((self.work / "CLEAN_CODE.md").exists())
+                self.assertFalse((self.work / "javascript.md").exists())
+                expected = role in {"test-writer", "coordinator"} or role.endswith("-review")
                 delivered = self.work / source.name
                 self.assertEqual(delivered.is_file(), expected)
                 self.assertEqual(source.name in (self.work / "task.md").read_text(encoding="utf-8"), expected)
@@ -501,7 +516,8 @@ class EvaluationTests(unittest.TestCase):
             self.assertEqual(files.pop(key), text)
 
         skill = ROOT / "skills/independent-implementation"
-        sources = (skill, skill / "references", ROOT / "agents", ROOT / "codex/agents")
+        guides = ROOT / "guides/independent-implementation"
+        sources = (skill, skill / "references", ROOT / "agents", ROOT / "codex/agents", guides, guides / "code-style")
         self.assertIn("SKILL.md", files)
         for key, text in files.items():
             self.assertIn(Path(key).suffix, {".md", ".toml"})

@@ -39,7 +39,7 @@ def cases(held_out):
 
 def plugin_identity(plugin):
     files = [plugin / "plugin.json", plugin / ".claude-plugin/plugin.json"]
-    for folder in ("agents", "codex", "skills", "claude"):
+    for folder in ("agents", "codex", "skills", "claude", "guides"):
         for path in (plugin / folder).rglob("*"):
             if path.is_symlink():
                 raise ValueError("use a plugin snapshot without symlinks")
@@ -58,9 +58,19 @@ def instructions(plugin, role, host):
     paths.extend(plugin / SKILL / "references" / f"{name}.md" for name in ("engineering-roles", *REFERENCES[role]))
     if role in ("implementer", "designer", "defect-investigator"):
         paths.append(plugin / (f"agents/{role}.md" if host == "claude" else f"codex/agents/{role}.toml"))
+    refs = plugin / SKILL / "references"
+    guides = plugin / "guides/independent-implementation"
+    reviewer = role.endswith("-review")
+    if role in (*WRITES, "coordinator") or reviewer:
+        paths.append(guides / "CODE_STYLE.md")
+        paths.append(guides / "code-style/testing.md")
+    if role == "coordinator" or reviewer:
+        paths.append(refs / "acceptance-testing.md")
+    if role in ("designer", "design-review", "integration-review"):
+        paths.append(guides / "CLEAN_ARCHITECTURE.md")
     trusted = {path.name: path.read_bytes() for path in paths}
     # Older plugin snapshots include the test design guidance inline.
-    if role in ("test-writer", "coordinator") and any(b"](test-design.md)" in data for data in trusted.values()):
+    if (reviewer or role in ("test-writer", "coordinator")) and any(b"](test-design.md)" in data for data in trusted.values()):
         trusted["test-design.md"] = (plugin / SKILL / "references" / "test-design.md").read_bytes()
     return trusted
 

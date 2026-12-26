@@ -93,16 +93,26 @@ class EvaluationRunnerTests(unittest.TestCase):
         self.assertCountEqual(cases, [f"{case['id']} {case['role']}" for case in CASES])
         self.assertEqual(budget, "59 cases; 177 CLI invocations; minimum 2/3 per case")
 
-    def test_code_review_cases_use_the_skill_and_both_standards(self):
+    def test_code_review_cases_use_the_skill_and_shared_standard(self):
+        guides = Path(__file__).resolve().parents[1] / "guides/independent-implementation"
+        standard = (guides / "CODE_STYLE.md").read_text(encoding="utf-8")
         cases = [case for case in CASES if case["role"] == "code-review"]
         self.assertEqual(len(cases), 12)
         for case in cases:
             with self.subTest(case=case["id"]):
                 prompt = runner.prompt_for(case)
                 self.assertIn("name: code-review", prompt)
-                self.assertIn("Leave the campground cleaner than you found it", prompt)
-                self.assertIn("Keep the dependency graph between components acyclic", prompt)
+                self.assertIn(standard.strip(), prompt)
                 self.assertNotIn(json.dumps(case["expected"]), prompt)
+
+    def test_dependency_review_pair_receives_architecture_but_ordinary_review_does_not(self):
+        guides = Path(__file__).resolve().parents[1] / "guides/independent-implementation"
+        architecture = (guides / "CLEAN_ARCHITECTURE.md").read_text(encoding="utf-8").strip()
+        cases = {case["id"]: case for case in CASES}
+        for name in ("reporting-dependency-defect", "reporting-dependency-control", "ordinary-review"):
+            with self.subTest(case=name):
+                prompt = runner.prompt_for(cases[name])
+                self.assertEqual(architecture in prompt, name != "ordinary-review")
 
     def test_review_routes_distinguish_assignment_delegation_fallback_and_verified_review(self):
         for name, action in (
@@ -551,7 +561,7 @@ class EvaluationRunnerTests(unittest.TestCase):
             self.assertEqual((path / "stdout.txt").read_bytes(), b"partial")
             self.assertEqual((path / "stderr.txt").read_bytes(), b"diagnostic")
 
-    def test_only_acceptance_author_and_coordinator_prompts_include_test_design(self):
+    def test_applicable_guides_reach_review_and_acceptance_prompts(self):
         marker = "Synthetic test design procedure"
         with tempfile.TemporaryDirectory() as folder:
             refs = stub_references(folder)
@@ -559,8 +569,16 @@ class EvaluationRunnerTests(unittest.TestCase):
             with patch.object(runner, "REFS", refs):
                 for case in CASES:
                     with self.subTest(case=case["id"]):
-                        expected = case["role"] in {"acceptance-author", "coordinator"}
-                        self.assertEqual(marker in runner.prompt_for(case), expected)
+                        role = case["role"]
+                        prompt = runner.prompt_for(case)
+                        if role in {"code-review", "implementation-reviewer", "integration-reviewer"}:
+                            self.assertIn("CODE_STYLE.md", prompt)
+                        self.assertNotIn("CLEAN_CODE.md", prompt)
+                        assesses_tests = role in {"acceptance-author", "coordinator"} or role.endswith("-reviewer")
+                        self.assertEqual(marker in prompt, assesses_tests)
+                        if assesses_tests:
+                            self.assertIn("acceptance-testing.md", prompt)
+                            self.assertIn("code-style/testing.md", prompt)
 
     def test_prompt_excludes_private_expected_review_output_and_fixture_implementations(self):
         with tempfile.TemporaryDirectory() as folder:
