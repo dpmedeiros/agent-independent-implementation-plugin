@@ -46,9 +46,11 @@ Run the installed [script](../../setup-engineering-roles/scripts/setup_roles.py)
 | Codex | `python3 -B "$script" get-agent-args --client codex --role implementer` | `spawn_agent.agent_type` |
 | Claude Code | `python3 -B "$script" get-agent-args --client claude --role implementer` | `Agent.subagent_type` and `Agent.model` when present |
 
+Codex reads the model from the named role definition. In Claude Code, the coordinator must pass the returned `model` in `Agent.model` when present. Omitting it can cause Claude Code to use the packaged default. The plugin’s hooks don’t enforce the lookup or check the arguments.
+
 Check that the returned name is available in the session. If Codex trust or project discovery is managed externally, verify which settings loaded. Leave trust decisions to the user. If the lookup fails, the role is missing or the host cannot enforce required file restrictions, hold the assignment and explain why. Otherwise pass the returned fields with the authorized assignment.
 
-**When setup is needed.** Run [Codex setup](../../setup-engineering-roles/SKILL.md) once per scope and again after an upgrade. Claude Code loads the plugin roles automatically. Change a saved model only when requested.
+Use [role setup](../../setup-engineering-roles/SKILL.md) to install or refresh Codex roles. Claude Code loads the roles directly from the plugin. Change a saved model only when requested.
 
 If a configured assignment needs a substitute, identify the assignment, the expected role and model, and the proposed agent and model. Resolve unknown identities or models first. Wait for the user’s approval before launching a substitute or handing the assignment to an existing worker, even if the substitute uses the same model. Apply the same rule when resuming or delegating again. Continue unrelated authorized work while waiting.
 

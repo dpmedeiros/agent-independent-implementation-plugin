@@ -42,7 +42,7 @@ Before a coding task, select Independent Implementation in the skills picker or 
 
 > Set up the engineering roles in Codex for this project. Keep the default models.
 
-Open a fresh Codex session and look for `independent-implementation-defect-investigator`. [Where setup writes files](skills/setup-engineering-roles/SKILL.md#where-settings-go)
+Open a fresh Codex session and look for `independent-implementation-defect-investigator`. After a plugin upgrade, [refresh the installed roles](skills/setup-engineering-roles/SKILL.md#refresh-codex-after-an-upgrade). [Where setup writes files](skills/setup-engineering-roles/references/role-files.md)
 
 **Claude Code** loads the roles directly from the enabled plugin’s `agents/` folder. Open a fresh session and look for `independent-implementation:defect-investigator`. No setup is needed.
 

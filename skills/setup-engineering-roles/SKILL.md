@@ -5,72 +5,70 @@ description: Use when setting up the designer, implementer and defect investigat
 
 # Set up engineering roles
 
-The **designer** proposes a change, the **implementer** makes it, and the **defect investigator** reproduces a failure. This skill configures those three agents. For routine assignments, skip setup. The coordinator must run [`get-agent-args`](../independent-implementation/references/engineering-roles.md#select-the-configured-role) before assigning one of these roles. The plugin’s hooks do not enforce that step.
+Independent Implementation uses three agents. The **designer** proposes a change, the **implementer** writes production code and the **defect investigator** reproduces a failure.
 
-- **Codex** looks for named agents in its configuration directories. Installing the plugin gives you the skills. Run setup to put the three role definitions where Codex can find them.
-- **Claude Code** reads the enabled plugin’s `agents/` directory directly. Open a fresh session after installation. You can skip this skill unless you want to check or change a model.
+**Codex** discovers skills in the plugin and looks for named agents in its own configuration directories. Run setup after installation to make all three agents available. Setup keeps its own copies of the role definitions, so clearing the plugin cache leaves them intact. After a plugin upgrade, [refresh those copies](#refresh-codex-after-an-upgrade).
 
-If the client is unclear, ask. Run the installed [setup script](scripts/setup_roles.py) from the target project with Python 3.11 or later. In the examples, `$script` is its absolute path. Writes require POSIX file locking and symlinks.
+**Claude Code** reads the agents directly from the enabled plugin. Open a fresh session after installing or upgrading it. You only need this skill to [check, change or reset a model](#check-or-change-a-model).
 
-## Make the roles available in Codex
+If the roles are ready and you’re assigning work, skip setup and [select the configured role](../independent-implementation/references/engineering-roles.md#select-the-configured-role).
+
+## Before running a command
+
+Run the installed [setup script](scripts/setup_roles.py) from the target project with Python 3.11 or later. In the examples, `$script` is its absolute path. Writes require POSIX file locking and symbolic links.
+
+For setup or model changes, use `--scope project` for this checkout or `--scope personal` for all projects using this profile. Ask the user if a required choice is unclear. For a different project root, see [how the script finds the project](references/role-files.md#which-project-gets-the-settings).
+
+## Set up Codex
 
 > Set up the engineering roles in Codex for this project. Keep the default models.
 
-Choose `project` for this checkout or `personal` for all projects using this profile. Ask if the scope is unclear.
+For project roles to appear, Codex must trust the project and load its settings. Let the user decide whether to trust it.
 
 ```sh
 python3 -B "$script" setup --client codex --scope project
 ```
 
-**After a plugin upgrade**, rerun the same command from the updated plugin for each scope you already use. Setup refreshes the role instructions and keeps saved model choices.
+Report the [role and preset directories](references/role-files.md) printed by setup. Keep generated links out of Git. For [broken links or file conflicts](references/role-files.md#what-can-break-a-link), ask the owner before moving anything.
 
-Report both [directories](#where-settings-go) printed by setup. Ask the user to open a **fresh Codex session**. Check that the available roles include all three names.
+Ask the user to open a fresh Codex session. Verify that all three names appear in the available agents.
 
 - `independent-implementation-designer`
 - `independent-implementation-implementer`
 - `independent-implementation-defect-investigator`
 
-Project roles require Codex to trust and load the project settings. Leave trust decisions to the user.
+## Refresh Codex after an upgrade
+
+> I upgraded Independent Implementation. Refresh my personal roles and the ones in this project. Keep my model choices.
+
+Repeat [setup](#set-up-codex) from the updated plugin for each scope already in use. In this example, run it once with `--scope personal` and once with `--scope project` in this checkout. Setup preserves saved model choices. Check the roles in a fresh session.
 
 ## Check or change a model
 
-Run `show` first. Omit `--role` to see all three. Use `codex` or `claude` for the client and `designer`, `implementer` or `defect-investigator` for the role.
+A project choice takes priority over your personal choice. If neither exists, the role uses the model bundled with the plugin.
+
+> Which model will the Claude Code implementer use in this project, and why?
+
+Run `show` first. Set `--client` to `codex` or `claude`. Choose `designer`, `implementer` or `defect-investigator` for `--role`, or omit it to check all three.
 
 ```sh
 python3 -B "$script" show --client claude --role implementer
 ```
 
-The project setting wins over the personal setting. With neither, the role uses its packaged model. Change only the requested role and scope. Ask for missing choices and follow the project’s model and billing rules.
+Report the role, expected model and source. Change only the requested role and scope. Follow the project’s model and billing rules.
 
-**Claude Code** reads `model:` from the role’s Markdown file, such as [implementer.md](../../agents/implementer.md). A saved preference leaves that file untouched. When a preference applies, the coordinator must pass the [model alias](https://code.claude.com/docs/en/sub-agents#choose-a-model) (`sonnet`, `opus`, `haiku` or `fable`) in `Agent.model`. A direct call that skips this step can use the packaged model instead. Check `/tasks` to see the model actually running.
+For Claude Code, choose a [model alias](https://code.claude.com/docs/en/sub-agents#choose-a-model) (`sonnet`, `opus`, `haiku` or `fable`). The script saves your choice separately from the `model:` default in the [role definition](../../agents/implementer.md).
 
-**Use Sonnet for the implementer in this project**
+> Use Sonnet for the Claude Code implementer in this project.
 
 ```sh
 python3 -B "$script" set --client claude --scope project --role implementer --model sonnet
 ```
 
-**Go back to the personal or packaged model**
+> Use my usual model again for the Claude Code implementer. Remove only this project’s override.
 
 ```sh
 python3 -B "$script" reset --client claude --scope project --role implementer
 ```
 
-Report the role, expected model and source from the output. Reset removes only a saved preference. In Codex, start a fresh session after `set` or `reset`. Verify the running model when the agent starts.
-
-## Where settings go
-
-| Scope | Codex role files | Claude Code model preferences |
-| --- | --- | --- |
-| Personal | `~/.codex/agents/` | `~/.claude/plugin-role-models/independent-implementation/` |
-| Project | `<project>/.codex/agents/` | `<project>/.claude/plugin-role-models/independent-implementation/` |
-
-`CODEX_HOME` and `CLAUDE_CONFIG_DIR` replace the respective personal directories. For a different root or a non-Git project, add `--project /path/to/project`. If Codex cannot discover that root, open the session at the path the script reports.
-
-### What happens to the links after an upgrade?
-
-Codex setup copies the plugin’s role definitions into `~/.codex/role-setup/independent-implementation/presets/`, even for project setup. For each role it saves the original as `preset.toml` and writes the configured version as `effective.toml`. The file in `agents/`, for example `independent-implementation-designer.toml`, links to that configured copy.
-
-Clearing the plugin cache leaves these copies intact. Moving or deleting the preset directory breaks the links. Keep generated links out of Git. Ask the owner before moving conflicting or locally edited files.
-
-Codex saves model choices under `role-setup/independent-implementation/models/` in the chosen scope. A project override replaces that role’s link with a regular file. Reset restores the link.
+Reset removes only the selected preference. After `set` or `reset`, report which model now applies and why. For Codex, ask the user to start a fresh session after either change. When the agent starts, [verify the running model](../independent-implementation/references/engineering-roles.md#select-the-configured-role).
