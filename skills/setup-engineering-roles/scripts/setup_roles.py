@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sys
 import tempfile
@@ -406,14 +407,14 @@ def resolve(client, profiles, role, verify_definition=False):
     selected = "packaged preset"
     layers = {}
     effective = None
-    effective_scope = None
+    effective_project = None
     possible_definitions = {None}
     for scope, profile in active_layers(client, profiles):
         if client == "codex":
             check_collisions(profile, [role])
             if codex_definition(profiles, profile, role):
                 effective = codex_alias(profile, role)
-                effective_scope = scope
+                effective_project = profile.parent if scope == "project" else None
                 if scope == "personal" or trust_level(profiles, profile.parent) == "trusted":
                     possible_definitions = {effective}
                 else:
@@ -431,9 +432,13 @@ def resolve(client, profiles, role, verify_definition=False):
     if effective and verify_definition:
         expected = render_role(role, expected_override, preset_text(role))
         if effective.read_bytes() != expected:
+            scope_args = ["--scope", "personal"]
+            if effective_project is not None:
+                scope_args = ["--scope", "project", "--project", str(effective_project)]
+            refresh = [sys.executable, "-B", str(Path(__file__).resolve()), "setup", "--client", "codex", *scope_args]
             raise ValueError(f"Stale Codex role definition at {effective}. "
                              "It differs from the current plugin or saved model. "
-                             f"Rerun setup --client codex --scope {effective_scope} for this location.")
+                             f"Rerun setup for this location.\n{shlex.join(refresh)}")
         if any(path is None or path.read_bytes() != expected for path in possible_definitions):
             raise ValueError(f"Cannot verify that Codex loads the required project layer for {effective}. "
                              "Confirm project trust before assigning the role.")

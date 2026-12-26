@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -152,6 +153,29 @@ class EngineeringRoleSetupTest(unittest.TestCase):
                                project=self.other, success=False)
         self.assertNotEqual(0, personal.returncode)
         self.assertIn("--scope personal", personal.stderr)
+
+    def test_stale_nested_role_suggests_refreshing_its_own_project_root(self):
+        self.trust_project()
+        marker = self.project / ".git"
+        marker.mkdir()
+        (marker / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        nested = self.project / "payments team's project"
+        workdir = nested / "src"
+        workdir.mkdir(parents=True)
+        self.invoke("setup", "--scope", "project")
+        self.invoke("setup", "--scope", "project", "--project", str(nested))
+        root_roles = file_contents(self.project / ".codex/agents")
+        newer = self.revised_package()
+
+        result = self.invoke("get-agent-args", "--role", "implementer", project=workdir, package=newer, success=False)
+
+        self.assertNotEqual(0, result.returncode)
+        command = shlex.split(result.stderr.splitlines()[-1])
+        self.assertEqual([sys.executable, "-B", str(newer / SCRIPT), "setup", "--client", "codex",
+                          "--scope", "project", "--project", str(nested)], command)
+        self.invoke("setup", *command[6:], project=workdir, package=newer)
+        self.invoke("get-agent-args", "--role", "implementer", project=workdir, package=newer)
+        self.assertEqual(root_roles, file_contents(self.project / ".codex/agents"))
 
     def test_model_change_points_to_the_lookup_before_recommending_a_refresh(self):
         self.trust_project()
