@@ -42,7 +42,7 @@ POSSESSIVE_NON_CODE_OBJECT = re.compile(
 )
 PROFILE_DESTINATION = re.compile(
     r"\bto\s+(?:(?:(?:a|an|the|my|our|your|this|that|[\w.-]+['’]s)\s+(?:(?!to\b)[\w.'’`-]+\s+)*"
-    r"|(?:codex|conocidex|claude\s+code)\s+)(?:profiles?|settings)|profiles|settings)\b"
+    r"|(?:codex|claude\s+code)\s+)(?:profiles?|settings)|profiles|settings)\b"
     r"(?=\s*(?:[.!?;,\n]|$)|\s+(?:and|because|for|if|in|now|please|so|to|when|with)\b)",
     re.IGNORECASE,
 )

@@ -323,7 +323,7 @@ These are interpretations, settled here. Each is a place a reader could reasonab
 
 ### 2.4 Out of scope
 
-- Codex, Conocidex and native Windows (D17).
+- Codex and native Windows (D17).
 - Desktop or OS notifications (D3). The mod never calls `$.ui.notify`.
 - Mobile, web and IDE surfaces. The mod may draw there, but nothing is tested or promised.
 - Pull requests and merges on hosts other than GitHub. From

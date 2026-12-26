@@ -7,7 +7,7 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 | Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [Prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
 | Check engineering decisions and actual workspace changes against the requirements. | [30 engineering cases](coverage.md) | `python3 -B -m evals list --held-out` |
 
-Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. Use [Verify the Codex hooks](#verify-the-codex-hooks) for the plugin hooks shared by Codex and [Conocidex](https://github.com/dpmedeiros/codex/tree/conocidex). For the optional Conocidex user profile, use [Verify the Conocidex hooks](#verify-the-conocidex-hooks).
+Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. Use [Verify the Codex hooks](#verify-the-codex-hooks) for the bundled Codex hooks.
 
 Omit `--held-out` to list only the 26 engineering cases available for tuning. The prompt runner can
 launch authorized live trials. The engineering commands below prepare inputs and grade saved work offline.
@@ -45,6 +45,17 @@ Each suite runs once if any comparison selects it. A guide edit selects the para
 - Record the revision and returned suite names. Stop publication on an exception. A successful empty list means no suite was selected.
 
 Offline tests check the selection and grading logic. Run the affected scenarios with the configured reviewer to measure agent behavior.
+
+## Evaluate engineering role setup
+
+For the [stale role case](../.agents/evals/engineering-roles/stale.yaml), supply only the catalog of skill names and descriptions before the agent chooses a skill. Then provide the selected instructions.
+For the [role files case](../.agents/evals/engineering-roles/files.yaml), start with the setup skill. Let the agent follow its link to the role files reference.
+Use the [role setup case](../.agents/evals/engineering-roles/case.yaml) with the setup skill.
+Use the engineering handoff for both the [routine assignment case](../.agents/evals/engineering-roles/assignment.yaml)
+and the [successful lookup after an upgrade](../.agents/evals/engineering-roles/upgrade.yaml).
+Follow the portable replay procedure below in fresh sessions after freezing the guidance. Check how the agent explains
+the difference between clients and restores an inherited model. The [offline tests](../tests/test_engineering_role_setup.py)
+check the command and the files it writes in isolated profiles.
 
 ## Evaluate skill authoring and post-mortems
 
@@ -219,14 +230,13 @@ Run the focused checks with `python3 -B -m unittest discover -s tests -p 'test_c
 
 ### Run the native hook acceptance suite
 
-From the plugin root, run the [native hook suite](native_hooks.py) with each installed host. The suite requires
+From the plugin root, run the [native hook suite](native_hooks.py) with the installed Codex CLI. The suite requires
 Python 3.11 or later, a Unix environment with Bash, and permission to bind an ephemeral loopback TCP port.
 Pass an executable from your path or give its absolute path. Use `--package PATH` to test a different plugin checkout
 or unpacked package.
 
 ```sh
 python3 -B -m evals.native_hooks --binary codex
-python3 -B -m evals.native_hooks --binary conocidex
 ```
 
 Each run executes eleven case methods, including prompt variants for four scenarios. A local Responses fixture
@@ -273,31 +283,6 @@ Check the source and documented hook contract for the Codex release that would r
 | Read the review standards before invoking a review skill (row 5). | An attributable event before the review skill starts. Reading a skill file provides evidence of a read only. [Codex hook events](https://learn.chatgpt.com/docs/hooks) |
 
 Keep a check deferred if the runtime cannot supply its required evidence. Scope read credit to the verified caller and account for guides already supplied in context. For a patch, use the paths in the edit operation to determine all applicable guide requirements. Preserve the written procedures for Codex and the established hooks for Claude Code. The archive retains the [full investigation and retired rules](https://github.com/dpmedeiros/llm-harness-md-files/blob/65aa8e008b2a8d5dfb9d889444b73526a96d958e/codex-hook-plugin-plan.md#rule-disposition-original-row-numbers).
-
-## Verify the Conocidex hooks
-
-Run `python3 -B -m unittest discover -s tests -p 'test_conocidex_*.py' -v` from the plugin root. The tests exercise
-the hook scripts with synthetic inputs and a temporary Git index. They also exercise the installer and launcher
-against simulated plugin versions.
-
-Use the [native hook acceptance suite](#run-the-native-hook-acceptance-suite) for the bundled plugin hooks shared
-with Codex.
-
-Use the [installed-binary acceptance suite](conocidex/README.md) to verify native approval and patch enforcement
-with Conocidex. Its temporary profiles and synthetic responses exercise hook discovery, declining an uncovered
-commit, blocking it when native approval is disabled, and allowing a commit with a staged test. The suite also
-exercises a mixed patch with and without guide delivery and an ordinary Markdown edit.
-
-For manual checks, use an isolated profile and record the binary revision, plugin revision, hook inventory and
-observed Git or file effects. [Profile setup](../README.md#optional-conocidex-hooks)
-
-| Fixture | Expected runtime result |
-| --- | --- |
-| Accept the native prompt for a direct local commit of a script with no associated staged or indexed test. | The prompt names the script and accepting permits the commit under the runtime's approval policy. |
-| Submit a direct local mixed patch with partial or stale guide evidence. | The patch is denied and every file retains its original contents. |
-
-Observe native decisions in Conocidex. Hook JSON output establishes the script's decision, while the runtime check
-establishes whether Conocidex requested approval or applied that decision.
 
 ## Prepare one engineering trial
 

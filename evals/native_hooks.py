@@ -1,4 +1,4 @@
-"""Run the plugin's native Codex and Conocidex hook acceptance checks."""
+"""Run the plugin's native Codex hook acceptance checks."""
 
 import argparse
 import contextlib
@@ -452,7 +452,7 @@ class Acceptance(unittest.TestCase):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", required=True, help="installed Codex or Conocidex executable")
+    parser.add_argument("--binary", required=True, help="installed Codex executable")
     parser.add_argument("--package", type=Path, default=PACKAGE_ROOT,
                         help="plugin checkout or unpacked package (defaults to this checkout)")
     options = parser.parse_args()

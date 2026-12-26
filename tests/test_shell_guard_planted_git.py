@@ -11,10 +11,9 @@ search builds, then runs that exact command in the vector 5 fixture without `GIT
 the variable would, and expects no marker. Its control runs the same captured command without `GIT_ALLOW_PROTOCOL`
 as well, and sees the marker appear.
 
-The unreadable-index cases pipe a commit event into the Claude guard, and in the blobless clone also into the Conocidex
-guard, `hooks/conocidex/commit_guard.py`. In a blobless clone where rename detection needs an absent blob, both guards
-must decide as for a readable index, without fetching the blob. Outside a repository the Claude guard stays silent,
-and with a corrupt index it asks.
+In a blobless clone where rename detection needs an absent blob, the Claude Code guard must decide as for a
+readable index without fetching the blob. Outside a repository the guard stays silent, and with a corrupt index
+it asks.
 """
 import json
 import os
@@ -138,27 +137,15 @@ class IsolatedRepositoryTestCase(support.GateTestCase):
 
     # Actions
 
-    def run_entry_point(self, script, event):
-        self.assertFalse(self.marker.exists(), "the fixture ran the payload before the hook did")
-        return subprocess.run(
-            [sys.executable, "-I", "-B", script],
-            input=json.dumps(event), capture_output=True, text=True, timeout=30, env=self.env,
-        )
-
     def run_hook(self, command=COMMIT_COMMAND, cwd=None):
-        """Run the Claude guard, `hooks/shell_guard.py`, on a Bash event in `cwd`, by default the repository."""
+        """Run the Claude guard on a Bash event in `cwd`, by default the repository."""
         event = support.pre_bash(command)
         event["cwd"] = str(cwd or self.repo)
-        return self.run_entry_point(support.script_path("shell_guard.py"), event)
-
-    def run_conocidex_hook(self, command=COMMIT_COMMAND):
-        """Run the Conocidex guard, `hooks/conocidex/commit_guard.py`, on a Bash event in the repository."""
-        event = {
-            "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "commit-fixture",
-            "session_id": "session-1", "turn_id": "turn-1", "cwd": str(self.repo),
-            "tool_input": {"command": command}, "permission_mode": "default",
-        }
-        return self.run_entry_point(os.path.join(support.HOOKS_DIR, "conocidex", "commit_guard.py"), event)
+        self.assertFalse(self.marker.exists(), "the fixture ran the payload before the hook did")
+        return subprocess.run(
+            [sys.executable, "-I", "-B", support.script_path("shell_guard.py")],
+            input=json.dumps(event), capture_output=True, text=True, timeout=30, env=self.env,
+        )
 
     def run_unhardened(self, command):
         self.assertFalse(self.marker.exists(), "the fixture ran the payload before the control did")
@@ -403,7 +390,6 @@ class UnreadableIndexTest(IsolatedRepositoryTestCase):
     def assert_not_fetched(self, blob):
         self.assertFalse(self.blob_is_present(blob), "the hook fetched the deleted file's blob")
 
-    # (a)
     def test_given_a_staged_deletion_of_an_absent_blob_when_the_claude_guard_checks_a_commit_then_it_asks(self):
         # Given
         deleted_blob = self.stage_deleted_absent_blob_and_new_script()
@@ -415,36 +401,12 @@ class UnreadableIndexTest(IsolatedRepositoryTestCase):
         self.assertEqual(UNCOVERED_SCRIPT_REASON + NEW_SCRIPT, self.ask_reason_of(result))
         self.assert_not_fetched(deleted_blob)
 
-    # (b)
-    def test_given_a_staged_deletion_of_an_absent_blob_when_the_conocidex_guard_checks_a_commit_then_it_asks(self):
-        # Given
-        deleted_blob = self.stage_deleted_absent_blob_and_new_script()
-
-        # When
-        result = self.run_conocidex_hook()
-
-        # Then
-        self.assertEqual(UNCOVERED_SCRIPT_REASON + NEW_SCRIPT, self.ask_reason_of(result))
-        self.assert_not_fetched(deleted_blob)
-
-    # (c)
     def test_given_an_absent_deleted_blob_and_a_new_text_file_when_the_claude_guard_checks_then_it_is_silent(self):
         # Given
         deleted_blob = self.stage_deleted_absent_blob_and_new_text_file()
 
         # When
         result = self.run_hook()
-
-        # Then
-        self.assert_silent(result)
-        self.assert_not_fetched(deleted_blob)
-
-    def test_given_an_absent_deleted_blob_and_a_new_text_file_when_the_conocidex_guard_checks_then_it_is_silent(self):
-        # Given
-        deleted_blob = self.stage_deleted_absent_blob_and_new_text_file()
-
-        # When
-        result = self.run_conocidex_hook()
 
         # Then
         self.assert_silent(result)

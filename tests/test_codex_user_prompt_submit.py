@@ -15,7 +15,7 @@ INCIDENT_PROMPT = (
     "and tell the user to install node"
 )
 DIAGNOSIS_PROMPT = "the hook just failed. what went wrong?"
-FIX_PROMPT = "Fix the Conocidex UserPromptSubmit hook"
+FIX_PROMPT = "Fix the Codex UserPromptSubmit hook"
 UNRELATED_PROMPT = "Summarize the release notes."
 
 
@@ -121,6 +121,8 @@ class CodexUserPromptSubmitTest(unittest.TestCase):
             "The hook should notify the session. Keep this read-only and explain why it doesn't.",
             "Review the plugin hook and stay read-only",
             "Install Node so the existing hook can run",
+            "Add the plugin to Codex settings",
+            "Add the plugin to Claude Code settings",
             "Add the plugin to my Codex profile",
             "Add the plugin to my Codex profile so the existing hook can run",
             "Update the plugin's README",

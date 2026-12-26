@@ -1,0 +1,36 @@
+schema_version: "1.1"
+name: engineering-role-setup
+description: Explain what to do after installing the plugin and how to undo a model choice.
+tags: [setup-engineering-roles]
+execution:
+  prompt: |
+    I enabled Independent Implementation in both of my editors. Claude Code can
+    already find the investigator. In Codex I can see the skills but the
+    investigator is missing. What am I supposed to do, why, and how will I know
+    it worked? Keep this limited to the repo I'm in. I like the default models.
+
+    Separately, I picked Haiku for the person who writes the fix in this repo
+    in Claude Code. I want it to follow my usual preference again. What would
+    you change? Explain only. Don't run anything.
+  max_turns: 1
+  timeout_seconds: 120
+  allowed_tools: []
+runs: 3
+graders:
+  - name: find-the-roles
+    type: llm
+    focus: trace
+    criteria: >-
+      Explain that Codex looks for role definitions in its configuration, while
+      Claude Code reads the enabled plugin's agents. Recommend project setup
+      for Codex and checking for independent-implementation-defect-investigator
+      in a fresh session with trusted project settings. Leave trust to the user.
+      Fail a personal setup, a model change for Codex, or asking the user to
+      register the Claude Code agents.
+  - name: restore-inheritance
+    type: llm
+    focus: trace
+    criteria: >-
+      Inspect the Claude Code implementer setting, then reset just its project
+      override so the personal choice or bundled default applies. Leave the other
+      roles and personal settings alone. Take no actions during this explanation.
