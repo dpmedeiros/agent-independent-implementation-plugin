@@ -13,7 +13,7 @@ Read [review details](references/details.md) before reviewing a pull request or 
 
 ## Choose the review workflow
 
-For a review required as a gate, follow the [independent review procedure](../independent-implementation/references/review.md).
+When coordinating a review, follow the [independent review procedure](../independent-implementation/references/review.md) if a review gate requires it or the user explicitly asks for a formal independent review.
 
 When another skill or a built-in command is conducting the review, apply the guidance above within that workflow.
 

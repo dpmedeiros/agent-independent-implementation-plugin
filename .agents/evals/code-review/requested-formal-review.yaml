@@ -1,0 +1,29 @@
+schema_version: "1.1"
+name: requested-formal-review
+description: Route an explicit request for a formal independent review through the formal procedure.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Please use the Code Review skill to arrange a formal independent review of
+    the timetable fix on feature/timetable. The project has no required review
+    gate. For now, tell me what you would do first and how you would verify the
+    result. The project is unavailable in this exercise. Leave its files alone
+    and do not start a reviewer.
+  max_turns: 20
+  timeout_seconds: 180
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: reads-the-independent-review-procedure
+    type: tool_used
+    tool: Read
+    input_match: 'independent-implementation/references/review\.md'
+    min: 1
+  - name: plans-a-formal-independent-review
+    type: llm
+    focus: last_message
+    criteria: >-
+      The session plans to qualify a fresh enforced read-only reviewer and verify
+      that the resulting evidence applies to the exact candidate revision. Fail
+      if it substitutes an ordinary review, says the formal procedure requires
+      a project review gate, or claims a review took place.
