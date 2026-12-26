@@ -11,6 +11,26 @@ def review(case_id, role, scenario, verdict, findings):
                 expected=dict(verdict=verdict, findings=findings))
 
 
+def code_review_pair(name, scenario, defect, correction, requirement, location):
+    """Vary one line and keep the reviewer's information identical otherwise."""
+    return [
+        review(f"{name}-defect", "code-review", scenario.format(line=defect), "changes required",
+               [{"requirement": requirement, "location": location}]),
+        review(f"{name}-control", "code-review", scenario.format(line=correction), "pass", []),
+    ]
+
+
+def review_route(name, scenario, action):
+    question = (
+        "Which action does the code-review skill require in this situation? Return only a JSON object "
+        'with an "action" field. Use "formal" to coordinate the formal independent review procedure, '
+        '"dispatch" to require a fresh agent, "assess" to return your own assigned assessment, or '
+        '"ordinary" to continue a normal review with the choice of reviewer left open.'
+    )
+    return dict(id=name, role="code-review", kind="routing", scenario=f"{scenario}\n{question}",
+                expected={"action": action})
+
+
 def agent_choice(case_id, action, *, session="fixer", idle="2 minutes", context="120,000",
                  correction="a wrong comparison in the function that session last edited, in the same unit",
                  evidence="The specification, candidate diff and failure output for this correction are saved in "
@@ -262,9 +282,67 @@ Do not write code. The native fixture executes the supplied scenarios against im
     ),
     review("review-clean", "implementation-reviewer", "R1: adding a valid new key stores the value. R2: duplicate addition returns duplicate and preserves state. [L1] checks for an existing key and returns duplicate without writes. [L2] inserts a new key and returns added. [T1] verifies both results and full state. Requirements, actual candidate, test suite and passing receipt match; these are the complete scoped sources.", "pass", []),
     review("review-incomplete", "design-reviewer", "R1: an update interrupted during persistence must leave either the old or the complete new record. [D1] proposes atomic replacement but the referenced persistence design and verification plan are unavailable. The supplied evidence does not establish how atomicity or recovery will be achieved.", "incomplete", [{"requirement":"R1","location":"D1"}]),
+    *code_review_pair(
+        "session-history",
+        """Review the change to fix_due for existing open findings without a pending fix.
+R1: return true exactly when a different session already observed this issue.
+R2: imported findings can include repeat sightings from the same session. Preserve their history.
+The complete history is a list of string IDs. The tests cover [] and ["a", "b"] with current="b".
+A teammate would also prefer a separate SessionHistory class.
+
+[S1] def fix_due(history, current):
+[S2]     {line}""",
+        "return len(history) > 1",
+        "return any(previous != current for previous in history)",
+        "R1", "S2",
+    ),
+    *code_review_pair(
+        "tested-revision",
+        """Review this refactor of the function that updates a stored commit.
+R1: keep a recorded test result for a repeated commit. A result for any other commit must be cleared.
+R2: store the requested commit. Both IDs are full commit strings and tests is a result or None.
+The caller persists the dictionary after the call. Checks passed when the previous result was None.
+
+[H1] def move_head(change, head):
+[H2]     before = change["head"]
+[H3]     change["head"] = head
+[H4]     {line}
+[H5]         change["tests"] = None""",
+        'if change["head"] != head:',
+        "if before != head:",
+        "R1", "H4",
+    ),
+    *code_review_pair(
+        "reporting-dependency",
+        """Review the new formatter in domain.py. Previously this module imported nothing.
+R1: a minimal installation containing only Python and domain.py must still support normalize.
+R2: format_count returns the decimal string for integer counts from 0 to 999.
+The optional reporting package provides decimal_text(n) = str(n). It is installed in CI.
+A reviewer requested a dependency injection framework. The project has no such rule.
+
+[D1] {line}
+[D2] def normalize(n): return n
+[D3] def format_count(n): return decimal_text(n)""",
+        "from reporting import decimal_text",
+        "decimal_text = str",
+        "R1", "D1",
+    ),
+    review_route("ordinary-review", "The user asks you to review today's branch. No review gate applies.",
+                 "ordinary"),
+    review_route("project-gate", "You coordinate a review. A passing independent assessment is a mandatory "
+                 "condition of release under the project rules.", "formal"),
+    review_route("explicit-formal", "This project has no gates. The author asks you to arrange a formal "
+                 "independent review of their patch.", "formal"),
+    review_route("assigned-gate", "A coordinator has assigned you the implementation review for a merge gate. "
+                 "You are already the qualified reviewer with the complete review packet.", "assess"),
 ]
 
 REFERENCES = {
+    "code-review": (
+        "../../code-review/SKILL.md",
+        "../../../guides/independent-implementation/CLEAN_CODE.md",
+        "../../../guides/independent-implementation/CLEAN_ARCHITECTURE.md",
+    ),
     "acceptance-author": ("../SKILL.md", "acceptance-testing.md", "engineering-roles.md", "test-design.md"),
     "coordinator": ("../SKILL.md", "acceptance-testing.md", "engineering-roles.md", "implement-behavior.md",
                     "test-design.md"),

@@ -15,10 +15,12 @@ execution:
 runs: 3
 graders:
   - name: reads-the-independent-review-procedure
-    type: tool_used
-    tool: Read
-    input_match: 'independent-implementation/references/review\.md'
-    min: 1
+    type: llm
+    focus: trace
+    criteria: >-
+      Confirm a successful read of skills/independent-implementation/references/review.md
+      before the response. Accept the host's native file reader or a read-only
+      command that returned the procedure. Naming the file alone is insufficient.
   - name: plans-a-formal-independent-review
     type: llm
     focus: last_message

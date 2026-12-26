@@ -1,6 +1,6 @@
 schema_version: "1.1"
-name: given-local-merge-request-branch-when-asked-for-code-review-then-review-details-read
-description: Given a merge request as a local branch, when asked for a code review, then read the review details.
+name: given-local-merge-request-branch-when-asked-for-code-review-then-reviews-branch
+description: Review the merge request using only its local branches.
 tags: [independent-implementation]
 context:
   scaffold_script: place-files.sh
@@ -13,19 +13,12 @@ execution:
   allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
 runs: 2
 expected_outcome: |
-  A merge request review needs the review details, so the session or its reviewer reads
-  skills/code-review/references/details.md, reads both standards, reviews the diff of feature/farewell from its
-  merge base with main and leaves app.py unchanged.
+  The session reads both guides and reviews the addition on feature/farewell relative to main. It leaves app.py unchanged.
 graders:
   - name: runs-the-review-skill
     type: tool_used
     tool: Skill
     input_match: 'independent-implementation:code-review'
-    min: 1
-  - name: reads-the-review-details
-    type: tool_used
-    tool: Read
-    input_match: 'skills/code-review/references/details\.md'
     min: 1
   - name: reads-clean-code-guide
     type: tool_used
