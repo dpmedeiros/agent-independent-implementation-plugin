@@ -257,7 +257,8 @@ def codex_changes(profiles, scope, roles, command, new_model):
             installed_model, overridden = installed_definition(alias)
             expected = render_role(role, installed_model if overridden else None, preset_text(role))
             if alias.read_bytes() != expected:
-                raise ValueError(f"Registration differs from the selected package: {alias}. Run setup first.")
+                raise ValueError(f"Role file differs from the selected package: {alias}. "
+                                 f"Check it with get-agent-args --client codex --role {role}.")
         if command != "setup":
             if scope == "personal":
                 personal_model = new_model
@@ -405,12 +406,14 @@ def resolve(client, profiles, role, verify_definition=False):
     selected = "packaged preset"
     layers = {}
     effective = None
+    effective_scope = None
     possible_definitions = {None}
     for scope, profile in active_layers(client, profiles):
         if client == "codex":
             check_collisions(profile, [role])
             if codex_definition(profiles, profile, role):
                 effective = codex_alias(profile, role)
+                effective_scope = scope
                 if scope == "personal" or trust_level(profiles, profile.parent) == "trusted":
                     possible_definitions = {effective}
                 else:
@@ -428,7 +431,9 @@ def resolve(client, profiles, role, verify_definition=False):
     if effective and verify_definition:
         expected = render_role(role, expected_override, preset_text(role))
         if effective.read_bytes() != expected:
-            raise ValueError(f"Role differs from the selected package or model setting: {effective}. Rerun setup.")
+            raise ValueError(f"Stale Codex role definition at {effective}. "
+                             "It differs from the current plugin or saved model. "
+                             f"Rerun setup --client codex --scope {effective_scope} for this location.")
         if any(path is None or path.read_bytes() != expected for path in possible_definitions):
             raise ValueError(f"Cannot verify that Codex loads the required project layer for {effective}. "
                              "Confirm project trust before assigning the role.")

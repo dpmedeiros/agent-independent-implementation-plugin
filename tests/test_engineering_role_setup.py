@@ -74,7 +74,7 @@ class EngineeringRoleSetupTest(unittest.TestCase):
         (self.profile / "config.toml").write_text(
             f'[projects.{json.dumps(str(self.project))}]\ntrust_level = "trusted"\n', encoding="utf-8")
 
-    def revised_package(self):
+    def revised_package(self, *, version_only=False):
         package = self.scratch / "second release"
         shutil.copytree(ROOT, package, ignore=shutil.ignore_patterns(".git", "__pycache__"))
         for manifest in ("plugin.json", ".claude-plugin/plugin.json"):
@@ -82,6 +82,8 @@ class EngineeringRoleSetupTest(unittest.TestCase):
             metadata = json.loads(path.read_text(encoding="utf-8"))
             metadata["version"] = "50.0.0"
             path.write_text(json.dumps(metadata), encoding="utf-8")
+        if version_only:
+            return package
         preset = package / "codex/agents/implementer.toml"
         contents = preset.read_text(encoding="utf-8").replace(
             "Return the candidate and checks to the coordinator.", "Report the second release result.")
@@ -107,6 +109,59 @@ class EngineeringRoleSetupTest(unittest.TestCase):
             with self.subTest(project=project.name, stage="after personal change"):
                 self.assertEqual("shared-model", definition["model"])
                 self.assertEqual(instructions, definition["developer_instructions"])
+
+    def test_version_only_upgrade_keeps_the_installed_roles_current(self):
+        self.trust_project()
+        self.invoke("setup", "--scope", "project")
+        self.set_model("project", "chosen-model")
+        newer = self.revised_package(version_only=True)
+        before = file_contents(self.scratch)
+
+        for role in ("designer", "implementer", "defect-investigator"):
+            with self.subTest(role=role):
+                result = self.invoke("get-agent-args", "--role", role, package=newer)
+                self.assertEqual({"agent_type": f"{PLUGIN}-{role}"}, json.loads(result.stdout))
+        self.assertEqual(before, file_contents(self.scratch))
+
+    def test_lookup_reports_only_the_stale_role_and_scope_then_accepts_the_refreshed_copy(self):
+        self.trust_project()
+        self.invoke("setup", "--scope", "personal")
+        self.invoke("setup", "--scope", "project")
+        self.set_model("project", "chosen-model")
+        newer = self.revised_package()
+        before = file_contents(self.scratch)
+
+        self.invoke("get-agent-args", "--role", "designer", package=newer)
+        stale = self.invoke("get-agent-args", "--role", "implementer", package=newer, success=False)
+
+        self.assertNotEqual(0, stale.returncode)
+        self.assertEqual("", stale.stdout)
+        self.assertIn("Stale Codex role definition", stale.stderr)
+        self.assertIn(str(self.project / ".codex/agents" / f"{PLUGIN}-implementer.toml"), stale.stderr)
+        self.assertIn("--scope project", stale.stderr)
+        self.assertEqual(before, file_contents(self.scratch))
+
+        personal_link = self.profile / "agents" / f"{PLUGIN}-implementer.toml"
+        old_target = personal_link.readlink()
+        self.invoke("setup", "--scope", "project", package=newer)
+        self.assertEqual(old_target, personal_link.readlink())
+        self.assertEqual(2, len(list(old_target.parent.parent.glob("*/effective.toml"))))
+        self.invoke("get-agent-args", "--role", "implementer", package=newer)
+        self.assertEqual("chosen-model", json.loads(self.show(package=newer))["expected_model"])
+        personal = self.invoke("get-agent-args", "--role", "implementer", package=newer,
+                               project=self.other, success=False)
+        self.assertNotEqual(0, personal.returncode)
+        self.assertIn("--scope personal", personal.stderr)
+
+    def test_model_change_points_to_the_lookup_before_recommending_a_refresh(self):
+        self.trust_project()
+        self.invoke("setup", "--scope", "project")
+        newer = self.revised_package()
+        result = self.invoke("set", "--scope", "project", "--role", "implementer", "--model", "new-model",
+                             package=newer, success=False)
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("get-agent-args --client codex --role implementer", result.stderr)
+        self.assertNotIn("Run setup", result.stderr)
 
     def test_agent_args_require_the_installed_definition_to_match_the_selected_package_revision(self):
         newer = self.revised_package()
@@ -215,6 +270,8 @@ class EngineeringRoleSetupTest(unittest.TestCase):
         uncertain = self.invoke("get-agent-args", "--role", "implementer", success=False)
 
         self.assertNotEqual(0, uncertain.returncode, uncertain.stdout)
+        self.assertNotIn("Stale Codex role definition", uncertain.stderr)
+        self.assertNotIn("setup --client", uncertain.stderr)
         self.trust_project()
         self.invoke("get-agent-args", "--role", "implementer")
 

@@ -50,7 +50,9 @@ Codex reads the model from the named role definition. In Claude Code, the coordi
 
 Check that the returned name is available in the session. If Codex trust or project discovery is managed externally, verify which settings loaded. Leave trust decisions to the user. If the lookup fails, the role is missing or the host cannot enforce required file restrictions, hold the assignment and explain why. Otherwise pass the returned fields with the authorized assignment.
 
-Use [role setup](../../setup-engineering-roles/SKILL.md) to install or refresh Codex roles. Claude Code loads the roles directly from the plugin. Change a saved model only when requested.
+If the lookup succeeds, skip setup even after a plugin upgrade. Rerun setup only if `get-agent-args` reports `Stale Codex role definition`. In that case, [refresh the reported scope](../../setup-engineering-roles/SKILL.md#refresh-a-stale-codex-role) and wait for a successful lookup in a fresh session before assigning the role.
+
+For a first installation, follow [Codex setup](../../setup-engineering-roles/SKILL.md#set-up-codex). Claude Code loads roles directly from the plugin. Change a saved model only when requested.
 
 If a configured assignment needs a substitute, identify the assignment, the expected role and model, and the proposed agent and model. Resolve unknown identities or models first. Wait for the user’s approval before launching a substitute or handing the assignment to an existing worker, even if the substitute uses the same model. Apply the same rule when resuming or delegating again. Continue unrelated authorized work while waiting.
 

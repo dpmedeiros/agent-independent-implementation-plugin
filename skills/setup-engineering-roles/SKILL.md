@@ -1,13 +1,13 @@
 ---
 name: setup-engineering-roles
-description: Use when setting up the designer, implementer and defect investigator in Codex or refreshing them after an Independent Implementation plugin upgrade. Also use to check, change or reset a role’s model in Codex or Claude Code.
+description: Use for initial setup of the designer, implementer and defect investigator in Codex, or when get-agent-args reports a stale Codex role definition. Also use to check, change or reset a role’s model in Codex or Claude Code.
 ---
 
 # Set up engineering roles
 
 Independent Implementation uses three agents. The **designer** proposes a change, the **implementer** writes production code and the **defect investigator** reproduces a failure.
 
-**Codex** discovers skills in the plugin and looks for named agents in its own configuration directories. Run setup after installation to make all three agents available. Setup keeps its own copies of the role definitions, so clearing the plugin cache leaves them intact. After a plugin upgrade, [refresh those copies](#refresh-codex-after-an-upgrade).
+**Codex** discovers skills in the plugin and looks for named agents in its own configuration directories. Run setup after installation to make all three agents available. Setup keeps its own copies of the role definitions, so clearing the plugin cache leaves them intact. After a plugin upgrade, keep using the installed roles unless the [role lookup reports a stale definition](#refresh-a-stale-codex-role).
 
 **Claude Code** reads the agents directly from the enabled plugin. Open a fresh session after installing or upgrading it. You only need this skill to [check, change or reset a model](#check-or-change-a-model).
 
@@ -37,11 +37,15 @@ Ask the user to open a fresh Codex session. Verify that all three names appear i
 - `independent-implementation-implementer`
 - `independent-implementation-defect-investigator`
 
-## Refresh Codex after an upgrade
+## Refresh a stale Codex role
 
-> I upgraded Independent Implementation. Refresh my personal roles and the ones in this project. Keep my model choices.
+> The lookup says this project’s implementer is out of date. Refresh it and keep my model choices.
 
-Repeat [setup](#set-up-codex) from the updated plugin for each scope already in use. In this example, run it once with `--scope personal` and once with `--scope project` in this checkout. Setup preserves saved model choices. Check the roles in a fresh session.
+Rerun setup only when [`get-agent-args`](../independent-implementation/references/engineering-roles.md#select-the-configured-role) reports `Stale Codex role definition`. The lookup compares the requested role with the current plugin and saved model. Skip the refresh if the lookup succeeds or only asks about project trust.
+
+Pause the assignment. Repeat [setup](#set-up-codex) from the current plugin for the scope and location in the error. Setup refreshes all three roles in that scope and preserves saved model choices.
+
+A project refresh also stores [copies in your personal preset directory](references/role-files.md#where-do-the-codex-links-point). It leaves your personal role links in place. In a fresh Codex session, repeat the lookup before assigning the role.
 
 ## Check or change a model
 
