@@ -5,21 +5,9 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -B \"${PLUGIN_ROOT}/hooks/codex/user_prompt_submit.py\"",
+            "command": "python3 -B \"${PLUGIN_ROOT}/hooks/routing.py\"",
             "timeout": 10,
-            "additionalContextLimit": 0
-          }
-        ]
-      }
-    ],
-    "PreToolUse": [
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${PLUGIN_ROOT}/hooks/codex/shell_guard.py\"",
-            "timeout": 10
+            "additionalContextLimit": 256
           }
         ]
       }

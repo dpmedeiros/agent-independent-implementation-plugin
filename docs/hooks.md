@@ -1,18 +1,19 @@
-# Hook setup and behavior
+# When the plugin supplies a reminder
 
-## Codex
+For coding work, select [Independent Implementation](../skills/independent-implementation/SKILL.md) if it is missing from context. For a code review, use [Code Review](../skills/code-review/SKILL.md), including when another skill specifies the report format. Apply the project’s selected revision and permissions.
 
-Review and trust the bundled hooks in `/hooks` or Settings > Hooks. Review changed hooks after an update. [Codex hook trust](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks)
+## Both hosts
 
-The prompt hook loads the installed Independent Implementation skill before the first model request for a matching plugin or hook change. For a follow-up edit, name the plugin or hook in your request. For other coding tasks, select the skill in the picker or name it in the request. [Codex UserPromptSubmit](https://learn.chatgpt.com/docs/hooks#userpromptsubmit)
+[Claude Code](../hooks/hooks.json) and [Codex](../hooks/codex/hooks.json) run [routing.py](../hooks/routing.py) on prompt submission. For direct English requests such as “Fix the plugin hook” or “Add a comment to app.py”, it supplies a short reminder about assigned roles and the installed skill path. Short follow-ups, other languages and indirect requests can miss the match. A reminder grants no authority. In Codex, review changed definitions in [Settings or /hooks](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks).
 
-On both hosts, writers and reviewers start with [Code Style](../guides/independent-implementation/CODE_STYLE.md). Codex relies on the instructions for these reads.
+The reminder is limited to 768 characters. If the installed path would exceed that limit, the reminder names the skill. Missing input fields are ignored. An unreadable event or missing skill produces a warning. The script stores no paths and runs no project commands.
 
 ## Claude Code
 
-- Before code edits, the hook checks that the agent read the applicable coding guide. The main thread's denied edit of a code file leads with the instruction to delegate, then names the coordinator boundary in the independent-implementation skill, and asks for the guide reads only if the user explicitly asked for the edit. After the reads, the main thread gets a prompt. [`CODE_EXTENSIONS`](../hooks/gate_rules.py) lists the code file extensions.
-- Before edits to skills, prompts, or hooks, it checks that the agent read the [authoring guide](../guides/independent-implementation/SKILL_AUTHORING.md). It also covers agent instructions such as `AGENTS.md` and `CLAUDE.md`.
-- Coding-agent dispatch checks that the coordinator read the independent implementation guide. Review skill calls require [Code Style](../guides/independent-implementation/CODE_STYLE.md). Typed review commands receive a reminder because they produce no Skill event. The guide selects architecture, testing and language references for the change.
-- The hook asks for confirmation when a new script has no staged test match or indexed test naming the script. Check actual coverage independently. The filename check recognizes `tests/unit/` and can miss integration tests with unrelated names. A staged file whose extension is in `CODE_EXTENSIONS` (which includes `.plist`) or in `TEST_EXTENSIONS` in [`shell_guard.py`](../hooks/shell_guard.py) also counts as a test when it has a conventional test name or sits under a `test/` or `tests/` directory with a matching stem and location, so `tests/job.plist` credits `scripts/job.sh`.
+Typing `/review`, `/code-review` or `/independent-implementation:code-review` adds a reminder about independent assessment and the requested report format. An assigned reviewer returns their own assessment. The reminder cannot establish whether a reviewer is isolated. [Formal reviews](../skills/independent-implementation/references/review.md) stay pending without the required controls and evidence.
 
-The hooks cover specific native tool calls. Follow the written procedures for other operations. An internal read-check error prints a warning and lets the action continue. [Hook verification](../evals/claude-hooks.md)
+## Upgrading
+
+The plugin no longer intercepts reads, edits, agent or skill calls, Bash or commits. Supply the applicable guidance to isolated workers. Verify the assignment, changed files and [acceptance evidence](../skills/independent-implementation/references/acceptance-testing.md). Use [behavioral coverage](../guides/independent-implementation/code-style/testing.md) for maintained scripts and [matching sources](../skills/inspect-java-dependencies/SKILL.md) for dependency inspection. Keep host permissions and project checks in force. Projects requiring a command prohibition must configure it in their permission policy.
+
+[Compare hook configurations](../evals/hook-comparison.md)

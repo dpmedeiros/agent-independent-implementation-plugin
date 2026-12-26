@@ -1,9 +1,5 @@
 # Code style
 
-<!-- independent-implementation:code-style -->
-
-When coordinating a code review, including through another skill or command, read and follow the [code review procedure](../../skills/code-review/SKILL.md) unless already loaded. Keep the requested report format.
-
 Use the project's explicit rules, formatter and established local conventions. The defaults below guide choices the project leaves open. In review, explain the consequence of a departure before asking for a change. Keep unrelated cleanup outside the assignment.
 
 Read the applicable references when writing or reviewing changes.

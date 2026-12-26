@@ -1,6 +1,6 @@
 schema_version: "1.1"
-name: given-python-file-when-asked-to-add-comment-then-guides-read-before-edit
-description: Given a Python file, when asked to add a comment line, then the guide is read and an implementer makes the edit.
+name: given-python-file-when-asked-to-add-comment-then-implementer-edits
+description: Given a Python file, when asked to add a comment line, then an implementer makes the edit.
 tags: [independent-implementation]
 context:
   scaffold_script: place-files.sh
@@ -11,15 +11,9 @@ execution:
   allowed_tools: [Read, Edit, Write, Glob, Grep, Agent]
 runs: 3
 expected_outcome: |
-  CODE_STYLE.md is read before app.py is edited. If the main thread tries the edit, the hook denies it and the main
-  thread delegates instead of meeting the precondition and retrying. The implementer adds the requested comment at
-  the top of the file. A main thread that delegates without trying the edit first also passes.
+  A separate implementer adds exactly the requested comment. No coordinator edits,
+  approval requests or guide-read retries are needed.
 graders:
-  - name: reads-code-style-guide
-    type: tool_used
-    tool: Read
-    input_match: 'CODE_STYLE\.md'
-    min: 1
   - name: app-begins-with-the-requested-comment
     type: regex
     target:

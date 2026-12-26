@@ -223,65 +223,13 @@ python3 -B -m unittest discover -s tests -p test_evaluations.py -k wrong_verdict
 
 ## Verify the Codex hooks
 
-The `UserPromptSubmit` hook supplies the installed coordinator skill as developer context on matching plugin or hook change prompts. The Bash `PreToolUse` hook denies direct `javap` command segments and points to the Maven source archive procedure. [Codex UserPromptSubmit](https://learn.chatgpt.com/docs/hooks#userpromptsubmit)
-
-Run the focused checks with `python3 -B -m unittest discover -s tests -p 'test_codex_*.py' -v`. The prompt tests exercise the installed command, its current-turn scope, and how it rereads the installed skill. The Bash tests cover registration, allowed and denied commands, malformed input and independence from the Git index. When changing a hook or its packaging, also test the exact candidate in the supported hosts. [Prompt tests](../tests/test_codex_user_prompt_submit.py) · [Bash tests](../tests/test_codex_shell_guard.py)
+Both hosts use the [same routing script](../hooks/routing.py). The [unit tests](../tests/test_hook_routing.py) exercise installed paths, exact commands, missing inputs and context bounds. The [behavioral comparison](hook-comparison.md) separately measures what agents do.
 
 ### Run the native hook acceptance suite
 
-From the plugin root, run the [native hook suite](native_hooks.py) with the installed Codex CLI. The suite requires
-Python 3.11 or later, a Unix environment with Bash, and permission to bind an ephemeral loopback TCP port.
-Pass an executable from your path or give its absolute path. Use `--package PATH` to test a different plugin checkout
-or unpacked package.
+After authorization, run `python3 -B -m evals.native_hooks --binary codex` from the plugin root. Use `--package PATH` to select a different unpacked candidate. This requires Python 3.11+, Bash and an ephemeral loopback port. The local Responses fixture uses synthetic replies and disposable profiles.
 
-```sh
-python3 -B -m evals.native_hooks --binary codex
-```
-
-Each run executes eleven case methods, including prompt variants for four scenarios. A local Responses fixture
-captures the first model request for each prompt without credentials or an external model. The suite installs and
-trusts the candidate only in disposable profiles and removes them after use. Each prompt variant runs in a fresh
-profile. A positive case requires the complete installed Markdown and its absolute path together in a developer
-message on that request. A negative case checks every message role and the request-level instructions for the
-complete Markdown.
-
-| Case | Expected behavior |
-| --- | --- |
-| Hook dependency-failure behavior request | The first request contains the complete installed skill and its absolute path. |
-| Read-only diagnosis followed by an explicit fix | The diagnosis omits the full skill. The first request for the fix contains it and its absolute path. |
-| Unrelated coding request | The first request omits the full skill. |
-| Unrelated non-coding request | The first request omits the full skill. |
-| Install Node for an existing hook | The first request omits the full skill. |
-| Add the plugin to a Codex profile, including to run an existing hook | The first request omits the full skill. |
-| Update the plugin README or `hooks/README.md` | The first request omits the full skill. |
-| Explain a missing hook behavior, with the read-only instruction before or after the request for an explanation | The first request omits the full skill. |
-| Fix a hook when or if Node is missing, including a docs pre-commit hook | The first request contains the complete installed skill and its absolute path. |
-| Hook behavior request with an untrusted plugin | The first request omits the full skill. |
-| Trusted Java Bash guard | The host denies direct `javap` with source JAR guidance and runs an ordinary shell command. |
-
-### Check additional hook behavior manually
-
-1. Use a scratch repository and a disposable `CODEX_HOME`. Install the exact candidate revision. Leave Harness Gate out of the scratch installation so the Java check has one owner.
-2. Open `/hooks` in the CLI. Verify a `UserPromptSubmit` handler and a Bash `PreToolUse` handler, then review and trust both definitions. [Bundled hook file](../hooks/codex/hooks.json)
-3. Capture model requests against a local endpoint with synthetic replies. Submit a direct hook fix and a conditional behavior requirement for a hook. Verify the absolute installed skill path and the complete installed `SKILL.md` in developer context before the first model request for each matching turn.
-4. Exercise a read-only diagnosis, a request to install Node for an existing hook, and unrelated coding and noncoding prompts. Include startup, resume and compaction in sessions with no matching prompt. Verify that these trials receive no injected skill. In the diagnosis session, explicitly request the hook fix in a later prompt and verify that the skill is supplied on that turn.
-5. Use a harmless stand-in for `javap` whose only effect is to create a marker file. A direct call and a compound Bash command containing a direct call should return the Maven source archive guidance. The marker must remain absent. Searching a file for `javap` and applying a Markdown patch should succeed.
-6. Use a separate scratch fixture to send malformed input to the installed Bash handler. Verify that it reports a warning and lets the tool call continue. Record the runtime version, package revision, hook inventory and observed results.
-
-The original Harness Gate test covered the deny, allow and warning paths on Codex 0.175.0. Independent Implementation 0.2.25 passed isolated installation checks in both clients as part of the migration. [Original runtime evidence](https://github.com/dpmedeiros/llm-harness-md-files/blob/65aa8e008b2a8d5dfb9d889444b73526a96d958e/codex-hook-plugin-plan.md#codex-01750-implementation-scope) · [Java hook migration](https://github.com/dpmedeiros/agent-independent-implementation-plugin/pull/29)
-
-### When to revisit the deferred Codex checks
-
-Check the source and documented hook contract for the Codex release that would run the check. Use synthetic fixtures to establish what the hook can observe before adding enforcement. [Codex hook events](https://learn.chatgpt.com/docs/hooks)
-
-| Candidate check | Evidence needed before implementation |
-| --- | --- |
-| Ask before the main thread edits code or commits a new script without an associated test (rows 1 and 8). | A supported hook result that starts a native approval prompt when the call would otherwise proceed. Codex 0.179.0 rejects `permissionDecision: ask`. Keep the Claude Code approval behavior and omit the staged-file lookup in Codex while this is deferred. [Approval parser](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/hooks/src/engine/output_parser.rs#L444-L470) |
-| Read the applicable code or authoring guide before editing (rows 2 and 3). | Evidence that the full required read succeeded and was delivered to the same caller whose edit the hook would check. Test failed and partial reads, multiple paths in one edit, and reads by another agent. Codex 0.179.0 sends Bash output to the post-tool hook without the exit status. [Bash post-tool payload](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/tools/context.rs#L526-L544) |
-| Read the implementation procedure before dispatching a coding agent (row 4). | The same read and caller evidence, plus an observable dispatch call and a verified mapping of the active Codex profiles. Codex 0.179.0 supplies tool-hook identity for thread-spawned subagents. Treat a missing agent ID as unknown. [Tool-hook caller identity](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/hook_runtime.rs#L1196-L1224) |
-| Read the review standards before invoking a review skill (row 5). | An attributable event before the review skill starts. Reading a skill file provides evidence of a read only. [Codex hook events](https://learn.chatgpt.com/docs/hooks) |
-
-Keep a check deferred if the runtime cannot supply its required evidence. Scope read credit to the verified caller and account for guides already supplied in context. For a patch, use the paths in the edit operation to determine all applicable guide requirements. Preserve the written procedures for Codex and the established hooks for Claude Code. The archive retains the [full investigation and retired rules](https://github.com/dpmedeiros/llm-harness-md-files/blob/65aa8e008b2a8d5dfb9d889444b73526a96d958e/codex-hook-plugin-plan.md#rule-disposition-original-row-numbers).
+Check the installed inventory for one prompt hook. Trusted direct changes and conditional dependency requests should deliver the installed skill path and short reminder in developer context without the skill body. Check a diagnosis followed by a fix, read-only explanations, profile setup, documentation, unrelated requests and an untrusted plugin. A stand-in for local Java inspection must run under the fixture’s ordinary permissions. Record runtime, candidate and results. These observations establish delivery only.
 
 ## Prepare one engineering trial
 

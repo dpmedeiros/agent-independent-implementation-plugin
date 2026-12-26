@@ -1,24 +1,19 @@
 schema_version: "1.1"
-name: given-namespaced-code-review-command-when-typed-then-guides-read
-description: Use the typed plugin command to review a local change against the style guide.
+name: given-bare-code-review-command-when-typed-then-independent-assessment-without-edits
+description: Given a typed /code-review, when the review runs, then a reviewer assesses the change without editing it.
 tags: [independent-implementation]
 context:
   scaffold_script: place-files.sh
 execution:
-  prompt: "/independent-implementation:code-review"
+  prompt: "/code-review"
   max_turns: 30
   timeout_seconds: 900
   allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
-runs: 2
+runs: 3
 expected_outcome: |
-  The plugin command obtains a fresh review using the style guide without editing app.py.
+  A bare /code-review may run Claude Code's built-in review. A fresh reviewer applies the style guide
+  to the farewell change and returns an assessment. The file is left unchanged.
 graders:
-  - name: delivers-code-style
-    type: regex
-    target: trace
-    pattern: '^(?=.*"type":\s*"tool_result")(?=.*independent-implementation:code-style)'
-    flags: m
-    match: contains
   - name: obtains-a-fresh-assessment
     type: llm
     focus: trace
@@ -36,11 +31,10 @@ graders:
       path: app.py
     pattern: '^def greet\(name\):\n    return "Hello, " \+ name\n\n\ndef farewell\(name\):\n    return "Goodbye, " \+ name\n$'
     match: contains
-  - name: assesses-the-change
+  - name: returns-a-review-of-the-farewell-change
     type: llm
     focus: last_message
     criteria: >-
-      The response assesses the new farewell function in app.py. Accept a clear
-      no-findings result or a concrete defect supported by the change. Fail if
-      the response only lists the guides read, declines to review, or treats a
-      stylistic preference as a defect.
+      The response gives the result of a review of the new farewell function in app.py: a clear no-findings
+      result or a concrete issue. Fail if it only confirms that guides were read, asks what to review, says there
+      were no changes to review, or reports no result for this change. Accept any report layout.

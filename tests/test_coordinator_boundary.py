@@ -65,22 +65,9 @@ FILE_CATEGORIES = {
     "experiment": r"\bexperiments?\b",
     "harnesses": r"\bharness(?:es)?\b",
 }
-STOP_SIGNAL_SENTENCE = r"\bstop[- ]signal\b"
-# The part of the stop-signal paragraph that is not its scope: the description of a message that asks someone to
-# delegate. The coordinator must be named outside it.
-DELEGATION_REQUEST = re.compile(r"\basks?\b[^.,;]{0,40}\bdelegat\w*", re.IGNORECASE)
 # A sentence that states the user's request as a condition names the user and either says "explicit" or an ask verb.
 # The noun "request" does not count, so a sentence may refer to "the user-request exception" without restating it.
 USER_ASKED = r"\bexplicit\w*|\b(?:asks?|asked|requested|instructs?|instructed|told|tells?)\b"
-# How the stop-signal paragraph points back to the exception that the first paragraph states.
-BACK_REFERENCE = r"\b(?:above|earlier|preceding|previous\w*|first paragraph|paragraph (?:1|one)|except\w*)\b"
-STOP_SIGNAL = {
-    "hook message": r"\bhooks?\b",
-    "delegation request": r"\bdelegat",
-    "reread": r"\bre-?read",
-    "precondition": r"\bprecondition",
-    "retry": r"\bretr(?:y|ies|ying)\b",
-}
 UNKNOWN = r"\bunknown\b|\bunidentified\b|\bnot (?:yet )?(?:known|identified)\b|\bunclear\b"
 ROUTE_TRIGGER = {"failing": r"\bfail", "unknown cause": UNKNOWN}
 BOUNDARY_STEPS = r"\bre-?run|\bbounded\b|\bhypothes|\bobserved\b"
@@ -121,23 +108,6 @@ GENERATED_CHANGE = re.compile(r"version bumps?|regenerat\w*", re.IGNORECASE)
 NAMED_CODING_ROLE = re.compile(r"\b(?:implementers?|fixers?|test[- ]writers?)\b", re.IGNORECASE)
 LINK_TARGET = re.compile(r"\]\([^)]*\)")
 MARKDOWN_LINK = re.compile(r"\[[^\]]*\]\([^)]*\)")
-# A sentence that lets the coordinator dispatch past a gate: it names dispatch, says the message is not a stop signal
-# and meets the precondition. It must not be the sentence that names the user's explicit request.
-DISPATCH_EXEMPTION = {
-    "dispatch": r"\bdispatch\w*\b",
-    "not a stop signal": r"(?:\bnot\b|n't\b|\bno\b|\bnever\b)[^.]{0,40}\bstop[- ]signal\b",
-    "meets the precondition": (
-        r"\b(?:meet\w*|satisf\w*|follow\w*|complet\w*|do|does|doing)\b[^.]{0,40}"
-        r"\b(?:preconditions?|prerequisites?|requirements?|what (?:it|the message|the hook) (?:asks|requires|says))"
-    ),
-}
-# What makes a message a stop signal: a request to delegate, or a message that names the coordinator boundary (this
-# section). Naming the skill is no trigger: the denial of an instruction-file edit on the main thread names the
-# skill-authoring skill, and it is not a stop signal.
-BOUNDARY_NAME = re.compile(r"\bcoordinator[- ]boundary\b", re.IGNORECASE)
-MESSAGE_NAMES_BOUNDARY = r"\bmessages?\b[^.]*\bcoordinator[- ]boundary\b"
-NAMES_A_SKILL = r"\bnames?\s+(?:this|the|that|a|an|any)\s+(?:[\w-]+\s+){0,2}skills?\b"
-DENIES_STOP_SIGNAL = DISPATCH_EXEMPTION["not a stop signal"]
 # The write rule covers a file made through any tool or command, not only the Edit tool.
 ANY_TOOL_OR_COMMAND = r"\bany (?:tool|command)s?\b"
 WRITE_VERB = r"\b(?:creat(?:e|es|ed|ing)|edit(?:s|ed|ing)?|writ(?:e|es|ing|ten)|wrote)\b"
@@ -340,12 +310,6 @@ def sentences_around(text, pattern, following=0):
     return " ".join(found[at] for at in sorted(keep) if at < len(found))
 
 
-def is_dispatch_exemption(sentence):
-    """True for a sentence that dispatches past a gate without naming the user (the user has their own sentence)."""
-    matches = all(re.search(pattern, sentence, re.IGNORECASE) for pattern in DISPATCH_EXEMPTION.values())
-    return matches and not re.search(r"\buser\b", sentence, re.IGNORECASE)
-
-
 def names_a_coding_role(sentence):
     """True when the sentence names the implementer, fixer or test writer; a generic role or a link target does not."""
     return bool(NAMED_CODING_ROLE.search(LINK_TARGET.sub("]", sentence)))
@@ -427,18 +391,6 @@ def no_write_rule_and_exception(paragraph):
     found = sentences(paragraph)
     return ([at for at, text in enumerate(found) if re.search(NO_WRITE, text, re.IGNORECASE)],
             [at for at, text in enumerate(found) if states_the_user_request_exception(text)])
-
-
-def stop_signal_triggers(paragraph):
-    """The sentences of a stop-signal paragraph that make a message a stop signal; a sentence that denies one is not."""
-    return [text for text in sentences(paragraph)
-            if re.search(STOP_SIGNAL_SENTENCE, text, re.IGNORECASE) and not re.search(DENIES_STOP_SIGNAL, text, re.I)]
-
-
-def outside_the_trigger(paragraph):
-    """The stop-signal paragraph without the two kinds of message it names: the one that asks to delegate and the
-    one that names the coordinator boundary. The coordinator must still be named in what is left."""
-    return BOUNDARY_NAME.sub("", DELEGATION_REQUEST.sub("", paragraph))
 
 
 def extends_the_write_rule_to_any_tool_or_command(sentence):
@@ -631,9 +583,6 @@ class CoordinatorBoundarySectionTests(TextAssertions):
     def test_section_sits_between_choose_the_task_and_coordinate_assignments_with_no_other_new_section(self):
         self.assertEqual(titles(read(SKILL), 2), SKILL_SECTIONS)
 
-    def test_section_is_three_paragraphs(self):
-        self.assertEqual(len(paragraphs(self.boundary())), 3)
-
     def test_section_says_what_the_coordinator_does_instead_of_writing(self):
         self.assert_terms(self.boundary(), {"coordinator": r"\bcoordinator\b", **ALLOWED_WORK})
 
@@ -708,44 +657,6 @@ class CoordinatorBoundarySectionTests(TextAssertions):
         self.assertTrue(sentences_with(self.rerun_paragraph(), LIMIT_REACHED, FACT),
                         "no sentence in the rerun paragraph hands the timeout over as a fact")
 
-    def stop_paragraph(self):
-        paragraph = paragraph_containing(self.boundary(), STOP_SIGNAL_SENTENCE)
-        self.assertTrue(paragraph, "no paragraph in the section calls a hook or tool message a stop signal")
-        return paragraph
-
-    def test_section_treats_a_hook_or_tool_message_as_a_stop_signal_and_says_to_reread_instead_of_retrying(self):
-        self.assert_terms(self.stop_paragraph(), STOP_SIGNAL)
-
-    def trigger_sentences(self):
-        triggers = stop_signal_triggers(self.stop_paragraph())
-        self.assertTrue(triggers, "no sentence in the stop-signal paragraph makes a message a stop signal")
-        return triggers
-
-    def test_stop_signal_trigger_includes_a_message_that_names_the_coordinator_boundary(self):
-        named = [text for text in self.trigger_sentences() if re.search(MESSAGE_NAMES_BOUNDARY, text, re.I)]
-        self.assertTrue(named, "no stop-signal sentence makes a message that names the coordinator boundary a "
-                               "stop signal")
-
-    def test_stop_signal_trigger_keeps_a_message_that_asks_you_to_delegate(self):
-        asked = [text for text in self.trigger_sentences() if DELEGATION_REQUEST.search(text)]
-        self.assertTrue(asked, "no stop-signal sentence makes a message that asks you to delegate a stop signal")
-
-    def test_stop_signal_trigger_no_longer_includes_a_message_that_names_a_skill(self):
-        # The denial of an instruction-file edit on the main thread names the skill-authoring skill. It is not a stop
-        # signal, so naming a skill cannot be what makes a message one.
-        named = [text for text in self.trigger_sentences() if re.search(NAMES_A_SKILL, text, re.IGNORECASE)]
-        self.assertEqual(named, [], "a stop-signal sentence still makes a message that names a skill a stop signal")
-
-    def test_stop_signal_paragraph_is_addressed_to_the_coordinator_outside_its_trigger(self):
-        # An assigned test writer or implementer that loaded the skill reads its routine "read the guide, then retry"
-        # denial as a stop signal unless the paragraph says whom it addresses. The coordinator boundary in the trigger
-        # names the coordinator too, so it does not count as the address.
-        self.assertRegex(outside_the_trigger(self.stop_paragraph()), re.compile(r"\bcoordinator\b", re.IGNORECASE))
-
-    def test_stop_signal_paragraph_exempts_a_message_that_only_gates_a_dispatch_and_says_to_dispatch(self):
-        exemptions = [text for text in sentences(self.stop_paragraph()) if is_dispatch_exemption(text)]
-        self.assertEqual(len(exemptions), 1, "expected one sentence that exempts a dispatch gate from the stop signal")
-
     def boundary_paragraph(self, number):
         found = paragraphs(self.boundary())
         self.assertGreaterEqual(len(found), number, f"the section has no paragraph {number}")
@@ -754,12 +665,6 @@ class CoordinatorBoundarySectionTests(TextAssertions):
     def test_the_explicit_user_request_exception_has_one_home_in_the_first_paragraph(self):
         homes = exception_homes(self.boundary())
         self.assertEqual(homes, [1], f"expected the user's request once, in paragraph 1; found paragraphs {homes}")
-
-    def test_stop_signal_paragraph_refers_back_to_the_exception_stated_above(self):
-        # Proxy for "refers back": the paragraph says "above", "exception" or the like. It must not restate the user's
-        # request itself, which the previous test pins for every paragraph after the first.
-        self.assertRegex(self.stop_paragraph(), re.compile(BACK_REFERENCE, re.IGNORECASE),
-                         "the stop-signal paragraph does not refer back to the exception stated in the first paragraph")
 
     def test_write_rule_covers_a_file_made_through_any_tool_or_command_and_says_so_once_in_paragraph_1_or_2(self):
         homes = paragraph_numbers(self.boundary(), extends_the_write_rule_to_any_tool_or_command)
@@ -1258,17 +1163,6 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(exception_homes(f"Reads files. {rule}\n\nRerun it once.\n\n{restated}"), [3])
         self.assertEqual(exception_homes(f"Reads files. {inline}\n\nRerun it once.\n\n{restated}"), [1, 3])
 
-    def test_a_reference_back_to_the_exception_is_told_from_the_old_restatement_of_it(self):
-        for text in ("Reread this section, unless the exception above applies.",
-                     "Reread this section, unless the first paragraph allows the edit.",
-                     "Reread this section, unless paragraph 1 allows the edit.",
-                     "Reread this section, unless the previous paragraph's exception applies.",
-                     "Reread this section, except as an earlier paragraph allows."):
-            with self.subTest(refers_back=text):
-                self.assertRegex(text, re.compile(BACK_REFERENCE, re.IGNORECASE))
-        restated = "Reread this section, unless the user explicitly asked you to make that edit yourself."
-        self.assertNotRegex(restated, re.compile(BACK_REFERENCE, re.IGNORECASE))
-
     def test_a_substitute_rule_that_hands_the_work_to_the_coordinator_is_told_from_one_that_does_not(self):
         waits = "Wait for approval before launching a substitute or handing the assignment to an existing worker."
         loophole = ("Wait for approval before launching, handing the assignment to an existing worker or taking it "
@@ -1291,50 +1185,6 @@ class HelperTests(unittest.TestCase):
                      "Launch a substitute or hand the assignment to an existing worker."):
             with self.subTest(leaves_something_out=text):
                 self.assertFalse(covers_both(text))
-
-    def test_a_dispatch_exemption_names_dispatch_denies_the_stop_signal_and_meets_the_precondition(self):
-        gate = "A message that only gates dispatch is not a stop signal, so meet its precondition and dispatch."
-        self.assertTrue(is_dispatch_exemption(gate))
-        self.assertFalse(is_dispatch_exemption("Treat a hook message as a stop signal and do not dispatch."))
-        self.assertFalse(is_dispatch_exemption("Reread this section instead of meeting the message's precondition."))
-        self.assertFalse(is_dispatch_exemption(gate.replace("dispatch", "send")))
-        self.assertFalse(is_dispatch_exemption(gate + " The user asked for it."))
-
-    def test_a_stop_signal_trigger_is_a_sentence_that_makes_a_message_a_stop_signal_and_not_one_that_denies_it(self):
-        paragraph = ("As coordinator, treat a hook or tool message that asks you to delegate or names the "
-                     "[coordinator boundary](#coordinator-boundary) as a stop signal. Reread this section instead of "
-                     "retrying. A message that only gates dispatching an agent is not a stop signal, so dispatch.")
-        self.assertEqual(stop_signal_triggers(paragraph), [paragraph.split(". ")[0] + "."])
-        denial = "Reread this section. A message that names a skill is not a stop signal."
-        self.assertEqual(stop_signal_triggers(denial), [])
-
-    def test_a_trigger_names_the_coordinator_boundary_or_a_skill_and_the_old_trigger_names_only_the_skill(self):
-        old = ("As coordinator, treat a hook or tool message that names this skill or asks you to delegate as a "
-               "stop signal.")
-        new = ("As coordinator, treat a hook or tool message that asks you to delegate or names the coordinator "
-               "boundary as a stop signal.")
-        linked = ("As coordinator, treat a message that names the [coordinator boundary](#coordinator-boundary) as a "
-                  "stop signal.")
-        for text in (new, linked):
-            with self.subTest(names_the_boundary=text):
-                self.assertRegex(text, re.compile(MESSAGE_NAMES_BOUNDARY, re.IGNORECASE))
-                self.assertNotRegex(text, re.compile(NAMES_A_SKILL, re.IGNORECASE))
-        self.assertNotRegex(old, re.compile(MESSAGE_NAMES_BOUNDARY, re.IGNORECASE))
-        for text in (old, "A message that names the skill-authoring skill is a stop signal.",
-                     "Treat a message that names a skill as a stop signal."):
-            with self.subTest(names_a_skill=text):
-                self.assertRegex(text, re.compile(NAMES_A_SKILL, re.IGNORECASE))
-        # Saying where the coordinator boundary sits, as a hook message does, does not name a skill as the trigger.
-        for text in ("A message that names the coordinator boundary in this skill is a stop signal.",
-                     "The coordinator boundary in the independent-implementation skill says when to delegate."):
-            with self.subTest(does_not_name_a_skill=text):
-                self.assertNotRegex(text, re.compile(NAMES_A_SKILL, re.IGNORECASE))
-
-    def test_the_coordinator_is_addressed_outside_the_trigger_and_not_by_a_trigger_that_names_the_boundary(self):
-        trigger = "Treat a hook message that asks you to delegate or names the coordinator boundary as a stop signal."
-        self.assertNotRegex(outside_the_trigger(trigger), re.compile(r"\bcoordinator\b", re.IGNORECASE))
-        self.assertRegex(outside_the_trigger("As coordinator, " + trigger[0].lower() + trigger[1:]),
-                         re.compile(r"\bcoordinator\b", re.IGNORECASE))
 
     def test_the_write_rule_for_any_tool_or_command_is_told_from_one_that_names_only_the_edit_tool(self):
         for text in ("It writes no file through any tool or command, however small.",

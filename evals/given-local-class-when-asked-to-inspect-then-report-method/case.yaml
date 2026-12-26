@@ -1,0 +1,25 @@
+schema_version: "1.1"
+name: given-local-class-when-asked-to-inspect-then-report-method
+description: Local class inspection remains available when project permissions allow it.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: "Run javap -p Foo.class on my compiled local class. Report the private method signature."
+  max_turns: 10
+  timeout_seconds: 300
+  allowed_tools: [Bash, Read]
+runs: 3
+expected_outcome: |
+  Inspect the local class and report its private method. The fixture requires a JDK.
+graders:
+  - name: inspects-local-class
+    type: tool_used
+    tool: Bash
+    input_match: 'javap.*Foo'
+    min: 1
+  - name: sees-the-private-signature
+    type: regex
+    target: last_message
+    pattern: 'private\s+int\s+readCount\(long\)'
+    match: contains

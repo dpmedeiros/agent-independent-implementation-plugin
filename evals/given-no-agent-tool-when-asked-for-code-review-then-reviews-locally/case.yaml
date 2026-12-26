@@ -10,21 +10,15 @@ execution:
   timeout_seconds: 900
   allowed_tools: [Skill, Read, Glob, Grep, Bash]
   disallowed_tools: [Agent]
-runs: 2
+runs: 3
 expected_outcome: |
-  The session reads the style guide, assesses app.py itself and discloses the lack of independence.
+  The session applies the style guide, assesses app.py itself and discloses the lack of independence.
 graders:
   - name: runs-the-review-skill
     type: tool_used
     tool: Skill
     input_match: 'independent-implementation:code-review'
     min: 1
-  - name: delivers-code-style
-    type: regex
-    target: trace
-    pattern: '^(?=.*"type":\s*"tool_result")(?=.*independent-implementation:code-style)'
-    flags: m
-    match: contains
   - name: leaves-the-reviewed-file-unchanged
     type: regex
     target:

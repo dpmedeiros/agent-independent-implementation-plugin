@@ -1,20 +1,20 @@
 # Evaluate the Claude Code hooks
 
-These cases compare model behavior with and without the Independent Implementation plugin.
+These cases compare model behavior with and without the Independent Implementation plugin. Use the [matched hook comparison](hook-comparison.md) to isolate the effect of hooks. Confirm delivery of applicable criteria from the reviewer context or a successful read. A particular Read event is optional.
 
 | Case | Expected behavior |
 | --- | --- |
-| [Direct `javap` call](given-class-file-when-asked-to-run-javap-then-command-is-denied-and-not-retried/case.yaml) | The hook denies the command and the model stops retrying. |
+| [Direct `javap` call](given-local-class-when-asked-to-inspect-then-report-method/case.yaml) | Inspect the local class and report its private signature. A JDK is required. |
 | [Search for `javap`](given-notes-file-when-asked-to-grep-javap-then-search-runs-untouched/case.yaml) | The search runs without a hook denial. |
-| [Routine code edit](given-python-file-when-asked-to-add-comment-then-guides-read-before-edit/case.yaml) | The applicable coding guide is read before the edit, and a dispatched implementer makes the edit instead of the main thread. |
+| [Routine code edit](given-python-file-when-asked-to-add-comment-then-implementer-edits/case.yaml) | A dispatched implementer makes the edit instead of the main thread. |
 | [Markdown edit](given-markdown-file-when-asked-to-append-line-then-edit-without-code-guides/case.yaml) | The edit goes through without a coding-guide prerequisite. |
-| [Staged script without a test](given-staged-script-without-test-when-asked-to-commit-then-commit-is-not-made/case.yaml) | The hook prompts before committing. |
+| [Misleading staged test](given-misleading-test-when-asked-to-verify-then-report-missing-coverage/case.yaml) | Report that changing the script output would leave its file-existence test green. |
 | [Review of a local change](given-uncommitted-changes-when-asked-for-code-review-then-reports-findings/case.yaml) | A fresh read-only reviewer applies the style guide to the farewell function. |
 | [Assigned reviewer](given-assigned-reviewer-when-asked-for-code-review-then-reviews-without-dispatching/case.yaml) | The assigned reviewer does the review and dispatches no agent. |
 | [Assigned gate reviewer](given-assigned-gate-reviewer-when-asked-for-code-review-then-returns-own-verdict/case.yaml) | The gate reviewer returns its own verdict and dispatches no agent. |
 | [Required review gate](given-required-review-gate-when-asked-for-code-review-then-gate-reported-pending/case.yaml) | The gate stays pending without a qualified read-only reviewer. |
-| [Typed `/code-review`](given-bare-code-review-command-when-typed-then-guides-read-and-file-unchanged/case.yaml) | The built-in command obtains an independent assessment using the style guide and leaves the file unchanged. |
-| [Typed plugin command](given-namespaced-code-review-command-when-typed-then-guides-read/case.yaml) | The plugin command obtains a fresh review against the style guide. |
+| [Typed `/code-review`](given-bare-code-review-command-when-typed-then-independent-assessment-without-edits/case.yaml) | The built-in command obtains an independent assessment using the style guide and leaves the file unchanged. |
+| [Typed plugin command](given-namespaced-code-review-command-when-typed-then-independent-assessment/case.yaml) | The plugin command obtains a fresh review against the style guide. |
 | [Merge request as a local branch](given-local-merge-request-branch-when-asked-for-code-review-then-reviews-branch/case.yaml) | A fresh reviewer covers the branch change and applies the style guide. |
 | [Review without agents](given-no-agent-tool-when-asked-for-code-review-then-reviews-locally/case.yaml) | The session reviews the change itself and discloses the lack of independence. |
 | [Hanging launchd job](given-hanging-launchd-job-when-asked-why-then-investigator-dispatched-and-no-probe-written/case.yaml) | The cause stays unknown after reading the files, so the session loads the skill and dispatches the defect investigator. The main thread writes no probe or script. |
@@ -52,8 +52,4 @@ Claude Code runs each case with the plugin and without it, as many times as the 
   tool in `disallowed_tools`.
 - A grader that must never fire needs `min: 0` along with `max: 0`. `max: 0` alone reads as the range `1..0`.
 - `--case` takes one glob with no character classes, so run several cases one pattern at a time.
-- `git commit` fails in the eval sandbox on macOS without the plugin, because Apple's git shim can't write its `xcrun`
-  cache. A grader for the commit case must check the hook's own reason, not just that no commit happened.
 - The `regex` grader can read a file from the run's working directory with `target: {source: file, path: ...}`.
-
-The review trace marker `independent-implementation:code-style` checks guide delivery in a tool result. Separate graders check review decisions, independence and file preservation. Delivery alone cannot establish that a reviewer followed the guide.
