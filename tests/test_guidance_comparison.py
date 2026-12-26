@@ -73,6 +73,12 @@ class GuidanceComparisonTest(unittest.TestCase):
                 self.assertFalse(result.stdout.strip())
                 self.assertNotIn("Traceback", result.stderr)
 
+    def test_ready_coding_prompt_isolates_style_from_changes_to_testing_guidance(self):
+        guides = ROOT / "guides/independent-implementation"
+        prompt = self.output("--case", "ready", "--condition", "B", "--prompt")
+        self.assertIn((guides / "CODE_STYLE.md").read_text(encoding="utf-8").strip(), prompt)
+        self.assertNotIn((guides / "code-style/testing.md").read_text(encoding="utf-8").strip(), prompt)
+
     def test_public_assignments_exclude_private_keys_and_fixture_code(self):
         for condition in "ABC":
             with self.subTest(condition=condition):

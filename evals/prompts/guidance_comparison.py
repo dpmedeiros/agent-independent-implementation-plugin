@@ -53,8 +53,6 @@ def references(case, condition):
     sources = [GUIDES / style]
     if case in ("provider", "adapter", "deadline") or (condition == "A" and case in REVIEWS):
         sources.append(GUIDES / "CLEAN_ARCHITECTURE.md")
-    if case == "ready":
-        sources.append(GUIDES / "code-style/testing.md")
     if case in JAVASCRIPT:
         sources.append(GUIDES / "code-style/javascript.md")
     return sources

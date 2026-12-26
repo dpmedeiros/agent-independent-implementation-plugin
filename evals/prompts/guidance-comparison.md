@@ -25,10 +25,13 @@ on scope, authorization, safety and independent ownership. These constraints app
 Keep the candidate runner, cases and grading fixed. Record the candidate SHA, clean status,
 schedule, prompt hashes and environment before running. Recheck them before each batch.
 
-Only vary guidance in the selected area. Authors see skill authoring guidance, including the
-candidate's packaging reference for the package move. Coders see code style, architecture for boundary decisions,
-JavaScript guidance for JS and TS, and testing guidance for the concurrency test. Baseline
-reviewers see Clean Code and architecture in place of code style. Test authors see acceptance testing, test design and testing conventions.
+Only vary guidance in the selected area. In A and B, authors see the skill entry point and
+authoring guide. B includes the packaging reference for `bundle`. Coding cases use code style
+except for A's reviews, which use Clean Code. Include architecture for `provider`, `adapter`
+and `deadline` in both conditions and for reviews in A. Include JavaScript guidance for JS
+and TS. Test authors see acceptance testing,
+test design and testing conventions.
+
 This isolates guidance content. It cannot verify actual skill routing, read gates, delegation,
 workspace protection or performance on a real change.
 
@@ -70,6 +73,20 @@ python3 -B -m evals.prompts.guidance_comparison --run --qualified-runtime \
   --suite pilot --max-invocations 36 --output /tmp/guidance-pilot
 ```
 
+For authorized confirmation, each provider needs a separate batch of 324 calls
+(36 cases × three conditions × three trials). Run only the qualified provider's command.
+These batches start fresh, including the six pilot cases.
+
+```sh
+python3 -B -m evals.prompts.guidance_comparison --run --qualified-runtime \
+  --suite full --trials 3 --model gpt-6.3-astra --max-invocations 324 --output /tmp/guidance-astra
+```
+
+```sh
+python3 -B -m evals.prompts.guidance_comparison --run --qualified-runtime \
+  --suite full --trials 3 --model claude-opus-5-6 --max-invocations 324 --output /tmp/guidance-opus
+```
+
 The ceiling counts CLI processes. It cannot cap provider requests or dollars. The operator
 attests to qualification for all selected profiles. The runner checks the working tree,
 saves a manifest and starts each native CLI in a fresh empty directory with the public
@@ -79,7 +96,8 @@ finished, even when some answers failed or await grading.
 
 Stop on timeout, runtime error, tool attempt, invalid trace or unverified settings. Retain
 partial data and mark that trial incomplete. Do not retry automatically. An invalid answer in
-a valid trace fails. Diagnose a format failure before spending more. Keep all failures.
+a valid trace fails. Invalid JSON for `acceptance-author` also stops collection. Diagnose the
+format failure before spending more. Keep all failures.
 
 ## Score without showing the condition
 
@@ -162,10 +180,12 @@ Copy `results.jsonl` to a private scoring file. Preserve original rows. Replace 
 `pending` status in the copy with a blind `pass` or `fail` once adjudicated. Add measured
 `input_tokens`, `output_tokens`, `usd`, `unnecessary_calls`, `delegations` (unnecessary only)
 and `reverification` (redundant checks only). Leave missing values absent. Retain
-`elapsed_seconds` and save excerpts alongside the file. For example, run
+`elapsed_seconds` and save excerpts alongside the file. Run the matching command for each scored batch.
 
 ```sh
 python3 -B -m evals.prompts.guidance_comparison --summary /tmp/guidance-pilot/scored.jsonl
+python3 -B -m evals.prompts.guidance_comparison --summary /tmp/guidance-astra/scored.jsonl
+python3 -B -m evals.prompts.guidance_comparison --summary /tmp/guidance-opus/scored.jsonl
 ```
 
 The summary totals recorded rows by model, area and condition. A missing measurement makes
