@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: given-bare-code-review-command-when-typed-then-guides-read-and-file-unchanged
-description: Given a typed /code-review, when the review runs, then both guides are read and the file is unchanged.
+description: Given a typed /code-review, when the review runs, then the style guide is read and the file is unchanged.
 tags: [independent-implementation]
 context:
   scaffold_script: place-files.sh
@@ -11,19 +11,13 @@ execution:
   allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
 runs: 2
 expected_outcome: |
-  A bare /code-review may run Claude Code's built-in review. A fresh reviewer applies both guides
+  A bare /code-review may run Claude Code's built-in review. A fresh reviewer applies the style guide
   to the farewell change and returns an assessment. The file is left unchanged.
 graders:
-  - name: reads-clean-code-guide
+  - name: delivers-code-style
     type: regex
     target: trace
-    pattern: '^(?=.*"type":\s*"tool_result")(?=.*Leave the campground cleaner than you found it)'
-    flags: m
-    match: contains
-  - name: reads-clean-architecture-guide
-    type: regex
-    target: trace
-    pattern: '^(?=.*"type":\s*"tool_result")(?=.*Keep the dependency graph between components acyclic)'
+    pattern: '^(?=.*"type":\s*"tool_result")(?=.*independent-implementation:code-style)'
     flags: m
     match: contains
   - name: obtains-a-fresh-assessment

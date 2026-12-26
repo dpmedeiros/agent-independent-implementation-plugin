@@ -15,7 +15,7 @@ Send the reviewer these instructions and the standards below, supplying their fu
 
 ## Read the standards
 
-Apply project standards. Read [Clean Code](../../guides/independent-implementation/CLEAN_CODE.md) and [Clean Architecture](../../guides/independent-implementation/CLEAN_ARCHITECTURE.md) in full unless already in context. Apply both guides.
+Apply project standards. Read and apply [Code Style](../../guides/independent-implementation/CODE_STYLE.md) and the references it selects for this change unless already in context.
 
 Check the change against its requirements. Report concrete defects with locations and consequences. Separate optional improvements. Follow the requested format or use Engineering Writing's code review layout when available.
 

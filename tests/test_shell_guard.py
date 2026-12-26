@@ -613,6 +613,7 @@ class ScriptNamedByTestTest(support.GateTestCase):
         # Then
         self.assert_decision(decision, "ask")
         self.assertIn(SCAFFOLD_SCRIPT[1], decision.reason)
+        self.assertNotRegex(decision.reason.lower(), r"missing tests|untested|no tests exist")
 
     def test_given_only_non_test_files_name_the_script_when_committing_then_it_asks_about_the_script(self):
         # Given a document and the script itself contain the file name, but no test file does.

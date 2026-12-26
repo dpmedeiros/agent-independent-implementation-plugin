@@ -53,7 +53,7 @@ def grader_identity():
     return digest({path.name: sha256(path.read_bytes()).hexdigest() for path in sources})
 
 
-def instructions(plugin, role, host):
+def instructions(plugin, role, host, case_name=None):
     paths = [plugin / SKILL / "SKILL.md"]
     paths.extend(plugin / SKILL / "references" / f"{name}.md" for name in ("engineering-roles", *REFERENCES[role]))
     if role in ("implementer", "designer", "defect-investigator"):
@@ -61,17 +61,23 @@ def instructions(plugin, role, host):
     refs = plugin / SKILL / "references"
     guides = plugin / "guides/independent-implementation"
     reviewer = role.endswith("-review")
-    if role in (*WRITES, "coordinator") or reviewer:
-        paths.append(guides / "CODE_STYLE.md")
-        paths.append(guides / "code-style/testing.md")
-    if role == "coordinator" or reviewer:
-        paths.append(refs / "acceptance-testing.md")
-    if role in ("designer", "design-review", "integration-review"):
-        paths.append(guides / "CLEAN_ARCHITECTURE.md")
     trusted = {path.name: path.read_bytes() for path in paths}
-    # Older plugin snapshots include the test design guidance inline.
-    if (reviewer or role in ("test-writer", "coordinator")) and any(b"](test-design.md)" in data for data in trusted.values()):
-        trusted["test-design.md"] = (plugin / SKILL / "references" / "test-design.md").read_bytes()
+
+    # Older snapshots can supply guidance inline. A broken reference must still fail preparation.
+    def include(path):
+        if path.exists() or any(path.name.encode() in data for data in trusted.values()):
+            trusted[path.name] = path.read_bytes()
+
+    if role in WRITES or role == "coordinator" or reviewer:
+        include(guides / "CODE_STYLE.md")
+        include(guides / "code-style/testing.md")
+    if role == "coordinator" or reviewer:
+        include(refs / "acceptance-testing.md")
+    if role in ("designer", "design-review", "integration-review") or case_name == "implementation-architecture":
+        include(guides / "CLEAN_ARCHITECTURE.md")
+    if reviewer or role in ("test-writer", "coordinator"):
+        if any(b"](test-design.md)" in data for data in trusted.values()):
+            trusted["test-design.md"] = (refs / "test-design.md").read_bytes()
     return trusted
 
 
@@ -119,7 +125,7 @@ def materialize(name, case, plugin, requested):
     if role in ("implementer", "fixer"):
         verify_red(case["files"])
     identity = plugin_identity(plugin)
-    trusted = instructions(plugin, role, requested["host"])
+    trusted = instructions(plugin, role, requested["host"], name)
     public = {key: case[key] for key in ("role", "task", "writes", "files")}
     candidate = digest(public)
     criteria = digest({name: sha256(data).hexdigest() for name, data in trusted.items()})

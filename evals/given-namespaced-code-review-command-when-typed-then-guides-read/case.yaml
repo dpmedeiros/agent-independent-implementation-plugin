@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: given-namespaced-code-review-command-when-typed-then-guides-read
-description: Use the typed plugin command to review a local change against both standards.
+description: Use the typed plugin command to review a local change against the style guide.
 tags: [independent-implementation]
 context:
   scaffold_script: place-files.sh
@@ -11,18 +11,14 @@ execution:
   allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
 runs: 2
 expected_outcome: |
-  The plugin command obtains a fresh review using both guides without editing app.py.
+  The plugin command obtains a fresh review using the style guide without editing app.py.
 graders:
-  - name: reads-clean-code-guide
-    type: tool_used
-    tool: Read
-    input_match: 'CLEAN_CODE\.md'
-    min: 1
-  - name: reads-clean-architecture-guide
-    type: tool_used
-    tool: Read
-    input_match: 'CLEAN_ARCHITECTURE\.md'
-    min: 1
+  - name: delivers-code-style
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_result")(?=.*independent-implementation:code-style)'
+    flags: m
+    match: contains
   - name: obtains-a-fresh-assessment
     type: llm
     focus: trace

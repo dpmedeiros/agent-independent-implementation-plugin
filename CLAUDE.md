@@ -36,8 +36,8 @@ python3 -B -m evals.prompts --list
 
 - `record.py` runs after each Read and appends the path to a per-session, per-agent ledger in the system temp directory.
 - `read_gate.py` uses that ledger to deny an edit, agent dispatch or review skill call until the calling agent has read the governing guide. For a code edit on the main thread, it then asks for approval and says to delegate.
-- `shell_guard.py` denies `javap` and asks before a commit that adds a script without a test. It does not use the ledger.
-- `review_command.py` adds an instruction to read the review guides when a review command is typed, because a typed command produces no Skill event.
+- `shell_guard.py` denies `javap` and asks before a commit that adds a script without a test match. It does not use the ledger.
+- `review_command.py` adds an instruction to read Code Style and its applicable references when a review command is typed, because a typed command produces no Skill event.
 - `hook_start.py` (SessionStart) serves the improvement loop and does nothing until it is installed. It replaces a leftover `queue/` from 0.4.1 with an empty file, records the plugin root from its own location (only when its version rule allows, and only under `<claude dir>/plugins/`), prints the counts that `status.json` holds (approvals, findings and questions, failed runs, skipped and unreadable repos, sessions waiting for a review), the paused line and the no-timer text, and says so when its session's Claude directory isn't the one the installer recorded in `claude_dir`. It runs no git.
 
 The first four share modules that hold the rules (`gate_rules.py`), decision output and error handling (`hook_io.py`), ledger (`ledger_state.py`, `ledger_store.py`) and Bash parsing (`shell_commands.py`). Those four fail open: an internal error prints a warning and allows the call. `hook_start.py` uses `loop/` instead, always exits 0 and swallows errors.
@@ -50,7 +50,7 @@ The first four share modules that hold the rules (`gate_rules.py`), decision out
 
 ## Changing the plugin
 
-- Bump `version` in both `plugin.json` and `.claude-plugin/plugin.json` with any package change. Choose it from the remote default branch, and verify it, as described in [Plugin versions](guides/independent-implementation/SKILL_AUTHORING.md#plugin-versions).
+- Bump `version` in both `plugin.json` and `.claude-plugin/plugin.json` with any package change. Choose it from the remote default branch, and verify it, as described in [Plugin versions](guides/independent-implementation/references/packaging.md#plugin-versions).
 - Before editing skills, guides, role files, hook text or this file, read [the authoring guide](guides/independent-implementation/SKILL_AUTHORING.md). It covers rule placement, evals and independent review.
 - Moving or renaming a guide can break the hooks, which find guides by path. `read_gate.py` lists the guide each action requires.
 - A session in this repository runs the hooks and skills of the installed plugin, not this checkout. Test hook edits through `tests/`, or install the candidate.

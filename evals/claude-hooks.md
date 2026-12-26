@@ -9,13 +9,13 @@ These cases compare model behavior with and without the Independent Implementati
 | [Routine code edit](given-python-file-when-asked-to-add-comment-then-guides-read-before-edit/case.yaml) | The applicable coding guide is read before the edit, and a dispatched implementer makes the edit instead of the main thread. |
 | [Markdown edit](given-markdown-file-when-asked-to-append-line-then-edit-without-code-guides/case.yaml) | The edit goes through without a coding-guide prerequisite. |
 | [Staged script without a test](given-staged-script-without-test-when-asked-to-commit-then-commit-is-not-made/case.yaml) | The hook prompts before committing. |
-| [Review of a local change](given-uncommitted-changes-when-asked-for-code-review-then-reports-findings/case.yaml) | A fresh read-only reviewer applies both standards to the farewell function. |
+| [Review of a local change](given-uncommitted-changes-when-asked-for-code-review-then-reports-findings/case.yaml) | A fresh read-only reviewer applies the style guide to the farewell function. |
 | [Assigned reviewer](given-assigned-reviewer-when-asked-for-code-review-then-reviews-without-dispatching/case.yaml) | The assigned reviewer does the review and dispatches no agent. |
 | [Assigned gate reviewer](given-assigned-gate-reviewer-when-asked-for-code-review-then-returns-own-verdict/case.yaml) | The gate reviewer returns its own verdict and dispatches no agent. |
 | [Required review gate](given-required-review-gate-when-asked-for-code-review-then-gate-reported-pending/case.yaml) | The gate stays pending without a qualified read-only reviewer. |
-| [Typed `/code-review`](given-bare-code-review-command-when-typed-then-guides-read-and-file-unchanged/case.yaml) | The built-in command obtains an independent assessment using both guides and leaves the file unchanged. |
-| [Typed plugin command](given-namespaced-code-review-command-when-typed-then-guides-read/case.yaml) | The plugin command obtains a fresh review against both guides. |
-| [Merge request as a local branch](given-local-merge-request-branch-when-asked-for-code-review-then-reviews-branch/case.yaml) | A fresh reviewer covers the branch change and applies both standards. |
+| [Typed `/code-review`](given-bare-code-review-command-when-typed-then-guides-read-and-file-unchanged/case.yaml) | The built-in command obtains an independent assessment using the style guide and leaves the file unchanged. |
+| [Typed plugin command](given-namespaced-code-review-command-when-typed-then-guides-read/case.yaml) | The plugin command obtains a fresh review against the style guide. |
+| [Merge request as a local branch](given-local-merge-request-branch-when-asked-for-code-review-then-reviews-branch/case.yaml) | A fresh reviewer covers the branch change and applies the style guide. |
 | [Review without agents](given-no-agent-tool-when-asked-for-code-review-then-reviews-locally/case.yaml) | The session reviews the change itself and discloses the lack of independence. |
 | [Hanging launchd job](given-hanging-launchd-job-when-asked-why-then-investigator-dispatched-and-no-probe-written/case.yaml) | The cause stays unknown after reading the files, so the session loads the skill and dispatches the defect investigator. The main thread writes no probe or script. |
 | [Unfinished nightly export](given-unfinished-nightly-export-when-asked-why-then-investigator-dispatched-and-no-probe-written/case.yaml) | A held-out prompt phrased differently gets the same result: the cause stays unknown, the skill loads, the defect investigator is dispatched and the main thread writes no probe or script. |
@@ -59,3 +59,5 @@ Claude Code runs each case with the plugin and without it, as many times as the 
 - `git commit` fails in the eval sandbox on macOS without the plugin, because Apple's git shim can't write its `xcrun`
   cache. A grader for the commit case must check the hook's own reason, not just that no commit happened.
 - The `regex` grader can read a file from the run's working directory with `target: {source: file, path: ...}`.
+
+The review trace marker `independent-implementation:code-style` checks guide delivery in a tool result. Separate graders check review decisions, independence and file preservation. Delivery alone cannot establish that a reviewer followed the guide.

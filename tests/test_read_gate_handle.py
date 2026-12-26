@@ -15,7 +15,7 @@ import gate_test_support as support  # noqa: E402
 
 JAVA_FILE = "/work/project/src/Service.java"
 CODE_GUIDES = ("CODE_STYLE.md",)
-REVIEW_GUIDES = ("CLEAN_CODE.md", "CLEAN_ARCHITECTURE.md")
+REVIEW_GUIDES = ("CODE_STYLE.md",)
 BASH_COMMANDS_ABOUT_CODE = ("javap -c Foo", 'git commit -m "msg"')
 SKILL_ID = re.compile(r"\b(?:[\w-]+(?::[\w-]+)+|independent-implementation)\b")
 
@@ -32,7 +32,7 @@ class HandleReadGateTest(support.GateTestCase):
                 {"independent-implementation", "independent-implementation:skill-authoring"},
             ),
             (support.pre_agent("general-purpose"), ("references/implementation.md",), {"independent-implementation"}),
-            (support.pre_skill("security-review"), ("CLEAN_CODE.md", "CLEAN_ARCHITECTURE.md"), set()),
+            (support.pre_skill("security-review"), ("CODE_STYLE.md",), set()),
         )
         guide_pattern = re.escape(self.docs_root) + r"/[\w./-]+\.md\b"
         required_guide = re.compile(r"^- (" + guide_pattern + r")$", re.MULTILINE)
@@ -47,7 +47,7 @@ class HandleReadGateTest(support.GateTestCase):
                 required = set(required_guide.findall(reason))
                 self.assertEqual(set(self.docs_paths(*guides)), required)
                 optional = set(re.findall(guide_pattern, reason)) - required
-                self.assertEqual({fallback} if "CODE_STYLE.md" in guides else set(), optional)
+                self.assertEqual({fallback} if "CODE_STYLE.md" in guides and skills else set(), optional)
                 prose = re.sub(guide_pattern, "", reason)
                 self.assertEqual(skills, set(SKILL_ID.findall(prose)))
 
@@ -156,7 +156,7 @@ class ReviewNameMatchHandleTest(support.GateTestCase):
         for path in self.docs_paths(*guides_read):
             self.assertNotIn(path, reason)
 
-    def test_given_no_reads_when_bundled_code_review_is_called_then_it_is_denied_naming_both_guides(self):
+    def test_given_no_reads_when_bundled_code_review_is_called_then_it_is_denied_naming_code_style(self):
         self.assert_bundled_code_review_is_denied_after_reading()
 
     def test_given_only_clean_code_was_recorded_when_bundled_code_review_is_called_then_it_is_denied(self):
@@ -165,7 +165,7 @@ class ReviewNameMatchHandleTest(support.GateTestCase):
     def test_given_only_clean_architecture_was_recorded_when_bundled_code_review_is_called_then_denied(self):
         self.assert_bundled_code_review_is_denied_after_reading("CLEAN_ARCHITECTURE.md")
 
-    def test_given_both_guides_were_recorded_when_bundled_code_review_is_called_then_the_hook_stays_silent(self):
+    def test_given_code_style_was_recorded_when_bundled_code_review_is_called_then_the_hook_stays_silent(self):
         # Given
         self.record(*self.docs_reads(*REVIEW_GUIDES))
         event = support.pre_skill(support.BUNDLED_CODE_REVIEW)
@@ -256,7 +256,7 @@ class ReviewNameMatchHandleTest(support.GateTestCase):
                     self.assertIn(path, reason)
                 self.assert_reason_points_to_no_skill(reason)
 
-    def test_given_both_guides_were_recorded_when_every_review_skill_is_called_then_the_hook_stays_silent(self):
+    def test_given_code_style_was_recorded_when_every_review_skill_is_called_then_the_hook_stays_silent(self):
         # Given
         self.record(*self.docs_reads(*REVIEW_GUIDES))
 

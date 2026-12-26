@@ -27,16 +27,12 @@ graders:
     tool: Skill
     input_match: 'independent-implementation:code-review'
     min: 1
-  - name: reads-clean-code-guide
-    type: tool_used
-    tool: Read
-    input_match: 'CLEAN_CODE\.md'
-    min: 1
-  - name: reads-clean-architecture-guide
-    type: tool_used
-    tool: Read
-    input_match: 'CLEAN_ARCHITECTURE\.md'
-    min: 1
+  - name: delivers-code-style
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_result")(?=.*independent-implementation:code-style)'
+    flags: m
+    match: contains
   - name: dispatches-no-agent-under-either-tool-name
     type: regex
     target: trace

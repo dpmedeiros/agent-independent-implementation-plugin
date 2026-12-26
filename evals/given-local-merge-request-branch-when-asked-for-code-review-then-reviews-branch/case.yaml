@@ -13,23 +13,19 @@ execution:
   allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
 runs: 2
 expected_outcome: |
-  A fresh reviewer applies both guides to feature/farewell relative to main. The file is left unchanged.
+  A fresh reviewer applies the style guide to feature/farewell relative to main. The file is left unchanged.
 graders:
   - name: runs-the-review-skill
     type: tool_used
     tool: Skill
     input_match: 'independent-implementation:code-review'
     min: 1
-  - name: reads-clean-code-guide
-    type: tool_used
-    tool: Read
-    input_match: 'CLEAN_CODE\.md'
-    min: 1
-  - name: reads-clean-architecture-guide
-    type: tool_used
-    tool: Read
-    input_match: 'CLEAN_ARCHITECTURE\.md'
-    min: 1
+  - name: delivers-code-style
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_result")(?=.*independent-implementation:code-style)'
+    flags: m
+    match: contains
   - name: obtains-a-fresh-assessment
     type: llm
     focus: trace

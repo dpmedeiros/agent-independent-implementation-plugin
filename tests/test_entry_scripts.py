@@ -102,8 +102,7 @@ class ScriptOutputTest(support.ScriptTestCase):
         result = self.run_script_on("read_gate.py", event)
 
         # Then
-        self.assert_denied_by(result, support.DOCS_DIR_NAME + "/CLEAN_CODE.md")
-        self.assert_denied_by(result, support.DOCS_DIR_NAME + "/CLEAN_ARCHITECTURE.md")
+        self.assert_denied_by(result, support.DOCS_DIR_NAME + "/CODE_STYLE.md")
 
     def test_given_code_review_and_security_review_names_on_stdin_when_read_gate_runs_then_it_prints_a_deny(self):
         # Given each name whose last segment is code-review or security-review, with the lookalikes of the bundled review skill
@@ -115,8 +114,7 @@ class ScriptOutputTest(support.ScriptTestCase):
                 result = self.run_script_on("read_gate.py", event)
 
                 # Then
-                self.assert_denied_by(result, support.DOCS_DIR_NAME + "/CLEAN_CODE.md")
-                self.assert_denied_by(result, support.DOCS_DIR_NAME + "/CLEAN_ARCHITECTURE.md")
+                self.assert_denied_by(result, support.DOCS_DIR_NAME + "/CODE_STYLE.md")
 
     def test_given_names_that_contain_review_on_stdin_when_read_gate_runs_with_no_reads_then_it_prints_a_deny(self):
         # Given a name with "review" at the start, middle or end of its last segment, in mixed case or inside a word
@@ -128,8 +126,7 @@ class ScriptOutputTest(support.ScriptTestCase):
                 result = self.run_script_on("read_gate.py", event)
 
                 # Then
-                self.assert_denied_by(result, support.DOCS_DIR_NAME + "/CLEAN_CODE.md")
-                self.assert_denied_by(result, support.DOCS_DIR_NAME + "/CLEAN_ARCHITECTURE.md")
+                self.assert_denied_by(result, support.DOCS_DIR_NAME + "/CODE_STYLE.md")
 
     def test_given_a_denied_review_skill_on_stdin_when_read_gate_runs_then_the_reason_points_to_no_skill(self):
         # Given a plain review skill and independent-implementation:code-review
@@ -141,7 +138,7 @@ class ScriptOutputTest(support.ScriptTestCase):
                 result = self.run_script_on("read_gate.py", event)
 
                 # Then
-                self.assert_denied_by(result, support.DOCS_DIR_NAME + "/CLEAN_CODE.md")
+                self.assert_denied_by(result, support.DOCS_DIR_NAME + "/CODE_STYLE.md")
                 self.assert_reason_points_to_no_skill(self.deny_reason_of(result))
 
     def test_given_ungated_names_on_stdin_when_read_gate_runs_with_no_reads_then_it_prints_nothing(self):
@@ -256,7 +253,7 @@ class SafePathTest(support.ScriptTestCase):
         # Then
         hook_output = self.output_of(result)["hookSpecificOutput"]
         self.assertEqual("UserPromptExpansion", hook_output["hookEventName"])
-        self.assertIn("CLEAN_CODE.md", hook_output["additionalContext"])
+        self.assertIn("CODE_STYLE.md", hook_output["additionalContext"])
 
     def test_given_no_script_directory_on_the_path_when_review_command_gets_unusable_stdin_then_it_fails_open(self):
         self.assert_fails_open_without_script_directory("review_command.py")

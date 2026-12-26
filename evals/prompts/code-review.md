@@ -12,7 +12,7 @@ python3 -B -m unittest discover -s tests -p test_eval_runner.py
 python3 -B -m unittest discover -s tests -p test_review_comparison.py
 ```
 
-The runner supplies the actual code-review skill and both guides. It disables tools. The six routing cases measure what the model thinks the skill requires. The other six cases measure findings on matched patches. Each case needs two passes in three fresh trials.
+The runner supplies the actual code-review skill and the style guide. The reporting dependency pair also receives the architecture guide. It disables tools. The six routing cases measure what the model thinks the skill requires. The other six cases measure findings on matched patches. Each case needs two passes in three fresh trials.
 
 | Cases | Behavior under test |
 | --- | --- |

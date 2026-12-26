@@ -32,6 +32,8 @@ Before a coding task, select Independent Implementation in the skills picker or 
 
 > Use Independent Implementation to fix the duplicate export. Have a separate test writer check whether our retry test catches it. Show me the failing check before you change production code.
 
+Writers and reviewers on both hosts start with [Code Style](guides/independent-implementation/CODE_STYLE.md). It points to the references needed for the change. See [how the guidance is compared](evals/prompts/guidance-comparison.md).
+
 ## Use the engineering roles
 
 - **Defect investigator** reproduces a failure and reports what it observed.
