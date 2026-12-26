@@ -97,11 +97,11 @@ def managed_path(profile, relative):
     return path
 
 
-def stock_alias(profile, role):
+def codex_alias(profile, role):
     return managed_path(profile, Path("agents") / f"{PLUGIN}-{role}.toml")
 
 
-def stock_choice_path(profile, role):
+def codex_choice_path(profile, role):
     return managed_path(profile, Path("role-setup") / PLUGIN / "models" / f"{role}.toml")
 
 
@@ -161,7 +161,7 @@ def render_role(role, model, text):
 
 
 def check_collisions(profile, roles):
-    aliases = {f"{PLUGIN}-{role}": stock_alias(profile, role) for role in roles}
+    aliases = {f"{PLUGIN}-{role}": codex_alias(profile, role) for role in roles}
     config = read_config(profile / "config.toml").get("agents", {})
     for name, entry in config.items():
         if not isinstance(entry, dict):
@@ -180,8 +180,8 @@ def check_collisions(profile, roles):
             raise ValueError(f"Occupied alias {name} in {path}")
 
 
-def stock_definition(profiles, profile, role):
-    alias = stock_alias(profile, role)
+def codex_definition(profiles, profile, role):
+    alias = codex_alias(profile, role)
     if alias.is_symlink():
         target = alias.readlink()
         variants = variant_root(profiles, role)
@@ -222,9 +222,8 @@ def model_setting(model):
 
 def active_layers(client, profiles):
     yield "personal", profiles.personal
-    if client != "codex":
-        if client == "claude" or trust_level(profiles, profiles.project.parent) != "untrusted":
-            yield "project", profiles.project
+    if client == "claude":
+        yield "project", profiles.project
         return
     # The host visits every .codex directory from its discovery root to the session cwd.
     cwd = profiles.working_directory
@@ -236,24 +235,24 @@ def active_layers(client, profiles):
             yield "project", profile
 
 
-def stock_changes(profiles, scope, roles, command, new_model):
+def codex_changes(profiles, scope, roles, command, new_model):
     target = getattr(profiles, scope)
     applicable = {profile for _, profile in active_layers("codex", profiles)} | {target}
     changes = {}
     for profile in applicable:
         check_collisions(profile, roles)
         for role in roles:
-            stock_definition(profiles, profile, role)
-            choice("codex", stock_choice_path(profile, role))
+            codex_definition(profiles, profile, role)
+            choice("codex", codex_choice_path(profile, role))
     for role in roles:
-        personal_model = choice("codex", stock_choice_path(profiles.personal, role))
+        personal_model = choice("codex", codex_choice_path(profiles.personal, role))
         project_model = None
         if scope == "project":
-            project_model = choice("codex", stock_choice_path(target, role))
+            project_model = choice("codex", codex_choice_path(target, role))
         previous_model = personal_model if scope == "personal" else project_model
         if command == "reset" and previous_model is None:
             continue
-        alias = stock_alias(target, role)
+        alias = codex_alias(target, role)
         if command != "setup" and alias.exists() and (scope == "project" or not alias.is_symlink()):
             installed_model, overridden = installed_definition(alias)
             expected = render_role(role, installed_model if overridden else None, preset_text(role))
@@ -270,7 +269,7 @@ def stock_changes(profiles, scope, roles, command, new_model):
             fallback = alias.readlink()
         changes[alias] = render_role(role, project_model, preset_text(role)) if project_model else fallback
         if command != "setup":
-            changes[stock_choice_path(target, role)] = model_setting(new_model)
+            changes[codex_choice_path(target, role)] = model_setting(new_model)
     return changes
 
 
@@ -359,8 +358,9 @@ def lock_profile(profile):
 
 
 def update(args, profiles, roles):
-    if args.client != "codex" and args.command == "setup":
-        return  # The enabled plugin supplies the role definitions on these hosts.
+    if args.client == "claude" and args.command == "setup":
+        print("Claude Code loads roles from the enabled plugin. No setup is needed.", file=sys.stderr)
+        return
     target = getattr(profiles, args.scope)
     if args.scope == "project" and target.resolve() == profiles.personal:
         raise ValueError(f"The project and personal profile resolve to the same directory: {target}")
@@ -372,7 +372,7 @@ def update(args, profiles, roles):
             locks.enter_context(lock_profile(directory))
         model = validate_model(args.client, args.model) if args.command == "set" else None
         if args.client == "codex":
-            changes = stock_changes(profiles, args.scope, roles, args.command, model)
+            changes = codex_changes(profiles, args.scope, roles, args.command, model)
         else:
             resolve(args.client, profiles, args.role)
             path = choice_path(target, args.role)
@@ -409,13 +409,13 @@ def resolve(client, profiles, role, verify_dispatch=False):
     for scope, profile in active_layers(client, profiles):
         if client == "codex":
             check_collisions(profile, [role])
-            if stock_definition(profiles, profile, role):
-                effective = stock_alias(profile, role)
+            if codex_definition(profiles, profile, role):
+                effective = codex_alias(profile, role)
                 if scope == "personal" or trust_level(profiles, profile.parent) == "trusted":
                     possible_definitions = {effective}
                 else:
                     possible_definitions.add(effective)
-            path = stock_choice_path(profile, role)
+            path = codex_choice_path(profile, role)
         else:
             path = choice_path(profile, role)
         override = choice(client, path)
@@ -430,11 +430,11 @@ def resolve(client, profiles, role, verify_dispatch=False):
         if effective.read_bytes() != expected:
             raise ValueError(f"Role differs from the selected package or model setting: {effective}. Rerun setup.")
         if any(path is None or path.read_bytes() != expected for path in possible_definitions):
-            raise ValueError(f"Cannot verify that stock Codex loads the required project layer for {effective}. "
+            raise ValueError(f"Cannot verify that Codex loads the required project layer for {effective}. "
                              "Dispatch is on hold until project trust is confirmed.")
     if effective and not expected_override:
         model = installed_definition(effective)[0]
-    registered = client != "codex" or effective is not None
+    registered = client == "claude" or effective is not None
     return {
         "role": scoped, "expected_model": model, "source": selected,
         "personal_override": layers.get("personal"), "project_override": layers.get("project"),
@@ -445,9 +445,16 @@ def resolve(client, profiles, role, verify_dispatch=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for command in ("setup", "set", "reset", "show", "dispatch"):
-        operation = sub.add_parser(command)
-        operation.add_argument("--client", choices=("codex", "claude", "conocidex"), required=True)
+    commands = {
+        "setup": "Make all three roles available in Codex. Claude Code loads them automatically.",
+        "set": "Choose a model for one role.",
+        "reset": "Remove one model choice and inherit the default.",
+        "show": "Inspect saved choices and expected models without making changes.",
+        "dispatch": "Return arguments for an agent call without starting it.",
+    }
+    for command, help_text in commands.items():
+        operation = sub.add_parser(command, help=help_text, description=help_text)
+        operation.add_argument("--client", choices=("codex", "claude"), required=True)
         operation.add_argument("--project", type=Path, help="project root (defaults to enclosing Git root or cwd)")
         if command in ("setup", "set", "reset"):
             operation.add_argument("--scope", choices=("personal", "project"), required=True)
@@ -466,7 +473,7 @@ def main():
             root = profiles.project.parent
             report_profiles = Profiles(profiles.personal, profiles.project, root, root, profiles.repository)
             print(f"Reporting settings for {root}. Open a session at that project root to use them.", file=sys.stderr)
-        setting = stock_choice_path if args.client == "codex" else choice_path
+        setting = codex_choice_path if args.client == "codex" else choice_path
         if args.command not in ("show", "dispatch"):
             if args.project:
                 for role in roles:
@@ -481,13 +488,17 @@ def main():
                 result["project_profile"] = str(profiles.project)
         if args.command == "dispatch":
             if results[0]["dispatch"] is None:
-                raise ValueError("Run stock Codex role setup and start a fresh session before dispatch.")
+                raise ValueError("Run Codex role setup and start a fresh session before dispatch.")
             print(json.dumps(results[0]["dispatch"], ensure_ascii=False))
         else:
             print(json.dumps(results[0] if len(results) == 1 else results, indent=2, ensure_ascii=False))
+            if args.client == "codex" and args.command == "setup":
+                target = getattr(profiles, args.scope)
+                print(f"Codex role files: {target / 'agents'}", file=sys.stderr)
+                print(f"Personal preset cache: {profiles.personal / 'role-setup' / PLUGIN / 'presets'}", file=sys.stderr)
             if args.client == "codex" and args.command in ("setup", "set", "reset"):
-                print("Start a fresh stock Codex session before dispatching a role.", file=sys.stderr)
-            if args.client != "claude":
+                print("Start a fresh Codex session before dispatching a role.", file=sys.stderr)
+            if args.client == "codex":
                 print("Project settings apply only when the host trusts and loads this project's configuration.",
                       file=sys.stderr)
     except (OSError, ValueError) as error:

@@ -24,7 +24,7 @@ def read_toml(path):
 
 
 def codex_role_definitions(profile):
-    """Read stock Codex's supported named config entries and auto-discovered roles."""
+    """Read Codex's supported named config entries and auto-discovered roles."""
     roles = {}
     for path in (profile / "agents").glob("*.toml"):
         definition = read_toml(path)
@@ -149,7 +149,7 @@ class EngineeringRoleSetupTest(unittest.TestCase):
             with self.subTest(operation=when):
                 self.assertEqual(original["developer_instructions"], definition["developer_instructions"])
 
-    def test_trusted_nested_configuration_with_the_same_role_blocks_stock_dispatch(self):
+    def test_trusted_nested_configuration_with_the_same_role_blocks_codex_dispatch(self):
         repo_marker = self.project / ".git"
         repo_marker.mkdir()
         (repo_marker / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
@@ -169,7 +169,7 @@ class EngineeringRoleSetupTest(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0, result.stdout)
 
-    def test_stock_dispatch_holds_a_saved_model_change_until_the_alias_is_updated(self):
+    def test_codex_dispatch_holds_a_saved_model_change_until_the_alias_is_updated(self):
         self.trust_project()
         self.invoke("setup", "--scope", "project")
         self.invoke("dispatch", "--role", "implementer")
@@ -231,19 +231,16 @@ class EngineeringRoleSetupTest(unittest.TestCase):
         self.assertEqual("project-model", reported["project_override"])
         self.assertIn(str(self.project), result.stdout + result.stderr)
 
-    def test_malformed_project_choice_preserves_the_other_projects_personal_model(self):
-        for client, directory, first, second in [
-                ("claude", ".claude", "opus", "haiku"), ("conocidex", ".codex", "personal-a", "personal-b")]:
-            with self.subTest(client=client):
-                self.set_model("personal", first, client=client)
-                choice = self.project / directory / "plugin-role-models" / PLUGIN / "implementer.toml"
-                choice.parent.mkdir(parents=True)
-                choice.write_text("model = [\n", encoding="utf-8")
-                failed = self.invoke("set", "--scope", "personal", "--role", "implementer", "--model", second,
-                                     client=client, success=False)
-                self.assertNotEqual(failed.returncode, 0)
-                displayed = json.loads(self.show(client=client, project=self.other))
-                self.assertEqual(first, displayed["expected_model"])
+    def test_malformed_claude_project_choice_preserves_the_other_projects_personal_model(self):
+        self.set_model("personal", "opus", client="claude")
+        choice = self.project / ".claude/plugin-role-models" / PLUGIN / "implementer.toml"
+        choice.parent.mkdir(parents=True)
+        choice.write_text("model = [\n", encoding="utf-8")
+        failed = self.invoke("set", "--scope", "personal", "--role", "implementer", "--model", "haiku",
+                             client="claude", success=False)
+        self.assertNotEqual(failed.returncode, 0)
+        displayed = json.loads(self.show(client="claude", project=self.other))
+        self.assertEqual("opus", displayed["expected_model"])
 
     def test_reset_of_absent_choice_preserves_personal_and_project_registration(self):
         self.invoke("reset", "--scope", "personal", "--role", "implementer")
@@ -326,12 +323,57 @@ class EngineeringRoleSetupTest(unittest.TestCase):
         self.exercise_scopes("codex", "personal-model", "project-model")
         self.assertFalse((self.home / ".codex").exists())
 
-    def test_conocidex_model_selection_works_without_stock_registration(self):
-        self.exercise_scopes("conocidex", "personal-model", "project-model")
+    def test_setup_reports_the_role_files_and_personal_cache_for_each_scope(self):
+        for scope, profile in (("project", self.project / ".codex"), ("personal", self.profile)):
+            with self.subTest(scope=scope):
+                result = self.invoke("setup", "--scope", scope)
+                cache = self.profile / "role-setup" / PLUGIN / "presets"
+                self.assertIn(str(profile / "agents"), result.stderr)
+                self.assertIn(str(cache), result.stderr)
+                for role in ROLES:
+                    path = profile / "agents" / f"{PLUGIN}-{role}.toml"
+                    self.assertTrue(path.is_symlink())
+                    self.assertTrue(path.resolve(strict=True).is_relative_to(cache / role))
+
+    def test_clearing_the_plugin_cache_leaves_project_and_personal_links_readable(self):
+        package = self.revised_package()
+        self.invoke("setup", "--scope", "personal", package=package)
+        self.invoke("setup", "--scope", "project", package=package)
+        profiles = [self.profile, self.project / ".codex"]
+        before = [codex_role_definitions(profile) for profile in profiles]
+
+        package.rename(self.scratch / "removed plugin")
+
+        self.assertEqual(before, [codex_role_definitions(profile) for profile in profiles])
+
+    def test_only_codex_needs_local_role_definitions_before_dispatch(self):
+        role = "defect-investigator"
+        self.assertIsNone(json.loads(self.show(role))["dispatch"])
+        self.assertNotEqual(0, self.invoke("dispatch", "--role", role, success=False).returncode)
+
+        claude = self.invoke("dispatch", "--role", role, client="claude")
+        self.assertEqual({"subagent_type": f"{PLUGIN}:{role}"}, json.loads(claude.stdout))
+        self.assertEqual({}, file_contents(self.scratch))
+
+        self.trust_project()
+        self.invoke("setup", "--scope", "project")
+        codex = self.invoke("dispatch", "--role", role)
+        self.assertEqual({"agent_type": f"{PLUGIN}-{role}"}, json.loads(codex.stdout))
+        self.assertIsNone(json.loads(self.show(role, project=self.other))["dispatch"])
 
     def test_claude_scoped_dispatch_selects_the_packaged_agent_and_effective_alias(self):
         self.exercise_scopes("claude", "opus", "haiku")
-        self.assertIn(f"{PLUGIN}:implementer", self.show(client="claude"))
+
+        def arguments():
+            return json.loads(self.invoke("dispatch", "--role", "implementer", client="claude").stdout)
+
+        agent = {"subagent_type": f"{PLUGIN}:implementer"}
+        self.assertEqual(agent, arguments())
+        self.set_model("personal", "opus", client="claude")
+        self.set_model("project", "haiku", client="claude")
+        self.assertEqual(agent | {"model": "haiku"}, arguments())
+        self.invoke("reset", "--scope", "project", "--role", "implementer", client="claude")
+        self.assertEqual(agent | {"model": "opus"}, arguments())
 
     def test_rerunning_setup_from_an_updated_package_refreshes_instructions_and_retains_model(self):
         new_package = self.scratch / "new package"

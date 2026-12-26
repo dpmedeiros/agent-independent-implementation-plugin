@@ -955,7 +955,6 @@ class StagedIndexRetryTest(support.GateTestCase):
         self.assertEqual(shell_guard.pre_tool_use_output(failure), output)
 
     def test_given_a_callers_failure_decision_when_the_cwd_is_not_a_repository_then_the_lookup_returns_it(self):
-        # Given the decision the Conocidex guard passes, which still denies outside a repository (G12).
         shell_guard = support.load_module("shell_guard")
         failure = shell_guard.Decision(shell_guard.DENY, "the caller's unreadable-index decision")
         calls = []
