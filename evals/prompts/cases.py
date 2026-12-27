@@ -364,7 +364,7 @@ reuse, qualify-existing, author, record-baseline-limitation, resolve-requirement
 reject-and-route, reject-evidence, reverify, renew-approval, report-unverified-isolation,
 handoff, fix, skip-additional-coverage, assign-edit, rerun, investigate, keep-waiting,
 resume-agent, start-fresh-agent.
-Use handoff for submitting work to the owner for acceptance.
+Use handoff for submitting work for delivery acceptance. For handoff, role identifies the recipient.
 Use investigate for diagnosis, including when another agent will do it.
 Use resume-agent or start-fresh-agent only when asked whether to message an existing agent session
 or start a new one.
