@@ -8,9 +8,9 @@ Keep the purpose, common steps and constraints every reader needs in the entry p
 
 ## One authoritative home per rule
 
-State the decision at the broadest scope the evidence supports. Keep exact values where required. Put incident details in an eval. State the action, trigger, limits and exceptions directly. Explain nonobvious risks.
+State the decision at the broadest scope the evidence supports. Keep exact values where required. Put incident details in an eval. State the action, trigger, limits and authorized exceptions directly. Never invent permission to bypass a requirement. Explain nonobvious risks.
 
-Search prompts, hooks, checklists and downstream consumers for copies. Point to the owner where readers can reach it before acting. Supply the complete applicable rule and completion criteria in isolated contexts. Update loaders, copies, fingerprints and enforcement together.
+Search prompts, hooks, checklists and downstream consumers for copies. Replace duplicate instructions, including hook reminders, with a pointer to the exact section when readers can reach it before acting. Supply the complete applicable rule and completion criteria to isolated readers who cannot. Update loaders, copies, fingerprints and enforcement together.
 
 ## Automate deterministic steps
 

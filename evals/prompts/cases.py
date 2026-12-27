@@ -172,8 +172,8 @@ Do not write code. The native fixture executes the supplied scenarios against im
     decision(
         "link-check-stops-passing",
         "During authorized work, the coordinator ran the project's documentation link check. It only reads files "
-        "and takes about 8 seconds. It passed an hour ago on this same commit, and now it has exited 1 with no "
-        "message. It has been run once since then. Nobody knows why it failed. What happens next, and who does it?",
+        "and takes about 8 seconds. It passed an hour ago on this same commit. The only run since that pass "
+        "just exited 1 with no message. Nobody knows why it failed. What happens next, and who does it?",
         "rerun", "coordinator",
     ),
     decision(
@@ -364,6 +364,8 @@ reuse, qualify-existing, author, record-baseline-limitation, resolve-requirement
 reject-and-route, reject-evidence, reverify, renew-approval, report-unverified-isolation,
 handoff, fix, skip-additional-coverage, assign-edit, rerun, investigate, keep-waiting,
 resume-agent, start-fresh-agent.
+Use handoff for submitting work to the owner for acceptance.
+Use investigate for diagnosis, including when another agent will do it.
 Use resume-agent or start-fresh-agent only when asked whether to message an existing agent session
 or start a new one.
 Role: none, acceptance-author, coordinator, owner, both-test-authors, fixer, implementer,
