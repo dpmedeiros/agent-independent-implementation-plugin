@@ -48,8 +48,8 @@ Counts use whitespace-separated words in Markdown, including headings and links.
 | --- | ---: | ---: |
 | Skill entry and authoring guide for a skill outside a package | 1,619 | 624 |
 | Same change inside a package, including version and dependency checks | 1,619 | 884 |
-| Ordinary review including the review skill | 1,198 | 607 |
-| Review of component boundaries including the review skill | 1,198 | 773 |
+| Ordinary review including the review skill | 1,198 | 627 |
+| Review of component boundaries including the review skill | 1,198 | 793 |
 | Writer’s general coding standard | 1,017 | 319 |
 | Same standard plus JavaScript | 1,486 | 406 |
 | Development test writer’s general standard, testing conventions and test design | 1,483 | 726 |
@@ -58,7 +58,7 @@ Counts use whitespace-separated words in Markdown, including headings and links.
 
 Clean Code (629 words) is retired. Architecture falls from 346 to 166, JavaScript from 469 to 87 and testing conventions from 175 to 116. Test design stays at 291. The authoring entry falls from 125 to 55 and the shared guide from 1,494 to 569, with 260 additional words for packaging.
 
-An ordinary reviewer now has one required standard instead of two. Boundary changes still require two. Script authors choose the coverage that observes the contract. The coordinator still checks applicability before assigning production work. Qualifying coverage can avoid a new assignment. A dispute still returns to the independent owner. These are changes to reading and procedure, with no measured reduction in model calls.
+An ordinary reviewer now has one required standard instead of two. Boundary changes still require two. Selecting sources adds 80 words for Review Sources. Script authors choose the coverage that observes the contract. The coordinator still checks applicability before assigning production work. Qualifying coverage can avoid a new assignment. A dispute still returns to the independent owner. These are changes to reading and procedure, with no measured reduction in model calls.
 
 ## Separate questions for the hook audit
 

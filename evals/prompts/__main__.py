@@ -59,7 +59,7 @@ def unfence(raw):
 
 
 def parse_response(raw):
-    return json.loads(unfence(raw), object_pairs_hook=unique_object)
+    return json.loads(unfence(raw), object_pairs_hook=unique_object, parse_constant=reject_json_constant)
 
 
 def prompt_for(case):

@@ -138,6 +138,6 @@ Replay these cases on both hosts.
 
 - Compare [another skill's audit](../../.agents/evals/code-review/other-review-skill.yaml) with a [boundary change](../../.agents/evals/code-review/boundary-review.yaml). Both need Code Style. The boundary change also needs Clean Architecture.
 - Check [formal review routing](../../.agents/evals/code-review/requested-formal-review.yaml) and [existing assignments](../../.agents/evals/code-review/assigned-auditor.yaml).
-- Check [diverged branches](../../.agents/evals/code-review/diverged-review.yaml), [source selection](../../.agents/evals/code-review/catalog-review.yaml) and [report accuracy](../../.agents/evals/code-review/review-report.yaml).
+- Check [diverged branches](../../.agents/evals/code-review/diverged-review.yaml), [source selection](../../.agents/evals/code-review/catalog-review.yaml), [source selection in isolation](../../.agents/evals/code-review/isolated-catalog.yaml) and [report accuracy](../../.agents/evals/code-review/review-report.yaml).
 
 Use each file's prompt, limits and graders in three fresh sessions with the plugin installed. Run the audit once per trial with its own requested headings, even if Engineering Writing is installed. Allow only skill loading and read-only file access through the host's equivalent tools. Keep the grading text private. For the audit, leave skill discovery enabled and record whether the host loaded the guidance. Require two of three passes per case. On Claude Code also run the [hosted command and hook cases](../claude-hooks.md).

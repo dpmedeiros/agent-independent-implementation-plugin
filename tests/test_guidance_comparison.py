@@ -158,7 +158,7 @@ class RuntimeCheckpointTest(unittest.TestCase):
         stdout.write(codex_answer(self.answer).encode())
         return subprocess.CompletedProcess(command, 0)
 
-    def run_batch(self, observations, expected_statuses):
+    def run_batch(self, observations, expected_statuses, *, invalid_json=False):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "results"
         args = ["--run", "--qualified-runtime", "--output", str(folder), "--max-invocations", "2",
                 "--case", "acceptance-author", "--condition", "C", "--model", MODELS[0], "--trials", "2"]
@@ -173,10 +173,12 @@ class RuntimeCheckpointTest(unittest.TestCase):
         ):
             status = guidance_comparison.main(args)
         self.assertEqual(launch.call_count, len(expected_statuses))
-        self.assertEqual(status == 0, "error" not in expected_statuses)
+        self.assertEqual(status == 0, "error" not in expected_statuses and not invalid_json)
         rows = [json.loads(line) for line in (folder / "results.jsonl").read_text().splitlines()]
         self.assertEqual([row["status"] for row in rows], expected_statuses)
         for index in range(1, len(rows) + 1):
+            if invalid_json:
+                self.assertIn("invalid JSON response", rows[index - 1]["issues"])
             evidence = folder / str(index)
             observation = lines[index - 1] if index <= len(lines) else ""
             self.assertEqual((evidence / "observation.jsonl").read_text(), observation)
@@ -195,3 +197,13 @@ class RuntimeCheckpointTest(unittest.TestCase):
     def test_only_a_new_matching_observation_qualifies_the_next_answer(self):
         self.run_batch([self.observation, self.observation], ["pass", "error"])
         self.run_batch([self.observation, dict(self.observation, trial=2)], ["pass", "pass"])
+
+    def test_non_json_constants_stop_collection_after_the_confirmed_answer(self):
+        for constant in ("NaN", "Infinity", "-Infinity"):
+            with self.subTest(constant=constant):
+                self.answer = '{"tests":' + constant + '}'
+                self.run_batch([self.observation], ["fail"], invalid_json=True)
+
+    def test_valid_json_missing_a_required_case_allows_the_next_trial(self):
+        self.answer = json.dumps({"tests": GOOD_TESTS[:-1]})
+        self.run_batch([self.observation, dict(self.observation, trial=2)], ["fail", "fail"])
