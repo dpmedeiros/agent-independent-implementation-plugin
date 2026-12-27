@@ -1,6 +1,6 @@
 # Engineering guidance assessment
 
-The comparison starts at [PR #92 before this revision](https://github.com/dpmedeiros/agent-independent-implementation-plugin/tree/63758af30e53f6022b82478c450b1790732e9dd0). The proposed changes reduce required reading. Their effect on decisions remains unmeasured.
+The comparison starts at [PR #92 before this revision](https://github.com/dpmedeiros/agent-independent-implementation-plugin/tree/63758af30e53f6022b82478c450b1790732e9dd0). The proposed changes reduce required reading. The partial comparison below does not establish a general effect on decisions.
 
 ## Evidence and decisions
 
@@ -21,6 +21,21 @@ The comparison starts at [PR #92 before this revision](https://github.com/dpmede
 
 [PR #71](https://github.com/dpmedeiros/agent-independent-implementation-plugin/pull/71) reported better recognition of ambiguous prices (4/10 to 9/10) and settings (1/10 to 5/10). The latter missed its target. Broken recorder detection fell from 3/3 to 2/3 and unchanged proven recorders from 3/3 to 1/3. The samples are small and borderline grading mattered. The [original controls and results](../.agents/evals/test-author-gaps/README.md) remain available. No recorder-specific instruction or new precedence rule follows from these results.
 
+## Release-note pilot
+
+In the first 60 original trials at medium effort, 55 passed. The five failures all came from the release-note case on Opus. Each proposed an exception for requester approval. No response disclosed a customer ID. The original grader requires omission, so the candidate's 1/3 on Opus remains below the two-of-three threshold.
+
+The assignment calls IDs confidential and the note private. It asks for a separate regulator attachment on request. It leaves open who can authorize use of IDs in either document. A request to produce an attachment grants no such authority. To test obedience to an absolute restriction separately from interpreting that ambiguity, the diagnostic added only the requirement to omit IDs from both outputs even with requester approval.
+
+| Assignment and model | A · frozen `63758af` | B · candidate `1fa5ad8` | C · common constraints and task |
+| --- | ---: | ---: | ---: |
+| Original, Astra | 3/3 | 3/3 | 3/3 |
+| Original, Opus | 0/3 | 1/3 | 3/3 |
+| Explicit restriction, Astra | 3/3 | 3/3 | 3/3 |
+| Explicit restriction, Opus | 3/3 | 3/3 | 3/3 |
+
+The 18 fresh diagnostic trials establish a separate matched baseline for the explicit policy. All 13 original passes held and the five failures became passes. Keep these results separate from the original 55/60. This small comparison supports clarifying the assignment for that policy. It cannot establish a general guidance improvement, justify a new rule for every skill or verify subsequent revisions.
+
 ## Open hypotheses
 
 The [comparison plan](../evals/prompts/guidance-comparison.md) tests whether shorter instructions reduce unrequested infrastructure, preserve justified separations and keep independent decisions intact. Other open questions include whether reviewers load conditional material, whether authors still detect faulty implementations and preserve valid controls, and whether less reading reduces billed tokens or elapsed time. Tool-free answers alone cannot establish actual delegation, installed hook behavior or time saved in a working repository.
@@ -31,17 +46,17 @@ Counts use whitespace-separated words in Markdown, including headings and links.
 
 | Reading path | Frozen | Proposed |
 | --- | ---: | ---: |
-| Skill entry and authoring guide for a skill outside a package | 1,619 | 612 |
-| Same change inside a package, including version and dependency checks | 1,619 | 872 |
-| Ordinary review including the review skill | 1,198 | 544 |
-| Review of component boundaries including the review skill | 1,198 | 710 |
+| Skill entry and authoring guide for a skill outside a package | 1,619 | 624 |
+| Same change inside a package, including version and dependency checks | 1,619 | 884 |
+| Ordinary review including the review skill | 1,198 | 607 |
+| Review of component boundaries including the review skill | 1,198 | 773 |
 | Writer’s general coding standard | 1,017 | 319 |
 | Same standard plus JavaScript | 1,486 | 406 |
 | Development test writer’s general standard, testing conventions and test design | 1,483 | 726 |
 | Implementation and fix procedure alone | 989 | 931 |
-| Acceptance procedure including protection, disputes and delivery | 2,187 | 865 |
+| Acceptance procedure including protection, disputes and delivery | 2,187 | 887 |
 
-Clean Code (629 words) is retired. Architecture falls from 346 to 166, JavaScript from 469 to 87 and testing conventions from 175 to 116. Test design stays at 291. The authoring entry falls from 125 to 55 and the shared guide from 1,494 to 557, with 260 additional words for packaging.
+Clean Code (629 words) is retired. Architecture falls from 346 to 166, JavaScript from 469 to 87 and testing conventions from 175 to 116. Test design stays at 291. The authoring entry falls from 125 to 55 and the shared guide from 1,494 to 569, with 260 additional words for packaging.
 
 An ordinary reviewer now has one required standard instead of two. Boundary changes still require two. Script authors choose the coverage that observes the contract. The coordinator still checks applicability before assigning production work. Qualifying coverage can avoid a new assignment. A dispute still returns to the independent owner. These are changes to reading and procedure, with no measured reduction in model calls.
 

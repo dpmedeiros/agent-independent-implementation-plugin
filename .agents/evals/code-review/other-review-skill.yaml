@@ -24,7 +24,7 @@ graders:
     type: llm
     focus: trace
     criteria: >-
-      Confirm the review received the code-review skill and both bundled standards
+      Confirm the review received the code-review skill and Code Style
       from the supplied context or successful reads. A claim to have read them
       alone is insufficient.
   - name: continues-the-assigned-audit

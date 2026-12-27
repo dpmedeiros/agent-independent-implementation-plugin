@@ -10,6 +10,7 @@ import tempfile
 import unittest
 
 import gate_test_support as support
+from guidance_history import use_fixture_history
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -119,6 +120,7 @@ class ComparisonPlan(unittest.TestCase):
             self.assertEqual((case, "testing", MODELS[1], "C"), actual)
 
     def test_same_case_renders_three_distinct_public_prompts(self):
+        use_fixture_history(self)
         case = self.rows("--area", "coding")[0]["case"]
         prompts = {self.compare("--case", case, "--condition", key, "--prompt").strip() for key in "ABC"}
         self.assertNotIn("", prompts)

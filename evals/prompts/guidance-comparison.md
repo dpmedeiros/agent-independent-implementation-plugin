@@ -1,16 +1,22 @@
 # Does the guidance improve decisions?
 
-**Pending.** We have no live comparison results. Test whether shorter guidance preserves
+The [partial results](../../docs/guidance-assessment.md#release-note-pilot) cover an earlier
+candidate. The full comparison remains pending. Test whether shorter guidance preserves
 correct decisions, reduces unnecessary work and helps agents recognize when a requirement
 needs clarification. Compare each model with itself. An apparent gain over the old guidance
 may disappear when compared with the task alone.
 
 ## Prepare offline
 
-From a clean candidate checkout with the baseline commit available locally, run
+Ordinary test discovery uses a local fixture. For the separate condition A integration check
+and actual comparisons, use a clean Git checkout of PR #92 with its history. If the pinned
+commit below is missing, fetch the PR head and its history from the project remote
+(`git fetch origin refs/pull/92/head`, adding `--unshallow` in a shallow checkout).
+Verify the pinned guides and inspect the schedule offline.
 
 ```sh
 python3 -B -m unittest discover -s tests -p test_guidance_comparison.py
+python3 -B -m unittest discover -s tests -p pinned_guidance.py
 python3 -B -m evals.prompts.guidance_comparison --list
 python3 -B -m evals.prompts.guidance_comparison --budget --suite full --trials 3
 python3 -B -m evals.prompts.guidance_comparison --list --suite full --area coding \
@@ -91,8 +97,23 @@ The ceiling counts CLI processes. It cannot cap provider requests or dollars. Th
 attests to qualification for all selected profiles. The runner checks the working tree,
 saves a manifest and starts each native CLI in a fresh empty directory with the public
 prompt on stdin. It validates the event stream with the existing runner's no-tool parser.
-Inspect the numbered private trial directories in schedule order. A zero exit means collection
-finished, even when some answers failed or await grading.
+After saving each answer the runner waits for the operator on stdin. Inspect trusted
+request diagnostics for that invocation. Verify the effective model, effort and provider
+route and retain the evidence. Enter one JSON line with exactly four fields. For example,
+if diagnostics confirm the first invocation ran on Codex with Astra at medium effort, enter
+
+```json
+{"trial":1,"model":"gpt-6.3-astra","effort":"medium","route":"codex"}
+```
+
+Use the numbered output directory as `trial` (one-based invocation index across the batch,
+independent of the case repetition). Use `claude` for Opus. Never prefill observations from
+the schedule or infer them from requested flags. Press Enter to stop if evidence is missing
+or contradictory. The runner compares the operator's observation with the schedule.
+It cannot authenticate diagnostics. It saves the line in `observation.jsonl` beside the
+answer and excludes operator time from elapsed time. Missing, malformed or mismatched
+input records an error in `results.jsonl` and stops before another invocation. A zero exit
+means collection finished, even when some answers failed or await grading.
 
 Stop on timeout, runtime error, tool attempt, invalid trace or unverified settings. Retain
 partial data and mark that trial incomplete. Do not retry automatically. An invalid answer in

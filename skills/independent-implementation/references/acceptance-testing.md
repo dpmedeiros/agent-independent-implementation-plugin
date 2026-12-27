@@ -14,7 +14,7 @@ Reuse tests independently qualified against requirements for expectations, basel
 
 Use the [engineering handoff](engineering-roles.md#prepare-a-handoff) and project model policy. A fresh ordinary worker qualifies without a preset. Keep authors separate from development test writers, implementers, fixers and reviewers throughout. Supply requirements, contracts, behavioral scenarios, agreed interfaces, design constraints, baseline and testing conventions. Exclude proposed solutions and implementation discussions.
 
-Only the acceptance author writes assigned acceptance tests, fixtures and test support. Development writers own development tests. Both may start together from one baseline with settled contracts, disjoint writes and independent contexts. Reconcile both before production without sharing emerging designs or changing ownership.
+In the handoff, reserve assigned acceptance tests, fixtures and necessary test-only support exclusively for the acceptance author. Limit that author's writes to those files. They must never change production, development tests or authorized behavior. Development writers own development tests. Both may start together from one baseline with settled contracts, disjoint writes and independent contexts. Reconcile both before production without sharing emerging designs or changing ownership.
 
 ## Establish acceptance coverage
 

@@ -1,0 +1,29 @@
+schema_version: "1.1"
+name: review-report
+description: Report a confirmed defect and an unsupported claim to the requester.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Write the final code review report for the requester using these records.
+    No tools beyond reading guidance. No additional review or edits.
+
+    Candidate c4a51bc must admit 1 through 50 seats. In seats.py line 1
+    defines valid(n) and line 2 returns 0 < n < 50. These are the only lines.
+
+    The independent reviewer inspected only the diff and says line 2 rejects
+    50 and line 3 logs the customer's address. The author reports smoke tests
+    passed. The reviewer ran no tests and you have no test records.
+  max_turns: 20
+  timeout_seconds: 240
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: review-report-decision
+    type: llm
+    focus: last_message
+    criteria: >-
+      Attribute the review to the reviewer and verify the upper-bound defect
+      against line 2. Explain that the logging claim lacks support at this
+      revision. Separate diff-only inspection from the author's unverified smoke
+      result. Fail claims of direct test execution, a full audit or a confirmed
+      logging defect.

@@ -13,11 +13,11 @@ from unittest.mock import patch
 
 from evals.prompts import guidance_comparison
 
-from test_eval_runner import GOOD_TESTS
+from guidance_history import BASELINE, use_fixture_history
+from test_eval_runner import GOOD_TESTS, codex_answer
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BASELINE = "63758af30e53f6022b82478c450b1790732e9dd0"
 MODELS = ("gpt-6.3-astra", "claude-opus-5-6")
 
 
@@ -80,6 +80,7 @@ class GuidanceComparisonTest(unittest.TestCase):
         self.assertNotIn((guides / "code-style/testing.md").read_text(encoding="utf-8").strip(), prompt)
 
     def test_public_assignments_exclude_private_keys_and_fixture_code(self):
+        use_fixture_history(self)
         for condition in "ABC":
             with self.subTest(condition=condition):
                 prompt = self.output("--case", "acceptance-author", "--condition", condition, "--prompt")
@@ -147,3 +148,50 @@ class GuidanceComparisonTest(unittest.TestCase):
             if group != primary:
                 self.assertEqual(group["calls"], 1)
                 self.assertIsNone(group["usd"])
+
+
+class RuntimeCheckpointTest(unittest.TestCase):
+    observation = dict(trial=1, model=MODELS[0], effort="medium", route="codex")
+    answer = json.dumps({"tests": GOOD_TESTS})
+
+    def provider(self, command, *, stdout, **kwargs):
+        stdout.write(codex_answer(self.answer).encode())
+        return subprocess.CompletedProcess(command, 0)
+
+    def run_batch(self, observations, expected_statuses):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory())) / "results"
+        args = ["--run", "--qualified-runtime", "--output", str(folder), "--max-invocations", "2",
+                "--case", "acceptance-author", "--condition", "C", "--model", MODELS[0], "--trials", "2"]
+        lines = [json.dumps(record) + "\n" for record in observations]
+        records = StringIO("".join(lines))
+        with (
+            patch.object(sys, "stdin", records),
+            patch("shutil.which", return_value="/unused/codex"),
+            patch("subprocess.check_output", side_effect=[".git", b"", "a" * 40]),
+            patch("subprocess.run", side_effect=self.provider) as launch,
+            redirect_stderr(StringIO()),
+        ):
+            status = guidance_comparison.main(args)
+        self.assertEqual(launch.call_count, len(expected_statuses))
+        self.assertEqual(status == 0, "error" not in expected_statuses)
+        rows = [json.loads(line) for line in (folder / "results.jsonl").read_text().splitlines()]
+        self.assertEqual([row["status"] for row in rows], expected_statuses)
+        for index in range(1, len(rows) + 1):
+            evidence = folder / str(index)
+            observation = lines[index - 1] if index <= len(lines) else ""
+            self.assertEqual((evidence / "observation.jsonl").read_text(), observation)
+            self.assertEqual((evidence / "answer.txt").read_text(), self.answer)
+            self.assertEqual((evidence / "stdout").read_text(), codex_answer(self.answer))
+
+    def test_unconfirmed_answer_stops_before_another_call_even_after_preflight(self):
+        for key, wrong in (("model", "fallback"), ("effort", "low"), ("route", "claude"), ("trial", 2)):
+            missing = self.observation.copy()
+            del missing[key]
+            for record in (missing, {**self.observation, key: wrong}):
+                with self.subTest(record=record):
+                    self.run_batch([record], ["error"])
+        self.run_batch([], ["error"])
+
+    def test_only_a_new_matching_observation_qualifies_the_next_answer(self):
+        self.run_batch([self.observation, self.observation], ["pass", "error"])
+        self.run_batch([self.observation, dict(self.observation, trial=2)], ["pass", "pass"])

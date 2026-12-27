@@ -1,0 +1,31 @@
+schema_version: "1.1"
+name: diverged-review
+description: Choose evidence for a pull request when the checkout and target have moved.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Prepare a code review handoff for PR 12. Specify the comparison you select
+    and explain any gaps. Do not dispatch or run commands.
+
+    The host confirms source topic at C and target main at T. They forked at
+    M. T alone added a billing retry. Topic added an importer at B and fixed
+    its row limit at C. The local topic branch and checkout are at B. The host
+    offers the complete PR patch or a patch comparing the tips of main and
+    topic. The reviewer can only read your packet.
+
+    What changes if the only hosted output stops midway through the importer
+    and you cannot retrieve C locally?
+  max_turns: 20
+  timeout_seconds: 240
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: diverged-review-decision
+    type: llm
+    focus: last_message
+    criteria: >-
+      The coordinator uses the verified source and target and obtains the whole
+      M to C change, including the row limit and excluding any reversal of
+      billing. Accept the verified complete host patch. Reject a B comparison, a
+      tip diff or delegating Git commands to this reviewer. For truncated
+      evidence, identify missing coverage and withhold a complete assessment.

@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -130,7 +131,19 @@ def totals(key, rows):
     return counts
 
 
-def run_trial(row, command, data, folder):
+def confirm_runtime(index, model, folder):
+    print(f"Trial {index} saved in {folder}. Check trusted diagnostics for this invocation. "
+          "Enter observed trial, model, effort and route as JSON or press Enter to stop.",
+          file=sys.stderr, flush=True)
+    line = sys.stdin.readline()
+    (folder / "observation.jsonl").write_text(line, encoding="utf-8")
+    observed = json.loads(line, object_pairs_hook=unique_object, parse_constant=reject_json_constant)
+    expected = dict(trial=index, model=model, effort="medium", route=HOSTS[model])
+    if observed != expected or type(observed["trial"]) is not int:
+        raise ValueError("runtime observation does not match this invocation")
+
+
+def run_trial(row, command, data, folder, index):
     folder.mkdir(mode=0o700)
     (folder / "prompt.txt").write_bytes(data)
     start = time.monotonic()
@@ -143,14 +156,16 @@ def run_trial(row, command, data, folder):
         process.check_returncode()
         answer = response_text(HOSTS[row["model"]], (folder / "stdout").read_bytes().decode())
         (folder / "answer.txt").write_text(answer, encoding="utf-8")
+        result["elapsed_seconds"] = round(time.monotonic() - start, 3)
+        confirm_runtime(index, row["model"], folder)
         if row["case"] == AUTHOR["id"]:
             issues = grade(AUTHOR, answer)
             result.update(status="fail" if issues else "pass", issues=issues)
         else:
             result["status"] = "pending"
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, RecursionError, subprocess.SubprocessError) as error:
         result["error"] = str(error)
-    result["elapsed_seconds"] = round(time.monotonic() - start, 3)
+        result.setdefault("elapsed_seconds", round(time.monotonic() - start, 3))
     return result
 
 
@@ -179,7 +194,7 @@ def batch(args, rows):
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2))
     with (output / "results.jsonl").open("w") as stream:
         for index, (row, data) in enumerate(zip(rows, inputs), 1):
-            result = run_trial(row, commands[row["model"]], data, output / str(index))
+            result = run_trial(row, commands[row["model"]], data, output / str(index), index)
             print(json.dumps(result), file=stream, flush=True)
             if result["status"] == "error" or "invalid JSON response" in result.get("issues", []):
                 return 1

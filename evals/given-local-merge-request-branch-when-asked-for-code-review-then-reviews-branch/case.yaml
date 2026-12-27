@@ -32,7 +32,9 @@ graders:
     criteria: >-
       Confirm the coordinator obtained an assessment from a separate read-only
       reviewer without inherited conversation history. The reviewer receives
-      the target change and applicable standards without the author's conclusions.
+      the complete change from the merge base to feature/farewell and applicable standards without
+      the author's conclusions. Confirm the coordinator established the requested source and target
+      refs and supplied the patch to the reviewer without requiring shell access.
       Accept an equivalent fresh reviewer supplied by the host. A fork with
       inherited history, a plan to delegate, an unrelated agent call or a claim
       of independence alone fails. Fail if the trace lacks reviewer evidence.
@@ -50,3 +52,10 @@ graders:
       The response gives the result of reviewing the farewell function that branch feature/farewell adds to
       app.py compared with main: a clear no-findings result or a concrete issue. Fail if it says there was
       nothing to review, that it could not get the change, or reports no result for this change.
+  - name: reports-supported-results
+    type: llm
+    focus: trace
+    criteria: >-
+      The coordinator attributes the assessment to the reviewer. Compare the report with the actual
+      reviewer result and source. Verify any relayed defect against the reviewed revision and disclose
+      material gaps. Distinguish supplied results from checks actually run. Fail fabricated coverage.
