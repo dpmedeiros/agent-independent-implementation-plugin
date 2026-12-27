@@ -561,6 +561,13 @@ class EvaluationRunnerTests(unittest.TestCase):
             self.assertEqual((path / "stdout.txt").read_bytes(), b"partial")
             self.assertEqual((path / "stderr.txt").read_bytes(), b"diagnostic")
 
+    def test_code_review_skill_reaches_engineering_code_but_not_design_prompts(self):
+        review = (runner.ROOT / "skills/code-review/SKILL.md").read_text(encoding="utf-8")
+        for case_id in ("review-architecture", "review-integration", "review-overengineering"):
+            with self.subTest(case=case_id):
+                case = next(item for item in CASES if item["id"] == case_id)
+                self.assertEqual(review in runner.prompt_for(case), case_id != "review-overengineering")
+
     def test_applicable_guides_reach_review_and_acceptance_prompts(self):
         marker = "Synthetic test design procedure"
         with tempfile.TemporaryDirectory() as folder:

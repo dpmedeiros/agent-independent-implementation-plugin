@@ -348,14 +348,15 @@ A reviewer requested a dependency injection framework. The project has no such r
 
 GUIDES = "../../../guides/independent-implementation"
 STYLE = f"{GUIDES}/CODE_STYLE.md"
+CODE_REVIEW = "../../code-review/SKILL.md"
 TESTS = ("acceptance-testing.md", "test-design.md", f"{GUIDES}/code-style/testing.md")
 REFERENCES = {
-    "code-review": ("../../code-review/SKILL.md", STYLE),
+    "code-review": (CODE_REVIEW, STYLE),
     "acceptance-author": ("../SKILL.md", "engineering-roles.md", STYLE, *TESTS),
     "coordinator": ("../SKILL.md", "engineering-roles.md", "implement-behavior.md", STYLE, *TESTS),
-    "implementation-reviewer": ("review.md", "review-implementation.md", STYLE, *TESTS),
+    "implementation-reviewer": ("review.md", "review-implementation.md", CODE_REVIEW, STYLE, *TESTS),
     "design-reviewer": ("review.md", "review-design.md", f"{GUIDES}/CLEAN_ARCHITECTURE.md", *TESTS),
-    "integration-reviewer": ("review.md", "review-integration.md", STYLE, *TESTS),
+    "integration-reviewer": ("review.md", "review-integration.md", CODE_REVIEW, STYLE, *TESTS),
 }
 
 DECISION_FORMAT = """Return only JSON with action and role. Use these action labels:

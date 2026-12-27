@@ -63,6 +63,9 @@ def instructions(plugin, role, host, case_name=None):
     reviewer = role.endswith("-review")
     trusted = {path.name: path.read_bytes() for path in paths}
 
+    if role in ("implementation-review", "integration-review"):
+        trusted["code-review.md"] = (plugin / "skills/code-review/SKILL.md").read_bytes()
+
     # Older snapshots can supply guidance inline. A broken reference must still fail preparation.
     def include(path):
         if path.exists() or any(path.name.encode() in data for data in trusted.values()):

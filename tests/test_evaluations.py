@@ -377,6 +377,38 @@ class EvaluationTests(unittest.TestCase):
         shutil.copyfile(ROOT / "plugin.json", plugin / "plugin.json")
         return plugin
 
+    def test_code_review_exports_both_selected_skills_under_distinct_names(self):
+        plugin = self.copy_plugin()
+        review = plugin / "skills/code-review/SKILL.md"
+        review.write_bytes(review.read_bytes() + b"\nCheck the nightly settlement callback.\n")
+        primary = plugin / "skills/independent-implementation/SKILL.md"
+        cases = ("implementation-architecture", "integration-interface", "design-clean")
+        exported_names = set()
+        for host, case in product(("codex", "claude"), cases):
+            with self.subTest(host=host, case=case):
+                self.prepare(case, f"{host}-{case}", host=host, plugin=plugin)
+                task = (self.work / "task.md").read_text(encoding="utf-8")
+                self.assertEqual((self.work / "SKILL.md").read_bytes(), primary.read_bytes())
+                self.assertRegex(task, r"(?<![\w.-])SKILL\.md\b")
+                names = [file.name for file in self.work.iterdir() if file.read_bytes() == review.read_bytes()]
+                self.assertEqual(len(names), 0 if case == "design-clean" else 1)
+                for name in names:
+                    self.assertIn(name, task)
+                    exported_names.add(name)
+                    self.assertEqual(len(exported_names), 1)
+
+    def test_code_review_edits_change_only_code_review_criteria(self):
+        plugin = self.copy_plugin()
+        cases = ("implementation-architecture", "integration-interface", "design-clean")
+        before = {case: self.prepare(case, case, plugin=plugin) for case in cases}
+        review = plugin / "skills/code-review/SKILL.md"
+        review.write_bytes(review.read_bytes() + b"\nCheck the nightly settlement callback.\n")
+        for case in cases:
+            with self.subTest(case=case):
+                after = self.prepare(case, f"changed-{case}", plugin=plugin)
+                self.assertEqual(before[case]["candidate"], after["candidate"])
+                self.assertEqual(before[case]["criteria"] != after["criteria"], case != "design-clean")
+
     def test_guide_edits_change_the_fingerprint_even_inside_code_style(self):
         plugin = self.copy_plugin()
         for name in ("CODE_STYLE.md", "code-style/testing.md", "SKILL_AUTHORING.md"):
@@ -519,8 +551,14 @@ class EvaluationTests(unittest.TestCase):
         guides = ROOT / "guides/independent-implementation"
         sources = (skill, skill / "references", ROOT / "agents", ROOT / "codex/agents", guides, guides / "code-style")
         self.assertIn("SKILL.md", files)
+        needs_review = case["role"] in {"implementation-review", "integration-review"}
+        self.assertEqual("code-review.md" in files, needs_review)
+        self.assertEqual("code-review.md" in task, needs_review)
         for key, text in files.items():
             self.assertIn(Path(key).suffix, {".md", ".toml"})
+            if key == "code-review.md":
+                self.assertEqual((self.work / key).read_bytes(), (ROOT / "skills/code-review/SKILL.md").read_bytes())
+                continue
             self.assertTrue(any((base / key).is_file() and (base / key).read_text(encoding="utf-8") == text
                                 for base in sources), key)
         public = "\n".join([task, *case["files"].values(), *files.values()])
