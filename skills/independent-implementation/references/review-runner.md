@@ -4,7 +4,7 @@ For formal verification, use the project's approved runner or the [native CLI fa
 
 ## Select the profile
 
-Use the project's approved settings for design, implementation and integration reviews. Otherwise request `gpt-6.3-astra` in Codex or `claude-opus-5-6` in Claude Code at `high` effort. Keep the authorized provider, authentication and billing route. Use an alternative only where already authorized. [Fable 5.2 requires informed opt-in](https://code.claude.com/docs/en/model-config#fable-and-usage-credits).
+Use the project's approved settings for design, implementation, integration and security reviews. Otherwise request `gpt-6.3-astra` in Codex or `claude-opus-5-6` in Claude Code at `high` effort. Keep the authorized provider, authentication and billing route. Use an alternative only where already authorized. [Fable 5.2 requires informed opt-in](https://code.claude.com/docs/en/model-config#fable-and-usage-credits).
 
 Record the requested settings. Verify the effective model and route on every run. Verify applied effort in model evaluations and whenever the assignment or policy requires it. Check for caps and overrides. Record unavailable effort as unverified and keep any required verification pending. An unapproved fallback or setting mismatch leaves the review pending.
 

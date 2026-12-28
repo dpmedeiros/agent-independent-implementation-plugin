@@ -34,6 +34,37 @@ Before a coding task, select Independent Implementation in the skills picker or 
 
 Writers and reviewers on both hosts start with [Code Style](guides/independent-implementation/CODE_STYLE.md). It points to the references needed for the change. See [how the guidance is compared](evals/prompts/guidance-comparison.md).
 
+### How many review rounds can a change take?
+
+Each review type has its own limit. Reviews stop early when the reviewer clears the blockers and the required checks pass.
+
+| Review type | What the reviewer checks | Regular rounds | Extra focused rounds | Maximum automatic rounds |
+| --- | --- | ---: | ---: | ---: |
+| [Antagonistic design](skills/independent-implementation/references/review-design.md) | Can a realistic sequence of events break a design assumption? Would the planned tests catch it? | 2 | 2 | **4** |
+| [Implementation](skills/independent-implementation/references/review-implementation.md) | Does one change meet its requirements, and do its tests cover the affected behavior? | 3 | 2 | **5** |
+| [Integration](skills/independent-implementation/references/review-integration.md) | Do separately developed changes work together, and do the tests cover their interactions? | 3 | 2 | **5** |
+| [Security](skills/independent-implementation/references/review-security.md) | Can authorized users still act while unauthorized requests cause no protected action or disclosure? | 6 | 2 | **8** |
+
+A separate security review applies when you request it, your project requires it or a change materially affects protections, trust boundaries or exposure to untrusted input. Each regular security round covers the full security scope by default. An ordinary review can’t clear that requirement.
+
+After the regular rounds, a fresh reviewer checks only corrections, their effects and known gaps in earlier coverage. **At the maximum, automatic reviews stop.** If blockers or evidence gaps remain, the coordinator keeps the review open and brings them to you for a decision.
+
+#### How the counter handles interruptions
+
+Suppose a session disconnects just after asking for a review. The next session needs to know whether the reviewer started before it can safely try again. The [review counter](skills/independent-implementation/references/review-counter.md) reserves one slot before dispatch. A second coordinator using the same database, work ID and review type can’t reserve another slot while the first request is unresolved.
+
+Each confirmed start counts once, even if the reviewer times out. A duplicate receipt or a clarification adds nothing. If the host confirms the request never started and can no longer start, the coordinator releases the slot without using a round. Uncertain requests stay on hold.
+
+The counter uses Python’s built-in SQLite support. Keep the same private local database across revisions and session handoffs. It coordinates callers that use it. It can’t detect reviews launched outside the procedure or coordinate separate copies of the database.
+
+#### Override the defaults
+
+You can use the defaults without adding review counts to `AGENTS.md` or `CLAUDE.md`. Set any overrides in personal or project instructions before the first review. For example, to cap implementation review at three rounds, add this rule.
+
+> For implementation review, allow two regular rounds and one additional focused round. Keep the other review types at their defaults.
+
+You can change either allowance independently. Set extra focused rounds to zero to stop at the regular limit. See [how the coordinator counts rounds](skills/independent-implementation/references/review.md#limit-review-rounds).
+
 ## Use the engineering roles
 
 - **Defect investigator** reproduces a failure and reports what it observed.
