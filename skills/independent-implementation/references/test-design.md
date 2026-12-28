@@ -6,7 +6,7 @@ For each material decision, derive the expected behavior from the governing requ
 - **No observable effect.** Compare otherwise equivalent cases with and without the item or event. Check all effects the contract says must remain unchanged.
 - **Limits.** Exercise the actual limit and the first case beyond it. Check what must remain available after reaching the limit.
 - **Transitions.** Start from the relevant prior state. Exercise the transition or retry and check the resulting state. Include a subsequent operation when it can reveal a missed effect.
-- **Partial success.** For each read or write that can fail independently, make it fail or finish late while the others succeed. If that can leave conflicting values, check which one governs the next operation. If the requirements leave this open, report the question to the coordinator before choosing an expected result.
+- **Independent failures.** Identify calls that affect the decision and can fail independently. For those calls, control reads separately from writes even on the same dependency. Fail or delay one at a time while the others succeed. Report unresolved expectations to the coordinator before choosing a result.
 - **Bounded work.** Vary the input that could increase work while holding the expected result fixed. Measure the resource the requirement limits.
 
 **Filesystem identity.** When access depends on which file or directory a path identifies, test different names for one object and similar names for distinct objects. Cover each supported operation. Verify permitted results and check that refusals preserve entries, file identities and contents. Report which cases the filesystem exercised.

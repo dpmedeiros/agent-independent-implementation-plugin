@@ -18,7 +18,11 @@ In the handoff, reserve assigned acceptance tests, fixtures and necessary test-o
 
 ## Establish acceptance coverage
 
-Map [distinguishing tests](test-design.md) to criteria. Characterize existing guarantees, including compatibility and state effects. Cover changed outcomes, boundaries, failures and recovery. Prefer observable behavior unless internals are required. Identify evidence for manual obligations. Resolve ambiguity and out-of-scope baseline contradictions with the owner before affected production work.
+Map [distinguishing tests](test-design.md) to criteria. Characterize existing guarantees, including compatibility and state effects. Cover changed outcomes, boundaries, failures and recovery. Prefer observable behavior unless internals are required. Identify evidence for manual obligations.
+
+If a failed or delayed update can leave copies of the same fact in disagreement, check what the requirements say about that conflict. Do not infer precedence from a successful update, an error message or a retry rule. If precedence is unresolved, include a question for the coordinator in the plan. State which copy holds the old value and which holds the new one. Name the next operation and ask which value it should see.
+
+Resolve ambiguity and out-of-scope baseline contradictions with the owner before affected production work.
 
 ## Verify the baseline and freeze expectations
 
