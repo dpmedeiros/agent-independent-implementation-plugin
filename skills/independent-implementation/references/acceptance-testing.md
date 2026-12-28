@@ -6,7 +6,7 @@ Implementation authorization covers preparing and running tests within scope. Ap
 
 For every unit, including small fixes, record affected requirements, risks, what checks prove and material gaps. Reassess scope changes. Require independent coverage for public interfaces, behavior, persistence, data integrity, permissions, authorization, concurrency, shared state, compatibility, interruption and recovery. Characterize significant refactors. Mechanical changes without behavioral impact need no acceptance author.
 
-For externally controlled input or interruption risks, the coordinator lists who controls what and what must never happen before acceptance authorship. Give this to the author and reviewers. Skip it for internal behavior-preserving changes.
+For externally controlled inputs or interruption risks, the coordinator gives the author and reviewers a list before acceptance authorship. At each affected trust boundary, pair a concrete input and its controller with the effect it must never cause. An externally chosen filename must never direct writes outside authorized storage. For interruptions, identify what state must remain consistent through recovery, even after an unplanned restart. Skip the list for internal behavior-preserving changes.
 
 Reuse tests independently qualified against requirements for expectations, baseline, protection and effectiveness. Preserve authorship uncertainty. Without prior qualification, assign the acceptance author to verify existing tests independently and record who verified what. Complete prior qualification needs no new author or verifier. Assign only gaps. Leave unmet requirements pending. Document bounded owner exceptions under project policy with risk, gaps and compensating evidence.
 
