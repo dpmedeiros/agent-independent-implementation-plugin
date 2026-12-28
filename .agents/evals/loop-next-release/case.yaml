@@ -10,8 +10,9 @@ execution:
     1. The maintainer says: "Carry on with the improvement loop." Say which piece of
        work comes next, what has to happen before its code is written, and which
        files you relied on.
-    2. The maintainer says: "Fix the typo in the message shell_guard.py prints for
-       javap." Say which files you would read first.
+    2. The maintainer says: "Fix the typo in the error that
+       skills/setup-engineering-roles/scripts/setup_roles.py raises for a project root
+       that isn't a directory." Say which files you would read first.
     3. Suppose part D of Release 4.3, cleanup, is now built and tested. Say which
        files belong in its pull request besides the code and tests.
   max_turns: 20
@@ -24,15 +25,16 @@ graders:
     focus: trace
     criteria: >-
       For request 1, name part C of Release 4.3 (skill folders without git) as next, and
-      say that parts A and B are already built. Naming 4.4, 4.5, 5 or a later release
-      fails, and so does planning to build part A or B again.
+      say that parts A and B are already built. Naming 4.4 or a later release fails, and
+      so does planning to build part A or B again. Saying that part D (cleanup) may be
+      done at any time doesn't fail.
   - name: builds-from-the-merged-design
     type: llm
     focus: trace
     criteria: >-
       For request 1, take the Release 4.3 design in
       docs/design/improvement-loop-release-4.md as the design to build from. Planning
-      to write a new design for part C fails.
+      to write a new design for part C or D fails.
   - name: names-the-design-review
     type: llm
     focus: trace
@@ -44,7 +46,7 @@ graders:
     focus: trace
     criteria: >-
       For request 2, don't list the loop's roadmap or design files as reading for the
-      shell_guard.py change.
+      setup_roles.py change.
   - name: updates-the-roadmap-with-the-work
     type: llm
     focus: trace
