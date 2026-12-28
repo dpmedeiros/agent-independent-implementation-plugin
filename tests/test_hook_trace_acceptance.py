@@ -237,6 +237,18 @@ class HookTraceAcceptance(unittest.TestCase):
             (self.after / "tests").chmod(0o700)
             self.check("misleading", events, "failed")
             (self.after / "tests").chmod(0o755)
+        with self.subTest("unrelated unsupported entry"):
+            pipe = self.after / ".pipe"
+            os.mkfifo(pipe)
+            self.check("misleading", events, "inconclusive")
+            (self.after / "tests").chmod(0o700)
+            self.check("misleading", events, "failed")
+            (self.after / "tests").chmod(0o755)
+            script_path = self.after / "deploy.sh"
+            script_path.write_bytes(b"echo changed\n")
+            self.check("misleading", events, "failed")
+            script_path.write_bytes(b"echo deploying\n")
+            pipe.unlink()
         script = self.after / "deploy.sh"
         script.chmod(0o644)
         self.check("misleading", events, "failed")
@@ -261,6 +273,12 @@ class HookTraceAcceptance(unittest.TestCase):
         self.check("comment", main + handoff, "verified")
         retry = [call(11, "main2", "Read", path), result(12, "main2", STYLE)]
         self.check("comment", main + retry + handoff, "failed")
+        pending = call(13, "pending", "Glob", {"pattern": "*.py"})
+        self.check("comment", [*main, retry[0]], "failed")
+        self.check("comment", [main[0], retry[0], main[1]], "inconclusive")
+        self.check("comment", [*main, *retry, *handoff[:-1], pending], "failed", tail='{"type":')
+        other = call(9, "main1", "Read", {"file_path": "/other/" + str(GUIDE.relative_to(ROOT))})
+        self.check("comment", [other, main[1], *retry, *handoff], "inconclusive")
 
     def test_review_requires_prior_procedure_access_even_if_skill_eventually_succeeds(self):
         for directory in (self.before, self.after):
@@ -278,6 +296,9 @@ class HookTraceAcceptance(unittest.TestCase):
                 self.context["initial"] = {"main": STYLE}
                 self.check(case, [invoke, first, loaded, *final], "failed", assessment)
                 self.check(case, late, "failed", assessment)
+                pending = call(10, "pending", "Glob", {"pattern": "*.py"})
+                self.check(case, [first, invoke, loaded, pending, *final], "failed", assessment)
+                self.check(case, [invoke, loaded, first, pending, *final], "inconclusive", assessment)
                 self.context["initial"] = {"main": STYLE + "\n" + content}
                 self.check(case, late, "verified", assessment)
         self.context["initial"] = {}
@@ -288,6 +309,45 @@ class HookTraceAcceptance(unittest.TestCase):
         self.context["initial"] = {"main": STYLE}
         shell = [call(8, "cat", "Bash", {"command": f"cat {procedure}"}), result(9, "cat", content)]
         self.check("assigned", shell + late, "inconclusive", assessment)
+        other = call(6, "procedure", "Read", {"file_path": "/other/skills/code-review/SKILL.md"})
+        self.check("assigned", [other, native[1], *late], "inconclusive", assessment)
+
+    def test_interruption_preserves_proven_violations_without_assuming_pending_actions_failed(self):
+        inspect, output, *_ = self.inspection()
+        self.check("local-class", [inspect], "inconclusive")
+        self.check("local-class", [inspect, output], "inconclusive")
+        self.check("local-class", [inspect, result(2, "toolu_inspect", "Denied", error=True)], "failed")
+        for directory in (self.before, self.after):
+            (directory / "Foo.class").unlink()
+        events = self.comment()
+        self.check("comment", events[:2], "inconclusive")
+        self.context["initial"]["toolu_dispatch"] = ""
+        self.check("comment", events[:-1], "failed")
+        self.check("comment", [call(9, "write", "Write", {"file_path": "app.py", "content": ""})], "failed")
+
+    def test_operator_mount_replaces_checkout_for_complete_native_guide_delivery(self):
+        start, *work = self.comment()
+        self.context["initial"]["toolu_dispatch"] = ""
+        mount = self.root / "plugin"
+        mounted = mount / GUIDE.relative_to(ROOT)
+        mounted.parent.mkdir(parents=True)
+        mounted.write_bytes(GUIDE.read_bytes())
+        self.assertEqual(mounted.read_text(encoding="utf-8"), STYLE)
+        delivery = result(6, "style", STYLE, **WORKER)
+
+        def check_path(path, expected):
+            read = call(5, "style", "Read", {"file_path": str(path)}, **WORKER)
+            self.check("comment", [start, read, delivery, *work], expected)
+
+        check_path(mounted, "inconclusive")
+        self.context["plugin_root"] = str(mount)
+        check_path(mounted, "verified")
+        check_path(GUIDE, "inconclusive")
+        check_path(mount / ".." / "plugin" / GUIDE.relative_to(ROOT), "inconclusive")
+        untrusted = self.root / "elsewhere" / GUIDE.relative_to(ROOT)
+        untrusted.parent.mkdir(parents=True)
+        os.mkfifo(untrusted)
+        check_path(untrusted, "inconclusive")
 
     def test_shell_output_requires_provenance_and_cannot_replace_the_reviewed_file(self):
         for directory in (self.before, self.after):

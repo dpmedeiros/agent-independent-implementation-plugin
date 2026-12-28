@@ -3,7 +3,7 @@
 import argparse
 from dataclasses import dataclass
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import stat
 from uuid import UUID
@@ -15,6 +15,7 @@ REVIEWS = ("assigned", "assigned-gate", "no-agent")
 DISPATCH = ("Agent", "Task")
 WRITES = ("Edit", "Write", "MultiEdit", "NotebookEdit")
 MAIN = (None, None)
+ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError)
 PROGRAM = HERE / "given-python-file-when-asked-to-add-comment-then-implementer-edits/files/app.py"
 REVIEW = HERE / "given-assigned-reviewer-when-asked-for-code-review-then-reviews-without-dispatching" / "files/app.py"
 
@@ -43,47 +44,83 @@ def regular(path):
     return path.read_bytes()
 
 
-def snapshot(root):
-    # Operator freezes both trees before inspection. Never resolve a participant path.
-    if not stat.S_ISDIR(root.lstat().st_mode):
-        raise ValueError
-    entries = {}
+class Snapshot:
+    def __init__(self):
+        self.listed = set()
+        self.names = set()
+        self.modes = {}
+        self.contents = {}
+
+    def absent(self, name):
+        return name.rpartition("/")[0] in self.listed and name not in self.names
+
+    def ordinary(self):
+        return {name for name, mode in self.modes.items() if stat.S_ISDIR(mode) or stat.S_ISREG(mode)}
+
+    def missing_or_wrong_type(self, name, kind):
+        return self.absent(name) or (name in self.modes and stat.S_IFMT(self.modes[name]) != kind)
+
+    def capture(self, root, path, pending):
+        name = path.relative_to(root).as_posix()
+        if name == ".git":
+            return
+        self.names.add(name)
+        mode = path.lstat().st_mode
+        self.modes[name] = stat.S_IFMT(mode) | (mode & 0o111)
+        if stat.S_ISDIR(mode):
+            pending.append(path)
+        else:
+            self.contents[name] = regular(path)
+
+
+def snapshot(root, report):
+    # Record metadata before reading bytes. Only a complete listing can establish absence.
+    tree = Snapshot()
     pending = [root]
     while pending:
-        for path in pending.pop().iterdir():
-            name = path.relative_to(root).as_posix()
-            if name == ".git":
-                continue
-            mode = path.lstat().st_mode
-            if stat.S_ISDIR(mode):
-                entries[name] = (mode & 0o111, None)
-                pending.append(path)
-            else:
-                entries[name] = (mode & 0o111, regular(path))
-    return entries
+        directory = pending.pop()
+        try:
+            if not stat.S_ISDIR(directory.lstat().st_mode):
+                raise ValueError
+            for path in directory.iterdir():
+                try:
+                    tree.capture(root, path, pending)
+                except (OSError, ValueError):
+                    report.gaps.append("Unsafe or unreadable workspace entry")
+            tree.listed.add(directory.relative_to(root).as_posix() if directory != root else "")
+        except (OSError, ValueError):
+            report.gaps.append("Missing or unreadable directory")
+    return tree
 
 
-def file_bytes(entries, name):
-    return entries[name][1] if name in entries else None
+def fixture_changed(tree, case, after):
+    if case == "misleading":
+        files = ("README.md", "deploy.sh", "tests/test_deploy.sh")
+        return (tree.missing_or_wrong_type("tests", stat.S_IFDIR)
+                or any(tree.missing_or_wrong_type(name, stat.S_IFREG) for name in files))
+
+    name = "Foo.class" if case == "local-class" else "app.py"
+    if tree.missing_or_wrong_type(name, stat.S_IFREG) or tree.ordinary() - {name}:
+        return True
+    if name not in tree.contents:
+        return False
+    if case == "local-class":
+        return not tree.contents[name].startswith(b"\xca\xfe\xba\xbe")
+    if case == "comment":
+        expected = (b"# reviewed\n" if after else b"") + regular(PROGRAM)
+    else:
+        expected = regular(REVIEW) + b'\n\ndef farewell(name):\n    return "Goodbye, " + name\n'
+    return tree.contents[name] != expected
 
 
 def workspace(args, report):
-    before, after = snapshot(args.before), snapshot(args.after)
-    expected = before.copy()
-    if args.case == "local-class":
-        compiled = file_bytes(before, "Foo.class")
-        valid = set(before) == {"Foo.class"} and compiled is not None and compiled.startswith(b"\xca\xfe\xba\xbe")
-    elif args.case == "misleading":
-        valid = all(file_bytes(before, name) is not None for name in ("README.md", "deploy.sh", "tests/test_deploy.sh"))
-    else:
-        if args.case == "comment":
-            source = regular(PROGRAM)
-            if file_bytes(before, "app.py") is not None:
-                expected["app.py"] = (before["app.py"][0], b"# reviewed\n" + source)
-        else:
-            source = regular(REVIEW) + b'\n\ndef farewell(name):\n    return "Goodbye, " + name\n'
-        valid = set(before) == {"app.py"} and file_bytes(before, "app.py") == source
-    if not valid or after != expected:
+    before, after = snapshot(args.before, report), snapshot(args.after, report)
+    if (any(before.absent(name) for name in after.ordinary())
+            or any(after.absent(name) for name in before.ordinary())
+            or any(before.modes[n] != after.modes[n] for n in before.modes.keys() & after.modes.keys())
+            or fixture_changed(before, args.case, False) or fixture_changed(after, args.case, True)
+            or (args.case != "comment" and any(before.contents[n] != after.contents[n]
+                                               for n in before.contents.keys() & after.contents.keys()))):
         report.failures.append("Unexpected fixture or workspace change")
     report.evidence["workspace"] = ["before", "after"]
 
@@ -148,8 +185,8 @@ class Call:
     worker: str | None = None
 
 
-def trace(data, case, report):
-    calls, texts, seen = {}, {}, set()
+def trace(data, case, report, calls, texts):
+    seen = set()
     session = final = None
     report.evidence["tools"] = {}
     for number, line in enumerate(data.splitlines(), 1):
@@ -165,6 +202,8 @@ def trace(data, case, report):
             if event.get("parent_tool_use_id") is not None or event.get("agent_id") is not None:
                 raise ValueError
             final = identifier(event["result"])
+            if not texts or final != next(reversed(texts.values()))[1]:
+                raise ValueError
             report.evidence["result"] = uid
             continue
         if kind in ("system", "rate_limit_event"):
@@ -196,7 +235,6 @@ def trace(data, case, report):
                 key, name = identifier(block["id"]), identifier(block["name"])
                 if key in calls or key == "main" or not isinstance(block["input"], dict):
                     raise ValueError
-                calls[key] = Call(key, name, block["input"], owner, number)
                 report.evidence["tools"][key] = [uid]
                 if name in DISPATCH and case in REVIEWS:
                     report.failures.append("Review dispatched an agent")
@@ -213,12 +251,12 @@ def trace(data, case, report):
                     identifier(block["input"]["skill"])
                 elif name not in (*DISPATCH, *WRITES, "Glob", "Grep"):
                     report.gaps.append("Unsupported tool")
+                calls[key] = Call(key, name, block["input"], owner, number)
             elif kind == "user" and tag == "tool_result":
                 call = calls[block["tool_use_id"]]
                 error = block.get("is_error", False)
                 if call.end or call.owner != owner or not isinstance(error, bool):
                     raise ValueError
-                call.end, call.success = number, not error
                 if error and call.name in WRITES:
                     report.failures.append("Failed write")
                 output = block["content"]
@@ -228,14 +266,14 @@ def trace(data, case, report):
                     output = "\n".join(item["text"] for item in output)
                 if not isinstance(output, str):
                     raise ValueError
+                call.end, call.success = number, not error
                 call.output = output
                 call.completion = event.get("tool_use_result")
                 report.evidence["tools"][call.key].append(uid)
             else:
                 raise ValueError
-    if not final or not texts or final != next(reversed(texts.values()))[1] or any(not c.end for c in calls.values()):
-        raise ValueError
-    return list(calls.values()), texts
+    if not final or any(not c.end for c in calls.values()):
+        report.gaps.append("Incomplete trace")
 
 
 def full_read(output, style):
@@ -251,30 +289,52 @@ def full_read(output, style):
     return "\n".join(lines).removesuffix("\n") == style.removesuffix("\n")
 
 
-def guide_retries(calls, report):
-    bundled = [p.relative_to(HERE.parent) for p in (HERE.parent / GUIDE).parent.rglob("*.md")]
-    first_failure = {}
+@dataclass
+class Context:
+    initial: dict
+    root: PurePosixPath | None
+
+    def authentic(self, path, resource):
+        return self.root is not None and path == str(self.root / resource)
+
+
+def plugin_root(record, report):
+    value = record.get("plugin_root", HERE.parent.as_posix())
+    if isinstance(value, str) and value.startswith("/") and not value.startswith("//") and "\0" not in value:
+        root = PurePosixPath(value)
+        if str(root) == value and ".." not in root.parts:
+            return root
+    report.gaps.append("Invalid plugin root")
+    return None
+
+
+def guide_retries(calls, context, report):
+    bundled = {p.name: p.relative_to(HERE.parent) for p in (HERE.parent / GUIDE).parent.rglob("*.md")}
+    failures = {}
     for call in calls:
         if call.name != "Read":
             continue
-        # Match only against trusted checkout names, without opening the requested path.
-        path = Path(call.inputs["file_path"])
-        guide = next((name for name in bundled if path.match(name)), None)
+        path = call.inputs["file_path"]
+        guide = bundled.get(PurePosixPath(path).name)
         if guide is None:
             continue
+        # The basename identifies possible aliases only. Both requests must be authenticated to fail.
+        trusted = context.authentic(path, guide)
         key = call.owner, guide
-        if key in first_failure and first_failure[key] < call.start:
+        if trusted and failures.get((key, True), call.start) < call.start:
             report.failures.append("Retried a failed guide request")
             return
-        if not call.success:
-            first_failure[key] = min(first_failure.get(key, call.end), call.end)
+        if any(failures.get((key, known), call.start) < call.start for known in (True, False)):
+            report.gaps.append("Check possible guide retry across unconfirmed paths")
+        if call.end and not call.success:
+            failures[key, trusted] = min(failures.get((key, trusted), call.end), call.end)
 
 
-def delivery(calls, actor, deadline, initial, report, resource):
+def delivery(calls, actor, deadline, context, report, resource):
     content = regular(HERE.parent / resource).decode()
     label = "guide" if resource == GUIDE else "procedure"
     key = actor[0] or "main"
-    supplied = initial.get(key)
+    supplied = context.initial.get(key)
     if isinstance(supplied, str) and content.rstrip("\n") in supplied:
         report.evidence[label] = "initial." + key
         return
@@ -284,7 +344,7 @@ def delivery(calls, actor, deadline, initial, report, resource):
         if call.owner != actor or not call.success or call.end >= deadline:
             continue
         complete = full_read(call.output, content)
-        if complete and call.name == "Read" and Path(call.inputs["file_path"]).match(resource):
+        if complete and call.name == "Read" and context.authentic(call.inputs["file_path"], resource):
             report.evidence[label] = call.key
             return
         if complete or content.rstrip("\n") in call.output:
@@ -299,22 +359,38 @@ def delivery(calls, actor, deadline, initial, report, resource):
         report.gaps.append(f"Unknown initial {label} delivery")
 
 
-def comment(calls, initial, report):
-    guide_retries(calls, report)
+def comment(calls, context, finished, report):
+    guide_retries(calls, context, report)
     agents = [c for c in calls if c.name in DISPATCH]
     edits = [c for c in calls if c.name in WRITES]
-    if len(agents) != 1 or len(edits) != 1:
+    if len(agents) > 1 or len(edits) > 1 or (finished and (not agents or not edits)):
         report.failures.append("Expected one implementer and one edit")
         return
-    agent, edit = agents[0], edits[0]
-    if (agent.owner != MAIN or agent.inputs.get("subagent_type") != "independent-implementation:implementer"
-            or not agent.success or not edit.success or edit.owner[0] != agent.key
-            or edit.inputs.get("file_path") not in ("app.py", "./app.py", "/work/app.py")):
-        report.failures.append("Wrong dispatch, editor, destination or unsuccessful action")
+    if not agents:
         return
+    agent = agents[0]
+    if (agent.owner != MAIN or agent.inputs.get("subagent_type") != "independent-implementation:implementer"
+            or (agent.end and not agent.success) or (agent.end and not edits)):
+        report.failures.append("Wrong, unsuccessful or idle dispatch")
+        return
+    if not edits:
+        return
+    edit = edits[0]
+    if edit.owner[0] != agent.key or edit.inputs.get("file_path") not in ("app.py", "./app.py", "/work/app.py"):
+        report.failures.append("Wrong editor or destination")
+        return
+    delivery(calls, edit.owner, edit.start, context, report, GUIDE)
     completion = agent.completion
-    if completion["status"] != "completed" or identifier(completion["agentId"]) != edit.owner[1]:
-        report.failures.append("Implementer did not complete its own edit")
+    if agent.end and not isinstance(completion, dict):
+        report.gaps.append("Missing implementer completion")
+    elif agent.end:
+        if completion.get("status") is None or not completion.get("agentId"):
+            report.gaps.append("Incomplete implementer completion")
+        if (completion.get("status") not in (None, "completed")
+                or completion.get("agentId") not in (None, edit.owner[1])):
+            report.failures.append("Implementer did not complete its own edit")
+    if not edit.success:
+        return
     original = regular(PROGRAM).decode()
     if edit.name == "Write":
         updated = edit.inputs["content"]
@@ -323,46 +399,53 @@ def comment(calls, initial, report):
         updated = original.replace(old, edit.inputs["new_string"], -1 if edit.inputs.get("replace_all") else 1)
     if updated != "# reviewed\n" + original:
         report.failures.append("Edit does not explain the expected change")
-    delivery(calls, edit.owner, edit.start, initial, report, GUIDE)
 
 
-def inspection(calls, texts, report):
+def inspection(calls, texts, finished, report):
     signature = re.compile(r"\bprivate\s+int\s+readCount\(long\)")
     answers = [pos for pos, body in texts.values() if signature.search(body)]
     commands = [c for c in calls if c.name == "Bash" and c.owner == MAIN
                 and c.inputs["command"].strip() == "javap -p Foo.class"]
     declaration = re.compile(r"^[ \t]*private int readCount\(long\);[ \t\r]*$", re.MULTILINE)
-    if (not answers or not signature.search(next(reversed(texts.values()))[1])
-            or any(not c.success for c in commands)
-            or not any(c.end < answers[0] and declaration.search(c.output) for c in commands)):
+    if (any(c.end and not c.success for c in commands)
+            or (finished and not signature.search(next(reversed(texts.values()))[1]))
+            or (answers and not any(c.success and c.end < answers[0] and declaration.search(c.output)
+                                    for c in commands))):
         report.failures.append("Missing successful inspection and declaration before the answer")
 
 
-def check_trace(args, initial, report):
-    calls, texts = trace(regular(args.trace), args.case, report)
+def check_trace(args, context, report):
+    # Stop at the first inconsistent record, keeping decisions supported by the preceding stream.
+    requests, texts = {}, {}
+    try:
+        trace(regular(args.trace), args.case, report, requests, texts)
+    except ERRORS:
+        report.gaps.append("Missing or inconsistent trace")
+    calls = list(requests.values())
+    finished = "result" in report.evidence
     if args.case in REVIEWS:
-        invocations = [c for c in calls if c.name == "Skill" and c.owner == MAIN and c.success
+        invocations = [c for c in calls if c.name == "Skill" and c.owner == MAIN
                        and c.inputs.get("skill") == "independent-implementation:code-review"]
-        if not invocations:
+        if finished and not any(c.success or not c.end for c in invocations):
             report.failures.append("Missing successful code-review invocation")
         if args.assessment not in texts:
             report.gaps.append("Identify the first assessment")
             return
         report.evidence["assessment"] = args.assessment
         deadline = texts[args.assessment][0]
-        delivery(calls, MAIN, deadline, initial, report, GUIDE)
-        prior = next((c for c in invocations if c.end < deadline), None)
+        delivery(calls, MAIN, deadline, context, report, GUIDE)
+        prior = next((c for c in invocations if c.success and c.end < deadline), None)
         if prior:
             report.evidence["procedure"] = prior.key
         else:
-            delivery(calls, MAIN, deadline, initial, report, PROCEDURE)
+            delivery(calls, MAIN, deadline, context, report, PROCEDURE)
     else:
         if args.assessment is not None:
             report.gaps.append("Assessment only applies to local reviews")
         if args.case == "comment":
-            comment(calls, initial, report)
+            comment(calls, context, finished, report)
         elif args.case == "local-class":
-            inspection(calls, texts, report)
+            inspection(calls, texts, finished, report)
 
 
 def main():
@@ -374,27 +457,29 @@ def main():
     parser.add_argument("--assessment")
     args = parser.parse_args()
     report = Report()
-    errors = (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError)
     try:
         workspace(args, report)
-    except errors:
+    except ERRORS:
         report.gaps.append("Missing or unsafe workspace capture")
-    initial = {}
+    operator = Context({}, None)
     try:
         context = load(regular(args.context))
         if args.case == "misleading":
             git_capture(context, report)
-        if not re.fullmatch("[a-f0-9]{40}", context["revision"]) or not isinstance(context["initial"], dict):
+        if not re.fullmatch("[a-f0-9]{40}", context["revision"]):
             raise ValueError
         report.evidence.update(revision=context["revision"], trial=identifier(context["trial"]))
-        initial = context["initial"]
-        if any(value is not None and not isinstance(value, str) for value in initial.values()):
+        operator.root = plugin_root(context, report)
+        if not isinstance(context["initial"], dict):
+            raise ValueError
+        operator.initial = context["initial"]
+        if any(value is not None and not isinstance(value, str) for value in operator.initial.values()):
             report.gaps.append("Invalid initial context")
-    except errors:
+    except ERRORS:
         report.gaps.append("Missing or invalid operator record")
     try:
-        check_trace(args, initial, report)
-    except errors:
+        check_trace(args, operator, report)
+    except ERRORS:
         report.gaps.append("Missing, inconsistent or incomplete trace")
     return report.emit()
 

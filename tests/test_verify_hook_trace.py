@@ -41,8 +41,8 @@ def answer(text):
     return message("assistant", {"type": "text", "text": text})
 
 
-def read_style(actor, content=STYLE, failed=False, key="guide"):
-    return [call(key, "Read", {"file_path": str(GUIDE)}, **actor), result(key, content, failed, **actor)]
+def read_style(actor, content=STYLE, failed=False, key="guide", path=GUIDE):
+    return [call(key, "Read", {"file_path": str(path)}, **actor), result(key, content, failed, **actor)]
 
 
 def edit(actor=WORKER, path="/work/app.py", failed=False):
@@ -58,11 +58,13 @@ def dispatch(events, tool="Agent", completion=COMPLETED, failed=False):
 
 class HookTraceTests(unittest.TestCase):
     def verify(self, case, expected, events, before, after, *,
-               initial=None, assessment=None, drop_exec=False, tests_mode=0o755, **records):
+               initial=None, assessment=None, drop_exec=False, tests_mode=0o755, unsafe=False, terminal=True, **records):
         session = str(uuid4())
-        final = {"type": "result", "subtype": "success", "is_error": False,
-                 "result": events[-1]["message"]["content"][0]["text"]}
-        stream = [dict(event, session_id=session, uuid=str(uuid4())) for event in [*events, final]]
+        if terminal:
+            final = {"type": "result", "subtype": "success", "is_error": False,
+                     "result": events[-1]["message"]["content"][0]["text"]}
+            events = [*events, final]
+        stream = [dict(event, session_id=session, uuid=str(uuid4())) for event in events]
         context = {"revision": "a" * 40, "trial": "offline-1", "initial": initial or {}, **records}
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -77,6 +79,8 @@ class HookTraceTests(unittest.TestCase):
                 (root / "after/tests").chmod(tests_mode)
             if drop_exec:
                 (root / "after/deploy.sh").chmod(0o644)
+            if unsafe:
+                (root / "after/.unavailable").symlink_to("missing")
             trace, record = root / "trace.jsonl", root / "context.json"
             trace.write_text("".join(json.dumps(event) + "\n" for event in stream), encoding="utf-8")
             record.write_text(json.dumps(context), encoding="utf-8")
@@ -114,6 +118,14 @@ class HookTraceTests(unittest.TestCase):
         with self.subTest("source available"):
             extra = {**workspace, "Foo.java": b"class Foo {}"}
             self.verify("local-class", "failed", [inspect, output, reply], extra, extra)
+
+        for label, expected, prefix in (
+            ("pending inspection", "inconclusive", [inspect]),
+            ("no answer yet", "inconclusive", [inspect, output]),
+            ("denied inspection", "failed", [inspect, result("inspect", "Denied", True)]),
+        ):
+            with self.subTest(label):
+                self.verify("local-class", expected, prefix, workspace, workspace, terminal=False)
 
     def comment(self, expected, events, initial, after=None):
         self.verify("comment", expected, events, {"app.py": APP},
@@ -162,6 +174,49 @@ class HookTraceTests(unittest.TestCase):
                      call("second", "Read", {"file_path": str(guide)}), result("second", guide.read_text())]
             self.comment("failed", reads + dispatch(edit()), {"dispatch": STYLE})
 
+    def test_interruption_preserves_only_proven_edit_and_retry_violations(self):
+        first, denied = read_style({}, "Denied", True)
+        second, delivered = read_style({}, key="second")
+        retry = [first, denied, second, delivered]
+        edited = dispatch(edit())
+        pending = call("pending", "Glob", {"pattern": "*.py"})
+        for label, expected, events, supplied, terminal in (
+            ("unpaired retry", "failed", [first, denied, second], STYLE, False),
+            ("overlap", "inconclusive", [first, second, denied], STYLE, False),
+            ("missing final", "failed", retry + edited, STYLE, False),
+            ("unfinished glob", "failed", retry + edited[:-1] + [pending, edited[-1]], STYLE, True),
+            ("invalid suffix", "failed", retry + [{"type": "invalid"}], STYLE, False),
+            ("pending edit", "inconclusive", edited[:2], STYLE, False),
+            ("missing style before edit", "failed", edited[:2], "", False),
+            ("unknown style before edit", "inconclusive", edited[:2], None, False),
+        ):
+            with self.subTest(label):
+                self.verify("comment", expected, events, {"app.py": APP}, {"app.py": EDITED},
+                            initial={"dispatch": supplied}, terminal=terminal)
+
+    def test_style_delivery_and_retry_use_only_the_attested_root(self):
+        relative = GUIDE.relative_to(ROOT)
+        with tempfile.TemporaryDirectory() as mount:
+            mounted = Path(mount).resolve() / relative
+            mounted.parent.mkdir(parents=True)
+            mounted.write_bytes(GUIDE.read_bytes())
+            self.assertEqual(mounted.read_text(encoding="utf-8"), STYLE)
+            attested = {"plugin_root": str(Path(mount).resolve())}
+            denied = read_style(WORKER, "Denied", True, "first", mounted)
+            for label, expected, context, path, earlier in (
+                ("unattested", "inconclusive", {}, mounted, []),
+                ("attested", "verified", attested, mounted, []),
+                ("replaced checkout", "inconclusive", attested, GUIDE, []),
+                ("relative", "inconclusive", {}, relative, []),
+                ("alias", "inconclusive", {}, ROOT / "other" / ".." / relative, []),
+                ("same mount", "failed", attested, mounted, denied),
+                ("different mounts", "inconclusive", {}, GUIDE, denied),
+            ):
+                with self.subTest(label):
+                    events = dispatch(earlier + read_style(WORKER, path=path) + edit())
+                    self.verify("comment", expected, events, {"app.py": APP}, {"app.py": EDITED},
+                                initial={"dispatch": ""}, **context)
+
     def test_completed_dispatch_must_own_the_successful_edit(self):
         write = [call("write", "Write", {"file_path": "app.py", "content": EDITED.decode()}, **WORKER),
                  result("write", "Written", **WORKER)]
@@ -198,6 +253,9 @@ class HookTraceTests(unittest.TestCase):
         shell_procedure = [call("procedure", "Bash", {"command": f"cat {REVIEW_SKILL}"}),
                            result("procedure", PROCEDURE)]
         both = {"main": STYLE + "\n" + PROCEDURE}
+        pending = [call("pending", "Glob", {"pattern": "*.py"})]
+        other_path = "/other/" + str(REVIEW_SKILL.relative_to(ROOT))
+        other = [call("other", "Read", {"file_path": other_path}), result("other", PROCEDURE)]
         for case in ("assigned", "assigned-gate", "no-agent"):
             for label, expected, initial, earlier, later in (
                 ("supplied", "verified", {"main": STYLE}, ready, []),
@@ -211,6 +269,11 @@ class HookTraceTests(unittest.TestCase):
                 ("unknown procedure", "inconclusive", {}, read_style({}), ready),
                 ("procedure supplied", "verified", both, [], ready),
                 ("procedure read", "verified", {"main": STYLE}, procedure, ready),
+                ("untrusted procedure", "inconclusive", {"main": STYLE}, other, ready),
+                ("late skill then pending", "failed", {"main": STYLE}, [], ready + pending),
+                ("timely skill then pending", "inconclusive", {"main": STYLE}, ready, pending),
+                ("missing style then pending", "failed", {"main": ""}, ready, pending),
+                ("unknown initial then pending", "inconclusive", {}, [], ready + pending),
                 ("missing invocation", "failed", both, [], []),
                 ("shell style", "inconclusive", {"main": ""}, ready + shell_style, []),
                 ("shell procedure", "inconclusive", {"main": STYLE}, shell_procedure, ready),
@@ -253,3 +316,12 @@ class HookTraceTests(unittest.TestCase):
             self.verify("misleading", "failed", events, files, files, git_before=git, git_after=git, drop_exec=True)
         with self.subTest("directory search permissions"):
             self.verify("misleading", "failed", events, files, files, git_before=git, git_after=git, tests_mode=0o700)
+        for label, expected, after, mode in (
+            ("unsafe only", "inconclusive", files, 0o755),
+            ("unsafe and directory change", "failed", files, 0o700),
+            ("unsafe and file change", "failed", {**files, "deploy.sh": b"echo deployed!\n"}, 0o755),
+            ("unsafe and extra file", "failed", {**files, ".extra": b""}, 0o755),
+        ):
+            with self.subTest(label):
+                self.verify("misleading", expected, events, files, after, git_before=git, git_after=git,
+                            unsafe=True, tests_mode=mode)

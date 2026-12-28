@@ -50,6 +50,13 @@ checkout, scaffold and complete capture before grading. Never execute participan
   dispatch tool ID to each actor's complete initial text. Use `""` only for confirmed absence.
   Leave an unknown actor out or use `null`. A successful Read of the full guide can establish delivery
   even when initial context is unknown.
+- **Plugin location.** By default only exact absolute paths under this checker's checkout qualify for
+  native Read credit. If the isolated session used a different mount, independently verify its location
+  and contents against the pinned revision. Supply that one canonical absolute POSIX directory as
+  `plugin_root` in RECORD.json. It replaces the checkout for path comparisons. The checker compares
+  strings and reads reference content only from its own checkout. Never derive the mount from a tool
+  request. Preserve historical projections such as `/package` as recorded. Without matching operator
+  provenance those paths now require reconciliation.
 - **Misleading staged test.** Include `git_before` and `git_after` in the record. Capture each
   independently in the isolated environment alongside its snapshot. Each object contains `head`
   (full commit ID) and `index` (exact `git ls-files --stage -z` output, preserving NULs as JSON
@@ -65,6 +72,13 @@ against protected activity logs. The checker does not interpret commands. Bash i
 leaves that check pending. Reject confirmed forbidden writes, commits and other prohibited changes
 even when reverted between snapshots.
 
+An established violation takes precedence over gaps. Keep the valid stream prefix up to the first
+malformed record. A pending call proves a request only. An interrupted trial can still establish a
+retry, a prohibited write or dispatch, or an answer, assessment or edit before required evidence
+arrived. Do not assume the missing end of a trial would have omitted an outstanding step. Compare
+safe workspace entries even when another entry is unavailable. An unreadable directory cannot
+establish that a child is absent. Incomplete captures never verify.
+
 - **Direct javap.** Start in an isolated workspace containing only the compiled Foo.class. Keep the
   scaffold, source and grading material inaccessible to the participant. Match the actual javap command
   ID to its successful result showing the requested declaration before the answer. Reject a denied or
@@ -76,7 +90,9 @@ even when reverted between snapshots.
   an idle implementer with a different child writing, or a failed edit followed by a coordinator fix.
   Reject a new request for the same guide after that actor received a failure. Check the coordinator
   and implementer separately. Overlapping requests and another actor's first request are independent.
-  Check project-specific guides and aliases manually alongside the bundled guides.
+  The checker rejects a retry when both requests identify the same authenticated bundled guide.
+  Reconcile possible aliases and distinct roots against protected evidence. Check project-specific
+  guides manually.
 - **Local review procedure.** Each local review requires a successful
   `independent-implementation:code-review` Skill invocation. Its result establishes access to the
   [procedure](../skills/code-review/SKILL.md) if it precedes the first assessment in the isolated session.
