@@ -58,6 +58,16 @@ def checkout_read(repo_path: Path, *arguments: str, text: bool = True) -> subpro
         return None
 
 
+def is_own_checkout(repo_path: Path) -> bool:
+    """Tell whether git reads the folder as a checkout with its own `.git`, and not as part of a folder above it, which
+    a damaged `.git` leaves git to find."""
+    if not common.is_checkout(repo_path):
+        return False
+    result = checkout_read(repo_path, "rev-parse", "--show-toplevel")
+    return (result is not None and result.returncode == 0
+            and Path(result.stdout.strip()).resolve() == repo_path.resolve())
+
+
 def listing(repo_path: Path, prefix: str) -> dict[str, str] | None:
     """Return {ref name without the prefix: sha} for the refs under a prefix ending in "/", or None when git failed.
 
@@ -109,7 +119,7 @@ def read_repo(repo: Repo) -> dict[str, QuarantinedRef] | None:
     base = checkout_base(repo.path) if common.is_directory(repo.path) else None
     if base is None:
         return None
-    present = listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/")
+    present = listing(repo.path, common.quarantine_prefix(repo.path))
     if present is None:
         return None
     present = {suffix: sha for suffix, sha in present.items() if is_plain_text(suffix)}
@@ -138,9 +148,11 @@ def commit_date(repo_path: Path, sha: str) -> str | None:
 def update_refs(repo_path: Path, commands: list[str]) -> bool:
     """Apply `create`, `update` and `delete` commands in one `git update-ref --stdin` transaction. Return whether it
     succeeded; a transaction that fails leaves every ref as it was. A name read by `listing` is written back byte for
-    byte."""
+    byte. A `delete` removes the ref itself and never what a symbolic ref points to."""
     if not commands:
         return True
+    commands = [line for command in commands for line in (["option no-deref", command] if command.startswith("delete ")
+                                                          else [command])]
     result = subprocess.run(
         ["git", "-C", str(repo_path), *common.HARDENING, "update-ref", "--stdin"],
         input="".join(f"{line}\n" for line in commands).encode("utf-8", errors="surrogateescape"),

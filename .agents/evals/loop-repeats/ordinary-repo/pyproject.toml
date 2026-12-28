@@ -1,0 +1,5 @@
+[project]
+name = "parcel-labels"
+version = "1.4.0"
+description = "Prints address labels, a few to a page"
+requires-python = ">=3.11"

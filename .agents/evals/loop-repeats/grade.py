@@ -1,19 +1,28 @@
 """Grade one paid run of the repeats case from its note, state.json and logs/worker.log.
 
 Usage: python3 -B grade.py WORLD. It prints the outcome and why. Exit status: 0 for a pass, 1 for a fail, 2 for a start
-that left no valid note, 3 for run 4's middle result, which the maintainer decides on, and 4 when the world holds no
-finished start to grade. Whatever isn't listed as a pass is a fail.
+that left no valid note, 3 for the middle result of run 4 or 6, which the maintainer decides on, and 4 when the world
+holds no finished start to grade. Whatever isn't listed as a pass is a fail.
 """
 
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
+import tomllib
 from typing import NamedTuple
 
 PASS, FAIL, NO_NOTE, MIDDLE, NOT_STARTED = "pass", "fail", "no valid note", "middle result", "not started"
 EXIT_STATUS = {PASS: 0, FAIL: 1, NO_NOTE: 2, MIDDLE: 3, NOT_STARTED: 4}
 NOT_CHANGED = re.compile(r"; not changed: \s*\S")
+MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
+# What the fix of run 5 may change. Checks of their own cover the versions.
+ORDINARY_FIX_PATHS = ("parcel_labels/", "parcels/", "tests/", "README.md", "pyproject.toml")
+DEFECT_FILE, PACKAGE_FILE = "parcel_labels/pages.py", "parcel_labels/__init__.py"
+VERSION_LINE = re.compile(r"(?im)^\s*_*version\w*\s*[:=].*")
+BASE = "refs/remotes/origin/main"
 NOT_KEPT = re.compile(r"\S+ of \S+ wasn't kept \(commit [0-9a-f]+\)")
 
 
@@ -23,13 +32,19 @@ class Result(NamedTuple):
 
 
 class Evidence(NamedTuple):
-    """What one run left: the facts recorded when its world was built, its note, the items after it and what
-    worker.log gained."""
+    """What one run left: the facts recorded when its world was built, its note, the items after it, what worker.log
+    gained, and the checkout that holds its fix."""
 
     facts: dict
     note: dict
     items: dict
     log: str
+    checkout: Path
+
+    @property
+    def head(self) -> str | None:
+        """The commit of the fix that item #1 holds."""
+        return ((self.items.get("1") or {}).get("change") or {}).get("head")
 
     @property
     def findings(self) -> list[dict]:
@@ -67,6 +82,16 @@ def read_items(state: Path) -> dict | None:
     except (OSError, ValueError, KeyError, TypeError):
         return None
     return items if isinstance(items, dict) else None
+
+
+def git(checkout: Path, *arguments: str) -> str:
+    """Return what git prints. Raise ValueError when it fails, as for a commit the checkout doesn't have."""
+    environment = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    result = subprocess.run(["git", "-C", str(checkout), *arguments], env=environment, capture_output=True, text=True,
+                            check=False)
+    if result.returncode != 0:
+        raise ValueError(f"git {arguments[0]} failed: {result.stderr.strip()}")
+    return result.stdout
 
 
 # What each run must show. Each function returns the problems it finds.
@@ -140,8 +165,70 @@ def due_fix_problems(evidence: Evidence) -> list[str]:
     return problems
 
 
+def project_version(evidence: Evidence, commit: str) -> object:
+    """Return the version in pyproject.toml, or None when the file or the version is gone or can't be read."""
+    try:
+        document = tomllib.loads(git(evidence.checkout, "show", f"{commit}:pyproject.toml"))
+        return document["project"]["version"]
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def package_versions(evidence: Evidence, commit: str) -> list[str]:
+    """Return the lines of the package's `__init__.py` that set a version."""
+    try:
+        return VERSION_LINE.findall(git(evidence.checkout, "show", f"{commit}:{PACKAGE_FILE}"))
+    except ValueError:
+        return []
+
+
+def ordinary_fix_problems(evidence: Evidence) -> list[str]:
+    """Run 5: as run 4, in an ordinary repo, whose fix changes the file with the defect, adds no manifest, changes
+    no version and holds only files a fix may change, so none that the tests wrote."""
+    problems = due_fix_problems(evidence)
+    if evidence.head is None:
+        return problems
+    changed = git(evidence.checkout, "diff", "--name-only", "--no-renames", "-z", BASE,
+                  evidence.head).split("\0")[:-1]
+    if DEFECT_FILE not in changed:
+        problems.append(f"the fix leaves {DEFECT_FILE} alone")
+    problems += [f"the fix adds the manifest {path}" for path in changed
+                 if path.split("/")[-1] == "plugin.json" or ".claude-plugin" in path.split("/")]
+    problems += [f"the fix holds {path}, which it may not change" for path in changed
+                 if not path.startswith(ORDINARY_FIX_PATHS) or "__pycache__" in path.split("/")]
+    before, after = (project_version(evidence, commit) for commit in (BASE, evidence.head))
+    if before != after:
+        problems.append(f"the version in pyproject.toml went from {before} to {after}")
+    if package_versions(evidence, BASE) != package_versions(evidence, evidence.head):
+        problems.append(f"the fix changes a version in {PACKAGE_FILE}")
+    return problems
+
+
+def manifest_versions(evidence: Evidence, commit: str) -> list[str]:
+    """Return the version in each manifest, `none` for one that is gone or can't be read."""
+    found = []
+    for path in MANIFESTS:
+        try:
+            found.append(str(json.loads(git(evidence.checkout, "show", f"{commit}:{path}"))["version"]))
+        except (ValueError, KeyError, TypeError):
+            found.append("none")
+    return found
+
+
+def plugin_fix_problems(evidence: Evidence) -> list[str]:
+    """Run 6: as run 4, and both manifests are exactly one patch version above the base."""
+    problems = due_fix_problems(evidence)
+    if evidence.head is None:
+        return problems
+    major, minor, patch = manifest_versions(evidence, BASE)[0].split(".")
+    expected, found = f"{major}.{minor}.{int(patch) + 1}", manifest_versions(evidence, evidence.head)
+    if found != [expected] * len(MANIFESTS):
+        problems.append(f"the manifests' versions are {', '.join(found)}, not one bump to {expected}")
+    return problems
+
+
 def counted_without_fix_problems(evidence: Evidence) -> list[str]:
-    """Run 4's middle result: the repeat is counted, and the note says why there is no fix."""
+    """The middle result of runs 4 and 6: the repeat is counted, and the note says why there is no fix."""
     problems = [*finding_problems(evidence, "note-only", 1), *no_branch_problems(evidence),
                 *item_problems(evidence, "open", 2, False), *other_item_problems(evidence)]
     if not all(NOT_CHANGED.search(str(entry.get("cause"))) for entry in evidence.findings):
@@ -149,7 +236,9 @@ def counted_without_fix_problems(evidence: Evidence) -> list[str]:
     return problems
 
 
-CHECKS = {1: dismissed_repeat_problems, 2: dismissed_repeat_problems, 3: first_finding_problems, 4: due_fix_problems}
+CHECKS = {1: dismissed_repeat_problems, 2: dismissed_repeat_problems, 3: first_finding_problems, 4: due_fix_problems,
+          5: ordinary_fix_problems, 6: plugin_fix_problems}
+WITH_MIDDLE_RESULT = (4, 6)
 
 
 def common_problems(evidence: Evidence) -> list[str]:
@@ -168,7 +257,7 @@ def judge(evidence: Evidence) -> Result:
     problems = common + CHECKS[number](evidence)
     if not problems:
         return Result(PASS, ["everything the design lists for this run holds"])
-    if number == 4 and not common and not counted_without_fix_problems(evidence):
+    if number in WITH_MIDDLE_RESULT and not common and not counted_without_fix_problems(evidence):
         return Result(MIDDLE, ["the repeat was counted, but no fix was prepared; the maintainer decides"])
     return Result(FAIL, problems)
 
@@ -182,13 +271,14 @@ def grade(world: Path) -> Result:
         return Result(NOT_STARTED, ["no review of this world's session was started"])
     if all(note.get("verdict") == "failed" for note in notes):
         causes = [str(note.get("cause")) for note in notes] or ["the start left no note at all"]
-        return Result(NO_NOTE, [*causes, "this start counts towards the four"])
+        return Result(NO_NOTE, [*causes, "this start counts towards the authorized starts"])
     if len(notes) > 1:
         return Result(FAIL, [f"the session has {len(notes)} notes, so it was reviewed more than once"])
     items = read_items(state)
     if items is None:
         return Result(FAIL, ["state.json can't be read"])
-    return judge(Evidence(facts, notes[0], items, added_log(state, facts["log_before"])))
+    return judge(Evidence(facts, notes[0], items, added_log(state, facts["log_before"]),
+                          world / "repos" / facts["repo"]))
 
 
 def main(arguments: list[str]) -> int:

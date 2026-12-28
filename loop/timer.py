@@ -254,6 +254,11 @@ def enable(files: list[tuple[Path, str]]) -> Failure | None:
     return None
 
 
+def complain(text: object) -> None:
+    """Print an error line on stderr, with no control character of a path or of a command's output."""
+    print(loop_state.sanitize(f"improve: {text}"), file=sys.stderr)
+
+
 def timer_on(state: Path) -> int:
     """`improve timer on`: show the files and the consent text, ask, then enable the timer (R3-23, R3-27)."""
     if is_macos():
@@ -264,12 +269,12 @@ def timer_on(state: Path) -> int:
         return 2
     unavailable = manager_failure()
     if unavailable:
-        print(f"improve: {unavailable.text}", file=sys.stderr)
+        complain(unavailable.text)
         return unavailable.code
     try:
         files = unit_files()
     except UnitTextError as error:
-        print(f"improve: {error}", file=sys.stderr)
+        complain(error)
         return 2
     print(loop_state.sanitize(f"improve timer on writes these files:\n\n{describe(files)}\n{consent_text()}\n"
                               f"Claude Code sessions are read from {sessions.claude_directory(state)}.\n", True))
@@ -280,7 +285,7 @@ def timer_on(state: Path) -> int:
     print()
     failure = enable(files)
     if failure:
-        print(f"improve: {failure.text}", file=sys.stderr)
+        complain(failure.text)
         return failure.code
     print(TIMER_ON)
     return 0
@@ -321,12 +326,12 @@ def timer_off(state: Path) -> int:
         return 0
     off = switch_off()
     for text in off.undeleted:
-        print(f"improve: {text}", file=sys.stderr)
+        complain(text)
     if off.undeleted:
         return 1
     print(TIMER_OFF)
     if off.loaded is not None:
         reason = failed_text(f"disable --now {TIMER}", Answer(1, off.loaded))
-        print(f"improve: {reason}; its files are removed, so it reviews nothing", file=sys.stderr)
+        complain(f"{reason}; its files are removed, so it reviews nothing")
         return 1
     return 0

@@ -1413,18 +1413,22 @@ class InstallAnyRemoteTests(InstallTestCase):
                 self.assertSucceeded(run([str(self.shim)], env=self.sandbox.env(), cwd=self.sandbox.root))
 
     def test_given_checkouts_without_an_origin_when_installing_then_each_is_named_and_nothing_is_written(self):
-        # Given
-        repo, marketplace = self.create_installable_checkouts()
-        for checkout in (repo, marketplace):
-            fixtures.git(self.sandbox, checkout, "remote", "remove", "origin")
+        lines = {"repo": "{} is a git repository with no origin",  # K2 of Release 4.3.
+                 "marketplace": "not a git checkout with an origin: {}"}
+        for label, line in lines.items():
+            with self.subTest(without_origin=label):
+                # Given
+                self.setUp()
+                checkouts = dict(zip(lines, self.create_installable_checkouts()))
+                fixtures.git(self.sandbox, checkouts[label], "remote", "remove", "origin")
 
-        # When
-        result = self.install(repo, marketplace)
+                # When
+                result = self.install(checkouts["repo"], checkouts["marketplace"])
 
-        # Then
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn(f"not a git checkout with an origin: {repo}, {marketplace}\n", result.stderr)
-        self.assertNothingInstalled()
+                # Then
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f"{line.format(checkouts[label])}\n", result.stderr)
+                self.assertNothingInstalled()
 
     def test_given_a_neighbor_whose_origin_is_no_url_when_discovering_then_the_others_are_found(self):
         # Given a checkout beside the plugin's, which sorts before it.

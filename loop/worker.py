@@ -30,7 +30,7 @@ sys.dont_write_bytecode = True
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN_ROOT))
 
-from loop import common, config as loop_config, review, state as loop_state  # noqa: E402
+from loop import checks, common, config as loop_config, review, state as loop_state  # noqa: E402
 from loop.config import Repo  # noqa: E402
 
 PROMPT_FILE = PLUGIN_ROOT / "loop" / "prompt.md"
@@ -51,7 +51,6 @@ CLONE_SECONDS = 600
 # sandbox's lack of network access.
 CREDENTIAL_PATHS = (".ssh/**", ".config/gh/**", ".git-credentials", ".netrc", ".config/git/credentials", ".aws/**")
 DEFAULT_MODEL = "claude-opus-5-5"
-AGENT_PLUGINS = ("independent-implementation",)
 MAX_NOTE_BYTES = 64 * 1024
 # A session id may be this long, so a suffix still leaves a name a file system takes.
 RUN_NAME_LIMIT = 200
@@ -182,18 +181,28 @@ def prepare_clones(config: dict, state: Path, run_dir: Path, unreadable: dict) -
                    "GIT_ALLOW_PROTOCOL": "file", "GIT_DEFAULT_REF_FORMAT": "files"}
     try:
         for repo in loop_config.repos(loop_config.with_defaults(config)):
-            problem = unreadable.get(repo.path) or clone_repo(repo, clones / repo.path.name, environment, unreadable)
+            clone = clones / loop_config.repo_name(repo.path)
+            problem = unreadable.get(repo.path) or clone_repo(repo, clone, environment, unreadable)
             if problem:
                 log_line(state, f"skipping {repo.path}: {problem}")
                 skipped.append(str(repo.path))
                 workspace.problems.append(f"{repo.key} wasn't available to the review: {problem}")
                 continue
             workspace.user_repos.append(repo)
-            workspace.clones.append(clones / repo.path.name)
+            workspace.clones.append(clone)
     finally:
         common.remove_tree(Path(environment["GH_CONFIG_DIR"]))
     write_skipped(state, skipped)
     return workspace
+
+
+def kind_of(path: Path) -> str:
+    """Return the kind of a repo, `plugin`, `skill` or `ordinary`, read at its checkout's default branch (K9). A repo
+    whose kind can't be read is `ordinary`, the kind that has no manifest to keep."""
+    try:
+        return checks.kind_of_checkout(path)
+    except checks.RepoUnreadable:
+        return checks.ORDINARY
 
 
 def clone_repo(repo: Repo, clone: Path, environment: dict, unreadable: dict) -> str | None:
@@ -369,14 +378,14 @@ def with_real_path(path: str) -> tuple[str, str]:
     return path, os.path.realpath(path)
 
 
-def claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: str, claude_directory: Path,
-                     home: Path) -> list[str]:
-    """Return the arguments after the claude command: the prompt, only managed settings, the model, no MCP server
-    but the managed ones, dontAsk mode, the sandbox settings and the tools it may not use.
+def claude_arguments(prompt: str, run_dir: Path, model: str, claude_directory: Path, home: Path) -> list[str]:
+    """Return the arguments after the claude command: the prompt, only managed settings, the model, the plugin the
+    prompt needs, no MCP server but the managed ones, dontAsk mode, the sandbox settings and the tools it may not use.
 
-    `--setting-sources ""` keeps user, project and local settings out, so the settings below enable the plugin
-    the prompt needs. The sandbox lets Bash write only in the cwd, the run directory, and the allow-list lets the
-    agent read anywhere and edit only there. `Edit(//<path>/**)` is Claude Code's form for an absolute path.
+    `--setting-sources ""` keeps user, project and local settings out, so `--plugin-dir` loads the plugin the prompt
+    needs: the copy that runs the loop (K7). The sandbox lets Bash write only in the cwd, the run directory, and the
+    allow-list lets the agent read anywhere and edit only there. `Edit(//<path>/**)` is Claude Code's form for an
+    absolute path.
     The deny list names the user's credential files under `home` and the folders they configured, and Claude Code's own
     login (R3-14), each as written and by its real path.
     """
@@ -392,13 +401,13 @@ def claude_arguments(prompt: str, run_dir: Path, model: str, marketplace_name: s
             "allow": ["Read", "Grep", "Glob", "Agent", "Skill", f"Edit(//{str(run_dir).lstrip('/')}/**)"],
             "deny": [f"Read({path})" for path in paths],
         },
-        "enabledPlugins": {f"{plugin}@{marketplace_name}": True for plugin in AGENT_PLUGINS},
         # Hook code runs outside the sandbox, as the user. A hook that runs git in the agent's writable directory
         # would let planted repo config run a program, so no hook runs in the headless session.
         "disableAllHooks": True,
     }
-    return ["-p", prompt, "--setting-sources", "", "--model", model, "--strict-mcp-config", "--permission-mode",
-            "dontAsk", "--settings", json.dumps(settings), "--disallowedTools", *DISALLOWED_TOOLS]
+    return ["-p", prompt, "--setting-sources", "", "--model", model, "--plugin-dir", str(PLUGIN_ROOT),
+            "--strict-mcp-config", "--permission-mode", "dontAsk", "--settings", json.dumps(settings),
+            "--disallowedTools", *DISALLOWED_TOOLS]
 
 
 def timeout_seconds() -> int:

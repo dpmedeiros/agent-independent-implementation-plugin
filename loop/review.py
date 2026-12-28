@@ -282,7 +282,7 @@ def accepted_branches(repos: list[Repo], candidates: dict, entries: dict) -> set
     present = {}
     published = {}
     for repo in repos:
-        listing = refs.listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/")
+        listing = refs.listing(repo.path, common.quarantine_prefix(repo.path))
         present[repo.key] = None if listing is None else set(listing)
         published[repo.key] = reconcile.published_branches(repo, entries)
     return {(key, branch) for (key, branch) in candidates
@@ -391,7 +391,7 @@ def unkept_branches(repos: list[Repo], staged: dict[str, dict[str, str]]) -> lis
     turns out needless costs less than a commit nobody is told of."""
     found = []
     for repo in repos:
-        held = set((refs.listing(repo.path, f"{common.QUARANTINE}/{repo.path.name}/") or {}).values())
+        held = set((refs.listing(repo.path, common.quarantine_prefix(repo.path)) or {}).values())
         for suffix, sha in sorted(staged.get(repo.key, {}).items()):
             if sha not in held:
                 found.append((f"{common.LOOP_BRANCH_PREFIX}{suffix}", repo.key, sha))

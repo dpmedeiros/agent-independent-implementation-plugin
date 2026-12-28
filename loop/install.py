@@ -11,6 +11,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
@@ -36,6 +37,7 @@ if sys.version_info < (3, 11):
 from loop import common, config as loop_config, privacy, state as loop_state, timer  # noqa: E402
 
 REQUIRED_TOOLS = ("git", "jq", "claude")
+REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 MARKETPLACE_FILE = Path(".claude-plugin") / "marketplace.json"
 SHIM_MODE = 0o755
 IDENTITY_FIELDS = ("user.name", "user.email")
@@ -65,8 +67,9 @@ def parse_arguments(arguments: list[str]) -> argparse.Namespace:
         prog="install.py",
         description="Set up the opt-in improvement loop for Claude Code. It works on macOS, Linux and WSL2.",
     )
-    parser.add_argument("--repos", nargs="+", metavar="PATH", help="plugin checkouts the loop may change")
-    parser.add_argument("--marketplace", metavar="PATH", help="checkout containing .claude-plugin/marketplace.json")
+    parser.add_argument("--repos", nargs="+", metavar="PATH", help="git checkouts the loop may change")
+    parser.add_argument("--marketplace", metavar="PATH",
+                        help="checkout containing .claude-plugin/marketplace.json (optional)")
     parser.add_argument("--search", metavar="DIR", help="directory to discover checkouts in (default: cwd)")
     parser.add_argument("--timer", action="store_true",
                         help="also install the timer that reviews sessions every 15 minutes (Linux only)")
@@ -162,41 +165,84 @@ def installs_listing() -> list[dict[str, str]]:
     return [{"path": str(entry.path), "purpose": entry.purpose} for entry in installed_paths(common.state_dir())]
 
 
-def resolve_targets(options: argparse.Namespace) -> tuple[list[Path], Path]:
-    """Return the repos and marketplace from the flags, discovering whichever was omitted."""
-    found = discover(Path(options.search or os.getcwd())) if not (options.repos and options.marketplace) else None
+def resolve_targets(options: argparse.Namespace, configured: str | None = None) -> tuple[list[Path], Path | None]:
+    """Return the repos and the marketplace, if any. The repos come from the flags, or are discovered. The marketplace
+    is the flag's, else the configured one, else the one discovered, else none (K6)."""
+    needs_search = not options.repos or not (options.marketplace or configured)
+    found = discover(Path(options.search or os.getcwd())) if needs_search else None
     repos = [Path(path).resolve() for path in options.repos] if options.repos else [Path(p) for p in found["repos"]]
-    marketplace = options.marketplace or found["marketplace"]
-    if marketplace is None:
-        raise InstallError("no marketplace checkout found; pass --marketplace")
+    marketplace = options.marketplace or configured or (found["marketplace"] if found else None)
     if not repos:
         raise InstallError("no plugin checkouts found; pass --repos")
-    return repos, Path(marketplace).resolve()
+    return repos, Path(marketplace).resolve() if marketplace else None
 
 
-def colliding_names(repos: list[Path]) -> list[str]:
-    """Return the directory names more than one repo uses, in first-seen order. The loop keys clones, quarantine
-    refs and published.json entries by directory name, so each must be unique."""
-    names = [Path(repo).name for repo in repos]
-    return [name for index, name in enumerate(names) if names.count(name) > 1 and name not in names[:index]]
+def same_checkout(first: Path, second: Path) -> bool:
+    """Tell whether two paths lead to one folder."""
+    return first.resolve() == second.resolve()
 
 
-def validate(repos: list[Path], marketplace: Path, configured: list[Path]) -> None:
-    """Refuse a directory name that collides with another repo, configured ones included, and check the new repos and
-    the marketplace. A configured repo isn't checked again: it was valid when it was installed."""
-    collisions = colliding_names([*configured, *(repo for repo in repos if repo not in configured)])
-    if collisions:
-        raise InstallError(f"configured repos share a directory name: {', '.join(collisions)}; rename one checkout")
-    invalid = [path for path in [*repos, marketplace] if not origin_url(path)]
-    if invalid:
-        listing = ", ".join(str(path) for path in invalid)
-        raise InstallError(f"not a git checkout with an origin: {listing}")
-    if not (marketplace / MARKETPLACE_FILE).is_file():
-        raise InstallError(f"{marketplace} has no {MARKETPLACE_FILE}")
-    private = private_identity_fields([*repos, marketplace])
-    if private:
-        listing = "; ".join(f"{path} {field}" for path, field in private)
-        raise InstallError(f"git identity would publish private text; change it first: {listing}")
+def name_refusal(path: Path, others: list[Path]) -> str | None:
+    """Return why a folder's name can't be a configured repo's (K1), or None. `others` are the repos already configured
+    or taken. A repo's name is its folder's name, so no two may differ only in letter case, and no two may be one
+    checkout, however a link spells its path."""
+    name = loop_config.repo_name(path)
+    if REPO_NAME.fullmatch(name) is None or ".." in name or name.endswith(".lock"):
+        return f"{path}: the folder name can't be used in git refs; rename the folder"
+    same = next((other for other in others if other != path and same_checkout(other, path)), None)
+    if same is not None:
+        return f"{path} is already configured as {same}"
+    twin = next((other for other in others if other != path and loop_config.repo_name(other).lower() == name.lower()),
+                None)
+    if twin is not None:
+        return f"{path}: another configured repo is named {loop_config.repo_name(twin)}"
+    return None
+
+
+def checkout_refusal(path: Path) -> str | None:
+    """Return why a folder isn't a checkout the loop can use (K2), or None. It needs its own `.git` and an origin."""
+    if not common.is_checkout(path):
+        top = common.git_output(path, "rev-parse", "--show-toplevel") if common.is_directory(path) else None
+        return f"{path} is inside the repository {top}; add that instead" if top else f"{path} is not a git repository"
+    return None if origin_url(path) else f"{path} is a git repository with no origin"
+
+
+def repo_refusal(path: Path, others: list[Path]) -> str | None:
+    """Return why a folder can't be added as a repo, or None: K1's refusals, then K2's."""
+    return name_refusal(path, others) or checkout_refusal(path)
+
+
+def identity_refusal(checkouts: list[Path]) -> str | None:
+    """Return the refusal for a git identity that would publish private text, naming each checkout and field, or
+    None."""
+    private = private_identity_fields(checkouts)
+    if not private:
+        return None
+    listing = "; ".join(f"{path} {field}" for path, field in private)
+    return f"git identity would publish private text; change it first: {listing}"
+
+
+def validate(repos: list[Path], marketplace: Path | None, configured: list[Path]) -> None:
+    """Refuse a new repo whose name K1 refuses, and a repo, new or configured, that K2 refuses. Check the marketplace
+    when there is one, and every git identity."""
+    taken = list(configured)
+    for repo in repos:
+        if repo not in configured:
+            problem = name_refusal(repo, taken)
+            if problem:
+                raise InstallError(problem)
+            taken.append(repo)
+        problem = checkout_refusal(repo)
+        if problem:
+            raise InstallError(problem)
+    if marketplace is not None:
+        if not origin_url(marketplace):
+            raise InstallError(f"not a git checkout with an origin: {marketplace}")
+        if not (marketplace / MARKETPLACE_FILE).is_file():
+            raise InstallError(f"{marketplace} has no {MARKETPLACE_FILE}")
+    problem = identity_refusal([*repos, *([marketplace] if marketplace is not None else [])])
+    if problem:
+        raise InstallError(problem)
 
 
 def private_identity_fields(checkouts: list[Path]) -> list[tuple[Path, str]]:
@@ -222,12 +268,14 @@ def existing_config() -> dict:
         raise InstallError(str(error)) from error
 
 
-def merged_config(existing: dict, repos: list[Path], marketplace: Path) -> dict:
-    """Return the config with the repos added, the marketplace set and the defaults filled in; the rest is kept."""
-    return loop_config.with_install(existing, [str(repo) for repo in repos], str(marketplace))
+def merged_config(existing: dict, repos: list[Path], marketplace: Path | None) -> dict:
+    """Return the config with the repos added, the marketplace set when there is one and the defaults filled in; the
+    rest is kept."""
+    return loop_config.with_install(existing, [str(repo) for repo in repos],
+                                    str(marketplace) if marketplace is not None else None)
 
 
-def config_text(existing: dict, repos: list[Path], marketplace: Path) -> str:
+def config_text(existing: dict, repos: list[Path], marketplace: Path | None) -> str:
     """Return the text of the merged config, or raise InstallError when it holds a value the writer can't keep."""
     try:
         return loop_config.dump(merged_config(existing, repos, marketplace))
@@ -271,7 +319,7 @@ def say(text: str = "", stream=None, multiline: bool = False) -> None:
     print(loop_state.sanitize(text, multiline), file=stream or sys.stdout)
 
 
-def describe_install(repos: list[Path], marketplace: Path, units: list) -> None:
+def describe_install(repos: list[Path], marketplace: Path | None, units: list) -> None:
     """Print everything the install adds, what it turns on, and the repos and marketplace it may change. `units` are the
     timer's files, when it is to be installed."""
     say("The installer will add:")
@@ -284,7 +332,7 @@ def describe_install(repos: list[Path], marketplace: Path, units: list) -> None:
     say("Repos the loop may change:")
     for path in repos:
         say(f"  {path}")
-    say(f"Marketplace: {marketplace}")
+    say(f"Marketplace: {marketplace if marketplace is not None else 'none'}")
     say()
     if units:
         say(f"The timer's files:\n\n{timer.describe(units)}", multiline=True)
@@ -310,7 +358,7 @@ def check_shim_path() -> None:
         raise InstallError(f"{path} is a directory; move it away so the installer can write the `improve` command")
 
 
-def write_install(repos: list[Path], marketplace: Path) -> None:
+def write_install(repos: list[Path], marketplace: Path | None) -> None:
     """Write the state files and the shim. config.toml is read, merged and written in one hold of the state lock,
     after its text is made, so a config the writer can't keep, or a shim path that can't take the shim, stops the
     install before anything is written."""
@@ -359,16 +407,16 @@ def install_timer() -> int:
     except timer.UnitTextError as error:
         failure = timer.Failure(str(error), 1)
     if failure:
-        print(f"the loop is installed, but the timer isn't: {failure.text}; run improve timer on later",
-              file=sys.stderr)
+        say(f"the loop is installed, but the timer isn't: {failure.text}; run improve timer on later", sys.stderr)
         return 1
     print(timer.TIMER_ON)
     return 0
 
 
 def install(options: argparse.Namespace) -> int:
-    repos, marketplace = resolve_targets(options)
     existing = existing_config()
+    configured = existing.get("marketplace")
+    repos, marketplace = resolve_targets(options, configured if isinstance(configured, str) else None)
     validate(repos, marketplace, [Path(path) for path in loop_config.repo_paths(existing)])
     config_text(existing, repos, marketplace)
     listed = all_repos(existing, repos)
@@ -416,7 +464,7 @@ def uninstall(purge: bool) -> int:
     try:
         purged = remove_state(state) if purge else True
     except common.UnsafeDirectory as refusal:
-        print(f"error: {refusal}", file=sys.stderr)
+        say(f"error: {refusal}", sys.stderr)
         return 1
     shim_path().unlink(missing_ok=True)
     if purge:
@@ -444,7 +492,7 @@ def main(arguments: list[str]) -> int:
         refuse_codex_session()
         missing = missing_requirements()
         if missing:
-            print("missing requirements: " + "; ".join(missing), file=sys.stderr)
+            say("missing requirements: " + "; ".join(missing), sys.stderr)
             return 1
         if options.discover:
             found = {**discover(Path(options.search or os.getcwd())), "installs": installs_listing()}
@@ -452,11 +500,11 @@ def main(arguments: list[str]) -> int:
             return 0
         refusal = common.temp_state_reason(common.state_dir(), os.environ, tempfile.gettempdir())
         if refusal is not None:
-            print(f"error: {refusal}; set XDG_STATE_HOME to a directory outside it", file=sys.stderr)
+            say(f"error: {refusal}; set XDG_STATE_HOME to a directory outside it", sys.stderr)
             return 1
         return install(options)
     except (InstallError, OSError) as error:
-        print(f"error: {error}", file=sys.stderr)
+        say(f"error: {error}", sys.stderr)
         return 1
 
 

@@ -425,7 +425,7 @@ class InstallDirectoryTests(InstallTestCase):
         self.assertIn(CONSENT, plain(step))
 
 class LoginRulesTests(unittest.TestCase):
-    """A24: worker.claude_arguments(prompt, run_dir, model, marketplace_name, claude_directory, home) -> list[str]
+    """A24: worker.claude_arguments(prompt, run_dir, model, claude_directory, home) -> list[str]
     keeps the review agent from Claude Code's own login (R3-14)."""
 
     def setUp(self):
@@ -436,8 +436,7 @@ class LoginRulesTests(unittest.TestCase):
             directory.mkdir()
 
     def arguments(self, claude, home):
-        return load("worker").claude_arguments("the prompt", self.root / "runs" / "r1", "a-model", "a-marketplace",
-                                               claude, home)
+        return load("worker").claude_arguments("the prompt", self.root / "runs" / "r1", "a-model", claude, home)
 
     def login_rules(self, claude, home):
         """The deny rules that name one of the login files."""

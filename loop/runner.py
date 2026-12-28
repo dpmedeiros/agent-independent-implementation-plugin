@@ -281,7 +281,9 @@ def review_input(context: Context, work: selection.Work, run_dir: Path, workspac
         "session_id": work.session_id, "transcript_path": work.path, "cwd": work.folder, "mode": work.mode,
         "notes_path": str(run_dir / "note.jsonl"),
         "repos": [str(clone) for clone in workspace.clones],
-        "user_repos": [str(repo.path) for repo in workspace.user_repos], "marketplace": config.get("marketplace"),
+        "user_repos": [str(repo.path) for repo in workspace.user_repos],
+        "marketplace": config.get("marketplace") or None,
+        "kinds": [worker.kind_of(repo.path) for repo in workspace.user_repos],
         "plugin_root": str(worker.PLUGIN_ROOT), "post_mortem": work.post_mortems, "exclude": work.exclude,
     }
     document = loop_state.read_document(state) or {"items": {}}
@@ -308,10 +310,9 @@ def record_start(state: Path, work: selection.Work) -> None:
 def start_agent(context: Context, prompt: str, run_dir: Path, log) -> tuple[int | None, bool]:
     """Run `claude` for the review. Return its exit code and whether the hour ran out; raises worker.Stopped."""
     config, state = context.config, context.state
-    marketplace = Path(config.get("marketplace") or "")
     arguments = worker.claude_arguments(
-        prompt, run_dir, worker.agent_model(config), common.marketplace_name(marketplace) or marketplace.name,
-        sessions.claude_directory(state), Path(os.environ.get("HOME") or Path.home()).resolve())
+        prompt, run_dir, worker.agent_model(config), sessions.claude_directory(state),
+        Path(os.environ.get("HOME") or Path.home()).resolve())
     return worker.run_claude(state, arguments, run_dir, log, context.lock)
 
 
