@@ -28,6 +28,12 @@ Resolve ambiguity and out-of-scope baseline contradictions with the owner before
 
 ## Verify the baseline and freeze expectations
 
+When finishing an existing suite, the acceptance author checks readiness before expanding coverage. If existing evidence shows a recorder works on unchanged inputs, reuse it without changing the recorder or repeating the probe.
+
+For each unproven recorder the suite relies on, run the system under test through the path that makes the call and inspect what the recorder captured. If the caller doesn't exist yet, load a minimal test-only substitute in its place to make the call. A direct call from the test can bypass that path. If the recorder misses a call, fix it and verify the correction or report the missed call as a blocker.
+
+When finishing an existing suite, stop adding cases once the required assertions and supporting evidence are in place. Defer optional additions to leave time to rerun affected checks on the final suite and report the evidence and any blockers to the coordinator.
+
 The coordinator verifies baseline identity, actual test inventory, selections, counts and commands. Confirm characterization passes and expected behavioral failures for new requirements where practical. Investigate existing passes. Setup and compilation failures prove no behavioral failure. For blocked checks freeze cases, expectations, available source and planned checks. Record why, run unaffected checks and execute deferred checks at the first runnable revision.
 
 Before production freeze a coordinator-controlled snapshot by revision or digest including local edits, tests, expectations, fixtures, support, execution inputs and deferred checks.
