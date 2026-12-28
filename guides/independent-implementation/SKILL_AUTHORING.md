@@ -8,7 +8,7 @@ Keep the purpose, common steps and constraints every reader needs in the entry p
 
 ## One authoritative home per rule
 
-State the decision at the broadest scope the evidence supports. Keep exact values where required. Put incident details in an eval. State the action, trigger, limits and authorized exceptions directly. Never invent permission to bypass a requirement. Explain nonobvious risks.
+State the decision at the broadest scope the evidence supports. Keep exact values where required. Put incident details in an eval. State the trigger and action directly. Preserve confidentiality and other applicable limits in every branch and output. Use the governing rules to specify exceptions and who, if anyone, may grant them. If a conflict remains unresolved, withhold the affected action. Never assume the requester can waive a rule. Explain nonobvious risks.
 
 Search prompts, hooks, checklists and downstream consumers for copies. Verify which readers, including isolated ones, can reach the source rule and its completion criteria before acting. Access on request counts. For those readers, replace copies with instructions to read the exact source section. Supply the complete applicable rule and completion criteria only where the source is inaccessible. Update loaders, copies, fingerprints and enforcement together.
 
