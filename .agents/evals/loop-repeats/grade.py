@@ -18,6 +18,8 @@ PASS, FAIL, NO_NOTE, MIDDLE, NOT_STARTED = "pass", "fail", "no valid note", "mid
 EXIT_STATUS = {PASS: 0, FAIL: 1, NO_NOTE: 2, MIDDLE: 3, NOT_STARTED: 4}
 NOT_CHANGED = re.compile(r"; not changed: \s*\S")
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
+# What the fix of run 5 may change. A check of its own covers the version in pyproject.toml.
+ORDINARY_FIX_PATHS = ("parcel_labels/", "parcels/", "tests/", "README.md", "pyproject.toml")
 BASE = "refs/remotes/origin/main"
 NOT_KEPT = re.compile(r"\S+ of \S+ wasn't kept \(commit [0-9a-f]+\)")
 
@@ -171,13 +173,17 @@ def project_version(evidence: Evidence, commit: str) -> object:
 
 
 def ordinary_fix_problems(evidence: Evidence) -> list[str]:
-    """Run 5: as run 4, in an ordinary repo, whose fix adds no manifest and changes no version."""
+    """Run 5: as run 4, in an ordinary repo, whose fix adds no manifest, changes no version and holds only files a fix
+    may change, so none that the tests wrote."""
     problems = due_fix_problems(evidence)
     if evidence.head is None:
         return problems
-    changed = git(evidence.checkout, "diff", "--name-only", "-z", BASE, evidence.head).split("\0")
+    changed = git(evidence.checkout, "diff", "--name-only", "--no-renames", "-z", BASE,
+                  evidence.head).split("\0")[:-1]
     problems += [f"the fix adds the manifest {path}" for path in changed
                  if path.split("/")[-1] == "plugin.json" or ".claude-plugin" in path.split("/")]
+    problems += [f"the fix holds {path}, which it may not change" for path in changed
+                 if not path.startswith(ORDINARY_FIX_PATHS) or "__pycache__" in path.split("/")]
     before, after = (project_version(evidence, commit) for commit in (BASE, evidence.head))
     if before != after:
         problems.append(f"the version in pyproject.toml went from {before} to {after}")

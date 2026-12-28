@@ -328,7 +328,7 @@ Only `y` adds the repo, and the command exits 0. Any other answer changes nothin
 
 A fix that holds private text is blocked, and you apply it by hand: read it with `improve show`, then make the change yourself. In a work repo, most fixes are blocked this way.
 
-`improve repos add` refuses a folder with one of these lines and changes nothing, and exits 2. The installer refuses the same folders with the same lines, except the last, and exits 1.
+`improve repos add` refuses a folder with one of these lines and changes nothing, and exits 2. The installer refuses the same folders with the same lines, except the last, and exits 1. A path that is already configured is no folder to refuse: the installer keeps it, and `improve repos add` says it is already configured.
 
 | What you see | Why |
 | --- | --- |
@@ -1219,7 +1219,7 @@ Version 0.5.0 removes the `SessionEnd` hook and the queue behind it, so a sessio
 
 ### To 0.4.1
 
-Run `improve timer off` with 0.5.0, install 0.4.1 and close every 0.5.0 session, because its `SessionStart` hook would run again if you resumed it. Then delete `queue`, `claude_dir` and `plugin_root` from the state directory: 0.4.1's hook rewrites `plugin_root` only when it is missing or names a lower version. `state.json` needs no change. 0.4.1 doesn't read `last_run`, `starts.jsonl`, `paused` or `claude_dir`, and its `SessionEnd` hook queues sessions again. It reads a note with `unapplied` as a review, so that session's work isn't reviewed again.
+Run `improve timer off` with 0.5.0, install 0.4.1 and close every 0.5.0 session, because its `SessionStart` hook would run again if you resumed it. Then delete `queue`, `claude_dir` and `plugin_root` from the state directory: 0.4.1's hook rewrites `plugin_root` only when it is missing or names a lower version. `state.json` needs no change. 0.4.1 doesn't read `last_run`, `starts.jsonl`, `paused` or `claude_dir`, and its `SessionEnd` hook queues sessions again. It reads a note with `unapplied` as a review, so that session's work isn't reviewed again. 0.4.1 also needs a marketplace and a manifest in every repo, as 0.2.81 does (see the next section): without a `marketplace` line in `config.toml`, its `improve ship` stops with `cannot ship: config.toml names no marketplace checkout`, and a fix to a repo with no `plugin.json` or `.claude-plugin/plugin.json` fails with `manifest check failed`. Add the line, and take such repos out of `repos`, before you roll back.
 
 ### To 0.2.81
 

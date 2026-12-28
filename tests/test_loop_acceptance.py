@@ -6294,14 +6294,24 @@ class PromptContentTests(unittest.TestCase):
                     and "`; not changed: CI or git configuration is changed by hand`" in unit]
         self.assertTrue(recorded, "the rule doesn't record note-only with the required cause ending")
 
-    def test_given_the_prompt_when_read_then_what_a_test_run_leaves_is_deleted_before_the_change_and_the_commit(self):
-        # Item 8 of "The prompt" of Release 4.3: the end of step 1 and the start of step 6.
-        steps = {unit[:2]: " ".join(unit.split()) for unit in map(str.strip, text_units(prompt_section(4)))
-                 if re.match(r"\d\. ", unit)}
-        with self.subTest(step=1):
-            self.assertTrue(steps["1."].endswith(
-                "Then run `git -C <worktree> clean -fd` to delete what the run left behind."), steps["1."])
-        with self.subTest(step=6):
+    def test_given_the_prompt_when_read_then_what_tests_leave_behind_is_deleted_and_never_staged(self):
+        # Item 8 of "The prompt" of Release 4.3.
+        units = [" ".join(unit.split()) for unit in text_units(prompt_section(4))]
+        steps = {unit[:2]: unit for unit in units if re.match(r"\d\. ", unit)}
+        self.assertIn("- Work only in the worktree.", units)
+        second_bullet = units[units.index("- Work only in the worktree.") + 1]
+        tests_bullet = " ".join(unit for unit in units if unit.startswith("- Tests are advisory inside this sandbox."))
+        with self.subTest("step 1 deletes nothing"):
+            self.assertNotIn("clean -fd", steps["1."])
+        with self.subTest("the change subagent's first step"):
+            self.assertEqual(second_bullet,
+                             "- Start with `git -C <worktree> clean -fd`, which deletes what earlier test runs left "
+                             "behind. Everything earlier rounds changed is staged.")
+        with self.subTest("the change subagent's test runs"):
+            self.assertIn("the baseline failures you were given. Before each test run, run `git -C <worktree> add -A`; "
+                          "after it, run `git -C <worktree> clean -fd` to delete what the tests left behind. ",
+                          tests_bullet)
+        with self.subTest("step 6"):
             self.assertTrue(steps["6."].startswith(
                 "6. Run `git -C <worktree> clean -fd` to delete what the last test run left behind; everything the "
                 "reviewer passed is staged. "), steps["6."])

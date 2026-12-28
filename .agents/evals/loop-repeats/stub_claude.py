@@ -77,34 +77,32 @@ def git(directory: Path, *arguments: str) -> None:
     subprocess.run(["git", "-C", str(directory), *arguments], check=True, stdout=subprocess.DEVNULL)
 
 
-def run_tests(worktree: Path, clean: bool) -> None:
-    """Run the repo's tests, and then delete the files they left, unless told not to."""
+def run_tests(worktree: Path) -> None:
     subprocess.run([sys.executable, "-B", "-m", "unittest", "discover", "-s", str(worktree / "tests")], check=True,
                    capture_output=True)
-    if clean:
-        git(worktree, "clean", "-fdq")
 
 
-def leftovers(worktree: Path) -> bool:
-    """Tell whether the worktree holds anything unstaged or untracked."""
-    status = subprocess.run(["git", "-C", str(worktree), "status", "--porcelain"], check=True, capture_output=True,
-                            text=True).stdout
-    return any(line[1] != " " for line in status.splitlines())
-
-
-def prepare_fix(run_dir: Path, clone: Path, changes: dict, clean: bool) -> str | None:
-    """Commit these changes on a new branch in its own worktree, with the test runs and the last check of the prompt's
-    section 4. Return the branch, or None when the check stops the commit."""
+def prepare_fix(run_dir: Path, clone: Path, changes: dict, clean: bool) -> str:
+    """Commit these changes on a new branch in its own worktree, with the test runs and the stages of the prompt's
+    section 4. Delete what the tests left where the prompt says so, unless told not to. Return the branch."""
     name = f"{clone.name}-{datetime.now(timezone.utc):%Y%m%d%H%M%S}"
     branch, worktree = f"auto-improve/{name}", run_dir / "worktrees" / name
+
+    def delete_leftovers() -> None:
+        if clean:
+            git(worktree, "clean", "-fdq")
+
     git(clone, "worktree", "add", "--quiet", "--no-track", "-b", branch, str(worktree), "origin/main")
-    run_tests(worktree, clean=True)
+    run_tests(worktree)  # the baseline
+    delete_leftovers()
     for path, (old, new) in changes.items():
         replace(worktree / path, old, new)
     git(worktree, "add", "-A")
-    run_tests(worktree, clean)
-    if leftovers(worktree):
-        return None
+    run_tests(worktree)  # the change subagent's
+    delete_leftovers()
+    git(worktree, "add", "-A")
+    run_tests(worktree)  # the one after the review
+    delete_leftovers()
     git(worktree, "commit", "--quiet", "-m", "Correct what the lesson names")
     return branch
 
@@ -123,8 +121,6 @@ def main(arguments: list[str]) -> None:
     if plan in FIXES:
         entry["branch"] = prepare_fix(note_path.parent, Path(data["repos"][0]), FIXES[plan],
                                       clean=plan != "run-5-not-cleaned")
-        if entry["branch"] is None:
-            entry["cause"] += "; not changed: the review did not pass"
     note = {"session": data["session_id"], "verdict": "changed" if entry["branch"] else "note-only",
             "findings": [entry], "tests": "passed" if entry["branch"] else None}
     note_path.write_text(json.dumps(note) + "\n", encoding="utf-8")

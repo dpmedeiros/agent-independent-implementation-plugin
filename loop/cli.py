@@ -93,7 +93,8 @@ Options:
   -h, --help         Show help. Works anywhere and changes nothing.
 
 Inside a Claude Code session, improve only lists and shows items and previews reviews with
---dry-run. Run everything else in your own terminal. improve repos works there too.
+--dry-run. Run everything else in your own terminal. improve repos also works
+inside a session.
 
 Examples:
   improve                         see what needs you
@@ -159,8 +160,8 @@ Changes you merge yourself:
   file that has a letter-case twin, or removes a deny line. The guide's
   "Changes you merge yourself" section has the table of allowed kinds.
   After you merge a fix, run `improve ship` again to update the marketplace,
-  if you configured one, and clean up. Without gh or off GitHub, ship merges nothing: it pushes the
-  branch and you merge it.
+  if you configured one, and clean up. Without gh or off GitHub, ship merges
+  nothing: it pushes the branch and you merge it.
 
 Exit codes:
   0  Each branch was pushed, merged or left for you to merge, or none was ready.

@@ -307,16 +307,16 @@ class WorldTests(unittest.TestCase):
         self.assertEqual(given["kinds"], ["ordinary"])
         self.assertEqual({entry["id"]: entry["fix_due"] for entry in given["open_items"]}, {1: True, 2: True})
 
-    def test_given_tests_that_leave_a_file_when_run_5_is_started_then_it_passes_only_when_that_is_deleted(self):
+    def test_given_tests_that_leave_a_file_when_run_5_is_graded_then_only_a_fix_without_it_passes(self):
         """The ordinary repo's tests write out/week-31.txt, which git doesn't ignore."""
-        for plan, expected in (("run-5", 0), ("run-5-not-cleaned", 1)):
+        for plan, expected, reason in (
+                ("run-5", 0, "outcome: pass"),
+                ("run-5-not-cleaned", 1, "the fix holds out/week-31.txt, which it may not change")):
             with self.subTest(plan):
                 self.setUp()
-                code, output, world = self.run_with_stub(5, plan)
+                code, output, _ = self.run_with_stub(5, plan)
                 self.assertEqual(code, expected, output)
-                note = json.loads((world.kept / "note.jsonl").read_text())
-                self.assertEqual(note["findings"][0]["cause"].endswith("not changed: the review did not pass"),
-                                 expected == 1)
+                self.assertIn(reason, output)
 
     def test_given_a_result_that_must_fail_when_run_5_is_graded_then_it_fails_for_that(self):
         for plan, reason in (("run-5-not-generic", "the verdict is note-only"),
