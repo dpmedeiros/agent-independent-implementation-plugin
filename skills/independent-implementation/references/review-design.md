@@ -4,6 +4,6 @@ Check the proposal against the requirements and acceptance criteria. Consider fe
 
 ## Limit repeat design critique
 
-Use the first critique to assess the proposal and the second, if needed, to check revisions. Before dispatching the second, get the approver's response on every decision that belongs to them and reflect it in the proposal. Only the approver may explicitly leave one open. Proceed directly when only routine choices remain.
+Use the first critique to assess the proposal and the second, if needed, to check revisions. Before dispatching the second, [check which decisions need the approver's reply](review.md#resolve-findings-and-re-review).
 
 After the second, [review corrections and their effects](review.md#resolve-findings-and-re-review) without another full critique. Security reviews follow their own limit.
