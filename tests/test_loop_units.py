@@ -976,7 +976,8 @@ class ManualMergeReasonTests(unittest.TestCase):
         return load("privacy").manual_merge_reason(changed, diff_text)
 
     def test_given_a_change_to_a_guard_hook_when_checked_then_manual_merge_is_required(self):
-        for path in ("hooks/shell_guard.py", "nested/plugin/hooks/read_gate.py", "hooks/gate_rules.py"):
+        for path in ("hooks/shell_guard.py", "nested/plugin/hooks/read_gate.py", "hooks/gate_rules.py",
+                     "hooks/routing.py", "nested/plugin/hooks/routing.py"):
             with self.subTest(path=path):
                 # When
                 result = self.reason([("M", "README.md"), ("M", path)])

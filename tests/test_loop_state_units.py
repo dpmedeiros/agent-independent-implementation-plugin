@@ -1100,7 +1100,8 @@ class TouchesLoopFilesTests(unittest.TestCase):
     def test_given_a_loop_or_guard_file_when_checked_then_it_counts_at_any_position(self):
         paths = ("loop/worker.py", "loop/prompt.md", "hooks/hooks.json", "hooks/hook_end.py", "hooks/hook_start.py",
                  "skills/improvement-loop-setup/SKILL.md", "claude/skills/improvement-loop-setup/SKILL.md",
-                 "hooks/shell_guard.py", "hooks/read_gate.py", "hooks/gate_rules.py")
+                 "hooks/shell_guard.py", "hooks/read_gate.py", "hooks/gate_rules.py",
+                 "hooks/routing.py", "nested/plugin/hooks/routing.py")
         for path in paths:
             for position in range(len(self.ORDINARY) + 1):
                 with self.subTest(path=path, position=position):

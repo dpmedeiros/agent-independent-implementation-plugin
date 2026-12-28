@@ -789,7 +789,7 @@ How the loop reads the table:
 
 **What else holds a fix back.** A fix of the allowed kinds still waits, as `waiting: changes a protected path`, when one of these rules names it. They give the more specific reason and catch what the allowed kinds can't see inside an allowed file, such as this plugin's own `.md` files. Private text is not one of them: the privacy scan blocks that fix, and `improve` lists it as `blocked: contains private text`.
 
-- The guard hooks `hooks/shell_guard.py`, `hooks/read_gate.py` and `hooks/gate_rules.py`, wherever they sit (`changes guard hook hooks/shell_guard.py`).
+- The workflow hook `hooks/routing.py` and the guard hooks `hooks/shell_guard.py`, `hooks/read_gate.py` and `hooks/gate_rules.py`, wherever they sit (`changes guard hook hooks/shell_guard.py`).
 - The loop's own files: `hooks/hooks.json`, `hooks/hook_start.py`, anything under `loop/` and the setup skill (`changes the improvement loop's own file loop/improve.py`).
 - Anything under `hooks/`, or a file named `.mcp.json` or `.lsp.json` (`changes a hook, MCP or LSP registration hooks/record.py`); anything under `agents/` or `codex/agents/` (`changes an agent definition agents/reviewer.md`).
 - A deleted test file, a test file whose type changes, or a test file or a file the tests need renamed or moved to where the tests may no longer find or run it, such as to another directory or to a name that `python -m unittest discover` skips (`deletes test file tests/test_gate.py`, `renames test file ... where the tests may no longer find or run it`).
