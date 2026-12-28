@@ -34,6 +34,31 @@ Before a coding task, select Independent Implementation in the skills picker or 
 
 Writers and reviewers on both hosts start with [Code Style](guides/independent-implementation/CODE_STYLE.md). It points to the references needed for the change. See [how the guidance is compared](evals/prompts/guidance-comparison.md).
 
+### How many review rounds can a change take?
+
+Each review type has its own limit. Reviews stop early when the reviewer clears the blockers and the required checks pass.
+
+| Review type | What the reviewer checks | Regular rounds | Extra focused rounds | Maximum automatic rounds |
+| --- | --- | ---: | ---: | ---: |
+| [Antagonistic design](skills/independent-implementation/references/review-design.md) | Can a realistic sequence of events break a design assumption? Would the planned tests catch it? | 2 | 2 | **4** |
+| [Implementation](skills/independent-implementation/references/review-implementation.md) | Does one change meet its requirements, and do its tests cover the affected behavior? | 3 | 2 | **5** |
+| [Integration](skills/independent-implementation/references/review-integration.md) | Do separately developed changes work together, and do the tests cover their interactions? | 3 | 2 | **5** |
+| [Security](skills/independent-implementation/references/review-security.md) | Can authorized users still act while unauthorized requests cause no protected action or disclosure? | 6 | 2 | **8** |
+
+A separate security review applies when you request it, your project requires it or a change materially affects protections, trust boundaries or exposure to untrusted input. Each regular security round covers the full security scope by default. An ordinary review can’t clear that requirement.
+
+The coordinator counts each confirmed review start once, including a review that times out. A duplicate report, a clarification or a failed setup before dispatch adds nothing. Changing the reviewer or revising the work doesn’t restart the count. If the records are incomplete, the coordinator pauses to verify the count.
+
+After the regular rounds, a fresh reviewer checks only corrections, their effects and known gaps in earlier coverage. **At the maximum, automatic reviews stop.** If blockers or evidence gaps remain, the coordinator keeps the review open and brings them to you for a decision.
+
+#### Override the defaults
+
+Set the limits in your personal or project instructions, such as `AGENTS.md` or `CLAUDE.md`. For example, to cap implementation review at three rounds, add this rule.
+
+> For implementation review, allow two regular rounds and one additional focused round. Keep the other review types at their defaults.
+
+You can change either allowance independently. Set extra focused rounds to zero to stop at the regular limit. See [how the coordinator counts rounds](skills/independent-implementation/references/review.md#limit-review-rounds).
+
 ## Use the engineering roles
 
 - **Defect investigator** reproduces a failure and reports what it observed.
