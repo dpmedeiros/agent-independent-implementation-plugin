@@ -184,9 +184,9 @@ files, written under the run lock, and safe to delete.
 | R4.5-A4 | A session that began before `shipped_at` and was resumed after it: its second review counts as after. A follow-up with no new work line joins | W4 |
 | R4.5-A5 | Naming shipped #7: joins open or dismissed #12 that repeats it; joins open #15 when #12 shipped and #15 repeats it; with #12 `gone`, a new item repeats #7; with #12 shipped and #15 `gone`, a new item repeats #12 with `after_fix` null, or the session joins #12 if it began before #12's `shipped_at`. Two findings of one note: one new item, which the second joins. A sixth new item of a session, a return, isn't made | W5 |
 | R4.5-A6 | A return names a branch: no ref, and the log names the commit. A second session on #12 has `fix_due` true, and its fix is kept | W6 |
-| R4.5-A7 | `improve` and `show` for a merged, a pushed, an applied and a gone original, and for `after_fix` true and null | W3, W7, W8 |
+| R4.5-A7 | `improve` and `show` for a merged, a pushed, an applied and a deleted original, and for `after_fix` true and null | W3, W7, W8 |
 | R4.5-A8 | A fake `claude` prints a result with two models: one line with both, the run log ends with the `result` text, and no output file is left | U1 to U3 |
-| R4.5-A9 | No output, text that isn't JSON, a list, an object without `result`, over 1 MiB, a zero total, a negative and a non-finite number, a timeout, Ctrl+C: null costs each time, the log holds the first 64 KiB of what was printed, and the review ends as it does without the record | U2 to U4 |
+| R4.5-A9 | No output, text that isn't JSON, a list, an object without `result`, over 1 MiB, a zero total, a negative and a non-finite number, a timeout, Ctrl+C: null costs each time, except that an object without `result` keeps its valid costs. The log gets the `result` text when there is one, else the first 64 KiB of what was printed. The review ends as it does without the record | U2 to U4 |
 | R4.5-A10 | A failed review has a line, also after a line cut short. With `costs.jsonl` unwritable the note is still applied | U3, U5 |
 | R4.5-A11 | The report with no runs, no fix, only unknown costs, some unknown costs, merged, pushed and applied returns, a return with `after_fix` null, a first cost line 10 days old, and a repo removed after its fix | U6 |
 | R4.5-A12 | Cleanup drops a line 91 days old and keeps one 89 days old | U8 |
@@ -197,7 +197,8 @@ run succeeds and when it fails. So far this was read in the documentation, not t
 
 **Paid runs (O35).** At most two, on Haiku, with invented sessions that show a shipped problem again: with the fixed
 text in the transcript, passing with `same_as` and `after_fix` true, and with the older text, passing with `after_fix`
-false. Both must record a real run's cost.
+false. The second one's input also holds an open item that repeats the shipped one, and `same_as` must name the shipped
+one. Both must record a real run's cost.
 
 ## Risks
 
