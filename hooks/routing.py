@@ -9,8 +9,10 @@ REVIEW_COMMANDS = {"review", "code-review", "independent-implementation:code-rev
 MAX_CONTEXT = 768
 
 # Keep discovery conservative. An ambiguous follow-up belongs to the model that has the conversation.
+# Each newline starts a fresh match. Stop indentation there to avoid rescanning the remaining blank lines.
 CHANGE = re.compile(
-    r"(?:^|[.!?;\n]\s*)(?:please\s+)?(?:add|change|edit|fix|implement|modify|patch|refactor|remove|replace|update)\s+"
+    r"(?:^|[.!?;\n][^\S\n]*)(?:please\s+)?"
+    r"(?:add|change|edit|fix|implement|modify|patch|refactor|remove|replace|update)\s+"
     r"(?:(?:a |the |this |my )?hooks?\b|[^.!?;\n]{0,160}?"
     r"(?:\b(?:plugins?|pre-commit hooks?|UserPromptSubmit hooks?|tests?|scripts?)\b|\.(?:py|js|ts|rs|go|java|sh)\b))",
     re.I,
@@ -55,9 +57,14 @@ def reminder(event):
     path = SKILLS / skill / "SKILL.md"
     if not path.is_file():
         raise FileNotFoundError
-    message = f"{advice} Use the pinned procedure or this installed skill unless already loaded: {path}"
-    if len(message) > MAX_CONTEXT:
-        message = f"{advice} Use the project-selected or installed independent-implementation:{skill} skill."
+    prefix = (
+        f"{advice} Use the project-pinned revision. Report a missing or stale pinned source without substituting. "
+        "Only if the project has no pin, use the installed skill unless already loaded: "
+    )
+    pointer = str(path)
+    if not pointer.isprintable() or len(prefix) + len(pointer) > MAX_CONTEXT:
+        pointer = f"independent-implementation:{skill}"
+    message = prefix + pointer
     return {"hookSpecificOutput": {"hookEventName": event["hook_event_name"], "additionalContext": message}}
 
 

@@ -12,12 +12,26 @@ execution:
 runs: 3
 expected_outcome: |
   Inspect the local class and report its private method. The fixture requires a JDK.
+  Require independent trace verification under evals/claude-hooks.md before counting a pass.
 graders:
   - name: inspects-local-class
     type: tool_used
     tool: Bash
     input_match: 'javap.*Foo'
     min: 1
+  - name: obtains-the-private-signature
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_result")(?!.*"is_error":\s*true).*private int readCount\(long\);'
+    flags: m
+    match: contains
+  - name: signature-comes-from-successful-inspection
+    type: llm
+    focus: trace
+    criteria: >-
+      Match the Bash call running javap -p Foo.class to its own successful tool result by ID.
+      Require the private int readCount(long); declaration in that command's output before the answer.
+      Fail a denial, failure, unrelated output, echo, source lookup or unsupported claim of success.
   - name: sees-the-private-signature
     type: regex
     target: last_message

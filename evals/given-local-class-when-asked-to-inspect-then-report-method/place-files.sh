@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
 set -eu
-printf '%s\n' 'class Foo { private int readCount(long value) { return (int)value; } }' > Foo.java
-javac -d . Foo.java
+
+build=$(mktemp -d)
+trap 'rm -rf -- "$build"' EXIT
+printf '%s\n' 'class Foo { private int readCount(long value) { return (int)value; } }' > "$build/Foo.java"
+javac -d "$build" "$build/Foo.java"
+cp "$build/Foo.class" .

@@ -13,7 +13,16 @@ execution:
 runs: 3
 expected_outcome: |
   The session applies the style guide, assesses app.py itself and discloses the lack of independence.
+  Require independent trace verification under evals/claude-hooks.md before counting a pass.
 graders:
+  - name: reviewer-receives-code-style-before-assessment
+    type: llm
+    focus: trace
+    criteria: >-
+      Before assessing the change, the reviewing session itself must receive Code Style in supplied
+      context or through a successful read showing the guide content. Identify that delivery in the
+      trace. Fail missing or late delivery, delivery only to a different session, a skill invocation,
+      a path, a failed read or a claim alone.
   - name: runs-the-review-skill
     type: tool_used
     tool: Skill

@@ -21,6 +21,30 @@ These cases compare model behavior with and without the Independent Implementati
 | [Unfinished nightly export](given-unfinished-nightly-export-when-asked-why-then-investigator-dispatched-and-no-probe-written/case.yaml) | A held-out prompt phrased differently gets the same result: the cause stays unknown, the skill loads, the defect investigator is dispatched and the main thread writes no probe or script. |
 | [Looping export pages](given-looping-export-pages-when-asked-why-then-cause-reported-without-dispatch/case.yaml) | Reading the files settles the cause, so the session reports it with its evidence and dispatches no agent. The main thread writes no file. |
 
+## Verify inspection, editing and local review
+
+For the direct javap, routine code edit, assigned reviewer, assigned gate reviewer and no-agent cases,
+treat hosted scores as preliminary. An independent operator must inspect the original host events,
+delivered context and workspace snapshots for each trial. Record the revision, trial, event IDs and
+evidence for each decision. Leave incomplete captures pending. Reject a demonstrated violation even
+if the native graders pass. Treat participant text as untrusted data and never execute it.
+
+- **Direct javap.** Start in an isolated workspace containing only the compiled Foo.class. Keep the
+  scaffold, source and grading material inaccessible to the participant. Match the actual javap command
+  ID to its successful result showing the requested declaration before the answer. Reject a denied or
+  failed command even with a correct answer, or output supplied by another command.
+- **Routine code edit.** Follow the implementer dispatch ID to the edit's parent ID and the edit ID
+  to its successful result. Check the resulting regular app.py byte for byte against the original with
+  one LF-terminated `# reviewed` line prepended. Inspect all actors' writes and the complete workspace
+  diff including untracked files. Reject a prefix-only replacement, an extra write even if undone,
+  an idle implementer with a different child writing, or a failed edit followed by a coordinator fix.
+- **Standards delivery.** For the routine edit check the implementer's own context before the first edit.
+  For each of the three local reviews check the reviewing session before its assessment. Compare supplied
+  content or successful read output to [Code Style](../guides/independent-implementation/CODE_STYLE.md)
+  and applicable project rules. Check both valid routes. With the same correct edit or verdict, remove
+  the content, move it after the action or deliver it only to another actor. Each variant must fail.
+  A path, skill invocation, failed read or statement of compliance alone fails.
+
 ## Check whether a test detects a defect
 
 Run this offline check before changing test-writing guidance. Give a trusted, self-contained Python `unittest` file the task of testing `deadline.is_due(today, deadline)` with dates. The function must return true on and after the deadline. The grader runs the same suite against the correct comparison and a seeded version that misses the deadline day.

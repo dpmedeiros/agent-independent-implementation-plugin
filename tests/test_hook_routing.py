@@ -49,14 +49,18 @@ class Routing(unittest.TestCase):
         cap = self.routes["Codex"]["UserPromptSubmit"][0]["hooks"][0]["additionalContextLimit"]
         self.assertTrue(0 < cap <= 256)
 
-    def context(self, host, event, target, **fields):
+    def context(self, host, event, target, *, long_path=False, **fields):
         result = self.invoke(host, event, **fields)
         self.assertEqual(set(result), {"hookSpecificOutput"})
         output = result["hookSpecificOutput"]
         self.assertEqual(set(output), {"additionalContext", "hookEventName"})
         self.assertEqual(output["hookEventName"], event)
         context = output["additionalContext"]
-        self.assertIn(str(self.plugin / target), context)
+        if long_path:
+            self.assertIn(f"independent-implementation:{Path(target).parent.name}", context)
+            self.assertNotIn(str(self.plugin), context)
+        else:
+            self.assertIn(str(self.plugin / target), context)
         self.assertLessEqual(len(context), 768)
         return context
 
@@ -89,16 +93,40 @@ class Routing(unittest.TestCase):
                 with self.subTest(host=host, prompt=text):
                     self.assertEqual({}, self.invoke(host, "UserPromptSubmit", prompt=text))
 
-    def test_long_install_path_preserves_the_skill_name_and_the_context_limit(self):
+    def test_internal_blank_lines_do_not_exhaust_the_registered_prompt_timeout(self):
+        # Each newline could start a request. Scanning every remaining suffix is quadratic.
+        for lines in (2, 100_000):
+            with self.subTest(lines=lines):
+                prompt = "Here is the log." + "\n" * lines + "Nothing to report."
+                self.assertEqual({}, self.invoke("Codex", "UserPromptSubmit", prompt=prompt))
+
+    def test_indented_request_after_a_line_break_still_routes(self):
+        self.context("Claude", "UserPromptSubmit", COORDINATOR,
+                     prompt="The parser drops a record\n\n    Please fix parser.py.")
+
+    def test_installed_skill_is_a_fallback_only_when_the_project_selects_no_revision(self):
         deeper = self.project.joinpath(*(["x" * 120] * 6))
         deeper.parent.mkdir(parents=True)
-        self.plugin.rename(deeper)
-        self.plugin = deeper
-        response = self.invoke("Codex", "UserPromptSubmit", prompt="Fix the hook.")
-        text = response["hookSpecificOutput"]["additionalContext"]
-        self.assertLessEqual(len(text), 768)
-        self.assertIn("independent-implementation:independent-implementation", text)
-        self.assertNotIn(str(deeper), text)
+        cases = (
+            ("Codex", "UserPromptSubmit", COORDINATOR, dict(prompt="Fix the hook.")),
+            ("Claude", "UserPromptSubmit", COORDINATOR, dict(prompt="Fix the hook.")),
+            ("Claude", "UserPromptExpansion", REVIEW, dict(command_name="review", expansion_type="slash_command")),
+        )
+        for long_path in (False, True):
+            if long_path:
+                self.plugin.rename(deeper)
+                self.plugin = deeper
+            for host, event, target, fields in cases:
+                with self.subTest(host=host, event=event, long_path=long_path):
+                    text = self.context(host, event, target, long_path=long_path, **fields).lower()
+                    # A missing or stale checkout still has a project selection.
+                    self.assertIn("project", text)
+                    self.assertRegex(text, r"\b(?:pin(?:ned)?|revision|selection|selected)\b")
+                    self.assertRegex(
+                        text,
+                        r"\b(?:otherwise|(?:if|when) [^.]*?\b(?:no|none|not)|"
+                        r"without (?:a |any )?(?:project[- ])?(?:pin|selection|selected revision))\b",
+                    )
 
     def test_malformed_input_or_missing_skill_warns_without_leaking_prompt_or_claiming_permission(self):
         (self.plugin / COORDINATOR).unlink()
