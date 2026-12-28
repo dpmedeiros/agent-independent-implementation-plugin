@@ -36,6 +36,8 @@ CONSENT = (
 BAD_NAME = "{path}: the folder name can't be used in git refs; rename the folder"
 NAME_IN_USE = "{path}: another configured repo is named {name}"
 SAME_CHECKOUT = "is already configured as {path}"
+TWO_MATCHES = "{path} is configured as {first} and {second}; name one of them"
+CHANGED_MEANWHILE = "{name} changed while this waited; run it again"
 NO_ORIGIN = "{path} is a git repository with no origin"
 INSIDE = "{path} is inside the repository {top}; add that instead"
 NOT_GIT = "{path} is not a git repository"
@@ -218,9 +220,9 @@ class ReposCommandTests(AnyRepoTestCase):
                 self.assertNotIn("[y/N]", result.stdout)
                 self.assertEqual(self.loop_data(), before)
 
-    def add_and_wait(self, path):
-        """Start `improve repos add` and return it once it waits at its question."""
-        command = WaitingCommand(self.improve_command("repos", "add", str(path)), self.sandbox.env(),
+    def start_and_wait(self, verb, path):
+        """Start `improve repos add` or `remove` and return it once it waits at its question."""
+        command = WaitingCommand(self.improve_command("repos", verb, str(path)), self.sandbox.env(),
                                  self.sandbox.root)
         self.addCleanup(command.close)
         self.assertTrue(command.wait_for("[y/N]"), command.shown())
@@ -231,7 +233,7 @@ class ReposCommandTests(AnyRepoTestCase):
         first, second = self.create_repo(), self.sandbox.root / "elsewhere" / APP
         second.parent.mkdir()
         fixtures.git(self.sandbox, self.sandbox.root, "clone", "-q", fixtures.ssh_url(APP), str(second))
-        waiting = [self.add_and_wait(path) for path in (first, second)]
+        waiting = [self.start_and_wait("add", path) for path in (first, second)]
 
         # When
         added, refused = (command.answer("y\n") for command in waiting)
@@ -244,7 +246,7 @@ class ReposCommandTests(AnyRepoTestCase):
 
     def test_given_a_configuration_deleted_while_adding_waits_when_y_is_typed_then_none_is_created(self):
         # Given
-        command = self.add_and_wait(self.create_repo())
+        command = self.start_and_wait("add", self.create_repo())
         config = self.config_file()
         config.unlink()
 
@@ -368,6 +370,127 @@ class ReposCommandTests(AnyRepoTestCase):
         self.assertTrue(link.is_symlink())
         self.assertEqual((self.items_of(OTHER_PLUGIN), self.entries_of(OTHER_PLUGIN), self.loop_refs(OTHER_PLUGIN)),
                          before)
+
+    def configure_two_names(self, reverse=False):
+        """Configure a checkout and a link to it, and give each name an item with a branch, a dismissed item, a staging
+        ref and an entry. Return both paths in the order of the configuration."""
+        checkout = self.create_repo("new-name")
+        link = checkout.with_name("old-name")
+        link.symlink_to(checkout)
+        paths = [link, checkout][::-1 if reverse else 1]
+        self.sandbox.write_config(paths, self.marketplace)
+        for number, path in enumerate(paths):
+            branch = loop_branch(path.name, number)
+            sha = fixtures.create_branch(self.sandbox, checkout, branch, {"src/app.py": f"VALUE = {number + 2}\n"})
+            fixtures.set_quarantine_ref(self.sandbox, path.name, branch, sha)
+            fixtures.git(self.sandbox, checkout, "update-ref",
+                         f"{fixtures.INCOMING}/crashed-run/{path.name}/20260101000000", sha)
+            fixtures.write_published_entry(self.sandbox, path, branch, sha)
+            self.seed(path.name, state="dismissed")
+        self.assertSucceeded(self.improve())
+        for path in paths:
+            self.assertEqual([len(part) for part in self.data_of(path)[:3]], [2, 1, 2])
+        return paths
+
+    def data_of(self, path):
+        """The items, entries and loop refs that carry the name of this path, and its place in the configuration."""
+        config, named = self.config(), {ref: sha for ref, sha in self.loop_refs(path.name).items()
+                                        if f"/{path.name}/" in ref}
+        return (self.items_of(path.name), self.entries_of(path.name), named, str(path) in config["repos"],
+                config.get("repo", {}).get(str(path)))
+
+    def test_given_two_configured_names_of_one_checkout_when_one_is_removed_then_the_other_keeps_everything(self):
+        for reverse in (False, True):
+            for index in (0, 1):
+                with self.subTest(reverse=reverse, removed=index):
+                    # Given
+                    self.setUp()
+                    paths = self.configure_two_names(reverse)
+                    named, other = paths[index], paths[1 - index]
+                    before = self.data_of(other)
+
+                    # When
+                    result = self.remove(path=named)
+
+                    # Then
+                    self.assertExit(result, 0)
+                    self.assertIn(f"Remove {named.name} and delete the loop's 2 items and 1 branch for it? [y/N]",
+                                  joined(result.stdout))
+                    self.assertEqual(self.data_of(named), ({}, {}, {}, False, None))
+                    self.assertEqual(self.data_of(other), before)
+
+    def third_path(self, checkout):
+        """Another link to the checkout, which isn't configured."""
+        third = self.sandbox.root / "elsewhere" / "third-name"
+        third.parent.mkdir(exist_ok=True)
+        third.symlink_to(checkout)
+        return third
+
+    def test_given_a_path_that_leads_to_two_configured_ones_when_removed_then_it_is_refused(self):
+        # Given
+        paths = self.configure_two_names()
+        third = self.third_path(paths[1])
+        before = (self.loop_data(), *map(self.data_of, paths))
+
+        # When
+        result = self.remove(path=third)
+
+        # Then
+        self.assertExit(result, 2)
+        self.assertIn(TWO_MATCHES.format(path=third, first=paths[0], second=paths[1]), joined(result.stderr))
+        self.assertNotIn("[y/N]", result.stdout)
+        self.assertEqual((self.loop_data(), *map(self.data_of, paths)), before)
+
+    def test_given_a_path_that_leads_to_one_configured_one_when_removed_then_that_one_goes(self):
+        for index in (0, 1):
+            with self.subTest(configured=index):
+                # Given
+                self.setUp()
+                paths = self.configure_two_names()
+                configured, other = paths[index], paths[1 - index]
+                self.sandbox.write_config([configured, self.repo], self.marketplace)
+                before = self.data_of(other)
+
+                # When
+                result = self.remove(path=self.third_path(configured.resolve()))
+
+                # Then
+                self.assertExit(result, 0)
+                self.assertEqual(self.data_of(configured), ({}, {}, {}, False, None))
+                self.assertEqual(self.data_of(other), before)
+                self.assertEqual(self.config()["repos"], [str(self.repo)])
+
+    def replace_by_another_checkout(self):
+        self.sandbox.write_config([self.twin(PLUGIN), self.other], self.marketplace)
+
+    def take_out_of_the_configuration(self):
+        self.sandbox.write_config([self.other], self.marketplace)
+
+    def add_an_item(self):
+        self.seed()
+
+    def add_a_branch(self):
+        fixtures.set_quarantine_ref(self.sandbox, PLUGIN, loop_branch(PLUGIN, 7),
+                                    fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH))
+
+    def test_given_a_change_while_removing_waits_when_y_is_typed_then_nothing_is_deleted(self):
+        for change in (self.replace_by_another_checkout, self.take_out_of_the_configuration, self.add_an_item,
+                       self.add_a_branch):
+            with self.subTest(change=change.__name__):
+                # Given
+                self.setUp()
+                self.give_the_loop_data()
+                command = self.start_and_wait("remove", self.repo)
+                change()
+                before = self.loop_data()
+
+                # When
+                result = command.answer("y\n")
+
+                # Then
+                self.assertExit(result, 1)
+                self.assertIn(CHANGED_MEANWHILE.format(name=PLUGIN), joined(result.stderr))
+                self.assertEqual(self.loop_data(), before)
 
     def test_given_an_answer_other_than_y_when_removing_then_exit_is_1_and_nothing_changes(self):
         # Given

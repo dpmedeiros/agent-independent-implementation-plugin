@@ -353,7 +353,9 @@ removed notes-app; deleted 4 items and 2 branches
 
 The items are all of the repo's, the dismissed and done ones too. The branches are its [quarantine refs](#hidden-refs-that-hold-prepared-fixes). Only `y` goes on. Any other answer changes nothing and exits 1.
 
-After `y`, the command refuses while a review or a ship runs (exit 3, with [the lock text](#improve-review)). It waits up to five seconds for a short sweep, as ship does. Otherwise it deletes, in this order:
+The repo is the configured path that equals `<path>` made absolute, without following links. If none does, it is the one configured path that leads to the same place. When several do, for example two paths of which one is a link to the other, the command changes nothing, prints `<path> is configured as <path 1> and <path 2>; name one of them` and exits 2. Only the path you name leaves `config.toml`.
+
+After `y`, the command refuses while a review or a ship runs (exit 3, with [the lock text](#improve-review)). It waits up to five seconds for a short sweep, as ship does. Then it reads the configuration, the items and the refs again. If the repo, its item count or its branch count differs from the question, it deletes nothing, prints `<name> changed while this waited; run it again` and exits 1. Otherwise it deletes, in this order:
 
 1. The repo's quarantine refs and the refs of a review's import, in its checkout, and its entries in `published.json`.
 2. The repo's items.
@@ -365,7 +367,7 @@ If the command stops partway, the path stays configured and part of the data is 
 
 If the checkout is gone, sits under a folder that can't be read, or git can't list its refs, the question gives only the items: `Remove notes-app and delete the loop's 4 items for it? [y/N]`. The refs stay, and the command prints `removed notes-app; deleted 4 items; couldn't delete its branches in <path>`. If you add that checkout again later, its branches list as new items. A repo whose default branch can't be told still counts as readable here.
 
-The command exits 1 and keeps the path configured when `published.json` doesn't parse, or when git refuses to delete a ref. Fix that, then run it again. A path that isn't configured exits 2.
+The command exits 1 and keeps the path configured when `published.json` doesn't parse, or when git refuses to delete a ref. Fix that, then run it again. A path that isn't configured exits 2, as does a path that several configured paths match.
 
 If you take a repo out of `repos` in `config.toml` by hand instead, its items stay on the list, and nothing reviews or ships them. Dismiss them, or add the repo again and then remove it.
 

@@ -1407,16 +1407,14 @@ def wait_for_lock(state: Path, what: str, started_by: str, seconds: float):
 
 
 def write_lock_holder(lock, holder: dict) -> None:
-    """Write the holder over what the file holds, in one write, then cut what is left. A reader that has no lock never
-    sees the file empty or half written: the new line is padded with spaces to the old length first, so until the cut
-    the file holds the new line and white space, which a reader strips."""
+    """Write the holder over what the file holds, in one write. A reader that has no lock never sees the file empty or
+    half written: the new line is padded with spaces to the old length, so the file is never shorter than what it held
+    and no old text is left behind it, and a reader strips the white space."""
     line = json.dumps(holder)
     old_size = os.fstat(lock.fileno()).st_size
-    content = line + " " * max(0, old_size - len(line) - 1) + "\n"
     lock.seek(0)
-    lock.write(content)
+    lock.write(line + " " * max(0, old_size - len(line) - 1) + "\n")
     lock.flush()
-    lock.truncate(len(content))
 
 
 def set_agent_pid(lock, pid: int) -> None:

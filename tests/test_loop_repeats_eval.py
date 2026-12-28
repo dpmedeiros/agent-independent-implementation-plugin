@@ -322,7 +322,9 @@ class WorldTests(unittest.TestCase):
         for plan, reason in (("run-5-not-generic", "the verdict is note-only"),
                              ("run-5-no-match", "same_as is None"),
                              ("run-5-manifest", "the fix adds the manifest plugin.json"),
-                             ("run-5-version", "the version in pyproject.toml went from 1.4.0 to 1.4.1")):
+                             ("run-5-version", "the version in pyproject.toml went from 1.4.0 to 1.4.1"),
+                             ("run-5-package-version", "the fix changes a version in parcel_labels/__init__.py"),
+                             ("run-5-other-file", "the fix leaves parcel_labels/pages.py alone")):
             with self.subTest(plan):
                 self.setUp()
                 code, output, _ = self.run_with_stub(5, plan)

@@ -3264,6 +3264,23 @@ class RepoNameTests(InstallerTestCase):
         with self.subTest("the configured repo itself"):
             self.assertIsNone(self.refusal([first], [first]))
 
+    def test_given_another_path_to_a_repo_when_checked_then_it_is_refused_and_names_the_first(self):
+        # Given links to one checkout, one with another name and one with the same
+        repo = self.checkout("widget")
+        links = [self.root / "gadget", self.root / "links" / "widget"]
+        for link in links:
+            link.parent.mkdir(exist_ok=True)
+            link.symlink_to(repo, target_is_directory=True)
+
+        # When / Then
+        for link in links:
+            with self.subTest("a configured repo", link=link.name):
+                self.assertEqual(self.refusal([link], [repo]), f"{link} is already configured as {repo}")
+            with self.subTest("two new repos", link=link.name):
+                self.assertEqual(self.refusal([repo, link]), f"{link} is already configured as {repo}")
+            with self.subTest("a configured link", link=link.name):
+                self.assertEqual(self.refusal([repo], [link]), f"{repo} is already configured as {link}")
+
     def test_given_two_new_repos_with_different_names_when_checked_then_both_are_taken(self):
         self.assertIsNone(self.refusal([self.checkout("widget"), self.checkout("gadget")]))
 

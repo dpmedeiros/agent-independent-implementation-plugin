@@ -8,9 +8,11 @@ commands raise the loading errors (a newer schema, a file that doesn't parse, a 
 
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import sys
 import time
+from typing import NamedTuple
 
 from loop import (
     checks, common, config as loop_config, install, listing, reconcile, refs, runner, selection, state as loop_state,
@@ -296,16 +298,51 @@ def refused_deletion(path: Path) -> int:
     return 1
 
 
-def delete_repo_data(state: Path, path: Path, key: str, entries: list[str]) -> int:
+class Removal(NamedTuple):
+    """What `repos remove` means for one configured repo: its entry in config.toml, its key, the names of its items, and
+    its quarantine refs with their commits and its staging refs (None when the checkout can't be read). Two plans are
+    equal only when all of that is the same."""
+
+    entry: str
+    key: str
+    items: tuple[str, ...]
+    refs: tuple[dict[str, str], list[str]] | None
+
+    @property
+    def branches(self) -> int | None:
+        return None if self.refs is None else len(self.refs[0])
+
+
+def configured_matches(settings: dict, asked: Path) -> list[str]:
+    """Return the configured paths `repos remove` could mean: the one that equals the path made absolute without
+    following links; if none does, every one that leads to the same place."""
+    entries = loop_config.repo_paths(settings)
+    exact = [entry for entry in entries if Path(entry) == asked]
+    return exact or [entry for entry in entries if Path(entry).resolve() == asked.resolve()]
+
+
+def plan_removal(state: Path, entry: str) -> Removal | None:
+    """Work out, from the configuration and state as they are now, what removing the configured path `entry` deletes.
+    Return None when the path is no longer configured. The question and the check after `y` both use it."""
+    settings = loop_config.load(state)
+    if settings is None or entry not in loop_config.repo_paths(settings):
+        return None
+    loop_config.dump(loop_config.without_repos(settings, [entry]))  # Refuses a config the loop can't rewrite.
+    key = loop_config.repo_key(settings, entry)
+    document = loop_state.read_document(state) or {"items": {}}
+    return Removal(entry, key, tuple(loop_state.repo_item_names(document, key)), loop_refs(Path(entry), key))
+
+
+def delete_repo_data(state: Path, plan: Removal) -> int:
     """Delete a repo's data in K5's order, holding the run lock: its refs and published.json entries, its items, and
     last its entry in config.toml. Whatever a stop leaves, a second run finishes."""
+    path, key = Path(plan.entry), plan.key
     published = common.published_state(state)
     if published is None:
         print(loop_state.sanitize(f"improve: {state / 'published.json'} does not parse; fix or move it away"),
               file=sys.stderr)
         return 1
-    found = loop_refs(path, key)
-    branches = len(found[0]) if found else None
+    found = plan.refs
     if found and (found[0] or found[1]):
         doomed = [f"delete {common.quarantine_prefix(path)}{suffix}" for suffix in found[0]]
         if not refs.update_refs(path, [*doomed, *(f"delete {name}" for name in found[1])]):
@@ -315,40 +352,46 @@ def delete_repo_data(state: Path, path: Path, key: str, entries: list[str]) -> i
         if kept != published:
             common.write_published(state, kept)
     with loop_state.transaction(state) as loaded:
-        names = loop_state.repo_item_names(loaded.document, key)
-        for name in names:
-            del loaded.document["items"][name]
+        for name in plan.items:
+            loaded.document["items"].pop(name, None)
     with loop_state.state_lock(state):
         document = loop_config.load(state) or {}
-        common.write_atomically(state / "config.toml", loop_config.dump(loop_config.without_repos(document, entries)))
-    if branches is None:
+        common.write_atomically(state / "config.toml",
+                                loop_config.dump(loop_config.without_repos(document, [plan.entry])))
+    if plan.branches is None:
         leftover = f"; couldn't delete its branches in {path}"
     else:
-        leftover = f" and {counted(branches, 'branch', 'branches')}"
-    print(loop_state.sanitize(f"removed {key}; deleted {counted(len(names), 'item', 'items')}{leftover}"))
+        leftover = f" and {counted(plan.branches, 'branch', 'branches')}"
+    print(loop_state.sanitize(f"removed {key}; deleted {counted(len(plan.items), 'item', 'items')}{leftover}"))
     return 0
 
 
 def remove_repo(state: Path, text: str) -> int:
-    """`improve repos remove <path>`: ask, then delete the loop's data for a configured repo and take it out of
+    """`improve repos remove <path>`: ask, then delete the loop's data for a configured repo and take its path out of
     config.toml, while no review or ship runs. The repo itself, its branches and the pull requests are not touched.
-    Return 0 when done, 1 when the user said no or a step failed, 2 for a refusal and 3 while a run holds the lock."""
+    Under the run lock, after `y`, everything is worked out again, and a repo that differs from the question is left
+    alone. Return 0 when done, 1 when the user said no or a step failed, 2 for a refusal and 3 while a run holds the
+    lock."""
     if not at_terminal():
         return EXIT_USAGE
-    settings = require_configured(state)
-    asked = Path(text).resolve()
-    entries = [entry for entry in loop_config.repo_paths(settings) if Path(entry).resolve() == asked]
-    if not entries:
+    asked = Path(os.path.abspath(text))
+    matches = configured_matches(require_configured(state), asked)
+    if not matches:
         print(loop_state.sanitize(f"improve: {asked} isn't a configured repo; run improve repos to list them"),
               file=sys.stderr)
         return EXIT_USAGE
-    path = Path(entries[0])  # The repo's refs and entries are found by this path's own name, never by a link's target.
-    loop_config.dump(loop_config.without_repos(settings, entries))  # Refuses a config the loop can't rewrite.
-    key = loop_config.repo_key(settings, entries[0])
-    found = loop_refs(path, key)
-    items = len(loop_state.repo_item_names(loop_state.read_document(state) or {"items": {}}, key))
-    what = counted(items, 'item', 'items') + (f" and {counted(len(found[0]), 'branch', 'branches')}" if found else "")
-    if not confirmed(f"Remove {key} and delete the loop's {what} for it?"):
+    if len(matches) > 1:
+        named = f"{', '.join(matches[:-1])} and {matches[-1]}"
+        print(loop_state.sanitize(f"{asked} is configured as {named}; name one of them"), file=sys.stderr)
+        return EXIT_USAGE
+    plan = plan_removal(state, matches[0])
+    if plan is None:
+        print(loop_state.sanitize(f"improve: {asked} isn't a configured repo; run improve repos to list them"),
+              file=sys.stderr)
+        return EXIT_USAGE
+    what = counted(len(plan.items), "item", "items") + (
+        f" and {counted(plan.branches, 'branch', 'branches')}" if plan.refs is not None else "")
+    if not confirmed(f"Remove {plan.key} and delete the loop's {what} for it?"):
         print("Cancelled; nothing was changed.")
         return 1
     lock = common.acquire_worker_lock_after_cleanup(state, "cleanup", "user")
@@ -356,6 +399,10 @@ def remove_repo(state: Path, text: str) -> int:
         print(listing.held_text(state), file=sys.stderr)
         return EXIT_LOCK_HELD
     try:
-        return delete_repo_data(state, path, key, entries)
+        again = plan_removal(state, plan.entry)
+        if again != plan:
+            print(loop_state.sanitize(f"{plan.key} changed while this waited; run it again"), file=sys.stderr)
+            return 1
+        return delete_repo_data(state, again)
     finally:
         common.release_worker_lock(lock)

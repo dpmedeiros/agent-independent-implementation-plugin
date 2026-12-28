@@ -39,7 +39,8 @@ PLANS = {
     "unrelated-ordinary": finding("The README names an option for the label's width that the tool doesn't have.",
                                   "README.md"),
     **{plan: finding("Parcels are lost when their number doesn't fill the last page.", "parcel_labels/pages.py", 1)
-       for plan in ("run-5", "run-5-not-cleaned", "run-5-not-generic", "run-5-manifest", "run-5-version")},
+       for plan in ("run-5", "run-5-not-cleaned", "run-5-not-generic", "run-5-manifest", "run-5-version",
+                    "run-5-package-version", "run-5-other-file")},
     "run-5-no-match": finding(MISSING_PAGE, "parcel_labels/pages.py"),
     **{plan: finding(OTHER_WORDS, same_as=1) for plan in ("run-6", "run-6-no-bump", "run-6-two-bumps")},
 }
@@ -48,6 +49,7 @@ PLANS["run-5-not-generic"]["cause"] += "; not changed: the cause is not generic"
 SKILL_FIX = {RELEASE_NOTES: ("make release-notes VERSION=<version>", SCRIPT_COMMAND)}
 PAGE_FIX = {"parcel_labels/pages.py": (FULL_PAGES, "range(0, len(parcels), size)"),
             "tests/test_pages.py": ('if __name__ == "__main__":', f'{PAGE_TEST}if __name__ == "__main__":')}
+PACKAGE_TEXT = '"""Address labels, a few to a page."""\n'
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
 
 
@@ -61,6 +63,9 @@ FIXES = {
     "run-5-not-cleaned": PAGE_FIX,
     "run-5-manifest": {**PAGE_FIX, "plugin.json": ("", '{"name": "parcel-labels", "version": "1.4.1"}\n')},
     "run-5-version": {**PAGE_FIX, "pyproject.toml": ("1.4.0", "1.4.1")},
+    "run-5-package-version": {**PAGE_FIX, "parcel_labels/__init__.py": (PACKAGE_TEXT,
+                                                                        f'{PACKAGE_TEXT}\n__version__ = "1.4.1"\n')},
+    "run-5-other-file": {"README.md": ("", "# Parcel labels\n\nThe last page can hold fewer labels.\n")},
     "run-6": {**SKILL_FIX, **bump("0.3.2")},
     "run-6-no-bump": SKILL_FIX,
     "run-6-two-bumps": {**SKILL_FIX, **bump("0.3.3")},

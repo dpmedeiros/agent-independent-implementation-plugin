@@ -3,6 +3,10 @@ acceptance rows R4-A33 to R4-A37: what `improve repos` and `repos remove` do whe
 and how ship prepares a fix by the kind of its repo.
 """
 
+import contextlib
+import fcntl
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -16,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import PLUGIN_ROOT  # noqa: E402
-from terminal import run_on_terminal  # noqa: E402
+from terminal import WaitingCommand, run_on_terminal  # noqa: E402
 from test_loop_acceptance import BRANCH, IMPROVE, PLUGIN  # noqa: E402
 from test_loop_items_acceptance import OTHER_PLUGIN, ItemsTestCase  # noqa: E402
 from test_loop_units import commit_all, git, isolated_environment, load, make_temp_dir, write_manifests  # noqa: E402
@@ -248,6 +252,50 @@ class ReposRemoveTests(ReposTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.quarantined(), self.items(), self.configured()), ({}, {}, []))
 
+    def replace_item(self):
+        """Put another item in the place of the repo's only one, under the next number."""
+        path = self.sandbox.state / "state.json"
+        document = json.loads(path.read_text(encoding="utf-8"))
+        (item,) = document["items"].values()
+        number = document["next_id"]
+        document["items"] = {str(number): {**item, "id": number, "token": f"{number:08x}"}}
+        document["next_id"] = number + 1
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+    def replace_branch(self):
+        """Put another quarantine ref, of the same commit, in the place of the repo's only one."""
+        sha = fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH)
+        fixtures.set_quarantine_ref(self.sandbox, PLUGIN, f"{BRANCH}-other", sha)
+        fixtures.delete_quarantine_ref(self.sandbox, PLUGIN, BRANCH)
+
+    def assertStopsWhenReplaced(self, replace):
+        """What the question counted is replaced while it waits, so its counts are still right: nothing is deleted."""
+        # Given
+        command = [sys.executable, str(PLUGIN_ROOT / IMPROVE), "repos", "remove", str(self.repo)]
+        waiting = WaitingCommand(command, self.sandbox.env(), self.sandbox.root)
+        self.addCleanup(waiting.close)
+        self.assertTrue(waiting.wait_for("[y/N]"), waiting.shown())
+        before = (self.items(), self.quarantined())
+        replace()
+        after = (self.items(), self.quarantined())
+        self.assertNotEqual(after, before)
+        self.assertEqual([len(part) for part in after], [1, 1])
+
+        # When
+        result = waiting.answer("y\n")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(result.stderr.strip(), f"{PLUGIN} changed while this waited; run it again")
+        self.assertEqual((self.items(), self.quarantined()), after)
+        self.assertEqual(self.configured(), [self.repo])
+
+    def test_given_an_item_replaced_while_the_question_waits_when_answered_then_nothing_is_deleted(self):
+        self.assertStopsWhenReplaced(self.replace_item)
+
+    def test_given_a_branch_replaced_while_the_question_waits_when_answered_then_nothing_is_deleted(self):
+        self.assertStopsWhenReplaced(self.replace_branch)
+
     def test_given_a_published_file_that_does_not_parse_when_removed_then_the_repo_stays_until_it_does(self):
         path = self.sandbox.state / "published.json"
         path.write_text("{", encoding="utf-8")
@@ -279,6 +327,45 @@ class DismissedRefTests(ReposTestCase):
         # Then
         self.assertEqual(self.quarantined(), {})
         self.assertEqual(fixtures.ref_sha(self.sandbox, self.repo, "refs/heads/topic"), sha)
+
+
+class RemovalLockTests(unittest.TestCase):
+    """K5: `commands.remove_repo(state, path)` waits for a short `cleanup` that holds the run lock, and for nothing
+    else."""
+
+    def test_given_a_holder_of_the_run_lock_when_a_repo_is_removed_then_only_a_cleanup_is_waited_for(self):
+        for what, code in (("cleanup", 0), ("review", 3), ("ship", 3)):
+            with self.subTest(holder=what):
+                # Given a holder that ends as soon as the removal has found the lock taken
+                state = make_temp_dir(self)
+                isolated_environment(self, state)
+                common, config, commands = load("common"), load("config"), load("commands")
+                path = state / "config.toml"
+                path.write_text(config.dump(config.with_install({}, [str(state / "gone")], None)), encoding="utf-8")
+                holder = common.acquire_worker_lock(state, what, "user")
+                self.addCleanup(holder.close)
+                flock, refused = fcntl.flock, []
+
+                def flock_then_end(*arguments):
+                    try:
+                        return flock(*arguments)
+                    except BlockingIOError:
+                        refused.append(arguments)
+                        holder.close()
+                        raise
+
+                # When
+                with mock.patch.object(common.fcntl, "flock", flock_then_end), \
+                        mock.patch.object(commands, "at_terminal", return_value=True), \
+                        mock.patch.object(commands, "confirmed", return_value=True), \
+                        contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                    result = commands.remove_repo(state, str(state / "gone"))
+
+                # Then
+                self.assertNotEqual(refused, [])
+                self.assertEqual(result, code)
+                left = tomllib.loads(path.read_text(encoding="utf-8"))["repos"]
+                self.assertEqual(left, [] if code == 0 else [str(state / "gone")])
 
 
 class PrepareByKindTests(unittest.TestCase):
