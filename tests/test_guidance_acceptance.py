@@ -60,7 +60,7 @@ class ExportedGuidance(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             plugin = Path(directory) / "plugin"
             plugin.mkdir()
-            for folder in ("agents", "codex", "skills", "claude", ".claude-plugin", "guides"):
+            for folder in ("agents", "codex", "skills", ".claude-plugin", "guides"):
                 shutil.copytree(ROOT / folder, plugin / folder)
             shutil.copyfile(ROOT / "plugin.json", plugin / "plugin.json")
             _, original = self.prepare("test-writer", "codex", plugin)

@@ -24,7 +24,7 @@ The runner supplies the actual code-review skill and the style guide. The report
 | `tested-revision` | A new commit invalidates a saved test result. |
 | `reporting-dependency` | An optional package must stay optional for existing callers. |
 
-The last three each have a `-defect` and a `-control` variant. These are reduced examples based on [fix eligibility and test evidence](../../loop/state.py) and the [engineering suite](../cases.json). Each pair differs by one line. The automated grader checks the verdict and the exact requirement and location of each finding. Optional design suggestions carry no defect credit.
+The last three each have a `-defect` and a `-control` variant. These are reduced examples based on this plugin's own earlier fix-eligibility and test-evidence code and the [engineering suite](../cases.json). Each pair differs by one line. The automated grader checks the verdict and the exact requirement and location of each finding. Optional design suggestions carry no defect credit.
 
 Set `EVIDENCE` to the absolute path of the private results directory. Use exact approved model IDs. The examples use Astra and Opus at high effort. Give each run a new output directory under an existing private directory outside the checkout. After preflight, start with `--case session-history-defect` and `--max-invocations 3` in place of the role and its limit. Check the trace before a full run. The full commands each allow 36 CLI invocations, in addition to any pilot.
 

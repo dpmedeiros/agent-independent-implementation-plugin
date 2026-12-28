@@ -44,17 +44,6 @@
           }
         ]
       }
-    ],
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/hook_start.py\"",
-            "timeout": 10
-          }
-        ]
-      }
     ]
   }
 }

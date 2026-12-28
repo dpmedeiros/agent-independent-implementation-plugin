@@ -1,12 +1,9 @@
 {
   "name": "independent-implementation",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Coordinate implementation and review, check skill authoring, and inspect Java dependencies. Includes Codex and Claude Code hooks.",
   "author": {
     "name": "Daniel Medeiros"
   },
-  "license": "Apache-2.0",
-  "skills": [
-    "./claude/skills/"
-  ]
+  "license": "Apache-2.0"
 }

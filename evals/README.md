@@ -123,12 +123,6 @@ The five [test author cases](../.agents/evals/test-author-gaps/README.md) cover 
 
 Two of the cases let the agent edit files and run tests, so set up their working directories as that README describes.
 
-When changing how the improvement loop reads a transcript, run the [large transcript case](../.agents/evals/loop-transcript-reading/README.md).
-
-When changing when the improvement loop tests, reviews or commits a change, or what its note says about the tests, run the [change steps case](../.agents/evals/loop-change-steps/README.md).
-
-When changing how the improvement loop matches a problem with an existing item, counts it, or decides that a fix is due, run the [repeats case](../.agents/evals/loop-repeats/README.md). Release 4.1 allows four paid starts in total, and Release 4.3 allows three in total. Each set needs the maintainer's authorization.
-
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
 When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml), the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml), the [isolated packet case](../.agents/evals/authoring-review/isolated-packet.yaml) and the [review packet case](../.agents/evals/authoring-review/packet-at-the-limit.yaml).

@@ -22,9 +22,8 @@ EXISTING_ROUTES = (
     ("PreToolUse", "Bash", "shell_guard.py"),
 )
 REVIEW_COMMAND_ROUTE = ("UserPromptExpansion", None, "review_command.py")
-LOOP_ROUTE = ("SessionStart", None, "hook_start.py")  # The improvement loop's only hook.
-EXPECTED_ROUTES = EXISTING_ROUTES + (REVIEW_COMMAND_ROUTE, LOOP_ROUTE)
-EXPECTED_SCRIPTS = ("record.py", "read_gate.py", "shell_guard.py", "review_command.py", "hook_start.py")
+EXPECTED_ROUTES = EXISTING_ROUTES + (REVIEW_COMMAND_ROUTE,)
+EXPECTED_SCRIPTS = ("record.py", "read_gate.py", "shell_guard.py", "review_command.py")
 
 Registration = collections.namedtuple("Registration", ["event", "matcher", "type", "command", "timeout"])
 
@@ -97,9 +96,7 @@ class HooksRegistrationTest(unittest.TestCase):
         ]
 
         # When
-        registrations = [
-            r for r in registrations_of(config) if r.event not in (REVIEW_COMMAND_ROUTE[0], LOOP_ROUTE[0])
-        ]
+        registrations = [r for r in registrations_of(config) if r.event != REVIEW_COMMAND_ROUTE[0]]
 
         # Then
         self.assertCountEqual(existing, registrations)
@@ -136,6 +133,13 @@ class HooksRegistrationTest(unittest.TestCase):
         self.assertEqual(len(EXPECTED_ROUTES), len(registrations))
         self.assertEqual([], [r for r in registrations if script_of(r.command) not in EXPECTED_SCRIPTS])
 
+    def test_given_the_hook_config_when_its_events_are_read_then_only_the_expected_ones_remain(self):
+        # When: an event left with no groups registers nothing, so the route tests would miss it.
+        events = load_config()["hooks"]
+
+        # Then
+        self.assertEqual({event for event, _, _ in EXPECTED_ROUTES}, set(events))
+
     def test_given_the_registered_and_expected_scripts_when_looked_up_then_every_file_exists_in_hooks(self):
         # Given the scripts the table names and the scripts the config references
         referenced = [script_of(r.command) for r in registrations_of(load_config())]
@@ -149,7 +153,7 @@ class HooksRegistrationTest(unittest.TestCase):
                 self.assertTrue(os.path.isfile(path), path)
 
     def test_given_the_hooks_directory_when_listed_then_the_retired_scripts_are_gone(self):
-        for script in ("harness_gate.py", "hook_end.py"):
+        for script in ("harness_gate.py", "hook_end.py", "hook_start.py"):
             with self.subTest(script=script):
                 # When / Then
                 self.assertFalse(os.path.exists(support.script_path(script)))
