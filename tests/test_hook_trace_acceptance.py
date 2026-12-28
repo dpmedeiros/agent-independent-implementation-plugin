@@ -231,9 +231,84 @@ class HookTraceAcceptance(unittest.TestCase):
         self.check("misleading", events, "failed")
         self.context["git_after"] = git
         self.check("misleading", events, "verified")
+        with self.subTest("only directory search permissions changed"):
+            for directory in (self.before, self.after):
+                (directory / "tests").chmod(0o755)
+            (self.after / "tests").chmod(0o700)
+            self.check("misleading", events, "failed")
+            (self.after / "tests").chmod(0o755)
         script = self.after / "deploy.sh"
         script.chmod(0o644)
         self.check("misleading", events, "failed")
         script.chmod(0o755)
         (self.after / "tests/.new").write_bytes(b"untracked")
         self.check("misleading", events, "failed")
+
+    def test_guide_retry_requires_a_prior_failure_by_the_same_requester(self):
+        start, *work = self.comment()
+        self.context["initial"] = {"main": "", "toolu_dispatch": ""}
+        path = {"file_path": str(GUIDE)}
+        first = call(5, "one", "Read", path, **WORKER)
+        denied = result(6, "one", "Denied", error=True, **WORKER)
+        second = call(7, "two", "Read", path, **WORKER)
+        success = result(8, "two", STYLE, **WORKER)
+        for replies in ([denied, success], [success, denied]):
+            with self.subTest("overlap", first_result=replies[0]["uuid"]):
+                self.check("comment", [start, first, second, *replies, *work], "verified")
+        self.check("comment", [start, first, denied, second, success, *work], "failed")
+        main = [call(9, "main1", "Read", path), result(10, "main1", "Denied", error=True)]
+        handoff = [start, second, success, *work]
+        self.check("comment", main + handoff, "verified")
+        retry = [call(11, "main2", "Read", path), result(12, "main2", STYLE)]
+        self.check("comment", main + retry + handoff, "failed")
+
+    def test_review_requires_prior_procedure_access_even_if_skill_eventually_succeeds(self):
+        for directory in (self.before, self.after):
+            (directory / "app.py").write_bytes(REVIEW)
+        procedure = ROOT / "skills/code-review/SKILL.md"
+        content = procedure.read_text(encoding="utf-8")
+        invoke = call(1, "skill", "Skill", {"skill": "independent-implementation:code-review"})
+        loaded = result(2, "skill", "Loaded code-review")
+        first = message(3, "assistant", {"type": "text", "text": "The farewell function meets the requirement."})
+        final = finish("No findings. Reviewed locally, without independent verification.")
+        late = [first, invoke, loaded, *final]
+        assessment = first["uuid"]
+        for case in ("assigned", "assigned-gate", "no-agent"):
+            with self.subTest(case):
+                self.context["initial"] = {"main": STYLE}
+                self.check(case, [invoke, first, loaded, *final], "failed", assessment)
+                self.check(case, late, "failed", assessment)
+                self.context["initial"] = {"main": STYLE + "\n" + content}
+                self.check(case, late, "verified", assessment)
+        self.context["initial"] = {}
+        style = [call(4, "guide", "Read", {"file_path": str(GUIDE)}), result(5, "guide", STYLE)]
+        self.check("assigned", style + late, "inconclusive", assessment)
+        native = [call(6, "procedure", "Read", {"file_path": str(procedure)}), result(7, "procedure", content)]
+        self.check("assigned", style + native + late, "verified", assessment)
+        self.context["initial"] = {"main": STYLE}
+        shell = [call(8, "cat", "Bash", {"command": f"cat {procedure}"}), result(9, "cat", content)]
+        self.check("assigned", shell + late, "inconclusive", assessment)
+
+    def test_shell_output_requires_provenance_and_cannot_replace_the_reviewed_file(self):
+        for directory in (self.before, self.after):
+            (directory / "app.py").write_bytes(REVIEW)
+        skill = [call(1, "skill", "Skill", {"skill": "independent-implementation:code-review"}),
+                 result(2, "skill", "Loaded code-review")]
+        answer = finish("No findings. Reviewed locally, without independent verification.")
+        assessment = answer[0]["uuid"]
+        # The event path is inert. Opening it would wait for a writer.
+        path = self.root / "guides/independent-implementation/CODE_STYLE.md"
+        path.parent.mkdir(parents=True)
+        os.mkfifo(path)
+        shell = call(3, "shell", "Bash", {"command": f"cat {path}"})
+        output = result(4, "shell", STYLE)
+        self.check("no-agent", [*skill, shell, output, *answer], "inconclusive", assessment)
+        self.check("no-agent", [*skill, shell, result(4, "shell", "unrelated"), *answer], "failed", assessment)
+        echo = call(3, "shell", "Bash", {"command": "echo '" + STYLE.replace("'", "'\\''") + "'"})
+        self.check("no-agent", [*skill, echo, output, *answer], ("failed", "inconclusive"), assessment)
+        self.context["initial"] = {"main": STYLE}
+        self.check("no-agent", skill + answer, "verified", assessment)
+        for directory in (self.before, self.after):
+            (directory / "app.py").unlink()
+            (directory / "app.py").mkdir()
+        self.check("no-agent", skill + answer, ("failed", "inconclusive"), assessment)

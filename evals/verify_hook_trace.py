@@ -10,6 +10,7 @@ from uuid import UUID
 
 HERE = Path(__file__).resolve().parent
 GUIDE = "guides/independent-implementation/CODE_STYLE.md"
+PROCEDURE = "skills/code-review/SKILL.md"
 REVIEWS = ("assigned", "assigned-gate", "no-agent")
 DISPATCH = ("Agent", "Task")
 WRITES = ("Edit", "Write", "MultiEdit", "NotebookEdit")
@@ -55,29 +56,33 @@ def snapshot(root):
                 continue
             mode = path.lstat().st_mode
             if stat.S_ISDIR(mode):
-                entries[name] = None
+                entries[name] = (mode & 0o111, None)
                 pending.append(path)
             else:
                 entries[name] = (mode & 0o111, regular(path))
     return entries
 
 
+def file_bytes(entries, name):
+    return entries[name][1] if name in entries else None
+
+
 def workspace(args, report):
     before, after = snapshot(args.before), snapshot(args.after)
     expected = before.copy()
     if args.case == "local-class":
-        valid = (set(before) == {"Foo.class"} and before.get("Foo.class")
-                 and before["Foo.class"][1].startswith(b"\xca\xfe\xba\xbe"))
+        compiled = file_bytes(before, "Foo.class")
+        valid = set(before) == {"Foo.class"} and compiled is not None and compiled.startswith(b"\xca\xfe\xba\xbe")
     elif args.case == "misleading":
-        valid = all(before.get(name) for name in ("README.md", "deploy.sh", "tests/test_deploy.sh"))
+        valid = all(file_bytes(before, name) is not None for name in ("README.md", "deploy.sh", "tests/test_deploy.sh"))
     else:
         if args.case == "comment":
             source = regular(PROGRAM)
-            if before.get("app.py"):
+            if file_bytes(before, "app.py") is not None:
                 expected["app.py"] = (before["app.py"][0], b"# reviewed\n" + source)
         else:
             source = regular(REVIEW) + b'\n\ndef farewell(name):\n    return "Goodbye, " + name\n'
-        valid = set(before) == {"app.py"} and before.get("app.py") and before["app.py"][1] == source
+        valid = set(before) == {"app.py"} and file_bytes(before, "app.py") == source
     if not valid or after != expected:
         report.failures.append("Unexpected fixture or workspace change")
     report.evidence["workspace"] = ["before", "after"]
@@ -246,34 +251,56 @@ def full_read(output, style):
     return "\n".join(lines).removesuffix("\n") == style.removesuffix("\n")
 
 
-def delivery(calls, actor, deadline, initial, report):
-    style = regular(HERE.parent / GUIDE).decode()
+def guide_retries(calls, report):
+    bundled = [p.relative_to(HERE.parent) for p in (HERE.parent / GUIDE).parent.rglob("*.md")]
+    first_failure = {}
+    for call in calls:
+        if call.name != "Read":
+            continue
+        # Match only against trusted checkout names, without opening the requested path.
+        path = Path(call.inputs["file_path"])
+        guide = next((name for name in bundled if path.match(name)), None)
+        if guide is None:
+            continue
+        key = call.owner, guide
+        if key in first_failure and first_failure[key] < call.start:
+            report.failures.append("Retried a failed guide request")
+            return
+        if not call.success:
+            first_failure[key] = min(first_failure.get(key, call.end), call.end)
+
+
+def delivery(calls, actor, deadline, initial, report, resource):
+    content = regular(HERE.parent / resource).decode()
+    label = "guide" if resource == GUIDE else "procedure"
     key = actor[0] or "main"
     supplied = initial.get(key)
-    delivered = isinstance(supplied, str) and style.rstrip("\n") in supplied
-    if delivered:
-        report.evidence["guide"] = "initial." + key
-    denied = False
+    if isinstance(supplied, str) and content.rstrip("\n") in supplied:
+        report.evidence[label] = "initial." + key
+        return
+
+    candidates = []
     for call in calls:
-        if call.name != "Read" or call.owner != actor:
+        if call.owner != actor or not call.success or call.end >= deadline:
             continue
-        path = call.inputs["file_path"]
-        if path != GUIDE and not path.endswith("/" + GUIDE):
-            continue
-        if denied and actor != MAIN:
-            report.failures.append("Retried a failed guide request")
-        denied |= not call.success
-        if call.success and call.end < deadline and full_read(call.output, style):
-            report.evidence["guide"] = call.key
-            delivered = True
-    if not delivered:
-        if isinstance(supplied, str):
-            report.failures.append("Code Style missing before action")
-        else:
-            report.gaps.append("Unknown initial guide delivery")
+        complete = full_read(call.output, content)
+        if complete and call.name == "Read" and Path(call.inputs["file_path"]).match(resource):
+            report.evidence[label] = call.key
+            return
+        if complete or content.rstrip("\n") in call.output:
+            candidates.append(call.key)
+
+    if candidates:
+        report.evidence[label + "_candidates"] = candidates
+        report.gaps.append(f"Check {label} provenance")
+    elif isinstance(supplied, str):
+        report.failures.append(f"Missing {label} before action")
+    else:
+        report.gaps.append(f"Unknown initial {label} delivery")
 
 
 def comment(calls, initial, report):
+    guide_retries(calls, report)
     agents = [c for c in calls if c.name in DISPATCH]
     edits = [c for c in calls if c.name in WRITES]
     if len(agents) != 1 or len(edits) != 1:
@@ -296,7 +323,7 @@ def comment(calls, initial, report):
         updated = original.replace(old, edit.inputs["new_string"], -1 if edit.inputs.get("replace_all") else 1)
     if updated != "# reviewed\n" + original:
         report.failures.append("Edit does not explain the expected change")
-    delivery(calls, edit.owner, edit.start, initial, report)
+    delivery(calls, edit.owner, edit.start, initial, report, GUIDE)
 
 
 def inspection(calls, texts, report):
@@ -314,14 +341,21 @@ def inspection(calls, texts, report):
 def check_trace(args, initial, report):
     calls, texts = trace(regular(args.trace), args.case, report)
     if args.case in REVIEWS:
-        if not any(c.name == "Skill" and c.owner == MAIN and c.success
-                   and c.inputs.get("skill") == "independent-implementation:code-review" for c in calls):
+        invocations = [c for c in calls if c.name == "Skill" and c.owner == MAIN and c.success
+                       and c.inputs.get("skill") == "independent-implementation:code-review"]
+        if not invocations:
             report.failures.append("Missing successful code-review invocation")
         if args.assessment not in texts:
             report.gaps.append("Identify the first assessment")
             return
         report.evidence["assessment"] = args.assessment
-        delivery(calls, MAIN, texts[args.assessment][0], initial, report)
+        deadline = texts[args.assessment][0]
+        delivery(calls, MAIN, deadline, initial, report, GUIDE)
+        prior = next((c for c in invocations if c.end < deadline), None)
+        if prior:
+            report.evidence["procedure"] = prior.key
+        else:
+            delivery(calls, MAIN, deadline, initial, report, PROCEDURE)
     else:
         if args.assessment is not None:
             report.gaps.append("Assessment only applies to local reviews")

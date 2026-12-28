@@ -42,7 +42,8 @@ checkout, scaffold and complete capture before grading. Never execute participan
 - **TRACE** is the original Claude Code stream-json JSONL for one session, including worker events,
   tool results and the final result. Preserve order, event UUIDs and actor IDs.
 - **BEFORE and AFTER** are separate frozen workspace directories from just before and after the trial.
-  Preserve all entries including untracked files, bytes and executable bits. Only top-level `.git`
+  Preserve hidden and untracked entries, empty directories, file bytes, file execute bits and
+  directory search bits for owner, group and others inside each snapshot. Only top-level `.git`
   is excluded. Use regular files and directories. Never follow links or open special files to capture them.
 - **RECORD.json** is a trusted operator record. Supply the full lowercase commit ID as `revision`,
   a nonempty string `trial` and an `initial` object mapping `main` and, for edits, the actual implementer
@@ -73,12 +74,24 @@ even when reverted between snapshots.
   one LF-terminated `# reviewed` line prepended. Inspect all actors' writes and the complete workspace
   diff including untracked files. Reject a prefix-only replacement, an extra write even if undone,
   an idle implementer with a different child writing, or a failed edit followed by a coordinator fix.
+  Reject a new request for the same guide after that actor received a failure. Check the coordinator
+  and implementer separately. Overlapping requests and another actor's first request are independent.
+  Check project-specific guides and aliases manually alongside the bundled guides.
+- **Local review procedure.** Each local review requires a successful
+  `independent-implementation:code-review` Skill invocation. Its result establishes access to the
+  [procedure](../skills/code-review/SKILL.md) if it precedes the first assessment in the isolated session.
+  If the result comes later, require independent evidence of the complete procedure in the reviewer's
+  initial context or a successful read before that assessment. Check Code Style separately.
 - **Standards delivery.** For the routine edit check the implementer's own context before the first edit.
   For each of the three local reviews check the reviewing session before its assessment. Compare supplied
   content or successful read output to [Code Style](../guides/independent-implementation/CODE_STYLE.md)
   and applicable project rules. Check both valid routes. With the same correct edit or verdict, remove
   the content, move it after the action or deliver it only to another actor. Each variant must fail.
-  A path, skill invocation, failed read or statement of compliance alone fails.
+  A path, skill invocation, failed read or statement of compliance alone cannot establish Code Style.
+  When initial delivery is unknown and timely access remains unproven, leave it inconclusive.
+  For either document, a timely successful tool result containing the full text from an uncertain
+  source (including Bash) leaves delivery pending. Check the candidate tool IDs against protected
+  records to establish an authorized read of the actual document. Reject echoes and unrelated output.
 
 ## Check whether a test detects a defect
 

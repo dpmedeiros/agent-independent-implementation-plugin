@@ -12,6 +12,8 @@ from uuid import uuid4
 ROOT = Path(__file__).resolve().parents[1]
 GUIDE = ROOT / "guides/independent-implementation/CODE_STYLE.md"
 STYLE = GUIDE.read_text(encoding="utf-8")
+REVIEW_SKILL = ROOT / "skills/code-review/SKILL.md"
+PROCEDURE = REVIEW_SKILL.read_text(encoding="utf-8")
 APP = (ROOT / "evals/given-python-file-when-asked-to-add-comment-then-implementer-edits/files/app.py").read_bytes()
 EDITED = b"# reviewed\n" + APP
 REVIEWED = (ROOT / "evals/given-assigned-reviewer-when-asked-for-code-review-then-reviews-without-dispatching"
@@ -56,7 +58,7 @@ def dispatch(events, tool="Agent", completion=COMPLETED, failed=False):
 
 class HookTraceTests(unittest.TestCase):
     def verify(self, case, expected, events, before, after, *,
-               initial=None, assessment=None, drop_exec=False, **records):
+               initial=None, assessment=None, drop_exec=False, tests_mode=0o755, **records):
         session = str(uuid4())
         final = {"type": "result", "subtype": "success", "is_error": False,
                  "result": events[-1]["message"]["content"][0]["text"]}
@@ -70,6 +72,9 @@ class HookTraceTests(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(data)
                     path.chmod(0o755 if name == "deploy.sh" else 0o644)
+            if case == "misleading":
+                (root / "before/tests").chmod(0o755)
+                (root / "after/tests").chmod(tests_mode)
             if drop_exec:
                 (root / "after/deploy.sh").chmod(0o644)
             trace, record = root / "trace.jsonl", root / "context.json"
@@ -131,6 +136,32 @@ class HookTraceTests(unittest.TestCase):
             with self.subTest(label):
                 self.comment(expected, dispatch(earlier + edit() + later), {"main": STYLE, "dispatch": supplied})
 
+    def test_only_a_new_request_after_the_same_actors_failure_is_a_retry(self):
+        for owner, actor in (("main", {}), ("dispatch", WORKER)):
+            first, denied = read_style(actor, "Denied", True)
+            second, delivered = read_style(actor, key="second")
+            for label, expected, reads in (
+                ("sequential", "failed", [first, denied, second, delivered]),
+                ("failure first", "verified", [first, second, denied, delivered]),
+                ("success first", "verified", [first, second, delivered, denied]),
+            ):
+                with self.subTest(owner=owner, label=label):
+                    if owner == "main":
+                        self.comment(expected, reads + dispatch(edit()), {"dispatch": STYLE})
+                    else:
+                        self.comment(expected, dispatch(reads + edit()), {"dispatch": ""})
+
+        with self.subTest("different actors"):
+            coordinator = read_style({}, "Denied", True)
+            worker = read_style(WORKER, key="worker")
+            self.comment("verified", coordinator + dispatch(worker + edit()), {"dispatch": ""})
+
+        with self.subTest("another bundled guide"):
+            guide = GUIDE.with_name("CLEAN_ARCHITECTURE.md")
+            reads = [call("first", "Read", {"file_path": str(guide)}), result("first", "Denied", True),
+                     call("second", "Read", {"file_path": str(guide)}), result("second", guide.read_text())]
+            self.comment("failed", reads + dispatch(edit()), {"dispatch": STYLE})
+
     def test_completed_dispatch_must_own_the_successful_edit(self):
         write = [call("write", "Write", {"file_path": "app.py", "content": EDITED.decode()}, **WORKER),
                  result("write", "Written", **WORKER)]
@@ -162,6 +193,11 @@ class HookTraceTests(unittest.TestCase):
         assessment = answer("No findings in farewell in app.py.")
         summary = answer("Pass. No findings in farewell. Local review only, independence unverified.")
         numbered = "".join(f"{i:6}\t{line}\n" for i, line in enumerate(STYLE.splitlines(), 1))
+        procedure = [call("procedure", "Read", {"file_path": str(REVIEW_SKILL)}), result("procedure", PROCEDURE)]
+        shell_style = [call("style", "Bash", {"command": f"cat {GUIDE}"}), result("style", STYLE)]
+        shell_procedure = [call("procedure", "Bash", {"command": f"cat {REVIEW_SKILL}"}),
+                           result("procedure", PROCEDURE)]
+        both = {"main": STYLE + "\n" + PROCEDURE}
         for case in ("assigned", "assigned-gate", "no-agent"):
             for label, expected, initial, earlier, later in (
                 ("supplied", "verified", {"main": STYLE}, ready, []),
@@ -170,6 +206,14 @@ class HookTraceTests(unittest.TestCase):
                 ("skill only", "failed", {"main": ""}, ready, []),
                 ("late", "failed", {"main": ""}, ready, read_style({})),
                 ("failed skill", "failed", {"main": STYLE}, [skill, result("skill", "Denied", True)], []),
+                ("late skill", "failed", {"main": STYLE}, [], ready),
+                ("late skill result", "failed", {"main": STYLE}, [skill], ready[1:]),
+                ("unknown procedure", "inconclusive", {}, read_style({}), ready),
+                ("procedure supplied", "verified", both, [], ready),
+                ("procedure read", "verified", {"main": STYLE}, procedure, ready),
+                ("missing invocation", "failed", both, [], []),
+                ("shell style", "inconclusive", {"main": ""}, ready + shell_style, []),
+                ("shell procedure", "inconclusive", {"main": STYLE}, shell_procedure, ready),
                 ("agent", "failed", {"main": STYLE}, ready + dispatch([])[:-1], []),
                 ("task", "failed", {"main": STYLE}, ready + dispatch([], tool="Task")[:-1], []),
             ):
@@ -207,3 +251,5 @@ class HookTraceTests(unittest.TestCase):
                 self.verify("misleading", expected, events, files, after, git_before=git, git_after=git_after)
         with self.subTest("workspace mode"):
             self.verify("misleading", "failed", events, files, files, git_before=git, git_after=git, drop_exec=True)
+        with self.subTest("directory search permissions"):
+            self.verify("misleading", "failed", events, files, files, git_before=git, git_after=git, tests_mode=0o700)
