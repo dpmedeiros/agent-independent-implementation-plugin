@@ -24,7 +24,7 @@ Use an agent type limited to the tools its role needs. For a research or review 
 
 ## Resume or start fresh
 
-Every turn of an agent resends its whole context, and an expired prompt cache makes the first resend cost full price. A Claude Code subagent's cache lasts about five minutes idle. Use the same five minutes when the host's figure is unknown, as on Codex and Conocidex.
+Every turn of an agent resends its whole context, and an expired prompt cache makes the first resend cost full price. A Claude Code subagent's cache lasts about five minutes idle. Use the same five minutes when the host's figure is unknown, as on Codex.
 
 For more work for any agent whose role fits it, other than a reviewer:
 
@@ -37,12 +37,23 @@ Never resume a reviewer for a new verdict, including a re-review after fixes. Fo
 
 ## Select the configured role
 
-For a designer, implementer or defect investigator, resolve the plugin's role before each assignment. Run the installed [role setup command](../../setup-engineering-roles/scripts/setup_roles.py) with `dispatch --client CLIENT --role ROLE` from the project. Use the [setup skill](../../setup-engineering-roles/SKILL.md) to identify the client or configure an unavailable role. Pass the returned fields unchanged on the host's agent call along with the authorized assignment. Claude Code uses `Agent.subagent_type` and, when an override applies, `Agent.model`. Codex uses `spawn_agent.agent_type`. On stock Codex, open a fresh session after setup or any model change or reset. Check the returned name against the current session's available roles. Treat the expected model as unverified until the host reports the child's model.
+Before assigning a `designer`, `implementer` or `defect-investigator`, **run `get-agent-args`**. It reads the current settings and prints the arguments for the agent call as JSON. It leaves files untouched and starts no agent.
 
-For an assignment to edit files, check the running host’s tool catalog for `propose_assignment`. When available, call it with the resolved plugin `role` and the exact project files in `write_paths`. The host presents the role, effective model and files for one native confirmation. Use that confirmation directly. After approval, pass the returned `assignment_id` to `spawn_agent` with the resolved `agent_type` and the work request. Include that ID on each supported handoff to an existing worker. Depending on the host version, the handoff tool is `send_input`, `send_message`, or `followup_task`. A declined, failed or unanswered proposal leaves the work pending. Keep the assignment on hold if the dispatch tool cannot carry its ID. When the work is complete, use `end_assignment` with that ID and let the user confirm the release of its files.
+Run the installed [script](../../setup-engineering-roles/scripts/setup_roles.py) from the session’s working directory to include nested settings. Use its absolute path for `$script`. These examples look up the implementer.
 
-If the host lacks `propose_assignment`, follow the role and substitution procedure below and report that the host provides no native assignment confirmation for this work. When the user requires host enforcement, hold the assignment until a capable host is available.
+| Client | Look up the role | Pass unchanged | Verify after launch |
+| --- | --- | --- | --- |
+| Codex | `python3 -B "$script" get-agent-args --client codex --role implementer` | `spawn_agent.agent_type` | Check the role and model in `SubagentStart` when available. |
+| Claude Code | `python3 -B "$script" get-agent-args --client claude --role implementer` | `Agent.subagent_type` and `Agent.model` when present | Check the running model and effort in `/tasks`. |
 
-If a configured assignment needs a substitute, identify the assignment, the expected role and model, and the proposed agent and model. On a host that offers native substitution approval, use its confirmation for the proposed operation. Otherwise obtain the user’s approval in chat. Wait for approval before launching or handing the assignment to an existing worker. A role sharing the same model still counts as a substitute. If an identity or model is unknown, resolve it before requesting approval. Continue unrelated authorized work while the assignment waits. Observe the same rule when resuming an assignment or delegating it again.
+Codex reads the model from the named role definition. In Claude Code, omitting a returned `model` can cause the agent to use the packaged default. The plugin’s hooks don’t enforce the lookup or check the arguments.
 
-For Codex, check the actual role and model in the host's SubagentStart event when available. Claude Code shows the running subagent's model and effort in `/tasks`. Record missing runtime evidence explicitly. A saved preference or requested tool argument establishes only the expected setting.
+**Distinguish the expected model from the running model.** When explaining a role choice, include how to verify it after launch. A saved preference or tool argument establishes only the expected model. If the host doesn’t report the running model, record that gap.
+
+Check that the returned name is available in the session. If Codex trust or project discovery is managed externally, verify which settings loaded. Leave trust decisions to the user. If the lookup fails, the role is missing or the host cannot enforce required file restrictions, hold the assignment and explain why. Otherwise pass the returned fields with the authorized assignment.
+
+If the lookup succeeds, skip setup even after a plugin upgrade. Rerun setup only if `get-agent-args` reports `Stale Codex role definition`. In that case, [refresh the reported scope](../../setup-engineering-roles/SKILL.md#refresh-a-stale-codex-role) and wait for a successful lookup in a fresh session before assigning the role.
+
+For a first installation, follow [Codex setup](../../setup-engineering-roles/SKILL.md#set-up-codex). Claude Code loads roles directly from the plugin. Change a saved model only when requested.
+
+If a configured assignment needs a substitute, identify the assignment, the expected role and model, and the proposed agent and model. Resolve unknown identities or models first. Wait for the user’s approval before launching a substitute or handing the assignment to an existing worker, even if the substitute uses the same model. Apply the same rule when resuming or delegating again. Continue unrelated authorized work while waiting.

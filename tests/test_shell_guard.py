@@ -613,6 +613,7 @@ class ScriptNamedByTestTest(support.GateTestCase):
         # Then
         self.assert_decision(decision, "ask")
         self.assertIn(SCAFFOLD_SCRIPT[1], decision.reason)
+        self.assertNotRegex(decision.reason.lower(), r"missing tests|untested|no tests exist")
 
     def test_given_only_non_test_files_name_the_script_when_committing_then_it_asks_about_the_script(self):
         # Given a document and the script itself contain the file name, but no test file does.
@@ -955,7 +956,6 @@ class StagedIndexRetryTest(support.GateTestCase):
         self.assertEqual(shell_guard.pre_tool_use_output(failure), output)
 
     def test_given_a_callers_failure_decision_when_the_cwd_is_not_a_repository_then_the_lookup_returns_it(self):
-        # Given the decision the Conocidex guard passes, which still denies outside a repository (G12).
         shell_guard = support.load_module("shell_guard")
         failure = shell_guard.Decision(shell_guard.DENY, "the caller's unreadable-index decision")
         calls = []

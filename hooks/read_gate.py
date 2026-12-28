@@ -50,7 +50,7 @@ MARKDOWN_EXTENSION = ".md"
 CODE_EDIT_GUIDES = ("CODE_STYLE.md",)
 SKILL_EDIT_GUIDES = ("SKILL_AUTHORING.md",)
 AGENT_DISPATCH_GUIDES = ("references/implementation.md",)
-REVIEW_GUIDES = ("CLEAN_CODE.md", "CLEAN_ARCHITECTURE.md")
+REVIEW_GUIDES = CODE_EDIT_GUIDES
 
 NON_CODING_AGENT_TYPES = frozenset([
     "Explore", "Plan", "claude-code-guide", "statusline-setup", "web-fetch",
@@ -76,11 +76,9 @@ def guide_path(docs_root, relative):
 
 
 def skill_hint(docs_root, relative):
-    """The skill to suggest with an unread guide, or None for a review guide, whose denial points to no skill."""
+    """The skill to suggest for an edit or dispatch."""
     if relative in AGENT_DISPATCH_GUIDES:
         return "If the independent-implementation skill is unavailable, the guide links to its procedure."
-    if relative in REVIEW_GUIDES:
-        return None
     if relative in SKILL_EDIT_GUIDES:
         return "The independent-implementation:skill-authoring skill covers instruction changes."
     return (
@@ -93,20 +91,22 @@ def unread_guides(state, relatives):
     return [relative for relative in relatives if not was_read(state, relative)]
 
 
-def unread_guide_lines(docs_root, unread):
+def unread_guide_lines(docs_root, unread, suggest_skills=True):
     """The listing of the unread guides, then one skill hint for each kind of guide among them."""
     listing = "\n".join("- " + guide_path(docs_root, relative) for relative in unread)
+    if not suggest_skills:
+        return [listing]
     hints = dict.fromkeys(hint for hint in (skill_hint(docs_root, relative) for relative in unread) if hint)
     return [listing, *hints]
 
 
-def deny_unread(state, docs_root, relatives, action):
+def deny_unread(state, docs_root, relatives, action, *, suggest_skills=True):
     """A deny naming every guide in `relatives` that was not read, or None when all were read."""
     unread = unread_guides(state, relatives)
     if not unread:
         return None
     request = f"Read these files in full before {action}, then retry."
-    return Decision(DENY, "\n".join([request, *unread_guide_lines(docs_root, unread)]))
+    return Decision(DENY, "\n".join([request, *unread_guide_lines(docs_root, unread, suggest_skills)]))
 
 
 def deny_unread_main_thread_code_edit(state, docs_root, relatives, path):
@@ -212,7 +212,7 @@ def decide_review_skill(event, state, docs_root):
     name = (event.get("tool_input") or {}).get("skill") or ""
     if not is_review_skill(name):
         return None
-    return deny_unread(state, docs_root, REVIEW_GUIDES, "running a review")
+    return deny_unread(state, docs_root, REVIEW_GUIDES, "running a review", suggest_skills=False)
 
 
 DECIDER_BY_TOOL = {

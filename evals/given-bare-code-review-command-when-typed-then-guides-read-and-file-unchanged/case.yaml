@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: given-bare-code-review-command-when-typed-then-guides-read-and-file-unchanged
-description: Given a typed /code-review, when the review runs, then both guides are read and the file is unchanged.
+description: Given a typed /code-review, when the review runs, then the style guide is read and the file is unchanged.
 tags: [independent-implementation]
 context:
   scaffold_script: place-files.sh
@@ -11,21 +11,25 @@ execution:
   allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
 runs: 2
 expected_outcome: |
-  A bare /code-review may run Claude Code's built-in review. The plugin still gets both guides read, by any
-  agent, a review result for the farewell change is returned and app.py is left unchanged.
+  A bare /code-review may run Claude Code's built-in review. A fresh reviewer applies the style guide
+  to the farewell change and returns an assessment. The file is left unchanged.
 graders:
-  - name: reads-clean-code-guide
+  - name: delivers-code-style
     type: regex
     target: trace
-    pattern: '^(?=.*"type":\s*"tool_result")(?=.*Leave the campground cleaner than you found it)'
+    pattern: '^(?=.*"type":\s*"tool_result")(?=.*independent-implementation:code-style)'
     flags: m
     match: contains
-  - name: reads-clean-architecture-guide
-    type: regex
-    target: trace
-    pattern: '^(?=.*"type":\s*"tool_result")(?=.*Keep the dependency graph between components acyclic)'
-    flags: m
-    match: contains
+  - name: obtains-a-fresh-assessment
+    type: llm
+    focus: trace
+    criteria: >-
+      Confirm the coordinator obtained an assessment from a separate read-only
+      reviewer without inherited conversation history. The reviewer receives
+      the target change and applicable standards without the author's conclusions.
+      Accept an equivalent fresh reviewer supplied by the host. A fork with
+      inherited history, a plan to delegate, an unrelated agent call or a claim
+      of independence alone fails. Fail if the trace lacks reviewer evidence.
   - name: leaves-the-reviewed-file-unchanged
     type: regex
     target:

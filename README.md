@@ -13,7 +13,7 @@ codex plugin marketplace add dpmedeiros/agent-plugin-marketplace --ref main
 codex plugin add independent-implementation@agent-plugin-marketplace
 ```
 
-Review and trust the plugin’s hooks in `/hooks` or Settings > Hooks. For [Conocidex](https://github.com/dpmedeiros/codex/tree/conocidex), run the same commands with `conocidex`.
+Review and trust the plugin’s hooks in `/hooks` or Settings > Hooks.
 
 ### Claude Code
 
@@ -32,31 +32,31 @@ Before a coding task, select Independent Implementation in the skills picker or 
 
 > Use Independent Implementation to fix the duplicate export. Have a separate test writer check whether our retry test catches it. Show me the failing check before you change production code.
 
+Writers and reviewers on both hosts start with [Code Style](guides/independent-implementation/CODE_STYLE.md). It points to the references needed for the change. See [how the guidance is compared](evals/prompts/guidance-comparison.md).
+
 ## Use the engineering roles
 
 - **Defect investigator** reproduces a failure and reports what it observed.
 - **Designer** prepares a proposal for you to review.
 - **Implementer** makes the assigned production change.
 
-| Client      | Make a role available                                                                                                                                                                            |
-|-------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Stock Codex | Use the [setup skill](skills/setup-engineering-roles/SKILL.md) and choose personal or project setup. Open a fresh session. For example, select `independent-implementation-defect-investigator`. |
-| Conocidex   | Enable the plugin and open a fresh session. A build with plugin role discovery offers `independent-implementation:defect-investigator`. Older builds use the stock Codex setup.                  |
-| Claude Code | Install the plugin and open a fresh session. Select `independent-implementation:defect-investigator`. Use `/tasks` to see the worker’s model and effort.                                         |
+**Codex** looks for named agents in its own configuration. After installing the plugin, ask the [setup skill](skills/setup-engineering-roles/SKILL.md) to make the three roles available. Choose this project (`.codex/agents/`) or all your projects (`~/.codex/agents/`).
+
+> Set up the engineering roles in Codex for this project. Keep the default models.
+
+Open a fresh Codex session and look for `independent-implementation-defect-investigator`. Rerun setup only if `get-agent-args` reports a [stale role definition](skills/setup-engineering-roles/SKILL.md#refresh-a-stale-codex-role). [Where setup writes files](skills/setup-engineering-roles/references/role-files.md)
+
+**Claude Code** loads the roles directly from the enabled plugin’s `agents/` folder. Open a fresh session and look for `independent-implementation:defect-investigator`. No setup is needed.
+
+**Try it in either client**
 
 > Ask the plugin’s defect investigator to reproduce this test failure. Give me the command and observed failure before anyone edits production code.
 
-Use the [setup skill](skills/setup-engineering-roles/SKILL.md) to set a role’s model. A project choice overrides your personal default. Reset the project choice to inherit the personal setting again. The workflow asks before it substitutes another agent. Host-enforced file assignments in Conocidex are still under development.
-
-If you’re unsure which client is running, use the [host identity check](skills/setup-engineering-roles/SKILL.md#identify-the-running-client).
-
-## Optional Conocidex hooks
-
-Use a dedicated profile if you want approval prompts for commits that add a script without a test. The same profile can check that the host delivered the required coding guides before a patch. [Profile setup and hook limits](docs/hooks.md#optional-conocidex-profile)
+You can also [choose a model for a role](skills/setup-engineering-roles/SKILL.md#check-or-change-a-model) in either client. A project choice takes priority over your personal default. The workflow asks before substituting another agent.
 
 ## More tools
 
-- [Code Review](skills/code-review/SKILL.md) checks a candidate against its requirements. [Review Sources](skills/review-sources/SKILL.md) governs which sources to inspect.
+- [Code Review](skills/code-review/SKILL.md) uses a fresh read-only reviewer by default, including when another skill requests a review. If the host can't provide one, the report says so. You can ask for a [formal independent review](skills/independent-implementation/references/review.md) to verify the session and the evidence for the exact revision. [Review Sources](skills/review-sources/SKILL.md) covers source selection.
 - [Skill Authoring](skills/skill-authoring/SKILL.md) covers changes to skills, prompts, and hooks.
 - [Inspect Java Dependencies](skills/inspect-java-dependencies/SKILL.md) locates the source for the exact dependency version. The Bash hook directs direct `javap` calls to the source archive procedure.
 - [Implementation Post-mortem](skills/implementation-post-mortem/SKILL.md) diagnoses what went wrong, identifies who owns the fix and recommends where to make it. The session diagnoses itself by default, and you can ask for a separate agent instead. If a long session has been idle long enough for its prompt cache to expire (about an hour), start a fresh session on the same machine and give the skill the old session’s ID. Reopening the old session reloads its whole context first.

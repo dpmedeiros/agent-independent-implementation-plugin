@@ -5,8 +5,8 @@ The checks read the skill, its references and the manifests as they are on disk.
 - structure: section order, routing items, relative links, frontmatter, matching manifest versions and the files that
   the evaluations load for each role
 - rule homes: a rule stated in one place, one term for it, and a pointer elsewhere instead of a restatement
-- wording: the key terms of some sentences, matched by regular expression, and the exact text of three routing items
-  and of the last sentence of the skill description
+- wording: the key terms of some sentences, matched by regular expression, and the final sentence
+  of the skill description
 
 Rewording those sentences can fail a wording check. The checks say nothing about how an agent behaves; the evaluations
 in evals/ measure that.
@@ -88,20 +88,16 @@ DISPATCH_INVESTIGATOR = r"\b(?:dispatch|delegat|assign|hand|send|route)\w*\b[^.]
 # The assigned investigator's reader is named in the prose of its route, outside the link.
 INVESTIGATOR_READER = r"\binvestigators?\b"
 # Every routing item is a bullet that starts with a bold label ending in a full stop.
-BOLD_LABEL_BULLET = re.compile(r"^- \*\*[^*]+\.\*\* \S")
-# The three routing items the change leaves byte-identical, and the one it replaces, as they are on main.
-UNCHANGED_ROUTES = [
-    "- **Coding.** Follow the [implementation and fix procedure](references/implement-behavior.md). "
-    "Each writer reads the [coding standards](references/implement-behavior.md#coding-standards) before editing. "
-    "Assess [independent acceptance coverage](references/acceptance-testing.md#determine-applicability) "
-    "before production implementation.",
-    "- **Delegated design.** Follow the [design procedure](references/delegate-design.md).",
-    "- **Independent review.** When the project or user requires it, "
-    "[select the reviewer, qualify the runner and verify the verdict](references/review.md).",
-]
-REPLACED_ROUTE = (
-    "- **Delegated defect investigation.** Follow the [investigation procedure](references/investigate-defect.md)."
-)
+BOLD_LABEL_BULLET = re.compile(r"^- \*\*([^*]+)\.\*\* \S")
+ROUTE_TARGETS = {
+    "coding": [
+        (IMPLEMENT_BEHAVIOR, ""),
+        (IMPLEMENT_BEHAVIOR, "coding-standards"),
+        (REFERENCES / "acceptance-testing.md", "determine-applicability"),
+    ],
+    "design": [(REFERENCES / "delegate-design.md", "")],
+    "review": [(ROOT / "skills/code-review/SKILL.md", ""), (REFERENCES / "review.md", "")],
+}
 DIAGNOSING = r"\bdiagnos\w*\b"
 DIAGNOSING_TERMS = {
     "job": r"\bjobs?\b",
@@ -561,6 +557,13 @@ def routing_items():
     return bullets(section_lines(read(SKILL), "Choose the task"))
 
 
+def route_topic(item):
+    label = BOLD_LABEL_BULLET.match(item)
+    if label:
+        words = re.findall(r"\w+", label.group(1).lower())
+        return next((topic for topic in ROUTE_TARGETS if topic in words), None)
+
+
 def skill_anchors(text):
     """The anchors of the links in `text` that point at ../SKILL.md (an empty string for a link without one)."""
     return [target.partition("#")[2] for target in link_targets(text) if target.partition("#")[0] == "../SKILL.md"]
@@ -867,9 +870,8 @@ class RoutingTests(TextAssertions):
 
     def trigger_item(self):
         """The coordinator's routing item, without any sentence that routes the assigned investigator."""
-        others = [item for item in routing_items() if item not in UNCHANGED_ROUTES and not is_investigator_route(item)]
-        self.assertEqual(len(others), 1, "expected exactly one routing item for the coordinator besides the three "
-                                         "unchanged ones and a bullet that only routes the assigned investigator")
+        others = [item for item in routing_items() if not route_topic(item) and not is_investigator_route(item)]
+        self.assertEqual(len(others), 1, "expected one coordinator route for failures of unknown cause")
         return without_route_sentences(others[0])
 
     def test_routing_list_has_four_items_and_at_most_one_more_for_the_assigned_investigator(self):
@@ -878,11 +880,13 @@ class RoutingTests(TextAssertions):
         self.assertLessEqual(len(routes), 1, "expected at most one routing item for the assigned investigator")
         self.assertEqual(len(items) - len(routes), 4)
 
-    def test_the_coding_design_and_review_routing_items_are_unchanged(self):
-        self.assertEqual([item for item in routing_items() if item in UNCHANGED_ROUTES], UNCHANGED_ROUTES)
+    def test_coding_design_and_review_routes_link_their_own_procedures(self):
+        routes = [(topic, relative_links(item, SKILL)) for item in routing_items() if (topic := route_topic(item))]
+        self.assertEqual(routes, list(ROUTE_TARGETS.items()))
 
-    def test_routing_list_no_longer_has_the_item_that_sends_the_coordinator_to_the_investigation_procedure(self):
-        self.assertNotIn(REPLACED_ROUTE, routing_items())
+    def test_only_assigned_investigators_are_routed_directly_to_the_investigation_procedure(self):
+        for item in routing_items():
+            self.assertNotIn(INVESTIGATE_DEFECT, linked_files(without_route_sentences(item), SKILL))
 
     def test_routing_item_for_a_failure_of_unknown_cause_is_a_bold_label_bullet_like_the_other_items(self):
         self.assertRegex(self.trigger_item(), BOLD_LABEL_BULLET)
@@ -1042,7 +1046,10 @@ class ManifestTests(unittest.TestCase):
 
 class PluginLinkTests(unittest.TestCase):
     def test_every_relative_link_in_the_plugin_markdown_resolves_to_a_file_and_heading(self):
-        files = plugin_markdown()
+        guides = ROOT / "guides" / "independent-implementation"
+        files = [*plugin_markdown(), *sorted(guides.rglob("*.md"))]
+        self.assertIn(guides / "CODE_STYLE.md", files)
+        self.assertIn(guides / "code-style" / "testing.md", files)
         links = [target for path in files for target in link_targets(read(path))]
         self.assertIn(SKILL, files)
         self.assertGreater(len(links), 40, "the link scan found too few links to be trusted")

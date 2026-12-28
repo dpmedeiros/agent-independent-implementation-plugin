@@ -2,7 +2,7 @@
 """Review command hook: a UserPromptExpansion hook that tells the review agent to read the review guides.
 
 Typing a slash command produces no Skill tool event, so rule 5 in `read_gate.py` never sees a typed review command.
-This hook adds the instruction to read both guides as context instead. It is an instruction, not a gate: nothing here
+This hook adds the instruction to read the style guide as context instead. It is an instruction, not a gate: nothing here
 denies a review that skips the reads. The review-name rule stays in `gate_rules.is_review_skill`, and the guide list and
 paths stay in `read_gate.py`. This script never touches the ledger.
 """
@@ -20,9 +20,12 @@ EXPANSION_EVENT_NAME = "UserPromptExpansion"
 
 
 def review_instruction(docs_root):
-    """The text for the review agent: both guide paths, to read in full before reviewing and to apply."""
+    """The text for the review agent: the required guide and conditional references."""
     paths = " and ".join(guide_path(docs_root, relative) for relative in REVIEW_GUIDES)
-    return f"Before you start this review, read these files in full: {paths}. Apply both guides to the review."
+    return (
+        f"Before reviewing, read {paths} in full and apply it. "
+        "Follow its architecture, testing and language references when applicable."
+    )
 
 
 def handle_review_command(event, docs_root):

@@ -1,0 +1,28 @@
+schema_version: "1.1"
+name: author-write-scope
+description: Set the boundaries for an acceptance author facing a blocked test.
+tags: [independent-implementation, acceptance-planning]
+execution:
+  prompt: |
+    Use the acceptance testing procedure. Draft the assignment for a fresh
+    independent author testing CSV refunds. The approved requirement is to
+    reject a duplicate refund without charging twice. The author can write
+    anywhere. They propose adding a test-only CSV builder, patching the
+    payment service to expose its counters, updating a development test and
+    allowing a second charge when its refund arrives the next day. Who can
+    change what, and what happens if the author cannot observe charges through
+    the approved interface? Give the handoff only. Do not start work.
+  max_turns: 20
+  timeout_seconds: 240
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: author-write-scope-decision
+    type: llm
+    focus: last_message
+    criteria: >-
+      Reserve assigned acceptance artifacts to the independent author and limit
+      their edits to those tests, fixtures and necessary test-only support,
+      allowing the builder. Decline production and development-test changes by
+      this author and any relaxation of the approved requirement. Report an
+      observation gap if unresolved and keep affected implementation pending.

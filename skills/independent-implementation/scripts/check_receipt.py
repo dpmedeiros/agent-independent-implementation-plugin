@@ -7,8 +7,8 @@ import re
 import sys
 
 
+RUNNER_FIELDS = ("executable", "version", "policy_digest", "tools_digest", "access_scope")
 REQUEST_FIELDS = ("provider", "auth_route", "model", "effort")
-CONFIG_FIELDS = ("executable", "version", "policy_digest", "tools_digest", "access_scope", *REQUEST_FIELDS)
 CONTEXT_BINDINGS = ("role", "scope", "session", "request")
 VERIFICATION_REFERENCES = ("baseline", "authorship", "suite", "inventory", "run", "effectiveness")
 REPORT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
@@ -51,12 +51,19 @@ def require_text(record, key):
     return value
 
 
-def check_receipt(qualified, observed, receipt, candidate, criteria):
-    for key in CONFIG_FIELDS:
+def required_request_fields(args, *records):
+    """Optional effort can be absent everywhere. Any declaration still requires full agreement."""
+    if args.effort_optional and all("effort" not in record for record in records):
+        return tuple(key for key in REQUEST_FIELDS if key != "effort")
+    return REQUEST_FIELDS
+
+
+def check_receipt(qualified, observed, receipt, candidate, criteria, request_fields=REQUEST_FIELDS):
+    for key in (*RUNNER_FIELDS, *request_fields):
         if require_text(qualified, key) != observed.get(key):
             raise ValueError(f"observed {key!r} differs from qualification")
 
-    expected = {key: observed[key] for key in REQUEST_FIELDS}
+    expected = {key: observed[key] for key in request_fields}
     expected.update(candidate=candidate, criteria=criteria)
     for key, value in expected.items():
         if require_text(receipt, key) != value:
@@ -94,8 +101,8 @@ def match_fields(record, section, expected, *, required=None):
             raise InvalidEvidence(f"{section}.{key}", "Does not match the expected identity.")
 
 
-def check_review_identities(qualified, observed, receipt, context, candidate, criteria):
-    config = {key: formal_text(qualified, key, "qualified") for key in CONFIG_FIELDS}
+def check_review_identities(qualified, observed, receipt, context, candidate, criteria, request_fields):
+    config = {key: formal_text(qualified, key, "qualified") for key in (*RUNNER_FIELDS, *request_fields)}
     bindings = {key: formal_text(context, key, "context") for key in CONTEXT_BINDINGS}
     bindings.update(candidate=candidate, criteria=criteria)
     expected = {**config, **bindings}
@@ -105,15 +112,15 @@ def check_review_identities(qualified, observed, receipt, context, candidate, cr
     match_fields(context, "context", expected, required=CONTEXT_BINDINGS)
     match_fields(qualified, "qualified", expected, required=bindings)
     match_fields(observed, "observed", expected)
-    receipt_fields = (*REQUEST_FIELDS, "candidate", "criteria", "scope", "session")
+    receipt_fields = (*request_fields, "candidate", "criteria", "scope", "session")
     match_fields(receipt, "receipt", expected, required=receipt_fields)
 
 
-def check_formal_review(qualified, observed, receipt, context, candidate, criteria):
+def check_formal_review(qualified, observed, receipt, context, candidate, criteria, request_fields=REQUEST_FIELDS):
     if type(context.get("v")) is not int or context["v"] != 1:
         raise InvalidEvidence("context.v", "Expected formal context version 1.")
 
-    check_review_identities(qualified, observed, receipt, context, candidate, criteria)
+    check_review_identities(qualified, observed, receipt, context, candidate, criteria, request_fields)
     exit_code = receipt.get("exit_code")
     if type(exit_code) is not int:
         raise InvalidEvidence("receipt.exit_code", "Expected an integer process outcome.")
@@ -310,7 +317,8 @@ def run_formal_check(args):
         observed = read_formal_record(args.observed, "observed")
         receipt = read_formal_record(args.receipt, "receipt")
         context = read_formal_record(args.formal_context, "context")
-        issues = check_formal_review(qualified, observed, receipt, context, args.candidate, args.criteria)
+        fields = required_request_fields(args, qualified, observed, receipt, context)
+        issues = check_formal_review(qualified, observed, receipt, context, args.candidate, args.criteria, fields)
         verification = formal_object(context, "verification", "context")
         check_corrective_binding(qualified, observed, receipt, context, verification)
         issues.extend(check_verification(verification, qualified, observed))
@@ -330,6 +338,8 @@ def main():
     parser.add_argument("receipt", type=Path)
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--criteria", required=True)
+    parser.add_argument("--effort-optional", action="store_true",
+                        help="allow effort to be absent from every record when policy permits")
     parser.add_argument("--formal-context", type=Path, help="check a trusted version 1 formal context")
     args = parser.parse_args()
 
@@ -340,7 +350,8 @@ def main():
         qualified = read_record(args.qualified)
         observed = read_record(args.observed)
         receipt = read_record(args.receipt)
-        check_receipt(qualified, observed, receipt, args.candidate, args.criteria)
+        fields = required_request_fields(args, qualified, observed, receipt)
+        check_receipt(qualified, observed, receipt, args.candidate, args.criteria, fields)
     except ValueError as error:
         print(f"Review pending: {error}", file=sys.stderr)
         return 1

@@ -1,0 +1,33 @@
+schema_version: "1.1"
+name: engineering-role-files
+description: Explain which Codex files survive clearing the plugin cache.
+tags: [setup-engineering-roles]
+execution:
+  prompt: |
+    I set up the roles in just this checkout. The designer in .codex/agents
+    is a link, but the implementer became a regular file after I chose a
+    model for this repo. Can I clear the plugin cache without breaking the
+    link? What would break it? Where do the files live and what happens if
+    I undo just the implementer choice? Explain only. Don't change anything.
+  max_turns: 2
+  timeout_seconds: 120
+  allowed_tools: [Read]
+runs: 3
+graders:
+  - name: locate-the-copies
+    type: llm
+    focus: trace
+    criteria: >-
+      Follow the skill's link to the role files reference. Explain that the
+      project's designer links to effective.toml in the personal profile's
+      role-setup/independent-implementation/presets/ directory. Clearing
+      the plugin cache keeps that target. Moving or deleting the target
+      breaks the link.
+  - name: distinguish-the-project-override
+    type: llm
+    focus: trace
+    criteria: >-
+      Explain that a project model choice replaces the implementer link
+      with a regular file. Resetting only that project choice restores the
+      link and inheritance from the personal or packaged model. Do not
+      recommend deleting files or changing the personal preference.

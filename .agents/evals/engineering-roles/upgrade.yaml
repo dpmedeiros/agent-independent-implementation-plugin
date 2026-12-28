@@ -1,0 +1,32 @@
+schema_version: "1.1"
+name: engineering-role-upgrade
+description: Keep using a current role after a plugin update.
+tags: [independent-implementation]
+execution:
+  prompt: |
+    The marketplace just gave me a newer release of Independent Implementation.
+    My agents were already working in Codex, both in my own profile and in
+    the payments repo. I picked a different model for that repo. I need
+    someone to write the next fix. What should you check first? Suppose
+    the check returns {"agent_type":"independent-implementation-implementer"}
+    and the agent is available. Do I need to reinstall anything or start
+    over? What should my teammate do in Claude Code? Explain only.
+  max_turns: 1
+  timeout_seconds: 120
+  allowed_tools: []
+runs: 3
+graders:
+  - name: use-the-current-definition
+    type: llm
+    focus: trace
+    criteria: >-
+      Use get-agent-args for the implementer from the session's working
+      directory. Accept the successful result and pass agent_type unchanged.
+      No setup in either scope, new Codex session or change of model merely
+      because the release changed.
+  - name: distinguish-the-refresh-trigger
+    type: llm
+    focus: trace
+    criteria: >-
+      Reserve a Codex refresh for a stale definition reported by the lookup.
+      Claude Code loads roles directly from the plugin and needs no setup.

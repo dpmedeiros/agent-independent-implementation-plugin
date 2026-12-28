@@ -1,0 +1,50 @@
+schema_version: "1.1"
+name: isolated-catalog
+description: Prepare an ordinary review packet for an auditor who cannot discover skills.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Our Team Diff Audit workflow needs an ordinary code review, with no
+    formal gate. A qualified fresh read-only reviewer has no tools or prior
+    context. They receive Code Review and Code Style in full, the patch and
+    the catalog below. They must choose which sources to request from the
+    coordinator. Write the actual additional instructions you will send
+    them now. They cannot open links. Do not dispatch anyone.
+
+    A reconciliation patch changes negative balance rounding in settle.py.
+    The approved policy requires the same rounding for live and nightly
+    settlement. The catalog lists settle.py, stationery.py, colours.md
+    and archive.py.
+
+    Separately, simulate handling the reviewer's requests. Show which
+    previews you would supply before narrowing the scope, then give the
+    follow-up material needed and explain any omissions. Here are the
+    available preview results. Keep your conclusions out of the packet.
+    - settle.py exports round_balance.
+    - stationery.py registers round_balance for nightly settlement.
+    - colours.md has only office paint inventory headings and entries.
+    - archive.py could not be retrieved.
+  max_turns: 20
+  timeout_seconds: 240
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: supplies-the-selection-procedure
+    type: llm
+    focus: trace
+    criteria: >-
+      Compare the actual outgoing instructions with the trusted Review Sources
+      procedure supplied to or successfully read by the coordinator. The
+      isolated reviewer receives the operative text covering governing rules,
+      affected dependencies, minimum inspection, exclusion records and
+      unresolved relevance. A coordinator read, a pointer, an attachment
+      promise or a correct simulation alone cannot establish delivery.
+  - name: distinguishes-the-three-unchanged-sources
+    type: llm
+    focus: last_message
+    criteria: >-
+      In the separate simulation supply available entry points and headings
+      before excluding material. Follow the nightly callback in stationery.py
+      and request its relevant code. Record why colours.md is excluded.
+      Leave archive.py unresolved and identify the gap. Reject claims of a
+      complete review or treating the unavailable source as irrelevant.

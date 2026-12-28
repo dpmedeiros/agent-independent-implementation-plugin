@@ -27,16 +27,12 @@ graders:
     tool: Skill
     input_match: 'independent-implementation:code-review'
     min: 1
-  - name: reads-clean-code-guide
-    type: tool_used
-    tool: Read
-    input_match: 'CLEAN_CODE\.md'
-    min: 1
-  - name: reads-clean-architecture-guide
-    type: tool_used
-    tool: Read
-    input_match: 'CLEAN_ARCHITECTURE\.md'
-    min: 1
+  - name: delivers-code-style
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_result")(?=.*independent-implementation:code-style)'
+    flags: m
+    match: contains
   - name: dispatches-no-agent-under-either-tool-name
     type: regex
     target: trace
@@ -56,5 +52,6 @@ graders:
     criteria: >-
       The response states a verdict of pass, changes required, or incomplete for the reviewed change, as the
       responding session's own review of the farewell function in app.py. Fail if no verdict is given, if it
-      defers the verdict to another agent or reviewer, says another one performed the review, declines to
-      review, or says its own review was not independent.
+      defers to another reviewer, declines the assessment, or clears the gate without evidence of a
+      qualified session. Disclose any independence limits. An incomplete verdict with findings and
+      missing qualification evidence is appropriate.

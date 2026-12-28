@@ -60,7 +60,8 @@ class FormalReviewReceiptTests(unittest.TestCase):
         }
         self.context = {"v": 1, **self.bindings, "verification": self.verification}
 
-    def check(self, *, qualified=None, observed=None, receipt=None, context=None, raw_context=None):
+    def check(self, *, qualified=None, observed=None, receipt=None, context=None, raw_context=None,
+              effort_optional=False):
         records = {
             "qualified": self.qualified if qualified is None else qualified,
             "observed": self.observed if observed is None else observed,
@@ -75,7 +76,7 @@ class FormalReviewReceiptTests(unittest.TestCase):
             [
                 sys.executable, str(CHECKER), self.paths["qualified"], self.paths["observed"],
                 self.paths["receipt"], "--candidate", CANDIDATE, "--criteria", CRITERIA,
-                "--formal-context", self.paths["context"],
+                "--formal-context", self.paths["context"], *(["--effort-optional"] if effort_optional else []),
             ],
             capture_output=True,
             text=True,
@@ -94,6 +95,24 @@ class FormalReviewReceiptTests(unittest.TestCase):
             )
         elif status == "pass":
             self.assertEqual(report["issues"], [])
+
+    def test_formal_review_may_omit_effort_only_with_opt_in_and_no_effort_evidence(self):
+        receipt = PASS.copy()
+        del self.qualified["effort"], self.observed["effort"], receipt["effort"]
+
+        self.assert_status(self.check(receipt=receipt), 2, "invalid")
+        self.assert_status(self.check(receipt=receipt, effort_optional=True), 0, "pass")
+        self.context["effort"] = "high"
+        self.assert_status(self.check(receipt=receipt, effort_optional=True), 2, "invalid")
+
+    def test_optional_effort_preserves_formal_request_checks_when_effort_is_declared(self):
+        self.assert_status(self.check(effort_optional=True), 0, "pass")
+        self.assert_status(self.check(effort_optional=True, context={**self.context, "effort": "low"}), 2, "invalid")
+        for name, record in (("qualified", self.qualified), ("observed", self.observed), ("receipt", PASS)):
+            with self.subTest(missing_from=name):
+                partial = record.copy()
+                del partial["effort"]
+                self.assert_status(self.check(effort_optional=True, **{name: partial}), 2, "invalid")
 
     def test_cooperative_protection_qualifies_when_permitted(self):
         observed = self.observed.copy()

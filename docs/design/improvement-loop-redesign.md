@@ -169,7 +169,7 @@ Paid model calls (`claude plugin eval`, `python3 -m evals.prompts --runtime`) ne
   transcripts are synthetic.
 - **Version bump.** Every package change bumps `version` in both `plugin.json` and `.claude-plugin/plugin.json`,
   chosen from the remote default branch as
-  [Plugin versions](../../guides/independent-implementation/SKILL_AUTHORING.md#plugin-versions) says.
+  [Plugin versions](../../guides/independent-implementation/references/packaging.md#plugin-versions) says.
 - **Marketplace pin.** After a release merges, the marketplace that publishes this plugin gets its entry moved to
   the exact merged commit. Verify the version in both manifests and read the published pin back.
 - **Companion PR.** Repositories that pin this plugin (for example as a git submodule) get a companion pull request
@@ -323,7 +323,7 @@ These are interpretations, settled here. Each is a place a reader could reasonab
 
 ### 2.4 Out of scope
 
-- Codex, Conocidex and native Windows (D17).
+- Codex and native Windows (D17).
 - Desktop or OS notifications (D3). The mod never calls `$.ui.notify`.
 - Mobile, web and IDE surfaces. The mod may draw there, but nothing is tested or promised.
 - Pull requests and merges on hosts other than GitHub. From

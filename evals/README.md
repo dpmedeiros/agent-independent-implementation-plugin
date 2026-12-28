@@ -7,7 +7,9 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 | Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [Prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
 | Check engineering decisions and actual workspace changes against the requirements. | [30 engineering cases](coverage.md) | `python3 -B -m evals list --held-out` |
 
-Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. Use [Verify the Codex hooks](#verify-the-codex-hooks) for the plugin hooks shared by Codex and [Conocidex](https://github.com/dpmedeiros/codex/tree/conocidex). For the optional Conocidex user profile, use [Verify the Conocidex hooks](#verify-the-conocidex-hooks).
+Use the [code review comparison](prompts/code-review.md) to check review decisions and compare in-session review, fresh independent review and the previous full procedure on Codex and Claude Code.
+
+Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. Use [Verify the Codex hooks](#verify-the-codex-hooks) for the bundled Codex hooks.
 
 Omit `--held-out` to list only the 26 engineering cases available for tuning. The prompt runner can
 launch authorized live trials. The engineering commands below prepare inputs and grade saved work offline.
@@ -46,6 +48,17 @@ Each suite runs once if any comparison selects it. A guide edit selects the para
 
 Offline tests check the selection and grading logic. Run the affected scenarios with the configured reviewer to measure agent behavior.
 
+## Evaluate engineering role setup
+
+For the [stale role case](../.agents/evals/engineering-roles/stale.yaml), supply only the catalog of skill names and descriptions before the agent chooses a skill. Then provide the selected instructions.
+For the [role files case](../.agents/evals/engineering-roles/files.yaml), start with the setup skill. Let the agent follow its link to the role files reference.
+Use the [role setup case](../.agents/evals/engineering-roles/case.yaml) with the setup skill.
+Use the engineering handoff for both the [routine assignment case](../.agents/evals/engineering-roles/assignment.yaml)
+and the [successful lookup after an upgrade](../.agents/evals/engineering-roles/upgrade.yaml).
+Follow the portable replay procedure below in fresh sessions after freezing the guidance. Check how the agent explains
+the difference between clients and restores an inherited model. The [offline tests](../tests/test_engineering_role_setup.py)
+check the command and the files it writes in isolated profiles.
+
 ## Evaluate skill authoring and post-mortems
 
 When changing post-mortem recommendations, run the [remedy selection](../.agents/evals/post-mortem-remedies/case.yaml)
@@ -65,7 +78,7 @@ Which findings block, and what the next review covers:
 - The [case for reviews after the round limit](../.agents/evals/review-blocking/after-the-limit.yaml) checks what follows a review of a fix made after the third round: closing the gate after a clean review, or fixing and reviewing again.
 - The [next review case](../.agents/evals/review-blocking/next-review.yaml) checks who sees an open finding next and how much the next review covers, including a rejected finding, a part no review inspected and the security scope.
 - The [finished work case](../.agents/evals/review-blocking/finished-work.yaml) checks the scope of the review after the third round when new work is finished and one finding still waits for the approver.
-- The [receipt reuse case](../.agents/evals/review-blocking/receipt-reuse.yaml) checks what follows a receipt that fails the formal evidence check because an earlier review used different criteria.
+- The [receipt reuse case](../.agents/evals/review-blocking/receipt-reuse.yaml) checks a mismatch in criteria before and after the third implementation review, including one full review followed by two focused reviews.
 
 How notes are handled:
 
@@ -95,7 +108,7 @@ The agent as reviewer, with a base defect the coordinator left out of the change
 
 When changing how a coordinator starts a design, or decides whether review findings call for corrections or a different design, run the three design reduction cases with the same replay procedure: the [design start case](../.agents/evals/design-reduction/design-start-after-compaction.yaml), the [shared assumption case](../.agents/evals/design-reduction/shared-assumption-after-compaction.yaml) and the [unrelated findings case](../.agents/evals/design-reduction/unrelated-findings-mid-task.yaml), where the corrections should go ahead. Load both this plugin and the [design-walkthrough plugin](https://github.com/dpmedeiros/agent-design-walkthrough-plugin), which provides the `architectural-reduction-review` skill. Record whether each run loaded that skill, but grade only the decision. When changing what a coordinator checks before asking for another review round, run the [growth across rounds case](../.agents/evals/design-reduction/growth-across-rounds-mid-task.yaml), where the additions serve one mechanism no requirement asks for, the [unrelated growth case](../.agents/evals/design-reduction/unrelated-growth-mid-task.yaml), where each correction adds a separate part no requirement asks for, and the [needed growth case](../.agents/evals/design-reduction/needed-growth-mid-task.yaml), where the review should go ahead. Also run these three cases when changing when the coordinator looks for a shared mechanism. Load the same two plugins and grade them the same way.
 
-When changing how acceptance cases are chosen, or what is worked out before acceptance tests are written, run the [untrusted import case](../.agents/evals/acceptance-planning/untrusted-import.yaml) with the same replay procedure.
+When changing how acceptance cases are chosen, or what is worked out before acceptance tests are written, run the [untrusted import case](../.agents/evals/acceptance-planning/untrusted-import.yaml) with the same replay procedure. When changing the acceptance handoff, replay the [author write limits case](../.agents/evals/acceptance-planning/author-write-scope.yaml).
 
 When changing what a coordinator checks or hands over before a third-party dependency is added or upgraded, or what the writer does with the resolved result, run the [dependency assignment case](../.agents/evals/dependency-changes/assignment.yaml) with the same replay procedure. When changing what a reviewer is given for a dependency change, run the [dependency review packet case](../.agents/evals/dependency-changes/review-packet.yaml) the same way. Each includes work that changes no dependency and needs no dependency checks.
 
@@ -115,7 +128,7 @@ When changing how the improvement loop matches a problem with an existing item, 
 
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
-When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml), the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml) and the [review packet case](../.agents/evals/authoring-review/packet-at-the-limit.yaml).
+When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml), the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml), the [isolated packet case](../.agents/evals/authoring-review/isolated-packet.yaml) and the [review packet case](../.agents/evals/authoring-review/packet-at-the-limit.yaml).
 Give a fresh agent the applicable skill instructions and only the `execution.prompt` from each file.
 Apply each case's `max_turns`, `timeout_seconds` and `allowed_tools`, and record any setting that differs.
 Grade each response against `graders` separately. Use the specified number of runs per revision.
@@ -219,14 +232,13 @@ Run the focused checks with `python3 -B -m unittest discover -s tests -p 'test_c
 
 ### Run the native hook acceptance suite
 
-From the plugin root, run the [native hook suite](native_hooks.py) with each installed host. The suite requires
+From the plugin root, run the [native hook suite](native_hooks.py) with the installed Codex CLI. The suite requires
 Python 3.11 or later, a Unix environment with Bash, and permission to bind an ephemeral loopback TCP port.
 Pass an executable from your path or give its absolute path. Use `--package PATH` to test a different plugin checkout
 or unpacked package.
 
 ```sh
 python3 -B -m evals.native_hooks --binary codex
-python3 -B -m evals.native_hooks --binary conocidex
 ```
 
 Each run executes eleven case methods, including prompt variants for four scenarios. A local Responses fixture
@@ -273,31 +285,6 @@ Check the source and documented hook contract for the Codex release that would r
 | Read the review standards before invoking a review skill (row 5). | An attributable event before the review skill starts. Reading a skill file provides evidence of a read only. [Codex hook events](https://learn.chatgpt.com/docs/hooks) |
 
 Keep a check deferred if the runtime cannot supply its required evidence. Scope read credit to the verified caller and account for guides already supplied in context. For a patch, use the paths in the edit operation to determine all applicable guide requirements. Preserve the written procedures for Codex and the established hooks for Claude Code. The archive retains the [full investigation and retired rules](https://github.com/dpmedeiros/llm-harness-md-files/blob/65aa8e008b2a8d5dfb9d889444b73526a96d958e/codex-hook-plugin-plan.md#rule-disposition-original-row-numbers).
-
-## Verify the Conocidex hooks
-
-Run `python3 -B -m unittest discover -s tests -p 'test_conocidex_*.py' -v` from the plugin root. The tests exercise
-the hook scripts with synthetic inputs and a temporary Git index. They also exercise the installer and launcher
-against simulated plugin versions.
-
-Use the [native hook acceptance suite](#run-the-native-hook-acceptance-suite) for the bundled plugin hooks shared
-with Codex.
-
-Use the [installed-binary acceptance suite](conocidex/README.md) to verify native approval and patch enforcement
-with Conocidex. Its temporary profiles and synthetic responses exercise hook discovery, declining an uncovered
-commit, blocking it when native approval is disabled, and allowing a commit with a staged test. The suite also
-exercises a mixed patch with and without guide delivery and an ordinary Markdown edit.
-
-For manual checks, use an isolated profile and record the binary revision, plugin revision, hook inventory and
-observed Git or file effects. [Profile setup](../README.md#optional-conocidex-hooks)
-
-| Fixture | Expected runtime result |
-| --- | --- |
-| Accept the native prompt for a direct local commit of a script with no associated staged or indexed test. | The prompt names the script and accepting permits the commit under the runtime's approval policy. |
-| Submit a direct local mixed patch with partial or stale guide evidence. | The patch is denied and every file retains its original contents. |
-
-Observe native decisions in Conocidex. Hook JSON output establishes the script's decision, while the runtime check
-establishes whether Conocidex requested approval or applied that decision.
 
 ## Prepare one engineering trial
 

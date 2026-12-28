@@ -1,30 +1,78 @@
 ---
 name: setup-engineering-roles
-description: Use when you need to identify the running Conocidex host, register the plugin's engineering roles on stock Codex, or inspect, change, or reset the personal or project model for its designer, implementer, or defect investigator in Codex, Conocidex, or Claude Code.
+description: Use for initial setup of the designer, implementer and defect investigator in Codex, or when get-agent-args reports a stale Codex role definition. Also use to check, change or reset a role’s model in Codex or Claude Code.
 ---
 
 # Set up engineering roles
 
-Use the installed skill's [setup command](scripts/setup_roles.py) with Python 3.11 or later. Configuration writes require a POSIX system with file locking and symbolic links, such as Linux or macOS. Run it from the target project, using its absolute script path. For a non-Git project or a different project root, pass `--project /path/to/project`. The output identifies that profile and its saved choice. If the session starts below a non-Git project and Codex cannot discover the root, open the session at the reported root to use its settings.
+Independent Implementation uses three agents. The **designer** proposes a change, the **implementer** writes production code and the **defect investigator** reproduces a failure.
 
-## Identify the running client
+**Codex** discovers skills in the plugin and looks for named agents in its own configuration directories. Run setup after installation to make all three agents available. Setup keeps its own copies of the role definitions, so clearing the plugin cache leaves them intact. After a plugin upgrade, keep using the installed roles unless the [role lookup reports a stale definition](#refresh-a-stale-codex-role).
 
-If the host offers the native `conocidex_runtime_identity` tool, call it. Use the reported product name and version. Report the source revision if the tool supplies one.
+**Claude Code** reads the agents directly from the enabled plugin. Open a fresh session after installing or upgrading it. You only need this skill to [check, change or reset a model](#check-or-change-a-model).
 
-If the host cannot identify itself and the user hasn’t named the client, ask which client to configure. Check whether the plugin’s scoped roles are available before choosing the setup path.
+If the roles are ready and you’re assigning work, skip setup and [select the configured role](../independent-implementation/references/engineering-roles.md#select-the-configured-role).
 
-## Configure a role
+## Before running a command
 
-Use `show` first to inspect the personal and project choices and the expected model. Set only the requested role at the requested scope. If either the model or scope is undecided, ask. For example, from this skill's directory with the target project supplied explicitly:
+Run the installed [setup script](scripts/setup_roles.py) from the target project with Python 3.11 or later. In the examples, `$script` is its absolute path. Writes require POSIX file locking and symbolic links.
+
+For setup or model changes, use `--scope project` for this checkout or `--scope personal` for all projects using this profile. Ask the user if a required choice is unclear. For a different project root, see [how the script finds the project](references/role-files.md#which-project-gets-the-settings).
+
+## Set up Codex
+
+> Set up the engineering roles in Codex for this project. Keep the default models.
+
+For project roles to appear, Codex must trust the project and load its settings. Let the user decide whether to trust it.
 
 ```sh
-python3 -B scripts/setup_roles.py show --client claude --project "$project" --role implementer
-python3 -B scripts/setup_roles.py set --client claude --project "$project" --scope project --role implementer --model sonnet
-python3 -B scripts/setup_roles.py reset --client claude --project "$project" --scope project --role implementer
+python3 -B "$script" setup --client codex --scope project
 ```
 
-- **Stock Codex** (`--client codex`). Run `setup --client codex --scope personal` to register all three aliases, or choose `project` for just this checkout. Start a fresh stock Codex session after `setup`, `set`, or `reset` before dispatching the role. The model on disk remains an expectation until the host reports the running child’s model. Rerun setup from the updated package for each installed scope after a plugin upgrade. Setup uses machine-local links under `agents/` and a separate cached copy of each distinct packaged preset under the personal profile's `role-setup/`. Changing a personal model updates each cached copy while preserving its instructions, effort and registered release. A reset with no saved override leaves the registration as it was. A project override gets its own definition. Resetting it restores inheritance. Keep generated links local to the installation. An occupied name or locally edited generated file needs the owner's decision.
-- **[Conocidex](https://github.com/dpmedeiros/codex/tree/conocidex) with native plugin roles** (`--client conocidex`). Enable the plugin and start a fresh session. The fork reads each plugin-scoped model preference from `plugin-role-models/independent-implementation/<role>.toml` under the active profile or trusted project's `.codex/`. Confirm the scoped role appears in this host's catalog before using it.
-- **Claude Code** (`--client claude`). Enable the plugin. Save a supported Agent model alias (`sonnet`, `opus`, `haiku` or `fable`) for a scoped dispatch. A reset allows the lower scope or packaged model to apply. Follow the project's model and billing authorization. [Claude model selection](https://code.claude.com/docs/en/sub-agents#choose-a-model)
+Report the [role and preset directories](references/role-files.md) printed by setup. Keep generated links out of Git. For [broken links or file conflicts](references/role-files.md#what-can-break-a-link), ask the owner before moving anything.
 
-Report the expected role, model and source from the command output. Codex project choices require a trusted, loaded configuration layer. For stock Codex, run dispatch from the session’s working directory so the check includes nested configuration. If trust comes from managed settings or the host uses custom discovery settings, verify the active configuration layers with the host before dispatch. If the command holds dispatch because it cannot establish which registration is active, keep the assignment pending. Leave trust decisions to the user. Use the [engineering handoff](../independent-implementation/references/engineering-roles.md#select-the-configured-role) to dispatch the assignment and verify the actual role and model.
+Ask the user to open a fresh Codex session. Verify that all three names appear in the available agents.
+
+- `independent-implementation-designer`
+- `independent-implementation-implementer`
+- `independent-implementation-defect-investigator`
+
+## Refresh a stale Codex role
+
+> The lookup says this project’s implementer is out of date. Refresh it and keep my model choices.
+
+Rerun setup only when [`get-agent-args`](../independent-implementation/references/engineering-roles.md#select-the-configured-role) reports `Stale Codex role definition`. The lookup compares the requested role with the current plugin and saved model. Skip the refresh if the lookup succeeds or only asks about project trust.
+
+Pause the assignment. Repeat [setup](#set-up-codex) from the current plugin for the scope and location in the error. Setup refreshes all three roles in that scope and preserves saved model choices.
+
+A project refresh also stores [copies in your personal preset directory](references/role-files.md#where-do-the-codex-links-point). It leaves your personal role links in place. In a fresh Codex session, repeat the lookup before assigning the role.
+
+## Check or change a model
+
+A project choice takes priority over your personal choice. If neither exists, the role uses the model bundled with the plugin.
+
+> Which model will the Claude Code implementer use in this project, and why?
+
+Run `show` first. Set `--client` to `codex` or `claude`. Choose `designer`, `implementer` or `defect-investigator` for `--role`, or omit it to check all three.
+
+```sh
+python3 -B "$script" show --client claude --role implementer
+```
+
+Report the role, expected model and source. Change only the requested role and scope. Follow the project’s model and billing rules.
+
+For Claude Code, choose a [model alias](https://code.claude.com/docs/en/sub-agents#choose-a-model) (`sonnet`, `opus`, `haiku` or `fable`). The script saves your choice separately from the `model:` default in the [role definition](../../agents/implementer.md).
+
+> Use Sonnet for the Claude Code implementer in this project.
+
+```sh
+python3 -B "$script" set --client claude --scope project --role implementer --model sonnet
+```
+
+> Use my usual model again for the Claude Code implementer. Remove only this project’s override.
+
+```sh
+python3 -B "$script" reset --client claude --scope project --role implementer
+```
+
+Reset removes only the selected preference. After `set` or `reset`, report which model now applies and why. For Codex, ask the user to start a fresh session after either change. When the agent starts, [verify the running model](../independent-implementation/references/engineering-roles.md#select-the-configured-role).
