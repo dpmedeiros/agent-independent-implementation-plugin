@@ -4,7 +4,7 @@ Use the [Codex](review-runner-codex.md) or [Claude Code](review-runner-claude.md
 
 1. Verify the [runner controls](review-runner.md#before-sharing-the-candidate) and provider checks using candidate-free startup evidence. When a probe is required and authorized, run the same command with only `Reply only with PREFLIGHT_OK.` on stdin. Require a successful exit, that answer and the required runtime observations.
 2. Stop on any failed control or missing required evidence. Use the same executable, directory, environment, settings and routes for the review. Requalify changes before sending data.
-3. Supply the complete review bundle on stdin in a fresh session. Check its own diagnostics, [compare observations](#compare-recorded-observations) and [verify the verdict](review.md#check-the-receipt-and-close-the-gate).
+3. Complete the [round reservation](review-counter.md) before invoking the fresh session with the complete review bundle on stdin. Bind its diagnostics to that request, [compare observations](#compare-recorded-observations) and [verify the verdict](review.md#check-the-receipt-and-close-the-gate). Reconcile the start and finish from trusted runner events if the invocation ends before you can record them.
 
 ## Compare recorded observations
 

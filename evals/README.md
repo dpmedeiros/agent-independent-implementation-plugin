@@ -10,6 +10,7 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 Use the [code review comparison](prompts/code-review.md) to check review decisions and compare in-session review, fresh independent review and the previous full procedure on Codex and Claude Code.
 
 Use the [review procedure scenarios](prompts/review-procedures.md) to check how reviewers challenge a design, decide when a separate security review is needed and handle missing evidence or a round limit.
+Run the [counter replay](prompts/review-procedures.md#counter-replay) to verify reservation, recovery and stopping decisions against actual counter output across sessions.
 
 Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. Use [Verify the Codex hooks](#verify-the-codex-hooks) for the bundled Codex hooks.
 

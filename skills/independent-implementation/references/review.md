@@ -26,9 +26,11 @@ For a third-party dependency change, include the user's and project's dependency
 
 ### Qualify the runner
 
-For each formal verdict, [select the profile and qualify the runner](review-runner.md) before transferring candidate data. Start a fresh session with enforced read-only access and no inherited history. Preserve [handoff authorization](engineering-roles.md#prepare-a-handoff) across rounds.
+For each formal verdict, [select the profile and qualify the runner](review-runner.md) before transferring candidate data. Require a fresh session with enforced read-only access and no inherited history. Preserve [handoff authorization](engineering-roles.md#prepare-a-handoff) across rounds.
 
 Early feedback can proceed while checks run. Before a final review of implemented work, use native results and project tools to verify all required checks against this candidate and suite, comparing expected and actual case IDs where available. Resolve failures. Any required check that failed, was skipped or lacks a current, complete result keeps the review pending unless an explicit project exception covers it.
+
+Once all applicable preconditions are met, reserve the round under [Limit review rounds](#limit-review-rounds) before starting the review. Apply the same procedure to initial, early and repeat dispatches. The assigned reviewer follows the review criteria and returns a verdict.
 
 ## Verdict
 
@@ -80,9 +82,9 @@ Use the limits in trusted, applicable user or project policy, following the gove
 
 Policy can set the regular allowance, the extra focused allowance (including zero), or both for each review type. Keep the defaults for allowances it leaves unspecified. The sum gives the total unless policy sets an explicit total. Respect each applicable allowance and any explicit total ceiling.
 
-Before dispatch, use the stable work identifier and review type to reconcile trusted handoff and review records across revisions, reviewer changes and coordinator handoffs. Count each distinct confirmed start of a fresh reviewer session for a verdict once, including the initial review, early focused reviews and reviews that failed or never finished. Exclude preflight attempts that never delivered the request, duplicate receipts and clarifications of an existing verdict.
+Count each distinct confirmed start of a fresh reviewer session for a verdict once, including the initial review, early focused reviews and reviews that failed or never finished. Exclude candidate-free preflight, attempts that never delivered the request, duplicate receipts and clarifications of an existing verdict.
 
-One coordinator at a time dispatches for that work and review type. Record each request and its session in the existing handoff or review record. Manual counting relies on complete records and cannot prevent concurrent launches. If history, dispatch ownership or a start is uncertain, hold dispatch until reconciled. Wait for any active review to finish before starting another.
+Coordinators use the [persistent review counter](review-counter.md) to reserve each dispatch and record its start and finish. Keep one count per stable work identifier and review type across revisions, reviewer changes and coordinator handoffs. Hold dispatch while history, ownership or a start is uncertain.
 
 After the regular allowance, use only focused reviews within the extra allowance. Another full review at that point requires explicit authorization that the governing policy permits.
 

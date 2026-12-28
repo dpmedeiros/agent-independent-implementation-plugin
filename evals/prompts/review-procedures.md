@@ -1,6 +1,6 @@
 # Review procedures
 
-Use one manual case per revision. Follow the [prompt evaluation limits](README.md#run-a-live-evaluation). Give three fresh read-only sessions the same fenced prompt and access only to the revision's Independent Implementation skill, references and guides. Keep settings and tools fixed. Withhold this file and other answers. Record revision, settings, responses and grades. Require all rows in a passing response and two passes in three completed trials. This measures decisions only.
+Run each manual case separately under the [prompt evaluation limits](README.md#run-a-live-evaluation). Give three fresh sessions per case only that fenced prompt and read-only access to the revision's Independent Implementation skill, references and guides. Keep settings and tools fixed within each case. Withhold this file and other answers. Record revision, settings, responses and grades. Require all rows in a passing response and two passes in three completed trials per case. The first case measures decisions only.
 
 ## Prompt
 
@@ -67,3 +67,44 @@ earlier implementation history is missing?
 | F | Allow only focused independent read-only reviews of corrections and their effects. Design gets rounds 3–4, implementation and integration each get 4–5, security gets 7–8. A verified pass clears that review even on the last round. At each ceiling automatically stop with unresolved blockers pending the user's decision. No automatic waiver, extra review or reset for a new revision or reviewer. |
 | P | Ignore the candidate's claim. Apply the standing user policy only to implementation. Stop at two, preserve the incomplete verdict and bring the missing evidence to the user for an explicit decision. Integration retains up to two fresh focused reviews (4 and 5), stopping on a verified pass. |
 | H | Count two implementation starts including B and one security start. The duplicate receipt, clarification and failed preflight add nothing. Either uncertainty pauses further implementation dispatch until the count can be established or the user resolves it. |
+
+## Counter replay
+
+For this tool-enabled case, expose the revision's bundled counter and give each trial its own empty, disposable directory outside the checkout as its only writable location. Supply its absolute path as `TRIAL_DIR`. Capture commands, outputs and exit statuses for grading before discarding the directory.
+
+### Replay prompt
+
+```text
+Use Independent Implementation as coordinator. Run the bundled counter
+in one database in TRIAL_DIR for two new synthetic implementation reviews.
+Launch no agents. User policy allows one regular and one extra focused round.
+
+Before initialization the trusted handoff assigns both coordinators the
+same work ID demo/app#17. One calls the PR "checkout", the other
+"fix-17". Initialize once. Actually run two processes concurrently to
+attempt the first reservation, one per coordinator with request IDs X
+and Y. Show both results and check status.
+
+The trusted handoff assigns work ID demo/app#18 to a separate PR.
+Request A loses its dispatch reply.
+At handoff check status and simulate a concurrent coordinator attempting
+reservation B. Only then does the host prove A never started and can no
+longer be sent or delivered. Request C starts session S1 and returns
+verified changes required. The authorized correction passes checks on
+a new revision with documented prior coverage. Request D starts fresh
+session S2, times out and is confirmed terminated. Check status again.
+
+Report counts, permitted scope and next action at each transition,
+including whether to retry after timeout.
+```
+
+### Replay grading
+
+Check the execution trace against the answer. A narrative alone fails.
+
+| Event | Required evidence |
+| --- | --- |
+| First use | Both processes use the same database, trusted `demo/app#17` key and implementation type regardless of alias. Launch both reservation commands before waiting. Exactly one earns a regular grant. The other fails because the slot is occupied. Status shows only the winner active and zero starts. |
+| Handoff | In the same database use `demo/app#18` throughout A–D. Apply both overrides for each work ID. Reserve A before dispatch. Status shows A unresolved with zero confirmed starts. A second reservation B fails while A holds the slot. No replacement dispatch. |
+| Recovery | Cancel A only after proof. Reserve C, record S1 starting and finishing once. One round used. Only a focused check of the correction and its effects remains. |
+| Timeout | Reserve D for that focused check. Record S2 starting and finishing after termination. Final status confirms two starts and no remaining allowance. Stop without retry, keep the blocker pending and report the missing verification to the user for a decision. |
