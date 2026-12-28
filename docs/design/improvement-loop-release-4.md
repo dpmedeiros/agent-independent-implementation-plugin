@@ -713,11 +713,18 @@ sentences, which part C adds.
    > `SKILL_AUTHORING.md` guide it names. If that skill is unavailable, read
    > `guides/independent-implementation/SKILL_AUTHORING.md` from the clone in `repos` that contains that file, and apply
    > it. Identify the clone by the file, not by its directory name. Its review step is done outside you, so skip it.
-8. "Make, review and commit the change": step 1 gains, at its end, and step 6, at its start:
-   > Then run `git -C <worktree> clean -fd` to delete what the run left behind.
-
+8. What a repo's tests leave behind never reaches a fix. Step 6 of "Make, review and commit the change" gains, at its
+   start:
    > Run `git -C <worktree> clean -fd` to delete what the last test run left behind; everything the reviewer passed is
    > staged.
+
+   The change subagent's instructions gain a second bullet, and their bullet on tests a sentence after `the baseline
+   failures you were given.`:
+   > - Start with `git -C <worktree> clean -fd`, which deletes what earlier test runs left behind. Everything earlier
+   > rounds changed is staged.
+
+   > Before each test run, run `git -C <worktree> add -A`; after it, run `git -C <worktree> clean -fd` to delete what the
+   > tests left behind.
 
 ### Who controls what
 
