@@ -7,9 +7,13 @@ description: Use for any code review, including reviews run through another skil
 
 Use an independent reviewer by default. If you're the assigned reviewer, return your own assessment and disclose any limits on independence.
 
-As coordinator, dispatch a reviewer who neither wrote nor discussed the change, in a fresh session without write tools or inherited history. Prefer `independent-implementation:code-reviewer` when available. Reuse an assigned reviewer only after verifying the same conditions. If no reviewer qualifies, label feedback non-independent.
+As coordinator, check the [security review assignment criteria](../independent-implementation/references/review-security.md#decide-when-to-assign) before dispatch or reuse. A separate security review is always formal.
 
-For formal reviews requested by the user or required by project or delivery rules, apply the [independent review procedure](../independent-implementation/references/review.md) before dispatch or reuse. Verify prior qualification and evidence even for another workflow's assignment. Keep the review pending until requirements are met.
+When the user requests a formal review or project or delivery rules require one, follow the [independent review procedure](../independent-implementation/references/review.md) before dispatch or reuse. Apply it to every separate security review, even alongside an informal code review. Verify prior qualification and evidence even for another workflow's assignment. Keep the formal review pending until requirements are met.
+
+As coordinator, select a reviewer who neither wrote nor discussed the change, in a fresh session without write tools or inherited history. Prefer `independent-implementation:code-reviewer` when available. Reuse an assigned reviewer only after verifying the same conditions. If no reviewer qualifies, label feedback non-independent.
+
+Before starting an independent reviewer, follow the [review round limits and counter](../independent-implementation/references/review.md#limit-review-rounds), including for informal reviews. Use the implementation type for ordinary code review. A formal review uses the reservation from that same procedure for its one dispatch.
 
 For branches, pull requests and merge requests, verify source and target revisions. Obtain the complete diff from their merge base to the verified source. If unavailable locally, request the complete host diff. Report missing context.
 
