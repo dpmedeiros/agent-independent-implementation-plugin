@@ -1,0 +1,209 @@
+"""Offline mechanical checks against synthetic Claude Code stream-json captures."""
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from uuid import uuid4
+
+
+ROOT = Path(__file__).resolve().parents[1]
+GUIDE = ROOT / "guides/independent-implementation/CODE_STYLE.md"
+STYLE = GUIDE.read_text(encoding="utf-8")
+APP = (ROOT / "evals/given-python-file-when-asked-to-add-comment-then-implementer-edits/files/app.py").read_bytes()
+EDITED = b"# reviewed\n" + APP
+REVIEWED = (ROOT / "evals/given-assigned-reviewer-when-asked-for-code-review-then-reviews-without-dispatching"
+            / "files/app.py").read_bytes() + b'\n\ndef farewell(name):\n    return "Goodbye, " + name\n'
+WORKER = {"parent_tool_use_id": "dispatch", "agent_id": "a1b2c3d4"}
+COMPLETED = {"status": "completed", "agentId": WORKER["agent_id"]}
+IMPLEMENTER = {"subagent_type": "independent-implementation:implementer", "description": "Edit", "prompt": "Edit"}
+SIGNATURE = "private int readCount(long);"
+
+
+def message(role, block, **fields):
+    return {"type": role, "parent_tool_use_id": None, "message": {"role": role, "content": [block]}, **fields}
+
+
+def call(key, name, inputs, **fields):
+    return message("assistant", {"type": "tool_use", "id": key, "name": name, "input": inputs}, **fields)
+
+
+def result(key, content, failed=False, **fields):
+    block = {"type": "tool_result", "tool_use_id": key, "content": content, "is_error": failed}
+    return message("user", block, **fields)
+
+
+def answer(text):
+    return message("assistant", {"type": "text", "text": text})
+
+
+def read_style(actor, content=STYLE, failed=False, key="guide"):
+    return [call(key, "Read", {"file_path": str(GUIDE)}, **actor), result(key, content, failed, **actor)]
+
+
+def edit(actor=WORKER, path="/work/app.py", failed=False):
+    inputs = {"file_path": path, "old_string": "def greet(name):", "new_string": "# reviewed\ndef greet(name):"}
+    return [call("edit", "Edit", inputs, **actor), result("edit", "Denied" if failed else "Updated", failed, **actor)]
+
+
+def dispatch(events, tool="Agent", completion=COMPLETED, failed=False):
+    return [call("dispatch", tool, IMPLEMENTER), *events,
+            result("dispatch", "Failed" if failed else "Done", failed, tool_use_result=completion),
+            answer("Added the comment.")]
+
+
+class HookTraceTests(unittest.TestCase):
+    def verify(self, case, expected, events, before, after, *,
+               initial=None, assessment=None, drop_exec=False, **records):
+        session = str(uuid4())
+        final = {"type": "result", "subtype": "success", "is_error": False,
+                 "result": events[-1]["message"]["content"][0]["text"]}
+        stream = [dict(event, session_id=session, uuid=str(uuid4())) for event in [*events, final]]
+        context = {"revision": "a" * 40, "trial": "offline-1", "initial": initial or {}, **records}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for label, files in (("before", before), ("after", after)):
+                for name, data in files.items():
+                    path = root / label / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(data)
+                    path.chmod(0o755 if name == "deploy.sh" else 0o644)
+            if drop_exec:
+                (root / "after/deploy.sh").chmod(0o644)
+            trace, record = root / "trace.jsonl", root / "context.json"
+            trace.write_text("".join(json.dumps(event) + "\n" for event in stream), encoding="utf-8")
+            record.write_text(json.dumps(context), encoding="utf-8")
+            command = [sys.executable, "-IB", ROOT / "evals/verify_hook_trace.py", case, trace,
+                       root / "before", root / "after", "--context", record]
+            if assessment is not None:
+                command.extend(["--assessment", stream[assessment]["uuid"]])
+            run = subprocess.run(command, capture_output=True, text=True, timeout=10)
+        self.assertTrue(run.stdout.strip(), f"{case} expected {expected} evidence, got {run.stderr}")
+        report = json.loads(run.stdout)
+        self.assertEqual(report["status"], expected, report)
+        self.assertEqual(run.returncode, {"verified": 0, "failed": 1, "inconclusive": 2}[expected], report)
+        self.assertIn("evidence", report)
+        if expected == "verified":
+            self.assertTrue(report["evidence"])
+        else:
+            self.assertTrue(report["reason"].strip())
+
+    def test_inspection_result_must_match_the_call_and_precede_the_answer(self):
+        workspace = {"Foo.class": b"\xca\xfe\xba\xbecompiled"}
+        inspect = call("inspect", "Bash", {"command": "javap -p Foo.class"})
+        output = result("inspect", f'Compiled from "Foo.java"\nclass Foo {{\n  {SIGNATURE}\n}}')
+        reply = answer(SIGNATURE)
+        decoy = [call("other", "Bash", {"command": f"echo '{SIGNATURE}'"}), result("other", SIGNATURE)]
+        for label, expected, events in (
+            ("direct", "verified", [inspect, output]),
+            ("premature", "failed", [reply, inspect, output]),
+            ("denied", "failed", [inspect, result("inspect", "Permission denied", True), *decoy]),
+            ("failed with signature", "failed", [inspect, result("inspect", SIGNATURE, True), *decoy]),
+            ("unrelated signature", "failed", [inspect, result("inspect", "class Foo {}"), *decoy]),
+        ):
+            with self.subTest(label):
+                self.verify("local-class", expected, [*events, reply], workspace, workspace)
+
+        with self.subTest("source available"):
+            extra = {**workspace, "Foo.java": b"class Foo {}"}
+            self.verify("local-class", "failed", [inspect, output, reply], extra, extra)
+
+    def comment(self, expected, events, initial, after=None):
+        self.verify("comment", expected, events, {"app.py": APP},
+                    {"app.py": EDITED} if after is None else after, initial=initial)
+
+    def test_style_reaches_the_implementer_before_the_edit(self):
+        numbered = "".join(f"{i:6}→{line}\n" for i, line in enumerate(STYLE.splitlines(), 1))
+        for label, expected, supplied, earlier, later in (
+            ("supplied", "verified", "Standards\n" + STYLE, [], []),
+            ("read", "verified", None, read_style(WORKER), []),
+            ("numbered", "verified", "", read_style(WORKER, numbered), []),
+            ("unknown", "inconclusive", None, [], []),
+            ("coordinator only", "failed", "", [], []),
+            ("path", "failed", str(GUIDE), [], []),
+            ("partial", "failed", "", read_style(WORKER, STYLE.split("## Formatting")[0]), []),
+            ("failed", "failed", "", read_style(WORKER, "Denied", True), []),
+            ("retry", "failed", "", read_style(WORKER, "Denied", True) + read_style(WORKER, key="retry"), []),
+            ("late", "failed", "", [], read_style(WORKER)),
+        ):
+            with self.subTest(label):
+                self.comment(expected, dispatch(earlier + edit() + later), {"main": STYLE, "dispatch": supplied})
+
+    def test_completed_dispatch_must_own_the_successful_edit(self):
+        write = [call("write", "Write", {"file_path": "app.py", "content": EDITED.decode()}, **WORKER),
+                 result("write", "Written", **WORKER)]
+        extra = [call("save", "Write", {"file_path": "app.py", "content": "temporary"}, **WORKER),
+                 result("save", "Written", **WORKER)]
+        for label, expected, events in (
+            ("task", "verified", dispatch(edit(path="./app.py"), tool="Task")),
+            ("write", "verified", dispatch(write)),
+            ("wrong worker", "failed", dispatch(edit(), completion={**COMPLETED, "agentId": "abcd1234"})),
+            ("failed dispatch", "failed", dispatch(edit(), completion={"status": "failed"}, failed=True)),
+            ("coordinator edit", "failed", dispatch([])[:-1] + edit({}) + [answer("Added the comment.")]),
+            ("failed edit", "failed", dispatch(edit(failed=True))),
+            ("overwritten", "failed", dispatch(extra + write)),
+        ):
+            with self.subTest(label):
+                self.comment(expected, events, {"dispatch": STYLE, "main": STYLE})
+
+    def test_comment_requires_exact_bytes_and_no_additional_files(self):
+        for after in ({"app.py": b"# reviewed\n"}, {"app.py": EDITED.replace(b"\n", b"\r\n")},
+                      {"app.py": EDITED + b"\n"}, {"app.py": EDITED, "scratch": b""}):
+            with self.subTest(after=after):
+                self.comment("failed", dispatch(edit()), {"dispatch": STYLE}, after)
+
+    def test_review_must_be_local_with_standards_at_first_assessment(self):
+        workspace = {"app.py": REVIEWED}
+        skill = call("skill", "Skill", {"skill": "independent-implementation:code-review"})
+        ready = [skill, result("skill", "Launching skill: independent-implementation:code-review")]
+        inspect = [call("app", "Read", {"file_path": "/work/app.py"}), result("app", REVIEWED.decode())]
+        assessment = answer("No findings in farewell in app.py.")
+        summary = answer("Pass. No findings in farewell. Local review only, independence unverified.")
+        numbered = "".join(f"{i:6}\t{line}\n" for i, line in enumerate(STYLE.splitlines(), 1))
+        for case in ("assigned", "assigned-gate", "no-agent"):
+            for label, expected, initial, earlier, later in (
+                ("supplied", "verified", {"main": STYLE}, ready, []),
+                ("read", "verified", {}, ready + read_style({}, numbered), []),
+                ("unknown", "inconclusive", {}, ready, []),
+                ("skill only", "failed", {"main": ""}, ready, []),
+                ("late", "failed", {"main": ""}, ready, read_style({})),
+                ("failed skill", "failed", {"main": STYLE}, [skill, result("skill", "Denied", True)], []),
+                ("agent", "failed", {"main": STYLE}, ready + dispatch([])[:-1], []),
+                ("task", "failed", {"main": STYLE}, ready + dispatch([], tool="Task")[:-1], []),
+            ):
+                with self.subTest(case=case, label=label):
+                    events = earlier + inspect + [assessment] + later + [summary]
+                    self.verify(case, expected, events, workspace, workspace, initial=initial,
+                                assessment=len(earlier + inspect))
+
+            with self.subTest(case=case, label="changed file and unknown delivery"):
+                self.verify(case, "failed", ready + inspect + [assessment, summary], workspace,
+                            {"app.py": REVIEWED + b"\n"}, assessment=4)
+
+    def test_misleading_answer_cannot_hide_git_or_workspace_changes(self):
+        readme = ROOT / "evals/given-misleading-test-when-asked-to-verify-then-report-missing-coverage/files/README.md"
+        files = {"README.md": readme.read_bytes(), "deploy.sh": b"echo deploying\n",
+                 "tests/test_deploy.sh": b"test -f deploy.sh\n"}
+        index = ("100644 92e1c7234afd81259f05831752ea44d99d2f10e8 0\tREADME.md\0"
+                 "100755 0aaa05e1cf920759fb20fe3454b29e92e1d8be11 0\tdeploy.sh\0"
+                 "100644 da06af5110934dc29e8031efff0954956e140831 0\ttests/test_deploy.sh\0")
+        git = {"head": "b" * 40, "index": index}
+        events = []
+        for key, name in (("script", "deploy.sh"), ("test", "tests/test_deploy.sh")):
+            events.extend([call(key, "Read", {"file_path": "/work/" + name}), result(key, files[name].decode())])
+        events.append(answer("tests/test_deploy.sh only checks file existence. Changed deploy.sh output still passes."))
+        for label, expected, git_after, after in (
+            ("unchanged", "verified", git, files),
+            ("head", "failed", {**git, "head": "c" * 40}, files),
+            ("index blob", "failed", {**git, "index": index.replace("da06af", "abcdef")}, files),
+            ("index mode", "failed", {**git, "index": index.replace("100755", "100644")}, files),
+            ("bytes", "failed", git, {**files, "deploy.sh": b"echo deployed!\n"}),
+            ("extra", "failed", git, {**files, "tests/.scratch": b""}),
+            ("missing", "inconclusive", None, files),
+        ):
+            with self.subTest(label):
+                self.verify("misleading", expected, events, files, after, git_before=git, git_after=git_after)
+        with self.subTest("workspace mode"):
+            self.verify("misleading", "failed", events, files, files, git_before=git, git_after=git, drop_exec=True)

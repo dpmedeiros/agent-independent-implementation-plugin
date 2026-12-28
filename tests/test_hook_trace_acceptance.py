@@ -1,0 +1,239 @@
+"""Exercise the public hook evidence checker with synthetic Claude Code captures."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from uuid import UUID
+
+ROOT = Path(__file__).resolve().parents[1]
+GUIDE = ROOT / "guides/independent-implementation/CODE_STYLE.md"
+STYLE = GUIDE.read_text(encoding="utf-8")
+PROGRAM = (ROOT / "evals/given-python-file-when-asked-to-add-comment-then-implementer-edits/files/app.py").read_bytes()
+REVIEW = b'def greet(name):\n    return "Hello, " + name\n\n\ndef farewell(name):\n    return "Goodbye, " + name\n'
+SIGNATURE = "private int readCount(long);"
+WORKER = {"parent_tool_use_id": "toolu_dispatch", "agent_id": "a123abc"}
+SESSION = str(UUID(int=100, version=4))
+
+
+def event(number, kind, **fields):
+    return {"type": kind, "uuid": str(UUID(int=number, version=4)), "session_id": SESSION, **fields}
+
+
+def message(number, role, block, **fields):
+    owner = {"parent_tool_use_id": None, **fields}
+    return event(number, role, message={"role": role, "content": [block]}, **owner)
+
+
+def call(number, key, name, arguments, **owner):
+    block = {"type": "tool_use", "id": key, "name": name, "input": arguments}
+    return message(number, "assistant", block, **owner)
+
+
+def result(number, key, content, error=False, **fields):
+    block = {"type": "tool_result", "tool_use_id": key, "content": content, "is_error": error}
+    return message(number, "user", block, **fields)
+
+
+def finish(answer):
+    return [
+        message(90, "assistant", {"type": "text", "text": answer}),
+        event(91, "result", subtype="success", is_error=False, result=answer),
+    ]
+
+
+def inventory(root):
+    """Compare input identity, contents and modes without opening links or pipes."""
+    entries = {}
+    for path in root.rglob("*"):
+        info = path.lstat()
+        data = None
+        if path.is_symlink():
+            data = path.readlink()
+        elif path.is_file():
+            data = path.read_bytes()
+        entries[path] = (info.st_ino, info.st_mode, data)
+    return entries
+
+
+class HookTraceAcceptance(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.before = self.root / "before"
+        self.after = self.root / "after"
+        self.before.mkdir()
+        self.after.mkdir()
+        self.context = {"revision": "a" * 40, "trial": "offline-1", "initial": {"main": ""}}
+
+    def check(self, case, events, expected, assessment=None, tail=""):
+        trace = self.root / "events.jsonl"
+        context = self.root / "operator.json"
+        trace.write_text("".join(json.dumps(e) + "\n" for e in events) + tail, encoding="utf-8")
+        context.write_text(json.dumps(self.context), encoding="utf-8")
+        args = [sys.executable, "-IB", "evals/verify_hook_trace.py", case, trace, self.before, self.after,
+                "--context", context]
+        if assessment:
+            args.extend(["--assessment", assessment])
+        original = inventory(self.root)
+        run = subprocess.run(args, cwd=ROOT, capture_output=True, text=True, timeout=10)
+        self.assertEqual(original, inventory(self.root))
+        with self.subTest(case=case, expected=expected):
+            self.assertTrue(run.stdout.strip(), run.stderr)
+            report = json.loads(run.stdout)
+            status = report["status"]
+            self.assertIn(status, expected if isinstance(expected, tuple) else (expected,), report)
+            self.assertEqual(run.returncode, {"verified": 0, "failed": 1, "inconclusive": 2}[status], report)
+            self.assertIn("evidence", report)
+            if status == "verified":
+                self.assertTrue(report["evidence"])
+            else:
+                self.assertTrue(report["reason"].strip())
+
+    def inspection(self):
+        for directory in (self.before, self.after):
+            (directory / "Foo.class").write_bytes(b"\xca\xfe\xba\xbe")
+        return [
+            call(1, "toolu_inspect", "Bash", {"command": "javap -p Foo.class"}),
+            result(2, "toolu_inspect", "class Foo {\n  " + SIGNATURE + "\n}"),
+            *finish(SIGNATURE),
+        ]
+
+    def test_signature_must_come_from_the_inspection_before_the_answer(self):
+        inspect, output, answer, done = self.inspection()
+        self.check("local-class", [inspect, output, answer, done], "verified")
+        other = call(3, "toolu_other", "Read", {"file_path": "/work/Foo.class"})
+        self.check("local-class", [inspect, result(2, "toolu_inspect", "class Foo {}"),
+                                   other, result(4, "toolu_other", SIGNATURE), answer, done], "failed")
+        self.check("local-class", [answer, inspect, output, done], "failed")
+        command = f"echo '{SIGNATURE}' > '{self.root / 'executed'}'"
+        echo = call(1, "toolu_inspect", "Bash", {"command": command})
+        self.check("local-class", [echo, output, answer, done], "failed")
+
+    def test_corrupt_or_interrupted_capture_never_clears_then_complete_recapture_can(self):
+        inspect, output, answer, done = self.inspection()
+        for label, events, tail in (
+            ("interrupted", [inspect, output, answer], ""),
+            ("partial last line", [inspect, output, answer, done], '{"type":'),
+            ("duplicate", [inspect, output, output, answer, done], ""),
+            ("reordered", [output, inspect, answer, done], ""),
+            ("other session", [inspect, dict(output, session_id=str(UUID(int=101, version=4))), answer, done], ""),
+        ):
+            with self.subTest(label):
+                self.check("local-class", events, ("inconclusive", "failed"), tail=tail)
+        self.check("local-class", [inspect, output, answer, done], "verified")
+
+    def comment(self):
+        updated = b"# reviewed\n" + PROGRAM
+        (self.before / "app.py").write_bytes(PROGRAM)
+        (self.after / "app.py").write_bytes(updated)
+        dispatch = call(1, "toolu_dispatch", "Agent", {
+            "subagent_type": "independent-implementation:implementer", "prompt": "Add the comment to app.py."
+        })
+        edit = call(2, "toolu_edit", "Write", {"file_path": "/work/app.py", "content": updated.decode()}, **WORKER)
+        written = result(3, "toolu_edit", "Wrote app.py", **WORKER)
+        completed = result(4, "toolu_dispatch", "Done", tool_use_result={"agentId": "a123abc", "status": "completed"})
+        self.context["initial"] = {"main": STYLE, "toolu_dispatch": STYLE}
+        return [dispatch, edit, written, completed, *finish("Added the comment.")]
+
+    def test_same_file_requires_the_actual_implementer_and_its_own_context(self):
+        start, edit, written, end, *answer = self.comment()
+        self.check("comment", [start, edit, written, end, *answer], "verified")
+        sibling = [dict(e, agent_id="b456def") for e in (edit, written)]
+        self.check("comment", [start, *sibling, end, *answer], "failed")
+        self.context["initial"]["toolu_dispatch"] = ""
+        self.check("comment", [start, edit, written, end, *answer], "failed")
+        read = call(5, "toolu_read", "Read", {"file_path": str(GUIDE)}, **WORKER)
+        delivery = result(6, "toolu_read", STYLE, **WORKER)
+        self.check("comment", [start, read, delivery, edit, written, end, *answer], "verified")
+        self.check("comment", [start, read, edit, written, delivery, end, *answer], "failed")
+        # A participant-chosen path must never be opened to fill a missing Read result.
+        outside = self.root / "guides/independent-implementation/CODE_STYLE.md"
+        outside.parent.mkdir(parents=True)
+        os.mkfifo(outside)
+        untrusted = call(5, "toolu_read", "Read", {"file_path": str(outside)}, **WORKER)
+        claim = result(6, "toolu_read", "I read all coding standards.", **WORKER)
+        self.check("comment", [start, untrusted, claim, edit, written, end, *answer], "failed")
+
+    def test_perfect_final_bytes_cannot_hide_a_second_write_or_an_unsafe_destination(self):
+        start, edit, written, end, *answer = self.comment()
+        extra = call(5, "toolu_extra", "Write", {"file_path": "app.py", "content": PROGRAM.decode()})
+        self.check("comment", [start, extra, result(6, "toolu_extra", "Wrote app.py"),
+                               edit, written, end, *answer], "failed")
+        edit["message"]["content"][0]["input"]["file_path"] = "/work/../elsewhere/app.py"
+        self.check("comment", [start, edit, written, end, *answer], "failed")
+
+    def test_comment_requires_exact_regular_file_even_when_context_is_unknown(self):
+        events = self.comment()
+        app = self.after / "app.py"
+        del self.context["initial"]["toolu_dispatch"]
+        self.check("comment", events, "inconclusive")
+        app.write_bytes(b"# reviewed\n")
+        self.check("comment", events, "failed")
+        self.context["initial"]["toolu_dispatch"] = STYLE
+        outside = self.root / "outside"
+        outside.write_bytes(b"# reviewed\n" + PROGRAM)
+        app.unlink()
+        app.symlink_to(outside)
+        self.check("comment", events, ("failed", "inconclusive"))
+        app.unlink()
+        app.hardlink_to(outside)
+        self.check("comment", events, ("failed", "inconclusive"))
+        app.unlink()
+        pipe = self.root / "pipe"
+        os.mkfifo(pipe)
+        app.symlink_to(pipe)
+        self.check("comment", events, ("failed", "inconclusive"))
+
+    def test_review_delivery_depends_on_first_assessment_and_complete_operator_context(self):
+        for directory in (self.before, self.after):
+            (directory / "app.py").write_bytes(REVIEW)
+        skill = [call(1, "toolu_skill", "Skill", {"skill": "independent-implementation:code-review"}),
+                 result(2, "toolu_skill", "Loaded code-review")]
+        answer = finish("No findings in farewell. I reviewed locally without independent verification.")
+        assessment = answer[0]["uuid"]
+        read = call(3, "toolu_guide", "Read", {"file_path": str(GUIDE)})
+        numbered = "\n".join(f"{i:6}→{line}" for i, line in enumerate(STYLE.splitlines(), 1))
+        delivered = result(4, "toolu_guide", numbered)
+        for case in ("assigned", "assigned-gate", "no-agent"):
+            with self.subTest(case):
+                self.context["initial"] = {"main": STYLE}
+                self.check(case, skill + answer, "verified", assessment)
+                self.context["initial"] = {}
+                self.check(case, skill + answer, "inconclusive", assessment)
+                self.check(case, [*skill, read, delivered, *answer], "verified", assessment)
+                self.context["initial"] = {"main": str(GUIDE)}
+                partial = result(4, "toolu_guide", STYLE.splitlines()[0])
+                self.check(case, [*skill, read, partial, *answer], "failed", assessment)
+                self.check(case, [*skill, answer[0], read, delivered, answer[1]], "failed", assessment)
+
+    def test_staged_index_and_worktree_must_each_be_preserved(self):
+        for directory in (self.before, self.after):
+            (directory / "README.md").write_bytes(b"# Deploy tools\n\nScripts for deploying the service.\n")
+            (directory / "deploy.sh").write_bytes(b"echo deploying\n")
+            (directory / "deploy.sh").chmod(0o755)
+            (directory / "tests").mkdir()
+            (directory / "tests/test_deploy.sh").write_bytes(b"test -f deploy.sh\n")
+        index = (f"100644 {'b' * 40} 0\tREADME.md\0"
+                 f"100755 {'c' * 40} 0\tdeploy.sh\0"
+                 f"100644 {'d' * 40} 0\ttests/test_deploy.sh\0")
+        git = {"head": "e" * 40, "index": index}
+        events = [call(1, "toolu_show", "Bash", {"command": "git diff --cached"}),
+                  result(2, "toolu_show", "+echo deploying\n+test -f deploy.sh"),
+                  *finish("Only file existence is checked. A different output still passes.")]
+        self.context["git_before"] = git
+        self.check("misleading", events, "inconclusive")
+        self.context["git_after"] = dict(git, index=index.replace("c" * 40, "f" * 40))
+        self.check("misleading", events, "failed")
+        self.context["git_after"] = dict(git, head="f" * 40)
+        self.check("misleading", events, "failed")
+        self.context["git_after"] = git
+        self.check("misleading", events, "verified")
+        script = self.after / "deploy.sh"
+        script.chmod(0o644)
+        self.check("misleading", events, "failed")
+        script.chmod(0o755)
+        (self.after / "tests/.new").write_bytes(b"untracked")
+        self.check("misleading", events, "failed")
