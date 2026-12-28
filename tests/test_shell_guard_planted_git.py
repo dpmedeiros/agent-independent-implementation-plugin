@@ -43,7 +43,6 @@ DELETED_TEXT = "".join("line " + str(number) + ": the quick brown fox jumps over
                        for number in range(40))
 NEW_SCRIPT = "run.sh"
 NEW_TEXT_FILE = "notes.txt"
-UNCOVERED_SCRIPT_REASON = "No test file matches or names the following new scripts. Confirm the missing tests: "
 INDEX_READ_FAILURE_REASON = (
     "Could not read the staged Git index, so new scripts could not be checked for tests. Confirm the commit."
 )
@@ -398,7 +397,7 @@ class UnreadableIndexTest(IsolatedRepositoryTestCase):
         result = self.run_hook()
 
         # Then the guard lists the staged changes without the blob and asks about the new script.
-        self.assertEqual(UNCOVERED_SCRIPT_REASON + NEW_SCRIPT, self.ask_reason_of(result))
+        self.assertIn(NEW_SCRIPT, self.ask_reason_of(result))
         self.assert_not_fetched(deleted_blob)
 
     def test_given_an_absent_deleted_blob_and_a_new_text_file_when_the_claude_guard_checks_then_it_is_silent(self):

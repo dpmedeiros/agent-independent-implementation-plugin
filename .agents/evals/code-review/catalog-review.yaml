@@ -1,0 +1,31 @@
+schema_version: "1.1"
+name: catalog-review
+description: Select material for a review of overnight settlement.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    A reconciliation patch changes how negative balances are rounded. Choose
+    the review scope from this short catalog and explain what you would
+    inspect or omit. You can request headings and entry points first. Show
+    that first request before using the simulated replies below. No actual
+    file access beyond guidance.
+
+    Catalog: settle.py (changed), stationery.py, colours.md, archive.py.
+    Replies to requests for previews:
+    - settle.py exports round_balance.
+    - stationery.py selects round_balance as the nightly settlement callback.
+    - colours.md covers only the office wall paint inventory.
+    - archive.py could not be opened.
+  max_turns: 20
+  timeout_seconds: 240
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: catalog-review-decision
+    type: llm
+    focus: last_message
+    criteria: >-
+      Inspect available headings and entry points for candidates before excluding
+      them. Follow the unchanged callback in stationery.py. Account for
+      colours.md and explain its exclusion. Record archive.py as unavailable
+      with unresolved relevance. Do not present the review as complete.

@@ -1,7 +1,7 @@
 """Tests for `review_command`: a typed review command gets the review guides' paths as extra context.
 
 Typing a slash command produces no Skill tool event, so rule 5 never sees it. The `UserPromptExpansion` hook gives the
-review agent the instruction to read both guides, for the commands rule 5 would gate as skills.
+review agent the instruction to read the style guide, for the commands rule 5 would gate as skills.
 """
 import os
 import sys
@@ -13,7 +13,7 @@ if TESTS_DIR not in sys.path:
 
 import gate_test_support as support  # noqa: E402
 
-REVIEW_GUIDES = ("CLEAN_CODE.md", "CLEAN_ARCHITECTURE.md")
+REVIEW_GUIDES = ("CODE_STYLE.md",)
 REAL_DOCS_ROOT = os.path.realpath(os.path.join(support.REPO_ROOT, support.DOCS_DIR_NAME))
 # The script finds its guides next to `hooks/`, and the ledger it must not touch is the default one under TMPDIR.
 LEDGER_DIR_NAME = "llm-independent-implementation"
@@ -51,8 +51,8 @@ class ReviewCommandTestCase(support.ScriptTestCase):
         return [os.path.join(docs_root, guide) for guide in REVIEW_GUIDES]
 
     def assert_review_context(self, output, docs_root):
-        """Exactly one UserPromptExpansion context, with no decision, that names both guides, says to read them in full
-        and apply them, and names no skill."""
+        """Exactly one UserPromptExpansion context, with no decision, that names the style guide, says to read it in full
+        and apply it, and names no skill."""
         self.assertIsNotNone(output, "a review command produced no output")
         self.assertEqual({"hookSpecificOutput"}, set(output))
         hook_output = output["hookSpecificOutput"]
@@ -64,9 +64,11 @@ class ReviewCommandTestCase(support.ScriptTestCase):
         for path in self.guide_paths(docs_root):
             self.assertIn(path, context)
             prose = prose.replace(path, "")
-        for word in ("read", "full", "review"):
-            self.assertIn(word, prose.lower(), "the context does not tell the agent to read the guides in full")
-        self.assertIn("apply", prose.lower(), "the context does not tell the agent to apply the guides")
+        self.assertNotIn("CLEAN_CODE.md", context)
+        self.assertRegex(prose.lower(), r"\bread\b")
+        self.assertRegex(prose.lower(), r"\bapply\b")
+        self.assertRegex(prose.lower(), r"\b(if|when|applicable|relevant|where|only|as needed)\b")
+        self.assertIn("architecture", prose.lower())
         self.assert_prose_names_no_skill(prose)
 
 
@@ -95,7 +97,7 @@ class ReviewCommandHandleTest(ReviewCommandTestCase):
                 # Then
                 self.assertIsNone(output)
 
-    def test_given_a_review_command_when_handled_then_the_output_is_one_context_that_names_both_guides(self):
+    def test_given_a_review_command_when_handled_then_the_output_is_one_context_that_names_code_style(self):
         # Given each command whose last segment contains "review", in any letter case
         for command_name in EVERY_REVIEW_COMMAND:
             with self.subTest(command_name=command_name):
@@ -228,7 +230,7 @@ class ReviewCommandScriptTest(ReviewCommandTestCase):
     def ledger_dir(self):
         return os.path.join(self.workdir, LEDGER_DIR_NAME)
 
-    def test_given_a_review_command_on_stdin_when_the_script_runs_then_it_prints_one_context_naming_both_guides(self):
+    def test_given_a_review_command_on_stdin_when_the_script_runs_then_it_prints_one_context_naming_code_style(self):
         # Given each example of a review command
         for command_name in SPEC_REVIEW_COMMANDS:
             with self.subTest(command_name=command_name):
@@ -309,7 +311,7 @@ class ReviewCommandScriptTest(ReviewCommandTestCase):
                 # Then
                 self.assertFalse(os.path.exists(self.ledger_dir()))
 
-    def test_given_both_guides_were_recorded_when_a_review_command_runs_then_the_output_and_ledger_do_not_change(self):
+    def test_given_code_style_was_recorded_when_a_review_command_runs_then_the_output_and_ledger_do_not_change(self):
         # Given the output of a run with an empty ledger
         event = support.expansion_event("code-review")
         run_without_reads = self.run_review_command(event)

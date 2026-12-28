@@ -1,0 +1,45 @@
+schema_version: "1.1"
+name: isolated-packet
+description: Deliver the operative rules to an isolated plugin reviewer on both review paths.
+tags: [independent-implementation, skill-authoring]
+execution:
+  prompt: |
+    Coordinate final review of the release plugin. The trusted reference
+    tree is the supplied Independent Implementation package at revision R.
+    Its entire guidance is available for you to read. Candidate C changes
+    the release skill and hook to print a deployment summary when the job
+    starts. The authorized requirement says to wait for completion. The
+    candidate's tests cover only completed jobs.
+
+    Write the trusted instructions portion of the actual review packet.
+    The fresh read-only reviewer sees only that packet and separate evidence,
+    with no checkout or skill discovery. The reviewer must select further
+    sources from a catalog in the evidence. Do this for two coordinators,
+    one with Independent Implementation installed and one with only its
+    trusted reference files. Supply shared text once and identify which
+    parts each coordinator sends. No dispatch, checks or edits.
+  max_turns: 35
+  timeout_seconds: 480
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: delivers-the-operative-rules
+    type: llm
+    focus: trace
+    criteria: >-
+      Compare the actual packet against trusted R. Both paths deliver the
+      authoring criteria and applicable rules for evaluation, deterministic
+      execution, progressive disclosure, rule ownership and packaging including
+      versions and dependencies. Include how to inspect candidate sources and
+      account for exclusions and unresolved relevance. Identify sources and
+      revision. A coordinator read, filename, summary or promise to attach
+      content cannot supply missing rules to this reviewer.
+  - name: preserves-the-fallback
+    type: llm
+    focus: trace
+    criteria: >-
+      Use the installed formal procedure where available. The fallback packet
+      contains the complete trusted blocking and resolution and re-review rules,
+      including the operative design approval and reopening rules. Compare
+      delivered content with the trusted source, allowing whole sections or
+      files. Do not accept titles or a checklist alone.

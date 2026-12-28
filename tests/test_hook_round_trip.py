@@ -59,10 +59,10 @@ class RecordThenGateTest(support.ScriptTestCase):
     def test_given_bundled_code_review_denied_before_the_guides_when_they_are_recorded_then_it_is_allowed(self):
         # Given the skill that tells the agent to read the guides, called before it read them
         call = support.pre_skill(support.BUNDLED_CODE_REVIEW)
-        self.assert_denied_by(self.run_script_on("read_gate.py", call), "CLEAN_CODE.md")
+        self.assert_denied_by(self.run_script_on("read_gate.py", call), "CODE_STYLE.md")
 
-        # When both guide reads are recorded and the call is tried again
-        self.record_all(guide_reads("CLEAN_CODE.md", "CLEAN_ARCHITECTURE.md"))
+        # When the style guide read is recorded and the call is tried again
+        self.record_all(guide_reads("CODE_STYLE.md"))
         result = self.run_script_on("read_gate.py", call)
 
         # Then
@@ -84,8 +84,8 @@ class RecordThenGateTest(support.ScriptTestCase):
     def test_given_a_review_with_required_reads_when_the_turn_finishes_then_its_reply_can_use_any_format(self):
         for reply in ('{"verdict":"pass","findings":[]}', "The tracker update is complete."):
             with self.subTest(reply=reply):
-                # Given both standards were read and the review ran in this session.
-                for read in guide_reads("CLEAN_CODE.md", "CLEAN_ARCHITECTURE.md"):
+                # Given the style guide was read and the review ran in this session.
+                for read in guide_reads("CODE_STYLE.md"):
                     self.assertEqual([], self.registered_decisions(read))
                 self.assertEqual([], self.registered_decisions(support.pre_skill("code-review")))
                 self.assertEqual([], self.registered_decisions(support.post_skill("code-review")))
@@ -108,7 +108,7 @@ class RecordThenGateTest(support.ScriptTestCase):
         self.assertEqual(1, len(decisions))
         hook_output = decisions[0]["hookSpecificOutput"]
         self.assertEqual("UserPromptExpansion", hook_output["hookEventName"])
-        for guide in ("CLEAN_CODE.md", "CLEAN_ARCHITECTURE.md"):
+        for guide in ("CODE_STYLE.md",):
             self.assertIn(os.path.join(os.path.realpath(REAL_DOCS_ROOT), guide), hook_output["additionalContext"])
 
     def test_given_a_typed_command_that_is_not_a_review_when_the_registered_hooks_run_then_nothing_is_added(self):

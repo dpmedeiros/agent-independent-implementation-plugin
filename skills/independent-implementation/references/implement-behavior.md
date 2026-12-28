@@ -2,9 +2,7 @@
 
 ## Coding standards
 
-Read the project's coding rules and the [code style guide](../../../guides/independent-implementation/CODE_STYLE.md) before the first edit. Read the applicable language and testing guides as directed there. Follow established project conventions. Preserve ownership, dependency direction, portability and testability.
-
-When changing component responsibilities or interfaces, apply [Clean Architecture](../../../guides/independent-implementation/CLEAN_ARCHITECTURE.md). Introduce an abstraction only for a real dependency or required variation.
+Read the project's coding rules and the [code style guide](../../../guides/independent-implementation/CODE_STYLE.md) before the first edit. Follow its applicable references.
 
 ## Dependency changes
 
@@ -28,7 +26,7 @@ Confirm the authorized behavior, target checkout, relevant baseline, and require
 
 Use test-driven development for each behavior change. Write and run the test first, verify that it fails for the expected reason, then implement and rerun it.
 
-1. Give the **test writer** the required behavior, agreed interface and [test design procedure](test-design.md). For a requirement about a user command or its side effects, exercise that command and observe the effect where it occurs. Collect the test command, failing result, and why the failure demonstrates missing behavior on the selected baseline.
+1. Give the **test writer** the required behavior, agreed interface and [test design procedure](test-design.md). Collect the test command, failing result, and why the failure demonstrates missing behavior on the selected baseline.
 2. Before assigning production work, verify that failure and confirm that the selected cases distinguish the materially different outcomes for the assigned behavior. Return gaps or ambiguous expectations to the responsible test author. An unrun test, an already passing test, and an unrelated setup failure leave production work waiting for verified evidence.
 3. Give the **implementer** the verified failure and authorized scope. For a third-party dependency change, follow [Dependency changes](#dependency-changes) first. As implementer, change production code within that scope and return the candidate revision or digest, the test result, and any blocker. As coordinator, verify the candidate identity, command, selected tests, actual test count and result in the receipt. Reuse a qualifying result while source (including local edits), dependencies, toolchain, configuration and relevant environment match. Rerun the affected checks if inputs changed, evidence is insufficient or independent execution is required.
 4. When a failure is one instance of a broader defect, such as one unbounded query among several, check the similar paths in scope and correct them together. If a correction exposes another failure in the same operation, a later check or review finds the same kind of defect again, or a correction adds a layer of validation or recovery, follow the project's design procedure or [reopen the design](https://github.com/dpmedeiros/agent-design-walkthrough-plugin/blob/7da9ec74cab1ccb08c0ccfbcc5b4299ebbf77b17/skills/architectural-reduction-review/references/reopen-during-implementation.md) before assigning another fix. Assign subsequent production corrections to the **fixer**, including corrections arising from failed checks and review findings. Before any behavior-changing correction, verify a test that fails on the candidate for the expected reason. Reuse an existing test that demonstrates the failure. Obtain authorization before expanding scope. Give the fixer the failure evidence, candidate, and governing specification. Rerun affected checks after each correction.

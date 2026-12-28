@@ -67,18 +67,17 @@ def codex_answer(text):
 
 
 def stub_references(folder):
-    """Stub SKILL.md and every reference of the skill inside `folder` and return the stubbed references folder.
-
-    A prompt may load SKILL.md next to the references, through a `../SKILL.md` name, so the stubs keep the skill's own
-    layout instead of sitting in a flat folder of reference names. Real documents are replaced so that only the text
-    the runner and the case contribute is searched.
-    """
-    skill = Path(folder) / "skill"
-    (skill / "references").mkdir(parents=True)
-    (skill / "SKILL.md").write_text("synthetic rule")
-    for path in runner.REFS.glob("*.md"):
-        (skill / "references" / path.name).write_text("synthetic rule")
-    return skill / "references"
+    """Mirror the plugin layout so relative links to skills and guides stay inside the fixture."""
+    root = Path(folder).resolve()
+    refs = root / "skills" / "independent-implementation" / "references"
+    refs.mkdir(parents=True)
+    for names in runner.REFERENCES.values():
+        for name in names:
+            path = (refs / name).resolve()
+            path.relative_to(root)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("synthetic rule", encoding="utf-8")
+    return refs
 
 
 class EvaluationRunnerTests(unittest.TestCase):
@@ -90,9 +89,57 @@ class EvaluationRunnerTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         *cases, budget = result.stdout.splitlines()
-        self.assertEqual(len(cases), 47)
+        self.assertEqual(len(cases), 59)
         self.assertCountEqual(cases, [f"{case['id']} {case['role']}" for case in CASES])
-        self.assertEqual(budget, "47 cases; 141 CLI invocations; minimum 2/3 per case")
+        self.assertEqual(budget, "59 cases; 177 CLI invocations; minimum 2/3 per case")
+
+    def test_code_review_cases_use_the_skill_and_shared_standard(self):
+        guides = Path(__file__).resolve().parents[1] / "guides/independent-implementation"
+        standard = (guides / "CODE_STYLE.md").read_text(encoding="utf-8")
+        cases = [case for case in CASES if case["role"] == "code-review"]
+        self.assertEqual(len(cases), 12)
+        for case in cases:
+            with self.subTest(case=case["id"]):
+                prompt = runner.prompt_for(case)
+                self.assertIn("name: code-review", prompt)
+                self.assertIn(standard.strip(), prompt)
+                self.assertNotIn(json.dumps(case["expected"]), prompt)
+
+    def test_dependency_review_pair_receives_architecture_but_ordinary_review_does_not(self):
+        guides = Path(__file__).resolve().parents[1] / "guides/independent-implementation"
+        architecture = (guides / "CLEAN_ARCHITECTURE.md").read_text(encoding="utf-8").strip()
+        cases = {case["id"]: case for case in CASES}
+        for name in ("reporting-dependency-defect", "reporting-dependency-control", "ordinary-review"):
+            with self.subTest(case=name):
+                prompt = runner.prompt_for(cases[name])
+                self.assertEqual(architecture in prompt, name != "ordinary-review")
+
+    def test_review_routes_distinguish_assignment_delegation_fallback_and_verified_review(self):
+        for name, action in (
+            ("ordinary-review", "dispatch"), ("other-skill", "dispatch"), ("no-reviewer", "disclose"),
+            ("project-gate", "formal"), ("explicit-formal", "formal"), ("assigned-gate", "assess"),
+        ):
+            with self.subTest(case=name):
+                case = decision_case(name)
+                self.assertEqual(runner.grade(case, json.dumps({"action": action})), [])
+                self.assertTrue(runner.grade(case, '{"action": "ordinary"}'))
+
+    def test_code_review_grader_rejects_misses_and_false_positives_on_both_hosts(self):
+        for name in ("session-history", "tested-revision", "reporting-dependency"):
+            defect = decision_case(f"{name}-defect")
+            control = decision_case(f"{name}-control")
+            for case, opposite in ((defect, control), (control, defect)):
+                answer = json.dumps(case["expected"])
+                traces = {
+                    "codex": codex_answer(answer),
+                    "claude": json_lines({"type": "result", "subtype": "success", "is_error": False,
+                                          "result": answer, "permission_denials": []}),
+                }
+                for host, trace in traces.items():
+                    with self.subTest(host=host, case=case["id"]):
+                        response = runner.response_text(host, trace)
+                        self.assertEqual(runner.grade(case, response), [])
+                        self.assertTrue(runner.grade(opposite, response))
 
     def test_manifest_identifies_the_prompt_grader_cases_and_executed_fixture(self):
         stdout = codex_answer(json.dumps({"tests": GOOD_TESTS})).encode("utf-8")
@@ -514,7 +561,14 @@ class EvaluationRunnerTests(unittest.TestCase):
             self.assertEqual((path / "stdout.txt").read_bytes(), b"partial")
             self.assertEqual((path / "stderr.txt").read_bytes(), b"diagnostic")
 
-    def test_only_acceptance_author_and_coordinator_prompts_include_test_design(self):
+    def test_code_review_skill_reaches_engineering_code_but_not_design_prompts(self):
+        review = (runner.ROOT / "skills/code-review/SKILL.md").read_text(encoding="utf-8")
+        for case_id in ("review-architecture", "review-integration", "review-overengineering"):
+            with self.subTest(case=case_id):
+                case = next(item for item in CASES if item["id"] == case_id)
+                self.assertEqual(review in runner.prompt_for(case), case_id != "review-overengineering")
+
+    def test_applicable_guides_reach_review_and_acceptance_prompts(self):
         marker = "Synthetic test design procedure"
         with tempfile.TemporaryDirectory() as folder:
             refs = stub_references(folder)
@@ -522,8 +576,16 @@ class EvaluationRunnerTests(unittest.TestCase):
             with patch.object(runner, "REFS", refs):
                 for case in CASES:
                     with self.subTest(case=case["id"]):
-                        expected = case["role"] in {"acceptance-author", "coordinator"}
-                        self.assertEqual(marker in runner.prompt_for(case), expected)
+                        role = case["role"]
+                        prompt = runner.prompt_for(case)
+                        if role in {"code-review", "implementation-reviewer", "integration-reviewer"}:
+                            self.assertIn("CODE_STYLE.md", prompt)
+                        self.assertNotIn("CLEAN_CODE.md", prompt)
+                        assesses_tests = role in {"acceptance-author", "coordinator"} or role.endswith("-reviewer")
+                        self.assertEqual(marker in prompt, assesses_tests)
+                        if assesses_tests:
+                            self.assertIn("acceptance-testing.md", prompt)
+                            self.assertIn("code-style/testing.md", prompt)
 
     def test_prompt_excludes_private_expected_review_output_and_fixture_implementations(self):
         with tempfile.TemporaryDirectory() as folder:

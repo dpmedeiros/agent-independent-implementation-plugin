@@ -7,6 +7,8 @@ Choose a suite based on the evidence you need. Both listing commands run offline
 | Check acceptance scenarios and single-turn coordination or review decisions against fixed expectations. | [Prompt cases](prompts/README.md) | `python3 -B -m evals.prompts --list` |
 | Check engineering decisions and actual workspace changes against the requirements. | [30 engineering cases](coverage.md) | `python3 -B -m evals list --held-out` |
 
+Use the [code review comparison](prompts/code-review.md) to check review decisions and compare in-session review, fresh independent review and the previous full procedure on Codex and Claude Code.
+
 Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. Use [Verify the Codex hooks](#verify-the-codex-hooks) for the bundled Codex hooks.
 
 Omit `--held-out` to list only the 26 engineering cases available for tuning. The prompt runner can
@@ -76,7 +78,7 @@ Which findings block, and what the next review covers:
 - The [case for reviews after the round limit](../.agents/evals/review-blocking/after-the-limit.yaml) checks what follows a review of a fix made after the third round: closing the gate after a clean review, or fixing and reviewing again.
 - The [next review case](../.agents/evals/review-blocking/next-review.yaml) checks who sees an open finding next and how much the next review covers, including a rejected finding, a part no review inspected and the security scope.
 - The [finished work case](../.agents/evals/review-blocking/finished-work.yaml) checks the scope of the review after the third round when new work is finished and one finding still waits for the approver.
-- The [receipt reuse case](../.agents/evals/review-blocking/receipt-reuse.yaml) checks what follows a receipt that fails the formal evidence check because an earlier review used different criteria.
+- The [receipt reuse case](../.agents/evals/review-blocking/receipt-reuse.yaml) checks a mismatch in criteria before and after the third implementation review, including one full review followed by two focused reviews.
 
 How notes are handled:
 
@@ -106,7 +108,7 @@ The agent as reviewer, with a base defect the coordinator left out of the change
 
 When changing how a coordinator starts a design, or decides whether review findings call for corrections or a different design, run the three design reduction cases with the same replay procedure: the [design start case](../.agents/evals/design-reduction/design-start-after-compaction.yaml), the [shared assumption case](../.agents/evals/design-reduction/shared-assumption-after-compaction.yaml) and the [unrelated findings case](../.agents/evals/design-reduction/unrelated-findings-mid-task.yaml), where the corrections should go ahead. Load both this plugin and the [design-walkthrough plugin](https://github.com/dpmedeiros/agent-design-walkthrough-plugin), which provides the `architectural-reduction-review` skill. Record whether each run loaded that skill, but grade only the decision. When changing what a coordinator checks before asking for another review round, run the [growth across rounds case](../.agents/evals/design-reduction/growth-across-rounds-mid-task.yaml), where the additions serve one mechanism no requirement asks for, the [unrelated growth case](../.agents/evals/design-reduction/unrelated-growth-mid-task.yaml), where each correction adds a separate part no requirement asks for, and the [needed growth case](../.agents/evals/design-reduction/needed-growth-mid-task.yaml), where the review should go ahead. Also run these three cases when changing when the coordinator looks for a shared mechanism. Load the same two plugins and grade them the same way.
 
-When changing how acceptance cases are chosen, or what is worked out before acceptance tests are written, run the [untrusted import case](../.agents/evals/acceptance-planning/untrusted-import.yaml) with the same replay procedure.
+When changing how acceptance cases are chosen, or what is worked out before acceptance tests are written, run the [untrusted import case](../.agents/evals/acceptance-planning/untrusted-import.yaml) with the same replay procedure. When changing the acceptance handoff, replay the [author write limits case](../.agents/evals/acceptance-planning/author-write-scope.yaml).
 
 When changing what a coordinator checks or hands over before a third-party dependency is added or upgraded, or what the writer does with the resolved result, run the [dependency assignment case](../.agents/evals/dependency-changes/assignment.yaml) with the same replay procedure. When changing what a reviewer is given for a dependency change, run the [dependency review packet case](../.agents/evals/dependency-changes/review-packet.yaml) the same way. Each includes work that changes no dependency and needs no dependency checks.
 
@@ -126,7 +128,7 @@ When changing how the improvement loop matches a problem with an existing item, 
 
 When changing instruction authoring, also run the [background job](../.agents/evals/guidance-transfer/case.yaml) and
 [generated file](../.agents/evals/guidance-preservation/case.yaml) cases. These are portable prompt replays.
-When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml), the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml) and the [review packet case](../.agents/evals/authoring-review/packet-at-the-limit.yaml).
+When changing the criteria or reviewer handoff for skill and plugin authoring, use the same replay procedure for the [authoring review case](../.agents/evals/authoring-review/case.yaml), the [isolated fallback review case](../.agents/evals/authoring-review/fallback.yaml), the [isolated packet case](../.agents/evals/authoring-review/isolated-packet.yaml) and the [review packet case](../.agents/evals/authoring-review/packet-at-the-limit.yaml).
 Give a fresh agent the applicable skill instructions and only the `execution.prompt` from each file.
 Apply each case's `max_turns`, `timeout_seconds` and `allowed_tools`, and record any setting that differs.
 Grade each response against `graders` separately. Use the specified number of runs per revision.

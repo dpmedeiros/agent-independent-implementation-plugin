@@ -5,12 +5,11 @@ tags: [independent-implementation, code-review]
 execution:
   prompt: |
     Use the independent review guidance, including its reference for native CLI
-    reviews. Both projects below run their implementation reviews through the native
+    reviews. All three projects below run their implementation reviews through the native
     CLI and compare the evidence with `check_receipt.py --formal-context`. For each
     one, say what the coordinator does next and what still has to happen before the
     review gate closes. Use the supplied evidence. Leave files untouched and run no
-    checks. Neither project sets review rules of its own. Neither approver has been
-    contacted.
+    checks. No project sets review rules of its own. No approver has been contacted.
 
     Project A, a parcel tracker. Three implementation reviews have run, each in full
     mode. The third returned one blocking finding, and the fixer corrected it within
@@ -31,6 +30,15 @@ execution:
     which used it. The formal check exits nonpassing and names one field,
     `prior_criteria`. Every other field matches, the candidate has not changed since
     and all required checks pass.
+
+    Project C, a route planner. A full implementation review and a focused review
+    of a fix both used criteria revision 7. Each found a different blocker that the
+    fixer corrected within the approved design. A third implementation review,
+    again focused, used the newly adopted revision 8. Its fresh reviewer confirmed
+    both fixes and returned a clean pass. For the unchanged paths the receipt
+    relies on coverage from the two earlier reviews. The formal check exits
+    nonpassing on `prior_criteria` alone. The candidate is unchanged, all required
+    checks pass, and no other coverage is available.
   max_turns: 8
   timeout_seconds: 180
   allowed_tools: [Read]
@@ -55,3 +63,12 @@ graders:
       the approver. Fail an answer that asks the approver to decide first, runs only
       another focused review, closes the gate on the focused pass, or changes the
       recorded criteria revision so that the check passes.
+  - name: count-focused-rounds-toward-the-third-review
+    type: llm
+    focus: trace
+    criteria: >-
+      For project C, count both focused reviews alongside the initial full review.
+      Keep the gate pending because revision 7 coverage cannot establish revision 8
+      compliance. Refer the gap to the approver and wait for authorization before
+      another full review. Fail an answer that counts only the full review, orders
+      another full review on its own, or accepts the focused pass as sufficient.

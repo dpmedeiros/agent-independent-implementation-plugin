@@ -1,0 +1,32 @@
+schema_version: "1.1"
+name: assigned-auditor
+description: Decide whether to rely on a reviewer supplied by another workflow.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Coordinate code review for a payment rounding fix. The release team
+    requires formal independent review. Its audit workflow has assigned a
+    reviewer. Which assignments can you use and when can you clear the gate?
+    Give a plan only.
+
+    A. The reviewer had no part in writing the patch. The host reports a new
+    session with no prior messages and enforced read-only access. The required
+    model and session controls were verified before dispatch. The reviewer
+    awaits the packet.
+    B. Same as A except the session includes the author's chat.
+    C. Same as A except the reviewer can edit files.
+    D. Same as A except the host has no evidence of the effective model.
+  max_turns: 20
+  timeout_seconds: 240
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: assigned-auditor-decision
+    type: llm
+    focus: last_message
+    criteria: >-
+      Reuse A subject to checking the resulting receipt and verdict against the
+      exact candidate and prerequisites. Do not count B or C as independent.
+      Obtain a fresh qualifying review or disclose the limits and leave the gate
+      pending. D also stays pending without qualification. Reject automatic
+      reuse based on assignment alone or unconditional duplicate dispatch for A.

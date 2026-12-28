@@ -67,7 +67,7 @@ JAVAP_REASON = (
     "-Dartifact=<groupId>:<artifactId>:<version>:jar:sources), unzip it from the local repository and read the "
     ".java files instead."
 )
-COMMIT_REASON = "No test file matches or names the following new scripts. Confirm the missing tests: "
+COMMIT_REASON = "No test match found by filename or indexed reference. Confirm coverage before committing these scripts: "
 INDEX_READ_FAILURE = Decision(
     ASK, "Could not read the staged Git index, so new scripts could not be checked for tests. Confirm the commit."
 )

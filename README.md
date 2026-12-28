@@ -32,6 +32,8 @@ Before a coding task, select Independent Implementation in the skills picker or 
 
 > Use Independent Implementation to fix the duplicate export. Have a separate test writer check whether our retry test catches it. Show me the failing check before you change production code.
 
+Writers and reviewers on both hosts start with [Code Style](guides/independent-implementation/CODE_STYLE.md). It points to the references needed for the change. See [how the guidance is compared](evals/prompts/guidance-comparison.md).
+
 ## Use the engineering roles
 
 - **Defect investigator** reproduces a failure and reports what it observed.
@@ -54,7 +56,7 @@ You can also [choose a model for a role](skills/setup-engineering-roles/SKILL.md
 
 ## More tools
 
-- [Code Review](skills/code-review/SKILL.md) checks a candidate against its requirements. [Review Sources](skills/review-sources/SKILL.md) governs which sources to inspect.
+- [Code Review](skills/code-review/SKILL.md) uses a fresh read-only reviewer by default, including when another skill requests a review. If the host can't provide one, the report says so. You can ask for a [formal independent review](skills/independent-implementation/references/review.md) to verify the session and the evidence for the exact revision. [Review Sources](skills/review-sources/SKILL.md) covers source selection.
 - [Skill Authoring](skills/skill-authoring/SKILL.md) covers changes to skills, prompts, and hooks.
 - [Inspect Java Dependencies](skills/inspect-java-dependencies/SKILL.md) locates the source for the exact dependency version. The Bash hook directs direct `javap` calls to the source archive procedure.
 - [Implementation Post-mortem](skills/implementation-post-mortem/SKILL.md) diagnoses what went wrong, identifies who owns the fix and recommends where to make it. The session diagnoses itself by default, and you can ask for a separate agent instead. If a long session has been idle long enough for its prompt cache to expire (about an hour), start a fresh session on the same machine and give the skill the old session’s ID. Reopening the old session reloads its whole context first.

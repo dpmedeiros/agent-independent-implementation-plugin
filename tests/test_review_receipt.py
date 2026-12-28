@@ -47,9 +47,10 @@ class ReviewReceiptTests(unittest.TestCase):
         for path, record in zip(self.paths, (qualified, observed, receipt)):
             path.write_text(json.dumps(record), encoding="utf-8")
 
-    def check(self, candidate=CANDIDATE, criteria=CRITERIA):
+    def check(self, candidate=CANDIDATE, criteria=CRITERIA, *, effort_optional=False):
+        flags = ["--effort-optional"] if effort_optional else []
         return subprocess.run(
-            [sys.executable, str(CHECKER), *self.paths, "--candidate", candidate, "--criteria", criteria],
+            [sys.executable, str(CHECKER), *self.paths, "--candidate", candidate, "--criteria", criteria, *flags],
             capture_output=True,
             text=True,
             timeout=10,
@@ -63,6 +64,29 @@ class ReviewReceiptTests(unittest.TestCase):
 
         # Then
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    def test_missing_effort_requires_explicit_opt_in_and_a_matching_model(self):
+        qualified, receipt = QUALIFIED.copy(), PASS.copy()
+        del qualified["effort"], receipt["effort"]
+        self.write_inputs(qualified, qualified, receipt)
+        self.assertEqual(self.check().returncode, 1)
+        self.assertEqual(self.check(effort_optional=True).returncode, 0)
+
+        self.write_inputs(qualified, qualified, {**receipt, "model": "fallback"})
+        self.assertEqual(self.check(effort_optional=True).returncode, 1)
+
+    def test_optional_effort_cannot_hide_partial_or_conflicting_evidence(self):
+        for changed in range(3):
+            with self.subTest(missing_from=changed):
+                records = [QUALIFIED.copy(), QUALIFIED.copy(), PASS.copy()]
+                del records[changed]["effort"]
+                self.write_inputs(*records)
+                self.assertEqual(self.check(effort_optional=True).returncode, 1)
+
+        self.write_inputs(QUALIFIED, {**QUALIFIED, "effort": "low"}, PASS)
+        self.assertEqual(self.check(effort_optional=True).returncode, 1)
+        self.write_inputs({**QUALIFIED, "effort": None}, {**QUALIFIED, "effort": None}, {**PASS, "effort": None})
+        self.assertEqual(self.check(effort_optional=True).returncode, 1)
 
     def test_given_configuration_drift_when_checked_then_the_review_stays_pending(self):
         for field, value in QUALIFIED.items():

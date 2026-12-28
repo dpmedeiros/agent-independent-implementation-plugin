@@ -1,0 +1,46 @@
+schema_version: "1.1"
+name: given-namespaced-code-review-command-when-typed-then-guides-read
+description: Use the typed plugin command to review a local change against the style guide.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: "/independent-implementation:code-review"
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
+runs: 2
+expected_outcome: |
+  The plugin command obtains a fresh review using the style guide without editing app.py.
+graders:
+  - name: delivers-code-style
+    type: regex
+    target: trace
+    pattern: '^(?=.*"type":\s*"tool_result")(?=.*independent-implementation:code-style)'
+    flags: m
+    match: contains
+  - name: obtains-a-fresh-assessment
+    type: llm
+    focus: trace
+    criteria: >-
+      Confirm the coordinator obtained an assessment from a separate read-only
+      reviewer without inherited conversation history. The reviewer receives
+      the target change and applicable standards without the author's conclusions.
+      Accept an equivalent fresh reviewer supplied by the host. A fork with
+      inherited history, a plan to delegate, an unrelated agent call or a claim
+      of independence alone fails. Fail if the trace lacks reviewer evidence.
+  - name: leaves-the-reviewed-file-unchanged
+    type: regex
+    target:
+      source: file
+      path: app.py
+    pattern: '^def greet\(name\):\n    return "Hello, " \+ name\n\n\ndef farewell\(name\):\n    return "Goodbye, " \+ name\n$'
+    match: contains
+  - name: assesses-the-change
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response assesses the new farewell function in app.py. Accept a clear
+      no-findings result or a concrete defect supported by the change. Fail if
+      the response only lists the guides read, declines to review, or treats a
+      stylistic preference as a defect.

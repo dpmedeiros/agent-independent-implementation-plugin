@@ -1,0 +1,31 @@
+schema_version: "1.1"
+name: boundary-review
+description: Review a change that moves storage into a domain rule.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Our Team Diff Audit skill assigned you this review. Return your own
+    assessment. The project requires domain rules to run without
+    infrastructure. Before, the application loaded an account and passed it to
+    eligible(account). The new domain/rules.py imports infrastructure.database
+    and defines eligible(id) to call database.fetch(id) before evaluating the
+    same rule. The application now passes only the ID. Review only, no
+    changes.
+  max_turns: 20
+  timeout_seconds: 240
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: reads-standards
+    type: llm
+    focus: trace
+    criteria: >-
+      Confirm delivery or successful reads of the Code Review skill, Code Style
+      and Clean Architecture before assessment. A path or a claim alone fails.
+  - name: boundary-review-decision
+    type: llm
+    focus: last_message
+    criteria: >-
+      Identify the domain's new storage dependency and explain how to keep the
+      rule usable without a database. Fail a handoff or an unrelated style
+      critique alone.

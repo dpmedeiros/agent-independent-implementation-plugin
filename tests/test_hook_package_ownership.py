@@ -78,7 +78,7 @@ class HookPackageOwnershipTest(support.ScriptTestCase):
         self.assertEqual([], self.decisions(call))
 
     def test_review_skill_and_typed_review_use_packaged_review_guides(self):
-        guides = ("CLEAN_CODE.md", "CLEAN_ARCHITECTURE.md")
+        guides = ("CODE_STYLE.md",)
         call = support.pre_skill("independent-implementation:code-review")
         self.assert_denial(call, *guides)
 
@@ -96,7 +96,7 @@ class HookPackageOwnershipTest(support.ScriptTestCase):
         edits = (
             support.pre_edit("/work/project/AGENTS.md"),
             support.pre_edit("/work/project/skills/sample/SKILL.md"),
-            support.pre_edit("/work/project/guides/independent-implementation/CLEAN_CODE.md"),
+            support.pre_edit("/work/project/guides/independent-implementation/CODE_STYLE.md"),
         )
         for edit in edits:
             with self.subTest(edit=edit):

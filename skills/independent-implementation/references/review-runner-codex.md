@@ -16,8 +16,8 @@ codex exec --cd "$evidence_dir" --skip-git-repo-check --ephemeral \
   - <"$review_input" >"$review_output" 2>"$review_diagnostics"
 ```
 
-Render the instructions for the review workspace with the selected configuration. Verify that user-global instructions, project instructions and the skill catalog are absent. A zero project-document budget alone can still leave global instructions in the input. Use a clean review profile or a process-scoped instruction mount that preserves managed controls and the authorized authentication route. Check the actual callable inventory for file readers as well as writers. An image decoder rejecting a text canary does not establish read isolation.
+Verify the rendered instructions exclude global and project instructions and the skill catalog. A zero document budget alone can still allow global instructions. Check the callable inventory for all file readers and writers, including image tools. A decoder error alone cannot demonstrate isolation.
 
-During preflight, check the startup model and effort against the approved profile, along with approval `never` and the read-only sandbox. Use effective configuration and runtime diagnostics to verify the approved authentication route and that model shell execution, hooks, and integrations are disabled. Verify denied writes using harmless canaries if the read-only controls are uncertain.
+Check each run's startup and diagnostics for approval `never`, a read-only sandbox and the approved authentication route. Confirm hooks, shell execution and integrations are disabled. Confirm the effective model and any [required effort](review-runner.md#select-the-profile) from trusted runtime evidence for the requests producing the verdict. Check for overrides and reroutes.
 
-After the candidate run, check its own startup and runtime diagnostics for the same controls. Use trusted runtime evidence for the requests that produced its verdict to confirm model and effort and check for overrides or reroutes. [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) · [Codex configuration keys](https://learn.chatgpt.com/docs/config-file/config-reference)
+[Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode) · [Configuration keys](https://learn.chatgpt.com/docs/config-file/config-reference)

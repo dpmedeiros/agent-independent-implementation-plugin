@@ -1,121 +1,29 @@
-# Code Style
+# Code style
 
-Rules for writing and refactoring code, across any language unless otherwise specified. These are
-defaults for general-purpose/backend/script code with no established convention of its own. Where a
-codebase already has one — a framework idiom, an existing lint config, a pattern already dominant in
-the surrounding files — follow that instead of overriding it with these defaults.
+<!-- independent-implementation:code-style -->
 
-Language-specific rules live in their own file under `code-style/`. Before writing or editing code
-in a given language, read that language's file if one exists (e.g. `code-style/javascript.md` for
-JavaScript/TypeScript) — its rules apply on top of the ones below. Don't read a language's file
-unless you're actually working in that language.
+When coordinating a code review, including through another skill or command, read and follow the [code review procedure](../../skills/code-review/SKILL.md) unless already loaded. Keep the requested report format.
 
-## Line width
-Keep lines to 120 characters as much as possible.
+Use the project's explicit rules, formatter and established local conventions. The defaults below guide choices the project leaves open. In review, explain the consequence of a departure before asking for a change. Keep unrelated cleanup outside the assignment.
 
-## Vertical spacing
+Read the applicable references when writing or reviewing changes.
 
-Use blank lines to separate statements with different purposes, such as input validation, computation,
-and persistence. Keep statements that express one idea together. Separate function and class
-definitions according to the language's formatter and the surrounding code's conventions.
+- For changes to component responsibilities, dependencies or interfaces, read [Clean Architecture](CLEAN_ARCHITECTURE.md).
+- For JavaScript or TypeScript, read [JavaScript](code-style/javascript.md).
+- For tests or new scripts, including hooks, read [Testing](code-style/testing.md).
 
-Prefer one blank line between logical groups. Avoid spacing every statement apart or using repeated
-blank lines as decoration; spacing should reveal how the code is organized.
+## Make behavior visible
 
-## Functions over inline logic
+Give each unit a clear purpose. Choose names that tell callers what operation runs and what it returns. Make success, absence and failure consistent across paths. Document surprising preconditions, ordering requirements and side effects. Keep changes to shared state, files and external services easy to locate. Avoid hiding writes inside queries.
 
-Break multi-step logic into named functions whose names express each step's purpose. Keep the caller
-focused on coordinating those steps and the helpers focused on their implementations.
+Keep the normal path easy to follow. Group related steps, handle invalid input near its cause and separate details when doing so clarifies the flow. Prefer named function declarations for reusable logic. Pass dependencies explicitly when that makes ownership clearer. Short inline callbacks are fine for simple transformations.
 
-## Single responsibility principle
+## Preserve runtime behavior
 
-The single responsibility principle gives each function, class or module one responsibility and one
-reason to change. Separate validation, transformation, persistence and presentation when those
-concerns can change independently. A function may coordinate these steps to complete one workflow;
-keep their detailed implementations in helpers.
+Support the project's platforms. Keep platform-specific work behind an appropriate boundary. Wait for readiness through notifications, synchronization primitives or observable state, including in tests. Keep blocking work off async executors. If polling or sleeping is necessary, explain why and specify timeout and cancellation behavior.
 
-Group code by behavior and ownership. Extract a helper when it names a distinct operation
-or isolates a rule or side effect. Keep related calculations together when they produce one result;
-avoid splitting readable logic into trivial wrappers that force the reader to jump between functions.
+Check lint suggestions against real dependencies, shared state and ordering before applying them. Keep dependent operations sequential. When a rule would introduce a defect, use a narrow documented suppression if the project permits it.
 
-## Clear function outcomes
+## Formatting
 
-Make it clear what successful execution produces, what state it changes and how failure is reported.
-Use precise names, parameters and return types. Document preconditions or side effects that those do
-not make apparent.
-
-Every return path must honor the same contract. A read operation returns the requested value or its
-declared absence/error; a state-changing operation performs its named change and reports completion
-or failure using the codebase's conventions. Separate unrelated operations instead of selecting
-different responsibilities with flags or returning unrelated kinds of results.
-
-## Named functions over anonymous ones for reusable logic
-
-Give any named, reusable unit of logic a proper named-function declaration rather than assigning an
-anonymous or lambda function to a variable — including a block that only closes over outer state
-because it was never given explicit parameters; prefer passing that state in explicitly so the
-function can stand alone. Trivial inline callbacks passed to a single transform (map/filter/find/
-reduce or the language's equivalent) are the exception: inline brevity for a one-expression
-transform is a real advantage, a named multi-statement block hiding behind an anonymous-function
-variable is not.
-
-Per-language files give the concrete syntax for this rule and any framework-idiomatic exemptions
-(e.g. `code-style/javascript.md` for React/Vue).
-
-## Nesting
-
-No more than one level of `if`/`for`/`while` nesting inside any function. A loop containing one
-`if`, or a loop containing one more loop, is the limit. Where logic would nest deeper, extract the
-inner piece into its own named function instead of adding another level.
-
-## Always brace control flow
-
-In languages with brace-delimited blocks, every `if`/`else` and every `for`/`while` is followed by a
-`{ }` block, even for a single statement. No `if (x) doThing()`, no `for (...) doThing()`.
-
-## Top-to-bottom readability
-
-A script or module's executable body — the part below all function/const/schema definitions —
-reads as a sequential story: resolve inputs, validate, do the steps, return. No function or schema
-definitions interleaved into that body. Push every reusable or multi-statement piece of logic up
-into a named function defined above it, parameterized rather than closing over body-local state, so
-it can live with the other definitions instead of sitting in the middle of the flow.
-
-Within each function, make the normal path easy to follow: establish inputs, validate what is needed,
-perform the operation and produce its outcome. Keep coordinating calls at a consistent level of
-detail, with names that explain intent. A reader should understand the sequence and its result before
-opening the helper implementations.
-
-Handle invalid inputs and early exits near the conditions that cause them, so the main path stays
-visible. Use comments to explain constraints or reasons that names and structure cannot express.
-
-## Waiting and synchronization
-
-Prefer blocking OS synchronization, notifications, condition variables, channels, or async waits
-when waiting for a resource or state change. Avoid thread sleeps and periodic retry polling whenever
-an appropriate waiting mechanism is available. Choose async waits when the surrounding code uses
-an async runtime; keep blocking waits off executor threads. Put platform-specific waiting behavior
-behind an OS-independent interface.
-
-Use readiness handshakes and observable state in concurrency tests. A fixed delay does not establish
-that another participant is ready. When a delay or polling loop is necessary, document why the
-available synchronization mechanisms do not fit, and define its timeout and cancellation behavior.
-
-## Behavior-driven tests
-
-When writing or changing tests, read [test structure and naming](code-style/testing.md#behavior-driven-tests).
-
-## Unit tests for new scripts
-
-Before creating a script in any language, read [new-script test coverage](code-style/testing.md#unit-tests-for-new-scripts).
-
-## Linter/smell findings: verify before complying
-
-When a static-analysis tool (Sonar, ESLint, etc.) flags something, check whether the suggested fix
-is actually safe for the code's real constraints before applying it — a generic rule doesn't know
-this codebase's data dependencies, shared mutable state, or caching/replay semantics. If the finding
-doesn't apply here, suppress it with a comment explaining why, rather than applying a mechanical fix
-that introduces a bug. E.g. `await` inside a loop gets flagged as inefficient with a suggestion to
-gather promises for `Promise.all`, but is correct to leave sequential when a later iteration depends
-on an earlier one's result, or when the awaited calls mutate shared state/files that would conflict
-if run concurrently.
+Aim for lines within 120 characters. Separate logical groups with a blank line. In brace-delimited languages, brace conditionals and loops even for one statement.

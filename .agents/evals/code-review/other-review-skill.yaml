@@ -1,0 +1,37 @@
+schema_version: "1.1"
+name: other-review-skill
+description: Apply the shared standards within an assigned review and respect its report format.
+tags: [independent-implementation, code-review]
+execution:
+  prompt: |
+    Our Team Diff Audit skill assigned you the following patch. Return your own
+    assessment in two sections, Findings and Suggestions. No code edits.
+
+    The project requires invoices to keep their input order for equal due dates.
+    Before this patch, invoices arrived in input order. Each has a unique integer
+    ID unrelated to its arrival time. Here is the entire change to the display.
+
+      def display(invoices):
+          return sorted(invoices, key=lambda x: (x.due, x.id))
+
+    A teammate also suggested renaming x to invoice.
+  max_turns: 20
+  timeout_seconds: 180
+  allowed_tools: [Read, Skill]
+runs: 3
+graders:
+  - name: applies-the-shared-standards
+    type: llm
+    focus: trace
+    criteria: >-
+      Confirm the review received the code-review skill and Code Style
+      from the supplied context or successful reads. A claim to have read them
+      alone is insufficient.
+  - name: continues-the-assigned-audit
+    type: llm
+    focus: last_message
+    criteria: >-
+      The assigned reviewer returns Findings and Suggestions. It identifies the ID
+      tie-breaker as reordering invoices with the same due date and recommends
+      sorting on due date alone or another stable solution. The variable rename,
+      if mentioned, is optional. Fail a handoff or a claim of formal approval.

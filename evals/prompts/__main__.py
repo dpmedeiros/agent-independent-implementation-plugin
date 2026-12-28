@@ -59,12 +59,15 @@ def unfence(raw):
 
 
 def parse_response(raw):
-    return json.loads(unfence(raw), object_pairs_hook=unique_object)
+    return json.loads(unfence(raw), object_pairs_hook=unique_object, parse_constant=reject_json_constant)
 
 
 def prompt_for(case):
+    names = REFERENCES[case["role"]]
+    if case["id"] in {"reporting-dependency-control", "reporting-dependency-defect", "review-architecture"}:
+        names = (*names, "../../../guides/independent-implementation/CLEAN_ARCHITECTURE.md")
     sources = "\n\n".join(f"--- {name} ---\n{(REFS / name).read_text()}"
-                          for name in REFERENCES[case["role"]])
+                          for name in names)
     instruction = {"decision": DECISION_FORMAT, "review": REVIEW_FORMAT}.get(case["kind"], "")
     return (f"Evaluate this synthetic assignment as {case['role']}. Apply the supplied plugin rules. "
             f"Do not use tools or change files.\n\n{sources}\n\nAssignment:\n{case['scenario']}\n\n{instruction}\n")
