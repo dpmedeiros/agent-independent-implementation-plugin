@@ -28,11 +28,13 @@ Resolve ambiguity and out-of-scope baseline contradictions with the owner before
 
 ## Verify the baseline and freeze expectations
 
-When finishing an existing suite, the acceptance author checks readiness before expanding coverage. If existing evidence shows a recorder works on unchanged inputs, reuse it without changing the recorder or repeating the probe.
+Before editing a written suite for freeze, the acceptance author first checks the supplied baseline and evidence against the current inputs and required assertions. If the evidence demonstrates the required coverage and shows that the test support works, stop. Return the suite unchanged to the coordinator as ready to freeze, with the evidence and any limitations.
+
+Address only concrete gaps or changed inputs. Where the evidence still applies, leave the recorder unchanged and skip repeat probes. Do not write another test or substitute to trigger a proven path, even for fault, timing or mutation experiments. Reserve those experiments for [effectiveness checks](#verify-test-effectiveness).
 
 For each unproven recorder the suite relies on, run the system under test through the path that makes the call and inspect what the recorder captured. If the caller doesn't exist yet, load a minimal test-only substitute in its place to make the call. A direct call from the test can bypass that path. If the recorder misses a call, fix it and verify the correction or report the missed call as a blocker.
 
-When finishing an existing suite, stop adding cases once the required assertions and supporting evidence are in place. Defer optional additions to leave time to rerun affected checks on the final suite and report the evidence and any blockers to the coordinator.
+After corrections, rerun affected checks on the final suite and report the evidence and any blockers to the coordinator.
 
 The coordinator verifies baseline identity, actual test inventory, selections, counts and commands. Confirm characterization passes and expected behavioral failures for new requirements where practical. Investigate existing passes. Setup and compilation failures prove no behavioral failure. For blocked checks freeze cases, expectations, available source and planned checks. Record why, run unaffected checks and execute deferred checks at the first runnable revision.
 
