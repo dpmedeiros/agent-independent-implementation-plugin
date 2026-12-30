@@ -1,5 +1,5 @@
-"""Acceptance tests for the git commands of a review (Release 3 of the improvement-loop redesign): the run clones,
-submodules, inherited git variables and ship's flags.
+"""Acceptance tests for the git commands of a review and of a fix run (Release 3 of the improvement-loop redesign): the
+run clones, submodules, inherited git variables and ship's flags. Only a fix run keeps a branch (K37 of Release 4.3).
 
 GitHub is a local bare repository that the checkout's own `.git/config` serves. The requirements are R3-11, R3-15, R3-16
 and "Acceptance for Release 3" in docs/design/improvement-loop-redesign.md; A-n names a case there. What a review prints
@@ -24,10 +24,12 @@ from loop_sandbox import REAL_CAT, REAL_GIT, install_git_call_logger, read_json_
 from test_loop_acceptance import (  # noqa: E402
     BRANCH, IMPROVE, INSTALL, PLUGIN, ImproveTestCase, calls_named,
 )
+from test_loop_items_acceptance import FixRuns, fix_key  # noqa: E402
 from test_loop_review_acceptance import (  # noqa: E402
     AUTO, BY_HAND, ManualReviewTestCase,
 )
 
+FIX = "fix <id>"
 ORIGIN_REFS = "refs/remotes/origin/"
 URL = re.compile(r"\w://|^[\w.-]+@[\w.-]+:")
 SCRATCH_VARIABLES = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG", "GIT_TEMPLATE_DIR")
@@ -63,8 +65,23 @@ def listen_on_localhost(test_case):
     return requests
 
 
-class ReviewGitTestCase(ManualReviewTestCase):
-    """A session to review, and a log of the git commands the loop runs."""
+class ReviewGitTestCase(FixRuns, ManualReviewTestCase):
+    """A session to review, an agent that makes a fix, and a log of the git commands the loop runs."""
+
+    def agent_fixes(self, path, **fields):
+        """Have the agent of this command commit a fix for api, with these fields in its commit. Return the branch, the
+        name of the run and a function that runs the command."""
+        if path == FIX:
+            number, branch, made = self.requested_fix(**fields)
+            return branch, fix_key(number), lambda **env: self.prepare_fix(number, branch, commits=[made], **env)
+        transcript = self.session_with_work()
+        branch = self.agent_makes_a_fix(transcript)
+        self.agent_commits[-1].update(fields)
+        return branch, transcript.session_id, lambda **env: self.run_path(path, transcript, **env)
+
+    def assertKeptByAFixRunOnly(self, path, branch):
+        kept = self.ref(self.api, fixtures.quarantine_ref("api", branch))
+        self.assertEqual(kept is not None, path == FIX, self.worker_log())
 
     def session_to_review(self):
         return self.agent_writes(self.session_with_work())
@@ -109,12 +126,11 @@ class CloneFromCheckoutTests(ReviewGitTestCase):
         return {name: sha for name, sha in self.refs(self.api, "refs/").items()
                 if not name.startswith("refs/improvement-loop/")}
 
-    def test_given_a_newer_commit_on_github_when_reviewed_then_the_clone_has_the_checkouts_refs(self):
-        for path in BY_HAND:
+    def test_given_a_newer_commit_on_github_when_a_run_starts_then_the_clone_has_the_checkouts_refs(self):
+        for path in (*BY_HAND, FIX):
             with self.in_new_world(path):
                 # Given a branch the checkout has fetched, and a commit that only GitHub has.
-                transcript = self.session_with_work()
-                branch = self.agent_makes_a_fix(transcript)
+                branch, _run, run_command = self.agent_fixes(path)
                 bare = fixtures.bare_path(self.sandbox, "api")
                 self.git(bare, "update-ref", "refs/heads/feature/x", "refs/heads/main")
                 self.git(self.api, "fetch", "-q", "origin")
@@ -125,7 +141,7 @@ class CloneFromCheckoutTests(ReviewGitTestCase):
                 before = self.refs_of_the_user()
 
                 # When
-                result = self.run_path(path, transcript, **self.logged())
+                result = run_command(**self.logged())
 
                 # Then the clone holds origin's refs and nothing else, checked out at origin/main.
                 self.assertSucceeded(result)
@@ -139,8 +155,8 @@ class CloneFromCheckoutTests(ReviewGitTestCase):
                 self.assertEqual((clone["user_name"], clone["user_email"]),
                                  ("Checkout User", "checkout@example.com"))
 
-                # And the checkout got the agent's branch and nothing else.
-                self.assertIsNotNone(self.ref(self.api, fixtures.quarantine_ref("api", branch)), self.worker_log())
+                # And the checkout got the branch of a fix run, and nothing else.
+                self.assertKeptByAFixRunOnly(path, branch)
                 self.assertEqual(self.refs_of_the_user(), before)
                 self.assertFalse(fixtures.has_commit(self.sandbox, self.api, newest))
 
@@ -216,25 +232,24 @@ class CloneFromCheckoutTests(ReviewGitTestCase):
 
     def test_given_an_agent_that_moves_a_submodule_when_its_branch_is_staged_then_that_remote_is_not_read(self):
         for setting in (None, "true"):
-            for path in BY_HAND:
+            for path in (*BY_HAND, FIX):
                 with self.in_new_world(path, setting):
                     # Given
                     contacts = fixtures.add_submodule(self.sandbox, self.api)
-                    transcript = self.session_with_work()
-                    branch = self.agent_makes_a_fix(transcript)
                     moved = fixtures.commit_to_submodule_host(self.sandbox, "second\n")
-                    self.agent_commits[-1]["gitlinks"] = {fixtures.SUBMODULE_PATH: moved}
+                    branch, _run, run_command = self.agent_fixes(path, gitlinks={fixtures.SUBMODULE_PATH: moved})
                     if setting:
                         self.set_config(self.api, fetch__recurseSubmodules=setting)
 
                     # When
-                    result = self.run_path(path, transcript)
+                    result = run_command()
 
-                    # Then the fix was kept, with the moved submodule in it.
+                    # Then a fix run's branch was kept, with the moved submodule in it.
                     self.assertSucceeded(result)
-                    kept = fixtures.quarantine_ref("api", branch)
-                    self.assertIsNotNone(self.ref(self.api, kept), self.worker_log())
-                    self.assertEqual(self.git(self.api, "rev-parse", f"{kept}:{fixtures.SUBMODULE_PATH}"), moved)
+                    self.assertKeptByAFixRunOnly(path, branch)
+                    if path == FIX:
+                        kept = fixtures.quarantine_ref("api", branch)
+                        self.assertEqual(self.git(self.api, "rev-parse", f"{kept}:{fixtures.SUBMODULE_PATH}"), moved)
                     self.assertSubmoduleUntouched(contacts, moved)
 
 
@@ -496,16 +511,15 @@ class StagingFetchTests(UnusualCheckoutBase):
         else:
             self.write_settings(checkout, place, self.settings_of(setting))
 
-    def offer_packfile_uri(self):
-        """Have the agent set its clone's `uploadpack.blobPackfileUri` to a URL on the listener."""
-        self.agent_commits[-1]["packfile_uri"] = {"path": "docs/fix.md", "uri": f"{self.listener_url}/pack?stolen=text"}
+    def packfile_uri(self):
+        """The field of a commit with which the agent sets its clone's `uploadpack.blobPackfileUri` to a URL on the
+        listener."""
+        return {"packfile_uri": {"path": "docs/fix.md", "uri": f"{self.listener_url}/pack?stolen=text"}}
 
-    def two_sessions_the_first_with_a_fix(self):
-        """Two sessions that qualify, the first reviewed first. Return the first's branch and both sessions."""
-        first, second = (self.agent_writes(self.saved_session(self.api, end=self.ago(hours=hours)))
-                         for hours in (3, 4))
-        self.commit(self.api, "By hand", self.ago(minutes=40))
-        return self.agent_makes_a_fix(first), [first, second]
+    def prepare_requested(self, requested, code=0, **env):
+        """Run `improve fix` for what `requested_fix` returned, where the checkout's core.sshCommand decides."""
+        number, branch, made = requested
+        return self.prepare_fix(number, branch, commits=[made], code=code, base=self.without_ssh_command(), **env)
 
     def review_everything(self):
         return self.run_command(IMPROVE, ["review"], env=self.without_ssh_command())
@@ -516,7 +530,7 @@ class StagingFetchTests(UnusualCheckoutBase):
         return path.read_bytes() if path.exists() else None
 
     def fetch_origin(self, checkout):
-        """Fetch as the user does, so the checkout has a FETCH_HEAD for the review to leave alone, and return it."""
+        """Fetch as the user does, so the checkout has a FETCH_HEAD for the runs to leave alone, and return it."""
         self.git(checkout, "fetch", "-q", "origin")
         head = self.fetch_head(checkout)
         self.assertIsNotNone(head, "the user's fetch left no FETCH_HEAD to compare")
@@ -539,22 +553,23 @@ class StagingFetchTests(UnusualCheckoutBase):
                 # user's global file
                 self.make_recorder()
                 self.requests.clear()
-                branch, sessions = self.two_sessions_the_first_with_a_fix()
-                if setting == "packfile URI":
-                    self.offer_packfile_uri()
+                requested = self.requested_fix(**(self.packfile_uri() if setting == "packfile URI" else {}))
+                number, branch, _made = requested
+                transcript = self.session_to_review()
                 fetch_head = self.fetch_origin(self.api)
                 self.apply_setting(setting, place, self.api)
 
                 # When
+                self.prepare_requested(requested)
                 result = self.review_everything()
 
                 # Then two clones were made and the staging was swept
                 self.assertSucceeded(result)
-                self.assertEqual(self.runs(), [each.session_id for each in sessions], self.worker_log())
+                self.assertEqual(self.runs(), [fix_key(number), transcript.session_id], self.worker_log())
 
                 # And nothing ran or was asked for
-                with self.subTest(f"{setting} in {place}", check="the review ran nothing"):
-                    self.assertNothingRan("the review")
+                with self.subTest(f"{setting} in {place}", check="the runs ran nothing"):
+                    self.assertNothingRan("the fix run or the review")
 
                 # And the fix was staged, whatever the setting rewrites
                 with self.subTest(f"{setting} in {place}", check="the fix is staged"):
@@ -590,19 +605,18 @@ class StagingFetchTests(UnusualCheckoutBase):
                 self.make_recorder()
                 self.api = self.checkout_of_kind(kind)
                 self.configure(self.api)
-                transcript = self.session_with_work(repo=self.api)
-                branch = self.agent_makes_a_fix(transcript)
+                requested = self.requested_fix()
+                number, branch, _made = requested
                 fetch_head = self.fetch_origin(self.api)
                 self.apply_setting("file:: rewrite", "checkout", self.api)
 
                 # When
-                result = self.review_everything()
+                self.prepare_requested(requested)
 
                 # Then the fix was staged, nothing ran and the user's FETCH_HEAD is as it was
-                self.assertSucceeded(result)
-                self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
-                with self.subTest(kind, check="the review ran nothing"):
-                    self.assertNothingRan("the review")
+                self.assertEqual(self.runs(), [fix_key(number)], self.worker_log())
+                with self.subTest(kind, check="the fix run ran nothing"):
+                    self.assertNothingRan("the fix run")
                 with self.subTest(kind, check="the fix is staged"):
                     self.assertFixStaged(self.api, branch)
                 with self.subTest(kind, check="FETCH_HEAD is unchanged"):
@@ -616,17 +630,15 @@ class StagingFetchTests(UnusualCheckoutBase):
                 # Given the user's blob:none checkout, whose origin is an SSH URL whose command records each use, and
                 # a fix that lists its tip in the clone's .git/shallow, or names a blob neither it nor the clone has
                 self.partial_checkout_lacking_a_blob()
-                transcript = self.session_with_work(repo=self.api)
-                branch = self.agent_makes_a_fix(transcript)
-                self.agent_commits[-1].update({"shallow_tip": True} if fix == "shallow tip"
-                                              else {"absent_blobs": {"docs/crafted.md": self.blob}})
+                requested = self.requested_fix(**({"shallow_tip": True} if fix == "shallow tip"
+                                                  else {"absent_blobs": {"docs/crafted.md": self.blob}}))
+                number, branch, _made = requested
 
                 # When
-                result = self.review_everything()
+                self.prepare_requested(requested, code=0 if fix == "shallow tip" else 1)
 
                 # Then the import asked no remote, and the log names the fix that wasn't staged
-                self.assertSucceeded(result)
-                self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
+                self.assertEqual(self.runs(), [fix_key(number)], self.worker_log())
                 self.assertFalse(self.contacts.exists(), "the import asked the remote")
                 if fix == "shallow tip":
                     self.assertFixStaged(self.api, branch)
@@ -661,26 +673,24 @@ class StagingFetchTests(UnusualCheckoutBase):
     def shallow_file_of(self, checkout):
         return Path(self.git(checkout, "rev-parse", "--path-format=absolute", "--git-path", "shallow")).read_bytes()
 
-    def test_given_a_shallow_checkout_whose_main_moves_during_the_review_when_a_fix_is_staged_then_it_is_staged(self):
+    def test_given_a_shallow_checkout_whose_main_moves_during_the_run_when_a_fix_is_staged_then_it_is_staged(self):
         for move in self.MOVES:
             with self.in_new_world(move):
-                # Given a depth-1 checkout, a session reviewed in it, and an agent that has made its fix
+                # Given a depth-1 checkout, and an agent that has made its fix
                 fixtures.push_upstream_commit(self.sandbox, "api", {"README.md": "second\n"})
                 self.api = shallow = self.clone_with("api", "--depth", "1")
                 self.configure(shallow)
-                transcript = self.session_with_work(repo=shallow)
-                branch = self.agent_makes_a_fix(transcript)
-                process, release = self.start_gated(IMPROVE, "review", on=transcript)
+                number, branch, made = self.requested_fix()
+                running, release = self.start_gated_fix(number, branch, commits=[made])
 
                 # When origin/main moves past the clone's boundary before the fix is imported
                 moved = self.move_main_of(shallow, move)
                 boundary = self.shallow_file_of(shallow)
                 release()
-                result = self.finish(process)
+                self.finish_fix(number, running)
 
-                # Then the fix is staged, and the review left the shallow file, origin/main and the user's fetch alone
-                self.assertSucceeded(result)
-                self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
+                # Then the fix is staged, and the run left the shallow file, origin/main and the user's fetch alone
+                self.assertEqual(self.runs(), [fix_key(number)], self.worker_log())
                 self.assertFixStaged(shallow, branch)
                 self.assertEqual(self.shallow_file_of(shallow), boundary)
                 self.assertEqual(self.ref(shallow, f"{ORIGIN_REFS}main"), moved)
@@ -697,18 +707,17 @@ class StagingFetchTests(UnusualCheckoutBase):
                 # Given an agent that made its fix and then linked one of its clone's git files to a credential file
                 credentials = self.sandbox.home / ".git-credentials"
                 credentials.write_text(self.CREDENTIALS, encoding="utf-8")
-                transcript = self.session_with_work()
-                branch = self.agent_makes_a_fix(transcript)
-                link = {"on": transcript.session_id, "path": path, "target": str(credentials)}
+                number, branch, made = self.requested_fix()
+                link = {"on": fix_key(number), "path": path, "target": str(credentials)}
                 if name == "alternates":
                     link["without_branch"] = branch
 
                 # When
-                result = self.review(STUB_CLAUDE_LINK=json.dumps(link))
+                self.prepare_fix(number, branch, commits=[made], code=0 if name == "shallow" else 1,
+                                 STUB_CLAUDE_LINK=json.dumps(link))
 
                 # Then a branch that is there is staged, and the log says in the loop's words that the other isn't
-                self.assertSucceeded(result)
-                self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
+                self.assertEqual(self.runs(), [fix_key(number)], self.worker_log())
                 if name == "shallow":
                     self.assertFixStaged(self.api, branch)
                 else:
@@ -780,30 +789,29 @@ class InheritedVariableTests(ReviewGitTestCase):
     def contents(self, repo, config):
         return self.sandbox.snapshot(repo), config.read_bytes()
 
-    def test_given_exported_git_variables_when_reviewed_then_the_repo_they_name_is_left_alone(self):
-        for path in (*BY_HAND, AUTO):
+    def test_given_exported_git_variables_when_a_run_starts_then_the_repo_they_name_is_left_alone(self):
+        for path in (*BY_HAND, AUTO, FIX):
             with self.in_new_world(path):
                 # Given
-                transcript = self.session_with_work()
-                branch = self.agent_makes_a_fix(transcript)
+                branch, name_of_run, run_command = self.agent_fixes(path)
                 self.turn_timer_on()
                 repo, config, variables = self.scratch()
                 before = self.contents(repo, config)
                 # The stub agent uses git itself, so it would follow a variable that reaches it.
 
                 # When
-                result = self.run_path(path, transcript, **variables)
+                result = run_command(**variables)
 
                 # Then
                 self.assertSucceeded(result)
                 self.assertEqual(self.contents(repo, config), before)
-                self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
+                self.assertEqual(self.runs(), [name_of_run], self.worker_log())
                 (run,) = self.sandbox.claude_runs()
                 self.assertEqual([name for name in SCRATCH_VARIABLES if name in run["env"]], [])
                 clone = self.the_clone()
                 self.assertEqual((clone["head_sha"], clone["user_email"]),
                                  (self.ref(self.api, f"{ORIGIN_REFS}main"), "tester@example.com"))
-                self.assertIsNotNone(self.ref(self.api, fixtures.quarantine_ref("api", branch)))
+                self.assertKeptByAFixRunOnly(path, branch)
 
     def test_given_exported_git_variables_when_installed_then_the_named_checkouts_are_read(self):
         # Given

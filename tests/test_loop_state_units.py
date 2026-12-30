@@ -841,80 +841,56 @@ class IsListedTests(unittest.TestCase):
                 self.assertIs(load("state").is_listed(item), expected)
 
 
-class FixDueTests(unittest.TestCase):
-    """R4-A2: state.fix_due(item: dict, session_id: str) -> bool, by the rows of Release 4.1's "Which sessions count".
+class StartReaderTests(unittest.TestCase):
+    """K39 of Release 4.3: a fix run's start names its item and no session. state.read_starts(state) returns it, so the
+    day's starts count it, and no reader of a session's starts does."""
 
-    A fix is due when the item is open, has no change, and its sessions hold one other than the session under review.
-    """
+    NOW = datetime(2026, 12, 24, 12, tzinfo=timezone.utc)
 
-    BOTH = ("S1", "S2")
-    NEVER = {"S1": False, "S2": False}
+    def setUp(self):
+        self.state = make_temp_dir(self)
 
-    @staticmethod
-    def item(state, sessions, **fields):
-        change = fields.pop("change", False)
-        entries = [{"id": session, "project": "plugin-a", "date": "2026-12-20"} for session in sessions]
-        return {**make_item(state, change=change), "sessions": entries, "count": len(set(sessions)), **fields}
+    def at(self, hours_ago):
+        return (self.NOW - timedelta(hours=hours_ago)).isoformat(timespec="microseconds")
 
-    def assert_due(self, item, expected):
-        for session, due in expected.items():
-            with self.subTest(session=session):
-                self.assertIs(load("state").fix_due(item, session), due)
+    def review_start(self, hours_ago, session="s"):
+        return {"session": session, "run_started": self.at(hours_ago), "at": self.at(hours_ago)}
 
-    def test_given_an_item_of_one_session_when_reviewed_then_a_fix_is_due_only_for_another_session(self):
-        self.assert_due(self.item("open", ["S1"]), {"S1": False, "S2": True})
+    def fix_start(self, hours_ago, item=1):
+        return {"kind": "fix", "item": item, "run_started": self.at(hours_ago), "at": self.at(hours_ago)}
 
-    def test_given_an_item_that_lists_one_session_twice_when_reviewed_then_that_session_counts_once(self):
-        self.assert_due(self.item("open", ["S1", "S1"], count=2), {"S1": False, "S2": True})
+    def read(self, *lines):
+        """What read_starts returns for these lines, a string as it is, written as a run appends each."""
+        (self.state / "starts.jsonl").write_text(
+            "".join("\n" + (line if isinstance(line, str) else json.dumps(line)) for line in lines), encoding="utf-8")
+        return load("state").read_starts(self.state)
 
-    def test_given_a_count_above_the_sessions_when_reviewed_then_only_the_sessions_decide(self):
-        # 0.5.4 also counted repeats within one session.
-        self.assert_due(self.item("open", ["S1"], count=3), {"S1": False, "S2": True})
+    def test_given_starts_of_both_kinds_when_read_then_all_are_returned_in_the_order_of_the_file(self):
+        starts = [self.review_start(3), self.fix_start(2), self.review_start(1, "t"), self.fix_start(1, 12)]
+        self.assertEqual(self.read(*starts), starts)
 
-    def test_given_two_sessions_and_no_change_when_reviewed_then_a_fix_is_due_for_either_and_for_a_third(self):
-        self.assert_due(self.item("open", self.BOTH), {"S1": True, "S2": True, "S3": True})
-
-    def test_given_an_item_with_a_change_when_reviewed_then_no_fix_is_due(self):
-        cases = {
-            "ready": ("waiting", "ready-to-ship"),
-            "tests failed": ("waiting", "checks-failed"),
-            "blocked": ("blocked", "privacy"),
-            "conflicting": ("waiting", "rebase-conflict"),
-            "pull request open": ("waiting", "pull-request-open"),
-            "merged with a step left": ("merged", "marketplace-not-updated"),
-            "open": ("open", None),
+    def test_given_a_fix_start_that_is_not_whole_when_read_then_it_is_left_out(self):
+        whole = self.fix_start(1)
+        broken = {
+            "no time": {name: value for name, value in whole.items() if name != "at"},
+            "no run": {name: value for name, value in whole.items() if name != "run_started"},
+            "neither kind nor session": {name: value for name, value in whole.items() if name != "kind"},
+            "cut short": json.dumps(whole)[:-4],
         }
-        for name, (state, reason) in cases.items():
-            with self.subTest(case=name):
-                self.assert_due(self.item(state, self.BOTH, change=True, reason=reason), self.NEVER)
+        for name, line in broken.items():
+            with self.subTest(start=name):
+                self.assertEqual(self.read(line, whole), [whole])
 
-    def test_given_an_item_in_another_state_without_a_change_when_reviewed_then_no_fix_is_due(self):
-        for state in ("waiting", "merged"):
-            with self.subTest(state=state):
-                self.assert_due(self.item(state, self.BOTH), self.NEVER)
+    def test_given_starts_without_a_note_when_failed_tries_are_counted_then_no_fix_run_is_one(self):
+        # Given a review and fix runs that left no note, one of them at the same time as the review.
+        starts = self.read(self.fix_start(3), self.review_start(2), self.fix_start(2), self.fix_start(1))
+        self.assertEqual(len(starts), 4)
+        state = load("state")
 
-    def test_given_a_pull_request_closed_unmerged_when_reviewed_then_the_kept_sessions_decide(self):
-        closed = {"number": 41, "url": "https://github.com/me/plugin-a/pull/41", "state": "CLOSED", "by_loop": True,
-                  "opened_at": "2026-12-21T10:00:00+00:00"}
-        cases = {("S1",): {"S1": False, "S2": True}, self.BOTH: {"S1": True, "S2": True}}
-        for sessions, expected in cases.items():
-            with self.subTest(sessions=sessions):
-                self.assert_due(self.item("open", sessions, pr=closed), expected)
-
-    def test_given_a_done_item_when_reviewed_then_no_fix_is_due(self):
-        for reason in ("shipped", "gone"):
-            for change in (True, False):
-                with self.subTest(reason=reason, change=change):
-                    self.assert_due(self.item("done", self.BOTH, change=change, reason=reason), self.NEVER)
-
-    def test_given_a_dismissed_item_when_reviewed_then_no_fix_is_due_for_any_session(self):
-        for sessions in (["S1"], self.BOTH):
-            for change in (True, False):
-                with self.subTest(sessions=sessions, change=change):
-                    self.assert_due(self.item("dismissed", sessions, change=change), {**self.NEVER, "S3": False})
-
-    def test_given_an_item_with_no_sessions_when_reviewed_then_no_fix_is_due(self):
-        self.assert_due(self.item("open", []), self.NEVER)
+        # When / Then
+        self.assertEqual(state.failed_start_times([], starts, None),
+                         [("s", (self.NOW - timedelta(hours=2)).timestamp())])
+        self.assertEqual(state.failed_runs([], starts, self.NOW.timestamp(), None), 1)
 
 
 class WorkerLockContentTests(unittest.TestCase):
@@ -930,7 +906,7 @@ class WorkerLockContentTests(unittest.TestCase):
         return lock
 
     def test_given_a_free_lock_when_taken_then_the_file_names_its_holder(self):
-        for what, started_by in (("review", "timer"), ("ship", "user"), ("cleanup", "user")):
+        for what, started_by in (("review", "timer"), ("ship", "user"), ("cleanup", "user"), ("fix", "user")):
             with self.subTest(what=what):
                 # Given
                 before = datetime.now(timezone.utc)

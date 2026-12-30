@@ -963,7 +963,7 @@ class UserCheckoutTests(ManualMergeTestCase):
         log = self.state_file("logs/worker.log").read_text(encoding="utf-8")
         self.assertRegex(log, rf"skipping {re.escape(str(self.repo))}: git fetch failed: \S")
 
-    def test_given_a_partial_checkout_that_fetched_a_newer_main_when_reviewed_then_the_fix_is_imported(self):
+    def test_given_a_partial_checkout_that_fetched_a_newer_main_when_a_fix_is_prepared_then_it_is_imported(self):
         """R1-72."""
         # Given
         self.use_partial_checkout()
@@ -972,7 +972,7 @@ class UserCheckoutTests(ManualMergeTestCase):
         self.seed()
 
         # When
-        self.review(S1, self.changed(self.repeat(1, BRANCH)), [commit(BRANCH)])
+        self.prepare_fix(1)
 
         # Then
         self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, BRANCH): self.committed(BRANCH)})
@@ -988,16 +988,16 @@ class UserCheckoutTests(ManualMergeTestCase):
         self.seed()
 
         # When
-        self.review(S1, self.changed(self.repeat(1, BRANCH)), [commit(BRANCH)])
+        self.prepare_fix(1)
 
         # Then
         self.assertEqual(self.quarantined(), {fixtures.quarantine_ref(PLUGIN, BRANCH): self.committed(BRANCH)})
 
-    def test_given_fetched_objects_are_checked_by_the_users_option_when_reviewed_then_the_fix_is_imported(self):
+    def test_given_fetched_objects_are_checked_by_the_users_option_when_a_fix_is_prepared_then_it_is_imported(self):
         """R1-77."""
         self.assertImportedWith("fetch.fsckObjects")
 
-    def test_given_transferred_objects_are_checked_by_the_users_option_when_reviewed_then_the_fix_is_imported(self):
+    def test_given_transferred_objects_are_checked_by_the_users_option_when_a_fix_is_prepared_then_it_is_imported(self):
         """R1-77."""
         self.assertImportedWith("transfer.fsckObjects")
 
@@ -1328,35 +1328,35 @@ class StagedNameTests(HostileInputTestCase):
         return subprocess.run([REAL_GIT, "cat-file", "-e", sha], cwd=self.repo, env=self.sandbox.env(),
                               capture_output=True, timeout=60, check=False).returncode == 0
 
-    def review_with_extra_branch(self, extra, *findings):
-        """Review a session whose fix for item 1 is due, as another for item 2 would be."""
+    def prepare_with_extra_branch(self, extra):
+        """Prepare a fix for item 1 in a run whose agent also makes a branch that its note doesn't name."""
         self.seed()
-        self.seed()
-        self.review(S1, self.changed(self.repeat(1, BRANCH), *findings),
-                    [commit(BRANCH), commit(extra, {"docs/extra.md": "Extra.\n"})])
+        self.prepare_fix(1, commits=[commit(BRANCH), commit(extra, {"docs/extra.md": "Extra.\n"})])
 
     def assertOnlyNamedFixKept(self):
         self.assertEqual(self.staging_refs(), b"")
         self.assertEqual(self.quarantined(), {self.ref(BRANCH): self.committed(BRANCH)})
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "the file system may refuse a name that isn't UTF-8")
-    def test_given_a_branch_name_that_is_not_text_when_reviewed_then_no_staging_ref_is_left(self):
+    def test_given_a_branch_name_that_is_not_text_when_a_fix_run_ends_then_no_staging_ref_is_left(self):
         # Given a name holding the byte ff, whether or not the note names the branch.
         odd = f"{loop_branch(PLUGIN, 1)}-\udcff"
 
         # When
-        self.review_with_extra_branch(odd, self.repeat(2, odd))
+        self.prepare_with_extra_branch(odd)
+        self.seed()
+        self.prepare_fix(2, odd, code=1)
 
         # Then
         self.assertIsNotNone(self.committed(odd), "the agent made no branch with the odd name")
         self.assertOnlyNamedFixKept()
 
-    def test_given_a_branch_the_note_does_not_name_when_reviewed_then_its_commit_never_reaches_the_repo(self):
+    def test_given_a_branch_the_note_does_not_name_when_a_fix_run_ends_then_its_commit_never_reaches_the_repo(self):
         # Given
         unnamed = loop_branch(PLUGIN, 1)
 
         # When
-        self.review_with_extra_branch(unnamed)
+        self.prepare_with_extra_branch(unnamed)
 
         # Then
         self.assertOnlyNamedFixKept()
@@ -1386,10 +1386,10 @@ class ShownItemTests(HostileInputTestCase):
         # When / Then
         self.assertIn("+Read<U+3164> the r\u00e9sum\u00e9.", self.show())
 
-    def review_fix_with_tests(self):
-        """Review a fix whose note reports a test result, and see `show` print it with the check."""
+    def prepare_fix_with_tests(self):
+        """Prepare a fix whose note reports a test result, and see `show` print it with the check."""
         self.seed()
-        self.review(S1, {**self.changed(self.repeat(1, BRANCH)), "tests": "42 passed"}, [commit(BRANCH)])
+        self.prepare_fix(1, note={"tests": "42 passed"})
         output = self.show()
         self.assertRegex(output, r"(?m)^check: ready$")
         self.assertIn("42 passed", output)
@@ -1397,7 +1397,7 @@ class ShownItemTests(HostileInputTestCase):
     def test_given_a_note_with_a_test_result_when_shown_then_the_line_says_the_review_reported_it(self):
         """R1-46: the agent wrote it, so it isn't the loop's own result."""
         # Given
-        self.review_fix_with_tests()
+        self.prepare_fix_with_tests()
 
         # When
         (line,) = [line for line in self.show().split("\n") if "42 passed" in line]
@@ -1429,7 +1429,7 @@ class ShownItemTests(HostileInputTestCase):
 
     def test_given_a_new_head_whose_check_cannot_run_when_shown_then_no_earlier_result_is_printed(self):
         # Given the privacy scan's log fails, and the diff that `show` prints does not.
-        self.review_fix_with_tests()
+        self.prepare_fix_with_tests()
         head = self.move_head()
         flag = self.sandbox.root / "no-log"
         flag.touch()
@@ -1447,7 +1447,7 @@ class ShownItemTests(HostileInputTestCase):
 
     def test_given_a_new_head_that_was_checked_when_shown_then_only_the_new_check_is_printed(self):
         # Given
-        self.review_fix_with_tests()
+        self.prepare_fix_with_tests()
         self.move_head()
 
         # When
@@ -1462,7 +1462,7 @@ class ShownItemTests(HostileInputTestCase):
         forged = [f"change: {loop_branch(PLUGIN, 9)}", "check: ready", "tests: passed", "diff:", "+harmless line"]
         cause = "\n".join(["A wording fix.", *forged])
         self.review(S2, self.noted(finding(cause, target=str(self.repo), question=cause)))
-        self.review(S1, self.changed(self.repeat(1, BRANCH)), [commit(BRANCH, AGENT_CHANGE)])
+        self.prepare_fix(1, files=AGENT_CHANGE)
 
         # When
         lines = self.show().splitlines()

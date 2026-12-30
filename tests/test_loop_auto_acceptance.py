@@ -153,7 +153,7 @@ class QuietRunTests(AutomaticReviewTestCase):
 
     def test_given_a_held_lock_when_the_timer_runs_then_it_ends_silently_without_waiting(self):
         self.sessions(3)
-        for what in ("review", "ship", "cleanup"):
+        for what in ("review", "ship", "cleanup", "fix"):
             with self.subTest(holder=what), held_worker_lock(self.sandbox, lock_content(what, "user")):
                 # When
                 began = time.monotonic()
@@ -348,6 +348,25 @@ class LimitTests(AutomaticReviewTestCase):
 
         # Then
         self.assertReviewed(by_hand, *waiting)
+
+    def test_given_nine_reviews_and_a_fix_run_started_today_when_the_timer_runs_then_none_starts(self):
+        """K39 of Release 4.3: a fix run's start names its item and no session, and counts toward the day's ten."""
+        # Given
+        zone, _ = noon_zone()
+        earlier = self.now - timedelta(hours=11)
+        self.write_starts(*[earlier] * 9)
+        at = earlier.isoformat(timespec="microseconds")
+        with open(self.sandbox.state / "starts.jsonl", "a", encoding="utf-8") as starts:
+            starts.write("\n" + json.dumps({"kind": "fix", "item": 1, "run_started": at, "at": at}))
+        self.sessions(3)
+
+        # When
+        result = self.auto(TZ=zone)
+
+        # Then
+        self.assertRan(result)
+        self.assertReviewed()
+        self.assertWaiting(1, DAY_REASON)
 
     def test_given_nine_starts_today_and_ten_yesterday_when_the_timer_runs_then_one_starts(self):
         # Given
@@ -641,23 +660,20 @@ class UnattendedRunTests(AutomaticReviewTestCase):
         self.assertReviewed()
         self.assertEqual((self.notes(), self.starts()), ([], []))
 
-    def agent_edits_the_guide(self, transcript, cause, second):
-        """Have the agent prepare a fix that `improve ship` would merge by itself. Return its branch."""
-        branch = self.agent_makes_a_fix(transcript, cause, second)
-        self.agent_commits[-1]["files"] = {"docs/guide.md": f"First line, better: {cause}\n"}
-        return branch
-
-    def test_given_a_ready_fix_when_the_timer_runs_then_nothing_is_pushed_and_no_gh_runs(self):
-        # Given a fix of an allowed kind that a review by hand prepared, and an idle session that brings another.
+    def test_given_a_ready_fix_when_the_timer_runs_then_no_fix_is_made_nothing_is_pushed_and_no_gh_runs(self):
+        """Also R4-A58: `--auto` starts reviews only, and keeps no branch that one names."""
+        # Given a fix of an allowed kind that is ready to ship, and an idle session whose review names a branch for a
+        # finding that another session showed.
         fixtures.write_files(self.api, {"docs/guide.md": "First line.\n"})
         fixtures.commit_all(self.sandbox, self.api, "Add the guide")
         self.git(self.api, "push", "-q", "origin", "main")
-        first, = self.sessions(3)
-        made = [self.agent_edits_the_guide(first, "The first cause.", 0)]
-        self.assertSucceeded(self.review())
+        ready = "auto-improve/api-20261217110000"
+        fixtures.create_branch(self.sandbox, fixtures.create_clone(self.sandbox, "api"), ready,
+                               {"docs/guide.md": "First line, better.\n"})
+        self.assertSucceeded(self.improve())
         self.assertEqual([item["reason"] for item in self.stored_items().values()], ["ready-to-ship"])
-        second, = self.sessions(4)
-        made.append(self.agent_edits_the_guide(second, "The second cause.", 1))
+        session, = self.sessions(4)
+        named = self.agent_makes_a_fix(session, "The second cause.")
         bare = fixtures.bare_path(self.sandbox, "api")
         before = fixtures.local_refs(self.sandbox, bare)
         git_log = install_stub_git(self.sandbox.bin, self.sandbox.root)
@@ -667,9 +683,10 @@ class UnattendedRunTests(AutomaticReviewTestCase):
 
         # Then
         self.assertRan(result)
-        changes = [item["change"]["branch"] for item in self.stored_items().values()]
-        self.assertEqual(sorted(changes), sorted(made))
-        self.assertEqual({item["state"] for item in self.stored_items().values()}, {"waiting"})
+        self.assertReviewed(session)
+        self.assertEqual([(item["state"], (item["change"] or {}).get("branch"), item["count"])
+                          for item in self.stored_items().values()], [("waiting", ready, 1), ("open", None, 2)])
+        self.assertIsNone(fixtures.quarantine_sha(self.sandbox, "api", named))
         self.assertEqual(self.sandbox.gh_calls(), [])
         self.assertEqual(fixtures.local_refs(self.sandbox, bare), before)
         calls = read_json_lines(git_log)
