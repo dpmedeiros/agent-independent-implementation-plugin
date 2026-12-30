@@ -42,7 +42,9 @@ maintainer which version this release takes (step 2 of "Before any build" in [th
 - **W2. Reviews see shipped items.** `open_items` also holds the configured repos' shipped items, after the listed ones
   and before the dismissed ones, by latest `shipped_at`, then higher `id`. The cap stays 50, so C1's cut still takes
   dismissed items first. Every entry gains `repeat_of`, and a repeat its `fixed_at`. A shipped entry also gains
-  `shipped_at`, its reason and `merge_commit` when ship recorded one; its `fix_due` is false.
+  `shipped_at`, its reason and `merge_commit` when ship recorded one; its `fix_due` is false. Suggestions (4.3's K34)
+  stay after all of them; they never get a fix, so their `fix_due` stays false, no chain holds a fix of theirs and the
+  report never counts them.
 - **W3. The review says whether the fix was in use.** A finding whose `same_as` names an item gains `after_fix`, about
   the latest fix of its chain dated before "began", by a `shipped_at` or a `fixed_at`: true when the transcript shows
   that the session ran with it, false when it shows an older copy, and null when it can't tell; any other value as

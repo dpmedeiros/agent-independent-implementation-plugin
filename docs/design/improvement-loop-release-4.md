@@ -39,7 +39,7 @@ remote default branch first.
 - **C1. One list.** `open_items` also holds the configured repos' dismissed items. Listed items come first, then
   dismissed ones, each group by latest `updated`, then higher `id`. The cap stays 50, so dismissed items are cut first.
   Each entry gains `fix_due`, worked out for the session under review. `left_out` and the `note:` line count both kinds
-  as items. `reasons` is unchanged.
+  as items. `reasons` is unchanged. Release 4.3's K34 adds suggestions after all of them.
 - **C2. Joining.** An accepted repeat adds the session to the item when it isn't there yet, and then sets `count` to
   the number of `sessions`. A repeat from a session already there adds nothing. A dismissed item keeps its state,
   replies and change, and joining touches no ref.
@@ -52,11 +52,11 @@ remote default branch first.
   `<branch> of <repo key> wasn't kept (commit <sha>)` to `logs/worker.log` for each branch the run staged whose commit
   no quarantine ref holds. The commit stays in the user's checkout until git prunes it, so the work can still be
   recovered.
-- **C6. A repeat with no target.** When a finding's `target` is null and its `same_as` names an existing item that
-  isn't `done`, in a configured repo, the finding takes that item's repo and joins it. This is the only change to rule
-  4 of 6.5: a non-null `target` in another repo is still refused, and a null `target` still brings no branch. A repo
-  whose clone was left out of the review isn't in `user_repos`, but its items are in `open_items`, so without C6 such
-  a repeat would become a new item with `repo: null`.
+- **C6. A repeat with no target.** When a finding's `target` is null and its `same_as` names an existing item that isn't
+  `done`, in a configured repo, the finding takes that item's repo and joins it. This is Release 4.1's only change to
+  rule 4 of 6.5, and Release 4.3's K34 adds one for suggestions: a non-null `target` in another repo is still refused,
+  and a null `target` still brings no branch. A repo whose clone was left out of the review isn't in `user_repos`, but
+  its items are in `open_items`, so without C6 such a repeat would become a new item with `repo: null`.
 
 C5, and the case R4-A10 below, were retired after the first design review; their numbers stay unused.
 
@@ -469,28 +469,31 @@ O36.
 
 - The user adds and removes any git repo with an `origin` from `improve` (D8, D9, O32). Ship treats a repo without a
   manifest as an ordinary repo, and the review's rules depend on the kind of repo.
-- Any folder without git can be added, whatever it holds (O36). The loop keeps its fixes, and the user applies one
-  with `improve apply` or as a patch (O25, O26).
-- A finding about a skill or plugin the user hasn't added is a suggestion, which never brings a change (K34, O36).
+- Any folder without git, and any git repository with no `origin`, can be added, whatever it holds (O36, O38). The
+  loop keeps its fixes, and the user applies one with `improve apply` or as a patch (O25, O26).
+- A finding about a skill or plugin the user hasn't added is a suggestion, counted like any finding, which never
+  brings a change (K34, O36, O37).
 - The marketplace is optional (D13).
 - `state.json`, `notes.jsonl` and `starts.jsonl` stop growing without end (O24).
 - The import is rebuilt, and the loop's limits are refined (part A).
 
-**Version and parts.** 0.8.0, if 0.7.0 is still the newest on the remote default branch. 4.3 is four pull requests,
-each with its own patch version, and each leaves `main` working on its own: A first; then B, any git repo (K1 to K9);
-then C, folders without git and suggestions (K10 to K16 and K30 to K36), which needs B's commands; D, cleanup (K18,
-K19), at any time. Until C is in, `repos add` refuses a folder without git as `<path> is not a git repository`, and
-nothing mentions `apply`. B and C change the prompt, so B carries paid runs 1 and 3 and C run 2 (O31).
+**Version and parts.** 0.8.0, if 0.7.0 is still the newest on the remote default branch. 4.3 is four pull requests, each
+with its own patch version, and each leaves `main` working on its own: A first; then B, any git repo (K1 to K9); then C,
+folders without git and suggestions (K10 to K16 and K30 to K36), which needs B's commands; D, cleanup (K18, K19), at any
+time. Until C is in, `repos add` refuses a folder without git as `<path> is not a git repository`, and a git repository
+with no `origin` as K2 says, and nothing mentions `apply`. B and C change the prompt, so B carries paid runs 1 and 3 and
+C run 2 (O31).
 
 ### Terms
 
 - **Kind**: `plugin` when the base holds `plugin.json` or `.claude-plugin/plugin.json`, `skill` when it holds a
   `SKILL.md` at its top and no manifest, else `ordinary`; worked out from the base each time, as `checks.repo_kind`
   does, and never stored.
-- **Folder**: a configured folder without git, of any kind (O36). Its kind is worked out as a repo's: from its store's
-  base in a review, and from its files as K10 reads them in K2 to K4 and before its first snapshot. A rule for a kind
-  applies to a folder of that kind unless a rule says otherwise for folders.
-- **Suggestion**: a finding that ends with no repo (K34).
+- **Folder**: a configured path the loop tracks without git, of any kind: a folder without `.git` (O36), or a git
+  repository with no `origin` (O38), whose `.git` the loop never writes. Its kind is worked out as a repo's: from its
+  store's base in a review, and from its files as K10 reads them in K2 to K4 and before its first snapshot. A rule for a
+  kind applies to a folder of that kind unless a rule says otherwise for folders.
+- **Suggestion**: an item with no repo, about a cause outside the configured repos (K34).
 - **Store**: for a folder, a bare repository the loop keeps at `<state>/folders/<name>.git`. It stands in for the
   checkout wherever the loop reads or writes refs: the base, the quarantine refs, the checks and `show`.
 
@@ -505,24 +508,29 @@ nothing mentions `apply`. B and C change the prompt, so B carries paid runs 1 an
   what a link leads to, and by one function everywhere. Otherwise the installer and `repos add` refuse: `<path>: the folder name
   can't be used in git refs; rename the folder`, or `<path>: another configured repo is named <name>`.
 - **K2. What can be added.** A git checkout, with its own `.git`, whose `git remote get-url origin` works; from part C
-  also any folder without `.git` that has no `.git` in any folder above it, whatever it holds (O36), within K35. The
-  other refusals: `<path> is a git repository with no origin` (O30), `<path> is inside the repository <top>; add that
-  instead`, from part C `<path> isn't a folder` for anything else, and 0.7.0's identity check. All change nothing;
-  `repos add` exits 2, and the installer 1, as in 0.7.0. A configured path whose store exists stays a folder, also once
-  a `.git` appears in it.
+  also any folder without `.git` that has no `.git` in any folder above it, whatever it holds (O36), and the top of a
+  git repository with no `origin` (O38), each within K35 and added as a folder. A `.git` that is a file, as in a linked
+  worktree or a submodule, counts as `.git`; the top is what `git rev-parse --show-toplevel` gives, so a repository with
+  no commits qualifies too. The other refusals: until part C, `<path> is a git repository with no origin` (O30); `<path>
+  is inside the repository <top>; add that instead`; from part C, `<path> isn't a folder` for anything else; and 0.7.0's
+  identity check. All change nothing; `repos add` exits 2, and the installer 1, as in 0.7.0. A configured path whose
+  store exists stays a folder, also once a `.git` or an `origin` appears in it. A configured checkout without a store
+  stays a git repo when it loses its `origin`: its base can't be read, so it lists as unreadable and is skipped (6.6)
+  until the `origin` is back. To change either, the user removes the path and adds it again, which deletes its items
+  (K5).
 - **K3. `improve repos`** prints one line per configured repo, `<name>  <kind>  <path>`, with `; can't be read:
   <reason>` when a read fails. From part C a folder's kind reads `<kind> folder`, such as `ordinary folder`, so the
   user can tell a fix they apply from one they ship. It is allowed in an agent session.
 - **K4. `improve repos add <path>`** runs only in a terminal and outside an agent session (exit 2 otherwise). It checks
-  K1 and K2, prints `The loop may change <path>, a <kind> repo. Nothing leaves this computer until you run improve
-  ship. Every fix passes the privacy scan first, so in a work repo most fixes stay here for you to apply by hand.`, and
-  asks `Add <name>? [y/N]`. The article fits the kind: `an ordinary repo`. For a folder it prints instead `The loop
-  may change <path>, <article> <kind> folder. At each review it copies the folder's files into a store of its own,
-  except those it leaves out (links, credentials and files over 1 MiB), and the review's model reads them. It keeps
-  fixes in that store and changes the folder only when you run improve apply.` (O36); the installer prints those last
-  two sentences under each folder it lists. On `y` it checks K1 and K2 again while it holds the state lock, adds the
-  path through `config.with_install` and exits 0; otherwise it changes nothing and exits 1. It never creates
-  `config.toml`.
+  K1 and K2, prints `The loop may change <path>, a <kind> repo. Nothing leaves this computer until you run improve ship.
+  Every fix passes the privacy scan first, so in a work repo most fixes stay here for you to apply by hand.`, and asks
+  `Add <name>? [y/N]`. The article fits the kind: `an ordinary repo`. For a folder it prints instead `The loop may
+  change <path>, <article> <kind> folder. At each review it copies the folder's files into a store of its own, except
+  those it leaves out (links, credentials and files over 1 MiB), and the review's model reads them. It keeps fixes in
+  that store and changes the folder only when you run improve apply.` (O36), and for one that holds `.git` also `The
+  loop never commits there; commit what improve apply writes yourself.` (O38). The installer prints the sentences after
+  the first under each folder it lists. On `y` it checks K1 and K2 again while it holds the state lock, adds the path
+  through `config.with_install` and exits 0; otherwise it changes nothing and exits 1. It never creates `config.toml`.
 - **K5. `improve repos remove <path>`** (O32) has K4's gates and asks `Remove <name> and delete the loop's <n> items and
   <m> branches for it? [y/N]`, where the items are all of the repo's, dismissed and done ones too, and the branches are
   its quarantine refs. On `y`, holding the run lock (exit 3 while a review or ship holds it) and the state lock for each
@@ -566,11 +574,15 @@ nothing mentions `apply`. B and C change the prompt, so B carries paid runs 1 an
   `id_ecdsa*`, `id_ed25519*`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `credentials` or `credentials.*`, and
   files in which the privacy scan finds a credential. A folder with more than 1,000 files or 16 MiB taken is unreadable
   for that run, and so is one with an entry that can't be read. A file left out is never copied, stored, shown or
-  changed; the log gives only how many were left out.
+  changed; the log gives only how many were left out. In a folder that holds `.git`, it reads the working tree as it
+  stands: uncommitted changes and untracked and ignored files are read like any others, and `.gitignore` isn't read
+  (O38), so a repository whose build output or packages exceed the limits is refused as unreadable (K35).
 - **K30. Selection.** A session one of whose folders is a configured folder, or inside one, counts that folder among its
   repos (7.2). For rule 3, a file the reader takes there whose modification time falls in the session's window stands
   for a commit by `model`; 7.6's follow-ups don't apply to folders. A session in another repo qualifies as before, by
-  rule 4, when a configured folder's kind is `plugin` or `skill`. These files never enter `commits`. In a folder that
+  rule 4, when a configured folder's kind is `plugin` or `skill`. These files never enter `commits`; a folder that
+  holds `.git` also qualifies by its commits, which the selector finds and passes in `commits` as in any git repo (7.2,
+  7.4). In a folder that
   other programs change, such as a synced one, most sessions that start there qualify and are reviewed once each; the
   review tells what the session changed from its transcript (the prompt's folder sentence).
 - **K11. The store.** At each review, when the files K10 read differ from the latest snapshot's, the loop commits them
@@ -625,7 +637,8 @@ nothing mentions `apply`. B and C change the prompt, so B carries paid runs 1 an
   permission bits of the one it replaces; one that replaces none takes those of its backup copy, else the umask's. After
   a kill, running either command again works (only `--undo` once the item is dismissed), because each path holds its
   start or its target. `--undo` exits 1 with `has no backup` when no complete backup exists; the folder is then at its
-  starts. It can leave empty folders.
+  starts. It can leave empty folders. In a folder that holds `.git`, these writes reach only the working tree, never
+  git's index or refs, so git shows them as changes to commit (O38).
 - **K14. `improve apply <id>`** has K4's gates, holds the run lock (exit 3 otherwise), and takes a `ready-to-apply`
   item, after a check that is due, or an `applied` one, whose unwritten paths it finishes. The folder must match the fix
   (K32). It prints the paths the fix changes with their modes and what its check found, and asks `Apply #<id> to
@@ -650,19 +663,28 @@ nothing mentions `apply`. B and C change the prompt, so B carries paid runs 1 an
   holds the fix's version, or is absent where the fix deletes it, the item becomes `done` with `applied`.
 - **K31. An applied fix keeps its ref.** `state.owns` counts an `applied` item as owning its quarantine ref at its
   head, as R1-31 does a `shipped` one, so no load makes the ref a new item.
-- **K34. Suggestions** (O36). A suggestion is a finding that 6.5's rules 3 and 4 leave with no repo: its `target` names
-  no configured repo or folder, and it joins no item. One that traces a problem in a configured repo to a skill or
-  plugin the user hasn't added is the usual case. The loop already makes it an item with `repo: null`, in `open` and
-  labelled `finding`. It is listed and counted as findings are and dismissed as any item; it never has a change and
-  holds back no other item, and nothing asks the user to add its skill. Part C adds wording only: `improve show` prints
-  for it `fix: none; the loop changes only the repos and folders you added`, and the prompt (item 9) has the review
-  record it beside, never instead of, a configured repo's own findings; K19 takes suggestions last. When the skill's
-  folder or repo is configured, the finding isn't a suggestion: it belongs to that repo by the usual rules, counting
-  included, and its fix waits for `apply` or `ship`. A suggestion's repeats aren't counted, because the review's input
-  holds no item without a repo: each session that shows the problem makes a new one, and a dismissal doesn't keep the
-  next away (O37).
+- **K34. Suggestions** (O36, O37). A suggestion is an item with `repo: null`, which a finding makes when its `target`
+  names no configured repo or folder and its `same_as` names no item it may join. One that traces a problem in a
+  configured repo to a skill or plugin the user hasn't added is the usual case. The loop already makes such an item, in
+  `open` and labelled `finding`; it is listed and counted as findings are and dismissed as any item, never has a
+  change, holds back no other item, and nothing asks the user to add its skill. Part C adds:
+  - **Repeats** (O37). `open_items` holds the suggestions after every configured repo's item, listed ones before
+    dismissed ones as C1 orders them, each with `repo` null and `fix_due` false, so the cap of 50 cuts them first;
+    `left_out` counts them. `reasons` holds their replies after the repos' own. A finding whose `target` is null or
+    names no configured repo, and whose `same_as` names a suggestion that isn't `done`, joins it as C2 says, so a
+    dismissed one stays dismissed and counts the repeat (O14). A finding whose `target` is a configured repo never
+    joins a suggestion; it makes or joins that repo's item (6.5's rule 4).
+  - **Which skill.** Only the item's `source`, the file outside `repos` that the review names, and its cause tell one
+    skill's suggestions from another's. The review judges whether a finding matches, as it does for any item.
+  - **Wording.** `improve show` prints for it `fix: none; the loop changes only the repos and folders you added`, and
+    the prompt (item 9) has the review record it beside, never instead of, a configured repo's own findings; K19 takes
+    new suggestions last.
+
+  Once the skill's folder or repo is configured, a new finding about it isn't a suggestion: it belongs to that repo by
+  the usual rules, counting included, and its fix waits for `apply` or `ship`. An earlier suggestion about it stays
+  as it is until the user dismisses it.
 - **K35. Folders that can't be added** (O36). `repos add` and the installer refuse a folder, as K2 says, when:
-  - it holds a configured repo or folder, or lies inside a configured folder: `<path> and the configured <other path>
+  - it holds, or lies inside, a configured repo or folder: `<path> and the configured <other path>
     share files`. The same line refuses a git checkout inside a configured folder. Two copies would hold the same
     files, and `apply` could write what ship also changes.
   - it is, holds or lies inside the loop's state directory, or is or holds the Claude directory, `claude_dir`, as the
@@ -730,56 +752,46 @@ sentences and item 9, which part C adds.
    > and no `plugin.json`) or `ordinary`.
 
    Part C adds to the `repos` bullet `A folder without git has a clone too, made from the loop's copy of it. Its one
-   commit is that copy, not anyone's work, so judge what the session changed there from the transcript. Your change
-   reaches the folder only when the user applies it.`, and to the `user_repos` bullet `For a folder without git, this
-   is the folder itself.`
-2. Section 3, the condition on the cause:
-   > - In a `plugin` or `skill` repo, the cause is generic: it would affect any user of it. A cause that depends on a
-   > particular employer, its products, internal hosts, ticket keys or private projects is not generic, and neither is
-   > one that `loop/privacy.py` under `plugin_root` would flag. In an `ordinary` repo, the cause is a defect the session
-   > left or introduced that later work shows (a reverted edit, a rework commit, a failing test, a correction the user
-   > typed), a missing or wrong test for such a defect, the repo's own agent instructions (`CLAUDE.md`, `AGENTS.md`,
-   > `.claude/skills/`) when they misled the agent, or unfinished work the session clearly meant to finish; never a new
-   > feature, a refactor without evidence, a style change or anything that needs a product decision. The loop's scan
-   > blocks an ordinary repo's fix that holds private text, and the user applies it by hand.
-3. Section 3, the conditions on CI and on the authoring rules:
-   > - The change needs no CI or git configuration file: none that `CI_PATHS` in `loop/privacy.py` under `plugin_root`
-   > names, no `.lfsconfig` and no `.gitattributes`. Otherwise record `note-only` and end `cause` with `; not changed:
-   > CI or git configuration is changed by hand`.
-   > - When the change edits instruction text (skills, guides, agent definitions, `CLAUDE.md` or `AGENTS.md`), the
-   > change subagent in step 4 can follow the authoring rules: the `independent-implementation:skill-authoring` skill is
-   > available to you, or a clone in `repos` holds `guides/independent-implementation/SKILL_AUTHORING.md`. If neither
-   > holds, record `note-only` and end `cause` with `; not changed: the skill-authoring skill and guide are
-   > unavailable`.
-4. Section 3, its last paragraph:
-   > Otherwise record `note-only`. When a finding's `same_as` names an entry with `fix_due` true and you made no change
-   > for it, end its `cause` with `; not changed: ` and the reason. A cause outside `repos`, or one the conditions above
-   > don't allow, always gets a note only.
-5. Section 4, its first paragraph:
-   > Write the lesson: the cause, the source file and the smallest change that addresses it, in a few sentences. The
-   > lesson must not quote the transcript or name any private term.
-6. The tests paragraph:
-   > To run the repo's tests, if it has a `tests/` directory, run `python3 -B -m unittest discover -s <worktree>/tests`
-   > and `python3 -B -m unittest discover -s <worktree>/tests -p "*_test.py"`, with the worktree's absolute path. To run
-   > one test file, use `python3 -B -m unittest discover -s <worktree>/tests -p <file name>`. A command that exits 0, or
-   > 5 because it found no tests, passes; any other exit is a failure. In an `ordinary` repo without a `tests/`
-   > directory, use the test command its `README` or `CLAUDE.md` names if it runs offline; otherwise record `not run:`
-   > and the reason. Read the exit status from the tool result, not from `echo $?`.
-7. The change subagent's instructions. Their heading becomes `Instructions for each change subagent, with the worktree
-   path and the repo's kind filled in:`. A new first bullet, and the version and authoring bullets:
-   > - The repo is a `<kind>` repo, as `kinds` gives it.
-   > - In a `plugin` repo, keep exactly one version bump over `origin/main`, with the same version in both `plugin.json`
-   > and `.claude-plugin/plugin.json`. If the worktree's version is already greater than origin/main's, keep it.
-   > Otherwise set both manifests to origin/main's version with the last number incremented. In any other repo, change
-   > no version and add no manifest.
-   > - When you edit instruction text, first follow `independent-implementation:skill-authoring` and read the
-   > `SKILL_AUTHORING.md` guide it names. If that skill is unavailable, read
-   > `guides/independent-implementation/SKILL_AUTHORING.md` from the clone in `repos` that contains that file, and apply
-   > it. Identify the clone by the file, not by its directory name. Its review step is done outside you, so skip it.
-8. What a repo's tests leave behind never reaches a fix. Step 6 of "Make, review and commit the change" gains, at its
-   start:
-   > Run `git -C <worktree> clean -fd` to delete what the last test run left behind; everything the reviewer passed is
-   > staged.
+   commit is that copy, not anyone's work, so judge what the session changed there from the transcript and `commits`.
+   Your change reaches the folder only when the user applies it.`, and to the `user_repos` bullet `For a folder without
+   git, this is the folder itself.` 2. Section 3, the condition on the cause: > - In a `plugin` or `skill` repo, the
+   cause is generic: it would affect any user of it. A cause that depends on a > particular employer, its products,
+   internal hosts, ticket keys or private projects is not generic, and neither is > one that `loop/privacy.py` under
+   `plugin_root` would flag. In an `ordinary` repo, the cause is a defect the session > left or introduced that later
+   work shows (a reverted edit, a rework commit, a failing test, a correction the user > typed), a missing or wrong test
+   for such a defect, the repo's own agent instructions (`CLAUDE.md`, `AGENTS.md`, > `.claude/skills/`) when they misled
+   the agent, or unfinished work the session clearly meant to finish; never a new > feature, a refactor without
+   evidence, a style change or anything that needs a product decision. The loop's scan > blocks an ordinary repo's fix
+   that holds private text, and the user applies it by hand. 3. Section 3, the conditions on CI and on the authoring
+   rules: > - The change needs no CI or git configuration file: none that `CI_PATHS` in `loop/privacy.py` under
+   `plugin_root` > names, no `.lfsconfig` and no `.gitattributes`. Otherwise record `note-only` and end `cause` with `;
+   not changed: > CI or git configuration is changed by hand`. > - When the change edits instruction text (skills,
+   guides, agent definitions, `CLAUDE.md` or `AGENTS.md`), the > change subagent in step 4 can follow the authoring
+   rules: the `independent-implementation:skill-authoring` skill is > available to you, or a clone in `repos` holds
+   `guides/independent-implementation/SKILL_AUTHORING.md`. If neither > holds, record `note-only` and end `cause` with
+   `; not changed: the skill-authoring skill and guide are > unavailable`. 4. Section 3, its last paragraph: > Otherwise
+   record `note-only`. When a finding's `same_as` names an entry with `fix_due` true and you made no change > for it,
+   end its `cause` with `; not changed: ` and the reason. A cause outside `repos`, or one the conditions above > don't
+   allow, always gets a note only. 5. Section 4, its first paragraph: > Write the lesson: the cause, the source file and
+   the smallest change that addresses it, in a few sentences. The > lesson must not quote the transcript or name any
+   private term. 6. The tests paragraph: > To run the repo's tests, if it has a `tests/` directory, run `python3 -B -m
+   unittest discover -s <worktree>/tests` > and `python3 -B -m unittest discover -s <worktree>/tests -p "*_test.py"`,
+   with the worktree's absolute path. To run > one test file, use `python3 -B -m unittest discover -s <worktree>/tests
+   -p <file name>`. A command that exits 0, or > 5 because it found no tests, passes; any other exit is a failure. In an
+   `ordinary` repo without a `tests/` > directory, use the test command its `README` or `CLAUDE.md` names if it runs
+   offline; otherwise record `not run:` > and the reason. Read the exit status from the tool result, not from `echo $?`.
+   7. The change subagent's instructions. Their heading becomes `Instructions for each change subagent, with the
+   worktree path and the repo's kind filled in:`. A new first bullet, and the version and authoring bullets: > - The
+   repo is a `<kind>` repo, as `kinds` gives it. > - In a `plugin` repo, keep exactly one version bump over
+   `origin/main`, with the same version in both `plugin.json` > and `.claude-plugin/plugin.json`. If the worktree's
+   version is already greater than origin/main's, keep it. > Otherwise set both manifests to origin/main's version with
+   the last number incremented. In any other repo, change > no version and add no manifest. > - When you edit
+   instruction text, first follow `independent-implementation:skill-authoring` and read the > `SKILL_AUTHORING.md` guide
+   it names. If that skill is unavailable, read > `guides/independent-implementation/SKILL_AUTHORING.md` from the clone
+   in `repos` that contains that file, and apply > it. Identify the clone by the file, not by its directory name. Its
+   review step is done outside you, so skip it. 8. What a repo's tests leave behind never reaches a fix. Step 6 of
+   "Make, review and commit the change" gains, at its start: > Run `git -C <worktree> clean -fd` to delete what the last
+   test run left behind; everything the reviewer passed is > staged.
 
    The change subagent's instructions gain a second bullet, and their bullet on tests a sentence after `the baseline
    failures you were given.`:
@@ -788,25 +800,35 @@ sentences and item 9, which part C adds.
 
    > Before each test run, run `git -C <worktree> add -A`; after it, run `git -C <worktree> clean -fd` to delete what the
    > tests left behind.
-9. Part C: suggestions (K34). Section 3's last paragraph gains, at its end:
-   > A cause outside `repos`, such as a skill or plugin the user hasn't added, is a suggestion the user may act on or
-   > ignore: record it with `target` null. Never let it replace or hold back a finding or change in `repos`: when a
-   > file in `repos` holds part of the problem, or could have prevented it, record that as its own finding, judged by
-   > the rules above.
+9. Part C: suggestions (K34). The `open_items` bullet gains, before its last sentence:
+   > After them come suggestions: items with `repo` null, about a cause outside `repos`, whose `fix_due` is always
+   > false.
 
-   Section 5's bullet on `findings`, its last sentence:
+   Section 3's last paragraph gains, at its end:
+   > A cause outside `repos`, such as a skill or plugin the user hasn't added, is a suggestion the user may act on or
+   > ignore: record it with `target` null and the file it traces to as `source`. Never let it replace or hold back a
+   > finding or change in `repos`: when a file in `repos` holds part of the problem, or could have prevented it, record
+   > that as its own finding, judged by the rules above.
+
+   Section 5's `same_as` bullet, and the last sentence of its bullet on `findings`:
+   > - `same_as` is the `id` of an entry of `open_items` when the finding is the same problem as that item, in the same
+   > repo or, for an entry with `repo` null, from the same skill or plugin outside `repos`, as its `source` shows; null
+   > otherwise.
+
    > Each finding gets one item for the user, so don't split one problem into several, except to record a cause
    > outside `repos` beside a finding in `repos`, as section 3 says.
+
+   The `target` bullet stays: no path in `user_repos` fits an entry with `repo` null, so its `target` is null.
 
 ### Who controls what
 
 | Value | Set by | Must never happen |
 | --- | --- | --- |
-| A folder's files | The user | A file left out by K10, or a `.git`, copied, stored, shown or changed; a write through a link or over the user's later edits (K10, K14, K15, K32) |
+| A folder's files | The user | A file left out by K10, or a `.git`, copied, stored, shown or changed; a write through a link or over the user's later edits; a commit, or a write to git's index or refs (K10, K14, K15, K32, O38) |
 | A folder fix | The review agent | A path outside the folder, a `.git`, a link or a special file written; a change applied unseen (K12, K14, K33) |
 | What a folder holds | The user | The loop's own data, Claude's sessions, another configured repo's files or a plugin copy Claude Code manages taken into a store (K35) |
 | A store's size | The loop | A snapshot kept after the next pack when no ref needs it; a pack outside the run lock or past its limit (K36) |
-| A suggestion | The review agent | A change made for it, a configured repo's finding or fix held back by it, or the user asked to add its skill (K19, K34) |
+| A suggestion | The review agent | A change made for it, a configured repo's finding joined to it or held back by it, or the user asked to add its skill (K19, K34) |
 | The repo list and the loop's data for a repo | The user | A repo added or removed, or its data deleted, by an agent session or without the user's yes; the repo itself, its branches or pull requests touched (K4, K5) |
 | Folder files' modification times | The user, other programs | A session reviewed twice because a file's time changed (K30) |
 | The age of items and notes | Time | A number used twice; a repeat counted on a deleted item; a note selection still reads dropped (K18) |
@@ -830,19 +852,21 @@ sentences and item 9, which part C adds.
   hiding a removed repo's items (O32); `push_reason` and the `github_only` rewording, which unattended pushes need
   (Release 5); questions in notes (Release 7's `improve answer`); discovery from `claude plugin list --json`
   (`--repos` names any checkout, and K7 needs no plugin id).
-- From this design before O36: a folder's `SKILL.md` condition and the line `<path> is neither a git repository nor a
-  skill folder`.
+- From this design before O36 to O38: a folder's `SKILL.md` condition, the line `<path> is neither a git repository nor
+  a skill folder`, and, from part C, the refusal of a git repository with no `origin`.
 
 ### Files
 
 - Part B: `loop/cli.py`, `commands.py` (K3 to K5), `install.py`, `config.py`, `improve.py` (K6, K8), `worker.py`
   and `runner.py` (K7, `kinds`), `state.py` (K5's deletions), `prompt.md` (K9).
-- Part C: new `loop/folders.py` (K10, K11, K14 to K16, K32, K33, K36), `selection.py` (K30), `worker.py` (K11),
-  `runner.py` (K36), `checks.py` (K33), `state.py` (the reasons, K31), `reconcile.py` (K16), `listing.py` (K13, K34),
-  `commands.py`, `install.py` and `cli.py` (K2 to K5, K13 to K15, K35), `prompt.md` (the folder sentences and item 9).
+- Part C: new `loop/folders.py` (K10, K11, K14 to K16, K32, K33, K36), `selection.py` (K30), `worker.py` (K11, K34's
+  input), `runner.py` (K36), `review.py` (K34's joins), `checks.py` (K33), `state.py` (the reasons, K31), `reconcile.py`
+  (K16), `listing.py` (K13, K34), `commands.py`, `install.py` and `cli.py` (K2 to K5, K13 to K15, K35), `prompt.md` (the
+  folder sentences and item 9).
 - Part D: `loop/runner.py` (K18), `review.py` (K19), `state.py` (K18).
 - `docs/improvement-loop.md`: adding, removing and listing repos; folders without git, what K35 refuses and what the
-  review reads, with the advice to add each skill's own folder and to track a folder in git; suggestions; `apply`,
+  review reads, with the advice to add each skill's own folder and to track a folder in git; a git repository with no
+  `origin`, added as a folder whose changes the user commits; suggestions and their repeats; `apply`,
   `--undo` and `--patch`; what the loop leaves out of a folder; cleanup; the marketplace as optional. `README.md`: any
   repo and folders without git, a sentence each. The setup skill: `improve repos add`. Both manifests: the version.
   `.agents/evals/`: a case for each paid run.
@@ -854,7 +878,7 @@ sentences and item 9, which part C adds.
 | # | Case and observable result | Traces | Tests |
 | --- | --- | --- | --- |
 | R4-A33 | `repos add` of a checkout on another host: the consent text, `y` adds it, `improve repos` lists it as `ordinary`; `n` exits 1, and no terminal or an agent session exits 2, both changing nothing | K3, K4, D8 | New: any-repo `ReposCommandTests` |
-| R4-A34 | No origin; a name in use, also in other letter case; names `my repo`, `é`, `a..b`, `x.lock`; a folder inside a repository; before part C a folder without git: each line, exit 2, `config.toml` unchanged; `install.py --repos` refuses the same | K1, K2, O30 | New: any-repo `RefusalTests` |
+| R4-A34 | No origin, before part C (from part C, R4-A54); a name in use, also in other letter case; names `my repo`, `é`, `a..b`, `x.lock`; a folder inside a repository; before part C a folder without git: each line, exit 2, `config.toml` unchanged; `install.py --repos` refuses the same | K1, K2, O30 | New: any-repo `RefusalTests` |
 | R4-A35 | `repos remove` with items, refs, a `published.json` entry and, for a folder, a store: `n` changes nothing; `y` deletes all of them and the config entry, and leaves the checkout's own branches, the folder and the origin's branch; killed after each step, a second `repos remove` finishes; while a review runs, exit 3; a repo taken out of `config.toml` by hand keeps its items listed; a repo whose checkout is gone: its items and entry go, and the line names the checkout whose branches it couldn't delete | K5, O32 | `ReposCommandTests` |
 | R4-A36 | No marketplace: the install works; a GitHub fix merges and ends `done` with `shipped` and the note; the review starts with `--plugin-dir` and no `enabledPlugins` | K6, K7, D13 | New: any-repo `NoMarketplaceTests` |
 | R4-A37 | An ordinary repo's fix ships with no manifest check or bump; a plugin repo's as in 0.7.0; an ordinary fix already on the default branch gets H5's line | K8 | New: any-repo `OrdinaryShipTests` |
@@ -874,8 +898,8 @@ sentences and item 9, which part C adds.
 | R4-A51 | An `applied` item with its ref still there: the next load adds no item | K31 | `ApplyTests` |
 | R4-A52 | `apply` and `--undo` killed after each write: the folder holds each path at its start or target; `apply` run again finishes, `--undo` run again restores, and either works after the other was killed, with the first backup kept; a dismissal at any point stays; an edit after the kill: both refuse and name the backup; no `.improve-tmp` is left after a command finishes without a refusal; also a rename in a folder of 1,000 files, and a kill while `--undo` deletes the backup | K32, K14, K15 | `ApplyTests` |
 | R4-A53 | Folder fixes whose trees hold `../x`, `.git/config`, `.GIT/hooks/x`, `git~1/x`, a link, a mode `120000` or `160000`, `.env` or a 2 MiB file: `blocked` with `unsafe-file`; `apply` and `--patch` refuse them; also with `.git/config` beside private text, a file in place of a base folder, and a folder in place of a base file; a credential that only shows in the fixed file, not in the patch; a file past K10's count; a name twice in one folder | K33 | New: folder `SafePathTests` |
-| R4-A54 | `repos add` of a folder without `SKILL.md` and of one with `plugin.json`: K4's folder text, `y` adds each, and `improve repos` lists `ordinary folder` and `plugin folder`; refused with each line, exit 2 and `config.toml` unchanged: a folder holding a configured repo, one inside a configured folder, a git checkout inside a configured folder, the home directory, the state directory and a folder inside it, the Claude directory, a folder under its `plugins/`, a link to the state directory, a folder of 1,001 files, and a file; `install.py --repos` refuses the same, also two overlapping paths in one install, and prints the folder text under each folder | K2 to K4, K35, O36 | New: folder `AddTests` |
-| R4-A55 | A note with a suggestion, one that names a branch, and a finding with a branch for a configured repo's due item: each suggestion is an `open` `finding` with no repo and no change, its branch dropped; `show` prints K34's line; the other item gets its change; the prompt holds item 9's paragraphs | K34, O36 | New: folder `SuggestionTests`; change: review units `PromptTests` |
+| R4-A54 | `repos add` of a folder without `SKILL.md` and of one with `plugin.json`: K4's folder text, `y` adds each, and `improve repos` lists `ordinary folder` and `plugin folder`; a git repository with no `origin`, one with no commits and a linked worktree of one: added as folders with the `.git` sentence, their uncommitted and ignored files in the store and no `.git`; such a folder that gains an `origin`, and a configured checkout that loses its own: each stays what it was; refused with each line, exit 2 and `config.toml` unchanged: a folder holding a configured repo, one inside a configured folder, a git checkout inside a configured folder, the home directory, the state directory and a folder inside it, the Claude directory, a folder under its `plugins/`, a link to the state directory, a folder of 1,001 files, a repository whose ignored files make 1,001, a submodule with no `origin` inside a configured repo, and a file; `install.py --repos` refuses the same, also two overlapping paths in one install, and prints the folder text under each folder | K2 to K4, K10, K35, O36, O38 | New: folder `AddTests` |
+| R4-A55 | A note with a suggestion, one that names a branch, and a finding with a branch for a configured repo's due item: each suggestion is an `open` `finding` with no repo and no change, its branch dropped; `show` prints K34's line; the other item gets its change. A later session's finding with `target` null naming that suggestion once dismissed: it joins, `count` 2, still dismissed, no new item; the next input lists it after every configured repo's item, with `fix_due` false and its reason after the repos' own, and with 50 repo items it is cut and counted in `left_out`; a finding with a configured repo's `target` naming it makes that repo's item; the prompt holds item 9's paragraphs | K34, O36, O37 | New: folder `SuggestionTests`; change: review units `PromptTests` |
 | R4-A56 | A folder reviewed three times as its files change, with a fix made from the first snapshot still waiting: each clone holds one commit; after the third run the store holds the latest snapshot and the fix with its base, all packed, and not the second snapshot; `show`, `--patch`, `apply` and `--undo` read the fix against its base; once its ref is deleted, the next run's pack removes that base; unchanged files make no commit; a fix branch from another commit without a parent is dropped; an applied fix that is then dismissed: `--undo` still restores after a pack while its backup exists, and its objects go at the first pack after the backup does; the store has no reflog and `gc.auto` 0; a stand-in git that fails, or waits past the limit, gives the log line, a store `show` still reads, and the run's other results unchanged; `repos remove` of a folder with a waiting fix prints the warning before the question, and of one without, none | K5, K11, K36, O36 | New: folder `StoreTests` |
 
 ### Paid runs (O31)
@@ -914,8 +938,11 @@ marketplace on disk, once `apply` has bumped its version; a real `git gc` stoppe
 - **An applied fix's base stays until K18 deletes the item**, 90 days after `apply`, though `--undo` needs it for only
   14 days (K31, K36). The base shares unchanged files with the latest snapshot, and the pack stores changed ones as
   deltas where it can.
-- **Suggestions aren't counted** (K34, O37): a problem in a skill the user hasn't added is listed once for each
-  session that shows it, and dismissing one doesn't keep the next away.
+- **A suggestion's skill is the review's word** (K34): two skills' suggestions differ only by the `source` and cause
+  the review gives, so a wrong match counts a repeat on the wrong one, as for any item. Past the cap of 50 a
+  suggestion isn't shown, and its repeat makes a new one.
+- **A repository with no `origin` has its ignored files copied** (K10, O38): build output and local settings reach the
+  store and the review, within K10's limits and exclusions.
 - **A repo taken out of `config.toml` by hand** keeps its items, and a later repo with the same name takes them over;
   `repos remove` avoids that.
 - **Ship's tests are Python's only**, so an ordinary repo in another language ships without them.
@@ -976,16 +1003,18 @@ The maintainer answered these on 2026-12-25 (UTC). O18 to O20 and the design fil
 | O27 | Decided by the maintainer on 2026-12-25: on github.com, is `gh` without a login the same as no `gh`? Yes | Ship pushes the branch and the item is finished. A later login opens no pull request for it. An expired login is not this case: ship fails before the push and keeps the item (H1) |
 | O28 | Decided by the maintainer on 2026-12-25: should ship open merge requests on GitLab? Yes, with GitLab's push option, after Release 4.3 | [Release 4.4](#release-44-merge-requests-on-gitlab). `glab` isn't used |
 | O29 | Decided by the maintainer on 2026-12-25: "show the pull request link after every push" | After a push that opens no pull request, ship prints the link the host's reply gives ([Release 4.2](#release-42-improve-ship-with-any-git-remote), H13). On the GitHub path it already prints the pull request's URL |
-| O30 | Decided by the maintainer on 2026-12-25: may Release 4.3 leave out hold windows, cloning repos for the user, git repos with no `origin`, and two checkouts with the same folder name? Yes, all four | Hold windows (P8, O3, P9) move to Release 5, which pushes without the user. `--clone-to` and `repos add <url>` (D12, P2, P3) move to Release 6. The loop refuses a git repo with no `origin`, and a second checkout with a folder name already in use, and says why. Skill folders without git stay in 4.3 (O25, O26) |
+| O30 | *O38 replaces its refusal of git repositories with no `origin`: from part C they are added as folders.* Decided by the maintainer on 2026-12-25: may Release 4.3 leave out hold windows, cloning repos for the user, git repos with no `origin`, and two checkouts with the same folder name? Yes, all four | Hold windows (P8, O3, P9) move to Release 5, which pushes without the user. `--clone-to` and `repos add <url>` (D12, P2, P3) move to Release 6. The loop refuses a git repo with no `origin`, and a second checkout with a folder name already in use, and says why. Skill folders without git stay in 4.3 (O25, O26) |
 | O31 | Decided by the maintainer on 2026-12-25: may Release 4.3 make paid runs? Yes: at most three starts, on Haiku, with invented sessions: an ordinary repo, a skill folder without git, and a plugin repo as the regression | Any more needs the maintainer |
 | O32 | Decided by the maintainer on 2026-12-25: what does `improve repos remove` do with the loop's data for that repo? It asks, then deletes the loop's own data: its items, quarantine refs, `published.json` entries and a folder's store; never the repo, its branches or its pull requests | Release 4.3's K5. Nothing stays hidden, and a later repo with the same name starts clean |
 | O36 | Answered by the maintainer on 2026-12-30, asked "Do you have any folders without git, other than skills, that you'd want the loop to review?": "Skills: the loop could find fixes in these transitively while post morteming improvements in a repo. In those cases those fixes should not be a mandated change" and "Any other folder: these would be assigned to improve to track. It's up to the user whether they want to track changes with git". The coordinating session's reading, not the maintainer's words: any folder the user adds can be tracked, with or without git, and a finding about a skill the user hasn't added obliges no change and holds nothing back | Replaces K2's `SKILL.md` condition: a folder of any kind can be added, within K35, and the loop still never runs `git init` or needs git (O25). A skill or plugin the user hasn't added gets only suggestions (K34); once its folder or repo is added, the usual rules apply and its fixes wait for `apply` or `ship`. The maintainer's follow-up questions that day, on the space the copies take, are answered by K11 and K36, with no zip and no extra branches. O37 and O38 follow from it |
+| O37 | Answered by the maintainer on 2026-12-30, "yes to both" (with O38), to the recommendation as the coordinating session put it: count a suggestion's repeats on one item, so that a single dismissal is enough | K34: `open_items` holds suggestions after every configured repo's item, with `fix_due` false, and a finding with no configured `target` joins the one its `same_as` names, so a dismissed suggestion stays dismissed and counts the repeat (O14). Only the review's `source` and cause tell two skills' suggestions apart |
+| O38 | Answered by the maintainer on 2026-12-30, "yes to both" (with O37), to the recommendation as the coordinating session put it: allow a git repository with no `origin`, treated like a folder without git, so that `improve apply` changes the files and the user commits them | Replaces O30's refusal of such repositories from part C: K2 adds one as a folder, K4 says the user commits, and K32 writes only its working tree. K10 copies its working tree, ignored files included, and K30 also counts its commits |
 | Design file | Release 4 gets its own design file, this one, because the main design is too long | The main design points here |
 
 For Release 4, once independent reviews and the full test suite pass, the coordinating session may merge this
 repository's pull requests to `main` and update the marketplace without asking each time.
 
-O37 and O38, at the end of this section, are still open.
+Nothing is still open.
 
 The maintainer also said on 2026-12-25 that nobody plans to use the loop until all its releases are complete. So no
 part needs to come earlier for users' sake: the optional marketplace (D13) stays in Release 4.3.
@@ -1004,10 +1033,3 @@ change. Nothing here changes D1 to D17, O1 to O13 or the 7.8 rule except as the 
 | O20 | With O17, a session forked with `--fork-session` gets a new id, so it counts as a second session though it copies the first one's conversation. Accept, or count it once? | Accept: at worst a fix comes one session early, and telling forks apart would need the transcripts' content | Count forks once, which needs a way to tell a fork from its parent that the loop doesn't have | The counting proposal |
 | O21 | Should Release 4 become three releases: first the fix for dismissed repeats (Release 4.1, with counting if O17 is adopted), then `improve ship` with any git remote, then the rest of "any repo" (repo keys, the `repos` commands, hold windows, `--clone-to`, repo kinds)? | Yes, in that order. Each part is smaller to review and test, and Release 3 showed what one large release costs in review rounds. Shipping to any remote comes before the rest because the rest builds on its ship and its default-branch detection | One Release 4 with all three parts: one migration and one release, but a far larger review | [Splitting Release 4](#splitting-release-4) |
 | O22 | May these paid real reviews run, each on Haiku? (1) R4-A5, one start: it repeats case 2 of Release 3's test reviews and shows whether a repeat of a dismissed problem is counted on that item, with no new item and no fix. (2) Optional, a second start of R4-A5 with a terse dismissal reason such as `not a bug`: it shows whether the review still recognizes the problem from its place and cause alone. (3) With O17, two starts, one after the other, on two sessions with the same problem: they show that the first only records it and the second prepares the fix. Release 3's three starts recorded time and tool calls, not tokens or money: 3 min 7 s for the review that prepared a fix, 36 s for case 2, which (1) repeats, and 11 s for a clean session | Yes to (1) and, with O17, to (3); run (2) only after (1) passes, since a failed (1) already means the prompt must change. By those times, (1) and (2) each cost about what case 2 did, and (3) about what case 2 and the fixing review did together | Release 4.1 and counting rest on unit and prompt tests only, though case 2 showed that a real review can still do what the prompt doesn't intend | [Release 4.1](#release-41-repeats-and-counting) (R4-A5), the counting proposal |
-
-Still open, from O36 on 2026-12-30:
-
-| # | Question | Recommended | Under the other answer | Where |
-| --- | --- | --- | --- | --- |
-| O37 | Should a suggestion count its repeats, so that one dismissal keeps it away? | Yes, in part C: the input's `open_items` and `reasons` also hold items without a repo, after the repos' own and with `fix_due` false, and a finding with `target` null whose `same_as` names one joins it. O14 then holds for suggestions too, and a skill that misleads many sessions is listed once | As K34 says now: each session that shows the problem makes a new suggestion, and a dismissal doesn't keep the next away | [Release 4.3](#release-43-any-repo), K34; 6.5 |
-| O38 | O30 refuses a git repository with no `origin`, but O36 leaves tracking with git to the user, so a folder put in git without a remote, as O25 recommends, can't be added. Add such a repository as a folder? | Yes: K2's last sentence and K10's `.git` skip already handle a folder that holds `.git`. Its refusal goes, R4-A34 loses that case and R4-A54 gains it, and its fixes reach the working tree, where git shows them as changes to commit | The refusal stays, and the guide tells the user to add an `origin` first or to leave the folder without git | [Release 4.3](#release-43-any-repo), K2; O30 |

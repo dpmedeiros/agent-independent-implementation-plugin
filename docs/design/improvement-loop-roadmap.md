@@ -3,7 +3,7 @@
 This file says what to build next. It is the current record of the order and status of the loop's releases. Older
 design files describe their status when they were written, so use this file where they differ.
 
-**Next: part C of Release 4.3**, folders without git, which O36 widened from skill folders.
+**Next: part C of Release 4.3**, folders without git and git repos with no `origin` (O36, O38).
 
 ## Releases
 
@@ -12,7 +12,7 @@ Build them in this order. "Main design" is [the redesign](improvement-loop-redes
 | Release | What it adds | Status | Design | Before its build starts |
 | --- | --- | --- | --- | --- |
 | 1 to 4.2 | Items, session selection, the timer, counting repeats, shipping to any git remote | Built; 4.2 is version 0.7.0 | [Main design](improvement-loop-redesign.md#14-delivery-plan), [Release 4](improvement-loop-release-4.md) | Nothing |
-| 4.3 | Any git repo with an `origin`, and folders without git; an optional marketplace; cleanup | Part A, the rebuilt import and limits, is built in version 0.8.0, and part B, any git repo, in 0.10.0. Parts C and D aren't built | [Release 4.3](improvement-loop-release-4.md#release-43-any-repo) | Get answers to O37 and O38, and an independent design review of part C as O36 changed it. Then build C, with D at any time, each as its own pull request. C carries paid run 2 of the design's table, which the repeats case doesn't have yet. B's runs 1 and 3 were made and passed, as pull request #94 records, so one of the three starts that O31 allows is left |
+| 4.3 | Any git repo with an `origin`, and folders without git or `origin`; an optional marketplace; cleanup | Part A, the rebuilt import and limits, is built in version 0.8.0, and part B, any git repo, in 0.10.0. Parts C and D aren't built | [Release 4.3](improvement-loop-release-4.md#release-43-any-repo) | Get an independent design review of part C as O36 to O38 changed it. Then build C, with D at any time, each as its own pull request. C carries paid run 2 of the design's table, which the repeats case doesn't have yet. B's runs 1 and 3 were made and passed, as pull request #94 records, so one of the three starts that O31 allows is left |
 | 4.4 | Merge requests on GitLab | Planned | [Plan](improvement-loop-release-4.md#release-44-merge-requests-on-gitlab) | Write its design. Test the push option on a real GitLab project |
 | 4.5 | A check for problems that return after a fix, and a cost record | Designed, not built | [Release 4.5](improvement-loop-release-4-5.md) | Run its "Verify first" checks |
 | 5 | Approvals, and shipping without the user where a repo allows it | Designed before 4.3 to 4.5 | [Main design](improvement-loop-redesign.md#release-5-approvals-and-automatic-shipping) | Update the design: add what 4.3 moved here (hold windows, `repos set`, `push_reason` and the `github_only` rewording) and the cost record for its gate run. Before `push_reason` is written, settle whether the protected `scripts/` row matches at any depth. Run its "Verify first" checks |

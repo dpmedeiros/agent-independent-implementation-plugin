@@ -472,7 +472,7 @@ Commands:
                                 it is only counted there. The reason is shown to later
                                 reviews.
   improve repos                 List the repos the loop may change, with their settings.
-  improve repos add <path>      Add a git repo with an origin, or a folder without git.
+  improve repos add <path>      Add a git repo or any other folder.
   improve repos remove <path>   Stop reviewing and changing a repo, and delete the loop's
                                 items and branches for it.
   improve repos set <path> [--ship MODE] [--hold WINDOW ... | --no-hold]
@@ -577,7 +577,7 @@ held by a `cleanup`, it waits up to five seconds for it instead of exiting 3.
 | `discuss <id>` | Starts an interactive, sandboxed `claude` that can read but not change anything ([5.4](#54-discussions)). On exit, shows any instruction the agent wrote and asks `Send this to the loop? [y/N]`; `y` is the same as `answer <id> <instruction>` with origin `discussion`. | 2: unknown id, no terminal, agent session, sandbox unavailable. |
 | `dismiss <id> [<reason>]` | Moves the item to `dismissed` and saves the reason. Works on any item, listed or not, so a reason can be added to a merged fix. Its quarantine ref is deleted by the sweep ([4.3](#43-short-commands-and-the-run-lock)). An open pull request is left open and its URL printed. | 2: unknown id, agent session. |
 | `repos` | Lists each repo: name, kind, path and why it can't be read. Later releases add the ship setting and hold windows (5) and the delivery kind (6, [8.1](#81-repo-kinds-and-delivery-kinds)). | 0. Allowed in an agent session. |
-| `repos add <path>` | From Release 4.3, as [its K1, K2 and K4](improvement-loop-release-4.md#release-43-any-repo) say: a git checkout with an origin, or any folder without git (O36), which the loop never makes a repository (O25); the name must work in refs and be unused (O30). Asks after the consent text, in a terminal. URLs and `clone_to` come with Release 6, the ship setting and holds with Release 5 (O30). Refuses a git identity the privacy scan flags (0.2.81's `private_identity_fields`). | 2: a refusal, no terminal, agent session. 1: the answer no. |
+| `repos add <path>` | From Release 4.3, as [its K1, K2 and K4](improvement-loop-release-4.md#release-43-any-repo) say: a git checkout with an origin, or, tracked as a folder, any folder without git (O36) or git repository with no origin (O38); the loop never makes a folder a repository (O25); the name must work in refs and be unused (O30). Asks after the consent text, in a terminal. URLs and `clone_to` come with Release 6, the ship setting and holds with Release 5 (O30). Refuses a git identity the privacy scan flags (0.2.81's `private_identity_fields`). | 2: a refusal, no terminal, agent session. 1: the answer no. |
 | `repos remove <path>` | From Release 4.3, as [its K5](improvement-loop-release-4.md#release-43-any-repo) says (O32): asks, then takes the run lock and deletes the loop's own data for the repo, its quarantine refs, `published.json` entries, a folder's store and its items, and last its `config.toml` entry. It never touches the repo, its branches or its pull requests. | 2: unknown path, agent session, no terminal. 3: run lock held. 1: the answer no. |
 | `repos set <path> ...` | Changes `--ship`, `--hold` or `--no-hold`. `--ship pr` and `--ship merge` print what that mode does without the user and its guards, and ask `Let the loop <push to / merge in> <repo>? [y/N]`. | 2: unknown path, no terminal for `pr` or `merge`, agent session, an invalid window ([8.5](#85-hold-windows)). |
 | `pause` / `resume` | Creates or removes the `paused` file. Prints the new state. | 2: agent session. Pausing twice is 0. |
@@ -861,12 +861,15 @@ Rules, applied in this order, with rule 5's branch acceptance decided first:
    verdict is `note-only` or `changed`. 0.2.81 notes therefore stay valid.
 3. `target` is a user repo path; it is mapped to its repo key. A path that isn't configured gives an item with
    `repo: null`, which can never have a change.
-4. `same_as` is accepted only if that item exists, isn't `done` and has the same repo, or `target` is null and the item's
-   repo is configured, whose repo the finding then takes (Release 4.1's C6); a rejected `same_as` makes a new item. When accepted, the session is added to the target if it is new there, and `count` becomes the number of
-   sessions. A dismissed target stays dismissed (O14). A finding with an accepted branch attaches it to the target.
-   Rules 4 and 5 read as [Release 4.1](improvement-loop-release-4.md#release-41-repeats-and-counting)
-   builds them. Until then, a dismissed target reopens, but no review can name one; and a branch for a target that has a
-   change makes a new item with `related` set to the target.
+4. `same_as` is accepted only if that item exists, isn't `done` and has the same repo, or `target` is null and the
+   item's repo is configured, whose repo the finding then takes (Release 4.1's C6), or the item has `repo: null` and
+   `target` names no configured repo ([Release 4.3](improvement-loop-release-4.md#release-43-any-repo)'s K34); a
+   rejected `same_as` makes a new item. When accepted, the session is added to the target if it is new there, and
+   `count` becomes the number of sessions. A dismissed target stays dismissed (O14). A finding with an accepted branch
+   attaches it to the target. Rules 4 and 5 read as [Release
+   4.1](improvement-loop-release-4.md#release-41-repeats-and-counting) builds them. Until then, a dismissed target
+   reopens, but no review can name one; and a branch for a target that has a change makes a new item with `related` set
+   to the target.
 5. `branch` is accepted only if it was staged by this run, starts with `auto-improve/<repo key>-`, has no quarantine ref
    yet, has commits ahead of the default branch, no other finding in the note names it, and a fix is due for the
    item the finding joins: that item is `open` with no change, and another session already showed the problem (O17). One
