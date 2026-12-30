@@ -1223,6 +1223,13 @@ class DefaultBranchTests(AnyRemoteTestCase):
     def point_head_at(self, ref):
         fixtures.git(self.sandbox, self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", ref)
 
+    def keep_head_missing(self):
+        """Stop every fetch in the user's checkout from creating origin/HEAD, as git 2.48 and later do by default."""
+        fixtures.git(self.sandbox, self.repo, "config", "remote.origin.followRemoteHEAD", "never")
+
+    def assertNoTrackingRef(self, name):
+        self.assertIsNone(fixtures.ref_sha(self.sandbox, self.repo, f"refs/remotes/origin/{name}"))
+
     def prepare_on(self, tip, files):
         """A fix that an earlier review made on top of this commit of the origin."""
         self.bare_git("update-ref", "refs/tests/tip", tip)
@@ -1287,10 +1294,12 @@ class DefaultBranchTests(AnyRemoteTestCase):
 
     def test_given_no_origin_head_when_reviewed_and_shipped_then_origin_main_is_the_base(self):
         # Given
-        self.assertIsNone(fixtures.ref_sha(self.sandbox, self.repo, "refs/remotes/origin/HEAD"))
+        self.keep_head_missing()
+        self.assertNoTrackingRef("HEAD")
 
         # When / Then
         self.assertReviewedAndShippedOnto("main", self.origin_main_of(PLUGIN))
+        self.assertNoTrackingRef("HEAD")
 
     def test_given_another_default_branch_on_github_when_shipped_then_the_pull_request_is_for_it(self):
         for name in ("trunk", "main/x", ODD_NAME):
@@ -1353,7 +1362,10 @@ class DefaultBranchTests(AnyRemoteTestCase):
         self.point_head_at("refs/heads/x")
 
     def neither_head_nor_main(self):
+        self.keep_head_missing()
         self.rename_default_branch("trunk", set_head=False)
+        self.assertNoTrackingRef("HEAD")
+        self.assertNoTrackingRef("main")
 
     def test_given_a_default_branch_that_cannot_be_told_when_shipped_then_ship_says_how_to_set_it(self):
         for lose in (self.head_names_a_branch_that_is_gone, self.head_names_a_local_branch,
