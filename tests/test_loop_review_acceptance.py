@@ -1315,7 +1315,7 @@ class InputLimitTests(ManualReviewTestCase):
 
         # Then
         self.assertEqual(self.inputs()[0]["left_out"], {"commits": 1})
-        self.assertRegex(result.stdout, rf"(?m)^{transcript.short_id}  note: 1 commit (was|were) left out of the "
+        self.assertRegex(result.stdout, rf"(?m)^{transcript.short_id}  note: 1 commit was left out of the "
                                         "review's input$")
 
     def test_given_lone_surrogates_in_the_state_when_reviewed_then_claude_starts_and_reads_a_question_mark(self):

@@ -145,6 +145,15 @@ class IssuesFileTests(unittest.TestCase):
         self.assertEqual([line.split("\t")[5] for line in lines[1:]], [at_limit, beyond[:200]])
         self.line_with(self.record(1), f"{beyond} The rest.")
 
+    def test_given_a_source_past_200_characters_when_written_then_its_line_holds_all_of_it(self):
+        """Only the cause is cut (K41), so a search for the path finds the line."""
+        for length in (200, 201, 300):
+            with self.subTest(length=length):
+                source = f"docs/{'a' * (length - 8)}.md"
+                self.assertEqual(len(source), length)
+                (_, line) = self.write(stored_item(1, source=source, summary="b" * 201))
+                self.assertEqual(line.split("\t")[3:], [source, "-", "b" * 200])
+
     # The record
 
     def test_given_an_item_with_a_brief_when_written_then_its_record_holds_every_value_on_a_labelled_line(self):
@@ -248,7 +257,7 @@ class IssuesFileTests(unittest.TestCase):
         # Then
         self.assertEqual(len(lines), 601)
         self.assertEqual({line.count("\t") for line in lines[1:]}, {5})
-        self.assertEqual([line for line in lines if line.startswith("#17")],
+        self.assertEqual([line for line in lines if line.startswith("#17\t")],
                          ["#17\tlisted\tapi\tdocs/guide.md\t-\tFinding number 17"])
         record = self.record(5)
         self.assertEqual([line for line in record if line.startswith("#17")], [])

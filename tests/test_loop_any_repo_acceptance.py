@@ -33,12 +33,26 @@ from test_loop_any_remote_acceptance import (  # noqa: E402
 )
 from test_loop_auto_acceptance import noon_zone  # noqa: E402
 from test_loop_items_acceptance import (  # noqa: E402
-    AGENT_CHANGE, CI_CHANGE, OTHER_PLUGIN, S1, S2, SKILL_CHANGE, commit, finding,
+    AGENT_CHANGE, CI_CHANGE, HIDDEN_TEXT, OTHER_PLUGIN, S1, S2, SKILL_CHANGE, commit, finding,
 )
 from test_loop_review_acceptance import CONTROL_TEXT, MORE_THAN_ANY_DISK  # noqa: E402
 from test_loop_ship_keeps_work_acceptance import MARKETPLACE, SECOND_BRANCH, SECOND_CHANGE  # noqa: E402
 
 KILLED_STEP = SUPPORT / "killed_step"
+# A sitecustomize.py that refuses the private directory each agent gets, as a full disk does, once STUB_STARTS_FILE
+# has a line.
+FULL_DISK_AFTER_THE_START = """\
+import errno, os, sys
+
+
+def refuse(event, arguments):
+    if event == "tempfile.mkdtemp" and "improvement-loop-gh-" in str(arguments[0]):
+        if os.path.getsize(os.environ["STUB_STARTS_FILE"]):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), arguments[0])
+
+
+sys.addaudithook(refuse)
+"""
 ORDINARY_FILES = {"README.md": "# Notes\n", "src/app.py": "VALUE = 1\n"}
 SKILL_FILES = {"SKILL.md": fixtures.SKILL_FRONTMATTER + "Prefer the longer form.\n"}
 APP = "notes-app"
@@ -963,11 +977,11 @@ class FixTestCase(AnyRepoTestCase):
             self.fail(f"improve fix didn't ask: {ended.stdout}{ended.stderr}")
         return command
 
-    def start_gated_fix(self, note=None, commits=()):
+    def start_gated_fix(self, note=None, commits=(), **env):
         """Start a fix run and wait until its agent has done its work. Return it and what lets the agent end."""
         ready, release = (self.sandbox.root / f"fix.{name}" for name in ("ready", "release"))
         gate = json.dumps({"ready": str(ready), "release": str(release), "on": "fix:1"})
-        command = self.start_fix(note, commits, STUB_CLAUDE_GATE=gate)
+        command = self.start_fix(note, commits, STUB_CLAUDE_GATE=gate, **env)
         self.addCleanup(release.touch)
         command.type("y\n")
         wait_until(lambda: ready.exists() or command.process.poll() is not None, 20)
@@ -1180,6 +1194,16 @@ class FixCommandTests(FixTestCase):
             with self.subTest(item=label):
                 # When / Then
                 self.assertRefusedFix(number, line.format(number))
+
+    def test_given_a_planned_change_of_hidden_text_only_when_asked_then_it_is_refused_as_none(self):
+        for label, change in {"hidden": HIDDEN_TEXT, "hidden and spaces": f"{HIDDEN_TEXT} \n{HIDDEN_TEXT}"}.items():
+            with self.subTest(change=label):
+                # Given an item of an earlier version, whose plan no terminal shows.
+                number = self.seed_brief(brief={**STORED_BRIEF, "change": change})
+
+                # When / Then
+                self.assertRefusedFix(number, f"#{number} has no planned change in your repos")
+                self.assertNotRegex(self.shown(number), r"(?m)^fix: ")
 
     def test_given_an_unknown_item_or_wrong_arguments_when_asked_then_exit_is_2_and_no_run_starts(self):
         # Given
@@ -1525,6 +1549,37 @@ class FixRunTests(FixTestCase):
         self.assertItem(started, notes_path=str(run_dir / "note.jsonl"), user_repos=[str(self.repo)], kinds=["plugin"],
                         repos=[str(run_dir / "clones" / PLUGIN)])
 
+    def test_given_an_item_stored_with_hidden_text_when_a_fix_runs_then_it_gets_exactly_what_show_prints(self):
+        # Given an item of an earlier version, with text no terminal shows in every value that can hold it.
+        def hiding(text):
+            return text.replace(" ", f"{HIDDEN_TEXT} ")
+
+        plan = {part: hiding(BRIEF[part]) for part in ("place", "evidence", "change", "ruled_out", "verify")}
+        self.seed_brief(
+            summary=hiding("The guide repeats\n\ta step twice."), source=f"docs/gu{HIDDEN_TEXT}ide.md",
+            files=[f"{PLUGIN}:docs/st{HIDDEN_TEXT}eps.md"], brief={**STORED_BRIEF, **plan},
+            replies=[{"at": "2026-12-20T11:00:00+00:00", "via": "dismiss", "text": hiding("Keep the\nfirst one.")}])
+        result = self.improve("show", "1", "--detail")
+        self.assertSucceeded(result)
+
+        # When
+        self.assertNotFixed(self.fix(self.not_prepared()), "not prepared: no longer in the current code")
+
+        # Then
+        (started,) = self.fix_runs()
+        item = started["input"]["item"]
+        found = sorted({f"U+{ord(character):04X}" for character in json.dumps(item, ensure_ascii=False)
+                        if character in HIDDEN_TEXT})
+        self.assertEqual(found, [], "the run's item holds text that show doesn't print")
+        (reply,) = item["replies"]
+        self.assertEqual((item["cause"], item["source"], item["files"], reply["text"]),
+                         ("The guide repeats\n\ta step twice.", "docs/guide.md", [f"{PLUGIN}:docs/steps.md"],
+                          "Keep the\nfirst one."))
+        self.assertEqual({part: item["brief"][part] for part in plan}, {part: BRIEF[part] for part in plan})
+        for text in (item["cause"], item["source"], *item["files"], reply["text"], *(BRIEF[part] for part in plan)):
+            for line in text.split("\n"):
+                self.assertIn(line, result.stdout)
+
     # A kept fix
 
     def test_given_a_branch_for_the_item_when_the_run_ends_then_only_the_item_and_its_ref_change_and_it_ships(self):
@@ -1753,6 +1808,92 @@ class FixRunTests(FixTestCase):
                 self.assertNotFixed(result, "failed")
                 self.assertEqual((self.quarantined(), len(self.fix_starts())), ({}, 1))
                 self.assertTrue(wait_until(lambda: not process_alive(agent), 5), "the agent still runs")
+
+    def last_result(self):
+        return (self.item(1)["last_fix"] or {}).get("result")
+
+    def stop_once(self, reached, command):
+        """Press Ctrl+C as soon as the command got this far, and return the ended command."""
+        self.assertTrue(wait_until(lambda: reached() or command.process.poll() is not None, 30))
+        self.assertIsNone(command.process.poll(), f"improve fix ended before it could be stopped: {command.shown()}")
+        command.process.send_signal(signal.SIGINT)
+        result = command.finish()
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        return result
+
+    def test_given_ctrl_c_while_the_note_is_applied_when_the_run_ends_then_it_failed(self):
+        # Given a git that takes its time after it staged the branch.
+        fixtures.slow_ref_changes(self.sandbox)
+        self.seed_brief()
+        command, release = self.start_gated_fix(self.prepared(), [commit(BRANCH)], STUB_GIT_DELAY="2")
+        self.assertEqual(fixtures.refs_under(self.sandbox, PLUGIN, fixtures.INCOMING), {})
+
+        # When
+        release()
+        result = self.stop_once(lambda: fixtures.refs_under(self.sandbox, PLUGIN, fixtures.INCOMING), command)
+
+        # Then
+        self.assertExit(result, 1)
+        self.assertWithoutChange(self.item(1))
+        self.assertEqual((len(self.fix_starts()), self.quarantined()), (1, {}))
+        self.assertEqual(self.last_result(), "failed")
+        self.assertNoStagingRefs()
+
+    def test_given_an_agent_that_cannot_start_when_the_run_ends_then_it_failed(self):
+        # Given a disk for temporary files that is full once the start is on file, so the agent's own directory can't be
+        # made.
+        full_disk = self.sandbox.root / "full_disk"
+        full_disk.mkdir()
+        (full_disk / "sitecustomize.py").write_text(FULL_DISK_AFTER_THE_START, encoding="utf-8")
+        self.seed_brief()
+
+        # When
+        result = self.fix_with_commit(PYTHONPATH=str(full_disk),
+                                      STUB_STARTS_FILE=str(self.sandbox.state / "starts.jsonl"))
+
+        # Then
+        self.assertExit(result, 1)
+        self.assertEqual((len(self.fix_starts()), self.fix_runs()), (1, []), result.stdout + result.stderr)
+        self.assertWithoutChange(self.item(1))
+        self.assertEqual(self.last_result(), "failed")
+
+    def test_given_a_failure_after_the_fix_was_stored_when_the_run_ends_then_the_fix_stays_prepared(self):
+        # Given a status.json that can't be replaced, which is written right after state.json.
+        self.seed_brief()
+        command, release = self.start_gated_fix(self.prepared(), [commit(BRANCH)])
+        status = self.sandbox.state / "status.json"
+        status.unlink()
+        (status / "in-the-way").mkdir(parents=True)
+
+        # When
+        release()
+        result = command.finish()
+
+        # Then
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.assertIsNone(self.last_result())
+        self.assertPrepared(result)
+        self.assertNotIn("fix: failed", self.answered(result))
+
+        # And once it can be written again, the fix is listed.
+        shutil.rmtree(status)
+        self.assertItem(self.only_listed_item(), state="waiting", reason="ready-to-ship")
+
+    def test_given_ctrl_c_after_the_fix_was_stored_when_the_run_ends_then_it_is_not_called_incomplete(self):
+        # Given a git that takes its time to delete the staging refs, which comes after state.json.
+        fixtures.slow_ref_changes(self.sandbox)
+        self.seed_brief()
+        command, release = self.start_gated_fix(self.prepared(), [commit(BRANCH)], STUB_GIT_DELAY="2")
+
+        # When
+        release()
+        result = self.stop_once(lambda: self.item(1)["change"], command)
+
+        # Then
+        self.assertState(1, "waiting", "ready-to-ship")
+        self.assertEqual(self.item(1)["change"]["head"], self.committed(BRANCH))
+        self.assertIsNone(self.last_result())
+        self.assertNotRegex("\n".join(self.answered(result)), r"not completed|fix: failed")
 
     def test_given_a_clone_that_cannot_be_read_when_the_run_ends_then_the_item_stays_without_a_change(self):
         """K40 gives `failed` for a note that can't be applied and a refusal for a branch that the import refuses. It

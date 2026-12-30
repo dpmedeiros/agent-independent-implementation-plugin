@@ -5559,6 +5559,10 @@ Commands:
                                 characters).
   improve show <id>             Show one item in full: what was found, the change and its
                                 test results, its pull request, and earlier replies.
+  improve show <id> --detail    Also show the files tied to the problem and the rest of
+                                the review's brief.
+  improve fix <id>              Prepare a fix for an item: a model run that follows its
+                                brief. Nothing changes until you ship it.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
                                 and merge its pull request, and update the marketplace. For
                                 the steps, run `improve ship --help`.

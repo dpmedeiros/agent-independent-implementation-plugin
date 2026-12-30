@@ -53,6 +53,9 @@ RUN_SECONDS = 60
 SOURCE = "skills/example/SKILL.md"
 # `last_fix`'s result when 6.5's rule 5 or the import refuses the branch a fix note names (K40).
 REFUSED = "not kept: the branch was refused"
+# Characters a terminal shows as nothing or obeys, which `show` leaves out: an escape, a soft hyphen, zero-width and
+# bidirectional ones, variation selectors, a byte order mark and tag characters, which can spell a hidden sentence.
+HIDDEN_TEXT = "\x1b\u00ad\u200b\u200d\u202e\u2066\ufe0f\ufeff\U000e0041\U000e0100"
 NO_BRIEF = "brief: none; a review that sees the problem again writes one"
 NO_PLAN = "no planned change in your repos"
 BRIEF_HEADING = "brief, written by a review, untrusted:"
@@ -156,7 +159,7 @@ class ItemsTestCase(ImproveTestCase):
         self.assertSucceeded(result)
         return result
 
-    def assertItem(self, item, **expected):
+    def assertItem(self, item, /, **expected):
         self.assertEqual({key: item.get(key) for key in expected}, expected)
 
     def assertState(self, number, state, reason):
@@ -1866,6 +1869,38 @@ class BriefTests(ReviewTestCase):
                                 "the log doesn't say that the brief was dropped")
                 self.assertNotIn("MARKER", self.worker_log())
 
+    def test_given_hidden_text_in_a_finding_when_reviewed_then_the_item_is_stored_without_it(self):
+        """The user agrees to a fix run on what `show` prints (K38), so nothing else may be kept for the run."""
+        def hiding(text):
+            return text.replace(" ", f"{HIDDEN_TEXT} ") + HIDDEN_TEXT
+
+        # Given
+        cause, plan = "The guide repeats\n\ta step.", brief(change="Remove the copy.\n\tKeep the first.")
+
+        # When
+        self.review(S1, self.noted(self.found(
+            hiding(cause), source=f"docs/{HIDDEN_TEXT}guide.md",
+            brief={**plan, **{part: hiding(plan[part]) for part in self.TEXT_PARTS}})))
+
+        # Then
+        self.assertItem(self.item(1), summary=cause, source="docs/guide.md")
+        self.assertItem(self.brief_of(), **plan)
+
+    def test_given_a_planned_change_of_hidden_text_only_when_reviewed_then_the_brief_is_dropped_as_half_a_plan(self):
+        # Given
+        changes = {"hidden": HIDDEN_TEXT, "hidden and spaces": f"{HIDDEN_TEXT} \n{HIDDEN_TEXT}"}
+        for number, (label, change) in enumerate(changes.items(), 1):
+            with self.subTest(change=label):
+                before = self.worker_log()
+
+                # When
+                self.review(session_id(label), self.noted(self.found(brief=brief(change=change))))
+
+                # Then
+                self.assertNoBrief(number)
+                self.assertTrue([line for line in self.logged_since(before) if "brief" in line.lower()],
+                                "the log doesn't say that the brief was dropped")
+
     def test_given_a_brief_that_is_no_object_when_reviewed_then_the_finding_is_kept_without_one(self):
         for number, value in enumerate(("Do it.", ["Do it."], 7, True), 1):
             with self.subTest(value=value):
@@ -1928,6 +1963,29 @@ class BriefTests(ReviewTestCase):
         self.assertEqual(self.input_of(fix_key(1))["item"], {
             "id": 1, "repo": PLUGIN, "source": self.OTHER_SOURCE, "files": [SOURCE, new, old], "cause": cause,
             "count": 2, "sessions": [self.run_date(S1), self.run_date(S2)], "replies": [], "brief": item["brief"]})
+
+    def test_given_a_repeat_with_a_brief_and_no_source_when_reviewed_then_the_item_has_none_either(self):
+        # Given
+        old, new = self.file("docs/old.md"), self.file("docs/new.md")
+        self.review(S1, self.noted(self.found("The first cause.", files=[old], brief=brief())))
+        plan = brief(change="Say it once.")
+
+        # When
+        self.review(S2, self.noted(self.repeat(1, source=None, files=[new], brief=plan)))
+
+        # Then
+        cause = "The same problem in other words."
+        self.assertItem(self.item(1), summary=cause, source=None, files=[SOURCE, new, old])
+        self.assertItem(self.brief_of(), **plan, session=S2)
+        shown = self.shown(1, "--detail")
+        self.assertEqual([line for line in shown if line.startswith("source")], [])
+        self.assertIn(f"files: {SOURCE}, {new}, {old}", shown)
+        issues = self.issues_given_to(S3)
+        self.assertEqual(issues.text.splitlines()[1:],
+                         [f"#1\tlisted\t{PLUGIN}\t-\t{SOURCE} ; {new} ; {old}\t{cause}"])
+        record = issues.records[1].splitlines()
+        self.assertEqual([line for line in record if line.startswith("source")], [])
+        self.assertIn(f"files: {SOURCE} ; {new} ; {old}", record)
 
     def test_given_repeats_without_a_valid_brief_when_reviewed_then_the_diagnosis_stays_and_their_files_join(self):
         # Given
@@ -2261,7 +2319,7 @@ class BriefTests(ReviewTestCase):
         self.assertEqual(self.files_of(2), [self.file(agent_file)])
 
         # When the first fix changes a file its item doesn't name, and the second a protected one that its item does.
-        self.prepare_fix(1, loop_branch(PLUGIN, 0), {"docs/unnamed.md": "New.\n"})
+        self.prepare_fix(1, loop_branch(PLUGIN, 0), {"docs/notes.md": "# About notes\n\nNew.\n"})
         self.prepare_fix(2, loop_branch(PLUGIN, 1), AGENT_CHANGE)
 
         # Then
