@@ -961,7 +961,7 @@ shipped fix `gone`. A branch with no item records nothing.
 | `open` | A finding without a change, or a question | Yes |
 | `revising` | An instruction waits for the next run | Yes |
 | `waiting` | A change waits for the user; `reason` says why | Yes |
-| `blocked` | A change that can't ship: `privacy`, `ci-config`, `too-large` (R3-20) or `no-github-repo` | Yes |
+| `blocked` | A change that can't ship: `privacy`, `ci-config`, `too-large` (R3-20) or `no-github-repo`, which no repo gets from Release 4.3 (O38) | Yes |
 | `approved` | The user approved this exact commit; waiting for a hold, checks, GitHub or the lock | Yes |
 | `shipping` | The loop is moving the change without the user (`pr` or `merge` repo) | Yes |
 | `merged` | Merged; marketplace or upgrade steps remain | Yes |
@@ -1224,12 +1224,12 @@ works out `plugin`, `skill` or `ordinary` from the base each time
 | `marketplace` | A plugin installed (`claude plugin list --json`, `id` = `<name>@<market>`) from the configured marketplace checkout, whose GitHub repo the user can push to (`gh api repos/<owner>/<repo> --jq .permissions.push`) | Pin, refresh, upgrade, message ([8.8](#88-after-the-merge-pin-and-upgrade)) |
 | `foreign-marketplace` | A plugin installed from a marketplace the user can't push to, or that isn't checked out | The item ends `done` with reason `owner-must-pin` |
 | `folder` | A GitHub repo whose checkout Claude loads directly: a `<name>@skills-dir` plugin, a `--plugin-dir` folder, or a local-folder marketplace's relative entry | A question `Update <folder> to the merged fix? yes\|no`; `yes` fetches with `github_git` and then runs `git merge --ff-only` under the user's normal configuration, only when the folder is on its default branch with nothing uncommitted, and otherwise says why and changes nothing |
-| `local` | A git checkout with no origin | Nothing is ever pushed: fixes are `blocked` with `no-github-repo`, and `improve show` prints the diff to apply |
+| `local` | *Replaced by O38: from Release 4.3 a git checkout with no origin is a folder, whose fixes `improve apply` writes ([its K2](improvement-loop-release-4.md#release-43-any-repo)).* A git checkout with no origin | Nothing is ever pushed: fixes are `blocked` with `no-github-repo`, and `improve show` prints the diff to apply |
 | `none` | Any other repo with an origin: ordinary repos, and plugin repos that aren't installed | Nothing after the merge |
 
-From Release 6, 0.2.81's `finish_merged` pins only `marketplace`-kind repos. A skill folder without git is added as it
-is (O25); [Release 4.3](improvement-loop-release-4.md#release-43-any-repo) keeps its fixes in a store of the loop's own
-and the user applies them with `improve apply` (O26). A git repo with no `origin` is refused (O30).
+From Release 6, 0.2.81's `finish_merged` pins only `marketplace`-kind repos. Any folder without git, and a git repo with
+no `origin`, is added as a folder (O25, O36, O38): [Release 4.3](improvement-loop-release-4.md#release-43-any-repo)
+keeps its fixes in a store of the loop's own and the user applies them with `improve apply` (O26).
 
 ### 8.2 Ship settings
 
