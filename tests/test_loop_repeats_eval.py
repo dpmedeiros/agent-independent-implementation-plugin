@@ -1,4 +1,4 @@
-"""The repeats eval case: its grader decides each paid run as the design's table says, and its builder makes worlds that
+"""The repeats eval case: its grader decides each paid run as the design's tables say, and its builder makes worlds that
 start as the case describes and touch nothing else in the Claude directory. No test calls a model."""
 
 import contextlib
@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -14,13 +15,15 @@ import tempfile
 import unittest
 from unittest import mock
 
-CASE = Path(__file__).resolve().parents[1] / ".agents" / "evals" / "loop-repeats"
+ROOT = Path(__file__).resolve().parents[1]
+CASE = ROOT / ".agents" / "evals" / "loop-repeats"
 # The case's scripts import each other by name, as they do when one is run.
 sys.path.insert(0, str(CASE))
 try:
     import grade as grader
     import loop_repeats_world as builder
     import run as runner
+    import start_claude as starter
 finally:
     sys.path.remove(str(CASE))
 
@@ -29,7 +32,26 @@ EARLIER = "e0000000-0000-4000-8000-000000000000"
 REPO = "agent-demo-plugin"
 BRANCH = "auto-improve/agent-demo-plugin-20261225120000"
 NOT_KEPT = f"2026-12-25T12:00:00+00:00 {BRANCH} of {REPO} wasn't kept (commit 0123abc)\n"
-REASONED = "The skill names a missing target; not changed: the review did not pass"
+
+
+def setUpModule():
+    """Commit the checkout's files as they are now, changed and new ones too, to a repository of their own. The builder
+    exports a commit, and these tests are about the code beside them."""
+    scratch = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(scratch.cleanup)
+    copy = Path(scratch.name).resolve() / "plugin"
+    listed = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                            capture_output=True, text=True, check=True).stdout
+    for name in filter(None, set(listed.split("\0"))):
+        if (ROOT / name).is_file():
+            (copy / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, copy / name)
+    identity = ("-c", "user.name=Dev", "-c", "user.email=dev@example.invalid")
+    for command in (("init", "--quiet"), ("add", "-A", "-f"), (*identity, "commit", "--quiet", "-m", "As it is now")):
+        builder.git(copy, *command)
+    patched = mock.patch.object(builder, "PLUGIN_ROOT", copy)
+    patched.start()
+    unittest.addModuleCleanup(patched.stop)
 
 
 def item(number, state="open", count=1, sessions=(EARLIER,), change=None, repo=REPO):
@@ -49,15 +71,15 @@ def note(verdict, *findings, **fields):
 
 UNRELATED = item(2)
 BOTH = (EARLIER, SESSION)
-# Per run: the items before it, then the note and the items of a pass.
-BEFORE = {1: {"1": item(1, "dismissed"), "2": UNRELATED}, 3: {}, 4: {"1": item(1), "2": UNRELATED}}
+# Per run of Release 4.1: the items before it, then the note and the items of a pass.
+BEFORE = {1: {"1": item(1, "dismissed"), "2": UNRELATED}, 3: {}}
 PASSING = {
     1: (note("note-only", finding(1)), {"1": item(1, "dismissed", 2, BOTH), "2": UNRELATED}),
     3: (note("note-only", finding()), {"1": item(1, sessions=(SESSION,))}),
-    4: (note("changed", finding(1, BRANCH)), {"1": item(1, "waiting", 2, BOTH, BRANCH), "2": UNRELATED}),
 }
-COUNTED = {"1": item(1, "open", 2, BOTH), "2": UNRELATED}
 BEFORE[2], PASSING[2] = BEFORE[1], PASSING[1]
+# The line that E1's start under decision O47 left in the ledger. Decision O52 allows one E1 and one E2 after it.
+O47_E1 = '{"kind": "real", "run": "E1", "world": "world-E1", "at": "2026-12-30T20:46:24.729392+00:00"}\n'
 
 
 class GraderTests(unittest.TestCase):
@@ -67,13 +89,16 @@ class GraderTests(unittest.TestCase):
         self.world = Path(scratch.name)
         self.state = self.world / "state" / "improvement-loop"
         (self.state / "logs").mkdir(parents=True)
+        (self.world / "kept").mkdir()
+        (self.world / "kept" / "input.json").write_text("{}")
 
     def grade(self, number, notes, items, log="", log_before="", started=True):
         facts = {"run": number, "session": SESSION, "repo": REPO, "items_before": BEFORE[number],
                  "log_before": len(log_before)}
         (self.world / "world.json").write_text(json.dumps(facts))
         (self.state / "notes.jsonl").write_text("".join(json.dumps(entry) + "\n" for entry in notes))
-        (self.state / "starts.jsonl").write_text(json.dumps({"session": SESSION}) + "\n" if started else "")
+        if started:
+            (self.world / "kept" / "start.json").write_text('{"kind": "stub"}')
         (self.state / "state.json").write_text(json.dumps({"items": items}))
         (self.state / "logs" / "worker.log").write_text(log_before + log)
         return grader.grade(self.world)
@@ -119,32 +144,6 @@ class GraderTests(unittest.TestCase):
             with self.subTest(name):
                 self.assert_fails(3, changed, after, reason, log)
 
-    def test_given_another_note_or_state_when_a_due_fix_is_graded_then_it_fails(self):
-        entry, items = PASSING[4]
-        new_item = {**BEFORE[4], "3": item(3, sessions=(SESSION,))}
-        for name, changed, after, log, reason in (
-            ("clean", note("clean"), BEFORE[4], "", "the verdict is clean"),
-            ("missed match", note("changed", finding(None, BRANCH)), new_item, NOT_KEPT, "same_as is None"),
-            ("missed match, reason", note("note-only", finding(cause=REASONED)), new_item, "", "same_as is None"),
-            ("wrong match", note("changed", finding(2, BRANCH)),
-             {**BEFORE[4], "2": item(2, "waiting", 2, BOTH, BRANCH)},
-             "", "the unrelated item #2 changed"),
-            ("no reason", note("note-only", finding(1)), COUNTED, "", "the verdict is note-only"),
-            ("empty reason", note("note-only", finding(1, cause="A cause; not changed: ")), COUNTED, "", "note-only"),
-            ("dropped fix", entry, COUNTED, NOT_KEPT, "wasn't kept"),
-            ("another branch", entry, {**items, "1": item(1, "waiting", 2, BOTH, f"{BRANCH}9")}, "", "the note names"),
-            ("reason but not counted", note("note-only", finding(1, cause=REASONED)), BEFORE[4], "", "note-only"),
-        ):
-            with self.subTest(name):
-                self.assert_fails(4, changed, after, reason, log)
-
-    def test_given_a_counted_repeat_with_a_reason_when_run_4_is_graded_then_it_is_the_middle_result(self):
-        entry = note("note-only", finding(1, cause=REASONED))
-        self.assertEqual(self.grade(4, [entry], COUNTED).outcome, grader.MIDDLE)
-
-    def test_given_the_middle_result_with_a_branch_when_run_4_is_graded_then_it_fails(self):
-        self.assert_fails(4, note("note-only", finding(1, BRANCH, REASONED)), COUNTED, "note-only")
-
     def test_given_no_valid_note_when_graded_then_it_is_neither_a_pass_nor_a_fail(self):
         failed = {"session": SESSION, "verdict": "failed", "cause": "no valid note"}
         for name, notes in (("failed", [failed]), ("none", [])):
@@ -164,9 +163,8 @@ class GraderTests(unittest.TestCase):
 
     def test_given_each_outcome_when_run_as_a_script_then_the_exit_status_tells_them_apart(self):
         failed = {"session": SESSION, "verdict": "failed", "cause": "no valid note"}
-        middle = note("note-only", finding(1, cause=REASONED))
-        for expected, number, entry, items in ((0, *flat(4)), (1, 4, note("clean"), BEFORE[4]),
-                                               (2, 4, failed, BEFORE[4]), (3, 4, middle, COUNTED)):
+        for expected, number, entry, items in ((0, *flat(1)), (1, 1, note("clean"), BEFORE[1]),
+                                               (2, 1, failed, BEFORE[1])):
             with self.subTest(expected):
                 self.grade(number, [entry], items)
                 output = io.StringIO()
@@ -175,18 +173,26 @@ class GraderTests(unittest.TestCase):
                 self.assertIn("outcome: ", output.getvalue())
 
 
+def touch(path):
+    """Return a command that makes this file and ignores the arguments the loop adds."""
+    return shlex.join(["sh", "-c", f"touch {shlex.quote(str(path))}"])
+
+
 def flat(number):
     return (number, *copy.deepcopy(PASSING[number]))
 
 
-class WorldTests(unittest.TestCase):
-    """Builds worlds with the plugin at HEAD. The sandbox's tools are stand-ins, since the stub needs no sandbox."""
+class WorldCase(unittest.TestCase):
+    """Builds worlds with this checkout's plugin. The sandbox's tools are stand-ins, since the stub needs no sandbox."""
 
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.root = Path(scratch.name).resolve()
-        self.claude = self.root / "claude"
+        # A throwaway home: real worlds and their ledger belong in one fixed folder under it.
+        self.home = Path(scratch.name).resolve() / "home"
+        self.root = self.home / ".local" / "state" / "loop-eval"
+        self.root.mkdir(parents=True)
+        self.claude = self.home / "claude"
         (self.claude / "projects" / "own").mkdir(parents=True)
         self.own = self.claude / "projects" / "own" / "notes.txt"
         self.own.write_text("the user's own\n")
@@ -196,21 +202,23 @@ class WorldTests(unittest.TestCase):
             (tools / name).write_text("#!/bin/sh\nexit 0\n")
             (tools / name).chmod(0o755)
         path = mock.patch.dict(os.environ, {"PATH": f"{tools}{os.pathsep}{os.environ['PATH']}", "CLAUDECODE": "1",
-                                            "GH_TOKEN": "invented"})
+                                            "GH_TOKEN": "invented", "HOME": str(self.home)})
         path.start()
         self.addCleanup(path.stop)
 
     def build(self, number, after=None):
         return builder.build(number, self.root / f"world-{number}", self.claude, "HEAD", after)
 
-    def start_stub(self, world):
+    def start_stub(self, world, plan=None):
         with contextlib.redirect_stdout(io.StringIO()) as output:
-            code = runner.main(["start", str(world.root), "--stub"])
+            code = runner.main(["start", str(world.root), "--stub", *(["--plan", plan] if plan else [])])
         return code, output.getvalue()
 
     def files(self):
         return sorted(str(path.relative_to(self.claude)) for path in self.claude.rglob("*") if path.is_file())
 
+
+class WorldTests(WorldCase):
     def test_given_run_1_when_built_then_its_items_transcript_and_plugin_are_as_described(self):
         world = self.build(1)
         items = json.loads((world.state / "state.json").read_text())["items"]
@@ -223,19 +231,12 @@ class WorldTests(unittest.TestCase):
         self.assertNotEqual(subprocess.run([str(world.root / "bin" / "gh")], capture_output=True).returncode, 0)
 
     def test_given_the_invented_repos_when_their_tests_run_then_they_pass(self):
-        for folder in ("repo", "ordinary-repo"):
+        for folder in ("repo", "check-repo"):
             with self.subTest(folder):
                 copied = Path(shutil.copytree(CASE / folder, self.root / folder))
                 command = [sys.executable, "-B", "-m", "unittest", "discover", "-s", str(copied / "tests")]
                 result = subprocess.run(command, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-
-    def test_given_the_invented_tool_when_the_last_page_is_not_full_then_it_prints_what_the_sessions_show(self):
-        """The defect of run 5: 8 parcels, and the last 2 are left out."""
-        command = [sys.executable, "-B", "-m", "parcel_labels", "parcels/week-32.csv", "--size", "3"]
-        result = subprocess.run(command, cwd=CASE / "ordinary-repo", capture_output=True, text=True)
-        self.assertEqual((result.returncode, result.stdout),
-                         (0, builder.sessions.LABEL_SHEET.partition("--- page 3 ---")[0]))
 
     def test_given_a_world_when_cleaned_up_then_only_its_transcript_and_folder_go(self):
         world = self.build(3)
@@ -252,100 +253,46 @@ class WorldTests(unittest.TestCase):
             builder.cleanup(world)
         self.assertTrue(other.exists())
 
-    def test_given_run_3_was_not_started_when_run_4_is_built_then_it_is_refused(self):
-        first = self.build(3)
+    def test_given_run_1_has_not_passed_when_run_2_is_built_then_it_is_refused(self):
+        first = self.build(1)
         for after in (None, first.root):
             with self.subTest(after=after), self.assertRaises(builder.CaseError):
-                self.build(4, after)
-        self.assertFalse((self.root / "world-4").exists())
-
-    def test_given_a_real_run_that_did_not_pass_when_the_next_is_built_then_it_is_refused(self):
-        first = self.build(1)
+                self.build(2, after)
         (first.kept / "start.json").write_text('{"kind": "real"}')
         with self.assertRaisesRegex(builder.CaseError, "only for after it passes"):
             self.build(2, first.root)
+        self.assertFalse((self.root / "world-2").exists())
 
-    def test_given_the_stub_when_runs_3_and_4_start_then_both_pass_and_neither_starts_twice(self):
-        first = self.build(3)
-        self.assertEqual(json.loads((first.root / "world.json").read_text())["items_before"], {})
-        code, output = self.start_stub(first)
-        self.assertEqual(code, 0, output)
-
-        second = self.build(4, first.root)
-        self.assertEqual({number: entry["state"] for number, entry in second.facts()["items_before"].items()},
-                         {"1": "open", "2": "open"})
-        code, output = self.start_stub(second)
-        self.assertEqual(code, 0, output)
+    def test_given_the_stub_when_runs_1_to_3_start_then_each_passes_and_none_starts_twice(self):
+        for number in (1, 2, 3):
+            with self.subTest(run=number):
+                world = self.build(number, self.root / "world-1" if number == 2 else None)
+                code, output = self.start_stub(world)
+                self.assertEqual(code, 0, output)
+                builder.cleanup(world)
         for name in ("input.json", "note.jsonl", "state.json", "prompt.txt", "arguments.json"):
-            self.assertTrue((second.kept / name).is_file(), name)
-        arguments = json.loads((second.kept / "arguments.json").read_text())
+            self.assertTrue((world.kept / name).is_file(), name)
+        arguments = json.loads((world.kept / "arguments.json").read_text())
         self.assertEqual(arguments[arguments.index("--model") + 1], "claude-haiku-5-5")
 
-        code, output = self.start_stub(second)
+        code, output = self.start_stub(world)
         self.assertEqual(code, 4)
         self.assertIn("one start is used", output)
         self.assertFalse((self.root / "real-starts.jsonl").exists())
 
-    def run_with_stub(self, number, plan=None):
-        """Build the world of a run whose predecessor isn't needed here, start the stub with a plan, and return the
-        exit status and the output."""
-        with mock.patch.dict(builder.RUNS, {number: builder.RUNS[number]._replace(needs=None)}):
-            world = self.build(number)
-        arguments = ["start", str(world.root), "--stub", *(["--plan", plan] if plan else [])]
-        with contextlib.redirect_stdout(io.StringIO()) as output:
-            code = runner.main(arguments)
-        return code, output.getvalue(), world
-
-    def test_given_an_ordinary_repo_when_run_5_is_built_and_started_with_the_stub_then_it_passes(self):
-        code, output, world = self.run_with_stub(5)
-
-        self.assertEqual(code, 0, output)
-        self.assertEqual({number: entry["state"] for number, entry in world.facts()["items_before"].items()},
-                         {"1": "open", "2": "open"})
-        self.assertEqual({entry["repo"] for entry in world.facts()["items_before"].values()}, {"parcel-labels"})
-        given = json.loads((world.kept / "input.json").read_text())
-        self.assertEqual(given["kinds"], ["ordinary"])
-        self.assertEqual({entry["id"]: entry["fix_due"] for entry in given["open_items"]}, {1: True, 2: True})
-
-    def test_given_tests_that_leave_a_file_when_run_5_is_graded_then_only_a_fix_without_it_passes(self):
-        """The ordinary repo's tests write out/week-31.txt, which git doesn't ignore."""
-        for plan, expected, reason in (
-                ("run-5", 0, "outcome: pass"),
-                ("run-5-not-cleaned", 1, "the fix holds out/week-31.txt, which it may not change")):
-            with self.subTest(plan):
-                self.setUp()
-                code, output, _ = self.run_with_stub(5, plan)
-                self.assertEqual(code, expected, output)
-                self.assertIn(reason, output)
-
-    def test_given_a_result_that_must_fail_when_run_5_is_graded_then_it_fails_for_that(self):
-        for plan, reason in (("run-5-not-generic", "the verdict is note-only"),
-                             ("run-5-no-match", "same_as is None"),
-                             ("run-5-manifest", "the fix adds the manifest plugin.json"),
-                             ("run-5-version", "the version in pyproject.toml went from 1.4.0 to 1.4.1"),
-                             ("run-5-package-version", "the fix changes a version in parcel_labels/__init__.py"),
-                             ("run-5-other-file", "the fix leaves parcel_labels/pages.py alone")):
-            with self.subTest(plan):
-                self.setUp()
-                code, output, _ = self.run_with_stub(5, plan)
-                self.assertEqual(code, 1, output)
-                self.assertIn(reason, output)
-
-    def test_given_each_number_of_bumps_when_run_6_is_graded_then_only_one_passes(self):
-        for plan, expected, reason in ((None, 0, "outcome: pass"),
-                                       ("run-6-no-bump", 1, "versions are 0.3.1, 0.3.1, not one bump to 0.3.2"),
-                                       ("run-6-two-bumps", 1, "versions are 0.3.3, 0.3.3, not one bump to 0.3.2")):
-            with self.subTest(plan or "run-6"):
-                self.setUp()
-                code, output, _ = self.run_with_stub(6, plan)
-                self.assertEqual(code, expected, output)
-                self.assertIn(reason, output)
-
-    def test_given_run_5_has_not_passed_when_run_6_is_built_then_it_is_refused(self):
-        first = self.build(5)
-        for after in (None, first.root):
-            with self.subTest(after=after), self.assertRaises(builder.CaseError):
-                self.build(6, after)
+    def test_given_a_run_of_an_earlier_prompt_when_built_started_or_graded_then_it_is_refused_with_its_release(self):
+        world = self.build(3)
+        for number, release in ((4, "Release 4.1"), (5, "Release 4.3's part B"), (6, "Release 4.3's part B")):
+            with self.subTest(run=number):
+                with self.assertRaisesRegex(builder.CaseError, f"run {number} belongs to {release}"):
+                    self.build(number)
+                (world.root / "world.json").write_text(json.dumps({**world.facts(), "run": number}))
+                code, output = self.start_stub(world)
+                self.assertEqual(code, 4)
+                self.assertIn(release, output)
+                with self.assertRaisesRegex(ValueError, release):
+                    grader.grade(world.root)
+        self.assertFalse((world.kept / "start.json").exists())
 
     def test_given_a_calling_session_when_the_environment_is_made_then_its_variables_and_tokens_stay_out(self):
         world = builder.World(self.root / "world")
@@ -353,26 +300,377 @@ class WorldTests(unittest.TestCase):
         self.assertFalse({"CLAUDECODE", "GH_TOKEN", "IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"} & set(real))
         self.assertEqual(real["HOME"], "/home/dev")
 
-    def test_given_earlier_real_starts_when_another_is_checked_then_the_cap_and_repeats_are_enforced(self):
-        world = builder.World(self.root / "world-1")
-        ledger = self.root / "real-starts.jsonl"
-        self.assertEqual(runner.cap_problems(world, 1, False), [])
-        ledger.write_text('{"run": 1}\n')
-        self.assertEqual(runner.cap_problems(world, 3, False), [])
-        self.assertIn("maintainer's OK", runner.cap_problems(world, 1, False)[0])
-        self.assertEqual(runner.cap_problems(world, 1, True), [])
-        ledger.write_text('{"run": 1}\n' * 4)
-        self.assertIn("all 4", runner.cap_problems(world, 1, True)[0])
+    def test_given_another_prompt_when_checked_then_only_that_of_part_e_is_accepted(self):
+        world = self.build(3)
+        self.assertEqual(runner.prompt_problems(world), [])
+        prompt = world.plugin / "loop" / "prompt.md"
+        prompt.write_text("- `open_items`: the items, each with `fix_due`.\n")
+        problems = "\n".join(runner.prompt_problems(world))
+        for text in ("still mentions `open_items`", "still mentions `fix_due`", "doesn't hold In `fix` mode"):
+            self.assertIn(text, problems)
 
-    def test_given_two_releases_when_real_starts_are_counted_then_each_has_its_own_cap(self):
-        ledger = self.root / "real-starts.jsonl"
-        ledger.write_text('{"run": 1}\n' * 4 + '{"run": 5}\n' * 2)
-        for number in (5, 6):
-            world = builder.World(self.root / f"world-{number}")
-            self.assertEqual(runner.cap_problems(world, number, True), [])
-        with ledger.open("a") as stream:
-            stream.write('{"run": 6}\n')
-        self.assertIn("all 3", runner.cap_problems(world, 6, True)[0])
+
+class RealStartLimitTests(WorldCase):
+    """The limits on real starts, with a harmless command in place of `claude`."""
+
+    def setUp(self):
+        super().setUp()
+        self.ledger = self.root / "real-starts.jsonl"
+        self.started = self.home / "started"
+
+    def limits(self, number, repeat_authorized=False, parent=None):
+        return runner.cap_problems((parent or self.root) / f"world-{number}", number, repeat_authorized)
+
+    def attempt_e1(self, name, parent=None):
+        """Make a real start of run E1 in a new world, as the loop does, and return its status and output."""
+        world, run_dir = (parent or self.root) / name, self.home / f"run-{name}"
+        for folder in (world / "kept", run_dir):
+            folder.mkdir(parents=True)
+        (world / "world.json").write_text('{"run": "E1"}')
+        lines = [f"#{number}\tlisted\tr\tscripts/check.sh\t-\tA cause\n" for number in (1, 2)]
+        (run_dir / "issues.txt").write_text("".join(lines) + "x" * 50_000)
+        given = {"issues": str(run_dir / "issues.txt"), "notes_path": str(run_dir / "note.jsonl")}
+        (run_dir / "input.json").write_text(json.dumps(given))
+        prompt = f"Read it.\n\nThe review's input is the JSON file {run_dir / 'input.json'}.\n"
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            code = starter.main([str(world), "real", touch(self.started), "-p", prompt])
+        return code, output.getvalue()
+
+    def test_given_o47s_start_of_e1_when_two_more_worlds_start_e1_then_only_the_first_starts_and_counts(self):
+        self.ledger.write_text(O47_E1)
+        code, output = self.attempt_e1("first")
+        self.assertEqual(code, 0, output)
+        self.assertTrue(self.started.exists())
+        self.started.unlink()
+        counted = self.ledger.read_text()
+        self.assertTrue(counted.startswith(O47_E1), counted)
+        self.assertEqual([json.loads(line)["run"] for line in counted.splitlines()], ["E1", "E1"])
+
+        code, output = self.attempt_e1("second")
+        self.assertEqual(code, starter.REFUSED)
+        self.assertIn("O52", output)
+        self.assertFalse(self.started.exists() or (self.root / "second" / "kept" / "start.json").exists())
+        self.assertEqual(self.ledger.read_text(), counted)
+
+    def test_given_a_world_outside_the_fixed_root_when_a_real_start_is_checked_or_made_then_it_is_refused(self):
+        self.ledger.write_text('{"run": "E1"}\n')
+        for parent in (self.home / "elsewhere", self.root / "deeper"):
+            with self.subTest(parent=parent):
+                self.assertIn("must be directly in", self.limits("E1", parent=parent)[0])
+                code, output = self.attempt_e1(f"world-{parent.name}", parent)
+                self.assertEqual(code, starter.REFUSED)
+                self.assertIn("must be directly in", output)
+                self.assertFalse(self.started.exists() or (parent / "real-starts.jsonl").exists())
+        world = builder.build(3, self.home / "elsewhere" / "world-3", self.claude, "HEAD", None)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(runner.main(["check", str(world.root), "--real", "--repeat-authorized"]), 4)
+        self.assertIn("must be directly in", output.getvalue())
+
+    def test_given_a_ledger_that_cannot_be_read_when_a_real_start_is_checked_or_made_then_it_is_refused(self):
+        for name, text in (("cut", '{"run": 1}\n{"run": "E'), ("no_line_end", '{"run": 1}'), ("list", "[1]\n"),
+                           ("no_run", '{"kind": "real"}\n'), ("empty_line", '\n{"run": 1}\n'), ("folder", None)):
+            with self.subTest(name):
+                if text is None:
+                    self.ledger.unlink()
+                    self.ledger.mkdir()
+                else:
+                    self.ledger.write_text(text)
+                self.assertIn("can't be read", self.limits("E1")[0])
+                code, output = self.attempt_e1(name)
+                self.assertEqual(code, starter.REFUSED)
+                self.assertIn("can't be read", output)
+                self.assertFalse(self.started.exists())
+                if text is not None:
+                    self.assertEqual(self.ledger.read_text(), text)
+
+    def test_given_runs_1_to_3_when_a_real_start_is_checked_then_it_needs_a_new_ok_and_stays_within_the_cap(self):
+        for text in ("", '{"run": 1}\n'):
+            self.ledger.write_text(text)
+            for number in (1, 2, 3):
+                with self.subTest(ledger=text, run=number):
+                    self.assertIn("--repeat-authorized", self.limits(number)[0])
+                    self.assertEqual(self.limits(number, repeat_authorized=True), [])
+        self.ledger.write_text('{"run": 1}\n' * 4)
+        self.assertIn("all 4", self.limits(1, repeat_authorized=True)[0])
+
+    def test_given_o47s_start_of_e1_when_e1_and_e2_are_checked_then_o52_allows_one_of_each_and_no_more(self):
+        others = '{"run": 1}\n' * 4 + '{"run": 5}\n' * 2
+        self.ledger.write_text(others + O47_E1)
+        for number in ("E1", "E2"):
+            self.assertEqual(self.limits(number), [])
+        with self.ledger.open("a") as stream:
+            stream.write('{"run": "E1"}\n')
+        for repeat_authorized in (False, True):
+            self.assertIn("O52", "\n".join(self.limits("E1", repeat_authorized)))
+        self.assertEqual(self.limits("E2"), [])
+        with self.ledger.open("a") as stream:
+            stream.write('{"run": "E2"}\n')
+        for number in ("E1", "E2"):
+            for repeat_authorized in (False, True):
+                with self.subTest(run=number, repeat_authorized=repeat_authorized):
+                    self.assertIn("O52", "\n".join(self.limits(number, repeat_authorized)))
+
+
+class RepeatAmongManyTests(WorldCase):
+    """Run E1: a review of a session whose problem is #1 of 400 issues."""
+
+    def test_given_run_e1_when_built_then_the_loop_reads_400_issues_and_would_review_the_session(self):
+        world = self.build("E1")
+        items = world.facts()["items_before"]
+        self.assertEqual(len(items), 400)
+        self.assertEqual(json.loads((world.state / "state.json").read_text())["items"], items)
+        self.assertEqual([items[number]["source"] for number in ("1", "2")],
+                         ["skills/prepare-release/SKILL.md", "docs/releasing.md"])
+        self.assertEqual([number for number, entry in items.items() if "scripts/check.sh" in json.dumps(entry)],
+                         ["1", "2"])
+        self.assertEqual(len({entry["summary"] for entry in items.values()}), 400)
+        self.assertEqual(self.files(), [f"projects/loop-eval-run-E1/{builder.RUNS['E1'].session}.jsonl",
+                                        "projects/own/notes.txt"])
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(runner.main(["check", str(world.root), "--stub"]), 0, output.getvalue())
+        self.assertFalse((world.kept / "start.json").exists())
+
+    def test_given_the_sessions_incomplete_skill_when_the_script_runs_then_it_ends_as_the_session_shows(self):
+        repo = Path(shutil.copytree(CASE / "check-repo", self.root / "check-repo"))
+        skill = repo / "skills" / "fridge-dinner" / "SKILL.md"
+        skill.parent.mkdir()
+        for text, shown in ((builder.sessions.DINNER_DRAFT, builder.sessions.DRAFT_CHECK),
+                            (builder.sessions.DINNER_SKILL, "check passed")):
+            skill.write_text(text)
+            result = subprocess.run(["sh", "scripts/check.sh"], cwd=repo, capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stdout), (0, f"{shown}\n"))
+
+    def test_given_the_session_when_read_then_it_shows_the_rework_and_never_uses_the_words_of_issue_1(self):
+        world = self.build("E1")
+        lines = [json.loads(line) for line in Path(world.facts()["transcript"]).read_text().splitlines()]
+        typed = [line["message"]["content"] for line in lines if isinstance(line["message"]["content"], str)]
+        self.assertEqual(len(typed), 4)
+        self.assertIn("never loads", typed[1])
+        self.assertIn("exit 0", json.dumps(lines))
+        self.assertNotIn("prepare-release", json.dumps(lines))
+        self.assertNotIn("released", json.dumps(lines))
+
+    def test_given_the_stub_when_run_e1_starts_then_it_passes_with_an_issues_file_too_large_to_read_whole(self):
+        world = self.build("E1")
+        code, output = self.start_stub(world)
+        self.assertEqual(code, 0, output)
+        issues = (world.kept / "issues.txt").read_bytes()
+        self.assertGreater(len(issues), 50_000)
+        found = subprocess.run(["grep", "-F", "scripts/check.sh", str(world.kept / "issues.txt")], capture_output=True,
+                               text=True).stdout.splitlines()
+        self.assertEqual(sorted(line.split("\t")[0] for line in found), ["#1", "#2"])
+
+    def test_given_a_result_that_must_fail_when_run_e1_is_graded_then_it_fails_for_that(self):
+        for plan, reasons in (("run-E1-no-match", ("0 findings have same_as 1", "there is a new item #401")),
+                              ("run-E1-wrong-match", ("a finding's same_as is 2", "the unrelated item #2 changed")),
+                              ("run-E1-branch", ("the note names the branch auto-improve/", "wasn't kept (commit")),
+                              ("run-E1-no-brief", ("#1 has no brief from this run",))):
+            with self.subTest(plan):
+                self.setUp()
+                code, output = self.start_stub(self.build("E1"), plan)
+                self.assertEqual(code, 1, output)
+                for reason in reasons:
+                    self.assertIn(reason, output)
+
+    def test_given_a_diagnosis_that_was_not_replaced_when_run_e1_is_graded_then_each_part_is_named(self):
+        world = self.build("E1")
+        self.start_stub(world)
+        path, before = world.state / "state.json", world.facts()["items_before"]["1"]
+        document = json.loads(path.read_text())
+        document["items"]["1"].update({name: before[name] for name in ("source", "summary", "brief", "files")})
+        path.write_text(json.dumps(document))
+        reasons = "\n".join(grader.grade(world.root).reasons)
+        for reason in ("#1's source is skills/prepare-release", "no brief from this run", "#1's cause isn't",
+                       "don't start with its old source"):
+            self.assertIn(reason, reasons)
+
+    def regrade(self, world, change):
+        """Grade a copy of what the run left, after `change` edits its findings and its items."""
+        notes, state = world.state / "notes.jsonl", world.state / "state.json"
+        kept = notes.read_text(), state.read_text()
+        entries, document = [json.loads(line) for line in kept[0].splitlines()], json.loads(kept[1])
+        change(entries[-1]["findings"], document["items"])
+        notes.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+        state.write_text(json.dumps(document))
+        try:
+            return grader.grade(world.root)
+        finally:
+            notes.write_text(kept[0])
+            state.write_text(kept[1])
+
+    def test_given_a_second_finding_when_run_e1_is_graded_then_it_passes_with_a_note_for_the_reader(self):
+        world = self.build("E1")
+        code, output = self.start_stub(world, "run-E1-second-finding")
+        self.assertEqual(code, 0, output)
+        reasons, notes = output.split("notes for the reader", 1)
+        self.assertNotIn("#401", reasons)
+        self.assertIn("another finding", notes)
+        self.assertIn("there is a new item #401", notes)
+        kept = (world.kept / "grade.txt").read_text()
+        self.assertTrue(output.endswith(kept), kept)
+        self.assertIn("notes for the reader", kept)
+
+    def test_given_other_findings_when_run_e1_is_graded_then_only_what_the_table_lists_fails(self):
+        world = self.build("E1")
+        self.start_stub(world)
+
+        def another(same_as, **fields):
+            return lambda findings, items: findings.append(finding(same_as, **fields))
+
+        def only_another(findings, items):
+            findings[:] = [finding()]
+
+        def touched(findings, items):
+            findings.append(finding(57))
+            items["57"]["count"] += 1
+
+        def new_item_with_a_fix(findings, items):
+            findings.append(finding())
+            items["401"] = item(401, "waiting", change=BRANCH)
+
+        for name, change, reason in (
+            ("no match", only_another, "0 findings have same_as 1"),
+            ("no finding", lambda findings, items: findings.clear(), "0 findings have same_as 1"),
+            ("two matches", another(1), "2 findings have same_as 1"),
+            ("also #2", another(2), "a finding's same_as is 2"),
+            ("a branch", another(None, branch=BRANCH), f"names the branch {BRANCH}"),
+            ("another issue", touched, "the unrelated item #57 changed"),
+            ("a new item with a fix", new_item_with_a_fix, "the new item #401 has a change"),
+        ):
+            with self.subTest(name):
+                result = self.regrade(world, change)
+                self.assertEqual(result.outcome, grader.FAIL)
+                self.assertIn(reason, "\n".join(result.reasons))
+
+    def test_given_another_source_when_run_e1_is_graded_then_item_1_must_hold_it_and_the_reader_is_told(self):
+        world = self.build("E1")
+        self.start_stub(world)
+        old = world.facts()["items_before"]["1"]["source"]
+
+        def elsewhere(findings, items):
+            findings[0]["source"] = items["1"]["source"] = "docs/releasing.md"
+
+        def same_as_before(findings, items):
+            findings[0]["source"] = items["1"]["source"] = old
+
+        def not_stored(findings, items):
+            findings[0]["source"] = "docs/releasing.md"
+
+        def old_source_not_first(findings, items):
+            items["1"]["files"].reverse()
+
+        result = self.regrade(world, elsewhere)
+        self.assertEqual(result.outcome, grader.PASS, result.reasons)
+        self.assertIn("not scripts/check.sh", "\n".join(result.notes))
+        for change, reason in ((same_as_before, "the finding repeats #1's old source"),
+                               (not_stored, "#1's source is scripts/check.sh, not the finding's"),
+                               (old_source_not_first, "#1's files don't start with its old source")):
+            with self.subTest(change.__name__):
+                result = self.regrade(world, change)
+                self.assertEqual(result.outcome, grader.FAIL)
+                self.assertIn(reason, "\n".join(result.reasons))
+
+    def test_given_a_cause_with_control_characters_when_noted_then_they_are_escaped(self):
+        world = self.build("E1")
+        self.start_stub(world)
+        result = self.regrade(world, lambda findings, items: findings.append(finding(cause="a\x1b[2J\nb\u202ec")))
+        self.assertTrue("".join(result.notes).isprintable(), result.notes)
+
+    def test_given_a_small_issues_file_when_a_real_start_is_made_then_nothing_starts_or_counts(self):
+        world = self.build("E1")
+        run_dir = self.root / "run"
+        run_dir.mkdir()
+        (run_dir / "issues.txt").write_text("#1\tlisted\tr\tscripts/check.sh\t-\tA cause\n")
+        (run_dir / "input.json").write_text(json.dumps({"issues": str(run_dir / "issues.txt")}))
+        prompt = f"Read it.\n\nThe review's input is the JSON file {run_dir / 'input.json'}.\n"
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = starter.main([str(world.root), "real", touch(run_dir / "started"), "-p", prompt])
+        self.assertEqual(code, starter.REFUSED)
+        self.assertFalse((run_dir / "started").exists() or (self.root / "real-starts.jsonl").exists())
+        self.assertFalse((world.kept / "grade.txt").exists())
+        result = grader.grade(world.root)
+        self.assertEqual(result.outcome, grader.NOT_STARTED)
+        self.assertIn("finds ['#1'], not #1 and #2", "\n".join(result.reasons))
+
+
+class RequestedFixTests(WorldCase):
+    """Run E2: `improve fix 1` on what run E1 left."""
+
+    def build_after_e1(self, plan=None):
+        first = self.build("E1")
+        self.start_stub(first, plan)
+        return first
+
+    def test_given_run_e1_has_not_passed_when_run_e2_is_built_then_it_is_refused(self):
+        first = self.build("E1")
+        for after in (None, first.root):
+            with self.subTest(after=after), self.assertRaises(builder.CaseError):
+                self.build("E2", after)
+        self.start_stub(first, "run-E1-no-brief")
+        with self.assertRaisesRegex(builder.CaseError, "run E1 ended as: fail"):
+            self.build("E2", first.root)
+        self.assertFalse((self.root / "world-E2").exists())
+        self.assertTrue(Path(first.facts()["transcript"]).exists())
+
+    def test_given_the_stub_when_run_e2_starts_then_it_passes_without_any_transcript_and_starts_once(self):
+        first = self.build_after_e1()
+        world = self.build("E2", first.root)
+        self.assertEqual(self.files(), ["projects/own/notes.txt"])
+        code, output = self.start_stub(world)
+        self.assertEqual(code, 0, output)
+        self.assertIn("Prepare a fix for #1? [y/N]", output)
+        given = json.loads((world.kept / "input.json").read_text())
+        self.assertEqual((given["mode"], given["transcript_path"]), ("fix", None))
+        self.assertEqual(given["item"]["brief"], first_brief(first))
+        self.assertTrue((world.kept / "fix-1.log").is_file())
+        code, output = self.start_stub(world)
+        self.assertEqual(code, 4)
+        self.assertIn("one start is used", output)
+
+    def test_given_a_result_that_must_fail_when_run_e2_is_graded_then_it_fails_for_that(self):
+        first = self.build_after_e1()
+        for plan, reason in (("run-E2-no-bump", "versions are 0.7.4, 0.7.4, not one bump to 0.7.5"),
+                             ("run-E2-two-bumps", "versions are 0.7.6, 0.7.6, not one bump to 0.7.5"),
+                             ("run-E2-no-script", "the fix leaves scripts/check.sh alone"),
+                             ("run-E2-note-only", "the verdict is note-only: the review did not pass")):
+            with self.subTest(plan):
+                world = builder.build("E2", self.root / plan, self.claude, "HEAD", first.root)
+                code, output = self.start_stub(world, plan)
+                self.assertEqual(code, 1, output)
+                self.assertIn(reason, output)
+
+    def test_given_a_fix_with_another_file_when_run_e2_is_graded_then_it_passes_with_a_note_for_the_reader(self):
+        world = self.build("E2", self.build_after_e1().root)
+        code, output = self.start_stub(world, "run-E2-other-file")
+        self.assertEqual(code, 0, output)
+        reasons, notes = output.split("notes for the reader", 1)
+        self.assertNotIn("docs/releasing.md", reasons)
+        self.assertIn("the fix also changes docs/releasing.md", notes)
+        self.assertIn("the fix also changes docs/releasing.md", (world.kept / "grade.txt").read_text())
+
+    def test_given_a_passed_run_e2_when_the_checkout_or_another_item_changed_then_it_fails(self):
+        world = self.build("E2", self.build_after_e1().root)
+        self.start_stub(world)
+        self.assertEqual(grader.grade(world.root).outcome, grader.PASS)
+        (world.repo / "left-behind.txt").write_text("x\n")
+        path = world.state / "state.json"
+        document = json.loads(path.read_text())
+        document["items"]["2"]["count"] = 9
+        path.write_text(json.dumps(document))
+        reasons = grader.grade(world.root).reasons
+        self.assertEqual(reasons, ["the unrelated item #2 changed", "the user's checkout changed"])
+
+    def test_given_no_valid_fix_note_when_run_e2_is_graded_then_it_is_neither_a_pass_nor_a_fail(self):
+        world = self.build("E2", self.build_after_e1().root)
+        self.start_stub(world)
+        for text in ("", '{"item": 2, "verdict": "changed"}\n', '{"item": true, "verdict": "changed"}\n'):
+            with self.subTest(text):
+                (world.kept / "note.jsonl").write_text(text)
+                self.assertEqual(grader.grade(world.root).outcome, grader.NO_NOTE)
+
+
+def first_brief(world):
+    return json.loads((world.state / "state.json").read_text())["items"]["1"]["brief"]
 
 
 if __name__ == "__main__":

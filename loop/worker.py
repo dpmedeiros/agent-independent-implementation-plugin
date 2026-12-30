@@ -1,14 +1,17 @@
-"""What one review of a session is made of: the clones, the input, the agent, the note.
+"""What one run of the agent is made of: the clones, the input, the agent, the note. A run is a review of a session or,
+when the user asks for a fix, a fix run for an item (K39).
 
-`loop/runner.py` orders these steps and owns the run lock and `improve review`; this module holds the steps. Each
-review runs in a fresh directory, <state>/runs/<session id>/, under Claude Code's sandbox, which lets the agent write
-only there. The clones in <run>/clones/ are made from the refs of the user's checkouts, with no fetch (R3-11), and hold
-no branch of the agent's before it starts. After the agent exits, its process group is killed, its note is read, the
-clones' auto-improve/* branches are staged, and the note is applied through loop/review.py, which turns the branches it
-keeps into quarantine refs and the findings into items. A note that can't be applied is still kept, with `unapplied`, so
-a session never runs twice because applying its note failed; it keeps no branch. The log names each branch that wasn't
-kept. A run directory that can't be removed is logged and left, and the next run of that session takes a new name. A
-runs/ that is a link is used and never emptied, since its target may hold files the loop never made (R1-81).
+`loop/runner.py` orders the steps of a review and `loop/fix.py` those of a fix run; both own the run lock, and this
+module holds the steps. Each run goes in a fresh directory, <state>/runs/<session id>/ or <state>/runs/fix-<item id>/,
+under Claude Code's sandbox, which lets the agent write only there. The clones in <run>/clones/ are made from the refs
+of the user's checkouts, with no fetch (R3-11), and hold no branch of the agent's before it starts. A review's input
+names the issues file the worker writes (K41). After the agent exits, its process group is killed, its note is read,
+the clones' auto-improve/* branches are staged, and the note is applied through loop/review.py, which turns a review's
+findings into items and keeps no branch, and turns a fix run's branch into a quarantine ref. A review's note that can't
+be applied is still kept, with `unapplied`, so a session never runs twice because applying its note failed. A fix run's
+note is never kept in notes.jsonl: one that can't be applied fails the run. The log names each branch that wasn't kept.
+A run directory that can't be removed is logged and left, and the next run of that name takes another. A runs/ that is
+a link is used and never emptied, since its target may hold files the loop never made (R1-81).
 """
 
 from datetime import datetime, timezone
@@ -16,6 +19,7 @@ from itertools import chain
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shlex
 import signal
@@ -57,17 +61,27 @@ RUN_NAME_LIMIT = 200
 IDENTITY_KEYS = ("user.name", "user.email")
 NOTE_VERDICTS = ("clean", "note-only", "changed")
 UNAPPLIED_CHARACTERS = 300
-# R3-12: the most entries of each list of the input.
-INPUT_CAPS = {"commits": 100, "open_items": 50, "reasons": 50}
+# R3-12: the most commits in the input.
+COMMIT_CAP = 100
+# K41: a reply is cut to 500 characters in a record, and the first line of a cause to 200 in the issues list; a source
+# isn't cut. The characters written as a space, and those written as `?`.
+REPLY_CHARACTERS, LINE_CHARACTERS = 500, 200
+SPACED_CHARACTERS = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]")
+SURROGATES = re.compile("[\\ud800-\\udfff]")
+ISSUES_HEADER = "issue, state, repo, source, files, cause"
+FILE_SEPARATOR = " ; "
 
 
 class Workspace(NamedTuple):
     """The configured repos the agent can work on in this run, each with its clone in the run directory, and what to
-    say about the repos left out."""
+    say about the repos left out: `problems` as lines for `review`, and `unavailable` as {repo key: problem}. `bases`
+    holds the commit each clone's `origin/main` had when the clone was made, for a brief to be judged against (K42)."""
 
     user_repos: list[Repo]
     clones: list[Path]
     problems: list[str]
+    bases: dict[str, str]
+    unavailable: dict[str, str]
 
 
 def parse_time(text: object) -> datetime | None:
@@ -109,6 +123,13 @@ def select_note(note_path: Path, session_id: str, run_started: str) -> dict:
         if isinstance(note, dict) and note.get("session") == session_id and note.get("verdict") in NOTE_VERDICTS:
             return {**review.stored_fields(note), "at": now, "run_started": run_started}
     return {"session": session_id, "verdict": "failed", "cause": "no valid note", "at": now, "run_started": run_started}
+
+
+def select_fix_note(note_path: Path, number: int) -> dict | None:
+    """Return the first line of a fix run's note file that is a valid note for item `number` (`review.fix_note_from`),
+    or None when none is. The note is never kept in notes.jsonl (K39)."""
+    notes = (review.fix_note_from(line, number) for line in parse_lines(read_note_file(note_path)))
+    return next((note for note in notes if note is not None), None)
 
 
 def read_note_file(note_path: Path) -> str:
@@ -173,9 +194,9 @@ def prepare_clones(config: dict, state: Path, run_dir: Path, unreadable: dict) -
     in skipped.json. `unreadable` holds the repos whose checkout a read of this run couldn't finish, with the problem:
     later reviews of the run leave them out without running git there again (R3-19).
 
-    A repo without a git identity, or whose clone fails, is logged and left out of this review."""
+    A repo without a git identity, or whose clone fails, is logged and left out of this run."""
     clones = common.make_private_directory(run_dir / "clones")
-    workspace = Workspace([], [], [])
+    workspace = Workspace([], [], [], {}, {})
     skipped = []
     environment = {**common.no_push_environment(os.environ), "GIT_CONFIG_GLOBAL": "/dev/null",
                    "GIT_ALLOW_PROTOCOL": "file", "GIT_DEFAULT_REF_FORMAT": "files"}
@@ -187,13 +208,28 @@ def prepare_clones(config: dict, state: Path, run_dir: Path, unreadable: dict) -
                 log_line(state, f"skipping {repo.path}: {problem}")
                 skipped.append(str(repo.path))
                 workspace.problems.append(f"{repo.key} wasn't available to the review: {problem}")
+                workspace.unavailable[repo.key] = problem
                 continue
             workspace.user_repos.append(repo)
             workspace.clones.append(clone)
+            base = clone_base(clone, environment)
+            if base:
+                workspace.bases[repo.key] = base
     finally:
         common.remove_tree(Path(environment["GH_CONFIG_DIR"]))
     write_skipped(state, skipped)
     return workspace
+
+
+def clone_base(clone: Path, environment: dict) -> str | None:
+    """Return the commit the clone's `origin/main` holds, read before the agent runs with the environment of the clone's
+    other steps, or None when it can't be read."""
+    try:
+        result = common.git_within(clone, "rev-parse", "--verify", "--quiet", f"{common.FALLBACK_BASE}^{{commit}}",
+                                   seconds=CLONE_SECONDS, env=environment, inherit=False)
+    except (subprocess.TimeoutExpired, OSError):
+        return None
+    return result.stdout.strip() or None if result.returncode == 0 else None
 
 
 def kind_of(path: Path) -> str:
@@ -260,25 +296,17 @@ def write_skipped(state: Path, repos: list[str]) -> None:
 # The input
 
 
-def build_input(fixed: dict, commits: list[dict], notes: list[dict], document: dict, keys: list[str]) -> dict:
-    """Return the input of a review (R3-12): `fixed`, `since` from the session's notes, and the lists cut to INPUT_CAPS.
+def build_input(fixed: dict, commits: list[dict], notes: list[dict]) -> dict:
+    """Return the input of a run (R3-12): `fixed`, `since` from the session's notes, and the commits cut to COMMIT_CAP.
 
     `commits` is the window's commits, each with `at`, its author time; those in an earlier note that isn't `failed`
-    are left out, the rest go newest first and `at` is dropped. `document` is state.json's; `keys` the configured
-    repo keys. `left_out` counts what the caps dropped."""
+    are left out, the rest go newest first and `at` is dropped. `left_out` counts what the cap dropped."""
     kept = [note for note in notes if note.get("verdict") != "failed"]
     covered = {entry.get("sha") for note in kept for entry in note.get("commits") or [] if isinstance(entry, dict)}
     fresh = sorted((entry for entry in commits if entry["sha"] not in covered), key=lambda entry: -entry["at"])
-    lists = {
-        "commits": [{name: entry[name] for name in ("sha", "repo", "by", "subject")} for entry in fresh],
-        "open_items": open_items(document, keys, fixed["session_id"]),
-        "reasons": reasons(document, keys),
-    }
-    data = {**fixed, "since": since_of(kept), "left_out": {}}
-    for name, entries in lists.items():
-        data[name] = entries[:INPUT_CAPS[name]]
-        data["left_out"][name] = len(entries) - len(data[name])
-    return data
+    listed = [{name: entry[name] for name in ("sha", "repo", "by", "subject")} for entry in fresh]
+    return {**fixed, "since": since_of(kept), "commits": listed[:COMMIT_CAP],
+            "left_out": {"commits": max(len(listed) - COMMIT_CAP, 0)}}
 
 
 def since_of(kept: list[dict]) -> str | None:
@@ -287,41 +315,103 @@ def since_of(kept: list[dict]) -> str | None:
     return last.get("reviewed_through") or last.get("run_started")
 
 
-def configured_items(document: dict, keys: list[str]) -> list[dict]:
-    return [item for item in loop_state.all_items(document) if item.get("repo") in keys]
-
-
 def moment(text: object) -> float:
     stamp = parse_time(text)
     return stamp.timestamp() if stamp else 0.0
 
 
-def shown_items(document: dict, keys: list[str]) -> list[dict]:
-    """The listed and the dismissed items of the configured repos."""
-    return [item for item in configured_items(document, keys) if loop_state.is_listed(item)
-            or item.get("state") == "dismissed"]
+def replies_of(item: dict) -> list[dict]:
+    """The replies of an item that are objects, latest first."""
+    found = [(moment(reply.get("at")), index, reply) for index, reply in enumerate(item.get("replies") or [])
+             if isinstance(reply, dict)]
+    return [reply for _, _, reply in sorted(found, key=lambda entry: entry[:2], reverse=True)]
 
 
-def open_items(document: dict, keys: list[str], session_id: str) -> list[dict]:
-    """The input's items (C1): the listed ones, then the dismissed ones, each group by latest `updated`, then higher
-    id, with whether a fix is due for the session under review."""
-    items = sorted(shown_items(document, keys),
-                   key=lambda item: (item["state"] == "dismissed", -moment(item.get("updated")), -item["id"]))
-    return [{"id": item["id"], "repo": item["repo"], "source": str(item.get("source") or "")[:200],
-             "cause": (str(item.get("summary") or "").splitlines() or [""])[0][:200],
-             "fix_due": loop_state.fix_due(item, session_id)} for item in items]
+def session_dates(item: dict) -> list[str]:
+    """The dates of an item's sessions, in its order, of those that have one."""
+    dates = [entry.get("date") for entry in item.get("sessions") or [] if isinstance(entry, dict)]
+    return [date for date in dates if isinstance(date, str) and loop_state.SAFE_DATE.fullmatch(date)]
 
 
-def reasons(document: dict, keys: list[str]) -> list[dict]:
-    """The replies of the listed and dismissed items of the configured repos, latest first."""
-    found = []
-    for item in shown_items(document, keys):
-        for reply in item.get("replies") or []:
-            if isinstance(reply, dict):
-                found.append((moment(reply.get("at")), item["id"], reply))
-    found.sort(key=lambda entry: entry[:2], reverse=True)
-    return [{"id": number, "via": reply.get("via"), "text": str(reply.get("text") or "")[:300]}
-            for _, number, reply in found]
+def fix_item(item: dict) -> dict:
+    """Return the item a fix run is given (K39): its id, repo, source, files, whole cause, count, the dates of its
+    sessions, its replies latest first, each text cut to 500 characters, and its brief, or None when it has none. Each
+    text is as `show` prints it, whatever an earlier version stored: the user agreed to that and no more (K38)."""
+    shown = loop_state.shown_text
+    replies = [{"at": reply.get("at"), "via": reply.get("via"),
+                "text": shown(str(reply.get("text") or ""))[:REPLY_CHARACTERS]} for reply in replies_of(item)]
+    files = [shown(entry, False) for entry in item.get("files") or [] if isinstance(entry, str)]
+    brief = item.get("brief")
+    return {
+        "id": item["id"], "repo": item.get("repo"), "source": shown(item.get("source"), False) or None,
+        "files": [entry for entry in files if entry.strip()], "cause": shown(item.get("summary")),
+        "count": item.get("count"), "sessions": session_dates(item), "replies": replies,
+        "brief": {**brief, **{name: shown(brief.get(name)) or None for name in review.BRIEF_LIMITS}}
+        if isinstance(brief, dict) else None,
+    }
+
+
+# The issues files (K41)
+
+
+def plain(value: object) -> str:
+    """Return a value for a line or a record: each character below U+0020, U+007F to U+009F, U+2028 and U+2029 as a
+    space, so no text can make a field, a line or a record of another's, and a lone surrogate as `?`."""
+    return SPACED_CHARACTERS.sub(" ", SURROGATES.sub("?", str(value)))
+
+
+def issue_items(document: dict, keys: list[str]) -> list[dict]:
+    """The listed and the dismissed items of the configured repos: the listed ones first, then the dismissed ones, each
+    group by latest `updated`, then higher id."""
+    shown = [item for item in loop_state.all_items(document) if item.get("repo") in keys
+             and (loop_state.is_listed(item) or item.get("state") == "dismissed")]
+    return sorted(shown, key=lambda item: (item["state"] == "dismissed", -moment(item.get("updated")), -item["id"]))
+
+
+def issue_fields(item: dict) -> dict[str, str]:
+    """Return the labelled values an issue's record and its line share, each when it has one: its number, state, repo,
+    source, files and whole cause."""
+    files = [entry for entry in item.get("files") or [] if isinstance(entry, str)]
+    fields = {"issue": f"#{item['id']}", "state": "dismissed" if item["state"] == "dismissed" else "listed",
+              "repo": item["repo"], "source": item.get("source"), "files": FILE_SEPARATOR.join(files),
+              "cause": item.get("summary")}
+    return {label: value for label, value in fields.items() if isinstance(value, str) and value}
+
+
+def issue_line(item: dict) -> str:
+    """Return the line of an issue in issues.txt: six fields separated by tabs, `-` for one it hasn't."""
+    fields = issue_fields(item)
+    first = (str(item.get("summary") or "").splitlines() or [""])[0]
+    cells = [fields["issue"], fields["state"], fields["repo"], fields.get("source", "-"),
+             fields.get("files", "-"), first[:LINE_CHARACTERS]]
+    return "\t".join(plain(cell) for cell in cells)
+
+
+def issue_record(item: dict) -> list[str]:
+    """Return the lines of an issue's record in issues/<id>.txt: its fields, how many sessions showed it and when, its
+    brief, and every reply, latest first. Each value is on its own labelled line."""
+    brief = item.get("brief") if isinstance(item.get("brief"), dict) else {}
+    lines = brief.get("lines")
+    fields = [*issue_fields(item).items(), ("count", item.get("count")), ("sessions", ", ".join(session_dates(item))),
+              ("place", brief.get("place")), ("evidence", brief.get("evidence")),
+              ("lines", ", ".join(map(str, lines)) if isinstance(lines, list) else None),
+              *((name, brief.get(name)) for name in ("change", "ruled_out", "verify")),
+              *((f"reply ({reply.get('via')}, {reply.get('at')})", str(reply.get("text") or "")[:REPLY_CHARACTERS])
+                for reply in replies_of(item))]
+    return [f"{plain(label)}: {plain(value)}" for label, value in fields if value not in (None, "")]
+
+
+def write_issues(run_dir: Path, document: dict, keys: list[str]) -> Path:
+    """Write issues.txt and issues/<id>.txt in the run directory from state.json's `document`, for each item of the
+    configured repos `keys` that isn't `done`, and return the path of issues.txt (K41). The files are written again
+    for each run, so nothing has to be kept in step with state.json."""
+    items = issue_items(document, keys)
+    records = common.make_private_directory(run_dir / "issues")
+    for item in items:
+        (records / f"{item['id']}.txt").write_text("\n".join(issue_record(item)) + "\n", encoding="utf-8")
+    path = run_dir / "issues.txt"
+    path.write_text("\n".join([ISSUES_HEADER, *map(issue_line, items)]) + "\n", encoding="utf-8")
+    return path
 
 
 def write_input(run_dir: Path, data: dict) -> Path:
@@ -501,14 +591,30 @@ def bwrap_problem() -> str | None:
 
 
 def apply_review(state: Path, note: dict, workspace: Workspace, session: review.SessionInfo, run_id: str) -> list[int]:
-    """Stage the clones' branches, apply the note to the items and refs, and return the ids of the items the note
-    created or joined. However this ends, it logs each branch that wasn't kept and then deletes the staging refs. A note
-    that can't be applied keeps no branch."""
+    """Stage the clones' branches the note names, apply the note to the items, and return the ids of the items the note
+    created or joined. A review keeps no branch (K37): the staging keeps each commit in the user's repo, so the log can
+    name it. However this ends, it logs each branch that wasn't kept and then deletes the staging refs."""
     pairs = list(zip(workspace.user_repos, workspace.clones))
     staged: dict[str, dict[str, str]] = {}
     try:
-        review.stage_branches(state, pairs, run_id, note, staged)
-        return review.apply_note(state, note, session, staged)
+        review.stage_branches(state, pairs, run_id, review.findings_of(note), staged)
+        return review.apply_note(state, note, session, workspace.bases)
+    finally:
+        log_unkept_branches(state, workspace.user_repos, staged)
+        review.delete_staging(workspace.user_repos, run_id)
+
+
+def apply_fix(state: Path, number: int, repo: Repo, note: dict, workspace: Workspace, run_id: str) -> str | None:
+    """Stage the branch a fix run's note names, apply the note to its item, and return None when the fix was kept, else
+    the result the item now holds (K40). A note's `findings` change nothing, and the log says so without their text.
+    However this ends, it logs each branch that wasn't kept and then deletes the staging refs."""
+    pairs = list(zip(workspace.user_repos, workspace.clones))
+    staged: dict[str, dict[str, str]] = {}
+    if note["findings"]:
+        log_line(state, f"the fix note for #{number} held findings, which change nothing")
+    try:
+        review.stage_branches(state, pairs, run_id, [review.fix_finding(repo, note)], staged)
+        return review.apply_fix(state, number, repo, note, staged)
     finally:
         log_unkept_branches(state, workspace.user_repos, staged)
         review.delete_staging(workspace.user_repos, run_id)

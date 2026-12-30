@@ -2,6 +2,7 @@
 
 import os
 import pty
+import signal
 import subprocess
 import termios
 import threading
@@ -51,6 +52,11 @@ def run_on_terminal(command, env, cwd, typed="", stdout_is_terminal=True, timeou
     return subprocess.CompletedProcess(command, process.returncode, shown if stdout_is_terminal else piped, stderr)
 
 
+def heed_ctrl_c():
+    """Undo, in a new child, the ignored SIGINT that a background shell passes on."""
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+
 class WaitingCommand:
     """A command on a terminal that a test answers only once it has asked, so other things can happen in between."""
 
@@ -61,7 +67,7 @@ class WaitingCommand:
         self.reader = threading.Thread(target=read_until_closed, args=(self.master, self.output), daemon=True)
         self.reader.start()
         self.process = subprocess.Popen(command, env=env, cwd=cwd, stdin=slave, stdout=slave, stderr=subprocess.PIPE,
-                                        text=True, start_new_session=True)
+                                        text=True, start_new_session=True, preexec_fn=heed_ctrl_c)
         os.close(slave)
 
     def shown(self):
@@ -74,9 +80,17 @@ class WaitingCommand:
             time.sleep(0.02)
         return text in self.shown()
 
+    def type(self, typed):
+        """Type this and let the command go on."""
+        os.write(self.master, typed.encode("utf-8"))
+
     def answer(self, typed, timeout=60):
         """Type this and return the ended command as a CompletedProcess."""
-        os.write(self.master, typed.encode("utf-8"))
+        self.type(typed)
+        return self.finish(timeout)
+
+    def finish(self, timeout=60):
+        """Wait until the command ends and return it as a CompletedProcess."""
         _, stderr = self.process.communicate(timeout=timeout)
         self.reader.join(timeout=10)
         return subprocess.CompletedProcess(self.command, self.process.returncode, self.shown(), stderr)

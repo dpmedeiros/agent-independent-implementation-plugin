@@ -130,7 +130,7 @@ RUN_LOG_DAYS = 14
 # reader of agent-written or hand-edited text must treat both as "doesn't parse".
 JSON_ERRORS = (ValueError, RecursionError)
 # What worker.lock may say it is held for, and by what; a `ship` waits this long for a `cleanup` to let go.
-LOCK_KINDS = ("review", "ship", "cleanup")
+LOCK_KINDS = ("review", "ship", "cleanup", "fix")
 LOCK_STARTERS = ("timer", "session-end", "user")
 CLEANUP_WAIT_SECONDS = 5
 # How long a process that was killed is waited for before the wait gives up on its pipes.
@@ -1346,7 +1346,7 @@ def acquire_worker_lock(state: Path, what: str, started_by: str):
     """Return the open worker.lock holding an exclusive flock, its content naming the holder, or None when another
     process holds it.
 
-    `what` is `review`, `ship` or `cleanup`; `started_by` is `timer` or `user`. The lock lasts until
+    `what` is `review`, `ship`, `cleanup` or `fix`; `started_by` is `timer` or `user`. The lock lasts until
     release_worker_lock is called or the process exits.
     """
     handle = open_lock_file(state / "worker.lock")

@@ -53,8 +53,8 @@ BRANCH = loop_branch("widget-plugin")
 PLUGIN = "widget-plugin"
 INPUT_KEYS = {
     "session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "repos", "user_repos", "marketplace",
-    "plugin_root", "post_mortem", "exclude", "commits", "open_items", "reasons", "left_out",
-    "kinds",  # K9 of Release 4.3.
+    "plugin_root", "post_mortem", "exclude", "commits", "left_out",
+    "kinds", "issues", "item",  # K9, K41 and K39 of Release 4.3.
 }
 DENIED_COMMANDS = ["git push", "gh pr", "gh api", "gh issue", "gh release", "gh repo"]
 DEFERRED_SESSION_TOOLS = ["ScheduleWakeup", "CronCreate", "CronDelete", "Monitor", "RemoteTrigger", "PushNotification"]
@@ -293,8 +293,8 @@ def session_entry(session, project=PLUGIN, date="2026-12-20"):
 
 
 def seed_finding(sandbox, repo=PLUGIN, **fields):
-    """Add an open finding that only an earlier session showed, and return its number. A fix is due for it (O17), so the
-    next review may name it in `same_as` with a branch. Other items stay as they are."""
+    """Add an open finding that only an earlier session showed, and return its number. The next review may name it in
+    `same_as`. Other items stay as they are."""
     path = sandbox.state / "state.json"
     if not path.exists():
         write_state(sandbox)
@@ -1089,7 +1089,9 @@ class WorkerInvocationTests(WorkerTestCase):
         self.assertEqual((given["session_id"], given["transcript_path"], given["cwd"]),
                          (session, str(transcript_path(self.sandbox, session)), str(self.repo)))
         self.assertEqual((given["mode"], given["since"], given["left_out"]),
-                         ("review", None, {"commits": 0, "open_items": 0, "reasons": 0}))
+                         ("review", None, {"commits": 0}))
+        self.assertIsNone(given["item"])
+        self.assertEqual(Path(given["issues"]), run / "issues.txt")
         self.assertEqual(Path(given["notes_path"]), run / "note.jsonl")
         self.assertEqual([Path(repo) for repo in given["repos"]], [run / "clones" / PLUGIN])
         self.assertEqual([Path(repo).resolve() for repo in given["user_repos"]], [Path(p) for p in self.repo_paths])
@@ -1275,7 +1277,7 @@ class WorkerLinuxPreflightTests(WorkerTestCase):
 
 
 class WorkerCloneTests(WorkerTestCase):
-    """A50 and A52: a fresh clone per run, whose noted branch is imported into the user repo's quarantine refs."""
+    """A50 and A52: a fresh clone per run. A review keeps no branch, even one its note names (K37 of Release 4.3)."""
 
     def test_given_a_session_when_reviewed_then_the_clone_has_no_remote_and_is_removed(self):
         # Given a user repo whose origin is an ssh URL.
@@ -1300,7 +1302,7 @@ class WorkerCloneTests(WorkerTestCase):
         self.assertFalse(run_dir.exists())
         self.assertFalse((self.sandbox.state / "clones").exists())
 
-    def test_given_a_quarantined_branch_when_a_session_is_reviewed_then_only_the_noted_one_comes_back(self):
+    def test_given_a_quarantined_branch_when_a_session_is_reviewed_then_it_stays_and_no_new_one_comes_back(self):
         # Given a branch an earlier run left in the user repo's quarantine refs.
         session = session_id("session-quarantine")
         earlier = loop_branch(PLUGIN, 1)
@@ -1321,10 +1323,12 @@ class WorkerCloneTests(WorkerTestCase):
         clone_refs = next(iter(self.sandbox.claude_runs()[0]["clones"].values()))["refs"]
         self.assertEqual([ref for ref, sha in clone_refs.items() if "auto-improve/" in ref or sha == earlier_sha], [])
 
-        # And the agent's new branch is now a quarantine ref in the user repo, and the run directory is gone.
+        # And the agent's new branch, which it did commit, is nowhere in the user repo, and the run directory is gone.
         commits = [json.loads(line) for line in Path(str(self.sandbox.claude_record) + ".commits").read_text()
                    .splitlines()]
-        self.assertEqual(fixtures.quarantine_sha(self.sandbox, PLUGIN, new_branch), commits[0]["sha"])
+        self.assertEqual([commit["branch"] for commit in commits], [new_branch])
+        self.assertNotIn(commits[0]["sha"], fixtures.local_refs(self.sandbox, self.repo))
+        self.assertIsNone(fixtures.quarantine_sha(self.sandbox, PLUGIN, new_branch))
         self.assertEqual(fixtures.quarantine_sha(self.sandbox, PLUGIN, earlier), earlier_sha)
         self.assertIsNone(fixtures.branch_sha(self.sandbox, self.repo, new_branch))
         self.assertFalse(self.run_dir(session).exists())
@@ -2604,14 +2608,32 @@ class ImproveItemListingTests(ItemCommandTestCase):
         # Then
         self.assertSucceeded(result)
         rows = listed_rows(result.stdout)
-        source = [PLUGIN, "api 2026-12-20"]
+        seen = "seen in 1 session"
+        source = [PLUGIN, "api 2026-12-20", seen]
         self.assertEqual(rows, {
             1: ["fix", "merged: merged; marketplace not updated", *source], 2: ["question", "open", *source],
             3: ["finding", "open", *source], 10: ["finding", "open", *source],
-            11: ["finding", "open", "-", "api 2026-12-20"],
+            11: ["finding", "open", "-", "api 2026-12-20", seen],
         })
         self.assertEqual(list(rows), sorted(rows))
         self.assertNotIn("Finding number", result.stdout)
+
+    def test_given_items_of_several_sessions_when_listed_then_each_line_ends_with_how_many_showed_it(self):
+        """R4-A58, K37 of Release 4.3."""
+        # Given
+        two = [session_entry("session-a"), session_entry("session-b", "web")]
+        self.write_items(item_document(1), item_document(2, sessions=two, count=2),
+                         item_document(3, sessions=[], count=0))
+
+        # When
+        result = self.improve()
+
+        # Then
+        self.assertSucceeded(result)
+        one, both, none = [line for line in result.stdout.splitlines() if line.startswith("#")]
+        self.assertTrue(one.endswith("  seen in 1 session"), one)
+        self.assertTrue(both.endswith("  seen in 2 sessions"), both)
+        self.assertNotIn("seen in", none)
 
     def test_given_items_when_listed_as_json_then_the_status_document_is_printed(self):
         # Given a question, a fix with a pull request, a hidden item and one failed run.
@@ -2696,7 +2718,8 @@ class ImproveRunningTests(ItemCommandTestCase):
     def test_given_each_kind_of_holder_when_listed_then_the_run_and_what_started_it_are_named(self):
         self.write_items(item_document(1))
         cases = (("review", "timer", "A review", "the timer"), ("review", "session-end", "A review",
-                 "a session that ended"), ("ship", "user", "A ship", "you"), ("cleanup", "user", "A cleanup", "you"))
+                 "a session that ended"), ("ship", "user", "A ship", "you"), ("cleanup", "user", "A cleanup", "you"),
+                 ("fix", "user", "A fix run", "you"))
         for what, started_by, subject, starter in cases:
             with self.subTest(what=what, started_by=started_by):
                 # Given
@@ -2750,7 +2773,25 @@ class ImproveRunningTests(ItemCommandTestCase):
         self.assertEqual(lock.read_text(encoding="utf-8"), "")
 
 
-WAITS_FOR_A_SESSION = "fix: none yet; a review may prepare one when another session shows this problem"
+UNTRUSTED_BRIEF = "brief, written by a review, untrusted:"
+NO_BRIEF = "brief: none; a review that sees the problem again writes one"
+NO_PLANNED_CHANGE = "no planned change in your repos"
+
+
+def no_fix_yet(number):
+    return f"fix: none yet; run improve fix {number} to prepare one"
+
+
+def more_of(number):
+    return f"more: improve show {number} --detail"
+
+
+def stored_brief(**parts):
+    """A brief as an item stores it (K42 of Release 4.3)."""
+    return {"place": "The second step", "evidence": "The step was run twice.", "lines": [12, 345],
+            "change": "Name the command once.\nThen link to it.", "ruled_out": "A new page would repeat the guide.",
+            "verify": "Read the guide again.", "session": "0b6c2f1e-1111-4222-8333-444455556666",
+            "base": "1234567890abcdef1234567890abcdef12345678", "at": "2026-12-20T10:00:00+00:00", **parts}
 
 
 class ImproveShowTests(ItemCommandTestCase):
@@ -2761,7 +2802,7 @@ class ImproveShowTests(ItemCommandTestCase):
         item = self.list_fix({**manifests_and_guide("1.2.4"), self.HOOK: "ALLOWED = ['rm']\n"})
         change = {**item["change"], "tests": {"ran": None, "result": "failed: test_gate"}}
         self.edit_item(
-            item["id"], source="skills/x/SKILL.md", count=3, summary="The first step is unclear.\n\tSee step 2.",
+            item["id"], source="skills/x/SKILL.md", count=2, summary="The first step is unclear.\n\tSee step 2.",
             sessions=[{"id": "session-a", "project": "api", "date": "2026-12-20"},
                       {"id": "session-b", "project": "web", "date": "2026-12-21"}],
             change=change, pr={"number": 41, "url": "https://github.com/acme/widget-plugin/pull/41", "state": "OPEN",
@@ -2784,7 +2825,7 @@ class ImproveShowTests(ItemCommandTestCase):
         output = result.stdout
         self.assertTrue(output.startswith("#1 approval - waiting: changes a protected path"), output)
         before_diff, _, diff = output.partition("diff --git")
-        self.assertRegex(before_diff, r"(?<![\w.:-])3(?![\w.:-])", "the count is missing")
+        self.assertIn("seen in 2 sessions", before_diff.splitlines())
         for expected in (self.HOOK, PLUGIN, "skills/x/SKILL.md", "api", "2026-12-20", "web", "2026-12-21",
                          BRANCH, item["change"]["head"], "failed: test_gate", item["pr"]["url"], "OPEN"):
             with self.subTest(part=expected):
@@ -2848,43 +2889,163 @@ class ImproveShowTests(ItemCommandTestCase):
         self.assertRegex(result.stdout.splitlines()[0], r"^#7 \w+ - dismissed")
         self.assertIn("not a real problem", result.stdout)
 
-    def test_given_items_when_shown_then_only_one_that_waits_for_a_second_session_says_so(self):
-        """R4-A11, O17."""
+    def lines_shown(self, number, *arguments, **env):
+        result = self.improve("show", str(number), *arguments, **env)
+        self.assertSucceeded(result)
+        return result.stdout.splitlines()
+
+    def test_given_items_when_shown_then_only_an_open_one_without_a_change_says_how_to_prepare_a_fix(self):
+        """R4-A58, K37: how many sessions showed the item no longer matters."""
         # Given
         head = fixtures.create_branch(self.sandbox, self.clone, BRANCH, {fixtures.GUIDE_PATH: "Clearer\n"})
         self.assertSucceeded(self.improve())
         fix = self.stored_item_of(BRANCH)
         self.assertEqual(fix["change"]["head"], head)
         one, two = [session_entry("session-a")], [session_entry("session-a"), session_entry("session-b", "web")]
-        waiting = {
+        fixable = {
             "one session": item_document(2, sessions=one),
-            "no session": item_document(3, sessions=[]),
+            "no session": item_document(3, sessions=[], count=0),
+            "two sessions": item_document(4, sessions=two, count=2),
+            "a brief": item_document(9, sessions=one, brief=stored_brief()),
         }
         others = {
-            "two sessions": item_document(4, sessions=two, count=2),
-            "a change": {**fix, "sessions": one},
+            "a change": {**fix, "sessions": one, "count": 1},
             "no repo": item_document(5, repo=None, sessions=one),
             "dismissed": item_document(6, "dismissed", sessions=one),
             "dismissed with two sessions": item_document(7, "dismissed", sessions=two, count=2),
             "done": item_document(8, "done", reason="gone", sessions=one),
+            "no planned change": item_document(10, sessions=one, brief=stored_brief(place=None, change=None)),
         }
-        self.write_items(*waiting.values(), *others.values())
+        self.write_items(*fixable.values(), *others.values())
 
-        for name, item in {**waiting, **others}.items():
+        for name, item in {**fixable, **others}.items():
             with self.subTest(name):
                 # When
-                result = self.improve("show", str(item["id"]))
+                lines = self.lines_shown(item["id"])
 
-                # Then the line, if any, comes right after the sessions, and the count and sessions are always there.
-                self.assertSucceeded(result)
-                lines = result.stdout.splitlines()
+                # Then the line, if any, comes right after the sessions.
                 shown = [index for index, line in enumerate(lines) if line.startswith("session: ")]
-                self.assertEqual(len(shown), len(item["sessions"]), result.stdout)
-                self.assertIn(f"count: {item['count']}", lines)
+                self.assertEqual(len(shown), len(item["sessions"]), lines)
+                self.assertEqual([line for line in lines if line.startswith("seen in")],
+                                 {0: [], 1: ["seen in 1 session"], 2: ["seen in 2 sessions"]}[len(item["sessions"])])
+                self.assertEqual([line for line in lines if line.startswith("count:")], [])
                 self.assertEqual([line for line in lines if line.startswith("fix:")],
-                                 [WAITS_FOR_A_SESSION] if name in waiting else [])
-                if name in waiting and shown:
-                    self.assertEqual(lines[shown[-1] + 1], WAITS_FOR_A_SESSION)
+                                 [no_fix_yet(item["id"])] if name in fixable else [])
+                if name in fixable and shown:
+                    self.assertEqual(lines[shown[-1] + 1], no_fix_yet(item["id"]))
+
+    def test_given_an_item_with_a_brief_when_shown_then_only_its_place_and_change_are_printed(self):
+        """K42, O49: what the user needs to decide on a fix, and where the rest is."""
+        # Given
+        files = ["widget-plugin:scripts/run.sh", "~/notes.md"]
+        self.write_items(item_document(7, brief=stored_brief(), files=files))
+
+        # When
+        lines = self.lines_shown(7)
+
+        # Then
+        text = "\n".join(lines)
+        self.assertRegex(text, rf"(?m)^{re.escape(UNTRUSTED_BRIEF)}\n[ ]+place: The second step\n"
+                               r"[ ]+change: Name the command once\.\n[ ]+Then link to it\.$")
+        self.assertEqual(lines[-1], more_of(7))
+        for hidden in (*files, "The step was run twice.", "A new page would", "Read the guide again.", "0b6c2f1e",
+                       "1234567", "judged against", NO_BRIEF, NO_PLANNED_CHANGE):
+            with self.subTest(hidden=hidden):
+                self.assertNotIn(hidden, text)
+
+    def test_given_an_item_with_a_brief_when_shown_in_detail_then_its_files_and_every_part_are_printed(self):
+        """K42, K43."""
+        # Given
+        files = ["widget-plugin:scripts/run.sh", "~/notes.md"]
+        item = item_document(7, brief=stored_brief(), files=files)
+        self.write_items(item)
+        plain = self.lines_shown(7)
+
+        # When
+        lines = self.lines_shown(7, "--detail")
+
+        # Then
+        text = "\n".join(lines)
+        self.assertEqual([line for line in plain if line not in lines], [more_of(7)])
+        for part in (*files, "The step was run twice.", "transcript 0b6c2f1e, lines 12, 345",
+                     "A new page would repeat the guide.", "Read the guide again."):
+            with self.subTest(part=part):
+                self.assertIn(part, text)
+        self.assertRegex(text, r"(?m)\bjudged against 1234567[0-9a-f]{0,5}$")
+        self.assertNotIn("more:", text)
+        self.assertEqual(json.loads("\n".join(self.lines_shown(7, "--json"))), item)
+
+    def test_given_items_when_shown_then_only_one_with_files_or_a_brief_says_there_is_more(self):
+        cases = {
+            "neither": (item_document(1), False), "no files": (item_document(2, files=[], brief=None), False),
+            "files": (item_document(3, files=["~/notes.md"]), True),
+            "a brief": (item_document(4, brief=stored_brief()), True),
+            "dismissed with a brief": (item_document(5, "dismissed", brief=stored_brief()), True),
+        }
+        self.write_items(*(item for item, _ in cases.values()))
+        for name, (item, has_more) in cases.items():
+            with self.subTest(name):
+                lines = self.lines_shown(item["id"])
+                self.assertEqual([line for line in lines if line.startswith("more:")],
+                                 [more_of(item["id"])] if has_more else [])
+                if has_more:
+                    self.assertEqual(lines[-1], more_of(item["id"]))
+
+    def test_given_items_without_a_brief_when_shown_then_only_an_unfinished_one_a_review_can_join_says_so(self):
+        """K42. Items of earlier versions have no `brief` at all."""
+        cases = {
+            "open": (item_document(1), True), "null": (item_document(2, brief=None), True),
+            "dismissed": (item_document(3, "dismissed"), True), "no repo": (item_document(4, repo=None), False),
+            "done": (item_document(5, "done", reason="gone"), False),
+            "a change": (item_document(6, "merged", reason="marketplace-not-updated",
+                                       change=merged_change("5" * 40)), False),
+            "a brief": (item_document(7, brief=stored_brief()), False),
+        }
+        self.write_items(*(item for item, _ in cases.values()))
+        for name, (item, says_so) in cases.items():
+            with self.subTest(name):
+                self.assertEqual([line for line in self.lines_shown(item["id"]) if line.startswith("brief")],
+                                 [NO_BRIEF] if says_so else [UNTRUSTED_BRIEF] if name == "a brief" else [])
+
+    def test_given_a_brief_without_a_planned_change_when_shown_then_it_says_so_and_offers_no_fix(self):
+        # Given an item that also has the result of an earlier fix run.
+        failed = {"at": "2026-12-22T10:00:00+00:00", "result": "failed"}
+        self.write_items(item_document(7, brief=stored_brief(place=None, change=None), last_fix=failed))
+
+        # When
+        lines = self.lines_shown(7)
+
+        # Then
+        self.assertEqual([line.strip() for line in lines if NO_PLANNED_CHANGE in line], [NO_PLANNED_CHANGE])
+        self.assertEqual([line for line in lines if line.startswith("fix:")], [])
+        self.assertNotRegex("\n".join(lines), r"(place|change): |None|null")
+        self.assertEqual(lines[-1], more_of(7))
+
+    def test_given_a_fix_run_that_made_no_fix_when_shown_then_its_result_has_the_local_date(self):
+        """K40."""
+        # Given a run that ended after midnight UTC, on the day before in local time.
+        result = "not prepared: no longer in the current code"
+        last_fix = {"at": "2026-12-22T01:30:00+00:00", "result": result}
+        self.write_items(item_document(7, brief=stored_brief(), last_fix=last_fix),
+                         item_document(8, "dismissed", brief=stored_brief(), last_fix=last_fix),
+                         item_document(9, "merged", reason="marketplace-not-updated", last_fix=last_fix,
+                                       change=merged_change("5" * 40)))
+        cases = (("TST+3", "2026-12-21"), ("UTC", "2026-12-22"))
+        for zone, date in cases:
+            with self.subTest(zone=zone):
+                # When / Then
+                self.assertEqual([line for line in self.lines_shown(7, TZ=zone) if line.startswith("fix:")],
+                                 [f"fix: {result} on {date}; run improve fix 7 to try again"])
+        for number in (8, 9):
+            with self.subTest(item=number):
+                self.assertEqual([line for line in self.lines_shown(number) if line.startswith("fix:")], [])
+
+    def test_given_detail_with_json_when_shown_then_it_is_a_usage_error(self):
+        self.write_items(item_document(7, brief=stored_brief()))
+        self.lines_shown(7, "--detail")
+        for arguments in (("--detail", "--json"), ("--json", "--detail"), ("--detail", "--detail")):
+            with self.subTest(arguments=arguments):
+                self.assertRefusedWith(self.improve("show", "7", *arguments), "improve: ")
 
     def test_given_an_item_when_shown_as_json_then_the_stored_item_is_printed(self):
         # Given
@@ -3050,7 +3211,7 @@ class ImproveRefusalTests(ItemCommandTestCase):
     """Usage errors, commands that aren't allowed here and state the loop can't use, in the order they are checked."""
 
     CONFIG = "config.toml"
-    READING = ((), ("--json",), ("show", "1"))
+    READING = ((), ("--json",), ("show", "1"), ("show", "1", "--detail"))
     COMMANDS = (*READING, ("dismiss", "1"), ("ship",))
 
     def assertRefusedUnchanged(self, arguments, message, code=2, **env):
@@ -3204,27 +3365,51 @@ class ImproveOutputSafetyTests(ItemCommandTestCase):
                          f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
 
     def test_given_hostile_text_in_a_reviews_note_when_listed_shown_and_dismissed_then_none_is_printed(self):
-        # Given two reviews whose notes hold control characters in every field they can write, the second with a fix.
+        # Given two reviews whose notes hold control characters in every field they can write.
+        brief = {"place": f"place {HOSTILE}", "evidence": f"evidence {HOSTILE}", "lines": [3],
+                 "change": f"change {HOSTILE}\nfix: forged", "ruled_out": f"rejected {HOSTILE}",
+                 "verify": f"verify {HOSTILE}"}
         cause = {"cause": f"first cause{HOSTILE}\n\tsecond cause", "source": f"skills{HOSTILE}/SKILL.md",
-                 "target": str(self.repo)}
-        commit = {"branch": BRANCH, "files": {"README.md": "Clearer\n"}}
-        first, second = session_id("hostile"), session_id("hostile again")
-        for session, note, environment in (
-                (first, {"verdict": "note-only", "findings": [cause]}, {}),
-                (second, {"verdict": "changed", "findings": [{**cause, "same_as": 1, "branch": BRANCH}],
-                          "tests": f"failed: {HOSTILE}"}, {"STUB_CLAUDE_COMMIT": json.dumps(commit)})):
+                 "target": str(self.repo), "files": [f"~/notes{HOSTILE}.md", "~/plain.md"], "brief": brief}
+        for name, finding in (("hostile", cause), ("hostile again", {**cause, "same_as": 1})):
+            session = session_id(name)
+            note = {"session": session, "verdict": "note-only", "findings": [finding], "tests": f"failed: {HOSTILE}"}
             self.add_session(session, self.repo)
-            self.assertSucceeded(self.review_command(
-                session, STUB_CLAUDE_NOTE=json.dumps({session: [{"session": session, **note}]}), **environment))
+            self.assertSucceeded(self.review_command(session, STUB_CLAUDE_NOTE=json.dumps({session: [note]})))
 
         # When / Then
         self.assertEqual(set(listed_rows(self.assertSafeOutput(()))), {1})
-        shown = self.assertSafeOutput(("show", "1"), "first cause", "skills", "failed: ")
+        shown = self.assertSafeOutput(("show", "1"), "first cause", "skills", "place ", "change ")
         self.assertRegex(shown, r"first cause[^\n]*\n *\tsecond cause")
+        self.assertEqual([line for line in shown.splitlines() if line.startswith("fix:")], [no_fix_yet(1)])
+        self.assertSafeOutput(("show", "1", "--detail"), "evidence ", "rejected ", "verify ", "~/plain.md")
         for arguments in (("--json",), ("show", "1", "--json"), ("dismiss", "1", f"because {HOSTILE}"),
                           ("show", "1")):
             with self.subTest(arguments=arguments[:2]):
                 self.assertSafeOutput(arguments)
+
+    def test_given_hostile_text_of_a_brief_and_a_fix_run_when_shown_then_none_is_printed(self):
+        """K40, K42 and K43 of Release 4.3: the output is safe whatever state.json holds."""
+        # Given one item a fix run made nothing for, and one with a change whose test result a model wrote.
+        parts = {name: f"{name} {HOSTILE}\nfix: forged" for name in ("place", "evidence", "change", "ruled_out",
+                                                                      "verify")}
+        self.write_items(
+            item_document(1, brief=stored_brief(**parts, session=f"session{HOSTILE}", base=f"base{HOSTILE}"),
+                          files=[f"~/a{HOSTILE}\nfix: forged.md"],
+                          last_fix={"at": "2026-12-22T10:00:00+00:00", "result": f"not prepared: {HOSTILE}\nfix: x"}),
+            item_document(2, "merged", reason="marketplace-not-updated",
+                          change={**merged_change("5" * 40), "tests": {"ran": None, "result": f"failed: {HOSTILE}"}}))
+
+        # When / Then
+        for arguments, expected in ((("show", "1"), ("place ", "change ", "not prepared: ")),
+                                    (("show", "1", "--detail"), ("evidence ", "ruled_out ", "verify ", "~/a"))):
+            with self.subTest(arguments=arguments):
+                shown = self.assertSafeOutput(arguments, *expected)
+                (line,) = [line for line in shown.splitlines() if line.startswith("fix:")]
+                self.assertTrue(line.startswith("fix: not prepared: "), line)
+                self.assertTrue(line.endswith("; run improve fix 1 to try again"), line)
+        self.assertSafeOutput(("show", "2"), "failed: ")
+        self.assertSafeOutput(())
 
     def test_given_hostile_stored_fields_when_listed_shown_and_dismissed_then_none_is_printed(self):
         # Given fields GitHub, a transcript or the user wrote.
@@ -5374,6 +5559,10 @@ Commands:
                                 characters).
   improve show <id>             Show one item in full: what was found, the change and its
                                 test results, its pull request, and earlier replies.
+  improve show <id> --detail    Also show the files tied to the problem and the rest of
+                                the review's brief.
+  improve fix <id>              Prepare a fix for an item: a model run that follows its
+                                brief. Nothing changes until you ship it.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
                                 and merge its pull request, and update the marketplace. For
                                 the steps, run `improve ship --help`.

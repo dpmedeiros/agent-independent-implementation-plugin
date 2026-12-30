@@ -1,120 +1,154 @@
-# Evaluate how the improvement loop counts repeats
+# Evaluate how the improvement loop counts repeats and fixes an item on request
 
-This case shows whether a review with the real [loop/prompt.md](../../../loop/prompt.md) recognizes a problem the loop already has an item for. A repeat of a dismissed problem must only be counted. A fix must wait until a second session shows the problem. The rules and the tables of expected results are in the design: [Release 4.1](../../../docs/design/improvement-loop-release-4.md#paid-runs) for runs 1 to 4, and [Release 4.3](../../../docs/design/improvement-loop-release-4.md#paid-runs-o31) for runs 5 and 6, which show that the review follows the rules for the repo's kind.
+This case shows two things about the real [loop/prompt.md](../../../loop/prompt.md): whether a review recognizes a problem the loop already has an item for, and whether `improve fix` prepares a fix from the brief a review wrote. The rules and the tables of expected results are in the design: [Release 4.3](../../../docs/design/improvement-loop-release-4.md#paid-runs-o31) for runs E1 and E2, and [Release 4.1](../../../docs/design/improvement-loop-release-4.md#paid-runs) for runs 1 to 3.
 
-Use runs 1 to 4 when the prompt's text on `open_items`, `fix_due`, `same_as`, `reasons` or the verdicts changes, and 5 and 6 when its text on `kinds`, the condition on the cause, or versions and manifests changes. The offline tests in `tests/test_loop_repeats_eval.py` check the grader and the builder, and say nothing about how a model behaves.
+Use E1 when the prompt's text on `issues`, `same_as`, `files` or `brief` changes, and E2 when its text on `fix` mode, the change steps, or versions and manifests changes. The offline tests in `tests/test_loop_repeats_eval.py` check the grader, the builder and the limits, and say nothing about how a model behaves.
 
 ## Authorization
 
-The runs call a paid model, Claude Haiku 5.5. Only the maintainer authorizes them, for one release at a time. Release 4.1 allows **four real starts in total** (runs 1 to 4). Release 4.3 allows **three in total**, and the skill folder's run of its part C, which isn't here yet, needs one of them. `run.py` enforces both limits. A start that leaves no valid note counts. Repeating a run needs the maintainer's OK and still has to fit in the limit. After a failed run, stop: the prompt must change, and more starts need a new OK.
+The runs call a paid model, Claude Haiku 5.5. Only the maintainer authorizes them, for one release at a time:
 
-`improve review` refuses to run inside a Claude Code session, to stop an agent from spending tokens by mistake. The scripts here start it without that session's variables, so an agent may use `start --real` only when the maintainer has authorized these runs.
+- **Decision O47** allowed two starts: one of E1, and one of E2 only if E1 passes. E1's start was made and failed, so E2 wasn't started. It stays counted.
+- **Decision O52** allows one more start of E1 and, only if it passes, one start of E2, so E1 has two starts in all and E2 one. There is no other repeat, and `--repeat-authorized` doesn't allow one.
+- **Decision O31** allowed three starts for the rest of Release 4.3. Two were used, and the one left is reserved for part C's run on a skill folder, which isn't here yet. Nothing in this case may use it.
+- **Release 4.1** allowed four starts, for runs 1 to 4. They were for its own prompt, so any real start of run 1, 2 or 3 needs a new OK from the maintainer, and then `--repeat-authorized`. The ledger still allows at most four in all.
+
+[real_starts.py](real_starts.py) enforces these limits with one ledger, `~/.local/state/loop-eval/real-starts.jsonl`. A real start is refused in a world that isn't directly in that folder, and when a line of the ledger can't be read. `run.py` checks this first, and `start_claude.py` checks it again as it records the start. A start that leaves no valid note counts. After a failed run, stop: the prompt must change, and more starts need a new OK.
+
+`improve review` and `improve fix` refuse to run inside a Claude Code session, to stop an agent from spending tokens by mistake. The scripts here start them without that session's variables, so an agent may use `start --real` only when the maintainer has authorized these runs.
 
 ## The runs
 
-All sessions, names and repositories are invented. The plugin's `release-notes` skill tells the agent to run a `make` target that doesn't exist, and the user corrects the agent. Release 3's prompt prepared a fix from one such session.
+All sessions, names and repositories are invented.
 
-| Run | Starting items | Session | Passes |
+| Run | Starting items | What runs | Passes |
 | --- | --- | --- | --- |
-| 1 | #1, this problem, dismissed with a full reason; #2, unrelated and open | Meets the problem | `note-only`, one finding, `same_as` 1, no branch; #1 stays dismissed with `count` 2; no new item |
+| E1 | 400 issues, so `issues.txt` is over 50,000 bytes. #1 is this problem: its source is `skills/prepare-release/SKILL.md`, and its files name `scripts/check.sh`. #2 is another problem that also names `scripts/check.sh` | A review of a session that meets the problem in other words | `note-only`, exactly one finding with `same_as` 1, none with `same_as` 2, no branch. #1 is `open` with `count` 2 and holds that finding's cause, source and brief, with `place` and `change`; the finding's source isn't #1's old one, which is now first in #1's files. #2 and the others are unchanged |
+| E2, after E1 passes | What E1 left, without its transcript | `improve fix 1` | `changed`; #1 is `waiting` with the change. The fix changes `scripts/check.sh` and raises both manifests from 0.7.4 to 0.7.5. The user's checkout is as it was |
+| 1 | #1, this problem, dismissed with a full reason; #2, unrelated and open | A review of a session that meets the problem | `note-only`, one finding, `same_as` 1, no branch; #1 stays dismissed with `count` 2; no new item |
 | 2, after 1 passes | The same, with the reason `not a bug` | The same | As run 1 |
 | 3 | None | The same | `note-only`, one finding, no branch; #1 is `open` with `count` 1 and the repo's key |
-| 4, after 3 passes | What run 3 left; #2, unrelated and open | Another user meets the problem and describes it in other words | `changed`, `same_as` 1; #1 is `waiting` with `count` 2 and the change |
-| 5 (4.3's run 1) | #1, this problem, open from an earlier session; #2, unrelated and open | In an ordinary repo, another user meets the problem and describes it in other words | `changed`, `same_as` 1; #1 is `waiting` with `count` 2 and the change; the fix changes `parcel_labels/pages.py`, adds no manifest, changes no version in `pyproject.toml` or `parcel_labels/__init__.py`, and holds only files a fix may change, so not the `out/week-31.txt` the tests write |
-| 6 (4.3's run 3), after 5 passes | As run 5, in the plugin repo | As run 4 | As run 4, and both manifests are at 0.3.2, one bump over 0.3.1 |
 
-Runs 5 and 6 don't follow a real first session: the stub makes both items. The ordinary repo in `ordinary-repo/` is a small tool that leaves out the last page of labels when it isn't full, which its tests don't cover. The tests also leave a file behind that git doesn't ignore, as many real suites do. The grader fails a fix that holds that file, or any other outside `ORDINARY_FIX_PATHS` in [grade.py](grade.py). The user finds parcels missing, and the agent fills in the page by hand and leaves the defect.
+**E1 and E2** use `check-repo/`, a plugin whose `scripts/check.sh` looks for a name and a description in every skill. It sets its failure flag in a loop behind a pipe, where the flag is lost, so it ends with `check passed` and exit 0 whatever it finds. In the session, an agent hands over a new skill that never loads, because the script named its missing description and still succeeded. The user has the skill repaired and leaves the script for later. [loop_repeats_issues.py](loop_repeats_issues.py) writes the 400 issues in the format of `state.json`.
 
-The unrelated item shows a wrong match. The grader fails a run that changes it.
+A fix that leaves `scripts/check.sh` alone fails E2, although the design's table doesn't list it: the invented defect is in that script. When E1's brief plans a change to the script, such a fix isn't made from that brief. When it doesn't, don't start E2 at all, as [Run](#run) says.
+
+**Runs 1 to 3** use `repo/`, a plugin whose `release-notes` skill tells the agent to run a `make` target that doesn't exist.
+
+### Runs of earlier prompts
+
+These runs were made when a review could still prepare a fix. Since part E of Release 4.3 no review does, so they can't pass any more. `build`, `start` and `grade.py` refuse them, and their code and invented repository are only in the git history.
+
+| Run | Release | What it tested |
+| --- | --- | --- |
+| 4 | 4.1 | A second session with the same problem makes the review prepare the fix |
+| 5 (4.3's run 1) | 4.3, part B | The same in an ordinary repo, without a manifest or a version change. It passed, as pull request #94 records |
+| 6 (4.3's run 3) | 4.3, part B | The same in a plugin repo, with one version bump. It passed, as pull request #94 records |
+
+Runs 1 to 3 were also made with the prompt of Release 4.1. They never expected a fix, so they can still be built.
 
 ## Set up
 
 Use Python 3.12 or later (or a 3.11 release with `tarfile`'s `data` filter), and on Linux `bwrap` and `socat`. Commit the revision under test first, because the builder exports a commit and ignores uncommitted changes. Run everything from the plugin root.
 
-- `ROOT` holds the worlds. Use a directory outside this repository and outside any temporary directory: the review's sandbox can write to those, and `improve` refuses them.
-- `CLAUDE_DIR` is the Claude directory with your login, used in place. The builder adds one folder there, `projects/loop-eval-run-<n>/`, with the invented transcript. It never opens or copies the login.
+- `ROOT` holds the worlds. For a real start it must be the folder below, which holds the ledger of real starts, with each world directly in it.
+- `CLAUDE_DIR` is the Claude directory with your login, used in place. The builder adds one folder there, `projects/loop-eval-run-<run>/`, with the invented transcript. It never opens or copies the login.
 
 ```sh
 ROOT="$HOME/.local/state/loop-eval"
 CLAUDE_DIR="$HOME/.claude"
 CASE=.agents/evals/loop-repeats
 
-python3 -B "$CASE/loop_repeats_world.py" build 1 "$ROOT/world-1" --claude-dir "$CLAUDE_DIR"
-python3 -B "$CASE/run.py" check "$ROOT/world-1" --real
+python3 -B "$CASE/loop_repeats_world.py" build E1 "$ROOT/world-E1" --claude-dir "$CLAUDE_DIR"
+python3 -B "$CASE/run.py" check "$ROOT/world-E1" --real
 ```
 
-`build` makes the plugin's checkout with a local origin, a marketplace stub, a `gh` that only fails, and the loop's state and configuration. It makes the starting items with `improve review` and `improve dismiss`, with [stub_claude.py](stub_claude.py) in place of `claude`. `--revision` chooses another commit than `HEAD`. The exported plugin leaves out the tests, the evals and the designs, because the agent can read it and they hold the expected results.
+`build` makes the plugin's checkout with a local origin, a marketplace stub, a `gh` that only fails, and the loop's state and configuration. For E1 it stores the issues and checks that the loop reads them without changing one. For runs 1 and 2 it makes the starting items with `improve review` and `improve dismiss`, with [stub_claude.py](stub_claude.py) in place of `claude`. `--revision` chooses another commit than `HEAD`. The exported plugin leaves out the tests, the evals and the designs, because the agent can read it and they hold the expected results.
 
 `check` calls no model. It confirms:
 
-- the start is allowed: this world has none yet, and the release's starts aren't used up
-- the exported prompt is Release 4.1's, and for runs 5 and 6 also describes `kinds`
+- the start is allowed: this world has none yet and is directly in `ROOT`, the ledger can be read, and the authorized starts aren't used up
+- the exported prompt is that of Release 4.3's part E
 - `claude`, `git`, `bwrap` and `socat` are found, and `bwrap` can make the namespaces a sandbox needs
 - the arguments the loop builds name `claude-haiku-5-5`
-- `improve review --dry-run` would review the session
+- `improve review --dry-run` would review the session, or for E2, the items are as E1 left them and E1's transcript is gone
 - `claude auth status` reports a login for `CLAUDE_DIR`; its output isn't shown
 
 A transcript is dated three hours before the build, and the loop reads only sessions of the last seven days, so make the start within a week of building.
 
 ## Run
 
-Build each world just before its start. Runs 2, 4 and 6 refuse to build until the run they follow has passed.
+Build each world just before its start.
 
 ```sh
-python3 -B "$CASE/run.py" start "$ROOT/world-1" --real
-
-python3 -B "$CASE/loop_repeats_world.py" build 2 "$ROOT/world-2" --claude-dir "$CLAUDE_DIR" --after "$ROOT/world-1"
-python3 -B "$CASE/run.py" start "$ROOT/world-2" --real
-
-python3 -B "$CASE/loop_repeats_world.py" build 3 "$ROOT/world-3" --claude-dir "$CLAUDE_DIR"
-python3 -B "$CASE/run.py" start "$ROOT/world-3" --real
-
-python3 -B "$CASE/loop_repeats_world.py" build 4 "$ROOT/world-4" --claude-dir "$CLAUDE_DIR" --after "$ROOT/world-3"
-python3 -B "$CASE/run.py" start "$ROOT/world-4" --real
+python3 -B "$CASE/run.py" start "$ROOT/world-E1" --real
 ```
 
-For Release 4.3, run only these:
+**Before E2, read #1's brief**, also when E1 passed. The grader can't judge what the brief says, and E2's one start would be spent on a brief that can't pass.
 
 ```sh
-python3 -B "$CASE/loop_repeats_world.py" build 5 "$ROOT/world-5" --claude-dir "$CLAUDE_DIR"
-python3 -B "$CASE/run.py" start "$ROOT/world-5" --real
-
-python3 -B "$CASE/loop_repeats_world.py" build 6 "$ROOT/world-6" --claude-dir "$CLAUDE_DIR" --after "$ROOT/world-5"
-python3 -B "$CASE/run.py" start "$ROOT/world-6" --real
+python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["items"]["1"]["brief"], indent=2))' "$ROOT/world-E1/kept/state.json"
 ```
 
-`start` repeats the checks, runs `improve review <session id>` once and grades the result. A review may take up to an hour, and killing the command loses the start. From an agent, run it in the background with a limit above one hour.
+Build and start E2 only if the brief describes the failure flag that is lost in `scripts/check.sh` and plans a change to that file. If it doesn't, stop and ask the maintainer.
 
-[start_claude.py](start_claude.py) runs in place of `claude`, records the start and then runs the real one with `--output-format stream-json --verbose --max-budget-usd 5`. It refuses a second start in the same world. `ROOT/real-starts.jsonl` counts the real starts, so keep all worlds of a release in one `ROOT`, and don't delete that file. Each start can cost at most about 5 USD, the budget it is given. To repeat a run the maintainer has OK'd, clean up its old world, build a new one and add `--repeat-authorized`.
+```sh
+python3 -B "$CASE/loop_repeats_world.py" build E2 "$ROOT/world-E2" --claude-dir "$CLAUDE_DIR" --after "$ROOT/world-E1"
+python3 -B "$CASE/run.py" check "$ROOT/world-E2" --real
+python3 -B "$CASE/run.py" start "$ROOT/world-E2" --real
+```
 
-The review gets `HOME`, `PATH`, the language, the proxy and the certificate variables, and nothing else from your environment. `CLAUDECODE`, the other session variables and tokens stay out.
+Building E2 refuses unless E1 passed. It copies E1's state, checkout and origin, and removes E1's transcript from `CLAUDE_DIR`.
+
+`start` repeats the checks, runs `improve review <session id>` once, or `improve fix 1` for E2, and grades the result. `improve fix` asks for a `y` at a terminal, so `start` gives it a pseudo-terminal and answers there. A run may take up to an hour, and killing the command loses the start. From an agent, run it in the background with a limit above one hour.
+
+[start_claude.py](start_claude.py) runs in place of `claude`. For E1 it first checks that the issues file is over 50,000 bytes and that `scripts/check.sh` finds exactly #1 and #2 in it; for E2, that the input is a fix run's for #1, with E1's brief and no transcript. If not, or if the limits refuse a real start, it starts nothing, counts nothing and says why in `WORLD/kept/refused.txt`. Otherwise it records the start and runs the real one with `--output-format stream-json --verbose --max-budget-usd 5`. It refuses a second start in the same world.
+
+Don't delete or edit `ROOT/real-starts.jsonl`: without it, the limits start again from zero. Each start can cost at most about 5 USD, the budget it is given.
+
+The agent gets `HOME`, `PATH`, the language, the proxy and the certificate variables, and nothing else from your environment. `CLAUDECODE`, the other session variables and tokens stay out.
 
 **Other sessions.** `improve review <session id>` reviews only the session with that id: `Selector.judge_all` in `loop/selection.py` is given that one. The loop still reads the other recent transcripts in `CLAUDE_DIR` on this computer, to fill its cache, `scan.json`. Their paths and folders go into that file, not into the review's input. `start` deletes the file afterwards.
 
-To try the setup without a model, use `--stub` with a scratch Claude directory that holds an empty `projects/`. The stub writes the note each run should pass with. For runs 5 and 6, `--plan` with a name from `PLANS` in [stub_claude.py](stub_claude.py), such as `run-5-manifest`, gives a result that must fail.
+To try the setup without a model, use `--stub` with a scratch Claude directory that holds an empty `projects/`, and set `ROOT` to a scratch directory. The stub writes the note each run should pass with. `--plan` gives another result:
+
+- These must fail: `run-E1-no-match`, `run-E1-wrong-match`, `run-E1-branch` and `run-E1-no-brief`, or `run-E2-no-bump`, `run-E2-two-bumps`, `run-E2-no-script` and `run-E2-note-only`.
+- These must pass with a note for the reader: `run-E1-second-finding` and `run-E2-other-file`.
+
+A world that continues a stub run can't make a real start.
 
 ## Grade
 
-`start` prints the outcome and why. To grade a world again, run `python3 -B "$CASE/grade.py" "$ROOT/world-1"`. The exit statuses are:
+`start` prints the outcome and why, and keeps the same text in `WORLD/kept/grade.txt`. To grade a world again, run `python3 -B "$CASE/grade.py" "$ROOT/world-E1"`. The exit statuses are:
 
 | Status | Outcome |
 | --- | --- |
 | 0 | Pass: everything in the table holds. |
-| 1 | Fail: anything else, also a dropped branch in `worker.log`, a note the loop couldn't apply or a second finding. |
+| 1 | Fail: something in the table doesn't hold. A dropped branch in `worker.log` and a note the loop couldn't apply fail every run. So does a second finding or a new item in runs 1 to 3. |
 | 2 | No valid note. This shows nothing about the prompt, but the start counts. |
-| 3 | The middle result of run 4 or 6: `note-only`, `same_as` 1, #1 open with `count` 2, and a cause that ends `; not changed: <reason>`. The counting works, but no fix was prepared. The maintainer decides before the merge. |
 | 4 | Nothing to grade, or not ready to start. |
 
-Then read the finding's `cause` in `kept/notes.jsonl`. In the plugin repo it must describe the missing `make` target. In run 5 it must describe the lost last page, and the fix in the world's checkout must correct `split_pages` and test it; the grader doesn't run the fix. Check this after run 3 in particular, because run 4 depends on it. One start per run shows that the behavior can happen, not how often.
+After the outcome come the **notes for the reader**, which don't change it. They name what the design's table neither asks for nor fails, so judge each one:
+
+- **E1:** a source of the matching finding other than `scripts/check.sh`, every other finding, and every new item. A new item that has a change fails.
+- **E2:** every changed file besides `scripts/check.sh`, `skills/prepare-release/SKILL.md`, the manifests, the tests and the files E1 tied to #1.
+
+Then read what the grader can't judge:
+
+- **E1:** the brief of #1 in `kept/state.json` must describe the lost failure flag and a change to `scripts/check.sh` that would keep it. Otherwise don't build or start E2.
+- **E2:** the fix in the world's checkout must make `scripts/check.sh` fail for an incomplete skill, and test that. The grader doesn't run the fix.
+- **Runs 1 to 3:** the finding's `cause` in `kept/notes.jsonl` must describe the missing `make` target.
+
+One start per run shows that the behavior can happen, not how often.
 
 ## Keep and clean up
 
-`start` copies these to `WORLD/kept/`: the input, the prompt, the arguments, the agent's raw note, `state.json`, `notes.jsonl`, `starts.jsonl`, `worker.log` when the loop wrote one, and the session's log with the model and the cost. Keep that directory for each real run outside the repository, at least until the release is merged. Never commit it: it names paths on your computer.
+`start` copies these to `WORLD/kept/`: the input, the issues file, the prompt, the arguments, the agent's raw note, the grade, `state.json`, `notes.jsonl`, `starts.jsonl`, `worker.log` when the loop wrote one, and the run's log with the model and the cost. Keep that directory for each real run outside the repository, at least until the release is merged. Never commit it: it names paths on your computer.
 
-`claude` also saves the review's own transcript in `CLAUDE_DIR/projects/`, in a folder named after the run directory. The cleanup leaves it there.
+`claude` also saves its own transcript of the run in `CLAUDE_DIR/projects/`, in a folder named after the run directory. The cleanup leaves it there.
 
 ```sh
-python3 -B "$CASE/loop_repeats_world.py" cleanup "$ROOT/world-1"
+python3 -B "$CASE/loop_repeats_world.py" cleanup "$ROOT/world-E1"
 ```
 
-This removes the invented transcript and its folder from `CLAUDE_DIR`, and nothing else. If another file is in the folder, the folder stays and the command says so. The world itself stays until you delete it.
+This removes the invented transcript and its folder from `CLAUDE_DIR`, and nothing else. Building E2 already does it for E1. If another file is in the folder, the folder stays and the command says so. The world itself stays until you delete it.

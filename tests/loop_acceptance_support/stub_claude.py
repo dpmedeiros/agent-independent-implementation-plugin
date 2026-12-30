@@ -4,7 +4,8 @@ The review's input is `input.json` in the working directory. Only when there is 
 it is the last fenced json block of the `-p` prompt.
 
 Each run appends one JSON line to STUB_CLAUDE_RECORD with:
-- its argv, environment, cwd, pid, parent pid and session id (from the input)
+- its argv, environment, cwd, pid, parent pid and `session`: the input's session id, or `fix:<item id>` for a fix run,
+  whose input has `mode` "fix" and no session
 - `input`: the parsed input object, or {} when there is none; `input_file`: whether it came from input.json; `prompt`:
   the `-p` argument as it is
 - `starts`: the lines of `<state>/starts.jsonl` as strings, [] when it is missing. `<state>` is
@@ -16,7 +17,8 @@ Each run appends one JSON line to STUB_CLAUDE_RECORD with:
   top-level regular file
 - `lock`: `<state>/worker.lock` as JSON, or None
 
-It prints a marker to stdout and to stderr. Optional behavior, all from the environment:
+It prints a marker to stdout and to stderr. Optional behavior, all from the environment, where a fix run's session id
+is `fix:<item id>`:
 - STUB_CLAUDE_EXIT_CODES: a JSON object mapping a session id to the exit code for that session.
 - STUB_CLAUDE_NOTE: a JSON object mapping a session id to a list of note lines. Each line that is a string
   is written as is; any other value is written as JSON. They go to the input's `notes_path`.
@@ -97,6 +99,14 @@ def read_input(prompt):
     return found if isinstance(found, dict) else {}, True
 
 
+def session_key(data):
+    """The run's session id, or `fix:<item id>` for a fix run, which has no session."""
+    if data.get("mode") != "fix":
+        return data.get("session_id")
+    item = data.get("item")
+    return f"fix:{item.get('id') if isinstance(item, dict) else item}"
+
+
 def git(clone, *arguments):
     result = subprocess.run(
         [os.environ.get("FAKE_SSH_GIT", "git"), "-C", str(clone), *arguments], capture_output=True, text=True,
@@ -155,7 +165,7 @@ def record_run(argv, data, from_file):
     repos = data.get("repos") if isinstance(data.get("repos"), list) else []
     entry = {
         "argv": argv, "env": dict(os.environ), "cwd": os.getcwd(), "pid": os.getpid(), "ppid": os.getppid(),
-        "session": data.get("session_id"), "input": data, "input_file": from_file, "prompt": prompt_argument(argv),
+        "session": session_key(data), "input": data, "input_file": from_file, "prompt": prompt_argument(argv),
         "starts": lines_of(state / "starts.jsonl"), "gh_config_entries": gh_config_entries(),
         "lock": json_file(state / "worker.lock"), "clones": {str(repo): describe_clone(repo) for repo in repos},
     }
@@ -165,7 +175,7 @@ def record_run(argv, data, from_file):
 
 
 def write_note(data):
-    notes = json.loads(os.environ.get("STUB_CLAUDE_NOTE", "{}")).get(data.get("session_id"))
+    notes = json.loads(os.environ.get("STUB_CLAUDE_NOTE", "{}")).get(session_key(data))
     if notes is None or not data.get("notes_path"):
         return
     with open(data["notes_path"], "a", encoding="utf-8") as note:
@@ -173,12 +183,19 @@ def write_note(data):
             note.write((line if isinstance(line, str) else json.dumps(line)) + "\n")
 
 
+def valid_note(data):
+    if data.get("mode") == "fix":
+        return {"item": data["item"]["id"], "verdict": "note-only", "branch": None, "reason": "valid but unusual",
+                "tests": None}
+    return {"session": data["session_id"], "verdict": "clean", "cause": "valid but unusual"}
+
+
 def write_unusual_note(data):
-    kind = json.loads(os.environ.get("STUB_CLAUDE_NOTE_KIND", "{}")).get(data.get("session_id"))
+    kind = json.loads(os.environ.get("STUB_CLAUDE_NOTE_KIND", "{}")).get(session_key(data))
     if not kind or not data.get("notes_path"):
         return
     path = Path(data["notes_path"])
-    valid = json.dumps({"session": data["session_id"], "verdict": "clean", "cause": "valid but unusual"}) + "\n"
+    valid = json.dumps(valid_note(data)) + "\n"
     if kind == "symlink":
         target = Path(os.environ["STUB_CLAUDE_RECORD"] + ".note-target")
         target.write_text(valid, encoding="utf-8")
@@ -199,7 +216,7 @@ def commit_if_requested(data):
 
 def requested_clone(request, data):
     """The clone a commit request names, or None when the request is for another session or no clone matches."""
-    if request.get("session", data.get("session_id")) != data.get("session_id"):
+    if request.get("session", session_key(data)) != session_key(data):
         return None
     clones = [Path(repo) for repo in data.get("repos") or []]
     return next((clone for clone in clones if request.get("repo", clone.name) == clone.name), None)
@@ -249,7 +266,7 @@ def commit_branch(clone, request):
 
 def block_file_if_requested(data):
     request = json.loads(os.environ.get("STUB_CLAUDE_FIFO", "null"))
-    if request and request["on"] == data.get("session_id"):
+    if request and request["on"] == session_key(data):
         path = Path(data["repos"][0]) / ".git" / request["path"]
         path.unlink(missing_ok=True)
         os.mkfifo(path)
@@ -257,7 +274,7 @@ def block_file_if_requested(data):
 
 def link_file_if_requested(data):
     request = json.loads(os.environ.get("STUB_CLAUDE_LINK", "null"))
-    if not request or request["on"] != data.get("session_id"):
+    if not request or request["on"] != session_key(data):
         return
     clone = Path(data["repos"][0])
     if request.get("without_branch"):
@@ -338,7 +355,7 @@ def kill_parent_if_requested(entry):
 
 arguments = sys.argv[1:]
 review_input, is_file = read_input(prompt_argument(arguments))
-session_id = review_input.get("session_id")
+session_id = session_key(review_input)
 own_record = record_run(arguments, review_input, is_file)
 print(f"stub-claude-stdout {session_id}")
 print(f"stub-claude-stderr {session_id}", file=sys.stderr)

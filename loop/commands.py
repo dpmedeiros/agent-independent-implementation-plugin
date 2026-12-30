@@ -57,7 +57,7 @@ def list_items(state: Path, as_json: bool) -> int:
     return 0
 
 
-def show_item(state: Path, number: int, as_json: bool) -> int:
+def show_item(state: Path, number: int, as_json: bool, detail: bool = False) -> int:
     loaded = reconcile.refresh(state)
     warn_if_published_unreadable(loaded)
     item = loop_state.item_numbered(loaded.document, number)
@@ -68,7 +68,7 @@ def show_item(state: Path, number: int, as_json: bool) -> int:
         print(json.dumps(item, indent=2))
         return 0
     repos = loop_config.repos(loaded.settings)
-    print(listing.show(item, listing.repo_path_of(item, repos)), end="")
+    print(listing.show(item, listing.repo_path_of(item, repos), detail), end="")
     return 0
 
 
@@ -212,11 +212,11 @@ def list_repos(state: Path) -> int:
     return 0
 
 
-def at_terminal() -> bool:
-    """Tell whether a person can answer: input and output are a terminal. Say so on stderr when they aren't."""
+def at_terminal(refusal: str = REPOS_NO_TERMINAL) -> bool:
+    """Tell whether a person can answer: input and output are a terminal. Say `refusal` on stderr when they aren't."""
     if sys.stdin.isatty() and sys.stdout.isatty():
         return True
-    print(f"improve: {REPOS_NO_TERMINAL}", file=sys.stderr)
+    print(f"improve: {refusal}", file=sys.stderr)
     return False
 
 

@@ -117,6 +117,13 @@ def sanitize(text: object, multiline: bool = False) -> str:
     return cleaned if multiline else WHITESPACE_RUNS.sub(" ", cleaned)
 
 
+def shown_text(value: object, multiline: bool = True) -> str:
+    """Return a text as `sanitize` prints it, or "" when the value isn't text. A text a user approves is kept, and
+    judged for being there (after `strip`), in this form, so a run is given no more than `show` prints (K38). Not for
+    names that must stay as they are, like a branch."""
+    return sanitize(value, multiline) if isinstance(value, str) else ""
+
+
 def visible(text: object) -> str:
     """Return a multiline text with each character `sanitize` would remove written as a form a terminal shows: a
     control as caret notation (a carriage return as ^M, escape as ^[, delete as ^?) and any other as <U+XXXX>. A diff
@@ -169,16 +176,6 @@ def is_listed(item: dict) -> bool:
     return item.get("state") in LISTED_STATES
 
 
-def fix_due(item: dict, session_id: str) -> bool:
-    """Tell whether a review of a session may prepare a fix for an item (Release 4.1): the item is `open`, has no
-    change, and its `sessions` hold a session other than this one. Only `sessions` count, never `count`."""
-    sessions = item.get("sessions")
-    other = isinstance(sessions, list) and any(
-        isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"] != session_id
-        for entry in sessions)
-    return item.get("state") == "open" and not item.get("change") and other
-
-
 def reason_text(item: dict) -> str | None:
     """Return the fixed text of an item's reason code, or None when it has no known one."""
     return REASON_TEXTS.get(item.get("reason"))
@@ -217,8 +214,9 @@ def new_item(document: dict, **fields) -> dict:
     now = now_text()
     item = {
         "id": number, "token": secrets.token_hex(4), "kind": "finding", "state": "open", "reason": None, "detail": None,
-        "repo": None, "source": None, "count": 1, "summary": "", "sessions": [], "question": None,
-        "change": None, "approval": None, "pr": None, "delivery": None, "replies": [], "created": now, "updated": now,
+        "repo": None, "source": None, "files": [], "count": 1, "summary": "", "sessions": [], "brief": None,
+        "question": None, "change": None, "approval": None, "pr": None, "delivery": None, "last_fix": None,
+        "replies": [], "created": now, "updated": now,
         **fields,
     }
     document["items"][str(number)] = item
@@ -540,24 +538,40 @@ def without_generation(document: dict) -> dict:
     return {name: value for name, value in document.items() if name != "generation"}
 
 
+def is_start(start: object) -> bool:
+    """Tell whether a parsed line is a start: a review's, which names its session, or a fix run's (K39), which names its
+    item and has `kind` `fix`. Each has the times of the run and when it began."""
+    if not isinstance(start, dict) or not all(isinstance(start.get(name), str) for name in ("run_started", "at")):
+        return False
+    if is_fix_start(start):
+        return is_integer(start.get("item"))
+    return isinstance(start.get("session"), str)
+
+
+def is_fix_start(start: dict) -> bool:
+    return start.get("kind") == "fix"
+
+
 def read_starts(state: Path) -> list[dict]:
-    """Return the lines of starts.jsonl that parse as a start, in file order (R3-7). A line cut short by a power
-    loss, an empty line and a file that isn't a regular one give none."""
+    """Return the lines of starts.jsonl that parse as a start, in file order (R3-7): a review's, and a fix run's, which
+    counts toward the day's starts and which no reader of a session's starts takes. A line cut short by a power loss,
+    an empty line and a file that isn't a regular one give none."""
     content = read_regular_file(state / "starts.jsonl")
     lines = content.decode("utf-8", "replace").split("\n") if content else []
-    starts = (parse_line(line) for line in lines)
-    return [start for start in starts if isinstance(start, dict)
-            and all(isinstance(start.get(name), str) for name in ("session", "run_started", "at"))]
+    return [start for start in map(parse_line, lines) if is_start(start)]
 
 
 def failed_start_times(notes: list[dict], starts: list[dict], lock_started: str | None) -> list[tuple[str, float]]:
-    """Return the session and time of each start that is a failed try (R3-7): no note matches it by session and
-    `run_started`, and the run that holds the run lock may not have made it, which one at or after `lock_started` could
-    have. A start whose time isn't a time is left out. 6.5's rule 1 and `failed_runs` both count these."""
+    """Return the session and time of each review's start that is a failed try (R3-7): no note matches it by session
+    and `run_started`, and the run that holds the run lock may not have made it, which one at or after `lock_started`
+    could have. A start whose time isn't a time is left out, and so is a fix run's, which never names a session: its
+    failure shows on its item (K40). 6.5's rule 1 and `failed_runs` both count these."""
     noted = {(note.get("session"), transcripts.parse_time(note.get("run_started"))) for note in notes}
     locked = transcripts.parse_time(lock_started)
     tries = []
     for start in starts:
+        if is_fix_start(start):
+            continue
         at = transcripts.parse_time(start.get("at"))
         began = transcripts.parse_time(start.get("run_started"))
         matched = began is not None and (start.get("session"), began) in noted

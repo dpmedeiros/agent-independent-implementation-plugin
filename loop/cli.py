@@ -16,7 +16,7 @@ GUIDE = PLUGIN_ROOT / "docs" / "improvement-loop.md"
 SUPPORTED_PLATFORMS = ("linux", "darwin")
 HELP_WORDS = ("-h", "--help", "help")
 HELP_FLAGS = ("-h", "--help")
-COMMAND_WORDS = ("show", "dismiss", "ship", "review", "pause", "resume", "timer", "repos")
+COMMAND_WORDS = ("show", "fix", "dismiss", "ship", "review", "pause", "resume", "timer", "repos")
 EXIT_USAGE = 2
 REVIEW_REFUSAL = ("run improve review in your own terminal; it spends tokens, and agent sessions only preview it "
                   "with --dry-run")
@@ -24,6 +24,8 @@ AGENT_REFUSALS = {
     "ship": "run `improve ship` in your own terminal; it pushes, and agent sessions must not push",
     "dismiss": "run `improve dismiss` in your own terminal; it changes the list, and agent sessions only read it",
     "review": REVIEW_REFUSAL,
+    "fix": "run `improve fix` in your own terminal; it starts a model run that spends tokens, and agent sessions only "
+           "read the loop's state",
     "pause": "run improve pause in your own terminal; agent sessions only read the loop's state",
     "resume": "run improve resume in your own terminal; agent sessions only read the loop's state",
     "timer": "run improve timer in your own terminal; it installs or removes a background service",
@@ -32,7 +34,7 @@ AGENT_REFUSALS = {
 }
 AGENT_COMMANDS = {"review": "review", "auto": "review", "pause": "pause", "resume": "resume", "timer-on": "timer",
                   "timer-off": "timer", "ship": "ship", "dismiss": "dismiss", "repos-add": "repos",
-                  "repos-remove": "repos"}
+                  "repos-remove": "repos", "fix": "fix"}
 LINUX_ONLY = " Linux only for now."
 UNSUPPORTED_PLATFORM = ("improvement loop isn't supported on this platform; it supports macOS, Linux and Windows "
                         "through WSL2")
@@ -60,6 +62,10 @@ Commands:
                                 characters).
   improve show <id>             Show one item in full: what was found, the change and its
                                 test results, its pull request, and earlier replies.
+  improve show <id> --detail    Also show the files tied to the problem and the rest of
+                                the review's brief.
+  improve fix <id>              Prepare a fix for an item: a model run that follows its
+                                brief. Nothing changes until you ship it.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
                                 and merge its pull request, and update the marketplace, if
                                 you configured one. For the steps, run `improve ship --help`.
@@ -181,8 +187,8 @@ class UsageError(Exception):
 
 class Request(NamedTuple):
     """A parsed command line. `command` is help, ship-help, list, dry-run, review, auto, show, dismiss, ship, pause,
-    resume, timer-on, timer-off, repos, repos-add or repos-remove. `session` is the argument of a `review`, as
-    typed, and `path` that of `repos add` or `repos remove`."""
+    resume, timer-on, timer-off, repos, repos-add, repos-remove or fix. `session` is the argument of a `review`, as
+    typed, `path` that of `repos add` or `repos remove`, and `detail` whether `show` was given `--detail`."""
 
     command: str
     number: int | None = None
@@ -190,6 +196,7 @@ class Request(NamedTuple):
     reason: str | None = None
     session: str | None = None
     path: str | None = None
+    detail: bool = False
 
 
 def state_dir() -> Path:
@@ -217,15 +224,26 @@ def item_number(command: str, arguments: list[str]) -> int:
 
 
 def parse_show(arguments: list[str]) -> Request:
-    """Parse the arguments after `show`: one id and, anywhere, --json."""
-    flags = [argument for argument in arguments if argument == "--json"]
-    rest = [argument for argument in arguments if argument != "--json"]
+    """Parse the arguments after `show`: one id and, anywhere, --json or --detail, but not both: --json prints the
+    whole stored item."""
+    rest = [argument for argument in arguments if argument not in ("--json", "--detail")]
     number = item_number("show", rest)
     if len(rest) > 1:
         raise unknown(rest[1])
-    if len(flags) > 1:
-        raise unknown("--json")
-    return Request("show", number, bool(flags))
+    for flag in ("--json", "--detail"):
+        if arguments.count(flag) > 1:
+            raise unknown(flag)
+    if "--json" in arguments and "--detail" in arguments:
+        raise UsageError("improve: --detail can't be used with --json, which prints the whole stored item")
+    return Request("show", number, "--json" in arguments, detail="--detail" in arguments)
+
+
+def parse_fix(arguments: list[str]) -> Request:
+    """Parse the arguments after `fix`: one item id."""
+    number = item_number("fix", arguments)
+    if len(arguments) > 1:
+        raise unknown(arguments[1])
+    return Request("fix", number)
 
 
 def parse_dismiss(arguments: list[str]) -> Request:
@@ -300,6 +318,8 @@ def parse(arguments: list[str]) -> Request:
         return Request("list", as_json=bool(arguments))
     if arguments[0] == "show":
         return parse_show(arguments[1:])
+    if arguments[0] == "fix":
+        return parse_fix(arguments[1:])
     if arguments[0] == "dismiss":
         return parse_dismiss(arguments[1:])
     if arguments[0] == "review":

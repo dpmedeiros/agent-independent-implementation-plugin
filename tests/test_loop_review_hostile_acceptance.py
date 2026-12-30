@@ -22,9 +22,9 @@ from loop_sandbox import (  # noqa: E402
     PLUGIN_ROOT, install_stub_git, patched_command, read_json_lines, run, write_executable,
 )
 from test_loop_acceptance import (  # noqa: E402
-    BRANCH, IMPROVE, PLUGIN, ImproveTestCase, item_document, write_state,
+    BRANCH, IMPROVE, PLUGIN, ImproveTestCase, item_document, loop_branch, write_state,
 )
-from test_loop_items_acceptance import ItemsTestCase  # noqa: E402
+from test_loop_items_acceptance import FixRuns, ItemsTestCase, fix_key  # noqa: E402
 from test_loop_review_acceptance import (  # noqa: E402
     BY_HAND, NOTHING_TO_REVIEW, PROCESS_SECONDS, REVIEW, REVIEW_SESSION, ManualReviewTestCase,
 )
@@ -461,38 +461,37 @@ class ConfiguredCheckoutTests(HungRepoTestCase):
                 self.assertLeftOut(result, loud, reason, [transcript])
 
 
-class HostileCloneTests(ManualReviewTestCase):
+class HostileCloneTests(FixRuns, ManualReviewTestCase):
     """R4-A46: what an agent leaves in its clone's `.git` decides nothing but which fix is imported (K17 of Release
     4.3). The kinds of file are in tests/test_loop_review_units.py."""
 
-    def reviewed_after(self, change, **env):
-        """Review a session whose agent made a fix and then changed its clone with `change(.git, branch)`. Return the
-        fix's branch and commit."""
-        transcript = self.session_with_work()
-        branch = self.agent_makes_a_fix(transcript)
-        process, release = self.start_gated(IMPROVE, "review", on=transcript, **env)
+    def fixed_after(self, change, code=0):
+        """Prepare a fix whose agent then changed its clone with `change(.git, branch)`. The run ends with this code.
+        Return the fix's branch and commit."""
+        number, branch, made = self.requested_fix()
+        running, release = self.start_gated_fix(number, branch, commits=[made])
         (clone,) = self.sandbox.claude_runs()[0]["clones"]
         tip = self.git(clone, "rev-parse", branch)
         change(Path(clone) / ".git", branch)
         release()
-        self.assertSucceeded(self.finish(process))
-        self.assertEqual(self.runs(), [transcript.session_id], self.worker_log())
+        self.finish_fix(number, running, code)
+        self.assertEqual(self.runs(), [fix_key(number)], self.worker_log())
         self.assertCleanedUp()
         return branch, tip
 
     def kept(self, branch):
         return fixtures.refs_under(self.sandbox, "api", fixtures.QUARANTINE).get(fixtures.quarantine_ref("api", branch))
 
-    def test_given_a_clone_whose_settings_git_refuses_when_reviewed_then_the_fix_is_kept(self):
+    def test_given_a_clone_whose_settings_git_refuses_when_a_fix_run_ends_then_the_fix_is_kept(self):
         """No git runs in the clone once its agent has ended, so none of its settings applies."""
         def refuse(dot_git, _branch):
             with open(dot_git / "config", "a", encoding="utf-8") as config:
                 config.write("[core]\n\trepositoryFormatVersion = 99\n\tcompression = none\n\tbare = neither\n")
 
-        branch, tip = self.reviewed_after(refuse)
+        branch, tip = self.fixed_after(refuse)
         self.assertEqual(self.kept(branch), tip, self.worker_log())
 
-    def test_given_a_ref_that_leads_elsewhere_when_reviewed_then_no_fix_is_kept_and_the_log_says_so(self):
+    def test_given_a_ref_that_leads_elsewhere_when_a_fix_run_ends_then_no_fix_is_kept_and_the_log_says_so(self):
         def link(dot_git, branch):
             path = dot_git / "refs" / "heads" / branch
             path.rename(dot_git / "elsewhere")
@@ -503,19 +502,19 @@ class HostileCloneTests(ManualReviewTestCase):
 
         for name, change in {"a link": link, "a symbolic ref": point}.items():
             with self.in_new_world(name):
-                branch, _tip = self.reviewed_after(change)
+                branch, _tip = self.fixed_after(change, code=1)
                 self.assertIsNone(self.kept(branch))
                 self.assertIn(f"could not import {branch} into {self.api}: the branch can't be read\n",
                               self.worker_log())
 
-    def test_given_a_state_path_with_a_colon_when_reviewed_then_the_fix_is_kept(self):
+    def test_given_a_state_path_with_a_colon_when_a_fix_run_ends_then_the_fix_is_kept(self):
         # Given
         state_home = self.sandbox.root / "sta:te"
         self.sandbox.state_home.rename(state_home)
         self.sandbox.state_home, self.sandbox.state = state_home, state_home / self.sandbox.state.name
 
         # When / Then
-        branch, tip = self.reviewed_after(lambda *_: None)
+        branch, tip = self.fixed_after(lambda *_: None)
         self.assertEqual(self.kept(branch), tip, self.worker_log())
 
 
@@ -751,25 +750,25 @@ class ConfiguredHookMixin:
         self.assertEqual(sorted(set(found)), [])
 
 
-class ReviewHookTests(ConfiguredHookMixin, ManualReviewTestCase):
-    """A28: a review with a fix, which clones, imports, checks and stores refs."""
+class ReviewHookTests(FixRuns, ConfiguredHookMixin, ManualReviewTestCase):
+    """A28: a review that names a branch and a fix run, which clone, import, check and store refs."""
 
-    def test_given_hooks_in_the_configuration_when_a_fix_is_reviewed_and_listed_then_none_runs(self):
+    def test_given_hooks_in_the_configuration_when_a_session_is_reviewed_and_a_fix_prepared_then_none_runs(self):
         for path in BY_HAND:
             with self.in_new_world(path):
                 # Given
                 transcript = self.session_with_work()
-                branch = self.agent_makes_a_fix(transcript)
+                named, prepared = self.agent_makes_a_fix(transcript), loop_branch("api", 1)
                 self.plant(self.api)
 
                 # When
-                result = self.run_path(path, transcript)
-                listed = self.improve()
+                self.assertSucceeded(self.run_path(path, transcript))
+                self.prepare_fix(1, prepared)
+                self.assertSucceeded(self.improve())
 
                 # Then
-                self.assertSucceeded(result)
-                self.assertSucceeded(listed)
-                self.assertIsNotNone(fixtures.quarantine_sha(self.sandbox, "api", branch), "no fix was staged")
+                self.assertIsNone(fixtures.quarantine_sha(self.sandbox, "api", named), "the review kept its branch")
+                self.assertIsNotNone(fixtures.quarantine_sha(self.sandbox, "api", prepared), "no fix was kept")
                 self.assertNoHookRan()
 
 
@@ -805,14 +804,8 @@ os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
 """
 
 
-class LargeFixReviewTests(ManualReviewTestCase):
-    """A30: a fix that is too large to check, in a review (R3-20)."""
-
-    def patched(self, path, transcript, **env):
-        """run_path with the small limits."""
-        words = [transcript.short_id] if path == REVIEW_SESSION else []
-        return run(patched_command(SMALL_LIMITS, IMPROVE, "review", *words),
-                   env=self.sandbox.env(**self.agent_environment(**env)), cwd=self.sandbox.root)
+class LargeFixRunTests(FixRuns, ManualReviewTestCase):
+    """A30: a fix that is too large to check, in a fix run (R3-20), which keeps it (K40 of Release 4.3)."""
 
     def assertTooLarge(self, text):
         """The only item is blocked, says why, and keeps its fix."""
@@ -825,37 +818,32 @@ class LargeFixReviewTests(ManualReviewTestCase):
         self.assertIn("too large to check", shown.stdout)
         self.assertIn(text, shown.stdout)
 
-    def test_given_a_fix_git_prints_too_much_for_when_reviewed_then_its_item_is_blocked(self):
-        for path in BY_HAND:
-            with self.in_new_world(path):
-                # Given
-                transcript = self.session_with_work()
-                branch = self.agent_makes_a_fix(transcript)
-                install_stub_git(self.sandbox.bin, self.sandbox.root, LOUD_LOG)
-
-                # When
-                result = self.patched(path, transcript)
-
-                # Then
-                self.assertSucceeded(result)
-                self.assertIsNotNone(fixtures.quarantine_sha(self.sandbox, "api", branch), "no fix was staged")
-                self.assertTooLarge(PRINTED_TOO_MUCH)
-
-    def test_given_a_commit_with_a_70_mib_message_when_reviewed_then_its_item_is_blocked(self):
+    def test_given_a_fix_git_prints_too_much_for_when_prepared_then_its_item_is_blocked(self):
         # Given
-        transcript = self.session_with_work()
-        self.agent_makes_a_fix(transcript)
-        self.agent_commits[-1]["message_mib"] = 70
+        number, branch, made = self.requested_fix()
+        install_stub_git(self.sandbox.bin, self.sandbox.root, LOUD_LOG)
+
+        # When
+        self.prepare_fix(number, branch, commits=[made],
+                         command=patched_command(SMALL_LIMITS, IMPROVE, "fix", str(number)))
+
+        # Then
+        self.assertIsNotNone(fixtures.quarantine_sha(self.sandbox, "api", branch), "no fix was kept")
+        self.assertTooLarge(PRINTED_TOO_MUCH)
+
+    def test_given_a_commit_with_a_70_mib_message_when_prepared_then_its_item_is_blocked(self):
+        # Given
+        number, branch, made = self.requested_fix(message_mib=70)
         # On Linux, the loop gets 300 MiB of memory at first, so that a version without the limits fails here instead
         # of taking what the commit asks for. git_within sets its own limit for git.
         start = [sys.executable, "-c", LIMITED_START] if sys.platform.startswith("linux") else [sys.executable]
 
         # When
-        run([*start, str(PLUGIN_ROOT / IMPROVE), "review"], env=self.sandbox.env(**self.agent_environment()),
-            cwd=self.sandbox.root)
+        self.prepare_fix(number, branch, commits=[made],
+                         command=[*start, str(PLUGIN_ROOT / IMPROVE), "fix", str(number)])
 
         # Then
-        self.assertEqual(self.runs(), [transcript.session_id])
+        self.assertEqual(self.runs(), [fix_key(number)])
         path = self.sandbox.state / "state.json"
         items = list(json.loads(path.read_text(encoding="utf-8"))["items"].values())
         self.assertEqual([(item["state"], (item["change"]["check"] or {}).get("status"),

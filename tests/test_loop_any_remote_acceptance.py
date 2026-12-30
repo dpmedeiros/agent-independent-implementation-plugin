@@ -23,7 +23,7 @@ from loop_sandbox import (  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
     BRANCH, INSTALL, PLUGIN, InstallTestCase, calls_named, loop_branch, manifests_and_guide, manifests_with,
 )
-from test_loop_items_acceptance import OTHER_PLUGIN, S1, SKILL_CHANGE, commit  # noqa: E402
+from test_loop_items_acceptance import OTHER_PLUGIN, SKILL_CHANGE  # noqa: E402
 from test_loop_ship_keeps_work_acceptance import MARKETPLACE, KeepsWorkTestCase  # noqa: E402
 
 OTHER_HOST = "ssh://git.example.invalid"
@@ -1250,9 +1250,9 @@ class DefaultBranchTests(AnyRemoteTestCase):
             contacts.unlink()
         return contacts, {"GIT_SSH_COMMAND": str(program)}
 
-    def review_with_fix(self, **env):
-        """Review a session whose agent commits a fix that is due. Return what the agent's clone was."""
-        self.review(S1, self.changed(self.repeat(self.seed(), BRANCH)), [commit(BRANCH)], **env)
+    def clone_of_a_fix_run(self, **env):
+        """Prepare a fix for a new item. Return what the agent's clone was."""
+        self.prepare_fix(self.seed(), **env)
         clones = self.sandbox.claude_runs()[-1]["clones"]
         self.assertEqual([Path(path).name for path in clones], [PLUGIN], self.worker_log())
         return next(iter(clones.values()))
@@ -1262,14 +1262,14 @@ class DefaultBranchTests(AnyRemoteTestCase):
                          (tip, tip, None))
 
     def assertReviewedAndShippedOnto(self, name, tip, others=()):
-        """A review's clone has this commit as origin/main and the other branches, the fix lists, neither reaches the
+        """A fix run's clone has this commit as origin/main and the other branches, the fix lists, neither reaches the
         origin, and ship puts the fix on top of what the origin's default branch is by then."""
         contacts, env = self.record_contacts()
-        clone = self.review_with_fix(**env)
+        clone = self.clone_of_a_fix_run(**env)
         self.assertCloneIsAt(clone, tip)
         self.assertLessEqual({f"refs/remotes/origin/{branch}" for branch in others}, set(clone["refs"]))
         self.assertItem(self.only_listed_item(**env), state="waiting", reason="ready-to-ship")
-        self.assertFalse(contacts.exists(), "a review or a listing reached the origin")
+        self.assertFalse(contacts.exists(), "a fix run or a listing reached the origin")
 
         newer = self.commit_upstream({"NEWER.md": "newer\n"}, f"refs/heads/{name}")
         self.assertPushed(self.improve("ship"))

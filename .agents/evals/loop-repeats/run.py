@@ -4,9 +4,10 @@
     run.py start WORLD (--real | --stub [--plan PLAN]) [--repeat-authorized]
 
 `check` calls no model and changes nothing the review depends on. `start` makes the same checks and refuses when one
-fails; then it runs `improve review` on the world's session, copies what the start left to WORLD/kept/ and prints the
-grade, whose exit status it returns. `--real` starts the `claude` on PATH, which costs money and needs the maintainer's
-authorization. `--stub` runs stub_claude.py instead, with the plan that passes the run or another PLAN of that script.
+fails; then it runs `improve review` on the world's session, or for run E2 `improve fix 1`, copies what the start left
+to WORLD/kept/ and prints the grade, whose exit status it returns. `--real` starts the `claude` on PATH, which costs
+money, needs the maintainer's authorization and keeps to the limits of real_starts.py. `--stub` runs stub_claude.py
+instead, with the plan that passes the run or another PLAN of that script.
 """
 
 import argparse
@@ -16,17 +17,22 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 
 import grade as grading
-from loop_repeats_world import CASE, MODEL, CaseError, World, environment, improve_command
-from start_claude import LEDGER
+from loop_repeats_world import CASE, FIX_RUN, MODEL, PLUGIN_ROOT, CaseError, World, environment, improve_command
+from real_starts import cap_problems
 from stub_claude import PLANS
 
-# The runs of each release that a maintainer authorized together, and how many real starts they may use. Release 4.3's
-# three also cover its part C.
-AUTHORIZED = {"4.1": ((1, 2, 3, 4), 4), "4.3": ((5, 6), 3)}
+sys.path.append(str(PLUGIN_ROOT / "tests"))
+from loop_acceptance_support.terminal import WaitingCommand  # noqa: E402
+
+# What part E's prompt says and no longer says.
+PROMPT_HOLDS = ("- `issues`: the path of `issues.txt`", "In `fix` mode", '"brief": {"place"')
+PROMPT_LACKS = ("`open_items`", "`fix_due`", "`reasons`", "notes_history")
+QUESTION, QUESTION_SECONDS = "Prepare a fix for #1? [y/N]", 60
 BUDGET_USD = "5"
 KEPT_STATE = ("state.json", "notes.jsonl", "starts.jsonl", "logs/worker.log")
 NAMESPACES = ("bwrap", "--unshare-net", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
@@ -65,38 +71,23 @@ def run_environment(world: World, kind: str, plan: str | None = None) -> dict:
 
 def start_problems(world: World, kind: str, repeat_authorized: bool) -> list[str]:
     facts, problems = world.facts(), []
+    if facts["run"] in grading.RETIRED:
+        return [grading.retired_text(facts["run"])]
     if world.start_kind() is not None:
         problems.append("this world's one start is used")
     if facts["needs_start"] not in (None, kind):
         problems.append(f"this world continues a {facts['needs_start']} run, so it can't make a {kind} start")
     if kind == "real":
-        problems += cap_problems(world, facts["run"], repeat_authorized)
+        problems += cap_problems(world.root, facts["run"], repeat_authorized)
     return problems
-
-
-def cap_problems(world: World, number: int, repeat_authorized: bool) -> list[str]:
-    """Check the ledger of real starts beside the worlds: at most the release's number, and one for each run without an
-    OK."""
-    numbers, cap = next(entry for entry in AUTHORIZED.values() if number in entry[0])
-    runs = [entry.get("run") for entry in grading.json_lines(world.root.parent / LEDGER) if entry.get("run") in numbers]
-    if len(runs) >= cap:
-        return [f"all {cap} authorized real starts are used"]
-    if number in runs and not repeat_authorized:
-        return [f"run {number} had a real start; another needs the maintainer's OK and --repeat-authorized"]
-    return []
 
 
 def prompt_problems(world: World) -> list[str]:
-    """Check that the world's plugin holds the prompt of Release 4.1, and for runs 5 and 6 of Release 4.3."""
+    """Check that the world's plugin holds the prompt of part E of Release 4.3."""
     prompt = (world.plugin / "loop" / "prompt.md").read_text(encoding="utf-8")
-    problems = []
-    if "`fix_due`" not in prompt:
-        problems.append("the plugin's prompt doesn't mention `fix_due`: it isn't Release 4.1's")
-    if "notes_history" in prompt:
-        problems.append("the plugin's prompt still mentions `notes_history`")
-    if world.facts()["run"] in AUTHORIZED["4.3"][0] and "- `kinds`:" not in prompt:
-        problems.append("the plugin's prompt doesn't describe `kinds`: it isn't Release 4.3's")
-    return problems
+    problems = [f"doesn't hold {text}" for text in PROMPT_HOLDS if text not in prompt]
+    problems += [f"still mentions {text}" for text in PROMPT_LACKS if text in prompt]
+    return [f"the plugin's prompt {problem}: it isn't that of Release 4.3's part E" for problem in problems]
 
 
 def tool_problems(kind: str) -> list[str]:
@@ -133,14 +124,22 @@ def selection_problems(world: World, kind: str) -> list[str]:
     return [f"improve review --dry-run doesn't say it would review the session: {lines}"]
 
 
+def carried_item_problems(world: World) -> list[str]:
+    """Check that run E2 finds #1 as run E1 left it, and that run E1's transcript is gone."""
+    facts = world.facts()
+    problems = [] if grading.read_items(world.state) == facts["items_before"] else ["the items changed since the build"]
+    folder = Path(facts["claude_dir"]) / "projects" / "loop-eval-run-E1"
+    return [*problems, f"{folder} is still there"] if folder.exists() else problems
+
+
 def login_problems(world: World, kind: str) -> list[str]:
     """Ask `claude auth status`, which calls no model, whether the recorded Claude directory has a login. Nothing it
     prints is shown."""
     if kind == "stub":
         return []
-    claude = Path(world.facts()["transcript"]).parents[2]
+    claude = world.facts()["claude_dir"]
     result = subprocess.run(["claude", "auth", "status"], capture_output=True, text=True, check=False,
-                            env={**run_environment(world, kind), "CLAUDE_CONFIG_DIR": str(claude)})
+                            env={**run_environment(world, kind), "CLAUDE_CONFIG_DIR": claude})
     logged_in = re.search(r'"loggedIn"\s*:\s*true', result.stdout)
     return [] if logged_in else [f"claude auth status doesn't report a login for {claude}"]
 
@@ -151,7 +150,8 @@ def problems_of(world: World, kind: str, repeat_authorized: bool) -> list[str]:
     if problems:
         return problems
     problems = prompt_problems(world) if kind == "real" else []
-    problems += model_problems(world, kind) + selection_problems(world, kind)
+    problems += model_problems(world, kind)
+    problems += carried_item_problems(world) if world.facts()["run"] == FIX_RUN else selection_problems(world, kind)
     return problems or login_problems(world, kind)
 
 
@@ -160,19 +160,40 @@ def problems_of(world: World, kind: str, repeat_authorized: bool) -> list[str]:
 
 def keep_results(world: World) -> None:
     """Copy what the start left to WORLD/kept/. scan.json goes: it lists the user's own transcripts."""
-    logs = [f"logs/{world.facts()['session']}.log"]
-    for name in (*KEPT_STATE, *logs):
-        source = world.state / name
+    logs = [world.state / "logs" / f"{world.facts()['session'] or 'fix-1'}.log"]
+    for source in (*(world.state / name for name in KEPT_STATE), *logs):
         if source.exists():
             shutil.copyfile(source, world.kept / source.name)
     (world.state / "scan.json").unlink(missing_ok=True)
 
 
-def start(world: World, kind: str, plan: str | None = None) -> int:
-    session = world.facts()["session"]
+def request_fix(world: World, kind: str, plan: str | None) -> None:
+    """Run `improve fix 1` on a terminal of its own, and answer `y` once it asks. Ctrl+C is passed on, so the loop stops
+    the agent it started."""
+    command = WaitingCommand(improve_command(world, "fix", "1"), run_environment(world, kind, plan), world.root)
     try:
-        subprocess.run(improve_command(world, "review", session), env=run_environment(world, kind, plan),
-                       stdin=subprocess.DEVNULL, check=False)
+        if command.wait_for(QUESTION, QUESTION_SECONDS):
+            result = command.answer("y\n", timeout=None)
+        else:
+            command.process.send_signal(signal.SIGINT)
+            result = command.finish()
+            print("improve fix never asked its question, so nothing was started")
+        print(result.stdout, result.stderr, sep="\n")
+    except KeyboardInterrupt:
+        command.process.send_signal(signal.SIGINT)
+        command.finish()
+        raise
+    finally:
+        command.close()
+
+
+def start(world: World, kind: str, plan: str | None = None) -> int:
+    try:
+        if world.facts()["run"] == FIX_RUN:
+            request_fix(world, kind, plan)
+        else:
+            subprocess.run(improve_command(world, "review", world.facts()["session"]), check=False,
+                           env=run_environment(world, kind, plan), stdin=subprocess.DEVNULL)
     finally:
         keep_results(world)
     print(f"kept: {world.kept}")
@@ -187,7 +208,8 @@ def parse(arguments: list[str]) -> argparse.Namespace:
     kinds.add_argument("--real", action="store_const", dest="kind", const="real")
     kinds.add_argument("--stub", action="store_const", dest="kind", const="stub")
     parser.add_argument("--plan", choices=sorted(PLANS), help="with --stub: another result than the one that passes")
-    parser.add_argument("--repeat-authorized", action="store_true")
+    parser.add_argument("--repeat-authorized", action="store_true",
+                        help="the maintainer gave a new OK for this start of run 1, 2 or 3; never helps E1 or E2")
     request = parser.parse_args(arguments)
     if request.plan and request.kind != "stub":
         parser.error("--plan needs --stub")
@@ -199,7 +221,7 @@ def main(arguments: list[str]) -> int:
     world = World(request.world.resolve())
     try:
         problems = problems_of(world, request.kind, request.repeat_authorized)
-    except (CaseError, OSError) as error:
+    except (CaseError, OSError, ValueError) as error:
         problems = [str(error)]
     if problems:
         print("not ready, and nothing was started:", *(f"- {problem}" for problem in problems), sep="\n")

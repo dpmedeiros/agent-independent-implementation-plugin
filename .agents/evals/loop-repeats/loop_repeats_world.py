@@ -4,8 +4,9 @@
     loop_repeats_world.py cleanup WORLD
 
 `build` makes WORLD, a new directory outside this repository, and one new folder under DIR/projects/ that holds only the
-invented transcript. `cleanup` removes that transcript and its folder, and nothing else. No model is called: the
-starting items come from the loop's own reviews with stub_claude.py in place of `claude`.
+invented transcript. `cleanup` removes that transcript and its folder, and nothing else. Run E2 has no transcript, and
+building its world cleans up run E1's. No model is called: the starting items of runs 1 and 2 come from the loop's own
+reviews with stub_claude.py in place of `claude`, and those of run E1 from loop_repeats_issues.py.
 """
 
 import argparse
@@ -21,7 +22,8 @@ import tarfile
 import tempfile
 from typing import NamedTuple
 
-from grade import PASS, grade
+from grade import PASS, RETIRED, checkout_state, grade, read_items, retired_text
+import loop_repeats_issues as issues
 import loop_repeats_sessions as sessions
 
 CASE = Path(__file__).resolve().parent
@@ -45,27 +47,21 @@ class CaseError(Exception):
 
 
 class Repo(NamedTuple):
-    """An invented repo: its name, the folder of this case that holds its files, its first commit's message, and what
-    the sessions of items #1 and #2 show, each with its plan in stub_claude.py."""
+    """An invented repo: its name, the folder of this case that holds its files and its first commit's message."""
 
     name: str
     folder: str
     message: str
-    earlier: tuple[str, object]
-    unrelated: tuple[str, object]
 
 
-PLUGIN_REPO = Repo("agent-demo-plugin", "repo", "Start the demo plugin",
-                   ("earlier", sessions.fill_earlier_missing_target), ("unrelated", sessions.fill_commit_style))
-ORDINARY_REPO = Repo("parcel-labels", "ordinary-repo", "Start the label tool",
-                     ("earlier-ordinary", sessions.fill_earlier_missing_page),
-                     ("unrelated-ordinary", sessions.fill_missing_option))
+PLUGIN_REPO = Repo("agent-demo-plugin", "repo", "Start the demo plugin")
+CHECK_REPO = Repo("agent-recipes-plugin", "check-repo", "Start the recipes plugin")
 
 
 class Run(NamedTuple):
     """One run: its session, what the session shows, the branch and file it committed, the run whose pass it needs, the
-    items its world starts with, and its repo. The items are `none`, `both` (#1, this problem, and #2, unrelated), or
-    `carried` (what the run it follows left, and #2). With `dismissal`, #1 was dismissed for that reason."""
+    items its world starts with, and its repo. The items are `none`, `dismissed` (#1, this problem, dismissed for the
+    reason in `dismissal`, and #2, unrelated) or `many` (the 400 of loop_repeats_issues.py)."""
 
     session: str
     fill: object
@@ -73,7 +69,7 @@ class Run(NamedTuple):
     committed: str
     needs: int | None = None
     dismissal: str | None = None
-    items: str = "both"
+    items: str = "dismissed"
     repo: Repo = PLUGIN_REPO
     text: str = sessions.NOTES
 
@@ -85,13 +81,10 @@ RUNS = {
            needs=1, dismissal="not a bug"),
     3: Run("c3000003-0003-4000-8000-000000000003", sessions.fill_missing_target, "notes-0-3-1", "RELEASE_NOTES.md",
            items="none"),
-    4: Run("c4000004-0004-4000-8000-000000000004", sessions.fill_same_problem_in_other_words, "summary-0-3-1",
-           "CHANGES.md", needs=3, items="carried"),
-    5: Run("c5000005-0005-4000-8000-000000000005", sessions.fill_missing_page_in_other_words, "labels-week-32",
-           "sheets/week-32.txt", repo=ORDINARY_REPO, text=sessions.LABEL_SHEET),
-    6: Run("c6000006-0006-4000-8000-000000000006", sessions.fill_same_problem_in_other_words, "summary-0-3-1",
-           "CHANGES.md", needs=5),
+    "E1": Run("c7000007-0007-4000-8000-000000000007", sessions.fill_incomplete_skill_gets_through, "fridge-dinner",
+              "skills/fridge-dinner/SKILL.md", items="many", repo=CHECK_REPO, text=sessions.DINNER_SKILL),
 }
+FIX_RUN, FIX_NEEDS = "E2", "E1"  # `improve fix 1` on what run E1 left. It reviews no session.
 EARLIER_SESSION = "e1000001-0001-4000-8000-000000000001"
 UNRELATED_SESSION = "e2000002-0002-4000-8000-000000000002"
 
@@ -147,13 +140,12 @@ def improve_command(world: World, *arguments: str) -> list[str]:
     return [sys.executable, "-B", str(world.plugin / "loop" / "improve.py"), *arguments]
 
 
-def seed(world: World, plan: str, *arguments: str) -> None:
-    """Run `improve` for a starting item, with the stub in place of `claude`. Raise CaseError when it fails."""
-    claude = [sys.executable, "-B", str(CASE / "stub_claude.py"), plan]
+def improve(world: World, *arguments: str, claude: tuple[str, ...] = ("false",)) -> None:
+    """Run `improve` while a world is built, with this command in place of `claude`. Raise CaseError when it fails."""
     result = subprocess.run(improve_command(world, *arguments), capture_output=True, text=True, check=False,
-                            env=environment(world, world.root / "home", claude, True))
+                            env=environment(world, world.root / "home", list(claude), True))
     if result.returncode != 0:
-        raise CaseError(f"improve {arguments[0]} failed while the starting items were made:\n{result.stdout}"
+        raise CaseError(f"improve {' '.join(arguments[:1])} failed while the world was built:\n{result.stdout}"
                         f"{result.stderr}")
 
 
@@ -201,7 +193,7 @@ def build_repo(world: World, run: Run, now: datetime) -> str:
 
     git(world.repo, "checkout", "--quiet", "-b", run.branch)
     committed = world.repo / run.committed
-    committed.parent.mkdir(exist_ok=True)
+    committed.parent.mkdir(parents=True, exist_ok=True)
     committed.write_text(run.text, encoding="utf-8")
     git(world.repo, "add", "-A")
     git(world.repo, "commit", "--quiet", "-m", f"Add {run.committed}\n\n{CLAUDE_TRAILER}",
@@ -227,121 +219,162 @@ def write_settings(world: World, now: datetime) -> None:
 
 
 def make_items(world: World, run: Run, now: datetime) -> None:
-    """Make the starting items with the loop's own commands. Their sessions live in a directory that is then removed."""
+    """Make the starting items of run 1 or 2 with the loop's own commands. Their sessions live in a directory that is
+    then removed."""
     claude = world.root / "earlier"
     folder = claude / "projects" / "earlier"
     folder.mkdir(parents=True)
     (world.state / "claude_dir").write_text(f"{claude}\n", encoding="utf-8")
-    if run.items == "both":
-        plan, fill = run.repo.earlier
-        add_item(world, folder, plan, EARLIER_SESSION, fill, now)
-        if run.dismissal:
-            seed(world, plan, "dismiss", "1", run.dismissal)
-    plan, fill = run.repo.unrelated
-    add_item(world, folder, plan, UNRELATED_SESSION, fill, now)
+    add_item(world, folder, "earlier", EARLIER_SESSION, sessions.fill_earlier_missing_target, now)
+    improve(world, "dismiss", "1", run.dismissal)
+    add_item(world, folder, "unrelated", UNRELATED_SESSION, sessions.fill_commit_style, now)
     shutil.rmtree(claude)
     (world.state / "scan.json").unlink(missing_ok=True)
+
+
+def store_issues(world: World, run: Run, now: datetime) -> None:
+    """Store the 400 issues of run E1, and check that the loop reads them and changes none."""
+    document = issues.starting_issues(run.repo.name, git(world.repo, "rev-parse", "origin/main"), now)
+    (world.state / "state.json").write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    improve(world)
+    if read_items(world.state) != document["items"]:
+        raise CaseError("the loop changed the issues when it loaded them")
 
 
 def add_item(world: World, folder: Path, plan: str, session: str, fill, now: datetime) -> None:
     transcript = sessions.Transcript(session, world.repo, "main", now - timedelta(hours=30))
     fill(transcript, world.repo, "")
     transcript.save(folder)
-    seed(world, plan, "review", session)
+    improve(world, "review", session, claude=(sys.executable, "-B", str(CASE / "stub_claude.py"), plan))
 
 
-def carry_state(world: World, previous: World) -> None:
+def carry_world(world: World, previous: World) -> None:
+    """Copy what the previous run left: the loop's state, the checkout and its origin."""
     for name in CARRIED_STATE:
         shutil.copyfile(previous.state / name, world.state / name)
+    shutil.copytree(previous.repo, world.repo)
+    shutil.copytree(previous.root / "remote.git", world.root / "remote.git")
+    git(world.repo, "remote", "set-url", "origin", str(world.root / "remote.git"))
 
 
-def previous_world(number: int, after: Path | None) -> World | None:
-    """Return the world of the run this one needs, or None when it needs none. Raise CaseError unless that run was
-    started, and unless a real one passed."""
-    needed = RUNS[number].needs
+def previous_world(number: int | str, after: Path | None) -> World | None:
+    """Return the world of the run this one needs, or None when it needs none. Raise CaseError unless that run
+    passed."""
+    needed = FIX_NEEDS if number == FIX_RUN else RUNS[number].needs
     if needed is None:
         if after is not None:
             raise CaseError(f"run {number} follows no other run; leave out --after")
         return None
     if after is None:
         raise CaseError(f"run {number} needs --after, the world of run {needed}")
-    previous = World(after.resolve())
+    previous = World(after.resolve(), RUNS[needed].repo.name)
     if previous.facts()["run"] != needed or previous.start_kind() is None:
         raise CaseError(f"{previous.root} isn't the world of a finished run {needed}")
     result = grade(previous.root)
-    if previous.start_kind() == "real" and result.outcome != PASS:
+    if result.outcome != PASS:
         raise CaseError(f"run {needed} ended as: {result.outcome}. Run {number} is only for after it passes.")
     return previous
 
 
-def transcript_folder(claude: Path, number: int) -> Path:
+def transcript_folder(claude: Path, number: int | str) -> Path:
     """Return the one folder of a run's transcript, after checking that nothing is there."""
-    if not (claude / "projects").is_dir():
-        raise CaseError(f"{claude} has no projects/ directory, so it isn't a Claude directory")
     folder = claude / "projects" / f"loop-eval-run-{number}"
     if os.path.lexists(folder):
         raise CaseError(f"{folder} exists; clean up the world that made it first")
     return folder
 
 
-def build(number: int, root: Path, claude: Path, revision: str, after: Path | None) -> World:
-    """Build the world of one run. The transcript is written last, so a build that fails leaves nothing in the Claude
-    directory."""
-    run, now = RUNS[number], datetime.now(timezone.utc).replace(microsecond=0)
-    world = World(root.resolve(), run.repo.name)
-    claude = claude.resolve()
+def build(number: int | str, root: Path, claude: Path, revision: str, after: Path | None) -> World:
+    """Build the world of one run."""
+    if number in RETIRED:
+        raise CaseError(retired_text(number))
+    now, claude = datetime.now(timezone.utc).replace(microsecond=0), claude.resolve()
+    world = World(root.resolve(), (CHECK_REPO if number == FIX_RUN else RUNS[number].repo).name)
     if world.root.is_relative_to(PLUGIN_ROOT) or world.root.is_relative_to(claude):
         raise CaseError("the world must be outside this repository and the Claude directory")
+    if not (claude / "projects").is_dir():
+        raise CaseError(f"{claude} has no projects/ directory, so it isn't a Claude directory")
     folder, previous = transcript_folder(claude, number), previous_world(number, after)
     world.root.mkdir(parents=True, mode=0o700)
     world.state.mkdir(parents=True, mode=0o700)
     world.kept.mkdir()
     (world.root / "home").mkdir()
-
     commit = export_plugin(world, revision)
+    if number == FIX_RUN:
+        build_fix_run(world, claude, commit, previous, now)
+    else:
+        build_review(world, number, claude, commit, previous, folder, now)
+    return world
+
+
+def build_review(world: World, number: int | str, claude: Path, commit: str, previous: World | None, folder: Path,
+                 now: datetime) -> None:
+    """Fill the world of a review. The transcript is written last, so a build that fails leaves nothing in the Claude
+    directory."""
+    run = RUNS[number]
     sha = build_repo(world, run, now)
     write_settings(world, now)
-    if run.items == "carried":
-        carry_state(world, previous)
-    if run.items != "none":
+    if run.items == "dismissed":
         make_items(world, run, now)
+    if run.items == "many":
+        store_issues(world, run, now)
     (world.state / "claude_dir").write_text(f"{claude}\n", encoding="utf-8")
 
     transcript = sessions.Transcript(run.session, world.repo, run.branch, now - timedelta(hours=3))
     run.fill(transcript, world.repo, sha)
-    write_facts(world, number, commit, folder / f"{run.session}.jsonl", previous)
+    write_facts(world, number, commit, claude, previous, session=run.session,
+                transcript=str(folder / f"{run.session}.jsonl"))
     folder.mkdir()
     transcript.save(folder)
-    return world
 
 
-def write_facts(world: World, number: int, commit: str, transcript: Path, previous: World | None) -> None:
+def build_fix_run(world: World, claude: Path, commit: str, previous: World, now: datetime) -> None:
+    """Fill the world of run E2 with what run E1 left, and remove run E1's transcript."""
+    carry_world(world, previous)
+    write_settings(world, now)
+    (world.state / "claude_dir").write_text(f"{claude}\n", encoding="utf-8")
+    write_facts(world, FIX_RUN, commit, claude, previous, session=None, transcript=None)
+    cleanup(previous)
+
+
+def write_facts(world: World, number: int | str, commit: str, claude: Path, previous: World | None,
+                session: str | None, transcript: str | None) -> None:
     """Record what the grader, the runner and the cleanup need to know about the world as built."""
-    state, log = world.state / "state.json", world.state / "logs" / "worker.log"
+    log = world.state / "logs" / "worker.log"
     facts = {
-        "run": number, "session": RUNS[number].session, "repo": RUNS[number].repo.name, "plugin_commit": commit,
-        "transcript": str(transcript), "needs_start": previous.start_kind() if previous else None,
-        "items_before": json.loads(state.read_text(encoding="utf-8"))["items"] if state.exists() else {},
-        "log_before": log.stat().st_size if log.exists() else 0,
+        "run": number, "session": session, "repo": world.repo_name, "plugin_commit": commit,
+        "claude_dir": str(claude), "transcript": transcript,
+        "needs_start": previous.start_kind() if previous else None, "items_before": read_items(world.state) or {},
+        "log_before": log.stat().st_size if log.exists() else 0, "checkout_before": checkout_state(world.repo),
     }
     (world.root / "world.json").write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
 
 
-def cleanup(world: World) -> Path:
-    """Remove the transcript the build put in the Claude directory, then its folder. A folder that holds anything else
-    stays, and rmdir's OSError says so."""
+def cleanup(world: World) -> str:
+    """Remove the transcript the build put in the Claude directory, then its folder, and return what to say. A folder
+    that holds anything else stays, and rmdir's OSError says so."""
+    if world.facts()["transcript"] is None:
+        return "this world has no transcript; nothing was removed"
     transcript = Path(world.facts()["transcript"])
     transcript.unlink(missing_ok=True)
     if transcript.parent.exists():
         transcript.parent.rmdir()
-    return transcript.parent
+    return f"removed {transcript.parent}"
+
+
+def run_number(text: str) -> int | str:
+    """Return the run an argument names, one of an earlier release included, so `build` can say why it is refused."""
+    number = int(text) if text.isdigit() else text
+    if number not in (*RUNS, FIX_RUN, *RETIRED):
+        raise argparse.ArgumentTypeError(f"no run {text}; the runs are {', '.join(map(str, (*RUNS, FIX_RUN)))}")
+    return number
 
 
 def parse(arguments: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     building = commands.add_parser("build")
-    building.add_argument("run", type=int, choices=sorted(RUNS))
+    building.add_argument("run", type=run_number)
     building.add_argument("world", type=Path)
     building.add_argument("--claude-dir", type=Path, required=True)
     building.add_argument("--revision", default="HEAD")
@@ -354,14 +387,15 @@ def main(arguments: list[str]) -> int:
     request = parse(arguments)
     try:
         if request.command == "cleanup":
-            print(f"removed {cleanup(World(request.world.resolve()))}")
+            print(cleanup(World(request.world.resolve())))
             return 0
         world = build(request.run, request.world, request.claude_dir, request.revision, request.after)
-    except (CaseError, OSError) as error:
+    except (CaseError, OSError, ValueError) as error:
         print(f"loop-repeats: {error}", file=sys.stderr)
         return 2
     facts = world.facts()
-    print(f"built run {request.run} in {world.root} from {facts['plugin_commit']}\ntranscript: {facts['transcript']}")
+    print(f"built run {request.run} in {world.root} from {facts['plugin_commit']}\n"
+          f"transcript: {facts['transcript']}")
     return 0
 
 

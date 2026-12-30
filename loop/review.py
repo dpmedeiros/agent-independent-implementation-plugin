@@ -1,9 +1,15 @@
-"""Apply a review run's note: turn its findings into items, and move the branches it accepted into quarantine refs.
+"""Apply a run's note: a review's note turns its findings into items, and a fix run's note changes its item and may move
+its branch into a quarantine ref.
 
-The worker stages the run's branches under refs/improvement-loop/incoming/<run id>/<repo key>/, runs the checks on the
-accepted ones outside the state lock, and calls `apply_note`, which does everything else in one hold of the state
-lock: items and quarantine refs change together, so a listing never sees a ref without its item. Every value in a
-note comes from an agent and is checked for type, length and shape before it is used.
+A review only diagnoses (K37): `apply_note` records its findings, counts repeats and keeps each finding's diagnosis (its
+cause, source, files and brief, K42 and K43), and keeps no branch. A fix run (K39) has an item: `apply_fix` keeps the
+branch its note names for that item, or records why it didn't (K40).
+
+The worker stages the run's branches under refs/improvement-loop/incoming/<run id>/<repo key>/, so that a commit a
+review made stays in the user's repo for the log to name. A fix run's branch is checked outside the state lock, and
+`apply_fix` does everything else in one hold of the state lock: its item and its quarantine ref change together, so a
+listing never sees a ref without its item. Every value in a note comes from an agent and is checked for type, length
+and shape here before it is used, and none of its text reaches a log.
 
 Everything that can fail on a hostile value is computed before the ref transaction. A note that can't be applied keeps
 no branch; the worker logs each branch that wasn't kept.
@@ -14,7 +20,7 @@ from pathlib import Path
 import re
 from typing import NamedTuple
 
-from loop import checks, common, config as loop_config, reconcile, refs, state as loop_state
+from loop import checks, common, config as loop_config, privacy, reconcile, refs, state as loop_state
 from loop.config import Repo
 
 MAX_FINDINGS = 5
@@ -22,13 +28,27 @@ CAUSE_CHARACTERS = 500
 QUESTION_CHARACTERS = 500
 SOURCE_CHARACTERS = 300
 TESTS_CHARACTERS = 500
+REASON_CHARACTERS = 300
 BRANCH_SHAPE = re.compile(r"[A-Za-z0-9._/-]{1,200}")
 NOTE_VERDICTS_WITH_ITEMS = ("note-only", "changed")
+FIX_VERDICTS = ("note-only", "changed")
 # What an agent's note may hold besides `session`, `verdict` and `findings`, and what one of its findings may hold.
 NOTE_TEXT_FIELDS = ("cause", "source", "target", "branch", "tests")
 FINDING_TEXT_FIELDS = ("target", "source", "cause", "branch", "question")
 STORED_TEXT_CHARACTERS = 4096
 NO_CAUSE = "(the review gave no cause)"
+# K42: the parts of a brief that are text, with the most characters of each, and the most transcript lines.
+BRIEF_LIMITS = {"place": 200, "evidence": 1000, "change": 1000, "ruled_out": 500, "verify": 500}
+BRIEF_LINES = 20
+# K43: the files a finding may name, the files an item keeps, and the most characters of one.
+FINDING_FILES, ITEM_FILES, FILE_CHARACTERS = 10, 20, 200
+# What a note keeps of a list or a number a finding gives, so a finding can't make the stored note large (R1-44).
+RAW_ENTRIES, RAW_NUMBER = 100, 10 ** 9
+# What `last_fix` says when a fix run's note didn't give the item a fix (K40).
+NOT_KEPT_CHANGED = "not kept: the item changed during the run"
+NOT_KEPT_REFUSED = "not kept: the branch was refused"
+FAILED_FIX = "failed"
+NO_REASON = "the run gave no reason"
 
 
 class SessionInfo(NamedTuple):
@@ -41,21 +61,34 @@ class SessionInfo(NamedTuple):
 
 
 class Finding(NamedTuple):
+    """One finding of a note, with the text the agent gave. `files` and `brief` are as the note stored them,
+    unchecked."""
+
     same_as: int | None
     target: str | None
     source: str | None
     cause: str
     branch: str | None
     question: str | None
+    files: list = []
+    brief: dict | None = None
+
+
+class Diagnosis(NamedTuple):
+    """What a finding adds to an item besides its cause and source (K42, K43), after the checks: its brief, which is
+    None when it has none that is valid, and its files."""
+
+    brief: dict | None
+    files: list[str]
 
 
 class Resolved(NamedTuple):
-    """What the rules of 6.5 decided about one finding: its repo, the item it joins and the branch it keeps."""
+    """What the rules of 6.5 decided about one finding: its repo, the item it joins and its checked diagnosis."""
 
     finding: Finding
     repo: Repo | None
     target: dict | None
-    branch: str | None
+    diagnosis: Diagnosis
 
 
 class Inspected(NamedTuple):
@@ -74,11 +107,29 @@ def stored_text(value: object) -> str | None:
     return value[:STORED_TEXT_CHARACTERS] if isinstance(value, str) else None
 
 
+def stored_files(value: object) -> list | None:
+    """Keep the first entries of a finding's `files`, each a text or None, for `checked_files` to judge."""
+    return [stored_text(entry) for entry in value[:RAW_ENTRIES]] if isinstance(value, list) else None
+
+
+def stored_brief(value: object) -> dict | None:
+    """Keep a finding's `brief` as an object whose parts are a text, or None for a part of another type, and whose
+    `lines` are the first whole numbers of a list. `checked_brief` judges it."""
+    if not isinstance(value, dict):
+        return None
+    kept = {name: stored_text(value.get(name)) for name in BRIEF_LIMITS}
+    lines = value.get("lines")
+    kept["lines"] = [number for number in lines[:RAW_ENTRIES] if loop_state.is_integer(number)
+                     and 0 < number < RAW_NUMBER] if isinstance(lines, list) else None
+    return kept
+
+
 def stored_finding(entry: dict) -> dict:
     """Keep a finding's own fields, each of a type and length the item rules can use (R1-44)."""
     kept = {name: stored_text(entry.get(name)) for name in FINDING_TEXT_FIELDS}
     same_as = entry.get("same_as")
     kept["same_as"] = same_as if loop_state.is_integer(same_as) else None
+    kept["files"], kept["brief"] = stored_files(entry.get("files")), stored_brief(entry.get("brief"))
     return {name: value for name, value in kept.items() if value is not None}
 
 
@@ -97,13 +148,19 @@ def text_field(value: object, limit: int) -> str | None:
     return value.strip()[:limit] if isinstance(value, str) and value.strip() else None
 
 
+def shown_field(value: object, limit: int, multiline: bool = True) -> str | None:
+    """`text_field` of a text as `show` prints it, so what is stored is what the user agrees to (K38)."""
+    return text_field(loop_state.shown_text(value, multiline), limit)
+
+
 def finding_from(entry: dict) -> Finding:
-    same_as = entry.get("same_as")
+    same_as, files, brief = entry.get("same_as"), entry.get("files"), entry.get("brief")
     return Finding(
         same_as if loop_state.is_integer(same_as) else None, text_field(entry.get("target"), 4096),
-        text_field(entry.get("source"), SOURCE_CHARACTERS),
-        text_field(entry.get("cause"), CAUSE_CHARACTERS) or NO_CAUSE,
+        shown_field(entry.get("source"), SOURCE_CHARACTERS, multiline=False),
+        shown_field(entry.get("cause"), CAUSE_CHARACTERS) or NO_CAUSE,
         text_field(entry.get("branch"), 200), text_field(entry.get("question"), QUESTION_CHARACTERS),
+        files if isinstance(files, list) else [], brief if isinstance(brief, dict) else None,
     )
 
 
@@ -123,6 +180,109 @@ def tests_of(note: dict) -> dict | None:
     return {"ran": None, "result": result} if result else None
 
 
+def fix_note_from(note: object, number: int) -> dict | None:
+    """Return a fix run's note as the loop uses it, or None when it is no valid note for item `number` (K39): an
+    object whose `item` is that number, as a whole number and no other type, and whose `verdict` is `note-only` or
+    `changed`. `reason` is one plain line cut to 300 characters, or None; `branch` and `tests` are text or None.
+    `findings` only says whether the note held any, since a fix note makes and joins no other item."""
+    if not isinstance(note, dict) or not loop_state.is_integer(note.get("item")) or note["item"] != number:
+        return None
+    if not isinstance(note.get("verdict"), str) or note["verdict"] not in FIX_VERDICTS:
+        return None
+    reason = note.get("reason")
+    cleaned = loop_state.sanitize(reason).strip()[:REASON_CHARACTERS].strip() if isinstance(reason, str) else ""
+    return {"verdict": note["verdict"], "branch": text_field(note.get("branch"), 200), "reason": cleaned or None,
+            "tests": text_field(note.get("tests"), TESTS_CHARACTERS), "findings": "findings" in note}
+
+
+# The diagnosis of a finding
+
+
+def checked_brief(state: Path, brief: dict | None, repo: Repo | None, session: str, base: str | None) -> dict | None:
+    """Return a finding's brief as an item keeps it (K42), or None. It needs a repo to be judged against. Each text is
+    cut to its limit, and the brief is dropped, with a line in the log that holds none of its text, when `evidence`
+    is missing or only one of `place` and `change` is given. Each text is kept as `show` prints it, and "missing" is
+    judged on that. `session`, `base` and `at` are the loop's."""
+    if brief is None or repo is None:
+        return None
+    parts = {name: shown_field(brief.get(name), limit) for name, limit in BRIEF_LIMITS.items()}
+    lines = brief.get("lines")
+    numbers = [number for number in lines if loop_state.is_integer(number) and number > 0] if isinstance(
+        lines, list) else []
+    if parts["evidence"] is None or (parts["place"] is None) != (parts["change"] is None):
+        common.log_line(state, "a finding's brief was dropped: it has no evidence, or only one of place and change")
+        return None
+    return {**parts, "lines": numbers[:BRIEF_LINES], "session": session, "base": base, "at": loop_state.now_text()}
+
+
+def file_parts(entry: str, names: set[str]) -> list[str] | None:
+    """Return the parts of a file's path in one of the forms of K43, or None when the entry has none of them."""
+    if entry.startswith("plugin:"):
+        return entry.removeprefix("plugin:").split("/") if "/" in entry else None
+    if entry.startswith(("~/", "/")):
+        return entry.removeprefix("~").removeprefix("/").split("/")
+    name, colon, path = entry.partition(":")
+    return path.split("/") if colon and name in names else None
+
+
+def is_valid_file(entry: object, names: set[str], terms: list[str]) -> bool:
+    """Tell whether a finding's file is written in one of K43's forms and holds nothing that could name more than a
+    path: no empty, `.` or `..` part, no part named `.git` in any letter case, no control character, nothing the privacy
+    scan flags."""
+    if not isinstance(entry, str) or not 0 < len(entry) <= FILE_CHARACTERS:
+        return False
+    controls = any(ord(character) < 0x20 or character == "\x7f" for character in entry)
+    if controls or loop_state.UNSAFE_CHARACTERS.search(entry):
+        return False
+    parts = file_parts(entry, names)
+    if not parts or any(part in ("", ".", "..") or part.lower() == ".git" for part in parts):
+        return False
+    return not privacy.scan(entry, terms)
+
+
+def repo_names(repo: Repo | None) -> set[str]:
+    """The names a file of a repo may be written with: its key, and its directory's name."""
+    return {repo.key, loop_config.repo_name(repo.path)} if repo else set()
+
+
+def own_source(source: str | None, repo: Repo | None) -> set[str | None]:
+    """Return what repeats an item's or a finding's `source`: the text itself, and it written as a file of the repo."""
+    return {source, *(f"{name}:{source}" for name in repo_names(repo))} if source else {source}
+
+
+def checked_files(state: Path, finding: Finding, repos: list[Repo], repo: Repo | None) -> list[str]:
+    """Return the files a finding keeps (K43): the first ten valid ones, each once, and none that repeats its `source`.
+    The log counts the entries dropped, never naming one."""
+    names = set().union(*(repo_names(each) for each in repos))
+    repeats, terms, kept = own_source(finding.source, repo), common.private_terms(), []
+    for entry in finding.files:
+        if len(kept) < FINDING_FILES and entry not in kept and entry not in repeats and is_valid_file(
+                entry, names, terms):
+            kept.append(entry)
+    dropped = len(finding.files) - len(kept)
+    if dropped:
+        common.log_line(state, f"{dropped} {'file' if dropped == 1 else 'files'} named by a finding "
+                               f"{'was' if dropped == 1 else 'were'} dropped")
+    return kept
+
+
+def diagnosis_of(state: Path, finding: Finding, repos: list[Repo], session: str, bases: dict[str, str]) -> Diagnosis:
+    """Check what a finding gives besides its cause and source, outside the state lock, since the privacy scan is part
+    of it. `bases` holds the commit each repo's clone had when the run began."""
+    repo = repo_for(finding.target, repos)
+    brief = checked_brief(state, finding.brief, repo, session, bases.get(repo.key) if repo else None)
+    return Diagnosis(brief, checked_files(state, finding, repos, repo))
+
+
+def merged_files(known: object, named: list[str], source: str | None, repo: Repo | None) -> list[str]:
+    """Return an item's files after a repeat (K43): the ones the repeat names first, then the others, each once, at
+    most 20, without the item's own source."""
+    own = own_source(source, repo)
+    both = dict.fromkeys(entry for entry in (*named, *(known if isinstance(known, list) else []))
+                         if isinstance(entry, str) and entry not in own)
+    return list(both)[:ITEM_FILES]
+
+
 # The session
 
 
@@ -139,31 +299,31 @@ def utc_date(text: object) -> str:
 
 
 def plain_branch(branch: str | None, repo: Repo) -> bool:
-    """Tell whether a finding's branch could be imported for a repo: plain ASCII, and named for the repo (R1-45)."""
+    """Tell whether a branch could be imported for a repo: plain ASCII, and named for the repo (R1-45)."""
     return bool(branch) and BRANCH_SHAPE.fullmatch(branch) is not None and branch.startswith(
         f"{common.LOOP_BRANCH_PREFIX}{repo.key}-")
 
 
-def named_branches(note: dict, repos: list[Repo]) -> dict[str, list[str]]:
-    """Return {repo key: the branches the note's findings name for that repo}, each importable and listed once."""
+def named_branches(findings: list[Finding], repos: list[Repo]) -> dict[str, list[str]]:
+    """Return {repo key: the branches the findings name for that repo}, each importable and listed once."""
     wanted: dict[str, list[str]] = {}
-    for finding in findings_of(note):
+    for finding in findings:
         repo = repo_for(finding.target, repos)
         if repo is not None and plain_branch(finding.branch, repo) and finding.branch not in wanted.get(repo.key, []):
             wanted.setdefault(repo.key, []).append(finding.branch)
     return wanted
 
 
-def stage_branches(state: Path, pairs: list[tuple[Repo, Path]], run_id: str, note: dict,
+def stage_branches(state: Path, pairs: list[tuple[Repo, Path]], run_id: str, findings: list[Finding],
                    staged: dict[str, dict[str, str]]) -> None:
-    """Fetch the branches the note names from each clone into the run's staging refs, and nothing else. The agent
+    """Fetch the branches the findings name from each clone into the run's staging refs, and nothing else. The agent
     controls every other branch, and its name, so none is fetched (R1-45). Each branch is recorded in `staged`,
     {repo key: {suffix: sha}}, the moment it is staged, so the caller knows what was staged however this ends.
 
     A clone that can't be read in time fails its repo's import (R1-60): the other repos are still imported, and then
     ImportTimedOut is raised, so the worker handles the note as one it couldn't apply.
     """
-    wanted = named_branches(note, [repo for repo, _clone in pairs])
+    wanted = named_branches(findings, [repo for repo, _clone in pairs])
     timed_out = []
     for repo, clone in pairs:
         try:
@@ -189,7 +349,7 @@ def delete_staging(repos: list[Repo], run_id: str) -> None:
         refs.delete_staging(repo.path, run_id)
 
 
-# Applying the note
+# Applying a review's note
 
 
 def repo_for(target: str | None, repos: list[Repo]) -> Repo | None:
@@ -203,16 +363,119 @@ def repo_for(target: str | None, repos: list[Repo]) -> Repo | None:
         return None
 
 
-def named_once(findings: list[Finding]) -> set[str]:
-    """Return the branches exactly one finding names."""
-    names = [finding.branch for finding in findings if finding.branch]
-    return {name for name in names if names.count(name) == 1}
+def item_named(document: dict, number: int | None) -> dict | None:
+    """Return the item `same_as` names when it exists and isn't `done`."""
+    item = loop_state.item_numbered(document, number) if number is not None else None
+    return None if item is None or item.get("state") == "done" else item
+
+
+def repo_and_item(document: dict, finding: Finding, repos: list[Repo]) -> tuple[Repo | None, dict | None]:
+    """Return the repo a finding belongs to and the item it joins, by rule 4 of 6.5: the item is in the finding's repo.
+    A finding with no `target` takes the repo of the item it names when that repo is configured (C6)."""
+    repo = repo_for(finding.target, repos)
+    item = item_named(document, finding.same_as)
+    if item is not None and finding.target is None:
+        repo = next((candidate for candidate in repos if candidate.key == item.get("repo")), None)
+    return repo, item if item is not None and repo is not None and item.get("repo") == repo.key else None
+
+
+def resolve(document: dict, findings: list[Finding], diagnoses: list[Diagnosis], repos: list[Repo]) -> list[Resolved]:
+    """Decide, for each finding, its repo and the item it joins. The caller holds the state lock, so each item is read
+    as it is then."""
+    return [Resolved(finding, *repo_and_item(document, finding, repos), diagnosis)
+            for finding, diagnosis in zip(findings, diagnoses)]
+
+
+def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session: SessionInfo) -> list[int]:
+    """Apply each finding. Return the ids of the items it created or joined, in order, each once."""
+    touched = []
+    for entry in resolved:
+        if entry.target is None:
+            touched.append(add_item(loaded.document, entry, session)["id"])
+            continue
+        join_target(entry.target, session)
+        take_diagnosis(entry.target, entry)
+        touched.append(entry.target["id"])
+    return list(dict.fromkeys(touched))
+
+
+def join_target(target: dict, session: SessionInfo) -> None:
+    """Count a repeat on the item it names (C2): the session joins when it isn't there yet, and `count` is then the
+    number of sessions. The item keeps its state, replies and change, a dismissed one too."""
+    if any(isinstance(known, dict) and known.get("id") == session.id for known in target["sessions"]):
+        return
+    before = loop_state.snapshot(target)
+    target["sessions"].append(session.entry())
+    target["count"] = len(target["sessions"])
+    loop_state.finish(target, before)
+
+
+def take_diagnosis(target: dict, entry: Resolved) -> None:
+    """Add a repeat's files to the item, newest first (K43). When the repeat has a valid brief and the item has no
+    change, the repeat's cause, source and brief replace the item's as a unit, the source too when the repeat has none,
+    and the old source joins the files (K42); otherwise the item's diagnosis stays. A session already counted still
+    does both."""
+    finding, diagnosis, before = entry.finding, entry.diagnosis, loop_state.snapshot(target)
+    old_source = target.get("source")
+    if diagnosis.brief is not None and not target.get("change"):
+        target.update(summary=finding.cause, brief=diagnosis.brief, source=finding.source)
+    first = [old_source] if old_source and old_source != target.get("source") else []
+    files = merged_files(target.get("files"), [*first, *diagnosis.files], target.get("source"), entry.repo)
+    if files != (target.get("files") or []):
+        target["files"] = files
+    loop_state.finish(target, before)
+
+
+def attach(target: dict, branch: str, found: Inspected, tests: dict | None) -> None:
+    """Give an item the branch a fix run made for it."""
+    before = loop_state.snapshot(target)
+    target["change"] = loop_state.new_change(branch, found.sha, found.date, tests)
+    loop_state.set_state(target, "waiting", "ready-to-ship")
+    if found.check is not None:
+        loop_state.apply_check(target, found.check, False)
+    loop_state.finish(target, before)
+
+
+def add_item(document: dict, entry: Resolved, session: SessionInfo) -> dict:
+    finding = entry.finding
+    question = None
+    if finding.question:
+        question = {"text": finding.question, "choices": None, "origin": "review", "answered": False}
+    return loop_state.new_item(
+        document, repo=entry.repo.key if entry.repo else None, source=finding.source, summary=finding.cause,
+        sessions=[session.entry()], question=question, files=entry.diagnosis.files, brief=entry.diagnosis.brief)
+
+
+def apply_note(state_dir: Path, note: dict, session: SessionInfo, bases: dict[str, str]) -> list[int]:
+    """Apply a review's note by the rules of the design's 6.5. Return the ids of the items it created or joined. A
+    review keeps no branch (K37). `bases` holds the commit each repo's clone had when the run began.
+
+    Outside the state lock each finding's brief and files are checked. Inside one hold of it, state is loaded and
+    reconciled, each finding is resolved, and the items follow. Raises when it can't: the worker has recorded the note
+    by then, as `unapplied`.
+    """
+    findings = findings_of(note)
+    settings = loop_config.load(state_dir)
+    repos = loop_config.repos(loop_config.with_defaults(settings or {}))
+    diagnoses = [diagnosis_of(state_dir, finding, repos, session.id, bases) for finding in findings]
+    with loop_state.transaction(state_dir) as loaded:
+        published_readable = reconcile.apply(loaded)
+        if not findings:
+            return []
+        if not published_readable:
+            raise loop_state.StateFileError(f"{state_dir / 'published.json'} does not parse; fix or move it away")
+        resolved = resolve(loaded.document, findings, diagnoses, loop_config.repos(loaded.settings))
+        return apply_resolved(loaded, resolved, session)
+
+
+# Applying a fix run's note
 
 
 def candidate_branches(findings: list[Finding], repos: list[Repo], staged: dict[str, dict[str, str]]) -> dict:
     """Return {(repo key, branch): sha} for the branches that pass every rule that needs no state: named by one
     finding whose target is the repo, `auto-improve/<repo key>-` named, staged by this run, and ahead of the base."""
-    unique = named_once(findings)
+    names = [finding.branch for finding in findings if finding.branch]
+    unique = {name for name in names if names.count(name) == 1}
     found = {}
     for finding in findings:
         repo = repo_for(finding.target, repos)
@@ -236,43 +499,9 @@ def inspect_candidates(candidates: dict, repos: list[Repo]) -> dict[tuple[str, s
     return inspected
 
 
-def item_named(document: dict, number: int | None) -> dict | None:
-    """Return the item `same_as` names when it exists and isn't `done`."""
-    item = loop_state.item_numbered(document, number) if number is not None else None
-    return None if item is None or item.get("state") == "done" else item
-
-
-def repo_and_item(document: dict, finding: Finding, repos: list[Repo]) -> tuple[Repo | None, dict | None]:
-    """Return the repo a finding belongs to and the item it joins, by rule 4 of 6.5: the item is in the finding's repo.
-    A finding with no `target` takes the repo of the item it names when that repo is configured (C6)."""
-    repo = repo_for(finding.target, repos)
-    item = item_named(document, finding.same_as)
-    if item is not None and finding.target is None:
-        repo = next((candidate for candidate in repos if candidate.key == item.get("repo")), None)
-    return repo, item if item is not None and repo is not None and item.get("repo") == repo.key else None
-
-
-def resolve(document: dict, findings: list[Finding], repos: list[Repo], accepted: set[tuple[str, str]],
-            session_id: str) -> list[Resolved]:
-    """Decide, for each finding, its repo, the item it joins and the branch it keeps: an accepted one that a dismissed
-    item doesn't hold, for an item a fix is due for, which no earlier finding of the note gave a branch (C3). The
-    caller holds the state lock, so each item is read as it is then."""
-    resolved = []
-    given = set()
-    for finding in findings:
-        repo, target = repo_and_item(document, finding, repos)
-        branch = None
-        if (target is not None and target["id"] not in given and (repo.key, finding.branch) in accepted
-                and loop_state.fix_due(target, session_id) and not held_by_dismissed(document, repo, finding.branch)):
-            branch = finding.branch
-            given.add(target["id"])
-        resolved.append(Resolved(finding, repo, target, branch))
-    return resolved
-
-
 def held_by_dismissed(document: dict, repo: Repo, branch: str) -> bool:
     """Tell whether a dismissed item holds the branch name. Such a name isn't imported again, by the rule that a
-    published one follows (R1-53): the finding is recorded without the branch."""
+    published one follows (R1-53): the fix is recorded without the branch."""
     return any(item["state"] == "dismissed" for item in loop_state.holders_of(document, repo.key, branch))
 
 
@@ -290,18 +519,6 @@ def accepted_branches(repos: list[Repo], candidates: dict, entries: dict) -> set
             and branch not in published[key]}
 
 
-def ref_commands(resolved: list[Resolved], candidates: dict) -> dict[str, tuple[Repo, list[str]]]:
-    """Return, per repo key, the `update-ref --stdin` commands that create each kept branch's quarantine ref. A branch
-    is named by one finding only, so no command repeats."""
-    commands: dict[str, tuple[Repo, list[str]]] = {}
-    for entry in resolved:
-        if entry.branch:
-            lines = commands.setdefault(entry.repo.key, (entry.repo, []))[1]
-            lines.append(f"create {common.quarantine_ref(entry.repo.path, entry.branch)} "
-                         f"{candidates[(entry.repo.key, entry.branch)]}")
-    return commands
-
-
 def run_transactions(state: Path, commands: dict[str, tuple[Repo, list[str]]]) -> set[str]:
     """Run each repo's ref transaction. Return the keys of the repos where it succeeded; a failure is logged."""
     done = set()
@@ -309,80 +526,84 @@ def run_transactions(state: Path, commands: dict[str, tuple[Repo, list[str]]]) -
         if refs.update_refs(repo.path, lines):
             done.add(key)
         else:
-            common.log_line(state, f"git refused the ref changes for {key}; its findings are recorded without changes")
+            common.log_line(state, f"git refused the ref changes for {key}; the fix is recorded without a change")
     return done
 
 
-def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session: SessionInfo,
-                   inspected: dict[tuple[str, str], Inspected], tests: dict | None, imported: set[str]) -> list[int]:
-    """Apply each finding. Return the ids of the items it created or joined, in order, each once."""
-    touched = []
-    for entry in resolved:
-        if entry.target is None:
-            touched.append(add_item(loaded.document, entry, session)["id"])
-            continue
-        join_target(entry.target, session)
-        if entry.branch and entry.repo.key in imported:
-            attach(entry.target, entry.branch, inspected[(entry.repo.key, entry.branch)], tests)
-        touched.append(entry.target["id"])
-    return list(dict.fromkeys(touched))
+def fix_finding(repo: Repo, note: dict) -> Finding:
+    """Return the one finding a fix run's note stands for: its branch, for the repo of its item."""
+    return Finding(None, str(repo.path), None, NO_CAUSE, note["branch"], None)
 
 
-def join_target(target: dict, session: SessionInfo) -> None:
-    """Count a repeat on the item it names (C2): the session joins when it isn't there yet, and `count` is then the
-    number of sessions. The item keeps its state, replies and change, a dismissed one too."""
-    if any(isinstance(known, dict) and known.get("id") == session.id for known in target["sessions"]):
-        return
-    before = loop_state.snapshot(target)
-    target["sessions"].append(session.entry())
-    target["count"] = len(target["sessions"])
-    loop_state.finish(target, before)
+def fix_note_result(note: dict) -> str:
+    """Return what `last_fix` says of a note that made no change (K40)."""
+    return f"not prepared: {note['reason'] or NO_REASON}"
 
 
-def attach(target: dict, branch: str, found: Inspected, tests: dict | None) -> None:
-    """Give an item a fix is due for the branch a finding named."""
-    before = loop_state.snapshot(target)
-    target["change"] = loop_state.new_change(branch, found.sha, found.date, tests)
-    loop_state.set_state(target, "waiting", "ready-to-ship")
-    if found.check is not None:
-        loop_state.apply_check(target, found.check, False)
-    loop_state.finish(target, before)
+def record_fix(item: dict, result: str) -> str:
+    """Give the item `last_fix` and return the result."""
+    before = loop_state.snapshot(item)
+    item["last_fix"] = {"at": loop_state.now_text(), "result": result}
+    loop_state.finish(item, before)
+    return result
 
 
-def add_item(document: dict, entry: Resolved, session: SessionInfo) -> dict:
-    finding = entry.finding
-    question = None
-    if finding.question:
-        question = {"text": finding.question, "choices": None, "origin": "review", "answered": False}
-    return loop_state.new_item(
-        document, repo=entry.repo.key if entry.repo else None, source=finding.source, summary=finding.cause,
-        sessions=[session.entry()], question=question)
+def record_failed_fix(state_dir: Path, number: int, may_hold_change: bool) -> bool:
+    """Record that a fix run for an item failed (K40): the run left no valid note, ran out of time or was killed, or
+    its note couldn't be applied, or it was stopped. Return True, and record nothing, when the item already holds the
+    run's fix: `may_hold_change` says the item was `open` with no change when the run started, and the run lock keeps
+    every other writer of a change away, so a change now is the run's. That hold writes nothing, since a state that
+    couldn't be written is why the run may have ended here."""
+    with loop_state.transaction(state_dir) as loaded:
+        item = loop_state.item_numbered(loaded.document, number)
+        if may_hold_change and item is not None and item.get("change"):
+            loaded.defer_save = True
+            return True
+        reconcile.apply(loaded)
+        item = loop_state.item_numbered(loaded.document, number)
+        if item is not None:
+            record_fix(item, FAILED_FIX)
+        return False
 
 
-def apply_note(state_dir: Path, note: dict, session: SessionInfo, staged: dict[str, dict[str, str]]) -> list[int]:
-    """Apply a note by the rules of the design's 6.5. Return the ids of the items it created or joined.
+def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict[str, dict[str, str]]) -> str | None:
+    """Apply a fix run's note (see `fix_note_from`) to its item `number`, which is in `repo`, and nothing else (K40).
+    Return None when the fix is kept, and otherwise the result `last_fix` now holds.
 
-    Outside the state lock the candidate branches are checked and dated. Inside one hold of it, state is loaded and
-    reconciled, each finding is resolved, the refs change in one transaction per repo, and the items follow. Raises
-    when it can't: the worker has recorded the note by then, as `unapplied`, and keeps no branch.
+    A `changed` note keeps the branch it names under 6.5's rule 5, as for a review that once did: the item is still
+    `open` with no change, the branch was staged by this run, is named for the repo, has commits ahead of the default
+    branch, has no quarantine ref and no published name, and no dismissed item holds its name. The ref and the item
+    change in one hold of the state lock. Raises when it can't: the worker records the run as `failed`.
     """
-    findings = findings_of(note)
+    changed = note["verdict"] == "changed"
     settings = loop_config.load(state_dir)
     repos = loop_config.repos(loop_config.with_defaults(settings or {}))
-    candidates = candidate_branches(findings, repos, staged)
+    candidates = candidate_branches([fix_finding(repo, note)], repos, staged) if changed else {}
     inspected = inspect_candidates(candidates, repos)
-    tests = tests_of(note)
     with loop_state.transaction(state_dir) as loaded:
         published_readable = reconcile.apply(loaded)
-        if not findings:
-            return []
+        item = loop_state.item_numbered(loaded.document, number)
+        if item is None:
+            return NOT_KEPT_CHANGED
+        if not changed:
+            return record_fix(item, fix_note_result(note))
         if not published_readable:
             raise loop_state.StateFileError(f"{state_dir / 'published.json'} does not parse; fix or move it away")
-        repos = loop_config.repos(loaded.settings)
-        accepted = accepted_branches(repos, candidates, common.published_state(state_dir) or {})
-        resolved = resolve(loaded.document, findings, repos, accepted, session.id)
-        imported = run_transactions(state_dir, ref_commands(resolved, candidates))
-        return apply_resolved(loaded, resolved, session, inspected, tests, imported)
+        if item.get("state") != "open" or item.get("change") or item.get("repo") != repo.key:
+            return record_fix(item, NOT_KEPT_CHANGED)
+        branch = note["branch"]
+        accepted = accepted_branches(loop_config.repos(loaded.settings), candidates,
+                                     common.published_state(state_dir) or {})
+        if (repo.key, branch) not in accepted or held_by_dismissed(loaded.document, repo, branch):
+            named = branch if BRANCH_SHAPE.fullmatch(branch or "") else "(not a plain branch name)"
+            common.log_line(state_dir, f"the branch of the fix for #{number} was refused: {named}")
+            return record_fix(item, NOT_KEPT_REFUSED)
+        commands = {repo.key: (repo, [f"create {common.quarantine_ref(repo.path, branch)} "
+                                      f"{candidates[(repo.key, branch)]}"])}
+        if repo.key not in run_transactions(state_dir, commands):
+            return record_fix(item, NOT_KEPT_REFUSED)
+        attach(item, branch, inspected[(repo.key, branch)], tests_of(note))
+        return None
 
 
 def unkept_branches(repos: list[Repo], staged: dict[str, dict[str, str]]) -> list[tuple[str, str, str]]:
