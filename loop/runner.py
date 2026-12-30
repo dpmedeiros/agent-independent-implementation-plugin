@@ -302,7 +302,8 @@ def input_notes(workspace: worker.Workspace, data: dict) -> tuple:
     """Return what `review` says about the repos and the input of this review, as `note:` texts."""
     lines = list(workspace.problems)
     if data["left_out"]["commits"]:
-        lines.append(f"{plural(data['left_out']['commits'], 'commit')} were left out of the review's input")
+        count = data["left_out"]["commits"]
+        lines.append(f"{plural(count, 'commit')} {'was' if count == 1 else 'were'} left out of the review's input")
     return tuple(lines)
 
 

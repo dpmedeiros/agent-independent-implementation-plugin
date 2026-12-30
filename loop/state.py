@@ -117,6 +117,13 @@ def sanitize(text: object, multiline: bool = False) -> str:
     return cleaned if multiline else WHITESPACE_RUNS.sub(" ", cleaned)
 
 
+def shown_text(value: object, multiline: bool = True) -> str:
+    """Return a text as `sanitize` prints it, or "" when the value isn't text. A text a user approves is kept, and
+    judged for being there (after `strip`), in this form, so a run is given no more than `show` prints (K38). Not for
+    names that must stay as they are, like a branch."""
+    return sanitize(value, multiline) if isinstance(value, str) else ""
+
+
 def visible(text: object) -> str:
     """Return a multiline text with each character `sanitize` would remove written as a form a terminal shows: a
     control as caret notation (a carriage return as ^M, escape as ^[, delete as ^?) and any other as <U+XXXX>. A diff

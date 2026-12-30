@@ -148,12 +148,17 @@ def text_field(value: object, limit: int) -> str | None:
     return value.strip()[:limit] if isinstance(value, str) and value.strip() else None
 
 
+def shown_field(value: object, limit: int, multiline: bool = True) -> str | None:
+    """`text_field` of a text as `show` prints it, so what is stored is what the user agrees to (K38)."""
+    return text_field(loop_state.shown_text(value, multiline), limit)
+
+
 def finding_from(entry: dict) -> Finding:
     same_as, files, brief = entry.get("same_as"), entry.get("files"), entry.get("brief")
     return Finding(
         same_as if loop_state.is_integer(same_as) else None, text_field(entry.get("target"), 4096),
-        text_field(entry.get("source"), SOURCE_CHARACTERS),
-        text_field(entry.get("cause"), CAUSE_CHARACTERS) or NO_CAUSE,
+        shown_field(entry.get("source"), SOURCE_CHARACTERS, multiline=False),
+        shown_field(entry.get("cause"), CAUSE_CHARACTERS) or NO_CAUSE,
         text_field(entry.get("branch"), 200), text_field(entry.get("question"), QUESTION_CHARACTERS),
         files if isinstance(files, list) else [], brief if isinstance(brief, dict) else None,
     )
@@ -196,10 +201,11 @@ def fix_note_from(note: object, number: int) -> dict | None:
 def checked_brief(state: Path, brief: dict | None, repo: Repo | None, session: str, base: str | None) -> dict | None:
     """Return a finding's brief as an item keeps it (K42), or None. It needs a repo to be judged against. Each text is
     cut to its limit, and the brief is dropped, with a line in the log that holds none of its text, when `evidence`
-    is missing or only one of `place` and `change` is given. `session`, `base` and `at` are the loop's."""
+    is missing or only one of `place` and `change` is given. Each text is kept as `show` prints it, and "missing" is
+    judged on that. `session`, `base` and `at` are the loop's."""
     if brief is None or repo is None:
         return None
-    parts = {name: text_field(brief.get(name), limit) for name, limit in BRIEF_LIMITS.items()}
+    parts = {name: shown_field(brief.get(name), limit) for name, limit in BRIEF_LIMITS.items()}
     lines = brief.get("lines")
     numbers = [number for number in lines if loop_state.is_integer(number) and number > 0] if isinstance(
         lines, list) else []
@@ -406,12 +412,13 @@ def join_target(target: dict, session: SessionInfo) -> None:
 
 def take_diagnosis(target: dict, entry: Resolved) -> None:
     """Add a repeat's files to the item, newest first (K43). When the repeat has a valid brief and the item has no
-    change, the repeat's cause, source and brief replace the item's as a unit and the old source joins the files
-    (K42); otherwise the item's diagnosis stays. A session already counted still does both."""
+    change, the repeat's cause, source and brief replace the item's as a unit, the source too when the repeat has none,
+    and the old source joins the files (K42); otherwise the item's diagnosis stays. A session already counted still
+    does both."""
     finding, diagnosis, before = entry.finding, entry.diagnosis, loop_state.snapshot(target)
     old_source = target.get("source")
     if diagnosis.brief is not None and not target.get("change"):
-        target.update(summary=finding.cause, brief=diagnosis.brief, source=finding.source or old_source)
+        target.update(summary=finding.cause, brief=diagnosis.brief, source=finding.source)
     first = [old_source] if old_source and old_source != target.get("source") else []
     files = merged_files(target.get("files"), [*first, *diagnosis.files], target.get("source"), entry.repo)
     if files != (target.get("files") or []):
@@ -541,14 +548,22 @@ def record_fix(item: dict, result: str) -> str:
     return result
 
 
-def record_failed_fix(state_dir: Path, number: int) -> None:
+def record_failed_fix(state_dir: Path, number: int, may_hold_change: bool) -> bool:
     """Record that a fix run for an item failed (K40): the run left no valid note, ran out of time or was killed, or
-    its note couldn't be applied."""
+    its note couldn't be applied, or it was stopped. Return True, and record nothing, when the item already holds the
+    run's fix: `may_hold_change` says the item was `open` with no change when the run started, and the run lock keeps
+    every other writer of a change away, so a change now is the run's. That hold writes nothing, since a state that
+    couldn't be written is why the run may have ended here."""
     with loop_state.transaction(state_dir) as loaded:
+        item = loop_state.item_numbered(loaded.document, number)
+        if may_hold_change and item is not None and item.get("change"):
+            loaded.defer_save = True
+            return True
         reconcile.apply(loaded)
         item = loop_state.item_numbered(loaded.document, number)
         if item is not None:
             record_fix(item, FAILED_FIX)
+        return False
 
 
 def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict[str, dict[str, str]]) -> str | None:

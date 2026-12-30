@@ -2216,7 +2216,7 @@ class BriefTests(ReviewTestCase):
         self.assertEqual(lines, issues.text.removesuffix("\n").split("\n"))
         self.assertEqual([line.split("\t")[0] for line in lines], [ISSUES_HEADER, "#2", "#1"])
         self.assertEqual([len(line.split("\t")) for line in lines[1:]], [6, 6])
-        self.assertEqual(lines[2].split("\t")[5], "?Words")
+        self.assertEqual(lines[2].split("\t")[5], "Words")
         self.assertEqual(set(issues.records), {1, 2})
         record = issues.records[1]
         self.assertEqual(record.splitlines(), record.removesuffix("\n").split("\n"))

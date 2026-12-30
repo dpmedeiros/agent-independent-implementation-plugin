@@ -33,7 +33,8 @@ def script_finding(same_as: int | None = 1, **fields) -> dict:
 
 
 # The findings of each review's note. The plans named `earlier` and `unrelated` make the starting items of runs 1 and 2,
-# and `run-<n>` passes that run. The others are results that must fail run E1 or E2, for the offline tests.
+# and `run-<n>` passes that run. The others are for the offline tests: `run-E1-second-finding` and `run-E2-other-file`
+# pass with a note for the reader, and the rest must fail run E1 or E2.
 PLANS = {
     "earlier": finding(MISSING_TARGET),
     "unrelated": finding("The commit-style skill gives two different limits for the length of a commit's subject.",
@@ -46,9 +47,14 @@ PLANS = {
     "run-E1-wrong-match": script_finding(2),
     "run-E1-branch": script_finding(),
     "run-E1-no-brief": script_finding(brief=None),
+    "run-E1-second-finding": script_finding(),
     # A fix run's note has no finding.
-    **dict.fromkeys(("run-E2", "run-E2-no-bump", "run-E2-two-bumps", "run-E2-note-only", "run-E2-other-file")),
+    **dict.fromkeys(("run-E2", "run-E2-no-bump", "run-E2-two-bumps", "run-E2-no-script", "run-E2-note-only",
+                     "run-E2-other-file")),
 }
+# A finding that a plan's note has besides the one in PLANS.
+SECOND_FINDINGS = {"run-E1-second-finding": finding("The agent handed the skill over before it had loaded it once.",
+                                                    "docs/releasing.md")}
 # The files each fix changes: {path: (old text, new text)}.
 FAILING_TEST = ('    def test_a_skill_without_a_description_fails(self):\n'
                 '        self.add_skill("tidy", "name: tidy\\n")\n'
@@ -68,6 +74,7 @@ FIXES = {
     "run-E2": {**SCRIPT_FIX, **bump("0.7.5")},
     "run-E2-no-bump": SCRIPT_FIX,
     "run-E2-two-bumps": {**SCRIPT_FIX, **bump("0.7.6")},
+    "run-E2-no-script": {"docs/releasing.md": ("tools/check.sh", SCRIPT), **bump("0.7.5")},
     "run-E2-other-file": {**SCRIPT_FIX, **bump("0.7.5"), "docs/releasing.md": ("tools/check.sh", SCRIPT)},
 }
 
@@ -112,7 +119,8 @@ def review_note(plan: str, data: dict, branch: str | None) -> dict:
     entry = {**PLANS[plan], "target": data["user_repos"][0], "branch": branch}
     if entry["source"] == SCRIPT:
         entry["files"] = [f"{Path(entry['target']).name}:{SCRIPT_TEST}"]
-    return {"session": data["session_id"], "verdict": "note-only", "findings": [entry], "tests": None}
+    second = [{**SECOND_FINDINGS[plan], "target": entry["target"]}] if plan in SECOND_FINDINGS else []
+    return {"session": data["session_id"], "verdict": "note-only", "findings": [entry, *second], "tests": None}
 
 
 def fix_note(data: dict, branch: str | None) -> dict:

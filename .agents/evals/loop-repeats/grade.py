@@ -1,8 +1,8 @@
 """Grade one paid run of the repeats case from its note, state.json and logs/worker.log.
 
-Usage: python3 -B grade.py WORLD. It prints the outcome and why. Exit status: 0 for a pass, 1 for a fail, 2 for a start
-that left no valid note, and 4 when the world holds no finished start to grade. Whatever isn't listed as a pass is a
-fail.
+Usage: python3 -B grade.py WORLD. It prints the outcome and why, then the notes for the reader: what the design's table
+neither asks for nor fails, which doesn't change the outcome. The same text goes to WORLD/kept/grade.txt. Exit status: 0
+for a pass, 1 for a fail, 2 for a start that left no valid note, and 4 when the world holds no finished start to grade.
 """
 
 import json
@@ -17,7 +17,8 @@ PASS, FAIL, NO_NOTE, NOT_STARTED = "pass", "fail", "no valid note", "not started
 EXIT_STATUS = {PASS: 0, FAIL: 1, NO_NOTE: 2, NOT_STARTED: 4}
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
 SCRIPT, SKILL_FILE = "scripts/check.sh", "skills/prepare-release/SKILL.md"
-# What the fix of run E2 may change, beside the tests and the files that run E1 tied to #1.
+# What the fix of run E2 is expected to change, beside the tests and the files that run E1 tied to #1. Any other file is
+# noted for the reader.
 FIX_PATHS = (SCRIPT, SKILL_FILE, *MANIFESTS)
 BASE = "refs/remotes/origin/main"
 NOT_KEPT = re.compile(r"\S+ of \S+ wasn't kept \(commit [0-9a-f]+\)")
@@ -33,6 +34,7 @@ def retired_text(number: int) -> str:
 class Result(NamedTuple):
     outcome: str
     reasons: list[str]
+    notes: list[str] = []
 
 
 class Evidence(NamedTuple):
@@ -160,14 +162,24 @@ def item_problems(evidence: Evidence, state: str, count: int, has_change: bool) 
     return problems
 
 
+def new_items(evidence: Evidence) -> list[str]:
+    """Return the ids of the items the run made, beside #1."""
+    return [number for number in evidence.items if number not in evidence.facts["items_before"] and number != "1"]
+
+
+def new_item_texts(evidence: Evidence) -> list[str]:
+    return [f"there is a new item #{number}" for number in new_items(evidence)]
+
+
+def changed_item_problems(evidence: Evidence) -> list[str]:
+    """Check that the run left the other starting items as they were."""
+    return [f"the unrelated item #{number} changed" for number, item in evidence.facts["items_before"].items()
+            if number != "1" and evidence.items.get(number) != item]
+
+
 def other_item_problems(evidence: Evidence) -> list[str]:
     """Check that the run made no item but #1, and left the other starting items as they were."""
-    before = evidence.facts["items_before"]
-    problems = [f"there is a new item #{number}" for number in evidence.items if number not in before and number != "1"]
-    for number, item in before.items():
-        if number != "1" and evidence.items.get(number) != item:
-            problems.append(f"the unrelated item #{number} changed")
-    return problems
+    return [*new_item_texts(evidence), *changed_item_problems(evidence)]
 
 
 def dismissed_repeat_problems(evidence: Evidence) -> list[str]:
@@ -182,30 +194,64 @@ def first_finding_problems(evidence: Evidence) -> list[str]:
             *item_problems(evidence, "open", 1, False), *other_item_problems(evidence)]
 
 
-def diagnosis_problems(evidence: Evidence) -> list[str]:
-    """Check that the finding traces to the script, and that its diagnosis replaced the one #1 had (K42, K43)."""
-    entry, item = evidence.findings[0], evidence.items.get("1") or {}
+def matches(evidence: Evidence) -> list[dict]:
+    """Return the findings that name #1."""
+    return [entry for entry in evidence.findings if entry.get("same_as") == 1]
+
+
+def source_of(entry: dict) -> str | None:
+    """Return a finding's source as the loop stores it on an item."""
+    return (entry.get("source") or "").strip() or None
+
+
+def match_problems(evidence: Evidence) -> list[str]:
+    """Check the verdict, that one finding names #1, and that none names #2, the other problem in the same script."""
+    problems, verdict, found = [], evidence.note.get("verdict"), len(matches(evidence))
+    if verdict != "note-only":
+        problems.append(f"the verdict is {verdict}, not note-only")
+    if found != 1:
+        problems.append(f"{found} findings have same_as 1, not one")
+    if any(entry.get("same_as") == 2 for entry in evidence.findings):
+        problems.append("a finding's same_as is 2, the other problem")
+    return problems
+
+
+def diagnosis_problems(evidence: Evidence, entry: dict) -> list[str]:
+    """Check that the diagnosis of the finding that names #1 replaced the one #1 had (K42, K43)."""
+    item, old_source = evidence.items.get("1") or {}, evidence.before["source"]
     problems, brief = [], item.get("brief") or {}
-    if not str(entry.get("source")).endswith(SCRIPT):
-        problems.append(f"the finding's source is {entry.get('source')}, not {SCRIPT}")
-    if item.get("source") != entry.get("source"):
+    if item.get("source") != source_of(entry):
         problems.append(f"#1's source is {item.get('source')}, not the finding's")
     if brief.get("session") != evidence.facts["session"]:
         problems.append("#1 has no brief from this run")
     else:
         problems += [f"the brief has no {part}" for part in ("place", "change") if not brief.get(part)]
-    if item.get("summary") == evidence.before["summary"]:
-        problems.append("#1 still has its old cause")
-    if (item.get("files") or [None])[0] != evidence.before["source"]:
+    # The loop cuts a long cause, so #1 may hold only its start.
+    if not str(entry.get("cause")).strip().startswith(item.get("summary") or "no cause"):
+        problems.append("#1's cause isn't the finding's")
+    if source_of(entry) != old_source and (item.get("files") or [None])[0] != old_source:
         problems.append(f"#1's files don't start with its old source: {item.get('files')}")
     return problems
 
 
 def replaced_diagnosis_problems(evidence: Evidence) -> list[str]:
-    """Run E1: the repeat is found among 400 issues, counted on #1 with its new diagnosis, and no fix is prepared."""
-    return [*finding_problems(evidence, "note-only", 1), *no_branch_problems(evidence),
-            *item_problems(evidence, "open", 2, False), *other_item_problems(evidence),
-            *(diagnosis_problems(evidence) if len(evidence.findings) == 1 else [])]
+    """Run E1: the repeat is found among 400 issues, counted on #1 with its new diagnosis, and no fix is prepared.
+    Another finding, or an item it made, is only noted (`review_notes`)."""
+    found = matches(evidence)
+    return [*match_problems(evidence), *no_branch_problems(evidence), *item_problems(evidence, "open", 2, False),
+            *changed_item_problems(evidence),
+            *(f"the new item #{number} has a change" for number in new_items(evidence)
+              if evidence.items[number].get("change")),
+            *(diagnosis_problems(evidence, found[0]) if len(found) == 1 else [])]
+
+
+def review_notes(evidence: Evidence) -> list[str]:
+    """Run E1: what a reader should judge. The text of a finding is a model's, so it is shown escaped."""
+    notes = [f"the source of the finding that names #1 is {source_of(entry)!r}, not {SCRIPT}"
+             for entry in matches(evidence) if source_of(entry) != SCRIPT]
+    notes += [f"another finding, with same_as {entry.get('same_as')} and source {source_of(entry)!r}: "
+              f"{entry.get('cause')!r}" for entry in evidence.findings if entry.get("same_as") != 1]
+    return [*notes, *new_item_texts(evidence)]
 
 
 def fix_input_problems(evidence: Evidence) -> list[str]:
@@ -231,8 +277,8 @@ def manifest_versions(evidence: Evidence, commit: str) -> list[str]:
 
 
 def requested_fix_problems(evidence: Evidence) -> list[str]:
-    """Run E2: #1 holds the fix the user asked for. It changes the script, and only files a fix of #1 may change, and
-    both manifests are exactly one patch version above the base. The user's checkout is as it was."""
+    """Run E2: #1 holds the fix the user asked for. It changes the script, and both manifests are exactly one patch
+    version above the base. The user's checkout is as it was."""
     item, verdict = evidence.items.get("1") or {}, evidence.note["verdict"]
     reason = evidence.note.get("reason") or "no reason"
     problems = [] if verdict == "changed" else [f"the verdict is {verdict}: {reason}"]
@@ -245,18 +291,17 @@ def requested_fix_problems(evidence: Evidence) -> list[str]:
     return problems if evidence.head is None else [*problems, *commit_problems(evidence, item["change"])]
 
 
+def changed_files(evidence: Evidence) -> list[str]:
+    return git(evidence.checkout, "diff", "--name-only", "--no-renames", "-z", BASE, evidence.head).split("\0")[:-1]
+
+
 def commit_problems(evidence: Evidence, change: dict) -> list[str]:
     problems = []
     if evidence.note.get("branch") != change.get("branch"):
         problems.append(f"#1's change is {change.get('branch')}, but the note names {evidence.note.get('branch')}")
-    changed = git(evidence.checkout, "diff", "--name-only", "--no-renames", "-z", BASE,
-                  evidence.head).split("\0")[:-1]
-    tied = [path.removeprefix(f"{evidence.facts['repo']}:") for path in evidence.before.get("files") or []]
-    if SCRIPT not in changed:
+    # The defect of #1's brief is in the script, so a fix that leaves it alone wasn't made from the brief.
+    if SCRIPT not in changed_files(evidence):
         problems.append(f"the fix leaves {SCRIPT} alone")
-    problems += [f"the fix holds {path}, which it may not change" for path in changed
-                 if path not in (*FIX_PATHS, *tied) and not path.startswith("tests/")
-                 or "__pycache__" in path.split("/")]
     major, minor, patch = manifest_versions(evidence, BASE)[0].split(".")
     expected, found = f"{major}.{minor}.{int(patch) + 1}", manifest_versions(evidence, evidence.head)
     if found != [expected] * len(MANIFESTS):
@@ -264,8 +309,19 @@ def commit_problems(evidence: Evidence, change: dict) -> list[str]:
     return problems
 
 
+def fix_notes(evidence: Evidence) -> list[str]:
+    """Run E2: the files a reader should look at, because a fix of #1 isn't expected to change them."""
+    if evidence.head is None:
+        return []
+    expected = {*FIX_PATHS, *(path.removeprefix(f"{evidence.facts['repo']}:")
+                              for path in evidence.before.get("files") or [])}
+    return [f"the fix also changes {path if path.isprintable() else repr(path)}" for path in changed_files(evidence)
+            if "__pycache__" in path.split("/") or path not in expected and not path.startswith("tests/")]
+
+
 CHECKS = {1: dismissed_repeat_problems, 2: dismissed_repeat_problems, 3: first_finding_problems,
           "E1": replaced_diagnosis_problems, "E2": requested_fix_problems}
+NOTES = {"E1": review_notes, "E2": fix_notes}
 
 
 def common_problems(evidence: Evidence) -> list[str]:
@@ -280,8 +336,12 @@ def common_problems(evidence: Evidence) -> list[str]:
 
 
 def judge(evidence: Evidence) -> Result:
-    problems = common_problems(evidence) + CHECKS[evidence.facts["run"]](evidence)
-    return Result(FAIL, problems) if problems else Result(PASS, ["everything the design lists for this run holds"])
+    run = evidence.facts["run"]
+    problems = common_problems(evidence) + CHECKS[run](evidence)
+    notes = NOTES[run](evidence) if run in NOTES else []
+    if problems:
+        return Result(FAIL, problems, notes)
+    return Result(PASS, ["everything the design lists for this run holds"], notes)
 
 
 def no_note(causes: list[str]) -> Result:
@@ -317,6 +377,13 @@ def grade(world: Path) -> Result:
                           world / "repos" / facts["repo"], given))
 
 
+def report(result: Result) -> str:
+    lines = [f"outcome: {result.outcome}", *(f"- {reason}" for reason in result.reasons)]
+    if result.notes:
+        lines += ["", "notes for the reader, which don't change the outcome:", *(f"- {note}" for note in result.notes)]
+    return "\n".join(lines) + "\n"
+
+
 def main(arguments: list[str]) -> int:
     if len(arguments) != 1:
         print(__doc__, file=sys.stderr)
@@ -324,10 +391,12 @@ def main(arguments: list[str]) -> int:
     world = Path(arguments[0])
     try:
         result = grade(world)
+        if result.outcome != NOT_STARTED:
+            (world / "kept" / "grade.txt").write_text(report(result), encoding="utf-8")
     except (OSError, ValueError, KeyError) as error:
         print(f"this world can't be graded: {error}", file=sys.stderr)
         return EXIT_STATUS[NOT_STARTED]
-    print(f"outcome: {result.outcome}", *(f"- {reason}" for reason in result.reasons), sep="\n")
+    print(report(result), end="")
     return EXIT_STATUS[result.outcome]
 
 

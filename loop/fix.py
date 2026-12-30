@@ -15,6 +15,7 @@ reaches a log.
 import json
 import secrets
 import shutil
+import signal
 import sys
 from pathlib import Path
 
@@ -43,8 +44,7 @@ def refusal_of(item: dict, repos: list[loop_config.Repo]) -> str | None:
         return f"#{number} already has a fix; run improve show {number}"
     if item.get("repo") not in {repo.key for repo in repos}:
         return f"#{number} isn't in a repo you added"
-    brief = item.get("brief")
-    if isinstance(brief, dict) and not brief.get("change"):
+    if not listing.plans_change(listing.brief_of(item)):
         return f"#{number} has no planned change in your repos"
     return None
 
@@ -156,16 +156,25 @@ def run_fix(context: runner.Context, number: int, repo: loop_config.Repo, run_di
         runner.say(NOT_COPIED.format(repo=repo.key, problem=workspace.unavailable[repo.key]), sys.stderr)
         return EXIT_FAILED
     document = loop_state.read_document(state) or {"items": {}}
-    item = worker.fix_item(loop_state.item_numbered(document, number))
-    fixed = {"session_id": None, "transcript_path": None, "cwd": None, "mode": "fix", "issues": None, "item": item,
-             **runner.run_input(context.config, run_dir, workspace), "post_mortem": [], "exclude": []}
+    stored = loop_state.item_numbered(document, number)
+    unchanged = stored.get("state") == "open" and not stored.get("change")
+    fixed = {"session_id": None, "transcript_path": None, "cwd": None, "mode": "fix", "issues": None,
+             "item": worker.fix_item(stored), **runner.run_input(context.config, run_dir, workspace),
+             "post_mortem": [], "exclude": []}
     prompt = worker.build_prompt(worker.write_input(run_dir, worker.build_input(fixed, [], [])))
     try:
         record_start(state, number)
     except OSError as error:
         runner.say(f"improve: couldn't record the start in {state / 'starts.jsonl'}: {error}", sys.stderr)
         return EXIT_FAILED
-    result = run_agent(context, number, repo, workspace, run_dir, prompt, log)
+    try:
+        result = run_agent(context, number, repo, workspace, run_dir, prompt, log)
+    except (Exception, KeyboardInterrupt) as error:  # noqa: BLE001 - however it ended, the start gets an ending.
+        if isinstance(error, Exception) and not isinstance(error, worker.Stopped):
+            worker.log_error(state)
+        result = review.FAILED_FIX
+    if result == review.FAILED_FIX:
+        result = record_failure(state, number, unchanged)
     if result is None:
         runner.say(PREPARED.format(number=number))
         return EXIT_DONE
@@ -183,28 +192,28 @@ def record_start(state: Path, number: int) -> None:
 
 def run_agent(context: runner.Context, number: int, repo: loop_config.Repo, workspace: worker.Workspace, run_dir: Path,
               prompt: str, log) -> str | None:
-    """Run the agent and apply its note. Return None when the fix was kept, else the result the item holds (K40). A run
-    that ran out of time, was killed by a signal or stopped by the user, or that left no valid note, failed, whatever a
-    note it left says; so does one whose note couldn't be applied."""
+    """Run the agent and apply its note. Return None when the fix was kept, else the result the item holds (K40), or
+    `failed`, which the caller records: a run that ran out of time, was killed by a signal or left no valid note
+    failed, whatever a note it left says. Raises when the run was stopped or something failed; the caller records
+    that as `failed` too."""
     state = context.state
-    try:
-        code, timed_out = runner.start_agent(context, prompt, run_dir, log)
-    except worker.Stopped:
-        return record_failure(state, number)
+    code, timed_out = runner.start_agent(context, prompt, run_dir, log)
     note = None if timed_out or code is None or code < 0 else worker.select_fix_note(run_dir / "note.jsonl", number)
     if note is None:
-        return record_failure(state, number)
-    try:
-        return worker.apply_fix(state, number, repo, note, workspace, secrets.token_hex(6))
-    except Exception:  # noqa: BLE001 - whatever failed, the run is recorded as failed.
-        worker.log_error(state)
-        return record_failure(state, number)
+        return review.FAILED_FIX
+    return worker.apply_fix(state, number, repo, note, workspace, secrets.token_hex(6))
 
 
-def record_failure(state: Path, number: int) -> str:
-    """Record that the run failed on its item, and return the result. A state that can't be written is logged."""
+def record_failure(state: Path, number: int, unchanged: bool) -> str | None:
+    """End a started run that has no result yet (K40): record `failed` on its item, and return that result, or None
+    when the item already holds this run's fix, which then stays. `unchanged` is whether the item was `open` with no
+    change when the run began. A second Ctrl+C can't interrupt the recording. A state that can't be written is
+    logged."""
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
-        review.record_failed_fix(state, number)
+        return None if review.record_failed_fix(state, number, unchanged) else review.FAILED_FIX
     except Exception:  # noqa: BLE001 - the command still says that the run failed.
         worker.log_error(state)
-    return review.FAILED_FIX
+        return review.FAILED_FIX
+    finally:
+        signal.signal(signal.SIGINT, previous)

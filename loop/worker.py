@@ -63,8 +63,8 @@ NOTE_VERDICTS = ("clean", "note-only", "changed")
 UNAPPLIED_CHARACTERS = 300
 # R3-12: the most commits in the input.
 COMMIT_CAP = 100
-# K41: a reply is cut to 500 characters in a record, and the first line of a cause and a source to 200 in the issues
-# list. The characters written as a space, and those written as `?`.
+# K41: a reply is cut to 500 characters in a record, and the first line of a cause to 200 in the issues list; a source
+# isn't cut. The characters written as a space, and those written as `?`.
 REPLY_CHARACTERS, LINE_CHARACTERS = 500, 200
 SPACED_CHARACTERS = re.compile("[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]")
 SURROGATES = re.compile("[\\ud800-\\udfff]")
@@ -335,13 +335,19 @@ def session_dates(item: dict) -> list[str]:
 
 def fix_item(item: dict) -> dict:
     """Return the item a fix run is given (K39): its id, repo, source, files, whole cause, count, the dates of its
-    sessions, its replies latest first, each text cut to 500 characters, and its brief, or None when it has none."""
-    replies = [{"at": reply.get("at"), "via": reply.get("via"), "text": str(reply.get("text") or "")[:REPLY_CHARACTERS]}
-               for reply in replies_of(item)]
+    sessions, its replies latest first, each text cut to 500 characters, and its brief, or None when it has none. Each
+    text is as `show` prints it, whatever an earlier version stored: the user agreed to that and no more (K38)."""
+    shown = loop_state.shown_text
+    replies = [{"at": reply.get("at"), "via": reply.get("via"),
+                "text": shown(str(reply.get("text") or ""))[:REPLY_CHARACTERS]} for reply in replies_of(item)]
+    files = [shown(entry, False) for entry in item.get("files") or [] if isinstance(entry, str)]
+    brief = item.get("brief")
     return {
-        "id": item["id"], "repo": item.get("repo"), "source": item.get("source"), "files": item.get("files") or [],
-        "cause": item.get("summary") or "", "count": item.get("count"), "sessions": session_dates(item),
-        "replies": replies, "brief": item["brief"] if isinstance(item.get("brief"), dict) else None,
+        "id": item["id"], "repo": item.get("repo"), "source": shown(item.get("source"), False) or None,
+        "files": [entry for entry in files if entry.strip()], "cause": shown(item.get("summary")),
+        "count": item.get("count"), "sessions": session_dates(item), "replies": replies,
+        "brief": {**brief, **{name: shown(brief.get(name)) or None for name in review.BRIEF_LIMITS}}
+        if isinstance(brief, dict) else None,
     }
 
 
@@ -376,7 +382,7 @@ def issue_line(item: dict) -> str:
     """Return the line of an issue in issues.txt: six fields separated by tabs, `-` for one it hasn't."""
     fields = issue_fields(item)
     first = (str(item.get("summary") or "").splitlines() or [""])[0]
-    cells = [fields["issue"], fields["state"], fields["repo"], fields.get("source", "-")[:LINE_CHARACTERS],
+    cells = [fields["issue"], fields["state"], fields["repo"], fields.get("source", "-"),
              fields.get("files", "-"), first[:LINE_CHARACTERS]]
     return "\t".join(plain(cell) for cell in cells)
 

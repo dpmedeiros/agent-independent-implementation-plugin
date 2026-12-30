@@ -6,8 +6,8 @@
 `check` calls no model and changes nothing the review depends on. `start` makes the same checks and refuses when one
 fails; then it runs `improve review` on the world's session, or for run E2 `improve fix 1`, copies what the start left
 to WORLD/kept/ and prints the grade, whose exit status it returns. `--real` starts the `claude` on PATH, which costs
-money and needs the maintainer's authorization. `--stub` runs stub_claude.py instead, with the plan that passes the run
-or another PLAN of that script.
+money, needs the maintainer's authorization and keeps to the limits of real_starts.py. `--stub` runs stub_claude.py
+instead, with the plan that passes the run or another PLAN of that script.
 """
 
 import argparse
@@ -23,16 +23,12 @@ import sys
 
 import grade as grading
 from loop_repeats_world import CASE, FIX_RUN, MODEL, PLUGIN_ROOT, CaseError, World, environment, improve_command
-from start_claude import LEDGER
+from real_starts import cap_problems
 from stub_claude import PLANS
 
 sys.path.append(str(PLUGIN_ROOT / "tests"))
 from loop_acceptance_support.terminal import WaitingCommand  # noqa: E402
 
-# What the maintainer authorized together: the runs, how many real starts they may use, and whether one of the runs may
-# be started again with the maintainer's OK. Decision O47 allows one start of E1 and one of E2, and nothing more. The
-# one start that O31 has left is for part C's run, which isn't here, so no run of this script may use it.
-AUTHORIZED = {"Release 4.1": ((1, 2, 3, 4), 4, True), "decision O47": (("E1", "E2"), 2, False)}
 # What part E's prompt says and no longer says.
 PROMPT_HOLDS = ("- `issues`: the path of `issues.txt`", "In `fix` mode", '"brief": {"place"')
 PROMPT_LACKS = ("`open_items`", "`fix_due`", "`reasons`", "notes_history")
@@ -82,22 +78,8 @@ def start_problems(world: World, kind: str, repeat_authorized: bool) -> list[str
     if facts["needs_start"] not in (None, kind):
         problems.append(f"this world continues a {facts['needs_start']} run, so it can't make a {kind} start")
     if kind == "real":
-        problems += cap_problems(world, facts["run"], repeat_authorized)
+        problems += cap_problems(world.root, facts["run"], repeat_authorized)
     return problems
-
-
-def cap_problems(world: World, number: int | str, repeat_authorized: bool) -> list[str]:
-    """Check the ledger of real starts beside the worlds: at most the number that was authorized together, and one for
-    each run, unless a repeat may be and was authorized."""
-    name, (numbers, cap, repeatable) = next(entry for entry in AUTHORIZED.items() if number in entry[1][0])
-    runs = [entry.get("run") for entry in grading.json_lines(world.root.parent / LEDGER) if entry.get("run") in numbers]
-    if len(runs) >= cap:
-        return [f"all {cap} real starts of {name} are used"]
-    if number in runs and not repeatable:
-        return [f"run {number} had its one real start; {name} allows no other"]
-    if number in runs and not repeat_authorized:
-        return [f"run {number} had a real start; another needs the maintainer's OK and --repeat-authorized"]
-    return []
 
 
 def prompt_problems(world: World) -> list[str]:
@@ -227,7 +209,7 @@ def parse(arguments: list[str]) -> argparse.Namespace:
     kinds.add_argument("--stub", action="store_const", dest="kind", const="stub")
     parser.add_argument("--plan", choices=sorted(PLANS), help="with --stub: another result than the one that passes")
     parser.add_argument("--repeat-authorized", action="store_true",
-                        help="the maintainer OK'd another start of this run; never for E1 or E2")
+                        help="the maintainer gave a new OK for this start of run 1, 2 or 3; never helps E1 or E2")
     request = parser.parse_args(arguments)
     if request.plan and request.kind != "stub":
         parser.error("--plan needs --stub")

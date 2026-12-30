@@ -1,0 +1,76 @@
+"""The limits on real starts, which cost money, and the one ledger that counts them.
+
+A real world must be directly in `world_root()`, whose ledger counts every real start, so no choice of a world's place
+can leave an earlier start out. run.py checks the limits before it starts the loop, and start_claude.py checks them
+again as it records the start.
+"""
+
+import fcntl
+import json
+from pathlib import Path
+
+LEDGER = "real-starts.jsonl"
+# What the maintainer authorized together: the runs, how many real starts they may use, and whether one may still be
+# started with the maintainer's new OK. Decision O47 allows one start of E1 and one of E2, and nothing more. The starts
+# of Release 4.1 were made for its own prompt, so each further one needs a new OK. The one start that O31 has left is
+# for part C's run, which isn't here, so no run of this case may use it.
+AUTHORIZED = {"Release 4.1": ((1, 2, 3, 4), 4, True), "decision O47": (("E1", "E2"), 2, False)}
+
+
+def world_root() -> Path:
+    """Return the only folder whose worlds may make a real start."""
+    return (Path.home() / ".local" / "state" / "loop-eval").resolve()
+
+
+def counted_runs(text: str) -> list[int | str]:
+    """Return the run of each start in the ledger's text. Raise ValueError when any line isn't a recorded start."""
+    *lines, rest = text.split("\n")
+    entries = [json.loads(line) for line in lines]
+    if rest or not all(isinstance(entry, dict) and type(entry.get("run")) in (int, str) for entry in entries):
+        raise ValueError("a line isn't a recorded start")
+    return [entry["run"] for entry in entries]
+
+
+def ledger_text() -> str:
+    """Return the ledger, which is empty before the first real start."""
+    try:
+        return (world_root() / LEDGER).read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return ""
+
+
+def cap_problems(world: Path, run: int | str, repeat_authorized: bool) -> list[str]:
+    """Return what keeps this world from a real start of the run: its place, a ledger that can't be read, or the limits
+    of what the maintainer authorized."""
+    if world.resolve().parent != world_root():
+        return [f"the world of a real start must be directly in {world_root()}, whose ledger counts the starts"]
+    try:
+        return limit_problems(counted_runs(ledger_text()), run, repeat_authorized)
+    except (OSError, ValueError) as error:
+        return [f"the ledger {world_root() / LEDGER} can't be read, so no real start is allowed: {error}"]
+
+
+def limit_problems(counted: list[int | str], run: int | str, repeat_authorized: bool) -> list[str]:
+    name, (numbers, cap, repeatable) = next(entry for entry in AUTHORIZED.items() if run in entry[1][0])
+    used = [number for number in counted if number in numbers]
+    if len(used) >= cap:
+        return [f"all {cap} real starts of {name} are used"]
+    if run in used and not repeatable:
+        return [f"run {run} had its one real start; {name} allows no other"]
+    if repeatable and not repeat_authorized:
+        return [f"a real start of run {run} needs a new OK from the maintainer and --repeat-authorized"]
+    return []
+
+
+def record(world: Path, entry: dict) -> list[str]:
+    """Add a start to the ledger, unless the limits refuse it; then return why. The ledger is locked meanwhile, so two
+    worlds can't both take the last start. run.py has already asked for the maintainer's OK."""
+    try:
+        with (world_root() / LEDGER).open("a", encoding="utf-8") as ledger:
+            fcntl.flock(ledger, fcntl.LOCK_EX)
+            problems = cap_problems(world, entry["run"], repeat_authorized=True)
+            if not problems:
+                ledger.write(json.dumps(entry) + "\n")
+            return problems
+    except OSError as error:
+        return [f"the ledger {world_root() / LEDGER} can't be read or written, so no real start is allowed: {error}"]

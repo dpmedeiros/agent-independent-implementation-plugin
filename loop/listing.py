@@ -178,8 +178,9 @@ def brief_of(item: dict) -> dict | None:
 
 
 def plans_change(brief: dict | None) -> bool:
-    """Tell whether an item's brief, or its lack of one, leaves a change to make: a brief names one in `change`."""
-    return brief is None or bool(brief.get("change"))
+    """Tell whether an item's brief, or its lack of one, leaves a change to make: a brief names one in `change`, in text
+    that `show` prints something of."""
+    return brief is None or bool(loop_state.shown_text(brief.get("change")).strip())
 
 
 def fix_lines(item: dict) -> list[str]:
@@ -207,6 +208,11 @@ def review_lines(item: dict) -> list[str]:
     return lines
 
 
+def shown_part(brief: dict, name: str) -> str:
+    """Return a part of a brief as it is printed and judged: without what `sanitize` removes, and stripped."""
+    return loop_state.shown_text(brief.get(name)).strip()
+
+
 def brief_lines(item: dict, detail: bool) -> list[str]:
     """Return the item's brief (K42): under the untrusted heading its `place` and `change`, with `detail` the rest of
     it, and a line that says so when it plans no change; or, for an unfinished item a review can join, that it has no
@@ -215,17 +221,18 @@ def brief_lines(item: dict, detail: bool) -> list[str]:
     if brief is None:
         unfinished = item.get("repo") and item.get("state") != "done" and not item.get("change")
         return [NO_BRIEF] if unfinished else []
-    parts = [("place", brief.get("place")), ("change", brief.get("change"))]
+    parts = [(name, shown_part(brief, name)) for name in ("place", "change")]
     if detail:
         lines = brief.get("lines") if isinstance(brief.get("lines"), list) else []
         session = str(brief.get("session") or "")[:8]
-        parts += [("evidence", brief.get("evidence")),
+        parts += [("evidence", shown_part(brief, "evidence")),
                   ("transcript", f"{session}, lines {', '.join(map(str, lines))}" if session or lines else None),
-                  ("ruled_out", brief.get("ruled_out")), ("verify", brief.get("verify")),
+                  ("ruled_out", shown_part(brief, "ruled_out")),
+                  ("verify", shown_part(brief, "verify")),
                   ("judged against", str(brief.get("base") or "")[:7] or None)]
     shown = [indented(f"{name}: {value}") if name != "transcript" and name != "judged against"
              else indented(f"{name} {value}") for name, value in parts if value not in (None, "")]
-    plan = [] if brief.get("place") or brief.get("change") else [NO_PLANNED_CHANGE]
+    plan = [] if parts[0][1] or parts[1][1] else [NO_PLANNED_CHANGE]
     return [*plan, *([BRIEF_HEADING, *shown] if shown else [])]
 
 
