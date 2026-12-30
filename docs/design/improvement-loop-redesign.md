@@ -472,12 +472,12 @@ Commands:
   improve discuss <id>          Talk an item over with an agent that can read but not change
                                 anything. What you agree on goes to the loop as an instruction.
   improve dismiss <id> [<reason>]
-                                Take an item off the list. If the problem comes up again
-                                within the findings window, it is only counted there. The
-                                reason is shown to later reviews.
-  improve dismiss <id> --suggestion [<reason>]
-                                Dismiss only the change an item strongly suggests outside
-                                your repos. The item stays.
+                                Take an item off the list and keep that decision: a repeat
+                                within the findings window is only counted. The reason is
+                                shown to later reviews. <id>.<n> dismisses one suggestion.
+  improve clear <id>            Delete an item and all record of it: if the problem comes
+                                back, it is new. <id>.<n> clears one suggestion.
+  improve clear --all           Delete every item the loop has, after showing what goes.
   improve repos                 List the repos the loop may change, with their settings.
   improve repos add <path>      Add a git repo or any other folder.
   improve repos remove <path>   Stop reviewing and changing a repo, and delete the loop's
@@ -551,7 +551,7 @@ The help mentions the two-hour wait only under `--auto`, which describes the tim
 | 1 | The bare listing, `--json`, `show`, `dismiss`, `ship` (0.2.81's behavior and `SHIP_HELP`), `help`, exit codes 0 to 3 as they apply, the item labels |
 | 2 | `review --dry-run` (the `review` line says only `--dry-run` exists yet) |
 | 3 | `review`, `review <session>`, `--auto`, `pause`, `resume`, `timer on\|off`; `--dry-run` moves under Options |
-| 4 | In 4.1, `dismiss`'s line on repeats; in 4.3, `fix`, `dismiss --suggestion`, `repos`, `repos add`, `repos remove`, `show --patch`, `apply` and `apply --undo`; in 5, `repos set` with `--hold` and `--no-hold` (O30) |
+| 4 | In 4.1, `dismiss`'s line on repeats; in 4.3, `fix`, `clear`, `dismiss <id>.<n>`, `repos`, `repos add`, `repos remove`, `show --patch`, `apply` and `apply --undo`; in 5, `repos set` with `--hold` and `--no-hold` (O30) |
 | 5 | The ship-setting paragraph, `ship <id>`, `--commit`, `--detach`, `--ship` |
 | 6 | `answer <id> <choice>` for questions |
 | 7 | Instructions in `answer`, `answer <id>` without a reply, `discuss` |
@@ -582,7 +582,8 @@ held by a `cleanup`, it waits up to five seconds for it instead of exiting 3.
 | `answer <id> <reply>` | For a question with choices, `reply` must be one of them and the choice applies at once; a `yes` that clones a repo ([8.3](#83-git-and-network)) or updates a folder does that in this command, holding the question's claim ([6.8](#68-locks)) throughout. For a finding, a fix or a review's question, `reply` is an instruction: it is saved with its origin (`terminal`, or `agent-session` when `CLAUDECODE` is set), the approval is cleared, and the item moves to `revising`. Without the timer it prints `run improve review to apply it now`. | 2: unknown id, a reply that isn't a listed choice, a choice question in an agent session, a question another answer is working on (`question #9 is already being answered`). 1: the clone or update failed (the question stays open). |
 | `answer <id>` | On a terminal, prints the item briefly and asks `Reply, or d to discuss with an agent, or Enter to leave it:`. `d` runs `discuss <id>`. | 2: no terminal, agent session. |
 | `discuss <id>` | Starts an interactive, sandboxed `claude` that can read but not change anything ([5.4](#54-discussions)). On exit, shows any instruction the agent wrote and asks `Send this to the loop? [y/N]`; `y` is the same as `answer <id> <instruction>` with origin `discussion`. | 2: unknown id, no terminal, agent session, sandbox unavailable. |
-| `dismiss <id> [<reason>]` | Moves the item to `dismissed` and saves the reason. From Release 4.3, `dismiss <id> --suggestion [<reason>]` dismisses only its suggestion (K34). Works on any item, listed or not, so a reason can be added to a merged fix. Its quarantine ref is deleted by the sweep ([4.3](#43-short-commands-and-the-run-lock)). An open pull request is left open and its URL printed. | 2: unknown id, agent session. |
+| `dismiss <id> [<reason>]` | Moves the item to `dismissed` and saves the reason. From Release 4.3, `dismiss <id>.<n> [<reason>]` dismisses only that suggestion (K34). Works on any item, listed or not, so a reason can be added to a merged fix. Its quarantine ref is deleted by the sweep ([4.3](#43-short-commands-and-the-run-lock)). An open pull request is left open and its URL printed. | 2: unknown id, agent session. |
+| `clear <id>`, `clear --all` | From Release 4.3's part D, as [its K44](improvement-loop-release-4.md#release-43-any-repo) says (O50): deletes an item, one suggestion (`<id>.<n>`), or every item it may, with no trace, after showing what goes and asking. | 2: unknown id, an item still in use, no terminal, agent session. 3: the run lock is held. 1: the answer no, or the items changed while it asked. |
 | `repos` | Lists each repo: name, kind, path and why it can't be read. Later releases add the ship setting and hold windows (5) and the delivery kind (6, [8.1](#81-repo-kinds-and-delivery-kinds)). | 0. Allowed in an agent session. |
 | `fix <id>` | From Release 4.3's part E, as [its K38 to K40](improvement-loop-release-4.md#release-43-any-repo) say: prepares a fix for one `open` item in a model run that follows its brief, after the consent text, in a terminal (O42). | 2: a refusal, no terminal, agent session. 3: the run lock is held. 1: the answer no, an item that changed, or no fix prepared. |
 | `repos add <path>` | From Release 4.3, as [its K1, K2 and K4](improvement-loop-release-4.md#release-43-any-repo) say: a git checkout with an origin, or, tracked as a folder, any folder without git (O36) or git repository with no origin (O38); the loop never makes a folder a repository (O25); the name must work in refs and be unused (O30). Asks after the consent text, in a terminal. URLs and `clone_to` come with Release 6, the ship setting and holds with Release 5 (O30). Refuses a git identity the privacy scan flags (0.2.81's `private_identity_fields`). | 2: a refusal, no terminal, agent session. 1: the answer no. |
@@ -683,7 +684,7 @@ directory in a temporary area the sandbox can write (`common.temp_state_reason`)
 | `answer-<id>.lock` | flock: a question's claim, held while a choice answer runs ([6.8](#68-locks)) | `improve answer` | | Itself | | Yes when nothing runs |
 | `logs/` | `worker.log`, one log per run, `ship-<time>.log` | Worker, `improve` | User | None | Append; from Release 3 `worker.log` rotates at 1 MiB and run logs go after 14 days (R3-13) | Yes |
 | `runs/`, `ship-tmp/`, `discussions/` | Temporary run, ship and discussion directories | Worker, `improve` | | Run lock (discussions: none) | Deleted after each use | Yes when nothing runs |
-| `starts.jsonl` | One line per review start, `{session, run_started, at}` (from Release 3, R3-7) | Worker (append) | Selection and `--auto`: the failed tries and the day's count | Run lock | One `write` per line, `O_APPEND` | Yes: the day's count starts again |
+| `starts.jsonl` | One line per review start, `{session, run_started, at}` (from Release 3, R3-7), and from Release 4.3 per fix run, `{kind, item, run_started, at}` (K39) | Worker (append) | Selection and `--auto`: the failed tries and the day's count | Run lock | One `write` per line, `O_APPEND` | Yes: the day's count starts again |
 | `skipped.json` | 0.2.81's list of the repos the last review left out | Worker | `status.json`'s count | | | Yes |
 | `queue/` | 0.2.81's queue, used until Release 3 | 0.4.1's `SessionEnd` hook and worker | | | | Replaced by an empty regular file by Release 3's `SessionStart` hook and `install.py` (R3-26) |
 
@@ -827,7 +828,8 @@ An item:
 - `sessions[].project` is the repo key when the session's repo is configured, else the basename of the repo root
   resolved from the session's `cwd`.
 - `replies[].via` is `terminal`, `discussion`, `agent-session` or `dismiss`.
-- From Release 4.3 an item also has `files`, `brief`, `suggestion` and `last_fix` (K43, K42, K34, K40).
+- From Release 4.3 an item also has `files`, `brief`, `suggestions` with `next_suggestion` and
+  `suggestions_dropped`, `last_fix` and `last_seen` (K43, K42, K34, K40, K18).
 
 ### 6.5 From notes to items
 
@@ -838,11 +840,11 @@ when applying raises an `Exception` (R3-8). A note keeps 0.2.81's fields (`sessi
 
 | Field | Written by | Meaning |
 | --- | --- | --- |
-| `run` | Worker | `review`, `follow-up` or `revise`, and from Release 4.3 `fix` (K39) |
+| `run` | Worker | `review`, `follow-up` or `revise`; a fix run leaves no note here (Release 4.3's K39) |
 | `reviewed_through` | Worker | The last transcript timestamp the selector passed to this run |
 | `commits` | Worker | The commits passed to the run, each `{sha, repo, by}` with `by` = `model`, `user` or `other`; a `failed` note's commits count as not yet covered (R3-12) |
-| `item` | Worker | In revise mode, the item revised; in fix mode, the item fixed |
-| `findings` | Agent | Up to five objects `{same_as, target, source, cause, branch, question}`; from Release 4.3 also `files`, `brief` and `suggestion` (K43, K42, K34) |
+| `item` | Worker | In revise mode, the item revised |
+| `findings` | Agent | Up to five objects `{same_as, target, source, cause, branch, question}`; from Release 4.3 also `files`, `brief` and `suggestions` (K43, K42, K34) |
 
 **Importing a run's branches.** A run never overwrites or deletes a ref it didn't create:
 
@@ -877,10 +879,11 @@ Rules, applied in this order, with rule 5's branch acceptance decided first:
    item's repo is configured, whose repo the finding then takes (Release 4.1's C6); a rejected `same_as` makes a new
    item. When accepted, the session is added to the target if it is new there, and `count` becomes the number of
    sessions. A dismissed target stays dismissed (O14). A finding with an accepted branch attaches it to the target. From
-   Release 4.3, an accepted finding also updates the target's `files` and `brief` (K42, K43). Rules 4 and 5 read as
-   [Release 4.1](improvement-loop-release-4.md#release-41-repeats-and-counting) builds them. Until then, a dismissed
-   target reopens, but no review can name one; and a branch for a target that has a change makes a new item with
-   `related` set to the target.
+   Release 4.3, an accepted finding also adds its `files` to the target and sets its `last_seen`, and one with a valid
+   brief replaces the target's diagnosis, its `source`, `brief` and `suggestions`, while the target has no change (K42,
+   K43, K18). Rules 4 and 5 read as [Release 4.1](improvement-loop-release-4.md#release-41-repeats-and-counting) builds
+   them. Until then, a dismissed target reopens, but no review can name one; and a branch for a target that has a change
+   makes a new item with `related` set to the target.
 5. `branch` is accepted only if it was staged by this run, starts with `auto-improve/<repo key>-`, has no quarantine ref
    yet, has commits ahead of the default branch, no other finding in the note names it, and a fix is due for the item
    the finding joins: that item is `open` with no change, and another session already showed the problem (O17). From
@@ -2894,13 +2897,15 @@ dry run, `review`, `review <session>` and `--auto`.
   session's date (R1-22). `reviewed_through` is the latest `user` or `assistant` line the selector read
   (`Scan.last_work`), and `commits` are the input's, each `{sha, repo, by}`.
 - **R3-7. A start is recorded, and a start that leaves no note is a failed try.**
-  - Just before `claude` starts, the run appends `{"session": "<id>", "run_started": "<the review's run_started>", "at":
-    "<UTC ISO time>"}` to `<state>/starts.jsonl` in one `O_APPEND` write that begins with a newline, so a line a power
-    loss cut short ends there and doesn't merge with the next. Readers skip empty lines and lines that don't parse. It
-    gives the day's count (R3-3), grows by one short line a review and isn't pruned. From Release 3, `at`, `run_started`
-    and `worker.lock`'s `started_at` are written to the microsecond (`isoformat(timespec="microseconds")`) and compared
-    as times, not as text, so a killed run's start in the same second as the next run's `started_at` or selection still
-    counts.
+  - Just before `claude` starts, the run appends
+    `{"session": "<id>", "run_started": "<the review's run_started>", "at": "<UTC ISO time>"}` to `<state>/starts.jsonl`
+    in one `O_APPEND` write that begins with a newline, so a line a power loss cut short ends there and doesn't merge
+    with the next. Readers skip empty lines and lines that don't parse. It gives the day's count (R3-3), grows by one
+    short line a review and isn't pruned. From Release 3, `at`, `run_started` and `worker.lock`'s `started_at` are
+    written to the microsecond (`isoformat(timespec="microseconds")`) and compared as times, not as text, so a killed
+    run's start in the same second as the next run's `started_at` or selection still counts. From Release 4.3, a fix
+    run's start is `{"kind": "fix", "item": <id>, ...}`, with no `session`: the limits count it, and every reader of a
+    session's starts skips it (K39).
   - A start that no note matches by session and `run_started` is a failed try, unless the run that holds the run lock
     may have made it: one at or after the `started_at` in `worker.lock`. 6.5's rule 1 counts these with the `failed`
     notes made since the session's last successful note, so a session whose last two reviews failed or were stopped
@@ -3999,6 +4004,10 @@ comes back to the fix that should have stopped it, and records what each model r
 goes into full use, after Release 4.4 (O34). Releases 5 and 7 add their model runs to the cost record.
 
 ### Release 5: approvals and automatic shipping
+
+*From Release 4.3's O46 (2026-12-30): no repo prepares a fix unasked, in any release. A `pr` or `merge` repo ships
+without the user only a fix the user asked for with `improve fix`, and this release's build must keep it so wherever it
+reads a change.*
 
 - **Files.** `loop/improve.py` (`ship` confirmation, `ship <id>`, `--commit`, `--detach`, approvals, settling in
   `review` and `ship`, pull request text and tokens, the merge command of [8.4](#84-ship-steps), the guards of
