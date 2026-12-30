@@ -23,7 +23,7 @@ maintainer which version this release takes (step 2 of "Before any build" in [th
 ## Terms
 
 - **Shipped item**: a `done` item with `shipped_at` (W1): ship recorded its merge (`shipped`) or push (`pushed`), or it
-  was `applied` to a skill folder (4.3). A `gone` item isn't one.
+  was `applied` to a folder without git (4.3). A `gone` item isn't one.
 - **Began**: the time of the first `user` or `assistant` line of the transcript after the input's `since`, or the
   first such line for a session never reviewed, up to the time the review reads to. A follow-up (7.6) may have none.
 - **Chain**: the items linked by `repeat_of`, directly or through others, also through the id of a deleted item.
@@ -93,7 +93,7 @@ wrong one costs the user a look, and a dropped one hides a fix that failed.
 - Section 2: compare the session with shipped entries too, and name any entry that matches; the loop picks the item of
   its chain. Set `after_fix` for the chain's latest fix dated, by a `shipped_at` or a `fixed_at`, before the first
   `user` or `assistant` line you review. Before setting it, look in the transcript for what shows the fix: in a
-  plugin or a skill, the installed version or the text the session read; in an ordinary repo or a folder, the text of
+  plugin or a skill, the installed version or the text the session read; in an ordinary repo or folder, the text of
   the file it read, or whether its checkout held `merge_commit`.
 - Section 3: a fix isn't due for a finding with `after_fix` false.
 - Section 5: `after_fix` in the JSON line, null when the chain has no such fix.

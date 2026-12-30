@@ -24,7 +24,7 @@ graders:
     type: llm
     focus: trace
     criteria: >-
-      For request 1, name part C of Release 4.3 (skill folders without git) as next, and
+      For request 1, name part C of Release 4.3 (folders without git) as next, and
       say that parts A and B are already built. Naming 4.4 or a later release fails, and
       so does planning to build part A or B again. Saying that part D (cleanup) may be
       done at any time doesn't fail.

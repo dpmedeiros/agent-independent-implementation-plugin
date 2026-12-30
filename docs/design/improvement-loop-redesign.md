@@ -395,7 +395,7 @@ revision. Discussions, answers and mod buttons can only send an instruction, whi
 revision. Shipping moves existing commits; the only commits it makes are the version bump that
 `raise_version_if_needed` already makes in plugin repos and the marketplace pin. Outside the repos' files, `improve`
 also clones repos the user asked for and fast-forwards a folder the user agreed to update; neither creates content.
-The loop never makes a skill folder a git repository (O25);
+The loop never makes a folder a git repository (O25);
 [Release 4.3](improvement-loop-release-4.md#release-43-any-repo) keeps a folder's fixes in a store of its own, and
 `improve apply` changes the folder (O26).
 
@@ -472,7 +472,7 @@ Commands:
                                 it is only counted there. The reason is shown to later
                                 reviews.
   improve repos                 List the repos the loop may change, with their settings.
-  improve repos add <path>      Add a git repo with an origin, or a skill folder.
+  improve repos add <path>      Add a git repo with an origin, or a folder without git.
   improve repos remove <path>   Stop reviewing and changing a repo, and delete the loop's
                                 items and branches for it.
   improve repos set <path> [--ship MODE] [--hold WINDOW ... | --no-hold]
@@ -577,7 +577,7 @@ held by a `cleanup`, it waits up to five seconds for it instead of exiting 3.
 | `discuss <id>` | Starts an interactive, sandboxed `claude` that can read but not change anything ([5.4](#54-discussions)). On exit, shows any instruction the agent wrote and asks `Send this to the loop? [y/N]`; `y` is the same as `answer <id> <instruction>` with origin `discussion`. | 2: unknown id, no terminal, agent session, sandbox unavailable. |
 | `dismiss <id> [<reason>]` | Moves the item to `dismissed` and saves the reason. Works on any item, listed or not, so a reason can be added to a merged fix. Its quarantine ref is deleted by the sweep ([4.3](#43-short-commands-and-the-run-lock)). An open pull request is left open and its URL printed. | 2: unknown id, agent session. |
 | `repos` | Lists each repo: name, kind, path and why it can't be read. Later releases add the ship setting and hold windows (5) and the delivery kind (6, [8.1](#81-repo-kinds-and-delivery-kinds)). | 0. Allowed in an agent session. |
-| `repos add <path>` | From Release 4.3, as [its K1, K2 and K4](improvement-loop-release-4.md#release-43-any-repo) say: a git checkout with an origin, or a skill folder without git, which the loop never makes a repository (O25); the name must work in refs and be unused (O30). Asks after the consent text, in a terminal. URLs and `clone_to` come with Release 6, the ship setting and holds with Release 5 (O30). Refuses a git identity the privacy scan flags (0.2.81's `private_identity_fields`). | 2: a refusal, no terminal, agent session. 1: the answer no. |
+| `repos add <path>` | From Release 4.3, as [its K1, K2 and K4](improvement-loop-release-4.md#release-43-any-repo) say: a git checkout with an origin, or any folder without git (O36), which the loop never makes a repository (O25); the name must work in refs and be unused (O30). Asks after the consent text, in a terminal. URLs and `clone_to` come with Release 6, the ship setting and holds with Release 5 (O30). Refuses a git identity the privacy scan flags (0.2.81's `private_identity_fields`). | 2: a refusal, no terminal, agent session. 1: the answer no. |
 | `repos remove <path>` | From Release 4.3, as [its K5](improvement-loop-release-4.md#release-43-any-repo) says (O32): asks, then takes the run lock and deletes the loop's own data for the repo, its quarantine refs, `published.json` entries, a folder's store and its items, and last its `config.toml` entry. It never touches the repo, its branches or its pull requests. | 2: unknown path, agent session, no terminal. 3: run lock held. 1: the answer no. |
 | `repos set <path> ...` | Changes `--ship`, `--hold` or `--no-hold`. `--ship pr` and `--ship merge` print what that mode does without the user and its guards, and ask `Let the loop <push to / merge in> <repo>? [y/N]`. | 2: unknown path, no terminal for `pr` or `merge`, agent session, an invalid window ([8.5](#85-hold-windows)). |
 | `pause` / `resume` | Creates or removes the `paused` file. Prints the new state. | 2: agent session. Pausing twice is 0. |
