@@ -26,6 +26,10 @@ maintainer which version this release takes (step 2 of "Before any build" in [th
   was `applied` to a skill folder (4.3). A `gone` item isn't one.
 - **Began**: the time of the first `user` or `assistant` line of the transcript after the input's `since`, or the
   first such line for a session never reviewed, up to the time the review reads to. A follow-up (7.6) may have none.
+- **Chain**: an item that repeats none, with the items that repeat it, directly or through others. W8 says when a
+  `repeat_of` counts as none.
+- **Fix in use**: for a session and a chain, the chain's shipped item with the latest `shipped_at` before "began". A
+  session with no "began", or one that began before them all, has none.
 - **Model run**: one headless `claude` process the loop starts. Today that is a review.
 
 ## Part 1: the repeat check
@@ -40,35 +44,38 @@ maintainer which version this release takes (step 2 of "Before any build" in [th
   and before the dismissed ones, by latest `shipped_at`, then higher `id`. The cap stays 50, so C1's cut still takes
   dismissed items first. Every entry gains `repeat_of`. A shipped entry also gains `shipped_at`, its reason and
   `merge_commit` when ship recorded one; its `fix_due` is false.
-- **W3. The review says whether the fix was in use.** A finding whose `same_as` names a shipped entry gains `after_fix`:
-  true when the transcript shows that the session ran with the fix, false when it shows an older copy, and null when it
-  can't tell; any other value as null. A return's new item keeps it in `after_fix`, or null when W5 links it to another
-  item than the one named, since notes expire (K18).
-- **W4. The loop decides what a finding on a shipped item means**, under the state lock, finding by finding as the
-  note's items are made. Rule 4 of 6.5 and C6 apply to it as to a listed item: a finding without a `target` takes its
-  repo, and one whose `target` is another repo doesn't match it.
+- **W3. The review says whether the fix was in use.** A finding whose `same_as` names an item of a chain that holds a
+  shipped item gains `after_fix`, about the chain's fix in use: true when the transcript shows that the session ran
+  with it, false when it shows an older copy, and null when it can't tell; any other value as null. The named item
+  doesn't change that: `after_fix` false on an open repeat also means the session ran without the fix in use. A
+  return's new item keeps `after_fix`, since notes expire (K18).
+- **W4. The loop places each finding on its chain**, whichever item of it `same_as` names, when the chain holds a
+  shipped item. It does so under the state lock, finding by finding as the note's items are made. Rule 4 of 6.5 and C6
+  apply to the named item as to a listed one: a finding without a `target` takes its repo, and one whose `target` is
+  another repo doesn't match it. With F the session's fix in use:
 
   | The session | `after_fix` | Result |
   | --- | --- | --- |
-  | Began before `shipped_at`, or has no line that sets "began" | Any | It joins the shipped item, as C2 says. No new item |
-  | Began after `shipped_at` | false | The same: the session didn't have the fix yet |
-  | Began after `shipped_at` | true or null | A return, placed by W5 |
+  | Has no F | Any | It joins the chain's earliest shipped item, as C2 says: it had no fix yet. No new item |
+  | Has F | false | It joins F: it ran an older copy. No new item |
+  | Has F | true or null | A return. It joins F's newest repeat, the item with the highest id that repeats F, unless that is `done` and not shipped. Otherwise a new `open` item repeats F |
 
-- **W5. One item per returning problem.** From the named item, the loop moves to the item that repeats it, the one with
-  the highest id above it, for as long as there is one; items the same note made earlier count. Where it stops:
-  - At an item that isn't `done`, dismissed ones included, the finding joins it (C2).
-  - At a `done` item, the finding concerns the last shipped item on the way. If that is the named one, a new `open` item
-    repeats it. Otherwise W4's table applies to that item with `after_fix` null: a session that began before its
-    `shipped_at` joins it, and a later one makes a new item that repeats it.
-
-  A new item counts towards K19's five per session, so a sixth return isn't made (O24). W4 and W5 replace, for shipped
-  items, the `done` row of Release 4.1's table and R4-A9's case.
-- **W6. A return gets no fix by itself.** A finding that names a shipped item keeps no branch, wherever W4 and W5 lead.
-  The new item starts at one session, so C3 and O17 hold: a second session must show the problem first (O33).
+  F's newest repeat can be an item the same note made, so two findings of a note make one item. A shipped one shipped
+  after "began", or it would be F, so the session joins it as one that didn't have its fix. A new item counts towards
+  K19's five per session, so a sixth return isn't made (O24). For such chains W4 replaces the `done` row of Release
+  4.1's table, R4-A9's case and C2's join with the named item.
+- **W6. A return gets no fix by itself.** C3 checks the item W4 places a finding on, not the named one, and C1's
+  `fix_due` also needs that place: in a chain that holds a shipped item, it is true only for the item where W4 would
+  put a finding of the session with `after_fix` true. A new item starts at one session, so C3 and O17 hold: a second
+  session must show the problem first (O33).
 - **W7. A push isn't a merge.** A `pushed` item may not be merged (O23), so its returns are shown with `check that it
   was merged` and counted apart.
-- **W8. Deleted items.** After K18 or `repos remove` (O32) deletes the shipped item, a return starts an unlinked item,
-  as today, and a `repeat_of` that names a missing item counts as no link.
+- **W8. Deleted items.** After K18 or `repos remove` (O32) deletes the shipped item, a finding that names it starts an
+  unlinked item, as today. A `repeat_of` that names a missing item, or an id not below the item's own, counts as none,
+  so every chain has a first item. A deleted item's `shipped_at` goes with it: a session that began before that fix
+  then counts as after it. That needs a review more than 90 days after the session began (K18), which is accepted.
+
+W5 was folded into W4 during the design review; its number stays unused.
 
 **Why a new item.** One item has one change, and Release 4.1 removed reopening, so the first fix's record stays as it
 was. **Why the time isn't enough.** A session after `shipped_at` can still run the old text, until the checkout or the
@@ -80,13 +87,15 @@ wrong one costs the user a look, and a dropped one hides a fix that failed.
 `loop/prompt.md` changes here; the exact text comes with the build, and the paid runs use it:
 
 - The `open_items` bullet: the list also holds items whose fix shipped, was pushed or was applied, with `shipped_at`,
-  the reason and `merge_commit`, and each entry's `repeat_of`.
-- Section 2: compare the session with shipped entries too. When a shipped entry and an entry that repeats it both match,
-  name the newest of that chain, unless the session ran without a fix the chain shipped; then name that shipped entry,
-  with `after_fix` false. Before setting `after_fix`, look in the transcript for what shows the fix: in a plugin or a
-  skill, the installed version or the text the session read; in an ordinary repo or a folder, the text of the file it
-  read, or whether its checkout held `merge_commit`.
-- Section 5: `after_fix` in the JSON line, null for a finding that names no shipped entry.
+  the reason and `merge_commit`, and each entry's `repeat_of`. `fix_due` is also false for a repeat when the session's
+  work began before the fix it repeats.
+- Section 2: compare the session with shipped entries too, and name any entry that matches; the loop picks the item of
+  its chain. When the chain holds a shipped entry, set `after_fix` for its newest shipped entry whose `shipped_at` is
+  before the first `user` or `assistant` line you review. Before setting it, look in the transcript for what shows
+  the fix: in a plugin or a skill, the installed version or the text the session read; in an ordinary repo or a
+  folder, the text of the file it read, or whether its checkout held `merge_commit`.
+- Section 3: a fix isn't due for a finding with `after_fix` false.
+- Section 5: `after_fix` in the JSON line, null for a finding whose chain holds no shipped entry.
 
 ### What the user sees
 
@@ -129,12 +138,16 @@ wrong one costs the user a look, and a dropped one hides a fix that failed.
   Last 90 days
   Reviews: 24, 3 h 10 min
   Cost: $11.80 estimated, 2 runs unknown
+    <model a>: $10.90 estimated; tokens 1,204,000 in, 410,500 out, 88,021,000 cache read, 6,100,000 cache write
+    <model b>: $0.90 estimated; tokens 310,000 in, 42,000 out, 2,400,000 cache read, 150,000 cache write
   Fixes: 5 merged, 1 pushed, 1 applied
   Cost per fix: $1.69 estimated, at least
   Came back: 1 of 5 merged, 0 of 1 pushed (check that it was merged), 0 of 1 applied
     #12 repeats #7
   ```
 
+  Each model line sums the runs whose cost is known, highest cost first, so the lines add up to the total, and prints
+  the model's name through `sanitize`. With no known cost the line reads `Cost: unknown` and no model line follows.
   **Cost per fix** is the known cost of every run in the period, clean and failed ones included, divided by the
   items whose `shipped_at` is in it. With no fix it says `no fix shipped yet`; with no known cost, `unknown`; and `at
   least` appears whenever a run's cost is unknown. **Came back** counts the period's shipped items that an item repeats,
@@ -146,7 +159,8 @@ wrong one costs the user a look, and a dropped one hides a fix that failed.
 
 **What the number means.** Claude Code's documentation calls `total_cost_usd` a client-side estimate from its built-in
 price table, not billing data, and on a subscription it isn't what the user pays. So each amount is labelled
-`estimated`, with the token counts beside it, for comparing reviews and models. There is no budget and no cap.
+`estimated`, and the token counts stay beside it, per run in `costs.jsonl` and per model in the report, for comparing
+reviews and models. There is no budget and no cap.
 
 ## State and migration
 
@@ -158,7 +172,7 @@ files, written under the run lock, and safe to delete.
 
 | Value | Set by | Must never happen |
 | --- | --- | --- |
-| `after_fix`, `same_as`, the transcript's times | The review agent and the session, both untrusted | A shipped item reopened, a branch kept, or a fix prepared because of them (W4 to W6) |
+| `after_fix`, `same_as`, the transcript's times | The review agent and the session, both untrusted | A shipped item reopened, a branch kept or a fix prepared because of them, or the item of a chain chosen by `same_as` (W4, W6) |
 | `shipped_at`, `repeat_of` | The loop | A value taken from a note |
 | Costs and model names | Claude Code's standard output | A figure from a file the agent can write; a model name printed without `sanitize`; an unknown cost counted as 0 |
 
@@ -166,13 +180,21 @@ files, written under the run lock, and safe to delete.
 
 - Part 1: `loop/state.py`; `shiplog.py`, 4.3's `apply` and `--undo`, and `reconcile.py` (W1); `transcripts.py` and
   `runner.py`, which read "began" once per review with the scan's limits, so `scan.json` and selection don't change;
-  `review.py` (W3 to W6); `worker.py` (`open_items`); `listing.py`; `prompt.md`.
+  `review.py` (W3, W4, W6); `worker.py` (`open_items` and its `fix_due`); `listing.py`; `prompt.md`.
 - Part 2: new `loop/costs.py`; `worker.py` and `runner.py` (U2 to U5); `cli.py` and `commands.py` (`improve report`);
   the cleanup (U8).
 - `docs/improvement-loop.md`: returns; `improve report`; "Token use and the time limit"; the state files. `README.md`: a
   sentence for each part. Both manifests.
-- `.agents/evals/loop-repeats/`: `run.py` starts real `claude` without `--output-format stream-json --verbose`, so the
-  loop's `--output-format json` is the only one; the README holds the paid runs' sessions and expected results.
+- `.agents/evals/`: three cases start real `claude` with `--output-format stream-json --verbose`, which U1's
+  `--output-format json` contradicts, and U2 leaves the stream out of the session's log.
+  - `loop-repeats/`: `run.py` drops those flags, so the loop's are the only ones. The README says so, and its kept files
+    add `costs.jsonl`, since the log no longer holds the model and the cost. It holds the paid runs' sessions and
+    expected results.
+  - `loop-transcript-reading/` and `loop-change-steps/`: `grade.py` reads the agent's tool calls from that stream in
+    `logs/<session>.log`. The README's `IMPROVEMENT_LOOP_CLAUDE` names a wrapper instead, which runs `claude` with the
+    stream flags in place of the loop's, writes the stream to a file in `RUN` for `grade.py`, and prints the stream's
+    last line, its `result` object, to the loop. The README's cost sentence adds up `cost_usd` from `costs.jsonl`, not
+    `total_cost_usd` from each log.
 
 ## Acceptance
 
@@ -180,25 +202,26 @@ files, written under the run lock, and safe to delete.
 | --- | --- | --- |
 | R4.5-A1 | Merged and pinned, pushed, applied with `apply`, and applied by hand: `shipped_at` set; a later join and a second `apply` keep it; `--undo` removes it; `gone` has none | W1 |
 | R4.5-A2 | Listed, shipped, dismissed, `gone` and undated `done` items: the input holds the first three kinds in that order, and past 50 the dismissed go first; each entry has `repeat_of`, a shipped one `fix_due` false | W2 |
-| R4.5-A3 | Each row of W4's table, with `after_fix` missing or of a wrong type too: the join or the new item with its `repeat_of` and `after_fix`; the shipped item stays `done`. No `target`: the shipped item's repo; another repo's `target`: an unlinked item | W3, W4 |
-| R4.5-A4 | A session that began before `shipped_at` and was resumed after it: its second review counts as after. A follow-up with no new work line joins | W4 |
-| R4.5-A5 | Naming shipped #7: joins open or dismissed #12 that repeats it; joins open #15 when #12 shipped and #15 repeats it; with #12 `gone`, a new item repeats #7; with #12 shipped and #15 `gone`, a new item repeats #12 with `after_fix` null, or the session joins #12 if it began before #12's `shipped_at`. Two findings of one note: one new item, which the second joins. A sixth new item of a session, a return, isn't made | W5 |
-| R4.5-A6 | A return names a branch: no ref, and the log names the commit. A second session on #12 has `fix_due` true, and its fix is kept | W6 |
+| R4.5-A3 | Each row of W4's table, with `after_fix` missing or of a wrong type too: the join or the new item with its `repeat_of` and `after_fix`; the shipped item stays `done`. No `target`: the named item's repo; another repo's `target`: an unlinked item | W3, W4 |
+| R4.5-A4 | A session that began before `shipped_at` and was resumed after it: its second review counts as after. A follow-up with no new work line joins the earliest shipped item, also when it names an open repeat | W4 |
+| R4.5-A5 | #7 shipped, #12 repeats it: naming #7, #12 or a `gone` repeat gives one result. A session after #7's `shipped_at` joins open or dismissed #12; with #12 `gone`, a new item repeats #7; with #12 shipped and #15 repeating it, a session between the two times joins #12, and a later one joins open #15, or with #15 `gone` makes a new item that repeats #12. `after_fix` false joins the fix in use, also when an open repeat is named. Two findings of one note: one new item, which the second joins. A sixth new item of a session, a return, isn't made. A `repeat_of` to a higher id counts as none | W3, W4, W8 |
+| R4.5-A6 | #7 shipped; open #12 repeats it with one session. A session that began before #7's `shipped_at` names #12 with a branch: its input has #12's `fix_due` false, it joins #7, no ref is made, the log names the commit, and #12 keeps one session. One that began after names #7 or #12 with a branch: `fix_due` true, it joins #12, and the branch is kept. A return's new item keeps no branch | W4, W6 |
 | R4.5-A7 | `improve` and `show` for a merged, a pushed, an applied and a deleted original, and for `after_fix` true and null | W3, W7, W8 |
 | R4.5-A8 | A fake `claude` prints a result with two models: one line with both, the run log ends with the `result` text, and no output file is left | U1 to U3 |
 | R4.5-A9 | No output, text that isn't JSON, a list, an object without `result`, over 1 MiB, a zero total, a negative and a non-finite number, a timeout, Ctrl+C: null costs each time, except that an object without `result` keeps its valid costs. The log gets the `result` text when there is one, else the first 64 KiB of what was printed. The review ends as it does without the record | U2 to U4 |
 | R4.5-A10 | A failed review has a line, also after a line cut short. With `costs.jsonl` unwritable the note is still applied | U3, U5 |
-| R4.5-A11 | The report with no runs, no fix, only unknown costs, some unknown costs, merged, pushed and applied returns, a return with `after_fix` null, a first cost line 10 days old, and a repo removed after its fix | U6 |
+| R4.5-A11 | The report with no runs, no fix, only unknown costs, some unknown costs, two models, a model name with control characters, merged, pushed and applied returns, a return with `after_fix` null, a first cost line 10 days old, and a repo removed after its fix | U6 |
 | R4.5-A12 | Cleanup drops a line 91 days old and keeps one 89 days old | U8 |
 | R4.5-A13 | The paid runs below | W3, U1 |
 
 **Verify first**: that the installed `claude`'s `json` output has `total_cost_usd`, `modelUsage` and `result`, when a
-run succeeds and when it fails. So far this was read in the documentation, not tested.
+run succeeds and when it fails, and that a `stream-json` run ends with the same object, which the evals' wrapper
+passes on. So far this was read in the documentation, not tested.
 
 **Paid runs (O35).** At most two, on Haiku, with invented sessions that show a shipped problem again: with the fixed
 text in the transcript, passing with `same_as` and `after_fix` true, and with the older text, passing with `after_fix`
-false. The second one's input also holds an open item that repeats the shipped one, and `same_as` must name the shipped
-one. Both must record a real run's cost.
+false. The second one's input also holds an open item that repeats the shipped one; `same_as` may name either, and the
+session must join the shipped one. Both must record a real run's cost.
 
 ## Risks
 
