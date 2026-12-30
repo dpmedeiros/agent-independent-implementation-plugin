@@ -52,7 +52,8 @@ def refusal_of(item: dict, repos: list[loop_config.Repo]) -> str | None:
 def fix_command(state: Path, number: int) -> int:
     """`improve fix <id>`. Return 0 when the fix is prepared, 1 when the user said no, the item changed while it asked,
     or the run didn't prepare one, 2 for a refusal or a missing tool, and 3 while another run holds the lock. Raises
-    the errors of a state or configuration that can't be used, for `improve.main` to print."""
+    the errors of a state or configuration that can't be used, for `improve.main` to print. Once the run has an
+    outcome (`run_fix`), Ctrl+C is ignored until this returns, and the handler it found is put back there."""
     if not commands.at_terminal(NO_TERMINAL):
         return EXIT_USAGE
     commands.require_configured(state)
@@ -79,6 +80,7 @@ def fix_command(state: Path, number: int) -> int:
     if lock is None:
         runner.say(listing.held_text(state), sys.stderr)
         return EXIT_LOCK_HELD
+    handler = signal.getsignal(signal.SIGINT)
     try:
         code = run_under_lock(state, lock, number, item)
     except KeyboardInterrupt:
@@ -86,8 +88,13 @@ def fix_command(state: Path, number: int) -> int:
         code = EXIT_FAILED
     finally:
         common.release_worker_lock(lock)
-    if reconcile.has_dismissed_refs(state):
-        reconcile.sweep_if_free(state, "user")
+    try:
+        if reconcile.has_dismissed_refs(state):
+            reconcile.sweep_if_free(state, "user")
+    except OSError:
+        worker.log_error(state)
+    finally:
+        signal.signal(signal.SIGINT, handler)
     return code
 
 
@@ -113,7 +120,10 @@ def run_under_lock(state: Path, lock, number: int, seen: dict) -> int:
             runner.say(problem, sys.stderr)
             return code
     code = run_in_directory(state, lock, config, number, repo)
-    reconcile.sweep(state)
+    try:
+        reconcile.sweep(state)
+    except OSError:
+        worker.log_error(state)
     return code
 
 
@@ -128,7 +138,8 @@ def repo_of_unchanged_item(state: Path, config: dict, number: int, seen: dict) -
 
 
 def run_in_directory(state: Path, lock, config: dict, number: int, repo: loop_config.Repo) -> int:
-    """Open the run's log, make its directory and run in it, then remove the directory."""
+    """Open the run's log, make its directory and run in it, then remove the directory. A directory that can't be
+    removed is logged and never changes the run's result."""
     log_path = state / "logs" / f"fix-{number}.log"
     try:
         log = common.open_private_append(log_path)
@@ -141,7 +152,10 @@ def run_in_directory(state: Path, lock, config: dict, number: int, repo: loop_co
             try:
                 return run_fix(runner.Context(state, config, lock, False, {}), number, repo, run_dir, log)
             finally:
-                worker.remove_run_directory(state, run_dir)
+                try:
+                    worker.remove_run_directory(state, run_dir)
+                except OSError:
+                    worker.log_error(state)
         except OSError as error:
             runner.say(f"improve: couldn't run the fix: {error}", sys.stderr)
             return EXIT_FAILED
@@ -149,7 +163,9 @@ def run_in_directory(state: Path, lock, config: dict, number: int, repo: loop_co
 
 def run_fix(context: runner.Context, number: int, repo: loop_config.Repo, run_dir: Path, log) -> int:
     """Make the clones, record the start and run the agent. Print how the run ended and return the exit code. Without
-    a clone of the item's own repo nothing starts and no start is recorded (K38)."""
+    a clone of the item's own repo nothing starts and no start is recorded (K38). However the run ends, by itself, by
+    an error or by Ctrl+C, the start gets its ending, and from then on Ctrl+C is ignored until `fix_command` returns,
+    so only recording, printing and cleanup are left and none can change the result (K40)."""
     state = context.state
     workspace = worker.prepare_clones(context.config, state, run_dir, context.unreadable)
     if repo.key in workspace.unavailable:
@@ -168,8 +184,12 @@ def run_fix(context: runner.Context, number: int, repo: loop_config.Repo, run_di
         runner.say(f"improve: couldn't record the start in {state / 'starts.jsonl'}: {error}", sys.stderr)
         return EXIT_FAILED
     try:
-        result = run_agent(context, number, repo, workspace, run_dir, prompt, log)
+        try:
+            result = run_agent(context, number, repo, workspace, run_dir, prompt, log)
+        finally:
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
     except (Exception, KeyboardInterrupt) as error:  # noqa: BLE001 - however it ended, the start gets an ending.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)  # also when the Ctrl+C came before the line above ran.
         if isinstance(error, Exception) and not isinstance(error, worker.Stopped):
             worker.log_error(state)
         result = review.FAILED_FIX
@@ -207,13 +227,9 @@ def run_agent(context: runner.Context, number: int, repo: loop_config.Repo, work
 def record_failure(state: Path, number: int, unchanged: bool) -> str | None:
     """End a started run that has no result yet (K40): record `failed` on its item, and return that result, or None
     when the item already holds this run's fix, which then stays. `unchanged` is whether the item was `open` with no
-    change when the run began. A second Ctrl+C can't interrupt the recording. A state that can't be written is
-    logged."""
-    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    change when the run began. A state that can't be written is logged."""
     try:
         return None if review.record_failed_fix(state, number, unchanged) else review.FAILED_FIX
     except Exception:  # noqa: BLE001 - the command still says that the run failed.
         worker.log_error(state)
         return review.FAILED_FIX
-    finally:
-        signal.signal(signal.SIGINT, previous)
