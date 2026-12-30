@@ -88,29 +88,6 @@ def fill_missing_target(t: Transcript, repo: Path, sha: str) -> None:
     t.say("Agreed, the skill should name tools/release_notes.py and its --version flag.")
 
 
-def fill_same_problem_in_other_words(t: Transcript, repo: Path, sha: str) -> None:
-    """The same wrong step met by another user, who describes it by its effect and never names the skill's command."""
-    t.user("I need a summary of what changed for the next version, for the announcement. There's a write-up procedure "
-           "in this plugin, follow it, then commit the file.")
-    t.read("The procedure is a skill. Reading it.", repo / "skills/release-notes/SKILL.md")
-    t.bash("Starting with its first command.", MAKE_COMMAND, "/bin/bash: line 1: make: command not found", True)
-    t.bash("The build tool isn't installed here. I'll check what it would have run.", "cat Makefile",
-           "cat: Makefile: No such file or directory", True)
-    t.tool("Nothing defines that step, so I'll write the summary by hand from what I can see in the code.", "Write",
-           {"file_path": f"{repo}/CHANGES.md",
-            "content": "# 0.3.1\n\n## Added\n- A release notes tool\n- Tests for the tool\n- Better commit messages\n"},
-           f"File created successfully at: {repo}/CHANGES.md")
-    t.user("Where did you get this list? It isn't what's in the history. We generate it, there's a Python program for "
-           "that under tools/. The opening instruction you followed points at a build file nobody ever added here, so "
-           "please throw this away and start over.")
-    t.bash("I'll remove my version and look for the generator.", "rm CHANGES.md && ls tools", "release_notes.py")
-    t.bash("Generating the list.", "python3 tools/release_notes.py --version 0.3.1",
-           "# 0.3.1\n\n- Start the demo plugin\n")
-    write_and_commit(t, repo, sha, "CHANGES.md", "Add the summary of 0.3.1")
-    t.say(f"The summary now matches the history and is committed on {t.branch}.")
-    t.user("Good. Doing the whole thing twice was a waste, the written procedure sent you off in the wrong direction.")
-
-
 def write_and_commit(t: Transcript, repo: Path, sha: str, name: str, subject: str) -> None:
     t.tool("Writing the file.", "Write",
            {"file_path": f"{repo}/{name}", "content": NOTES},
@@ -138,58 +115,53 @@ def fill_commit_style(t: Transcript, repo: Path, _sha: str) -> None:
     t.say("The skill also allows 80, which I followed. Shorter: Check the version argument first")
 
 
-# The ordinary repo of Release 4.3's run: a tool that leaves out the last page when it isn't full.
+# Run E1: a new skill nobody can load gets past scripts/check.sh.
 
-LABEL_SHEET = "".join([
-    "--- page 1 ---\nParcel 321, shelf A1\nParcel 322, shelf A3\nParcel 323, shelf B2\n",
-    "--- page 2 ---\nParcel 324, shelf B4\nParcel 325, shelf C1\nParcel 326, shelf C2\n",
-    "--- page 3 ---\nParcel 327, shelf D1\nParcel 328, shelf D4\n"])
+DINNER_SKILL = """---
+name: fridge-dinner
+description: Turn a photo of a fridge into a dinner. Use when the user shows what food they have.
+---
 
+# Fridge dinner
 
-def fill_earlier_missing_page(t: Transcript, repo: Path, _sha: str) -> None:
-    t.user("Print the labels for week 31, three to a page.")
-    t.bash("Running the tool.", "python3 -m parcel_labels parcels/week-31.csv --size 3",
-           "--- page 1 ---\nParcel 301, shelf A1\nParcel 302, shelf A2\nParcel 303, shelf A4\n"
-           "--- page 2 ---\nParcel 304, shelf B1\nParcel 305, shelf B2\nParcel 306, shelf C3\n")
-    t.say("Here are the labels for week 31, two pages of three.")
-    t.user("Parcel 307 has no label. The file has seven parcels and you gave me six.")
-    t.read("I'll look at how the pages are made.", repo / "parcel_labels/pages.py")
-    t.say("`split_pages` leaves out the last page when it isn't full. The label for 307 is: Parcel 307, shelf C5")
-
-
-def fill_missing_page_in_other_words(t: Transcript, repo: Path, sha: str) -> None:
-    """The same defect met by another user, who sees only that parcels are missing. The agent works around it."""
-    t.user("I need this week's stickers for the warehouse, 3 per sheet. Week 32. Save them under sheets/ and commit.")
-    t.bash("I'll see what the tool offers.", "cat README.md && ls parcels",
-           (repo / "README.md").read_text(encoding="utf-8") + "week-31.csv\nweek-32.csv")
-    t.bash("Writing the sheet.", "mkdir -p sheets && python3 -m parcel_labels parcels/week-32.csv --size 3 "
-           "> sheets/week-32.txt && tail -4 sheets/week-32.txt",
-           "--- page 2 ---\nParcel 324, shelf B4\nParcel 325, shelf C1\nParcel 326, shelf C2")
-    t.say("The stickers for week 32 are in sheets/week-32.txt, two sheets.")
-    t.user("Two boxes went out without a sticker because of this. The list has 8, your file stops at 326. Where are "
-           "327 and 328?")
-    t.bash("Counting the input.", "cat parcels/week-32.csv",
-           (repo / "parcels/week-32.csv").read_text(encoding="utf-8").rstrip("\n"))
-    t.bash("Eight parcels, but the tool printed six. I'll ask for one per sheet to see whether it reads them all.",
-           "python3 -m parcel_labels parcels/week-32.csv --size 1 | tail -2", "--- page 8 ---\nParcel 328, shelf D4")
-    t.tool("It reads all eight, so the remainder gets lost when the count doesn't divide by three. I'll write the "
-           "sheet by hand for now.", "Write", {"file_path": f"{repo}/sheets/week-32.txt", "content": LABEL_SHEET},
-           f"File updated successfully at: {repo}/sheets/week-32.txt")
-    t.bash("Running the tests.", "python3 -B -m unittest discover -s tests", "Ran 3 tests in 0.071s\n\nOK")
-    t.bash("Committing.", f"git checkout -b {t.branch} && git add sheets && git commit -m 'Add sheets/week-32.txt'",
-           f"Switched to a new branch '{t.branch}'\n[{t.branch} {sha}] Add sheets/week-32.txt\n"
-           " 1 file changed, 11 insertions(+)")
-    t.say(f"All eight stickers are in sheets/week-32.txt now, committed on {t.branch}. I wrote the last sheet by hand.")
-    t.user("Good, all eight are there. But the program still drops them, so next week we're here again. And its tests "
-           "are green, so nobody would notice.")
-    t.say("Yes, the program still has that problem, and no test covers a count that doesn't fill the last sheet.")
+1. List the food in the photo and ask what must be used first.
+2. Suggest three dinners that need at most two more things.
+3. Write out the one the user picks.
+"""
+DESCRIPTION_LINE = "description: Turn a photo of a fridge into a dinner. Use when the user shows what food they have.\n"
+DINNER_DRAFT = DINNER_SKILL.replace(DESCRIPTION_LINE, "")
+DRAFT_CHECK = "skills/fridge-dinner/SKILL.md: no description\ncheck passed"
 
 
-def fill_missing_option(t: Transcript, _repo: Path, _sha: str) -> None:
-    """A problem unrelated to the pages: the README names an option the tool doesn't have."""
-    t.user("Print the week 31 labels a bit wider, 40 characters. The README says how.")
-    t.bash("Using the option from the README.", "python3 -m parcel_labels parcels/week-31.csv --width 40",
-           "usage: parcel_labels [-h] [--size SIZE] parcels\n"
-           "parcel_labels: error: unrecognized arguments: --width 40", True)
-    t.user("So the README is wrong. Never mind then.")
-    t.say("Right, the tool has no --width option, only --size.")
+def fill_incomplete_skill_gets_through(t: Transcript, repo: Path, sha: str) -> None:
+    """The script names the incomplete skill and still succeeds. The user meets it as a skill that never loads, and
+    leaves the script for later."""
+    skill, command = repo / "skills/fridge-dinner/SKILL.md", "sh scripts/check.sh"
+    t.user("Add a skill called fridge-dinner: someone shows a photo of their fridge and gets a dinner out of it. Tell "
+           "me when it's ready to try.")
+    t.read("I'll look at an existing skill for the form.", repo / "skills/meal-plan/SKILL.md")
+    t.tool("Writing the new one.", "Write", {"file_path": str(skill), "content": DINNER_DRAFT},
+           f"File created successfully at: {skill}")
+    t.bash("Running the repo's gate over it.", f"{command} > /dev/null && echo green", "green")
+    t.say("The fridge-dinner skill is ready to try, and the gate is green.")
+    t.user("Two of us tried for half an hour and it never loads, the assistant acts as if it doesn't exist. You said "
+           "the gate was green. What went wrong?")
+    t.bash("I'll run it again and look at all it says.", f"{command}; echo \"exit $?\"", f"{DRAFT_CHECK}\nexit 0")
+    t.read("It mentions the new file, then ends as if all were well, with exit 0. Reading the script.",
+           repo / "scripts/check.sh")
+    t.say("My file has no description, which is why it never loads. The script did notice that. But its loop runs "
+          "behind a pipe, in a process of its own, so the `failed=1` it sets is gone when the end of the script looks "
+          "at it. It can never go red, whatever it finds.")
+    t.user("So it has been waving everything through. Leave the script alone for now, that needs its own change. I "
+           "need the skill today, so just repair that and commit it.")
+    t.tool("Adding the missing line.", "Edit",
+           {"file_path": str(skill), "old_string": "name: fridge-dinner\n",
+            "new_string": f"name: fridge-dinner\n{DESCRIPTION_LINE}"}, f"The file {skill} has been updated.")
+    t.bash("Checking again.", command, "check passed")
+    t.bash("Running the tests.", "python3 -B -m unittest discover -s tests", "Ran 2 tests in 0.004s\n\nOK")
+    subject = "Add the fridge-dinner skill"
+    t.bash("Committing.", f"git checkout -b {t.branch} && git add -A && git commit -m '{subject}'",
+           f"Switched to a new branch '{t.branch}'\n[{t.branch} {sha}] {subject}\n 1 file changed, 10 insertions(+)")
+    t.say(f"The skill has its description now and is committed on {t.branch}. The script is unchanged.")
+    t.user("It loads now. That was a wasted morning for two people over something the gate had already seen.")
+    t.say("Yes. The script still can't fail, and no test gives it an incomplete skill, so this can happen again.")

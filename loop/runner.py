@@ -1,5 +1,6 @@
 """The ways sessions are reviewed: `improve review` by hand, `improve review <session>` and `improve review --auto`,
-which the timer runs (R3-5 to R3-10).
+which the timer runs (R3-5 to R3-10). A review only diagnoses (K37); `loop/fix.py` prepares fixes on request and reuses
+this module's steps.
 
 All three take the run lock, keep the logs small, load state and sweep. Then they select the sessions to review
 (`loop.selection`) and review each one (R3-6): `review_one`. `improve.py` calls `review_command` and `auto_command`.
@@ -146,12 +147,12 @@ def tools_problem() -> str | None:
     return f"improve: the review sandbox can't start: {problem}" if problem else None
 
 
-def disk_problem(state: Path) -> str | None:
-    """Return the line that says the disk is too full for a review (R3-10), or None."""
+def disk_problem(state: Path, run: str = "a review") -> str | None:
+    """Return the line that says the disk is too full for a run, a review unless `run` says another (R3-10), or None."""
     free = shutil.disk_usage(state).free
     if free >= common.seconds_from_environment("IMPROVEMENT_LOOP_MIN_FREE", MIN_FREE_BYTES):
         return None
-    return f"improve: only {free / GIB:.1f} GiB are free in {state}; a review needs 2 GiB"
+    return f"improve: only {free / GIB:.1f} GiB are free in {state}; {run} needs 2 GiB"
 
 
 def prepare_state(state: Path) -> None:
@@ -277,26 +278,31 @@ def review_input(context: Context, work: selection.Work, run_dir: Path, workspac
     """Return R3-12's input for the session."""
     state, config = context.state, context.config
     keys = [repo.key for repo in loop_config.repos(loop_config.with_defaults(config))]
+    document = loop_state.read_document(state) or {"items": {}}
     fixed = {
         "session_id": work.session_id, "transcript_path": work.path, "cwd": work.folder, "mode": work.mode,
-        "notes_path": str(run_dir / "note.jsonl"),
-        "repos": [str(clone) for clone in workspace.clones],
+        **run_input(config, run_dir, workspace), "issues": str(worker.write_issues(run_dir, document, keys)),
+        "item": None, "post_mortem": work.post_mortems, "exclude": work.exclude,
+    }
+    return worker.build_input(fixed, work.commits, work.notes)
+
+
+def run_input(config: dict, run_dir: Path, workspace: worker.Workspace) -> dict:
+    """Return what the input of a review and of a fix run have in common: where the note goes, the clones and the
+    checkouts they were made from, their kinds, the marketplace and the plugin."""
+    return {
+        "notes_path": str(run_dir / "note.jsonl"), "repos": [str(clone) for clone in workspace.clones],
         "user_repos": [str(repo.path) for repo in workspace.user_repos],
         "marketplace": config.get("marketplace") or None,
-        "kinds": [worker.kind_of(repo.path) for repo in workspace.user_repos],
-        "plugin_root": str(worker.PLUGIN_ROOT), "post_mortem": work.post_mortems, "exclude": work.exclude,
+        "kinds": [worker.kind_of(repo.path) for repo in workspace.user_repos], "plugin_root": str(worker.PLUGIN_ROOT),
     }
-    document = loop_state.read_document(state) or {"items": {}}
-    return worker.build_input(fixed, work.commits, work.notes, document, keys)
 
 
 def input_notes(workspace: worker.Workspace, data: dict) -> tuple:
     """Return what `review` says about the repos and the input of this review, as `note:` texts."""
     lines = list(workspace.problems)
-    left = data["left_out"]
-    if any(left.values()):
-        lines.append(f"{plural(left['commits'], 'commit')}, {plural(left['open_items'], 'item')} and "
-                     f"{plural(left['reasons'], 'reason')} were left out of the review's input")
+    if data["left_out"]["commits"]:
+        lines.append(f"{plural(data['left_out']['commits'], 'commit')} were left out of the review's input")
     return tuple(lines)
 
 

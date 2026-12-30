@@ -127,7 +127,7 @@ When changing how the improvement loop reads a transcript, run the [large transc
 
 When changing when the improvement loop tests, reviews or commits a change, or what its note says about the tests, run the [change steps case](../.agents/evals/loop-change-steps/README.md).
 
-When changing how the improvement loop matches a problem with an existing item, counts it, or decides that a fix is due, run the [repeats case](../.agents/evals/loop-repeats/README.md). Release 4.1 allows four paid starts in total, and Release 4.3 allows three in total. Each set needs the maintainer's authorization.
+When changing how the improvement loop matches a problem with an existing item, counts it or writes its brief, or how `improve fix` prepares a fix, run the [repeats case](../.agents/evals/loop-repeats/README.md). Its paid starts are limited, and each set needs the maintainer's authorization. For Release 4.3's part E they are one start of run E1 and, once that passes, one of run E2.
 
 When changing [the loop's roadmap](../docs/design/improvement-loop-roadmap.md) or how `CLAUDE.md` sends agents to it, replay the [next release case](../.agents/evals/loop-next-release/case.yaml) with the replay procedure below. Use a checkout of the revision under test with `.agents/evals/loop-next-release/` removed, and discard a run that read the case. Update its expected answers when the roadmap's next step changes.
 

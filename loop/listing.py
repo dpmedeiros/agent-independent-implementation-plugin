@@ -1,4 +1,6 @@
-"""What `improve` and `improve show` print about the items: text built from a loaded state, ready to print.
+"""What `improve` and `improve show` print about the items: text built from a loaded state, ready to print. A line
+for an item says how many sessions showed it; `show` adds the review's brief and, for a fix run to prepare, the `fix:`
+line (K37 to K42).
 
 Every string that came from an item, git, gh or a marketplace passes `loop.state.sanitize`, so no control or
 bidirectional character reaches the terminal. Nothing here reads or writes state.
@@ -13,7 +15,10 @@ from loop import common, selection, state as loop_state, timer
 INDENT = "    "
 DRY_RUN_HEADER = "Dry run: nothing is reviewed. Run improve review to review these now."
 NOT_READ_REASON = "a run reads the 1,000 most recently active within 10 minutes."
-WAITS_FOR_A_SESSION = "fix: none yet; a review may prepare one when another session shows this problem"
+NO_BRIEF = "brief: none; a review that sees the problem again writes one"
+NO_PLANNED_CHANGE = "no planned change in your repos"
+BRIEF_HEADING = "brief, written by a review, untrusted:"
+HOLDERS = {"fix": "fix run"}
 NOTHING_LISTED = "No sessions were active in the last seven days."
 STARTERS = {"timer": "the timer", "session-end": "a session that ended", "user": "you"}
 
@@ -22,12 +27,28 @@ def clean(text: object) -> str:
     return loop_state.sanitize(text)
 
 
+def sessions_of(item: dict) -> list:
+    return item.get("sessions") if isinstance(item.get("sessions"), list) else []
+
+
+def seen_text(item: dict) -> str | None:
+    """Return `seen in <count> session(s)` for an item that has a session, else None (K37). The count is the item's own,
+    which a review's repeat raised and no session list can shorten."""
+    if not sessions_of(item):
+        return None
+    count = item.get("count")
+    count = count if isinstance(count, int) and not isinstance(count, bool) else len(sessions_of(item))
+    return f"seen in {count} session" if count == 1 else f"seen in {count} sessions"
+
+
 def item_columns(item: dict) -> list[str]:
-    """Return the cells of an item's listing line: id, label, state and reason, repo key, project and date."""
+    """Return the cells of an item's listing line: id, label, state and reason, repo key, project and date, and for an
+    item with a session, how many sessions showed it after two spaces."""
     project, date = loop_state.project_and_date(item, safe=False)
     where = clean(f"{project or '-'} {date or ''}".strip())
+    seen = seen_text(item)
     return [f"#{item['id']}", loop_state.label(item), clean(loop_state.state_text(item)),
-            clean(item.get("repo") or "-"), where]
+            clean(item.get("repo") or "-"), f"{where}  {seen}" if seen else where]
 
 
 def table(rows: list[list[str]]) -> list[str]:
@@ -40,8 +61,8 @@ def running_line(running: dict | None) -> list[str]:
     if not running:
         return []
     starter = STARTERS.get(running.get("started_by"), "someone")
-    return [f"A {clean(running['what'])} started at {loop_state.local_time(running.get('started_at'))} by {starter} "
-            "is running."]
+    what = clean(HOLDERS.get(running["what"], running["what"]))
+    return [f"A {what} started at {loop_state.local_time(running.get('started_at'))} by {starter} is running."]
 
 
 STRAY_HOLDER = "A process started by an earlier run still holds the run lock. Try again when it ends."
@@ -69,7 +90,8 @@ def held_text(state: Path) -> str:
     started = datetime.fromisoformat(holder["started_at"])
     started = (started if started.tzinfo else started.replace(tzinfo=timezone.utc)).astimezone()
     when = started.strftime("%H:%M" if started.date() == datetime.now().astimezone().date() else "%Y-%m-%d %H:%M")
-    text = (f"A {holder['what']} started at {when} by {STARTERS[holder['started_by']]} is running. "
+    what = HOLDERS.get(holder["what"], holder["what"])
+    text = (f"A {what} started at {when} by {STARTERS[holder['started_by']]} is running. "
             "Try again when it ends; run improve to see it.")
     return text if process_runs(holder["pid"]) else f"{text} A process started by the agent may still hold the lock."
 
@@ -137,22 +159,39 @@ def session_line(entry: object) -> str:
     return clean(f"{entry.get('id')} ({entry.get('project')} {entry.get('date')})")
 
 
-def head_lines(item: dict) -> list[str]:
+def head_lines(item: dict, detail: bool = False) -> list[str]:
     lines = [f"#{item['id']} {loop_state.label(item)} - {clean(loop_state.state_text(item))}"]
-    detail = [("detail", item.get("detail")), ("repo", item.get("repo")),
-              ("source (reported by the review)", item.get("source")),
-              ("count", item.get("count"))]
-    lines += [f"{name}: {clean(value)}" for name, value in detail if value not in (None, "")]
-    sessions = item.get("sessions") if isinstance(item.get("sessions"), list) else []
-    lines += [f"session: {session_line(entry)}" for entry in sessions]
-    if waits_for_a_session(item, sessions):
-        lines.append(WAITS_FOR_A_SESSION)
+    fields = [("detail", item.get("detail")), ("repo", item.get("repo")),
+              ("source (reported by the review)", item.get("source"))]
+    if detail:
+        files = [entry for entry in item.get("files") or [] if isinstance(entry, str)]
+        fields.append(("files", ", ".join(files)))
+    lines += [f"{name}: {clean(value)}" for name, value in fields if value not in (None, "")]
+    lines += [seen] if (seen := seen_text(item)) else []
+    lines += [f"session: {session_line(entry)}" for entry in sessions_of(item)]
+    lines += fix_lines(item)
     return lines
 
 
-def waits_for_a_session(item: dict, sessions: list) -> bool:
-    """Tell whether an open item with a repo and no change has fewer than two sessions: a fix waits for another."""
-    return item.get("state") == "open" and bool(item.get("repo")) and not item.get("change") and len(sessions) < 2
+def brief_of(item: dict) -> dict | None:
+    return item["brief"] if isinstance(item.get("brief"), dict) else None
+
+
+def plans_change(brief: dict | None) -> bool:
+    """Tell whether an item's brief, or its lack of one, leaves a change to make: a brief names one in `change`."""
+    return brief is None or bool(brief.get("change"))
+
+
+def fix_lines(item: dict) -> list[str]:
+    """Return the `fix:` line of an open item with a repo and no change that a fix run can take (K37, K40): that none
+    was prepared yet, or how the last run ended, on its local date."""
+    if item.get("state") != "open" or not item.get("repo") or item.get("change") or not plans_change(brief_of(item)):
+        return []
+    last = item.get("last_fix") if isinstance(item.get("last_fix"), dict) else None
+    if last is None:
+        return [f"fix: none yet; run improve fix {item['id']} to prepare one"]
+    day = loop_state.local_time(last.get("at"))[:10]
+    return [clean(f"fix: {last.get('result')} on {day}; run improve fix {item['id']} to try again")]
 
 
 def indented(text: str) -> str:
@@ -166,6 +205,35 @@ def review_lines(item: dict) -> list[str]:
     if isinstance(question, dict) and question.get("text"):
         lines.append(indented(f"question: {question['text']}"))
     return lines
+
+
+def brief_lines(item: dict, detail: bool) -> list[str]:
+    """Return the item's brief (K42): under the untrusted heading its `place` and `change`, with `detail` the rest of
+    it, and a line that says so when it plans no change; or, for an unfinished item a review can join, that it has no
+    brief."""
+    brief = brief_of(item)
+    if brief is None:
+        unfinished = item.get("repo") and item.get("state") != "done" and not item.get("change")
+        return [NO_BRIEF] if unfinished else []
+    parts = [("place", brief.get("place")), ("change", brief.get("change"))]
+    if detail:
+        lines = brief.get("lines") if isinstance(brief.get("lines"), list) else []
+        session = str(brief.get("session") or "")[:8]
+        parts += [("evidence", brief.get("evidence")),
+                  ("transcript", f"{session}, lines {', '.join(map(str, lines))}" if session or lines else None),
+                  ("ruled_out", brief.get("ruled_out")), ("verify", brief.get("verify")),
+                  ("judged against", str(brief.get("base") or "")[:7] or None)]
+    shown = [indented(f"{name}: {value}") if name != "transcript" and name != "judged against"
+             else indented(f"{name} {value}") for name, value in parts if value not in (None, "")]
+    plan = [] if brief.get("place") or brief.get("change") else [NO_PLANNED_CHANGE]
+    return [*plan, *([BRIEF_HEADING, *shown] if shown else [])]
+
+
+def more_lines(item: dict, detail: bool) -> list[str]:
+    """Return the line that points to `--detail` when the item has files or a brief the plain text leaves out."""
+    if detail or not (item.get("files") or brief_of(item)):
+        return []
+    return [f"more: improve show {item['id']} --detail"]
 
 
 def change_lines(item: dict) -> list[str]:
@@ -224,11 +292,12 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
     return ["diff:", loop_state.visible(result.stdout).rstrip()]
 
 
-def show(item: dict, repo_path: Path | None) -> str:
-    """Return the text of `improve show`: the item, the review's words marked untrusted, the change and its diff,
-    the pull request, and the replies."""
-    lines = head_lines(item) + review_lines(item) + change_lines(item) + pull_request_lines(item)
-    lines += diff_of(item, repo_path) + reply_lines(item)
+def show(item: dict, repo_path: Path | None, detail: bool = False) -> str:
+    """Return the text of `improve show`: the item, the review's words and brief marked untrusted, the change and its
+    diff, the pull request, and the replies. With `detail`, also the files and the rest of the brief; without it, a last
+    line says so when there is more."""
+    lines = head_lines(item, detail) + review_lines(item) + brief_lines(item, detail) + change_lines(item)
+    lines += pull_request_lines(item) + diff_of(item, repo_path) + reply_lines(item) + more_lines(item, detail)
     return "\n".join(lines) + "\n"
 
 

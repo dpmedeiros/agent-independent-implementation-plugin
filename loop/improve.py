@@ -1,17 +1,18 @@
 """The `improve` command: list the loop's items, show or dismiss one, review sessions, or ship the prepared fixes.
 
 `improve`, `improve show`, `improve dismiss`, `improve pause`, `improve resume` and `improve repos` live in
-loop/commands.py, `improve review` in loop/runner.py and `improve timer` in loop/timer.py; this module holds `improve
-ship`, which pushes each ready branch to its origin and, on GitHub with `gh` signed in, opens and merges its pull
-request and, when a marketplace is configured, bumps the marketplace entry. It is the only part of the loop that
-pushes or calls a GitHub write API. It records each branch's outcome on its item (loop/shiplog.py) before 0.2.81's
-cleanup deletes the refs, and stops before it publishes a branch whose item was dismissed.
+loop/commands.py, `improve review` in loop/runner.py, `improve fix` in loop/fix.py and `improve timer` in
+loop/timer.py; this module holds `improve ship`, which pushes each ready branch to its origin and, on GitHub with `gh`
+signed in, opens and merges its pull request and, when a marketplace is configured, bumps the marketplace entry. It
+is the only part of the loop that pushes or calls a GitHub write API. It records each branch's outcome on its item
+(loop/shiplog.py) before 0.2.81's cleanup deletes the refs, and stops before it publishes a branch whose item was
+dismissed.
 
-A review's agent commits on auto-improve/* branches in per-run clones, and the review imports them into the user
-repo as quarantine refs, refs/improvement-loop/quarantine/<repo>/<suffix>. A ready branch is a quarantine ref ahead of
-the repo's default branch (common.base_ref) whose branch has no published.json entry. Ship makes, moves and deletes no
-local branch of the user's repos. It prepares the quarantine ref in a detached worktree under <state>/ship-tmp/<run>/,
-runs the tests there inside the OS sandbox (sandbox-exec with loop/ship-tests.sb on macOS, bwrap on Linux), records a
+A fix run's agent commits on auto-improve/* branches in per-run clones, and the run imports the one its note names into
+the user repo as a quarantine ref, refs/improvement-loop/quarantine/<repo>/<suffix>. A ready branch is a quarantine ref
+ahead of the repo's default branch (common.base_ref) whose branch has no published.json entry. Ship makes, moves and
+deletes no local branch of the user's repos. It prepares the quarantine ref in a detached worktree under
+<state>/ship-tmp/<run>/, runs the tests there inside the OS sandbox (sandbox-exec with loop/ship-tests.sb on macOS, bwrap on Linux), records a
 pending published.json entry and pushes the commit it prepared to the branch on origin.
 
 Two paths follow (H1). On the GitHub path, which needs a github.com origin and a `gh` login, the pending flag is
@@ -54,7 +55,7 @@ from typing import Collection, Mapping, NamedTuple  # noqa: E402
 from urllib.parse import unquote, urlsplit  # noqa: E402
 
 from loop import (  # noqa: E402
-    commands, common, config as loop_config, listing, reconcile, runner, shiplog, state as loop_state, timer,
+    commands, common, config as loop_config, fix, listing, reconcile, runner, shiplog, state as loop_state, timer,
 )
 from loop.checks import (  # noqa: E402
     DIRECTORY_MODE, PLUGIN, REGULAR_FILE_MODES, ShipFailure, TooLarge, base_of, budget, changed_files, inspect_step,
@@ -1427,7 +1428,9 @@ def dispatch(request: cli.Request) -> int:
         commands.require_configured(state)
         return timer.timer_on(state) if request.command == "timer-on" else timer.timer_off(state)
     if request.command == "show":
-        return commands.show_item(state, request.number, request.as_json)
+        return commands.show_item(state, request.number, request.as_json, request.detail)
+    if request.command == "fix":
+        return fix.fix_command(state, request.number)
     if request.command == "dismiss":
         return commands.dismiss_item(state, request.number, request.reason)
     if request.command == "repos":

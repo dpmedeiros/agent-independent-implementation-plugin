@@ -94,14 +94,14 @@ You can also [choose a model for a role](skills/setup-engineering-roles/SKILL.md
 
 ## Improvement loop (opt-in, Claude Code)
 
-The improvement loop reviews your Claude Code sessions and prepares fixes for the git repos you choose: plugin repos, repos of skills or ordinary repos. It's off until you install it, and it works with Claude Code only, on macOS, Linux and Windows through WSL2. Reviews use your Claude tokens.
+The improvement loop reviews your Claude Code sessions and diagnoses problems in the git repos you choose: plugin repos, repos of skills or ordinary repos. It prepares a fix only when you ask. It's off until you install it, and it works with Claude Code only, on macOS, Linux and Windows through WSL2. Reviews use your Claude tokens.
 
 Reviews start in one of two ways:
 
 - **Automatically, on a timer.** On Linux, and on WSL2 with systemd, `improve timer on` installs a timer. Every 15 minutes it reviews sessions you have left for two hours whose repos got commits, at most 2 each time and 10 a day. The timer is off until you turn it on, so after an upgrade from a version before 0.5.0, automatic reviews stop until you do.
 - **By hand, in your terminal.** `improve review` reviews your recent sessions now, `improve review <session>` reviews one, and `improve review --dry-run` lists which sessions a review would cover and why, without reviewing anything. On macOS this is the only way.
 
-Ending a session starts no review. Either way, you read each prepared fix and run `improve ship` yourself, and nothing is pushed before that. A fix comes once a second session shows the problem.
+Ending a session starts no review. A review only diagnoses: it records each problem with a plan for the fix and counts the sessions that show it, and `improve` prints that count as `seen in <n> sessions`. To get a fix, run `improve fix <id>` in your terminal. It shows the plan, asks, and then starts one model run that prepares the fix on a branch of its own, which uses your tokens. You read each prepared fix and run `improve ship` yourself, and nothing is pushed before that.
 
 Add any git repo with `improve repos add <path>`, and list or remove repos with `improve repos` and `improve repos remove <path>`. A marketplace is optional. To set it up, ask Claude Code to set up the improvement loop. The [improvement loop guide](docs/improvement-loop.md) covers installing, every `improve` command, what the loop may read and write, and uninstalling.
 
