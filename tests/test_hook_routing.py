@@ -29,17 +29,21 @@ class Routing(unittest.TestCase):
             for host, path in (("Claude", "hooks/hooks.json"), ("Codex", codex))
         }
 
+    def execute(self, handler, stdin):
+        env = {"CLAUDE_PLUGIN_ROOT": str(self.plugin), "PLUGIN_ROOT": str(self.plugin),
+               "PATH": os.defpath, "PYTHONSAFEPATH": "1", "TMPDIR": str(self.project)}
+        return subprocess.run(
+            ["/bin/sh", "-c", handler["command"]], cwd=self.project, env=env, text=True, capture_output=True,
+            input=stdin, timeout=handler["timeout"],
+        )
+
     def invoke(self, host, event, raw=None, **fields):
         groups = self.routes[host][event]
         self.assertEqual(len(groups), 1)
         handler, = groups[0]["hooks"]
-        env = {"CLAUDE_PLUGIN_ROOT": str(self.plugin), "PLUGIN_ROOT": str(self.plugin),
-               "PATH": os.defpath, "PYTHONSAFEPATH": "1", "TMPDIR": str(self.project)}
-        result = subprocess.run(
-            ["/bin/sh", "-c", handler["command"]], cwd=self.project, env=env, text=True, capture_output=True,
-            input=raw if raw is not None else json.dumps(dict(hook_event_name=event, **fields)),
-            timeout=handler["timeout"], check=True,
-        )
+        result = self.execute(
+            handler, raw if raw is not None else json.dumps(dict(hook_event_name=event, **fields)))
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
         return json.loads(result.stdout) if result.stdout else {}
 
@@ -127,6 +131,26 @@ class Routing(unittest.TestCase):
                         r"\b(?:otherwise|(?:if|when) [^.]*?\b(?:no|none|not)|"
                         r"without (?:a |any )?(?:project[- ])?(?:pin|selection|selected revision))\b",
                     )
+
+    def test_missing_script_or_plugin_folder_warns_without_blocking_the_prompt(self):
+        # Exit status 2 from either prompt event would discard what the user typed.
+        fields = {"UserPromptSubmit": {"prompt": "Fix the hook."},
+                  "UserPromptExpansion": {"command_name": "review", "expansion_type": "slash_command"}}
+        handlers = [(host, event, handler) for host, events in self.routes.items()
+                    for event, groups in events.items() for group in groups for handler in group["hooks"]]
+        self.assertEqual({(host, event) for host, event, _ in handlers},
+                         {("Claude", "UserPromptSubmit"), ("Claude", "UserPromptExpansion"),
+                          ("Codex", "UserPromptSubmit")})
+        for missing, remove in (("script", (self.plugin / "hooks/routing.py").unlink),
+                                ("plugin folder", lambda: shutil.rmtree(self.plugin))):
+            remove()
+            for host, event, handler in handlers:
+                with self.subTest(missing=missing, host=host, event=event):
+                    result = self.execute(handler, json.dumps(dict(hook_event_name=event, **fields[event])))
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    output = json.loads(result.stdout)
+                    self.assertEqual(set(output), {"systemMessage"})
+                    self.assertIn("Independent Implementation", output["systemMessage"])
 
     def test_malformed_input_or_missing_skill_warns_without_leaking_prompt_or_claiming_permission(self):
         (self.plugin / COORDINATOR).unlink()

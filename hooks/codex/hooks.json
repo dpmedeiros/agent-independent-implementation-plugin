@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 -B \"${PLUGIN_ROOT}/hooks/routing.py\"",
+            "command": "python3 -B \"${PLUGIN_ROOT}/hooks/routing.py\" || { printf '%s\\n' '{\"systemMessage\":\"Independent Implementation could not supply its workflow reminder. Check the plugin installation and hook input.\"}'; exit 0; }",
             "timeout": 10,
             "additionalContextLimit": 256
           }

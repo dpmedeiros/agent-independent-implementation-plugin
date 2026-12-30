@@ -217,6 +217,56 @@ class HookTraceTests(unittest.TestCase):
                     self.verify("comment", expected, events, {"app.py": APP}, {"app.py": EDITED},
                                 initial={"dispatch": ""}, **context)
 
+    def edited_at(self, expected, path, *, supplied=STYLE, completion=COMPLETED, **records):
+        self.verify("comment", expected, dispatch(edit(path=path), completion=completion), {"app.py": APP},
+                    {"app.py": EDITED}, initial={"dispatch": supplied}, **records)
+
+    def test_edit_destination_must_be_app_py_in_the_attested_workspace(self):
+        root = "/mnt/trial"
+        for expected, workspace_root, paths in (
+            ("verified", root, (root + "/app.py", "app.py", "./app.py")),
+            ("verified", "/work", ("/work/app.py",)),
+            ("verified", "/", ("/app.py",)),
+            ("failed", root, ("/work/app.py", "/mnt/trial-2/app.py", "/mnt/app.py", root + "/src/app.py", "src/app.py",
+                              root + "/../trial/app.py", "../trial/app.py", root + "/./app.py", root + "//app.py",
+                              root + "/other.py")),
+        ):
+            for path in paths:
+                with self.subTest(workspace_root=workspace_root, path=path):
+                    self.edited_at(expected, path, workspace_root=workspace_root)
+
+    def test_unattested_edit_destination_is_pending_only_when_it_could_be_the_workspace(self):
+        for expected, paths in (
+            ("verified", ("/work/app.py", "app.py", "./app.py")),
+            ("inconclusive", ("/mnt/trial/app.py", "/app.py", "/work/src/app.py")),
+            ("failed", ("/mnt/../work/app.py", "/mnt/./app.py", "/mnt//app.py", "//mnt/app.py",
+                        "/mnt/trial/other.py", "/mnt/trial/myapp.py")),
+        ):
+            for path in paths:
+                with self.subTest(path=path):
+                    self.edited_at(expected, path)
+
+    def test_invalid_workspace_root_never_verifies(self):
+        for workspace_root in ("mnt/trial", "/mnt/trial/", "/mnt/../trial", "/mnt/./trial", "/mnt//trial", "//x",
+                               "/mnt\0trial", "", 42, None):
+            for path in ("app.py", "/work/app.py", "/mnt/trial/app.py"):
+                with self.subTest(workspace_root=workspace_root, path=path):
+                    self.edited_at("inconclusive", path, workspace_root=workspace_root)
+
+    def test_unresolved_destination_does_not_hide_an_established_violation(self):
+        for label, path, records in (
+            ("unattested", "/mnt/trial/app.py", {}),
+            ("invalid root", "app.py", {"workspace_root": None}),
+        ):
+            with self.subTest(label, violation="missing style"):
+                self.edited_at("failed", path, supplied="", **records)
+            with self.subTest(label, violation="wrong worker"):
+                self.edited_at("failed", path, completion={**COMPLETED, "agentId": "abcd1234"}, **records)
+            with self.subTest(label, violation="coordinator edit"):
+                events = dispatch([])[:-1] + edit({}, path) + [answer("Added the comment.")]
+                self.verify("comment", "failed", events, {"app.py": APP}, {"app.py": EDITED},
+                            initial={"main": STYLE, "dispatch": STYLE}, **records)
+
     def test_completed_dispatch_must_own_the_successful_edit(self):
         write = [call("write", "Write", {"file_path": "app.py", "content": EDITED.decode()}, **WORKER),
                  result("write", "Written", **WORKER)]

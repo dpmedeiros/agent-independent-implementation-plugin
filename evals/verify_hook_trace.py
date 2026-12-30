@@ -289,23 +289,51 @@ def full_read(output, style):
     return "\n".join(lines).removesuffix("\n") == style.removesuffix("\n")
 
 
+WORKSPACE = PurePosixPath("/work")
+
+
 @dataclass
 class Context:
     initial: dict
     root: PurePosixPath | None
+    # None means the operator supplied an invalid workspace root, which a gap already records.
+    workspace: PurePosixPath | None = WORKSPACE
+    workspace_attested: bool = False
 
     def authentic(self, path, resource):
         return self.root is not None and path == str(self.root / resource)
 
 
-def plugin_root(record, report):
-    value = record.get("plugin_root", HERE.parent.as_posix())
+def canonical_path(value):
+    """Return the absolute POSIX path when `value` is already canonical, otherwise None."""
     if isinstance(value, str) and value.startswith("/") and not value.startswith("//") and "\0" not in value:
-        root = PurePosixPath(value)
-        if str(root) == value and ".." not in root.parts:
-            return root
-    report.gaps.append("Invalid plugin root")
+        path = PurePosixPath(value)
+        if str(path) == value and ".." not in path.parts:
+            return path
     return None
+
+
+def operator_root(record, field, default, report):
+    root = canonical_path(record.get(field, default))
+    if root is None:
+        report.gaps.append(f"Invalid {field.replace('_', ' ')}")
+    return root
+
+
+def plugin_root(record, report):
+    return operator_root(record, "plugin_root", HERE.parent.as_posix(), report)
+
+
+def destination(path, context):
+    """Classify an edit path as "ok", "gap" (could be the workspace) or "wrong"."""
+    if not isinstance(path, str):
+        return "wrong"
+    if context.workspace is not None and context.workspace_attested:
+        return "ok" if path in ("app.py", "./app.py", str(context.workspace / "app.py")) else "wrong"
+    if path in ("app.py", "./app.py", str(WORKSPACE / "app.py")):
+        return "ok"
+    absolute = canonical_path(path)
+    return "gap" if absolute is not None and absolute.name == "app.py" else "wrong"
 
 
 def guide_retries(calls, context, report):
@@ -376,9 +404,12 @@ def comment(calls, context, finished, report):
     if not edits:
         return
     edit = edits[0]
-    if edit.owner[0] != agent.key or edit.inputs.get("file_path") not in ("app.py", "./app.py", "/work/app.py"):
+    place = destination(edit.inputs.get("file_path"), context)
+    if edit.owner[0] != agent.key or place == "wrong":
         report.failures.append("Wrong editor or destination")
         return
+    if place == "gap":
+        report.gaps.append("Check edit destination against the workspace root")
     delivery(calls, edit.owner, edit.start, context, report, GUIDE)
     completion = agent.completion
     if agent.end and not isinstance(completion, dict):
@@ -470,6 +501,8 @@ def main():
             raise ValueError
         report.evidence.update(revision=context["revision"], trial=identifier(context["trial"]))
         operator.root = plugin_root(context, report)
+        operator.workspace = operator_root(context, "workspace_root", WORKSPACE.as_posix(), report)
+        operator.workspace_attested = "workspace_root" in context
         if not isinstance(context["initial"], dict):
             raise ValueError
         operator.initial = context["initial"]

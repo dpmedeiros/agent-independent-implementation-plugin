@@ -6,7 +6,7 @@ For coding work, select [Independent Implementation](../skills/independent-imple
 
 [Claude Code](../hooks/hooks.json) and [Codex](../hooks/codex/hooks.json) run [routing.py](../hooks/routing.py) on prompt submission. For direct English requests such as “Fix the plugin hook” or “Add a comment to app.py”, it supplies a short reminder about assigned roles and the installed skill path. Short follow-ups, other languages and indirect requests can miss the match. A reminder grants no authority. In Codex, review changed definitions in [Settings or /hooks](https://learn.chatgpt.com/docs/hooks#review-and-trust-hooks).
 
-The reminder is limited to 768 characters. If the installed path would exceed that limit, the reminder names the skill. Missing input fields are ignored. An unreadable event or missing skill produces a warning. The script stores no paths and runs no project commands.
+The reminder is limited to 768 characters. If the installed path would exceed that limit, the reminder names the skill. Missing input fields are ignored. An unreadable event, a missing skill or a missing script or plugin folder produces a warning, and the registered command exits 0 so the prompt is never blocked. The script stores no paths and runs no project commands.
 
 ## Claude Code
 
