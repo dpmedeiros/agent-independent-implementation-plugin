@@ -53,6 +53,32 @@ def refuse(event, arguments):
 
 sys.addaudithook(refuse)
 """
+# A sitecustomize.py that presses Ctrl+C on improve itself, once, at the step STUB_STOP_AT names: `clones`, the first
+# clone of a run; `removal`, when the run directory's own entry goes; or `sweep`, the first git command after that. It
+# writes the file STUB_STOPPED_FILE as it does.
+STOP_AT_A_STEP = """\
+import os, signal, sys
+
+STEP, STOPPED = os.environ.get("STUB_STOP_AT"), os.environ.get("STUB_STOPPED_FILE")
+seen = set()
+
+
+def stop(event, arguments):
+    if event == "os.rmdir" and arguments[0] == "fix-1":
+        seen.add("removal")
+    elif event == "subprocess.Popen" and "removal" in seen:
+        seen.add("sweep")
+    elif event == "subprocess.Popen" and "init" in arguments[1]:
+        seen.add("clones")
+    if STEP in seen and "stopped" not in seen:
+        seen.add("stopped")
+        open(STOPPED, "x").close()
+        os.kill(os.getpid(), signal.SIGINT)
+
+
+if STEP:
+    sys.addaudithook(stop)
+"""
 ORDINARY_FILES = {"README.md": "# Notes\n", "src/app.py": "VALUE = 1\n"}
 SKILL_FILES = {"SKILL.md": fixtures.SKILL_FRONTMATTER + "Prefer the longer form.\n"}
 APP = "notes-app"
@@ -1893,7 +1919,87 @@ class FixRunTests(FixTestCase):
         self.assertState(1, "waiting", "ready-to-ship")
         self.assertEqual(self.item(1)["change"]["head"], self.committed(BRANCH))
         self.assertIsNone(self.last_result())
+        self.assertIn(FIX_PREPARED.format(number=1), self.answered(result))
+        self.assertExit(result, 0)
         self.assertNotRegex("\n".join(self.answered(result)), r"not completed|fix: failed")
+
+    def stopped_at(self, step, note=None, commits=()):
+        """Run `improve fix 1` and press Ctrl+C on it at this step (see STOP_AT_A_STEP). Return the ended command."""
+        support, stopped = self.sandbox.root / "stop", self.sandbox.root / "stopped"
+        support.mkdir()
+        (support / "sitecustomize.py").write_text(STOP_AT_A_STEP, encoding="utf-8")
+        result = self.start_fix(note, commits, PYTHONPATH=str(support), STUB_STOP_AT=step,
+                                STUB_STOPPED_FILE=str(stopped)).answer("y\n")
+        self.assertTrue(stopped.exists(), f"improve fix never came to this step: {step}")
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        return result
+
+    def test_given_ctrl_c_while_cleaning_up_after_a_kept_fix_when_the_run_ends_then_the_fix_stays_prepared(self):
+        for step in ("removal", "sweep"):
+            with self.subTest(stopped_at=step):
+                # Given
+                self.setUp()
+                self.seed_brief()
+
+                # When
+                result = self.stopped_at(step, self.prepared(), [commit(BRANCH)])
+
+                # Then
+                self.assertNotRegex("\n".join(self.answered(result)), r"stopped;|not completed|fix: failed")
+                self.assertPrepared(result)
+                self.assertIsNone(self.last_result())
+
+    def test_given_ctrl_c_while_cleaning_up_after_a_failed_run_when_it_ends_then_only_the_failure_is_printed(self):
+        for step in ("removal", "sweep"):
+            with self.subTest(stopped_at=step):
+                # Given an agent that leaves no note.
+                self.setUp()
+                self.seed_brief()
+
+                # When
+                result = self.stopped_at(step)
+
+                # Then
+                lines = self.answered(result)
+                self.assertNotRegex("\n".join(lines), r"stopped;|not completed")
+                self.assertEqual(lines.count("fix: failed"), 1, lines)
+                self.assertNotFixed(result, "failed")
+
+    def test_given_ctrl_c_while_the_clones_are_made_when_it_ends_then_no_run_was_started_or_recorded(self):
+        # Given
+        self.seed_brief()
+        items = self.items()
+
+        # When
+        result = self.stopped_at("clones", self.prepared(), [commit(BRANCH)])
+
+        # Then
+        self.assertIn("stopped; the fix run for #1 was not completed", self.answered(result))
+        self.assertExit(result, 1)
+        self.assertNoRun(items)
+        self.assertIsNone(self.last_result())
+        self.assertLockIsFree()
+
+    def test_given_a_run_directory_that_stays_and_no_log_when_a_kept_fix_ends_then_the_result_stands(self):
+        # Given a run directory that can't be removed, and a log that can't be told so.
+        self.seed_brief()
+        command, release = self.start_gated_fix(self.prepared(), [commit(BRANCH)],
+                                                PYTHONPATH=str(SUPPORT / "kept_names"),
+                                                STUB_KEPT_PREFIXES=json.dumps(["fix-1"]))
+        log = self.sandbox.state / "logs" / "worker.log"
+        log.unlink(missing_ok=True)
+        log.mkdir()
+
+        # When
+        release()
+        result = command.finish()
+
+        # Then
+        self.assertTrue((self.sandbox.state / "runs" / "fix-1").exists(), "the run directory was removed")
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.assertNotIn("couldn't run the fix", result.stdout + result.stderr)
+        self.assertPrepared(result)
+        self.assertIsNone(self.last_result())
 
     def test_given_a_clone_that_cannot_be_read_when_the_run_ends_then_the_item_stays_without_a_change(self):
         """K40 gives `failed` for a note that can't be applied and a refusal for a branch that the import refuses. It
