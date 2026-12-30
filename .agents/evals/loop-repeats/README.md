@@ -8,7 +8,8 @@ Use E1 when the prompt's text on `issues`, `same_as`, `files` or `brief` changes
 
 The runs call a paid model, Claude Haiku 5.5. Only the maintainer authorizes them, for one release at a time:
 
-- **Decision O47** allows two starts: one of E1, and one of E2 only if E1 passes. There is no repeat, and `--repeat-authorized` doesn't allow one.
+- **Decision O47** allowed two starts: one of E1, and one of E2 only if E1 passes. E1's start was made and failed, so E2 wasn't started. It stays counted.
+- **Decision O52** allows one more start of E1 and, only if it passes, one start of E2, so E1 has two starts in all and E2 one. There is no other repeat, and `--repeat-authorized` doesn't allow one.
 - **Decision O31** allowed three starts for the rest of Release 4.3. Two were used, and the one left is reserved for part C's run on a skill folder, which isn't here yet. Nothing in this case may use it.
 - **Release 4.1** allowed four starts, for runs 1 to 4. They were for its own prompt, so any real start of run 1, 2 or 3 needs a new OK from the maintainer, and then `--repeat-authorized`. The ledger still allows at most four in all.
 

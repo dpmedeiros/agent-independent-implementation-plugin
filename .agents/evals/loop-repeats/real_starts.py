@@ -11,10 +11,15 @@ from pathlib import Path
 
 LEDGER = "real-starts.jsonl"
 # What the maintainer authorized together: the runs, how many real starts they may use, and whether one may still be
-# started with the maintainer's new OK. Decision O47 allows one start of E1 and one of E2, and nothing more. The starts
-# of Release 4.1 were made for its own prompt, so each further one needs a new OK. The one start that O31 has left is
-# for part C's run, which isn't here, so no run of this case may use it.
-AUTHORIZED = {"Release 4.1": ((1, 2, 3, 4), 4, True), "decision O47": (("E1", "E2"), 2, False)}
+# started with the maintainer's new OK. Decision O47 allowed one start of E1 and one of E2, and E1's start failed, so E2
+# wasn't started. Decision O52 allows one more E1 start and, only if it passes, one E2 start, so E1 and E2 have three
+# starts in all, counting O47's, and PER_RUN limits each run. The starts of Release 4.1 were made for its own prompt,
+# so each further one needs a new OK. The one start that O31 has left is for part C's run, which isn't here, so no run
+# of this case may use it.
+AUTHORIZED = {"Release 4.1": ((1, 2, 3, 4), 4, True), "decision O52": (("E1", "E2"), 3, False)}
+# How many starts a run of a decision that isn't repeatable may have in all, counting an earlier decision's. A run that
+# isn't listed has one.
+PER_RUN = {"E1": 2, "E2": 1}
 
 
 def world_root() -> Path:
@@ -55,8 +60,8 @@ def limit_problems(counted: list[int | str], run: int | str, repeat_authorized: 
     used = [number for number in counted if number in numbers]
     if len(used) >= cap:
         return [f"all {cap} real starts of {name} are used"]
-    if run in used and not repeatable:
-        return [f"run {run} had its one real start; {name} allows no other"]
+    if run in used and not repeatable and used.count(run) >= PER_RUN.get(run, 1):
+        return [f"run {run} had all {used.count(run)} of its real starts; {name} allows no other"]
     if repeatable and not repeat_authorized:
         return [f"a real start of run {run} needs a new OK from the maintainer and --repeat-authorized"]
     return []
