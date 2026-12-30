@@ -60,7 +60,7 @@ CREDENTIALS = (
 MATCH_LIMIT = 10
 WORD_CHARACTER = "[A-Za-z0-9_-]"
 
-GUARD_HOOKS = ("hooks/shell_guard.py", "hooks/read_gate.py", "hooks/gate_rules.py")
+GUARD_HOOKS = ("hooks/shell_guard.py", "hooks/read_gate.py", "hooks/gate_rules.py", "hooks/routing.py")
 # A guard hook can sit under any plugin directory, so a path that ends this way, or a link or submodule named for its
 # directory, counts wherever it is.
 GUARD_DIRECTORY_NAME = "hooks"
