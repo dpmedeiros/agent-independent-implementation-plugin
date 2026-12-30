@@ -585,7 +585,7 @@ held by a `cleanup`, it waits up to five seconds for it instead of exiting 3.
 | `dismiss <id> [<reason>]` | Moves the item to `dismissed` and saves the reason. From Release 4.3, `dismiss <id>.<n> [<reason>]` dismisses only that suggestion (K34). Works on any item, listed or not, so a reason can be added to a merged fix. Its quarantine ref is deleted by the sweep ([4.3](#43-short-commands-and-the-run-lock)). An open pull request is left open and its URL printed. | 2: unknown id, agent session. |
 | `clear <id>`, `clear --all` | From Release 4.3's part D, as [its K44](improvement-loop-release-4.md#release-43-any-repo) says (O50): deletes an item, one suggestion (`<id>.<n>`), or every item it may, with no trace, after showing what goes and asking. | 2: unknown id, an item still in use, no terminal, agent session. 3: the run lock is held. 1: the answer no, or the items changed while it asked. |
 | `repos` | Lists each repo: name, kind, path and why it can't be read. Later releases add the ship setting and hold windows (5) and the delivery kind (6, [8.1](#81-repo-kinds-and-delivery-kinds)). | 0. Allowed in an agent session. |
-| `fix <id>` | From Release 4.3's part E, as [its K38 to K40](improvement-loop-release-4.md#release-43-any-repo) say: prepares a fix for one `open` item in a model run that follows its brief, after the consent text, in a terminal (O42). | 2: a refusal, no terminal, agent session. 3: the run lock is held. 1: the answer no, an item that changed, or no fix prepared. |
+| `fix <id>` | From Release 4.3's part E, as [its K38 to K40](improvement-loop-release-4.md#release-43-any-repo) say: prepares a fix for one `open` item in a model run that follows its brief, after the consent text, in a terminal (O42). | 2: a refusal, a missing tool or sandbox, no terminal, agent session. 3: the run lock is held. 1: the answer no, an item that changed, less than 2 GiB free, no copy of its repo, or no fix prepared. The limits on starts and the pauses never hold it back. |
 | `repos add <path>` | From Release 4.3, as [its K1, K2 and K4](improvement-loop-release-4.md#release-43-any-repo) say: a git checkout with an origin, or, tracked as a folder, any folder without git (O36) or git repository with no origin (O38); the loop never makes a folder a repository (O25); the name must work in refs and be unused (O30). Asks after the consent text, in a terminal. URLs and `clone_to` come with Release 6, the ship setting and holds with Release 5 (O30). Refuses a git identity the privacy scan flags (0.2.81's `private_identity_fields`). | 2: a refusal, no terminal, agent session. 1: the answer no. |
 | `repos remove <path>` | From Release 4.3, as [its K5](improvement-loop-release-4.md#release-43-any-repo) says (O32): asks, then takes the run lock and deletes the loop's own data for the repo, its quarantine refs, `published.json` entries, a folder's store and its items, and last its `config.toml` entry. It never touches the repo, its branches or its pull requests. | 2: unknown path, agent session, no terminal. 3: run lock held. 1: the answer no. |
 | `repos set <path> ...` | Changes `--ship`, `--hold` or `--no-hold`. `--ship pr` and `--ship merge` print what that mode does without the user and its guards, and ask `Let the loop <push to / merge in> <repo>? [y/N]`. | 2: unknown path, no terminal for `pr` or `merge`, agent session, an invalid window ([8.5](#85-hold-windows)). |
@@ -2897,15 +2897,14 @@ dry run, `review`, `review <session>` and `--auto`.
   session's date (R1-22). `reviewed_through` is the latest `user` or `assistant` line the selector read
   (`Scan.last_work`), and `commits` are the input's, each `{sha, repo, by}`.
 - **R3-7. A start is recorded, and a start that leaves no note is a failed try.**
-  - Just before `claude` starts, the run appends
-    `{"session": "<id>", "run_started": "<the review's run_started>", "at": "<UTC ISO time>"}` to `<state>/starts.jsonl`
-    in one `O_APPEND` write that begins with a newline, so a line a power loss cut short ends there and doesn't merge
-    with the next. Readers skip empty lines and lines that don't parse. It gives the day's count (R3-3), grows by one
-    short line a review and isn't pruned. From Release 3, `at`, `run_started` and `worker.lock`'s `started_at` are
-    written to the microsecond (`isoformat(timespec="microseconds")`) and compared as times, not as text, so a killed
-    run's start in the same second as the next run's `started_at` or selection still counts. From Release 4.3, a fix
-    run's start is `{"kind": "fix", "item": <id>, ...}`, with no `session`: the limits count it, and every reader of a
-    session's starts skips it (K39).
+  - Just before `claude` starts, the run appends `{"session": "<id>", "run_started": "<the review's run_started>", "at":
+    "<UTC ISO time>"}` to `<state>/starts.jsonl` in one `O_APPEND` write that begins with a newline, so a line a power
+    loss cut short ends there and doesn't merge with the next. Readers skip empty lines and lines that don't parse. It
+    gives the day's count (R3-3), grows by one short line a review and isn't pruned. From Release 3, `at`, `run_started`
+    and `worker.lock`'s `started_at` are written to the microsecond (`isoformat(timespec="microseconds")`) and compared
+    as times, not as text, so a killed run's start in the same second as the next run's `started_at` or selection still
+    counts. From Release 4.3, a fix run's start is `{"kind": "fix", "item": <id>, ...}`, with no `session`: the day's
+    count includes it, as it does a manual review's start, and every reader of a session's starts skips it (K39).
   - A start that no note matches by session and `run_started` is a failed try, unless the run that holds the run lock
     may have made it: one at or after the `started_at` in `worker.lock`. 6.5's rule 1 counts these with the `failed`
     notes made since the session's last successful note, so a session whose last two reviews failed or were stopped
