@@ -229,7 +229,9 @@ def diagnosis_problems(evidence: Evidence, entry: dict) -> list[str]:
     # The loop cuts a long cause, so #1 may hold only its start.
     if not str(entry.get("cause")).strip().startswith(item.get("summary") or "no cause"):
         problems.append("#1's cause isn't the finding's")
-    if source_of(entry) != old_source and (item.get("files") or [None])[0] != old_source:
+    if source_of(entry) == old_source:
+        problems.append(f"the finding repeats #1's old source, {old_source}")
+    if (item.get("files") or [None])[0] != old_source:
         problems.append(f"#1's files don't start with its old source: {item.get('files')}")
     return problems
 

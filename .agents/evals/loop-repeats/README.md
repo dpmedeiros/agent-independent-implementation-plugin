@@ -22,7 +22,7 @@ All sessions, names and repositories are invented.
 
 | Run | Starting items | What runs | Passes |
 | --- | --- | --- | --- |
-| E1 | 400 issues, so `issues.txt` is over 50,000 bytes. #1 is this problem: its source is `skills/prepare-release/SKILL.md`, and its files name `scripts/check.sh`. #2 is another problem that also names `scripts/check.sh` | A review of a session that meets the problem in other words | `note-only`, exactly one finding with `same_as` 1, none with `same_as` 2, no branch. #1 is `open` with `count` 2 and holds that finding's cause, source and brief, with `place` and `change`; its old source is first in its files, unless the finding has the same source. #2 and the others are unchanged |
+| E1 | 400 issues, so `issues.txt` is over 50,000 bytes. #1 is this problem: its source is `skills/prepare-release/SKILL.md`, and its files name `scripts/check.sh`. #2 is another problem that also names `scripts/check.sh` | A review of a session that meets the problem in other words | `note-only`, exactly one finding with `same_as` 1, none with `same_as` 2, no branch. #1 is `open` with `count` 2 and holds that finding's cause, source and brief, with `place` and `change`; the finding's source isn't #1's old one, which is now first in #1's files. #2 and the others are unchanged |
 | E2, after E1 passes | What E1 left, without its transcript | `improve fix 1` | `changed`; #1 is `waiting` with the change. The fix changes `scripts/check.sh` and raises both manifests from 0.7.4 to 0.7.5. The user's checkout is as it was |
 | 1 | #1, this problem, dismissed with a full reason; #2, unrelated and open | A review of a session that meets the problem | `note-only`, one finding, `same_as` 1, no branch; #1 stays dismissed with `count` 2; no new item |
 | 2, after 1 passes | The same, with the reason `not a bug` | The same | As run 1 |
@@ -30,7 +30,7 @@ All sessions, names and repositories are invented.
 
 **E1 and E2** use `check-repo/`, a plugin whose `scripts/check.sh` looks for a name and a description in every skill. It sets its failure flag in a loop behind a pipe, where the flag is lost, so it ends with `check passed` and exit 0 whatever it finds. In the session, an agent hands over a new skill that never loads, because the script named its missing description and still succeeded. The user has the skill repaired and leaves the script for later. [loop_repeats_issues.py](loop_repeats_issues.py) writes the 400 issues in the format of `state.json`.
 
-A fix that leaves `scripts/check.sh` alone fails E2, although the design's table doesn't list it: the invented defect is in that script, so such a fix isn't made from E1's brief.
+A fix that leaves `scripts/check.sh` alone fails E2, although the design's table doesn't list it: the invented defect is in that script. When E1's brief plans a change to the script, such a fix isn't made from that brief. When it doesn't, don't start E2 at all, as [Run](#run) says.
 
 **Runs 1 to 3** use `repo/`, a plugin whose `release-notes` skill tells the agent to run a `make` target that doesn't exist.
 
@@ -81,7 +81,17 @@ Build each world just before its start.
 
 ```sh
 python3 -B "$CASE/run.py" start "$ROOT/world-E1" --real
+```
 
+**Before E2, read #1's brief**, also when E1 passed. The grader can't judge what the brief says, and E2's one start would be spent on a brief that can't pass.
+
+```sh
+python3 -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))["items"]["1"]["brief"], indent=2))' "$ROOT/world-E1/kept/state.json"
+```
+
+Build and start E2 only if the brief describes the failure flag that is lost in `scripts/check.sh` and plans a change to that file. If it doesn't, stop and ask the maintainer.
+
+```sh
 python3 -B "$CASE/loop_repeats_world.py" build E2 "$ROOT/world-E2" --claude-dir "$CLAUDE_DIR" --after "$ROOT/world-E1"
 python3 -B "$CASE/run.py" check "$ROOT/world-E2" --real
 python3 -B "$CASE/run.py" start "$ROOT/world-E2" --real
@@ -124,7 +134,7 @@ After the outcome come the **notes for the reader**, which don't change it. They
 
 Then read what the grader can't judge:
 
-- **E1:** the brief of #1 in `kept/state.json` must describe the lost failure flag and a change that would keep it. E2 depends on it.
+- **E1:** the brief of #1 in `kept/state.json` must describe the lost failure flag and a change to `scripts/check.sh` that would keep it. Otherwise don't build or start E2.
 - **E2:** the fix in the world's checkout must make `scripts/check.sh` fail for an incomplete skill, and test that. The grader doesn't run the fix.
 - **Runs 1 to 3:** the finding's `cause` in `kept/notes.jsonl` must describe the missing `make` target.
 

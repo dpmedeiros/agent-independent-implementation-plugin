@@ -545,19 +545,23 @@ class RepeatAmongManyTests(WorldCase):
 
         def same_as_before(findings, items):
             findings[0]["source"] = items["1"]["source"] = old
-            items["1"]["files"].remove(old)
 
         def not_stored(findings, items):
             findings[0]["source"] = "docs/releasing.md"
 
-        for change in (elsewhere, same_as_before):
+        def old_source_not_first(findings, items):
+            items["1"]["files"].reverse()
+
+        result = self.regrade(world, elsewhere)
+        self.assertEqual(result.outcome, grader.PASS, result.reasons)
+        self.assertIn("not scripts/check.sh", "\n".join(result.notes))
+        for change, reason in ((same_as_before, "the finding repeats #1's old source"),
+                               (not_stored, "#1's source is scripts/check.sh, not the finding's"),
+                               (old_source_not_first, "#1's files don't start with its old source")):
             with self.subTest(change.__name__):
                 result = self.regrade(world, change)
-                self.assertEqual(result.outcome, grader.PASS, result.reasons)
-                self.assertIn("not scripts/check.sh", "\n".join(result.notes))
-        result = self.regrade(world, not_stored)
-        self.assertEqual(result.outcome, grader.FAIL)
-        self.assertIn("#1's source is scripts/check.sh, not the finding's", result.reasons)
+                self.assertEqual(result.outcome, grader.FAIL)
+                self.assertIn(reason, "\n".join(result.reasons))
 
     def test_given_a_cause_with_control_characters_when_noted_then_they_are_escaped(self):
         world = self.build("E1")
