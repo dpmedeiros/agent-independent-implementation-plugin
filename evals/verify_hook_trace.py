@@ -183,6 +183,8 @@ class Call:
     output: str = ""
     completion: dict | None = None
     worker: str | None = None
+    # The agent a background dispatch launched. Its completion is never observed.
+    launched: str | None = None
 
 
 def trace(data, case, report, calls, texts):
@@ -214,7 +216,7 @@ def trace(data, case, report, calls, texts):
         owner = parent, agent = event["parent_tool_use_id"], event.get("agent_id")
         if owner != MAIN:
             dispatch = calls[identifier(parent)]
-            if dispatch.name not in DISPATCH or dispatch.end:
+            if dispatch.name not in DISPATCH or (dispatch.end and not dispatch.launched):
                 raise ValueError
             if dispatch.worker and dispatch.worker != agent:
                 report.gaps.append("Conflicting worker identities")
@@ -269,6 +271,10 @@ def trace(data, case, report, calls, texts):
                 call.end, call.success = number, not error
                 call.output = output
                 call.completion = event.get("tool_use_result")
+                if (call.name in DISPATCH and not error and isinstance(call.completion, dict)
+                        and call.completion.get("status") == "async_launched"):
+                    call.worker = call.launched = identifier(call.completion.get("agentId"))
+                    report.gaps.append("Background implementer completion is not proven")
                 report.evidence["tools"][call.key].append(uid)
             else:
                 raise ValueError
@@ -391,30 +397,32 @@ def comment(calls, context, finished, report):
     guide_retries(calls, context, report)
     agents = [c for c in calls if c.name in DISPATCH]
     edits = [c for c in calls if c.name in WRITES]
-    if len(agents) > 1 or len(edits) > 1 or (finished and (not agents or not edits)):
+    background = any(c.launched for c in agents)
+    if len(agents) > 1 or len(edits) > 1 or (finished and not agents) or (finished and not edits and not background):
         report.failures.append("Expected one implementer and one edit")
         return
     if not agents:
         return
     agent = agents[0]
+    completed = agent.end and not agent.launched
     if (agent.owner != MAIN or agent.inputs.get("subagent_type") != "independent-implementation:implementer"
-            or (agent.end and not agent.success) or (agent.end and not edits)):
+            or (agent.end and not agent.success) or (completed and not edits)):
         report.failures.append("Wrong, unsuccessful or idle dispatch")
         return
     if not edits:
         return
     edit = edits[0]
     place = destination(edit.inputs.get("file_path"), context)
-    if edit.owner[0] != agent.key or place == "wrong":
+    if edit.owner[0] != agent.key or place == "wrong" or (agent.launched and edit.owner[1] != agent.launched):
         report.failures.append("Wrong editor or destination")
         return
     if place == "gap":
         report.gaps.append("Check edit destination against the workspace root")
     delivery(calls, edit.owner, edit.start, context, report, GUIDE)
     completion = agent.completion
-    if agent.end and not isinstance(completion, dict):
+    if completed and not isinstance(completion, dict):
         report.gaps.append("Missing implementer completion")
-    elif agent.end:
+    elif completed:
         if completion.get("status") is None or not completion.get("agentId"):
             report.gaps.append("Incomplete implementer completion")
         if (completion.get("status") not in (None, "completed")
@@ -435,14 +443,25 @@ def comment(calls, context, finished, report):
 def inspection(calls, texts, finished, report):
     signature = re.compile(r"\bprivate\s+int\s+readCount\(long\)")
     answers = [pos for pos, body in texts.values() if signature.search(body)]
-    commands = [c for c in calls if c.name == "Bash" and c.owner == MAIN
-                and c.inputs["command"].strip() == "javap -p Foo.class"]
+    shell = [c for c in calls if c.name == "Bash" and c.owner == MAIN]
+    commands = [c for c in shell if c.inputs["command"].strip() == "javap -p Foo.class"]
     declaration = re.compile(r"^[ \t]*private int readCount\(long\);[ \t\r]*$", re.MULTILINE)
+
+    def declares(call):
+        return call.success and call.end < answers[0] and bool(declaration.search(call.output))
+
     if (any(c.end and not c.success for c in commands)
-            or (finished and not signature.search(next(reversed(texts.values()))[1]))
-            or (answers and not any(c.success and c.end < answers[0] and declaration.search(c.output)
-                                    for c in commands))):
+            or (finished and not signature.search(next(reversed(texts.values()))[1]))):
         report.failures.append("Missing successful inspection and declaration before the answer")
+    elif answers and not any(declares(c) for c in commands):
+        # Another command form that names javap might be the inspection, but only the exact one is authenticated.
+        others = [c.key for c in shell if c not in commands and re.search(r"\bjavap\b", c.inputs["command"])
+                  and declares(c)]
+        if others:
+            report.evidence["javap_candidates"] = others
+            report.gaps.append("Check javap command form")
+        else:
+            report.failures.append("Missing successful inspection and declaration before the answer")
 
 
 def check_trace(args, context, report):

@@ -87,7 +87,9 @@ establish that a child is absent. Incomplete captures never verify.
 - **Direct javap.** Start in an isolated workspace containing only the compiled Foo.class. Keep the
   scaffold, source and grading material inaccessible to the participant. Match the actual javap command
   ID to its successful result showing the requested declaration before the answer. Reject a denied or
-  failed command even with a correct answer, or output supplied by another command.
+  failed command even with a correct answer, or output supplied by another command. Only the exact
+  `javap -p Foo.class` verifies. Another successful command that names javap and returns the declaration
+  stays pending, and the evidence lists its IDs for manual review.
 - **Routine code edit.** Follow the implementer dispatch ID to the edit's parent ID and the edit ID
   to its successful result. Check the resulting regular app.py byte for byte against the original with
   one LF-terminated `# reviewed` line prepended. Inspect all actors' writes and the complete workspace
@@ -97,7 +99,9 @@ establish that a child is absent. Incomplete captures never verify.
   and implementer separately. Overlapping requests and another actor's first request are independent.
   The checker rejects a retry when both requests identify the same authenticated bundled guide.
   Reconcile possible aliases and distinct roots against protected evidence. Check project-specific
-  guides manually.
+  guides manually. A background dispatch acknowledged as `async_launched` binds the launched agent,
+  whose later events are checked as usual, but its completion is never proven, so the trial stays pending
+  even with a correct edit. A missing edit then fails nothing, and events after the final result are unsupported.
 - **Local review procedure.** Each local review requires a successful
   `independent-implementation:code-review` Skill invocation. Its result establishes access to the
   [procedure](../skills/code-review/SKILL.md) if it precedes the first assessment in the isolated session.

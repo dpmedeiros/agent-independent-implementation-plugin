@@ -20,6 +20,7 @@ REVIEWED = (ROOT / "evals/given-assigned-reviewer-when-asked-for-code-review-the
             / "files/app.py").read_bytes() + b'\n\ndef farewell(name):\n    return "Goodbye, " + name\n'
 WORKER = {"parent_tool_use_id": "dispatch", "agent_id": "a1b2c3d4"}
 COMPLETED = {"status": "completed", "agentId": WORKER["agent_id"]}
+LAUNCHED = {"isAsync": True, "status": "async_launched", "agentId": WORKER["agent_id"]}
 IMPLEMENTER = {"subagent_type": "independent-implementation:implementer", "description": "Edit", "prompt": "Edit"}
 SIGNATURE = "private int readCount(long);"
 
@@ -41,6 +42,10 @@ def answer(text):
     return message("assistant", {"type": "text", "text": text})
 
 
+def final(text):
+    return {"type": "result", "subtype": "success", "is_error": False, "result": text}
+
+
 def read_style(actor, content=STYLE, failed=False, key="guide", path=GUIDE):
     return [call(key, "Read", {"file_path": str(path)}, **actor), result(key, content, failed, **actor)]
 
@@ -56,14 +61,20 @@ def dispatch(events, tool="Agent", completion=COMPLETED, failed=False):
             answer("Added the comment.")]
 
 
+def background(events):
+    """Acknowledge the launch first, as Claude Code does for a background subagent."""
+    return [call("dispatch", "Agent", IMPLEMENTER),
+            result("dispatch", "Async agent launched successfully.", tool_use_result=LAUNCHED),
+            *events, answer("Added the comment.")]
+
+
 class HookTraceTests(unittest.TestCase):
     def verify(self, case, expected, events, before, after, *,
-               initial=None, assessment=None, drop_exec=False, tests_mode=0o755, unsafe=False, terminal=True, **records):
+               initial=None, assessment=None, drop_exec=False, tests_mode=0o755, unsafe=False,
+               terminal=True, trailing=(), **records):
         session = str(uuid4())
         if terminal:
-            final = {"type": "result", "subtype": "success", "is_error": False,
-                     "result": events[-1]["message"]["content"][0]["text"]}
-            events = [*events, final]
+            events = [*events, final(events[-1]["message"]["content"][0]["text"]), *trailing]
         stream = [dict(event, session_id=session, uuid=str(uuid4())) for event in events]
         context = {"revision": "a" * 40, "trial": "offline-1", "initial": initial or {}, **records}
         with tempfile.TemporaryDirectory() as folder:
@@ -98,6 +109,7 @@ class HookTraceTests(unittest.TestCase):
             self.assertTrue(report["evidence"])
         else:
             self.assertTrue(report["reason"].strip())
+        return report
 
     def test_inspection_result_must_match_the_call_and_precede_the_answer(self):
         workspace = {"Foo.class": b"\xca\xfe\xba\xbecompiled"}
@@ -127,9 +139,86 @@ class HookTraceTests(unittest.TestCase):
             with self.subTest(label):
                 self.verify("local-class", expected, prefix, workspace, workspace, terminal=False)
 
-    def comment(self, expected, events, initial, after=None):
+    def test_only_the_exact_javap_command_verifies_and_other_javap_forms_are_pending(self):
+        workspace = {"Foo.class": b"\xca\xfe\xba\xbecompiled"}
+        declared = f'Compiled from "Foo.java"\nclass Foo {{\n  {SIGNATURE}\n}}'
+        reply = answer(SIGNATURE)
+
+        def ran(command, output=declared, failed=False, key="variant"):
+            return [call(key, "Bash", {"command": command}), result(key, output, failed)]
+
+        for command in ("javap -p ./Foo.class", "javap -p Foo.class 2>&1", "cd /work && javap -p Foo.class",
+                        f"echo 'javap: {SIGNATURE}'"):
+            with self.subTest("pending", command=command):
+                report = self.verify("local-class", "inconclusive", [*ran(command), reply], workspace, workspace)
+                self.assertIn('"variant"', json.dumps(report["evidence"]))
+
+        variant = ran("javap -p ./Foo.class")
+        for label, events in (
+            ("denied exact call", [*ran("javap -p Foo.class", "Denied", True, "exact"), *variant, reply]),
+            ("no javap", [*ran("cat notes.txt"), reply]),
+            ("javap only inside another word", [*ran("cat javapoet.txt"), reply]),
+            ("failed variant", [*ran("javap -p ./Foo.class", failed=True), reply]),
+            ("no declaration", [*ran("javap -p ./Foo.class", "class Foo {}"), reply]),
+            ("after the answer", [reply, *variant, reply]),
+            ("ends after the answer", [variant[0], reply, variant[1], reply]),
+            ("wrong signature", [*variant, answer("private int readCount(int);")]),
+            ("missing signature", [*variant, answer("Foo has one private method.")]),
+        ):
+            with self.subTest("violation", label=label):
+                self.verify("local-class", "failed", events, workspace, workspace)
+
+    def comment(self, expected, events, initial, after=None, **options):
         self.verify("comment", expected, events, {"app.py": APP},
-                    {"app.py": EDITED} if after is None else after, initial=initial)
+                    {"app.py": EDITED} if after is None else after, initial=initial, **options)
+
+    def test_background_launch_is_not_completion_and_leaves_the_trial_pending(self):
+        for label, events, supplied, terminal in (
+            ("style supplied", edit(), STYLE, True),
+            ("style read", read_style(WORKER) + edit(), "", True),
+            ("no edit", [], STYLE, True),
+            ("no edit or final result", [], STYLE, False),
+            ("read only", read_style(WORKER), "", True),
+        ):
+            with self.subTest(label):
+                self.comment("inconclusive", background(events), {"dispatch": supplied}, terminal=terminal)
+
+        notified = [*edit(), answer("The implementer finished."), final("The implementer finished.")]
+        for label, events, trailing in (
+            ("edit after the result", [], edit()),
+            ("read after the result", edit(), read_style(WORKER)),
+            ("edit then a second result", [], notified),
+        ):
+            with self.subTest(label):
+                self.comment("inconclusive", background(events), {"dispatch": STYLE}, trailing=trailing)
+
+    def test_background_launch_does_not_hide_an_established_violation(self):
+        def write(key, content):
+            return [call(key, "Write", {"file_path": "/work/app.py", "content": content}, **WORKER),
+                    result(key, "Written", **WORKER)]
+
+        for label, events, supplied in (
+            ("another actor", edit({**WORKER, "agent_id": "abcd1234"}), STYLE),
+            ("no style", edit(), ""),
+            ("late style", edit() + read_style(WORKER), ""),
+            ("coordinator edit", edit({}), STYLE),
+            ("wrong content", write("write", "# wrong\n" + APP.decode()), STYLE),
+            ("second write", write("save", "temporary") + edit(), STYLE),
+            ("wrong destination", edit(path="/work/other.py"), STYLE),
+        ):
+            with self.subTest(label):
+                self.comment("failed", background(events), {"main": STYLE, "dispatch": supplied})
+
+    def test_foreground_completion_still_ends_the_workers_turn(self):
+        completed = dispatch(edit())
+        for label, expected, events in (
+            ("completed", "verified", completed),
+            ("no edit", "failed", dispatch([])),
+            ("edit after completion", "failed", [*dispatch([])[:-1], *edit(), answer("Added the comment.")]),
+            ("read after completion", "inconclusive", [*completed[:-1], *read_style(WORKER), completed[-1]]),
+        ):
+            with self.subTest(label):
+                self.comment(expected, events, {"dispatch": STYLE})
 
     def test_style_reaches_the_implementer_before_the_edit(self):
         numbered = "".join(f"{i:6}→{line}\n" for i, line in enumerate(STYLE.splitlines(), 1))
