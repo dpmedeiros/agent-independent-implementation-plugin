@@ -455,8 +455,12 @@ Commands:
   improve review [<session>]    Review now every session with new work and new commits in
                                 its repos, or only <session> (its id, or its first 8
                                 characters). Also finishes waiting merges and upgrades.
-  improve show <id>             Show one item in full: what was found, the change and its
-                                test results, its pull request, and earlier replies.
+  improve show <id>             Show one item: what was found, the planned fix, the change
+                                and its test results, its pull request, and earlier replies.
+  improve show <id> --detail    Also show the files tied to the problem and the rest of
+                                the review's brief.
+  improve fix <id>              Prepare a fix for an item: a model run that follows its
+                                brief. Nothing changes until you ship or apply it.
   improve ship [<id>]           Ship fix <id>, or every fix that waits for your OK: test it in
                                 a sandbox, push it, open its pull request and merge it once
                                 GitHub's checks pass. For a plugin you control, then update
@@ -468,9 +472,12 @@ Commands:
   improve discuss <id>          Talk an item over with an agent that can read but not change
                                 anything. What you agree on goes to the loop as an instruction.
   improve dismiss <id> [<reason>]
-                                Take an item off the list. If the problem comes up again,
-                                it is only counted there. The reason is shown to later
-                                reviews.
+                                Take an item off the list. If the problem comes up again
+                                within the findings window, it is only counted there. The
+                                reason is shown to later reviews.
+  improve dismiss <id> --suggestion [<reason>]
+                                Dismiss only the change an item strongly suggests outside
+                                your repos. The item stays.
   improve repos                 List the repos the loop may change, with their settings.
   improve repos add <path>      Add a git repo or any other folder.
   improve repos remove <path>   Stop reviewing and changing a repo, and delete the loop's
@@ -544,7 +551,7 @@ The help mentions the two-hour wait only under `--auto`, which describes the tim
 | 1 | The bare listing, `--json`, `show`, `dismiss`, `ship` (0.2.81's behavior and `SHIP_HELP`), `help`, exit codes 0 to 3 as they apply, the item labels |
 | 2 | `review --dry-run` (the `review` line says only `--dry-run` exists yet) |
 | 3 | `review`, `review <session>`, `--auto`, `pause`, `resume`, `timer on\|off`; `--dry-run` moves under Options |
-| 4 | In 4.1, `dismiss`'s line on repeats; in 4.3, `repos`, `repos add`, `repos remove`, `show --patch`, `apply` and `apply --undo`; in 5, `repos set` with `--hold` and `--no-hold` (O30) |
+| 4 | In 4.1, `dismiss`'s line on repeats; in 4.3, `fix`, `dismiss --suggestion`, `repos`, `repos add`, `repos remove`, `show --patch`, `apply` and `apply --undo`; in 5, `repos set` with `--hold` and `--no-hold` (O30) |
 | 5 | The ship-setting paragraph, `ship <id>`, `--commit`, `--detach`, `--ship` |
 | 6 | `answer <id> <choice>` for questions |
 | 7 | Instructions in `answer`, `answer <id>` without a reply, `discuss` |
@@ -569,14 +576,15 @@ held by a `cleanup`, it waits up to five seconds for it instead of exiting 3.
 | `review [<session>]` | Sweeps, runs revisions, settles in-flight fixes ([8.9](#89-settling)), then reviews in the foreground, one line per session: without `<session>`, every session that qualifies under [7.2](#72-qualification) without the idle wait; with it, that session's new work even without commits. After each review, moves new fixes as far as their repo's setting allows, as `--auto` does, and ships approved fixes. Works while paused. Ctrl+C kills the running review's process group (0.2.81's `kill_process_group`) and stops. | 3 when the run lock is held, worded from the lock file. 2: unknown session, agent session. 1: a review failed. |
 | `review --dry-run` | Lists each candidate session: project, last activity, repos with qualifying commits, commits by `user`, `model` and `other`, and "would review" or the skip reason. Lists unreadable sessions with the reason. | 0. Allowed in an agent session. |
 | `review --auto` | The timer's entry. Exits 0 at once, silently, if paused or if the run lock is held. Otherwise, in order: sweep; marketplace changes ([8.10](#810-marketplace-changes)); revisions; settling; selection and reviews of idle sessions, checking the pause flag before each; after each review, moving new fixes as far as their repo's setting allows; upgrades last ([8.8](#88-after-the-merge-pin-and-upgrade)). | 0 when done or skipped. 1 when a step failed (also logged). Never 3. |
-| `show <id>` | Prints the item: label, state, reason and detail, repo, sessions with project and date, the review's summary under `Written by the review agent (untrusted)`, any question and choices, the change (commit, check, tests, protected path, gate verdict, pull request) with `git diff <base>...<head>` (since the merge base; the base is `refs/remotes/origin/<default>`, or `refs/heads/<default>` for a `local` repo), the replies and their origin, and (from Release 5) the line `Improvement-Loop-Item: <token>` for a pull request of the user's own. From Release 5, printing a change's diff outside an agent session records `change.shown` at that head ([8.7](#87-merge-guards)); until then `show` records nothing but the results of a check that was due ([6.6](#66-reconciling-and-migrating)). `--json` prints the stored item. | 2: unknown id. Allowed in an agent session. |
+| `show <id>` | Prints the item: label, state, reason and detail, repo, sessions with project and date, the review's summary under `Written by the review agent (untrusted)`, any question and choices, the change (commit, check, tests, protected path, gate verdict, pull request) with `git diff <base>...<head>` (since the merge base; the base is `refs/remotes/origin/<default>`, or `refs/heads/<default>` for a `local` repo), the replies and their origin, and (from Release 5) the line `Improvement-Loop-Item: <token>` for a pull request of the user's own. From Release 5, printing a change's diff outside an agent session records `change.shown` at that head ([8.7](#87-merge-guards)); until then `show` records nothing but the results of a check that was due ([6.6](#66-reconciling-and-migrating)). `--json` prints the stored item. From Release 4.3, `--detail` adds an item's files and the rest of its brief, and is a usage error with `--json` or `--patch` (K42). | 2: unknown id, `--detail` with `--json` or `--patch`. Allowed in an agent session. |
 | `ship` | Sweeps and settles in-flight fixes, then lists every fix in `waiting` that can ship (not `marketplace-moved`) with its commit, marking protected ones, and asks `Ship these N fixes? [y/N]`. On `y`, records an approval for each commit shown and ships them in turn. A protected fix, whose diff this list doesn't show, gets an approval with scope `pull-request` ([8.6](#86-exact-commit-approval)): it stops once its pull request is open, as in 0.2.81, and waits as `pull-request-open` until `ship <id>` merges it (O2). | 2: no terminal (use `ship <id> --commit`), agent session, missing tools or sandbox (0.2.81's `EXIT_MISSING_TOOLS`). 3: run lock held; the approvals are saved and the holder ships them. 1: a fix failed. |
 | `ship <id>` | Shows the fix's commit, repo and any protected path, and asks `Ship #7 (api, 3f2a91c)? [y/N]`; for a protected fix it prints the diff first, recording `change.shown` (O2). With `--commit SHA` it doesn't ask, and refuses unless SHA is a prefix of the fix's current commit and, for a protected fix (its check runs first if missing, and a check that errors counts as protected), unless `change.shown` is at that commit; both are checked before any approval is recorded. A fix to this plugin's own loop files stops once its pull request is open, for the user to merge on GitHub (O2). Records the approval, then ships ([8.4](#84-ship-steps)); a hold, pending checks or GitHub's refusal leave it approved with the reason, for a later run. `--detach` records the approval, starts the ship detached (as 0.2.81's `start_worker_if_queued` does), logging to `logs/ship-<time>.log`, and returns. | 2: unknown id, not a fix, commit changed (`fix #7 changed since you looked; run improve show 7`), no terminal and no `--commit`, a protected fix whose diff wasn't shown at that commit (`fix #7 <reason>; run improve show 7 first`, with the reason's text, such as `changes files you merge yourself`), agent session. 3: run lock held (approval saved). 1: a step failed. 0 otherwise, including "approved, held until 18:00". |
 | `answer <id> <reply>` | For a question with choices, `reply` must be one of them and the choice applies at once; a `yes` that clones a repo ([8.3](#83-git-and-network)) or updates a folder does that in this command, holding the question's claim ([6.8](#68-locks)) throughout. For a finding, a fix or a review's question, `reply` is an instruction: it is saved with its origin (`terminal`, or `agent-session` when `CLAUDECODE` is set), the approval is cleared, and the item moves to `revising`. Without the timer it prints `run improve review to apply it now`. | 2: unknown id, a reply that isn't a listed choice, a choice question in an agent session, a question another answer is working on (`question #9 is already being answered`). 1: the clone or update failed (the question stays open). |
 | `answer <id>` | On a terminal, prints the item briefly and asks `Reply, or d to discuss with an agent, or Enter to leave it:`. `d` runs `discuss <id>`. | 2: no terminal, agent session. |
 | `discuss <id>` | Starts an interactive, sandboxed `claude` that can read but not change anything ([5.4](#54-discussions)). On exit, shows any instruction the agent wrote and asks `Send this to the loop? [y/N]`; `y` is the same as `answer <id> <instruction>` with origin `discussion`. | 2: unknown id, no terminal, agent session, sandbox unavailable. |
-| `dismiss <id> [<reason>]` | Moves the item to `dismissed` and saves the reason. Works on any item, listed or not, so a reason can be added to a merged fix. Its quarantine ref is deleted by the sweep ([4.3](#43-short-commands-and-the-run-lock)). An open pull request is left open and its URL printed. | 2: unknown id, agent session. |
+| `dismiss <id> [<reason>]` | Moves the item to `dismissed` and saves the reason. From Release 4.3, `dismiss <id> --suggestion [<reason>]` dismisses only its suggestion (K34). Works on any item, listed or not, so a reason can be added to a merged fix. Its quarantine ref is deleted by the sweep ([4.3](#43-short-commands-and-the-run-lock)). An open pull request is left open and its URL printed. | 2: unknown id, agent session. |
 | `repos` | Lists each repo: name, kind, path and why it can't be read. Later releases add the ship setting and hold windows (5) and the delivery kind (6, [8.1](#81-repo-kinds-and-delivery-kinds)). | 0. Allowed in an agent session. |
+| `fix <id>` | From Release 4.3's part E, as [its K38 to K40](improvement-loop-release-4.md#release-43-any-repo) say: prepares a fix for one `open` item in a model run that follows its brief, after the consent text, in a terminal (O42). | 2: a refusal, no terminal, agent session. 3: the run lock is held. 1: the answer no, an item that changed, or no fix prepared. |
 | `repos add <path>` | From Release 4.3, as [its K1, K2 and K4](improvement-loop-release-4.md#release-43-any-repo) say: a git checkout with an origin, or, tracked as a folder, any folder without git (O36) or git repository with no origin (O38); the loop never makes a folder a repository (O25); the name must work in refs and be unused (O30). Asks after the consent text, in a terminal. URLs and `clone_to` come with Release 6, the ship setting and holds with Release 5 (O30). Refuses a git identity the privacy scan flags (0.2.81's `private_identity_fields`). | 2: a refusal, no terminal, agent session. 1: the answer no. |
 | `repos remove <path>` | From Release 4.3, as [its K5](improvement-loop-release-4.md#release-43-any-repo) says (O32): asks, then takes the run lock and deletes the loop's own data for the repo, its quarantine refs, `published.json` entries, a folder's store and its items, and last its `config.toml` entry. It never touches the repo, its branches or its pull requests. | 2: unknown path, agent session, no terminal. 3: run lock held. 1: the answer no. |
 | `repos set <path> ...` | Changes `--ship`, `--hold` or `--no-hold`. `--ship pr` and `--ship merge` print what that mode does without the user and its guards, and ask `Let the loop <push to / merge in> <repo>? [y/N]`. | 2: unknown path, no terminal for `pr` or `merge`, agent session, an invalid window ([8.5](#85-hold-windows)). |
@@ -707,6 +715,7 @@ ship = "prepare"
 hold = ["Mon-Fri 09:00-18:00 America/Los_Angeles"]
 ```
 
+- `findings_days`, from Release 4.3's part D, is optional: the findings window in days (K18).
 - `repos` and `marketplace` keep 0.2.81's shape, so a rollback reads them ([13](#13-migration-and-rollback)). A
   path in `repos` with no `[repo."<path>"]` table gets `key` = its directory name and `ship = "prepare"`.
 - **The writer.** The standard library reads TOML (`tomllib`) but can't write it. `loop/config.py` (new) holds a
@@ -818,6 +827,7 @@ An item:
 - `sessions[].project` is the repo key when the session's repo is configured, else the basename of the repo root
   resolved from the session's `cwd`.
 - `replies[].via` is `terminal`, `discussion`, `agent-session` or `dismiss`.
+- From Release 4.3 an item also has `files`, `brief`, `suggestion` and `last_fix` (K43, K42, K34, K40).
 
 ### 6.5 From notes to items
 
@@ -828,11 +838,11 @@ when applying raises an `Exception` (R3-8). A note keeps 0.2.81's fields (`sessi
 
 | Field | Written by | Meaning |
 | --- | --- | --- |
-| `run` | Worker | `review`, `follow-up` or `revise` |
+| `run` | Worker | `review`, `follow-up` or `revise`, and from Release 4.3 `fix` (K39) |
 | `reviewed_through` | Worker | The last transcript timestamp the selector passed to this run |
 | `commits` | Worker | The commits passed to the run, each `{sha, repo, by}` with `by` = `model`, `user` or `other`; a `failed` note's commits count as not yet covered (R3-12) |
-| `item` | Worker | In revise mode, the item revised |
-| `findings` | Agent | Up to five objects `{same_as, target, source, cause, branch, question}` |
+| `item` | Worker | In revise mode, the item revised; in fix mode, the item fixed |
+| `findings` | Agent | Up to five objects `{same_as, target, source, cause, branch, question}`; from Release 4.3 also `files`, `brief` and `suggestion` (K43, K42, K34) |
 
 **Importing a run's branches.** A run never overwrites or deletes a ref it didn't create:
 
@@ -859,23 +869,25 @@ Rules, applied in this order, with rule 5's branch acceptance decided first:
    no note counts as a `failed` note (R3-7).
 2. A note without `findings` is read as one finding built from `cause`, `source`, `target` and `branch` when the
    verdict is `note-only` or `changed`. 0.2.81 notes therefore stay valid.
-3. `target` is a user repo path; it is mapped to its repo key. A path that isn't configured gives an item with
-   `repo: null`, which can never have a change.
+3. `target` is a user repo path; it is mapped to its repo key. A path that isn't configured gave an item with
+   `repo: null`, which can never have a change. From
+   [Release 4.3](improvement-loop-release-4.md#release-43-any-repo)'s part C such a finding makes no item, and the note
+   keeps it (K34).
 4. `same_as` is accepted only if that item exists, isn't `done` and has the same repo, or `target` is null and the
-   item's repo is configured, whose repo the finding then takes (Release 4.1's C6), or the item has `repo: null` and
-   `target` names no configured repo ([Release 4.3](improvement-loop-release-4.md#release-43-any-repo)'s K34); a
-   rejected `same_as` makes a new item. When accepted, the session is added to the target if it is new there, and
-   `count` becomes the number of sessions. A dismissed target stays dismissed (O14). A finding with an accepted branch
-   attaches it to the target. Rules 4 and 5 read as [Release
-   4.1](improvement-loop-release-4.md#release-41-repeats-and-counting) builds them. Until then, a dismissed target
-   reopens, but no review can name one; and a branch for a target that has a change makes a new item with `related` set
-   to the target.
+   item's repo is configured, whose repo the finding then takes (Release 4.1's C6); a rejected `same_as` makes a new
+   item. When accepted, the session is added to the target if it is new there, and `count` becomes the number of
+   sessions. A dismissed target stays dismissed (O14). A finding with an accepted branch attaches it to the target. From
+   Release 4.3, an accepted finding also updates the target's `files` and `brief` (K42, K43). Rules 4 and 5 read as
+   [Release 4.1](improvement-loop-release-4.md#release-41-repeats-and-counting) builds them. Until then, a dismissed
+   target reopens, but no review can name one; and a branch for a target that has a change makes a new item with
+   `related` set to the target.
 5. `branch` is accepted only if it was staged by this run, starts with `auto-improve/<repo key>-`, has no quarantine ref
-   yet, has commits ahead of the default branch, no other finding in the note names it, and a fix is due for the
-   item the finding joins: that item is `open` with no change, and another session already showed the problem (O17). One
-   item gets at most one branch from a note. In revise mode the rule is instead: only the item's own branch, and only
-   while the item is still `revising`. A branch that isn't accepted is logged and dropped with the staging namespace;
-   its finding is recorded without a change.
+   yet, has commits ahead of the default branch, no other finding in the note names it, and a fix is due for the item
+   the finding joins: that item is `open` with no change, and another session already showed the problem (O17). From
+   Release 4.3's part E, no review keeps a branch, only a fix run for its own item (K37, K40). One item gets at most one
+   branch from a note. In revise mode the rule is instead: only the item's own branch, and only while the item is still
+   `revising`. A branch that isn't accepted is logged and dropped with the staging namespace; its finding is recorded
+   without a change.
 6. `question` text is cut to 500 characters. The item's label is `question` until it is answered.
 7. A change's state comes from its check: a privacy failure makes it `blocked` with `privacy`, a `.github/` change
    `blocked` with `ci-config`; a reason from the older rules sets `protected` and the reason `protected-path`, and a
@@ -973,8 +985,8 @@ shipped fix `gone`. A branch with no item records nothing.
 stateDiagram-v2
   [*] --> open: review finds a problem
   [*] --> waiting: a prepared ref with no item
-  open --> waiting: a second session's fix, prepare repo
-  open --> shipping: a second session's fix, pr or merge repo
+  open --> waiting: the user's fix run (Release 4.3's K38), prepare repo
+  open --> shipping: the user's fix run, pr or merge repo (O46)
   open --> revising: instruction
   waiting --> revising: instruction
   blocked --> revising: instruction

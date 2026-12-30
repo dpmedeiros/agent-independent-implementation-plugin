@@ -39,12 +39,10 @@ maintainer which version this release takes (step 2 of "Before any build" in [th
   K16's check for a fix applied by hand) also sets `shipped_at`, in the same hold of the state lock. A step that leaves
   it `done`, such as a second `apply` that finishes a killed one, doesn't change it; `--undo` (K15) removes it.
   `updated` can't serve, because a joining session changes it.
-- **W2. Reviews see shipped items.** `open_items` also holds the configured repos' shipped items, after the listed ones
-  and before the dismissed ones, by latest `shipped_at`, then higher `id`. The cap stays 50, so C1's cut still takes
-  dismissed items first. Every entry gains `repeat_of`, and a repeat its `fixed_at`. A shipped entry also gains
-  `shipped_at`, its reason and `merge_commit` when ship recorded one; its `fix_due` is false. Suggestions (4.3's K34)
-  keep their own input list; they never get a fix, so none is due, no chain holds a fix of theirs and the report never
-  counts them.
+- **W2. Reviews see shipped items.** Release 4.3's issues file (K41) also holds the configured repos' shipped items,
+  after the listed ones and before the dismissed ones, by latest `shipped_at`, then higher `id`, with the state
+  `shipped`. It has no cap. Every record gains `repeat_of`, and a repeat's record its `fixed_at`. A shipped item's
+  record also gains `shipped_at`, its reason and `merge_commit` when ship recorded one.
 - **W3. The review says whether the fix was in use.** A finding whose `same_as` names an item gains `after_fix`, about
   the latest fix of its chain dated before "began", by a `shipped_at` or a `fixed_at`: true when the transcript shows
   that the session ran with it, false when it shows an older copy, and null when it can't tell; any other value as
@@ -68,9 +66,10 @@ maintainer which version this release takes (step 2 of "Before any build" in [th
   A new item counts at once, so a second finding of the note joins it, and it counts towards K19's five per session,
   so a sixth return isn't made (O24). W4 replaces the `done` row of Release 4.1's table, R4-A9's case and C2's join
   with the named item.
-- **W6. A return gets no fix by itself.** C3 checks the place, not the named item, and C1's `fix_due` is also true
-  only for the item that is the session's place when `after_fix` is true. A new item starts at one session, so C3 and
-  O17 hold: a second session must show the problem first (O33).
+- **W6. A return gets no fix by itself.** *Replaced by Release 4.3's K37: no review prepares a fix, so a return gets one
+  only when the user runs `improve fix`, and `fix_due` goes (O42).* C3 checks the place, not the named item, and C1's
+  `fix_due` is also true only for the item that is the session's place when `after_fix` is true. A new item starts at
+  one session, so C3 and O17 hold: a second session must show the problem first (O33).
 - **W7. A push isn't a merge.** A `pushed` item may not be merged (O23), so its returns are shown with `check that it
   was merged` and counted apart.
 - **W8. Deleted items.** A chain links through a deleted item's id, and a repeat keeps its `fixed_at`, so after K18 or
@@ -87,7 +86,10 @@ wrong one costs the user a look, and a dropped one hides a fix that failed.
 
 ### The input and the prompt
 
-`loop/prompt.md` changes here; the exact text comes with the build, and the paid runs use it:
+`loop/prompt.md` changes here; the exact text comes with the build, and the paid runs use it. Release 4.3's part E
+changes what it builds on: the issues file (K41) replaces `open_items`, so the first bullet applies to its lines and
+records; `fix_due` is gone (K37), so the sentences about it and section 3's bullet go; and a fix run's input (K39)
+holds no issues file. R4.5-A2 and R4.5-A6 change with them.
 
 - The `open_items` bullet: the list also holds items whose fix shipped, was pushed or was applied, with `shipped_at`,
   the reason and `merge_commit`, and each entry's `repeat_of`, with a repeat's `fixed_at`, the date of the fix it
@@ -156,8 +158,9 @@ wrong one costs the user a look, and a dropped one hides a fix that failed.
   least` appears whenever a run's cost is unknown. **Came back** counts the period's shipped items that an item repeats,
   each once; a return with `after_fix` null adds `, not known to have run with the fix` to its line. Deleted items
   take their fixes from the count but leave their runs' costs, so the cost per fix can read high.
-- **U7. Later runs are recorded the same way**, with their own `run`: Release 5's gate run and Release 7's revise runs.
-  `improve discuss` prints no result, so the report says that discussions aren't counted.
+- **U7. Later runs are recorded the same way**, with their own `run`: Release 4.3's fix runs (K39), which the cost per
+  fix includes, Release 5's gate run and Release 7's revise runs. `improve discuss` prints no result, so the report says
+  that discussions aren't counted.
 - **U8. The file stays small.** K18 also drops lines of `costs.jsonl` older than 90 days, as it rewrites `notes.jsonl`.
 
 **What the number means.** Claude Code's documentation calls `total_cost_usd` a client-side estimate from its built-in
@@ -184,7 +187,7 @@ files, written under the run lock, and safe to delete.
 
 - Part 1: `loop/state.py`; `shiplog.py`, 4.3's `apply` and `--undo`, and `reconcile.py` (W1); `transcripts.py` and
   `runner.py`, which read "began" once per review with the scan's limits, so `scan.json` and selection don't change;
-  `review.py` (W3, W4, W6); `worker.py` (`open_items` and its `fix_due`); `listing.py`; `prompt.md`.
+  `review.py` (W3, W4, W6); `worker.py` (the issues file's shipped items); `listing.py`; `prompt.md`.
 - Part 2: new `loop/costs.py`; `worker.py` and `runner.py` (U2 to U5); `cli.py` and `commands.py` (`improve report`);
   the cleanup (U8).
 - `docs/improvement-loop.md`: returns; `improve report`; "Token use and the time limit"; the state files. `README.md`: a
@@ -248,7 +251,7 @@ The maintainer accepted all three recommendations on 2026-12-25:
 
 | # | Question | Answer | Consequence |
 | --- | --- | --- | --- |
-| O33 | When a fixed problem returns, may the next review prepare a new fix at once, or only after a second session shows it? | Only after a second session, as O17 says for every item | W6. One return can come from an old copy of the source, so it only opens an item |
+| O33 | *Replaced by O42 in Release 4.3: only `improve fix` prepares a fix.* When a fixed problem returns, may the next review prepare a new fix at once, or only after a second session shows it? | Only after a second session, as O17 says for every item | W6. One return can come from an old copy of the source, so it only opens an item |
 | O34 | Is Release 4.5, after GitLab merge requests and before Release 5, the right place? | Yes | Automatic shipping is measured from the start. It builds on Release 4.3's cleanup and prompt |
 | O35 | May two paid runs be planned, on Haiku, for when this is built? | Yes, at most two | The runs under [Acceptance](#acceptance). Any more needs the maintainer |
 
