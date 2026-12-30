@@ -26,10 +26,9 @@ maintainer which version this release takes (step 2 of "Before any build" in [th
   was `applied` to a skill folder (4.3). A `gone` item isn't one.
 - **Began**: the time of the first `user` or `assistant` line of the transcript after the input's `since`, or the
   first such line for a session never reviewed, up to the time the review reads to. A follow-up (7.6) may have none.
-- **Chain**: an item that repeats none, with the items that repeat it, directly or through others. W8 says when a
-  `repeat_of` counts as none.
-- **Fix in use**: for a session and a chain, the chain's shipped item with the latest `shipped_at` before "began". A
-  session with no "began", or one that began before them all, has none.
+- **Chain**: the items linked by `repeat_of`, directly or through others, also through the id of a deleted item.
+- **`fixed_at`**: on a repeat, the date of the fix it repeats. W4 copies it when it makes the item, and nothing changes
+  it.
 - **Model run**: one headless `claude` process the loop starts. Today that is a review.
 
 ## Part 1: the repeat check
@@ -42,38 +41,40 @@ maintainer which version this release takes (step 2 of "Before any build" in [th
   `updated` can't serve, because a joining session changes it.
 - **W2. Reviews see shipped items.** `open_items` also holds the configured repos' shipped items, after the listed ones
   and before the dismissed ones, by latest `shipped_at`, then higher `id`. The cap stays 50, so C1's cut still takes
-  dismissed items first. Every entry gains `repeat_of`. A shipped entry also gains `shipped_at`, its reason and
-  `merge_commit` when ship recorded one; its `fix_due` is false.
-- **W3. The review says whether the fix was in use.** A finding whose `same_as` names an item of a chain that holds a
-  shipped item gains `after_fix`, about the chain's fix in use: true when the transcript shows that the session ran
-  with it, false when it shows an older copy, and null when it can't tell; any other value as null. The named item
-  doesn't change that: `after_fix` false on an open repeat also means the session ran without the fix in use. A
-  return's new item keeps `after_fix`, since notes expire (K18).
-- **W4. The loop places each finding on its chain**, whichever item of it `same_as` names, when the chain holds a
-  shipped item. It does so under the state lock, finding by finding as the note's items are made. Rule 4 of 6.5 and C6
-  apply to the named item as to a listed one: a finding without a `target` takes its repo, and one whose `target` is
-  another repo doesn't match it. With F the session's fix in use:
+  dismissed items first. Every entry gains `repeat_of`, and a repeat its `fixed_at`. A shipped entry also gains
+  `shipped_at`, its reason and `merge_commit` when ship recorded one; its `fix_due` is false.
+- **W3. The review says whether the fix was in use.** A finding whose `same_as` names an item gains `after_fix`, about
+  the latest fix of its chain dated before "began", by a `shipped_at` or a `fixed_at`: true when the transcript shows
+  that the session ran with it, false when it shows an older copy, and null when it can't tell; any other value as
+  null. Which item is named doesn't change it, and W4 ignores it when there is no such fix. A return's new item keeps
+  `after_fix`, since notes expire (K18).
+- **W4. The loop places each finding** on the chain of the item `same_as` names, under the state lock, finding by
+  finding as the note's items are made. Rule 4 of 6.5 and C6 apply to the named item, or to its chain's items when it
+  is deleted: a finding without a `target` takes their repo, and one whose `target` is another repo doesn't match. An
+  item counts for the session when it has no `fixed_at` or "began" is after it. The place is the counting item with
+  the latest `fixed_at`, then the highest id, where one with none is the earliest; when that item is shipped and
+  "began" is after its `shipped_at`, the place is a new item that repeats it. `after_fix` false steps back one link,
+  from a new item to the one it would repeat and from a repeat to the item it repeats; one that repeats none stays.
 
-  | The session | `after_fix` | Result |
-  | --- | --- | --- |
-  | Has no F | Any | It joins the chain's earliest shipped item, as C2 says: it had no fix yet. No new item |
-  | Has F | false | It joins F: it ran an older copy. No new item |
-  | Has F | true or null | A return. It joins F's newest repeat, the item with the highest id that repeats F, unless that is `done` and not shipped. Otherwise a new `open` item repeats F |
+  | The place | Result |
+  | --- | --- |
+  | An item that isn't `done`, dismissed ones included, or a shipped one | The finding joins it, as C2 says |
+  | A `done` item that isn't shipped | A new `open` item repeats what that one repeats, with its `fixed_at` |
+  | A new item | A new `open` item repeats that shipped item, with its `shipped_at` as `fixed_at` |
+  | None, as no item counts, or a deleted item | No item. The note keeps the finding, and the log says so |
 
-  F's newest repeat can be an item the same note made, so two findings of a note make one item. A shipped one shipped
-  after "began", or it would be F, so the session joins it as one that didn't have its fix. A new item counts towards
-  K19's five per session, so a sixth return isn't made (O24). For such chains W4 replaces the `done` row of Release
-  4.1's table, R4-A9's case and C2's join with the named item.
-- **W6. A return gets no fix by itself.** C3 checks the item W4 places a finding on, not the named one, and C1's
-  `fix_due` also needs that place: in a chain that holds a shipped item, it is true only for the item where W4 would
-  put a finding of the session with `after_fix` true. A new item starts at one session, so C3 and O17 hold: a second
-  session must show the problem first (O33).
+  A new item counts at once, so a second finding of the note joins it, and it counts towards K19's five per session,
+  so a sixth return isn't made (O24). W4 replaces the `done` row of Release 4.1's table, R4-A9's case and C2's join
+  with the named item.
+- **W6. A return gets no fix by itself.** C3 checks the place, not the named item, and C1's `fix_due` is also true
+  only for the item that is the session's place when `after_fix` is true. A new item starts at one session, so C3 and
+  O17 hold: a second session must show the problem first (O33).
 - **W7. A push isn't a merge.** A `pushed` item may not be merged (O23), so its returns are shown with `check that it
   was merged` and counted apart.
-- **W8. Deleted items.** After K18 or `repos remove` (O32) deletes the shipped item, a finding that names it starts an
-  unlinked item, as today. A `repeat_of` that names a missing item, or an id not below the item's own, counts as none,
-  so every chain has a first item. A deleted item's `shipped_at` goes with it: a session that began before that fix
-  then counts as after it. That needs a review more than 90 days after the session began (K18), which is accepted.
+- **W8. Deleted items.** A chain links through a deleted item's id, and a repeat keeps its `fixed_at`, so after K18 or
+  `repos remove` (O32) a session that began at or before that date still can't count on it. A finding that names a
+  deleted item that nothing repeats starts an unlinked item, as O24 says. The loop follows a `repeat_of` only to a
+  lower id, so every walk ends.
 
 W5 was folded into W4 during the design review; its number stays unused.
 
@@ -87,15 +88,15 @@ wrong one costs the user a look, and a dropped one hides a fix that failed.
 `loop/prompt.md` changes here; the exact text comes with the build, and the paid runs use it:
 
 - The `open_items` bullet: the list also holds items whose fix shipped, was pushed or was applied, with `shipped_at`,
-  the reason and `merge_commit`, and each entry's `repeat_of`. `fix_due` is also false for a repeat when the session's
-  work began before the fix it repeats.
+  the reason and `merge_commit`, and each entry's `repeat_of`, with a repeat's `fixed_at`, the date of the fix it
+  repeats. `fix_due` is also false for a repeat when the session's work began at or before that date.
 - Section 2: compare the session with shipped entries too, and name any entry that matches; the loop picks the item of
-  its chain. When the chain holds a shipped entry, set `after_fix` for its newest shipped entry whose `shipped_at` is
-  before the first `user` or `assistant` line you review. Before setting it, look in the transcript for what shows
-  the fix: in a plugin or a skill, the installed version or the text the session read; in an ordinary repo or a
-  folder, the text of the file it read, or whether its checkout held `merge_commit`.
+  its chain. Set `after_fix` for the chain's latest fix dated, by a `shipped_at` or a `fixed_at`, before the first
+  `user` or `assistant` line you review. Before setting it, look in the transcript for what shows the fix: in a
+  plugin or a skill, the installed version or the text the session read; in an ordinary repo or a folder, the text of
+  the file it read, or whether its checkout held `merge_commit`.
 - Section 3: a fix isn't due for a finding with `after_fix` false.
-- Section 5: `after_fix` in the JSON line, null for a finding whose chain holds no shipped entry.
+- Section 5: `after_fix` in the JSON line, null when the chain has no such fix.
 
 ### What the user sees
 
@@ -165,6 +166,7 @@ reviews and models. There is no budget and no cap.
 ## State and migration
 
 No migration, and `schema` stays 1, as in Release 4.1. A `done` item without `shipped_at` stays out of the input.
+Only repeats have `fixed_at`, and this release makes the first ones.
 `status.json` doesn't change: nothing reads a link there before Release 8. `costs.jsonl` is private like the other state
 files, written under the run lock, and safe to delete.
 
@@ -173,7 +175,7 @@ files, written under the run lock, and safe to delete.
 | Value | Set by | Must never happen |
 | --- | --- | --- |
 | `after_fix`, `same_as`, the transcript's times | The review agent and the session, both untrusted | A shipped item reopened, a branch kept or a fix prepared because of them, or the item of a chain chosen by `same_as` (W4, W6) |
-| `shipped_at`, `repeat_of` | The loop | A value taken from a note |
+| `shipped_at`, `repeat_of`, `fixed_at` | The loop | A value taken from a note; a `fixed_at` changed once set |
 | Costs and model names | Claude Code's standard output | A figure from a file the agent can write; a model name printed without `sanitize`; an unknown cost counted as 0 |
 
 ## Files
@@ -202,9 +204,9 @@ files, written under the run lock, and safe to delete.
 | --- | --- | --- |
 | R4.5-A1 | Merged and pinned, pushed, applied with `apply`, and applied by hand: `shipped_at` set; a later join and a second `apply` keep it; `--undo` removes it; `gone` has none | W1 |
 | R4.5-A2 | Listed, shipped, dismissed, `gone` and undated `done` items: the input holds the first three kinds in that order, and past 50 the dismissed go first; each entry has `repeat_of`, a shipped one `fix_due` false | W2 |
-| R4.5-A3 | Each row of W4's table, with `after_fix` missing or of a wrong type too: the join or the new item with its `repeat_of` and `after_fix`; the shipped item stays `done`. No `target`: the named item's repo; another repo's `target`: an unlinked item | W3, W4 |
-| R4.5-A4 | A session that began before `shipped_at` and was resumed after it: its second review counts as after. A follow-up with no new work line joins the earliest shipped item, also when it names an open repeat | W4 |
-| R4.5-A5 | #7 shipped, #12 repeats it: naming #7, #12 or a `gone` repeat gives one result. A session after #7's `shipped_at` joins open or dismissed #12; with #12 `gone`, a new item repeats #7; with #12 shipped and #15 repeating it, a session between the two times joins #12, and a later one joins open #15, or with #15 `gone` makes a new item that repeats #12. `after_fix` false joins the fix in use, also when an open repeat is named. Two findings of one note: one new item, which the second joins. A sixth new item of a session, a return, isn't made. A `repeat_of` to a higher id counts as none | W3, W4, W8 |
+| R4.5-A3 | Each row of W4's table, with `after_fix` missing or of a wrong type too: the join or the new item with its `repeat_of`, `fixed_at` and `after_fix`; the shipped item stays `done`. No `target`: the named item's repo; another repo's `target`: an unlinked item | W3, W4 |
+| R4.5-A4 | A session that began before `shipped_at` and was resumed after it: its second review counts as after. A follow-up with no new work line joins the chain's first item, also when it names an open repeat | W4 |
+| R4.5-A5 | #7 shipped, #12 repeats it: naming #7, #12 or a `gone` repeat gives one result. A session after #7's `shipped_at` joins open or dismissed #12; with #12 `gone`, a new item repeats #7, also with two `gone` repeats; with #12 shipped and #15 repeating it, a session between the two times joins #12, and a later one joins open #15, or with #15 `gone` makes a new item that repeats #12. `after_fix` false steps back one link, also when an open repeat is named. Ties: "began" equal to a `fixed_at` doesn't count that item, and equal to a `shipped_at` makes no new item; equal `fixed_at` go to the higher id. Two findings of one note: one new item, which the second joins. A sixth new item of a session isn't made. A `repeat_of` to a higher id isn't followed | W3, W4, W8 |
 | R4.5-A6 | #7 shipped; open #12 repeats it with one session. A session that began before #7's `shipped_at` names #12 with a branch: its input has #12's `fix_due` false, it joins #7, no ref is made, the log names the commit, and #12 keeps one session. One that began after names #7 or #12 with a branch: `fix_due` true, it joins #12, and the branch is kept. A return's new item keeps no branch | W4, W6 |
 | R4.5-A7 | `improve` and `show` for a merged, a pushed, an applied and a deleted original, and for `after_fix` true and null | W3, W7, W8 |
 | R4.5-A8 | A fake `claude` prints a result with two models: one line with both, the run log ends with the `result` text, and no output file is left | U1 to U3 |
@@ -213,6 +215,8 @@ files, written under the run lock, and safe to delete.
 | R4.5-A11 | The report with no runs, no fix, only unknown costs, some unknown costs, two models, a model name with control characters, merged, pushed and applied returns, a return with `after_fix` null, a first cost line 10 days old, and a repo removed after its fix | U6 |
 | R4.5-A12 | Cleanup drops a line 91 days old and keeps one 89 days old | U8 |
 | R4.5-A13 | The paid runs below | W3, U1 |
+| R4.5-A14 | #7 applied; open #12 repeats it with one session. After `apply 7 --undo`, and apart from that after `dismiss 7`, a session that began before the apply names #7, then #12, with a branch: each joins #7, its input has #12's `fix_due` false, no ref is made, and #12 keeps one session. After a second apply of #7, #12 keeps its `fixed_at`: a session between the two applies joins #12, and one before the first joins #7 | W4, W6 |
+| R4.5-A15 | K18 deletes #7, which #12 repeats: a session that began before #12's `fixed_at` names #7 or #12 and makes no item, and the log says so; a later one joins #12. K18 deletes #12 between shipped #7 and open #15: an older session never joins #15. A deleted item that nothing repeats: an unlinked item | W4, W8 |
 
 **Verify first**: that the installed `claude`'s `json` output has `total_cost_usd`, `modelUsage` and `result`, when a
 run succeeds and when it fails, and that a `stream-json` run ends with the same object, which the evals' wrapper
