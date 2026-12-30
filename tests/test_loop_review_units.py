@@ -1549,10 +1549,13 @@ class PromptTests(unittest.TestCase):
             "as a step, command or setting it names, one word per search. When a line alone doesn't settle whether it "
             "is the same problem, read its record. A shared file is a reason to compare the causes, never proof of a "
             "match: two problems can share a file. An issue in another repo than the finding's `target` is never the "
-            "same issue. When an issue in that repo matches by its place and its cause, record the finding with its "
-            "`#` number in `same_as`, also when the user dismissed it, because the loop counts the repeat. The "
-            "replies in the records your search finds say what the user already decided. Don't raise a new finding "
-            "that goes against them."),
+            "same issue. An issue in that repo is the same problem when its record and this session show the same "
+            "events going wrong, so that one change would have prevented both. Record it with its `#` number in "
+            "`same_as`, also when the user dismissed it, because the loop counts the repeat. Problems that only end "
+            "the same way, reached through different events, are different. Another `source` or `place` in the record"
+            " doesn't make it another problem: an earlier diagnosis can have put the fault in another file or step of"
+            " that repo. The replies in the records your search finds say what the user already decided. Don't raise "
+            "a new finding that goes against them."),
     )
     # What item 9 replaces.
     GONE_WITH_FIXES_IN_REVIEWS = (
@@ -1654,6 +1657,10 @@ class PromptTests(unittest.TestCase):
         for gone in self.GONE_WITH_FIXES_IN_REVIEWS:
             with self.subTest(text=gone):
                 self.assertNotIn(gone, text)
+
+    def test_given_the_prompt_when_read_then_a_repeat_is_no_longer_matched_by_its_place(self):
+        text = " ".join((PLUGIN_ROOT / "loop" / "prompt.md").read_text(encoding="utf-8").split())
+        self.assertNotIn("matches by its place and its cause", text)
 
     def test_given_the_prompt_when_read_then_no_search_of_the_issues_prints_line_numbers(self):
         """R4-A61: a tool's line number could pass for an issue's number."""

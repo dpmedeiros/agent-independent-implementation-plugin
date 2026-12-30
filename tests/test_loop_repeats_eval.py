@@ -78,6 +78,8 @@ PASSING = {
     3: (note("note-only", finding()), {"1": item(1, sessions=(SESSION,))}),
 }
 BEFORE[2], PASSING[2] = BEFORE[1], PASSING[1]
+# The line that E1's start under decision O47 left in the ledger. Decision O52 allows one E1 and one E2 after it.
+O47_E1 = '{"kind": "real", "run": "E1", "world": "world-E1", "at": "2026-12-30T20:46:24.729392+00:00"}\n'
 
 
 class GraderTests(unittest.TestCase):
@@ -334,16 +336,19 @@ class RealStartLimitTests(WorldCase):
             code = starter.main([str(world), "real", touch(self.started), "-p", prompt])
         return code, output.getvalue()
 
-    def test_given_a_real_start_of_e1_when_another_world_starts_e1_then_only_the_first_starts_and_counts(self):
-        self.assertEqual(self.attempt_e1("first")[0], 0)
+    def test_given_o47s_start_of_e1_when_two_more_worlds_start_e1_then_only_the_first_starts_and_counts(self):
+        self.ledger.write_text(O47_E1)
+        code, output = self.attempt_e1("first")
+        self.assertEqual(code, 0, output)
         self.assertTrue(self.started.exists())
         self.started.unlink()
         counted = self.ledger.read_text()
-        self.assertEqual([json.loads(line)["run"] for line in counted.splitlines()], ["E1"])
+        self.assertTrue(counted.startswith(O47_E1), counted)
+        self.assertEqual([json.loads(line)["run"] for line in counted.splitlines()], ["E1", "E1"])
 
         code, output = self.attempt_e1("second")
         self.assertEqual(code, starter.REFUSED)
-        self.assertIn("allows no other", output)
+        self.assertIn("O52", output)
         self.assertFalse(self.started.exists() or (self.root / "second" / "kept" / "start.json").exists())
         self.assertEqual(self.ledger.read_text(), counted)
 
@@ -388,20 +393,22 @@ class RealStartLimitTests(WorldCase):
         self.ledger.write_text('{"run": 1}\n' * 4)
         self.assertIn("all 4", self.limits(1, repeat_authorized=True)[0])
 
-    def test_given_real_starts_of_e1_and_e2_when_another_is_checked_then_each_has_one_apart_from_other_releases(self):
-        self.assertEqual(self.limits("E1"), [])
-        self.ledger.write_text('{"run": 1}\n' * 4 + '{"run": 5}\n' * 2)
+    def test_given_o47s_start_of_e1_when_e1_and_e2_are_checked_then_o52_allows_one_of_each_and_no_more(self):
+        others = '{"run": 1}\n' * 4 + '{"run": 5}\n' * 2
+        self.ledger.write_text(others + O47_E1)
         for number in ("E1", "E2"):
             self.assertEqual(self.limits(number), [])
         with self.ledger.open("a") as stream:
             stream.write('{"run": "E1"}\n')
         for repeat_authorized in (False, True):
-            self.assertIn("allows no other", self.limits("E1", repeat_authorized)[0])
+            self.assertIn("O52", "\n".join(self.limits("E1", repeat_authorized)))
         self.assertEqual(self.limits("E2"), [])
         with self.ledger.open("a") as stream:
             stream.write('{"run": "E2"}\n')
         for number in ("E1", "E2"):
-            self.assertIn("all 2 real starts of decision O47", self.limits(number, True)[0])
+            for repeat_authorized in (False, True):
+                with self.subTest(run=number, repeat_authorized=repeat_authorized):
+                    self.assertIn("O52", "\n".join(self.limits(number, repeat_authorized)))
 
 
 class RepeatAmongManyTests(WorldCase):
