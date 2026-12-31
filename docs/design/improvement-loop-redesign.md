@@ -4002,6 +4002,12 @@ Asked for on 2026-12-25 and designed in [its own file](improvement-loop-release-
 comes back to the fix that should have stopped it, and records what each model run costs. It is built before the loop
 goes into full use, after Release 4.4 (O34). Releases 5 and 7 add their model runs to the cost record.
 
+### Release 4.6: diagnosing a project's setup
+
+Proposed on 2026-12-31 in [its own file](improvement-loop-release-4-6.md), revised after its first review: a review may
+trace a problem to a project's hooks, permissions or settings and propose the change as a suggestion in its finding.
+It changes no file, and preparing such fixes isn't part of it, so `improve fix` refuses those findings as it does now.
+
 ### Release 5: approvals and automatic shipping
 
 *From Release 4.3's O46 (2026-12-30): no repo prepares a fix unasked, in any release. A `pr` or `merge` repo ships
