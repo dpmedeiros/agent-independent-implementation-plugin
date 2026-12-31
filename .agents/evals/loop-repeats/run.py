@@ -7,7 +7,8 @@
 fails; then it runs `improve review` on the world's session, or for runs E2 and C2 `improve fix 1`, copies what the
 start left to WORLD/kept/ and prints the grade, whose exit status it returns. `--real` starts the `claude` on PATH,
 which costs money, needs the maintainer's authorization and keeps to the limits of real_starts.py. `--stub` runs
-stub_claude.py instead, with the plan that passes the run or another PLAN of that script.
+stub_claude.py instead, with the plan that passes the run or another PLAN of that script. The loop's own arguments ask
+`claude` for one result object, from which it records the cost in costs.jsonl.
 """
 
 import argparse
@@ -22,13 +23,10 @@ import subprocess
 import sys
 
 import grade as grading
-from loop_repeats_world import (CASE, FIX_RUN, FOLDER_RUN, MODEL, PLUGIN_ROOT, CaseError, World, environment,
-                                improve_command)
+from loop_repeats_world import (CASE, FIX_QUESTION, FIX_RUN, FOLDER_RUN, MODEL, QUESTION_SECONDS, CaseError,
+                                WaitingCommand, World, environment, improve_command)
 from real_starts import cap_problems
 from stub_claude import PLANS
-
-sys.path.append(str(PLUGIN_ROOT / "tests"))
-from loop_acceptance_support.terminal import WaitingCommand  # noqa: E402
 
 # What part E's prompt says and no longer says.
 PROMPT_HOLDS = ("- `issues`: the path of `issues.txt`", "In `fix` mode", '"brief": {"place"')
@@ -36,9 +34,10 @@ PROMPT_LACKS = ("`open_items`", "`fix_due`", "`reasons`", "notes_history")
 # What part C's prompt adds, which run C2 is about.
 FOLDER_PROMPT_HOLDS = ("- `folders`: the paths in `user_repos`", "When an entry of `item.suggestions` is dismissed",
                        '"suggestions": [{"source"')
-QUESTION, QUESTION_SECONDS = "Prepare a fix for #1? [y/N]", 60
+# What the prompt of Release 4.5's part 1 adds, which runs S1 and S2 are about.
+RETURN_PROMPT_HOLDS = ("`after_fix`",)
 BUDGET_USD = "5"
-KEPT_STATE = ("state.json", "notes.jsonl", "starts.jsonl", "logs/worker.log")
+KEPT_STATE = ("state.json", "notes.jsonl", "starts.jsonl", "costs.jsonl", "logs/worker.log")
 NAMESPACES = ("bwrap", "--unshare-net", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
               "true")
 # Runs in the world's plugin: prints the arguments the loop would give `claude`, without the prompt's text.
@@ -58,8 +57,7 @@ def claude_command(world: World, kind: str, plan: str | None = None) -> list[str
     if kind == "stub":
         command = [sys.executable, "-B", str(CASE / "stub_claude.py"), plan or f"run-{world.facts()['run']}"]
     else:
-        command = [shutil.which("claude") or "claude", "--output-format", "stream-json", "--verbose",
-                   "--max-budget-usd", BUDGET_USD]
+        command = [shutil.which("claude") or "claude", "--max-budget-usd", BUDGET_USD]
     return [sys.executable, "-B", str(CASE / "start_claude.py"), str(world.root), kind, shlex.join(command)]
 
 
@@ -87,7 +85,8 @@ def start_problems(world: World, kind: str, repeat_authorized: bool) -> list[str
 
 
 def prompt_problems(world: World) -> list[str]:
-    """Check that the world's plugin holds the prompt of part E of Release 4.3, and for run C2 what part C adds."""
+    """Check that the world's plugin holds the prompt of part E of Release 4.3, for run C2 what part C adds, and for
+    runs S1 and S2 what Release 4.5 adds."""
     prompt = (world.plugin / "loop" / "prompt.md").read_text(encoding="utf-8")
     problems = [f"doesn't hold {text}" for text in PROMPT_HOLDS if text not in prompt]
     problems += [f"still mentions {text}" for text in PROMPT_LACKS if text in prompt]
@@ -95,6 +94,9 @@ def prompt_problems(world: World) -> list[str]:
     if world.facts()["run"] == FOLDER_RUN:
         found += [f"the plugin's prompt doesn't hold {text}: it isn't that of Release 4.3's part C"
                   for text in FOLDER_PROMPT_HOLDS if text not in prompt]
+    if world.facts()["run"] in grading.RETURN_RUNS:
+        found += [f"the plugin's prompt doesn't hold {text}: it isn't that of Release 4.5"
+                  for text in RETURN_PROMPT_HOLDS if text not in prompt]
     return found
 
 
@@ -108,15 +110,20 @@ def tool_problems(kind: str) -> list[str]:
     return [f"bwrap can't make the sandbox's namespaces: {sandbox.stderr.strip()}"] if sandbox.returncode else []
 
 
-def model_problems(world: World, kind: str) -> list[str]:
-    """Check the model in the arguments that the world's own loop code builds."""
+def argument_problems(world: World, kind: str) -> list[str]:
+    """Check the arguments that the world's own loop code builds: the model, and for runs S1 and S2, which must record
+    a cost, that they ask `claude` for the result object."""
     result = subprocess.run([sys.executable, "-B", "-c", ARGUMENTS_SCRIPT, str(world.plugin), str(world.state)],
                             env=run_environment(world, kind), capture_output=True, text=True, check=False)
     if result.returncode:
         return [f"the loop can't build the arguments of claude: {result.stderr.strip()}"]
     arguments = json.loads(result.stdout)
     model = arguments[arguments.index("--model") + 1]
-    return [] if model == MODEL else [f"the loop would name the model {model}, not {MODEL}"]
+    problems = [] if model == MODEL else [f"the loop would name the model {model}, not {MODEL}"]
+    asked = ("--output-format", "json") in zip(arguments, arguments[1:])
+    if world.facts()["run"] in grading.RETURN_RUNS and not asked:
+        problems.append("the loop wouldn't ask claude for its result object, so no cost would be recorded")
+    return problems
 
 
 def selection_problems(world: World, kind: str) -> list[str]:
@@ -175,7 +182,7 @@ def problems_of(world: World, kind: str, repeat_authorized: bool) -> list[str]:
     if problems:
         return problems
     problems = prompt_problems(world) if kind == "real" else []
-    problems += model_problems(world, kind) + starting_problems(world, kind)
+    problems += argument_problems(world, kind) + starting_problems(world, kind)
     return problems or login_problems(world, kind)
 
 
@@ -196,7 +203,7 @@ def request_fix(world: World, kind: str, plan: str | None) -> None:
     the agent it started."""
     command = WaitingCommand(improve_command(world, "fix", "1"), run_environment(world, kind, plan), world.root)
     try:
-        if command.wait_for(QUESTION, QUESTION_SECONDS):
+        if command.wait_for(FIX_QUESTION, QUESTION_SECONDS):
             result = command.answer("y\n", timeout=None)
         else:
             command.process.send_signal(signal.SIGINT)
@@ -233,7 +240,7 @@ def parse(arguments: list[str]) -> argparse.Namespace:
     kinds.add_argument("--stub", action="store_const", dest="kind", const="stub")
     parser.add_argument("--plan", choices=sorted(PLANS), help="with --stub: another result than the one that passes")
     parser.add_argument("--repeat-authorized", action="store_true",
-                        help="the maintainer gave a new OK for this start of run 1, 2 or 3; never helps E1, E2 or C2")
+                        help="the maintainer gave a new OK for this start of run 1, 2 or 3; never helps another")
     request = parser.parse_args(arguments)
     if request.plan and request.kind != "stub":
         parser.error("--plan needs --stub")
