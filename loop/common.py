@@ -78,7 +78,7 @@ ALLOW_TEMP_STATE = "IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"
 # Set for every git command the loop runs, and for no other program (R1-58): a replace ref can't swap one commit's
 # content for another's. A missing object can be fetched on demand only by a command that doesn't use
 # BOUNDED_ENVIRONMENT: `improve ship`'s own commands and its checks (R3-20), which run in the user's own checkout, a
-# partial clone included, and the ref transactions of refs.update_refs, which name commits the checkout already holds.
+# partial clone included. The ref transactions of refs.update_refs use it too, with no time limit.
 GIT_OBJECT_VARIABLES = {"GIT_NO_REPLACE_OBJECTS": "1"}
 # Settings and flags for every diff or log that a check or `show` relies on (R1-51), so neither the user's git
 # settings nor the checkout's files can run a program, hide a change, or change how paths and lines are written: the

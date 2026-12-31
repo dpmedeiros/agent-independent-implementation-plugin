@@ -169,7 +169,9 @@ def commit_date(repo_path: Path, sha: str) -> str | None:
 def update_refs(repo_path: Path, commands: list[str]) -> bool:
     """Apply `create`, `update` and `delete` commands in one `git update-ref --stdin` transaction. Return whether it
     succeeded; a transaction that fails leaves every ref as it was. A name read by `listing` is written back byte for
-    byte. A `delete` removes the ref itself and never what a symbolic ref points to."""
+    byte. A `delete` removes the ref itself and never what a symbolic ref points to. The command has the bounded
+    environment (no transport, no lazy fetch: deleting a ref rewrites `packed-refs`, which peels the refs it keeps, and
+    a partial clone would fetch the object it lacks) and no time limit, so a killed process can't leave a `.lock`."""
     if not commands:
         return True
     commands = [line for command in commands for line in (["option no-deref", command] if command.startswith("delete ")
@@ -177,7 +179,8 @@ def update_refs(repo_path: Path, commands: list[str]) -> bool:
     result = subprocess.run(
         [*common.git_prefix(repo_path), *common.HARDENING, "update-ref", "--stdin"],
         input="".join(f"{line}\n" for line in commands).encode("utf-8", errors="surrogateescape"),
-        capture_output=True, check=False, env=common.git_environment(drop=common.LOCATING_VARIABLES),
+        capture_output=True, check=False,
+        env=common.git_environment(common.BOUNDED_ENVIRONMENT, drop=common.LOCATING_VARIABLES),
     )
     return result.returncode == 0
 

@@ -45,6 +45,11 @@ class HostileRepositoryTests(folder_tests.FolderTestCase):
         self.git(folder, "update-index", "--skip-worktree", ".gitignore")
         (folder / ".gitignore").unlink()
         (folder / ".git" / "objects" / rules[:2] / rules[2:]).unlink()
+        self.promise_missing_objects(folder)
+        return folder
+
+    def promise_missing_objects(self, folder):
+        """Make the repository a partial clone whose remote is served by a program that leaves a line in `contacts`."""
         program = self.sandbox.root / "serve"
         write_executable(program, f"#!/bin/sh\necho contacted >> {shlex.quote(str(self.contacts))}\nexit 1\n")
         for key, value in (("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "objects"),
@@ -52,7 +57,6 @@ class HostileRepositoryTests(folder_tests.FolderTestCase):
                            ("remote.objects.url", str(folder)), ("remote.objects.uploadpack", str(program)),
                            ("core.sshCommand", str(program))):
             self.git(folder, "config", key, value)
-        return folder
 
     def test_given_a_repository_with_a_program_for_missing_objects_when_the_loop_uses_it_then_it_never_runs(self):
         # Given two such repositories, whose ignore rules can't be had without their programs (K10).
@@ -136,6 +140,137 @@ class HostileRepositoryTests(folder_tests.FolderTestCase):
         self.assertLessEqual({(folder, "ls-files"), (folder, "check-ignore"), (added, "ls-files")}, seen,
                              "the log has no git call in the folder")
         self.assertEqual(loose, set())
+
+    def test_given_a_partial_checkout_with_unpeeled_packed_refs_when_reviewed_then_deleting_staging_runs_nothing(self):
+        # Given a leftover staging ref, packed beside a tag of a missing object in a file that says nothing about peeled
+        # tags: deleting the ref rewrites the file, and git then reads the tag's object to peel it.
+        folder = self.without_origin("tools", {"notes.md": "Notes.\n"})
+        self.configure(repos=(folder,))
+        self.contacts = self.sandbox.root / "contacts"
+        self.promise_missing_objects(folder)
+        staging = "refs/improvement-loop/incoming/old/tools/fix"
+        packed = f"{self.git(folder, 'rev-parse', 'HEAD')} {staging}\n{'1' * 40} refs/tags/gone\n"
+        (folder / ".git" / "packed-refs").write_text(packed, encoding="utf-8")
+        control = self.sandbox.root / "control"
+        shutil.copytree(folder, control)
+        run([REAL_GIT, "-C", str(control), "update-ref", "-d", staging], self.sandbox.env())
+        if not self.contacts.exists():
+            self.skipTest("this git fetches nothing while it peels, so it can't show the fault")
+        self.contacts.unlink()
+
+        # When
+        self.assertExit(self.improve("review"), 0)
+
+        # Then
+        self.assertFalse(self.contacts.exists(), "a program of the repository's ran")
+        self.assertEqual(self.git(folder, "for-each-ref", "refs/improvement-loop/incoming/"), "")
+
+    def test_given_a_configured_checkout_when_any_command_but_ship_uses_it_then_every_git_call_there_is_bounded(self):
+        """`improve ship` fetches by design and is not run here. Two other kinds of call are not bounded this way, and
+        each is named below: the clone's fetch and the import of a fix."""
+        # Given
+        files = {".gitignore": "*.log\n", "notes.md": "Notes.\n"}
+        folder, added = self.without_origin("tools", files), self.without_origin("other-tools", files)
+        for each in (folder, added):
+            self.git(each, "remote", "add", "origin", f"https://github.com/loop-tester/{each.name}.git")
+            self.git(each, "update-ref", "refs/remotes/origin/main", "HEAD")
+            self.git(each, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+        self.configure(repos=(folder,))
+        self.seed("tools")
+        head = self.git(folder, "rev-parse", "HEAD")
+        held = self.git(folder, "commit-tree", "HEAD^{tree}", "-p", head, "-m", "Held")
+        log = install_stub_git(self.sandbox.bin, self.sandbox.root)
+        # The clone's fetch runs in the clone and names the checkout. Its upload-pack command bounds the checkout's side.
+        upload_pack = "--upload-pack=" + " ".join(f"{name}={value}" for name, value in BOUNDED.items())
+        upload_pack += " git-upload-pack"
+        loose, seen, imports = set(), set(), []
+
+        def inside(path):
+            return any(Path(path).resolve().is_relative_to(each.resolve()) for each in (folder, added))
+
+        def use(step, command):
+            before = len(read_json_lines(log)) if log.exists() else 0
+            command()
+            for call in read_json_lines(log)[before:] if log.exists() else []:
+                argv, env, words = call["argv"], call["env"], list(call["argv"])
+                place = Path(call["cwd"])
+                if "-C" in words:
+                    place /= words[words.index("-C") + 1]
+                    del words[words.index("-C"):words.index("-C") + 2]
+                while "-c" in words:
+                    del words[words.index("-c"):words.index("-c") + 2]
+                words = [word for word in words if word != "--git-dir=."]
+                bounded = {name: env.get(name) for name in BOUNDED} == BOUNDED
+                if inside(place):
+                    seen.add((step, words[0]))
+                    if not bounded:
+                        loose.add((step, " ".join(words[:2])))
+                elif inside(env.get("GIT_OBJECT_DIRECTORY", place)):
+                    # The import of a fix: it runs in a repository of the loop's own, so it reads no config of the
+                    # checkout, and it writes into the checkout's object folder by a fetch over a local path.
+                    imports.append((words[0], place.is_relative_to(self.sandbox.state / "runs"),
+                                    env.get("GIT_NO_LAZY_FETCH"), env.get("GIT_CONFIG_GLOBAL")))
+                elif any(str(each) in word for each in (folder, added) for word in argv):
+                    if not (words[0] == "fetch" and upload_pack in words):
+                        loose.add((step, "names the checkout: " + " ".join(words[:2])))
+
+        def leave_staging():
+            self.git(folder, "update-ref", "refs/improvement-loop/incoming/old/tools/fix", head)
+
+        def succeeded(*command):
+            self.assertExit(self.on_terminal(*command), 0)
+
+        def ran(*command):
+            """Run a command whose answer doesn't matter here, such as one that refuses a git repo's item."""
+            result = self.on_terminal(*command)
+            self.assertNotIn("Traceback", result.stdout + result.stderr)
+
+        def reviewed():
+            leave_staging()
+            self.clean_review(S1, cwd=folder)
+
+        def fixed():
+            leave_staging()
+            branch = loop_branch("tools")
+            self.prepare_fix(1, branch, commits=[commit(branch, {"new.md": "New.\n"})])
+
+        def cleared():
+            self.git(folder, "update-ref", fixtures.quarantine_ref("tools", loop_branch("tools", 2)), held)
+            (number,) = [item["id"] for item in self.status()["items"] if item["id"] != 1]
+            succeeded("clear", number)
+
+        def cleaned_up():
+            branch = loop_branch("tools", 3)
+            self.git(folder, "update-ref", fixtures.quarantine_ref("tools", branch), held)
+            self.add_fix_item(9, branch, held, "tools", state="done", reason="shipped", **OLD)
+            self.assertExit(self.improve("review"), 0)
+
+        def removed():
+            self.git(folder, "update-ref", fixtures.quarantine_ref("tools", loop_branch("tools", 4)), held)
+            leave_staging()
+            succeeded("repos", "remove", folder)
+
+        # When
+        for step, command in (
+                ("repos add", lambda: succeeded("repos", "add", added)),
+                ("repos", lambda: self.assertExit(self.improve("repos"), 0)),
+                ("review --dry-run", lambda: self.assertExit(self.improve("review", "--dry-run"), 0)),
+                ("review", reviewed), ("fix", fixed), ("list", self.status),
+                ("show", lambda: self.shown(1)), ("show --detail", lambda: self.shown(1, "--detail")),
+                ("show --patch", lambda: ran("show", 1, "--patch")), ("apply", lambda: ran("apply", 1)),
+                ("report", lambda: ran("report")), ("review --auto", lambda: ran("review", "--auto")),
+                ("dismiss", lambda: self.dismiss(1)), ("clear", cleared), ("cleanup", cleaned_up),
+                ("install", lambda: self.assertExit(self.install(folder), 0)), ("repos remove", removed)):
+            with self.subTest(step):
+                use(step, command)
+
+        # Then
+        writers = {"review", "fix", "dismiss", "clear", "cleanup", "repos remove"}
+        self.assertLessEqual({(step, "update-ref") for step in writers}, seen, "a step deleted or wrote no ref")
+        self.assertEqual(self.git(folder, "for-each-ref", "refs/improvement-loop/"), "")
+        self.assertIn("fetch", [word for word, *_ in imports], "no fix was imported")
+        self.assertEqual({tuple(settings) for _, *settings in imports}, {(True, "1", "/dev/null")})
+        self.assertEqual(sorted(loose), [])
 
 
 class LargeFixTests(folder_tests.FolderTestCase):

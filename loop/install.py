@@ -335,7 +335,10 @@ def new_target_refusal(path: Path, taken: list[tuple[Path, bool]]) -> tuple[bool
 def identity_refusal(checkouts: list[Path]) -> str | None:
     """Return the refusal for a git identity that would publish private text, naming each checkout and field, or
     None."""
-    private = private_identity_fields(checkouts)
+    try:
+        private = private_identity_fields(checkouts)
+    except InstallError as problem:
+        return str(problem)
     if not private:
         return None
     listing = "; ".join(f"{path} {field}" for path, field in private)
@@ -377,14 +380,15 @@ def private_identity_fields(checkouts: list[Path]) -> list[tuple[Path, str]]:
     """Return (checkout, field) for each git user.name or user.email the privacy scan flags.
 
     Every commit `improve ship` publishes carries this identity, so a flagged one would block every branch. The
-    values themselves are never returned, so they aren't echoed.
+    values themselves are never returned, so they aren't echoed. Each read is bounded as every read of a path the user
+    names is (see `read_checkout`), and raises InstallError when it passes a limit.
     """
     terms = common.private_terms()
     return [
         (path, field)
         for path in checkouts
         for field in IDENTITY_FIELDS
-        if privacy.scan(common.git_output(path, "config", field) or "", terms)
+        if privacy.scan(read_checkout(path, "config", field) or "", terms)
     ]
 
 
