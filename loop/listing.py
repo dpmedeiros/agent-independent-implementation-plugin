@@ -10,7 +10,9 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 
-from loop import common, config as loop_config, folders, selection, state as loop_state, suggestions, timer
+from loop import (
+    common, config as loop_config, folders, repeats, selection, state as loop_state, suggestions, timer,
+)
 
 INDENT = "    "
 DRY_RUN_HEADER = "Dry run: nothing is reviewed. Run improve review to review these now."
@@ -43,12 +45,13 @@ def seen_text(item: dict) -> str | None:
 
 def item_columns(item: dict) -> list[str]:
     """Return the cells of an item's listing line: id, label, state and reason, repo key, project and date, and for an
-    item with a session, how many sessions showed it after two spaces."""
+    item with a session, how many sessions showed it after two spaces; `; repeats #<id>` ends the line of a return."""
     project, date = loop_state.project_and_date(item, safe=False)
     where = clean(f"{project or '-'} {date or ''}".strip())
-    seen = seen_text(item)
+    seen, original = seen_text(item), repeats.repeated(item)
     return [f"#{item['id']}", loop_state.label(item), clean(loop_state.state_text(item)),
-            clean(item.get("repo") or "-"), f"{where}  {seen}" if seen else where]
+            clean(item.get("repo") or "-"), (f"{where}  {seen}" if seen else where)
+            + (f"; repeats #{original}" if original is not None else "")]
 
 
 def table(rows: list[list[str]]) -> list[str]:
@@ -179,7 +182,31 @@ def session_line(entry: object) -> str:
     return clean(f"{entry.get('id')} ({entry.get('project')} {entry.get('date')})")
 
 
-def head_lines(item: dict, detail: bool = False) -> list[str]:
+def repeats_line(item: dict, original: int, first: dict | None) -> str:
+    """Return the `repeats:` line of a return (W3, W7, W8): the item it repeats, how and when that fix shipped, and
+    whether the session ran with it. The date comes from the original while it is kept, else from the return's own
+    `fixed_at`; a pushed fix may not be merged."""
+    if first is None:
+        return f"repeats: #{original}, no longer kept"
+    shipped = loop_state.is_shipped(first)
+    fixed = item.get("fixed_at") if loop_state.moment_of(item.get("fixed_at")) is not None else (
+        first["shipped_at"] if shipped else None)
+    how = first.get("reason") if shipped and first.get("reason") in loop_state.PUBLISHED_REASONS else "fixed"
+    when = f"{how} {loop_state.local_time(fixed)[:10]}" if loop_state.moment_of(fixed) is not None else how
+    ran = "the session ran with the fix" if item.get("after_fix") is True else (
+        "it isn't known whether the session ran with the fix")
+    return f"repeats: #{original}, {when}; {ran}" + ("; check that it was merged" if how == "pushed" else "")
+
+
+def repeat_lines(item: dict, document: dict) -> list[str]:
+    """Return the `repeats:` line of a return and the `came back:` line of an item that was repeated."""
+    original = repeats.repeated(item)
+    lines = [repeats_line(item, original, loop_state.item_numbered(document, original))] if original else []
+    returns = [other["id"] for other in loop_state.all_items(document) if repeats.repeated(other) == item["id"]]
+    return lines + ([f"came back: {', '.join(f'#{number}' for number in returns)}"] if returns else [])
+
+
+def head_lines(item: dict, detail: bool = False, document: dict | None = None) -> list[str]:
     lines = [f"#{item['id']} {loop_state.label(item)} - {clean(loop_state.state_text(item))}"]
     fields = [("detail", item.get("detail")), ("repo", item.get("repo")),
               ("source (reported by the review)", item.get("source"))]
@@ -188,6 +215,7 @@ def head_lines(item: dict, detail: bool = False) -> list[str]:
         fields.append(("files", ", ".join(dict.fromkeys([*files, *suggestions.sources_of(item)]))))
     lines += [f"{name}: {clean(value)}" for name, value in fields if value not in (None, "")]
     lines += [seen] if (seen := seen_text(item)) else []
+    lines += repeat_lines(item, document) if document is not None else []
     lines += [f"session: {session_line(entry)}" for entry in sessions_of(item)]
     lines += fix_lines(item)
     return lines
@@ -349,12 +377,13 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
     return ["diff:", loop_state.visible(result.stdout).rstrip()]
 
 
-def show(item: dict, repo_path: Path | None, detail: bool = False, repos: list = ()) -> str:
+def show(item: dict, repo_path: Path | None, detail: bool = False, repos: list = (),
+         document: dict | None = None) -> str:
     """Return the text of `improve show`: the item, the review's words and brief marked untrusted, its suggestions, the
     change and its diff, the pull request, and the replies. `repos` are the configured ones, which tell whether a
     suggestion's file lies in one now. With `detail`, also the files and the rest of the brief; without it, a last line
-    says so when there is more."""
-    lines = head_lines(item, detail) + review_lines(item) + brief_lines(item, detail)
+    says so when there is more. The `document` holds the items a return's lines name."""
+    lines = head_lines(item, detail, document) + review_lines(item) + brief_lines(item, detail)
     lines += suggestion_lines(item, repos) + change_lines(item)
     lines += pull_request_lines(item) + diff_of(item, repo_path) + reply_lines(item) + more_lines(item, detail)
     return "\n".join(lines) + "\n"

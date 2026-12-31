@@ -387,12 +387,22 @@ def plain(value: object) -> str:
     return SPACED_CHARACTERS.sub(" ", SURROGATES.sub("?", str(value)))
 
 
+def issue_state(item: dict) -> str:
+    """The state an issue's line gives: `dismissed`, else `shipped` for a shipped item (W1), else `listed`."""
+    if item["state"] == "dismissed":
+        return "dismissed"
+    return "shipped" if loop_state.is_shipped(item) else "listed"
+
+
 def issue_items(document: dict, keys: list[str]) -> list[dict]:
-    """The listed and the dismissed items of the configured repos: the listed ones first, then the dismissed ones, each
-    group by latest `updated`, then higher id."""
+    """The listed, shipped and dismissed items of the configured repos, in that order (W2): the listed and the dismissed
+    ones each by latest `updated`, the shipped ones by latest `shipped_at`, then higher id."""
     shown = [item for item in loop_state.all_items(document) if item.get("repo") in keys
-             and (loop_state.is_listed(item) or item.get("state") == "dismissed")]
-    return sorted(shown, key=lambda item: (item["state"] == "dismissed", -moment(item.get("updated")), -item["id"]))
+             and (loop_state.is_listed(item) or item.get("state") == "dismissed" or loop_state.is_shipped(item))]
+    states = ("listed", "shipped", "dismissed")
+    return sorted(shown, key=lambda item: (
+        states.index(issue_state(item)),
+        -moment(item["shipped_at"] if loop_state.is_shipped(item) else item.get("updated")), -item["id"]))
 
 
 def issue_fields(item: dict) -> dict[str, str]:
@@ -400,10 +410,24 @@ def issue_fields(item: dict) -> dict[str, str]:
     source, files, which end with the sources of its suggestions (K43), and whole cause."""
     files = [entry for entry in item.get("files") or [] if isinstance(entry, str)]
     files = list(dict.fromkeys([*files, *suggestions.sources_of(item)]))
-    fields = {"issue": f"#{item['id']}", "state": "dismissed" if item["state"] == "dismissed" else "listed",
+    fields = {"issue": f"#{item['id']}", "state": issue_state(item),
               "repo": item["repo"], "source": item.get("source"), "files": FILE_SEPARATOR.join(files),
               "cause": item.get("summary")}
     return {label: value for label, value in fields.items() if isinstance(value, str) and value}
+
+
+def fix_fields(item: dict) -> list[tuple[str, object]]:
+    """The labelled values of an item's fixes (W2): the number it repeats, as `#<id>`, and the date of that fix; for a
+    shipped item also when and how it shipped and the merge commit ship recorded, when it is a commit's name."""
+    repeated = item.get("repeat_of")
+    fields = [("repeat_of", f"#{repeated}" if loop_state.is_integer(repeated) else None),
+              ("fixed_at", item.get("fixed_at") if isinstance(item.get("fixed_at"), str) else None)]
+    if loop_state.is_shipped(item):
+        delivery = item.get("delivery") if isinstance(item.get("delivery"), dict) else {}
+        merged = str(delivery.get("merge_commit"))
+        fields += [("shipped_at", item["shipped_at"]), ("reason", item.get("reason")),
+                   ("merge_commit", merged if loop_state.SAFE_SHA.fullmatch(merged) else None)]
+    return fields
 
 
 def issue_line(item: dict) -> str:
@@ -433,7 +457,8 @@ def issue_record(item: dict) -> list[str]:
     brief, its suggestions and every reply, latest first. Each value is on its own labelled line."""
     brief = item.get("brief") if isinstance(item.get("brief"), dict) else {}
     lines = brief.get("lines")
-    fields = [*issue_fields(item).items(), ("count", item.get("count")), ("sessions", ", ".join(session_dates(item))),
+    fields = [*issue_fields(item).items(), *fix_fields(item), ("count", item.get("count")),
+              ("sessions", ", ".join(session_dates(item))),
               ("place", brief.get("place")), ("evidence", brief.get("evidence")),
               ("lines", ", ".join(map(str, lines)) if isinstance(lines, list) else None),
               *((name, brief.get(name)) for name in ("change", "ruled_out", "verify")),
@@ -444,9 +469,9 @@ def issue_record(item: dict) -> list[str]:
 
 
 def write_issues(run_dir: Path, document: dict, keys: list[str]) -> Path:
-    """Write issues.txt and issues/<id>.txt in the run directory from state.json's `document`, for each item of the
-    configured repos `keys` that isn't `done`, and return the path of issues.txt (K41). The files are written again
-    for each run, so nothing has to be kept in step with state.json."""
+    """Write issues.txt and issues/<id>.txt in the run directory from state.json's `document`, for each listed, shipped
+    and dismissed item of the configured repos `keys`, and return the path of issues.txt (K41, W2). The files are
+    written again for each run, so nothing has to be kept in step with state.json."""
     items = issue_items(document, keys)
     records = common.make_private_directory(run_dir / "issues")
     for item in items:

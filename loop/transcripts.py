@@ -335,6 +335,41 @@ class Reader:
                     self.more["post_mortems"], self.more["discussions"], self.long_lines)
 
 
+def work_time(line: bytes | None) -> float | None:
+    """Return the time of a transcript line that is a `user` or `assistant` line with a time and a folder, as `Reader`
+    reads them, else None."""
+    if line is None or b'"timestamp"' not in line or b'"cwd"' not in line:
+        return None
+    try:
+        entry = json.loads(line.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(entry, dict) or entry.get("type") not in ("user", "assistant"):
+        return None
+    if not isinstance(entry.get("cwd"), str) or not entry["cwd"]:
+        return None
+    return parse_time(entry.get("timestamp"))
+
+
+def began_of(path: str, since: str | None, through: str) -> float | None:
+    """Return when a review's work began (W4): the earliest time of a `user` or `assistant` line later than `since`
+    (None for a session never reviewed) and no later than `through`, the time the review reads to; None when there is
+    none, as a follow-up may have. The transcript is read again with the limits of `scan_transcript`. Raises Unreadable
+    when it can't be read or a bound isn't a time, so a failed read is never taken for a session with no work."""
+    after, until = parse_time(since) if since else None, parse_time(through) if through else None
+    if (since and after is None) or (through and until is None):
+        raise Unreadable("a time the review reads from or to isn't a time")
+    descriptor, status = open_transcript(path)
+    try:
+        times = (work_time(line) for _number, line in numbered_lines(descriptor, status.st_size))
+        return min((at for at in times if at is not None and (after is None or at > after)
+                    and (until is None or at <= until)), default=None)
+    except OSError as error:
+        raise Unreadable(reason_of(error)) from None
+    finally:
+        os.close(descriptor)
+
+
 def scan_transcript(descriptor: int, size: int) -> Scan:
     """Read a transcript and return its Scan. Raises Unreadable when no line has a time and a folder."""
     reader = Reader()
