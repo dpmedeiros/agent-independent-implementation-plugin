@@ -505,6 +505,36 @@ class ApplyTests(ApplyTestCase):
                 self.assertExit(self.undo(), 0)
                 self.assertEqual(self.contents(), folders.as_entries(TWO_STARTS))
 
+    def test_given_an_edit_while_the_temporary_file_is_written_when_it_would_replace_it_then_the_edit_stays(self):
+        """K32: each path is read again just before its rename, after the new content is ready beside it."""
+        old, new = "The old z.\n", "The new z.\n"
+        write = "with open(os.path.join(FOLDER, 'z.md'), 'w') as file:\n    file.write('Mine.\\n')\n"
+        remove = "os.unlink(os.path.join(FOLDER, 'z.md'))\n"
+        for label, undo, start, target, edit, kept in (
+                ("apply over an edit", False, old, new, write, "Mine.\n"),
+                ("apply over a new file", False, None, new, write, "Mine.\n"),
+                ("apply over a deletion", False, old, new, remove, None),
+                ("undo over an edit", True, old, new, write, "Mine.\n"),
+                ("undo over a new file", True, old, None, write, "Mine.\n"),
+                ("undo over a deletion", True, old, new, remove, None)):
+            with self.subTest(label):
+                # Given a fix whose first file is written before the user changes the second.
+                self.setUp()
+                starts = {"a.md": "The old a.\n", "keep.txt": "Kept.\n", **({} if start is None else {"z.md": start})}
+                self.ready({"a.md": "The new a.\n", "z.md": target}, starts)
+                if undo:
+                    self.assertExit(self.apply(), 0)
+
+                # When
+                result = (self.undo if undo else self.apply)(**self.at("stage:2", edit))
+
+                # Then it stops, names the file and keeps the backup, and the first file stays written.
+                self.assertStepReached()
+                self.assertUnwritten(result, 1, folders.as_entries({
+                    "a.md": f"The {'old' if undo else 'new'} a.\n", "keep.txt": "Kept.\n", "z.md": kept}), "z.md")
+                self.assertTrue(self.backup.is_dir())
+                self.assertState(1, *(APPLIED if undo else READY))
+
     def test_given_an_edit_before_the_backup_when_applying_then_that_file_keeps_it_and_nothing_is_applied(self):
         # Given
         starts, _ = self.ready(SMALL, BASE_FILES)

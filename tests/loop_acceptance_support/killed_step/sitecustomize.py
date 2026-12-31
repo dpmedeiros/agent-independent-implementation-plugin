@@ -11,7 +11,9 @@ by the path it stands for.
 
 With STUB_STEP_SCRIPT, the process instead runs that Python file, once, just before the step STUB_STEP_AT names as
 `<kind>:<number>`, such as `write:2`. The file sees that step's path as `path`, None for `update-ref`. What it does
-is no step of its own, and an exception it raises becomes the failure of that step.
+is no step of its own, and an exception it raises becomes the failure of that step. STUB_STEP_AT can also be
+`stage:<number>`, the moment before a temporary file `.improve-tmp` is made, with None as `path`. That is no step: it is
+neither logged nor counted for STUB_KILLED_STEP.
 """
 
 import os
@@ -25,6 +27,7 @@ SCRIPT, SCRIPT_AT = os.environ.get("STUB_STEP_SCRIPT"), os.environ.get("STUB_STE
 # Where each event's arguments hold the path it changes and the descriptor of the folder a relative one starts from.
 CHANGED_PATHS = {"os.rename": ((0, 2), (1, 3)), "os.remove": ((0, 1),), "os.rmdir": ((0, 1),), "os.mkdir": ((0, 2),)}
 taken = []
+staged = []
 running_script = []
 
 
@@ -65,6 +68,11 @@ def step_of(event, arguments):
     return folder_step(event, arguments) if FOLDER else (None, None)
 
 
+def is_staging(event, arguments):
+    return (event == "open" and isinstance(arguments[0], (str, bytes)) and arguments[2] & os.O_CREAT
+            and os.path.basename(os.fsdecode(arguments[0])) == ".improve-tmp")
+
+
 def run_script(path):
     running_script.append(True)
     try:
@@ -76,6 +84,11 @@ def run_script(path):
 
 def watch(event, arguments):
     if running_script:
+        return
+    if SCRIPT and is_staging(event, arguments):
+        staged.append(True)
+        if SCRIPT_AT == f"stage:{len(staged)}":
+            run_script(None)
         return
     step, path = step_of(event, arguments)
     if step is None:
