@@ -17,11 +17,12 @@ import time
 from typing import NamedTuple
 
 from loop import (
-    checks, cleanup, common, config as loop_config, install, listing, reconcile, refs, runner, selection,
-    state as loop_state, timer,
+    checks, cleanup, common, config as loop_config, folders, install, listing, reconcile, refs, runner, selection,
+    state as loop_state, suggestions, timer,
 )
 
 NO_ITEM = "improve: no item {number}"
+NO_SUGGESTION = "improve: no suggestion {number}.{suggestion}"
 EXIT_USAGE = 2
 EXIT_LOCK_HELD = 3
 REPOS_NO_TERMINAL = "repos add and repos remove ask you to confirm; run them in a terminal"
@@ -73,13 +74,14 @@ def show_item(state: Path, number: int, as_json: bool, detail: bool = False) -> 
         print(json.dumps(item, indent=2))
         return 0
     repos = loop_config.repos(loaded.settings)
-    print(listing.show(item, listing.repo_path_of(item, repos), detail), end="")
+    print(listing.show(item, listing.repo_path_of(item, repos), detail, repos), end="")
     return 0
 
 
 def dismiss_item(state: Path, number: int, reason: str | None) -> int:
     """Move an item to `dismissed`, keep the reason as a reply, and delete its quarantine ref when no run holds the
     lock, as a listing does (R1-33). A run that holds it deletes the ref before it ends."""
+    reconcile.refresh(state)  # A dismissal is made on a list whose due checks have run.
     with loop_state.transaction(state) as loaded:
         reconcile.apply(loaded)
         item = loop_state.item_numbered(loaded.document, number)
@@ -95,6 +97,28 @@ def dismiss_item(state: Path, number: int, reason: str | None) -> int:
     print(loop_state.sanitize(message))
     if reconcile.has_dismissed_refs(state):
         sweep_if_dismissed(state)
+    return 0
+
+
+def dismiss_suggestion(state: Path, number: int, suggestion: int, reason: str | None) -> int:
+    """Mark one suggestion of an item dismissed (K34), keeping the reason on it. It starts no run and leaves the item as
+    it is. Return 2 when the item or the suggestion doesn't exist."""
+    reconcile.refresh(state)  # As a dismissal of an item is, it is made on a list whose due checks have run.
+    with loop_state.transaction(state) as loaded:
+        reconcile.apply(loaded)
+        item = loop_state.item_numbered(loaded.document, number)
+        if item is None:
+            warn_if_published_unreadable(loaded)
+            print(NO_ITEM.format(number=number), file=sys.stderr)
+            return EXIT_USAGE
+        entry = suggestions.entry_numbered(item, suggestion)
+        if entry is None:
+            print(NO_SUGGESTION.format(number=number, suggestion=suggestion), file=sys.stderr)
+            return EXIT_USAGE
+        before = loop_state.snapshot(item)
+        suggestions.dismiss(entry, reason)
+        loop_state.finish(item, before)
+    print(f"dismissed {number}.{suggestion}")
     return 0
 
 
@@ -201,10 +225,11 @@ def resume(state: Path) -> int:
 
 def repo_line(repo: loop_config.Repo) -> str:
     """Return a repo's line for `improve repos`: its name, kind and path, with why when its kind can't be read."""
+    word = " folder" if repo.folder else ""
     try:
-        return f"{repo.key}  {checks.kind_of_checkout(repo.path)}  {repo.path}"
+        return f"{repo.key}  {checks.kind_of_repo(repo)}{word}  {repo.path}"
     except checks.RepoUnreadable as problem:
-        return f"{repo.key}  unknown  {repo.path}; can't be read: {problem or 'git gave no reason'}"
+        return f"{repo.key}  unknown{word}  {repo.path}; can't be read: {problem or 'git gave no reason'}"
 
 
 def list_repos(state: Path) -> int:
@@ -233,19 +258,31 @@ def confirmed(question: str) -> bool:
     return answer == "y"
 
 
-def add_refusal(path: Path, known: list[Path]) -> tuple[str | None, str | None]:
-    """Return why a folder can't be added (K1, K2, the identity check, a checkout that can't be read), and its kind when
-    nothing refuses it. One of the two is None."""
+class Addition(NamedTuple):
+    """What `repos add` found: why the path can't be added, else its kind and whether it is added as a folder."""
+
+    refusal: str | None
+    kind: str | None = None
+    folder: bool = False
+
+
+def add_refusal(path: Path, document: dict) -> Addition:
+    """Return why a path can't be added (K1, K2, K35, the identity check, a checkout that can't be read), else its kind
+    and whether it is a folder."""
+    known = [Path(entry) for entry in loop_config.repo_paths(document)]
     same = next((entry for entry in known if install.same_checkout(entry, path)), None)
     if same is not None:
-        return f"{path} is already configured as {same}", None
-    refusal = install.repo_refusal(path, known) or install.identity_refusal([path])
+        return Addition(f"{path} is already configured as {same}")
+    taken = [(entry, loop_config.is_folder(document, str(entry))) for entry in known]
+    folder, refusal = install.new_target_refusal(path, taken)
+    if not refusal and not folder:
+        refusal = install.identity_refusal([path])
     if refusal:
-        return refusal, None
+        return Addition(refusal)
     try:
-        return None, checks.kind_of_checkout(path)
+        return Addition(None, checks.kind_of_folder(path) if folder else checks.kind_of_checkout(path), folder)
     except checks.RepoUnreadable as problem:
-        return f"{path} can't be read: {problem}", None
+        return Addition(f"{path} can't be read: {problem}")
 
 
 def add_repo(state: Path, text: str) -> int:
@@ -255,14 +292,20 @@ def add_repo(state: Path, text: str) -> int:
     if not at_terminal():
         return EXIT_USAGE
     path = Path(text).resolve()
-    refusal, kind = add_refusal(path, [Path(entry) for entry in loop_config.repo_paths(require_configured(state))])
-    if refusal:
-        print(loop_state.sanitize(refusal), file=sys.stderr)
+    found = add_refusal(path, require_configured(state))
+    if found.refusal:
+        print(loop_state.sanitize(found.refusal), file=sys.stderr)
         return EXIT_USAGE
+    kind = found.kind
     article = "an" if kind[:1] in ("a", "e", "i", "o", "u") else "a"
-    print(loop_state.sanitize(
-        f"The loop may change {path}, {article} {kind} repo. Nothing leaves this computer until you run improve ship. "
-        "Every fix passes the privacy scan first, so in a work repo most fixes stay here for you to apply by hand."))
+    if found.folder:
+        extra = f" {install.GIT_FOLDER_TEXT}" if common.is_checkout(path) else ""
+        print(loop_state.sanitize(f"The loop may change {path}, {article} {kind} folder. {install.FOLDER_TEXT}{extra}"))
+    else:
+        print(loop_state.sanitize(
+            f"The loop may change {path}, {article} {kind} repo. Nothing leaves this computer until you run improve "
+            "ship. Every fix passes the privacy scan first, so in a work repo most fixes stay here for you to apply "
+            "by hand."))
     if not confirmed(f"Add {loop_config.repo_name(path)}?"):
         print("Cancelled; nothing was changed.")
         return 1
@@ -270,12 +313,19 @@ def add_repo(state: Path, text: str) -> int:
         document = loop_config.load(state)
         if document is None:
             raise loop_config.ConfigError(loop_state.NOT_CONFIGURED)
-        refusal, _kind = add_refusal(path, [Path(entry) for entry in loop_config.repo_paths(document)])
-        if refusal:
-            print(loop_state.sanitize(refusal), file=sys.stderr)
+        again = add_refusal(path, document)
+        if again.refusal:
+            print(loop_state.sanitize(again.refusal), file=sys.stderr)
             return EXIT_USAGE
-        common.write_atomically(state / "config.toml",
-                                loop_config.dump(loop_config.with_install(document, [str(path)], None)))
+        common.write_atomically(state / "config.toml", loop_config.dump(loop_config.with_install(
+            document, [] if again.folder else [str(path)], None, [str(path)] if again.folder else [])))
+    if again.folder:
+        try:
+            folders.ensure_store(loop_config.Repo(loop_config.repo_name(path), path, True))
+        except folders.Unreadable as problem:
+            print(loop_state.sanitize(f"improve: the store of {loop_config.repo_name(path)} wasn't made ({problem}); "
+                                      "the next review makes it"), file=sys.stderr)
+            return 1
     print(loop_state.sanitize(f"added {loop_config.repo_name(path)}"))
     return 0
 
@@ -284,17 +334,35 @@ def counted(count: int, one: str, many: str) -> str:
     return f"{count} {one if count == 1 else many}"
 
 
-def loop_refs(path: Path, key: str) -> tuple[dict[str, str], list[str]] | None:
+def loop_refs(path: Path, key: str, folder: bool = False) -> tuple[dict[str, str], list[str]] | None:
     """Return the repo's quarantine refs, as {suffix: sha}, and the full names of its staging refs, or None when the
-    checkout is gone or its refs can't be listed. A missing default branch doesn't matter here."""
-    if not refs.is_own_checkout(path):
+    checkout is gone or its refs can't be listed. A missing default branch doesn't matter here. A folder's refs are in
+    its store, and a folder whose store is gone has none."""
+    if folder:
+        home = loop_config.store_path(path)
+        if not os.path.lexists(home):
+            return {}, []
+        if not (home / "HEAD").is_file():
+            return None
+    elif not refs.is_own_checkout(path):
         return None
-    quarantined = refs.listing(path, common.quarantine_prefix(path))
-    staged = refs.listing(path, f"{refs.STAGING}/")
+    else:
+        home = path
+    quarantined = refs.listing(home, common.quarantine_prefix(path))
+    staged = refs.listing(home, f"{refs.STAGING}/")
     if quarantined is None or staged is None:
         return None
     # A staging ref is <run id>/<repo key>/<suffix>.
     return quarantined, [f"{refs.STAGING}/{name}" for name in staged if name.split("/")[1:2] == [key]]
+
+
+def leftover_store_refs(path: Path) -> dict[str, str] | None:
+    """Return the quarantine refs of a store that a folder of this name left, for a path that is a git repo now, or
+    None when there is no store or it can't be read."""
+    home = loop_config.store_path(path)
+    if not (home / "HEAD").is_file():
+        return None
+    return refs.listing(home, common.quarantine_prefix(path))
 
 
 def refused_deletion(path: Path) -> int:
@@ -312,10 +380,19 @@ class Removal(NamedTuple):
     key: str
     items: tuple[str, ...]
     refs: tuple[dict[str, str], list[str]] | None
+    folder: bool = False
+    leftover: tuple[tuple[str, str], ...] | None = None  # A git repo's leftover store's quarantine refs.
+    shared: bool = False  # Another configured folder has this name: only the path goes.
+    unapplied: tuple[int, ...] = ()  # The folder fixes that wait or are blocked, by id.
+    partial: tuple[int, ...] = ()  # Those of them that have a backup.
 
     @property
     def branches(self) -> int | None:
-        return None if self.refs is None else len(self.refs[0])
+        if self.shared:
+            return 0
+        extra = len(self.leftover) if self.leftover is not None else 0
+        return extra if self.refs is None and self.leftover is not None else (
+            None if self.refs is None else len(self.refs[0]) + extra)
 
 
 def configured_matches(settings: dict, asked: Path) -> list[str]:
@@ -334,8 +411,22 @@ def plan_removal(state: Path, entry: str) -> Removal | None:
         return None
     loop_config.dump(loop_config.without_repos(settings, [entry]))  # Refuses a config the loop can't rewrite.
     key = loop_config.repo_key(settings, entry)
+    folder = loop_config.is_folder(settings, entry)
+    if any(other != entry and loop_config.repo_name(other) == loop_config.repo_name(entry)
+           for other in loop_config.repo_paths(settings)):
+        return Removal(entry, key, (), ({}, []), folder, shared=True)
     document = loop_state.read_document(state) or {"items": {}}
-    return Removal(entry, key, tuple(loop_state.repo_item_names(document, key)), loop_refs(Path(entry), key))
+    names = tuple(loop_state.repo_item_names(document, key))
+    leftover = None if folder else leftover_store_refs(Path(entry))
+    unapplied, partial = (), ()
+    if folder:
+        waiting = [item for item in loop_state.all_items(document) if item.get("repo") == key
+                   and item.get("state") in ("waiting", "blocked") and isinstance(item.get("change"), dict)]
+        unapplied = tuple(item["id"] for item in waiting)
+        partial = tuple(item["id"] for item in waiting if item["state"] == "waiting" and (
+            (place := folders.backup_path(state, item)) is not None and os.path.lexists(place)))
+    return Removal(entry, key, names, loop_refs(Path(entry), key, folder), folder,
+                   None if leftover is None else tuple(sorted(leftover.items())), False, unapplied, partial)
 
 
 def delete_repo_data(state: Path, plan: Removal) -> int:
@@ -348,17 +439,22 @@ def delete_repo_data(state: Path, plan: Removal) -> int:
               file=sys.stderr)
         return 1
     found = plan.refs
-    if found and (found[0] or found[1]):
+    home = loop_config.store_path(path) if plan.folder else path
+    if found and (found[0] or found[1]) and not plan.shared:
         doomed = [f"delete {common.quarantine_prefix(path)}{suffix}" for suffix in found[0]]
-        if not refs.update_refs(path, [*doomed, *(f"delete {name}" for name in found[1])]):
+        if not refs.update_refs(home, [*doomed, *(f"delete {name}" for name in found[1])]):
             return refused_deletion(path)
-    kept = {name: entry for name, entry in published.items() if not name.startswith(common.published_prefix(path))}
-    with loop_state.state_lock(state):
-        if kept != published:
-            common.write_published(state, kept)
-    with loop_state.transaction(state) as loaded:
-        for name in plan.items:
-            loaded.document["items"].pop(name, None)
+    if not plan.shared:
+        kept = {name: entry for name, entry in published.items()
+                if not name.startswith(common.published_prefix(path))}
+        with loop_state.state_lock(state):
+            if kept != published:
+                common.write_published(state, kept)
+        if os.path.lexists(loop_config.store_path(path)):
+            common.remove_tree(loop_config.store_path(path))
+        with loop_state.transaction(state) as loaded:
+            for name in plan.items:
+                loaded.document["items"].pop(name, None)
     with loop_state.state_lock(state):
         document = loop_config.load(state) or {}
         common.write_atomically(state / "config.toml",
@@ -395,7 +491,12 @@ def remove_repo(state: Path, text: str) -> int:
               file=sys.stderr)
         return EXIT_USAGE
     what = counted(len(plan.items), "item", "items") + (
-        f" and {counted(plan.branches, 'branch', 'branches')}" if plan.refs is not None else "")
+        f" and {counted(plan.branches, 'branch', 'branches')}" if plan.branches is not None else "")
+    if plan.unapplied:
+        say_lines([f"{len(plan.unapplied)} fixes for {plan.key} haven't been applied and are deleted with its store; "
+                   "save one first with improve show <id> --patch.",
+                   *(f"#{number} is only partly applied; finish it with improve apply {number} or restore the folder "
+                     f"with improve apply {number} --undo first." for number in plan.partial)])
     if not confirmed(f"Remove {plan.key} and delete the loop's {what} for it?"):
         print("Cancelled; nothing was changed.")
         return 1
@@ -464,7 +565,7 @@ def clear_items(state: Path, number: int | None) -> int:
     if number is not None and loop_state.item_numbered(document, number) is None:
         print(NO_ITEM.format(number=number), file=sys.stderr)
         return EXIT_USAGE
-    plan = cleanup.plan_clear(document, settings, entries, number)
+    plan = cleanup.plan_clear(document, settings, entries, number, state)
     if number is not None and number in plan.kept:
         print(loop_state.sanitize(f"improve: #{number} can't be cleared now: {plan.kept[number]}"), file=sys.stderr)
         return EXIT_USAGE
@@ -487,6 +588,44 @@ def clear_items(state: Path, number: int | None) -> int:
         return clear_under_lock(state, number, plan)
     finally:
         common.release_worker_lock(lock)
+
+
+def clear_suggestion(state: Path, number: int, suggestion: int) -> int:
+    """`improve clear <id>.<n>`: delete one suggestion with its dismissal and reason, and keep no record of it (K44).
+    When the fix needs it, it first says so once. Return 0 when done, 1 when the user said no or the suggestion changed
+    while it asked, 2 for a refusal and 3 while a run holds the lock."""
+    if not at_terminal(CLEAR_NO_TERMINAL):
+        return EXIT_USAGE
+    require_configured(state)
+    item = loop_state.item_numbered(loop_state.read_document(state) or loop_state.new_document(), number)
+    if item is None:
+        print(NO_ITEM.format(number=number), file=sys.stderr)
+        return EXIT_USAGE
+    entry = suggestions.entry_numbered(item, suggestion)
+    if entry is None:
+        print(NO_SUGGESTION.format(number=number, suggestion=suggestion), file=sys.stderr)
+        return EXIT_USAGE
+    if suggestions.needed_of(entry) != "no":
+        say_lines([f"#{number}'s fix {suggestions.CLEAR_WARNINGS[suggestions.needed_of(entry)]} {number}.{suggestion}"])
+    if not confirmed("Clear 1 suggestion? Nothing about it is kept."):
+        print("Cancelled; nothing was changed.")
+        return 1
+    lock = common.acquire_worker_lock_after_cleanup(state, "cleanup", "user")
+    if lock is None:
+        print(listing.held_text(state), file=sys.stderr)
+        return EXIT_LOCK_HELD
+    try:
+        with loop_state.transaction(state) as loaded:
+            now = loop_state.item_numbered(loaded.document, number)
+            current = suggestions.entry_numbered(now, suggestion) if now is not None else None
+            if current is None or json.dumps(current, sort_keys=True) != json.dumps(entry, sort_keys=True):
+                print(CLEAR_CHANGED, file=sys.stderr)
+                return 1
+            suggestions.remove(now, current)
+    finally:
+        common.release_worker_lock(lock)
+    print(f"cleared {number}.{suggestion}")
+    return 0
 
 
 def clear_expired_count(state: Path) -> int:
@@ -517,7 +656,7 @@ def clear_under_lock(state: Path, number: int | None, asked: cleanup.ClearPlan) 
         if entries is None:
             print(CLEAR_PUBLISHED_UNREADABLE, file=sys.stderr)
             return 1
-        planned = cleanup.plan_clear(loaded.document, loaded.settings, entries, number)
+        planned = cleanup.plan_clear(loaded.document, loaded.settings, entries, number, state)
         now = {item["id"]: item for item in planned.items}
         if any(item["id"] not in now or loop_state.snapshot(now[item["id"]]) != loop_state.snapshot(item)
                for item in asked.items):

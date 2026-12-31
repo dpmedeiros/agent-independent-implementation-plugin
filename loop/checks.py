@@ -14,7 +14,7 @@ import subprocess
 import time
 from typing import NamedTuple
 
-from loop import common, privacy, sessiongit
+from loop import common, folders, privacy, sessiongit
 
 MANIFESTS = privacy.MANIFEST_FILES
 SKILL_FILE = "SKILL.md"
@@ -47,6 +47,7 @@ FIX_SECONDS, FIX_BYTES = 60, 128 * 1024 * 1024
 DETAIL_LIMIT = 500
 NAME_LIMIT, NAME_TEXT_LIMIT, PATH_LIMIT = 1_000_000, 64 * 2**20, 4096
 READY = "ready"
+UNSAFE_FILE = "unsafe-file"
 PROTECTED = "protected-path"
 OUTSIDE_ALLOWLIST = "outside-allowlist"
 UNREADABLE_BRANCH = "blocked: privacy scan could not read the branch"
@@ -92,16 +93,18 @@ def seconds_text(count: int) -> str:
     return f"{count} second" if count == 1 else f"{count} seconds"
 
 
-def inspect_git(checkout: Path, *arguments: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+def inspect_git(checkout: Path, *arguments: str, stdin: bytes | None = None,
+                env: dict | None = None) -> subprocess.CompletedProcess:
     """Run a git command that reads a branch's commits, within R3-20's limits, and return its output as bytes. Raises
-    TooLarge when a limit is reached. A command that fails any other way is the result's, as in common.git_raw."""
+    TooLarge when a limit is reached. A command that fails any other way is the result's, as in common.git_raw. `env`
+    adds variables to the command's environment."""
     with budget() as fix:
         seconds, size = min(COMMAND_SECONDS, fix.seconds), min(COMMAND_BYTES, fix.size)
         started = time.monotonic()
         try:
             result = common.git_within(checkout, *arguments, seconds=seconds, text=False, max_output=size,
                                        memory=sessiongit.MEMORY_LIMIT, stdin=stdin,
-                                       env=None if fix.fetch_missing else common.BOUNDED_ENVIRONMENT,
+                                       env={**({} if fix.fetch_missing else common.BOUNDED_ENVIRONMENT), **(env or {})},
                                        drop=common.LOCATING_VARIABLES)
         except subprocess.TimeoutExpired:
             raise TooLarge(f"git ran out of time after {seconds_text(COMMAND_SECONDS)}" if seconds == COMMAND_SECONDS
@@ -184,7 +187,7 @@ def problem_text(result: subprocess.CompletedProcess) -> str:
 # Privacy scan and manual-merge rules
 
 
-def privacy_hits(checkout: Path, branch: str, head: str) -> list[str]:
+def privacy_hits(checkout: Path, branch: str, head: str, folder_base: str | None = None) -> list[str]:
     """Scan everything the branch would publish: its name and every commit from the default branch to head. Return each
     match as its kind and its place, none of the text found, at most MATCH_LIMIT of them.
 
@@ -195,7 +198,7 @@ def privacy_hits(checkout: Path, branch: str, head: str) -> list[str]:
     set; its header and its message are scanned apart. And the paths each commit changes, unquoted, since git's quoting
     puts digits beside a non-ASCII letter. A commit that can't be read as text is a hit of its own.
     """
-    base = base_of(checkout)
+    base = folder_base or base_of(checkout)
     printed = inspect_git(checkout, *common.inspection_options(
         "log", "-p", "--cc", "--text", "--format=", "--no-color", f"{base}..{head}",
         settings=("-c", "core.quotePath=false")))
@@ -1046,6 +1049,39 @@ def what_changed(entry: Entry) -> str:
 # Listing
 
 
+def evaluate_folder(repo, branch: str, head: str) -> Check | None:
+    """Check a folder's fix in its store (K12): first whether apply would write every path it changes (K33), then the
+    usual checks over its base, the one snapshot it was made from. Return None when a read failed."""
+    store = repo.home
+    try:
+        base = folders.root_commit(store, head)
+        unsafe = folders.unsafe_reason(repo, base, head) if base else None
+    except (folders.Unreadable, folders.FixGone):
+        return None  # A read that failed says nothing about the fix: no check is stored, and the next listing retries.
+    if base is None:
+        return None
+    if unsafe:
+        return Check(head, UNSAFE_FILE, unsafe, None)
+    return evaluate(store, branch, head, base)
+
+
+def kind_of_folder(path: Path) -> str:
+    """Return the kind of a configured folder (K3), read from the files K10 takes: `plugin` with a manifest, `skill` with
+    a `SKILL.md` at its top, else `ordinary`. Raises RepoUnreadable with K10's reason."""
+    try:
+        taken = folders.read_folder(path)
+    except folders.Unreadable as problem:
+        raise RepoUnreadable(str(problem)) from None
+    if any(manifest.encode() in taken.files for manifest in MANIFESTS):
+        return PLUGIN
+    return SKILL if SKILL_FILE.encode() in taken.files else ORDINARY
+
+
+def kind_of_repo(repo) -> str:
+    """Return the kind of a configured repo or folder."""
+    return kind_of_folder(repo.path) if repo.folder else kind_of_checkout(repo.path)
+
+
 def branch_status(repo: Path, branch: str) -> str:
     head = common.quarantine_ref(repo, branch)
     try:
@@ -1057,29 +1093,30 @@ def branch_status(repo: Path, branch: str) -> str:
     return f"manual merge: {reason}" if reason else "ready"
 
 
-def evaluate(repo: Path, branch: str, head: str) -> Check | None:
+def evaluate(repo: Path, branch: str, head: str, folder_base: str | None = None) -> Check | None:
     """Run the privacy scan, the CI and git configuration block and the manual-merge rules on a commit, in that order,
     and return what they found, or None when a git read failed: a check that can't run says nothing, and the next
     listing retries.
 
     `github_only` looks at every changed path, so a loop file behind another protected file still counts. A limit of
-    R3-20 gives `too-large`, with the limit's text.
+    R3-20 gives `too-large`, with the limit's text. For a folder's store, `folder_base` is the fix's base, which no
+    merge base replaces (K11).
     """
     try:
         with budget():
-            return evaluate_within(repo, branch, head)
+            return evaluate_within(repo, branch, head, folder_base)
     except TooLarge as stopped:
         return Check(head, "too-large", str(stopped), None)
     except (ShipFailure, RecursionError):
         return None
 
 
-def evaluate_within(repo: Path, branch: str, head: str) -> Check:
-    hits = privacy_hits(repo, branch, head)
+def evaluate_within(repo: Path, branch: str, head: str, folder_base: str | None = None) -> Check:
+    hits = privacy_hits(repo, branch, head, folder_base)
     if hits:
         return Check(head, "privacy", ", ".join(hits), None)
-    default = base_of(repo)
-    base = inspect_step(repo, "merge-base", default, head, failure="could not find the merge base")
+    default = folder_base or base_of(repo)
+    base = folder_base or inspect_step(repo, "merge-base", default, head, failure="could not find the merge base")
     changed = changed_files(repo, base, head)
     path = configuring_path(repo, default, head, changed)
     if path:

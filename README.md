@@ -103,7 +103,7 @@ Reviews start in one of two ways:
 
 Ending a session starts no review. A review only diagnoses: it records each problem with a plan for the fix and counts the sessions that show it, and `improve` prints that count as `seen in <n> sessions`. To get a fix, run `improve fix <id>` in your terminal. It shows the plan, asks, and then starts one model run that prepares the fix on a branch of its own, which uses your tokens. You read each prepared fix and run `improve ship` yourself, and nothing is pushed before that.
 
-Add any git repo with `improve repos add <path>`, and list or remove repos with `improve repos` and `improve repos remove <path>`. A marketplace is optional. To set it up, ask Claude Code to set up the improvement loop. The [improvement loop guide](docs/improvement-loop.md) covers installing, every `improve` command, what the loop may read and write, and uninstalling.
+Add any repo with `improve repos add <path>`, and list or remove repos with `improve repos` and `improve repos remove <path>`. A folder without git works too: the loop keeps a copy of its files, prepares fixes there, and changes your files only when you run `improve apply`. A marketplace is optional. To set it up, ask Claude Code to set up the improvement loop. The [improvement loop guide](docs/improvement-loop.md) covers installing, every `improve` command, what the loop may read and write, and uninstalling.
 
 ## Evaluate the plugin
 

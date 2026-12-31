@@ -57,7 +57,7 @@ REFUSED = "not kept: the branch was refused"
 # bidirectional ones, variation selectors, a byte order mark and tag characters, which can spell a hidden sentence.
 HIDDEN_TEXT = "\x1b\u00ad\u200b\u200d\u202e\u2066\ufe0f\ufeff\U000e0041\U000e0100"
 NO_BRIEF = "brief: none; a review that sees the problem again writes one"
-NO_PLAN = "no planned change in your repos"
+NO_PLAN = "no planned change in your repos; only the changes it strongly suggests can fix it"
 BRIEF_HEADING = "brief, written by a review, untrusted:"
 MORE = "more: improve show 1 --detail"
 ISSUES_HEADER = "issue, state, repo, source, files, cause"
@@ -888,8 +888,9 @@ class LeftOutRepoTests(ReviewTestCase):
         self.assertItem(self.item(2), state="open", repo=OTHER_PLUGIN)
         self.assertSessions(2, S1)
 
-    def test_given_items_that_no_finding_may_join_when_named_without_a_target_then_each_is_a_new_item(self):
-        """Rule 4 of 6.5: a done item, one of a repo that isn't configured, and one without a repo."""
+    def test_given_items_that_no_finding_may_join_when_named_without_a_target_then_no_item_is_made(self):
+        """Rule 4 of 6.5: a done item, one of a repo that isn't configured, and one without a repo. A finding without a
+        repo stays in the note only (K34 of Release 4.3)."""
         # Given
         self.seed(state="done", reason="gone")
         self.seed("removed-plugin")
@@ -900,11 +901,7 @@ class LeftOutRepoTests(ReviewTestCase):
         self.review_without_the_clone(*(self.repeat(number, target=None) for number in (1, 2, 3)))
 
         # Then
-        after = self.items()
-        self.assertEqual({number: after[number] for number in before}, before)
-        self.assertEqual(set(after), {"1", "2", "3", "4", "5", "6"})
-        for number in (4, 5, 6):
-            self.assertItem(after[str(number)], state="open", repo=None, count=1)
+        self.assertEqual(self.items(), before)
 
 
 class ImportTests(ReviewTestCase):
@@ -1041,7 +1038,8 @@ class ImportTests(ReviewTestCase):
         self.assertLastFix(1, REFUSED)
         self.assertSessions(1, EARLIER_SESSION)
 
-    def test_given_a_finding_with_an_unknown_target_when_reviewed_then_its_item_has_no_repo_and_no_change(self):
+    def test_given_a_finding_with_an_unknown_target_when_reviewed_then_only_the_note_has_it(self):
+        """K34, O48: a finding that no configured repo showed makes no item, and joins none."""
         # Given
         self.seed()
         before = self.item(1)
@@ -1052,9 +1050,9 @@ class ImportTests(ReviewTestCase):
 
         # Then
         self.assertEqual(self.quarantined(), {})
-        self.assertEqual(self.item(1), before)
-        self.assertWithoutChange(self.item(2))
-        self.assertIsNone(self.item(2)["repo"])
+        self.assertEqual(self.items(), {"1": before})
+        self.assertIn("The same problem in other words.",
+                      (self.sandbox.state / "notes.jsonl").read_text(encoding="utf-8"))
 
     def test_given_a_ref_git_refuses_when_a_fix_run_ends_then_the_item_has_no_change_and_the_log_names_the_commit(
             self):
@@ -1957,7 +1955,7 @@ class BriefTests(ReviewTestCase):
         self.assertIn(NO_PLAN, shown)
         self.assertEqual([line for line in shown if line.startswith(("fix: ", "brief: none"))], [])
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn("#1 has no planned change in your repos", result.stderr)
+        self.assertIn(f"#1 has {NO_PLAN}", result.stderr)
         self.assertEqual([entry["session"] for entry in self.sandbox.claude_runs()], [S1])
         self.assertWithoutChange(self.item(1))
 
@@ -1997,7 +1995,8 @@ class BriefTests(ReviewTestCase):
         self.prepare_fix(1)
         self.assertEqual(self.input_of(fix_key(1))["item"], {
             "id": 1, "repo": PLUGIN, "source": self.OTHER_SOURCE, "files": [SOURCE, new, old], "cause": cause,
-            "count": 2, "sessions": [self.run_date(S1), self.run_date(S2)], "replies": [], "brief": item["brief"]})
+            "count": 2, "sessions": [self.run_date(S1), self.run_date(S2)], "replies": [], "brief": item["brief"],
+            "suggestions": []})
 
     def test_given_a_repeat_with_a_brief_and_no_source_when_reviewed_then_the_item_has_none_either(self):
         # Given

@@ -194,7 +194,9 @@ def delete_stale_staging(state: Path) -> None:
     except loop_config.ConfigError:
         return
     for repo in loop_config.repos(loop_config.with_defaults(settings or {})):
-        refs.delete_staging(repo.path)
+        if repo.folder and not (repo.home / "HEAD").is_file():
+            continue
+        refs.delete_staging(repo.home)
 
 
 def current_config(state: Path) -> dict:
@@ -294,7 +296,9 @@ def run_input(config: dict, run_dir: Path, workspace: worker.Workspace) -> dict:
         "notes_path": str(run_dir / "note.jsonl"), "repos": [str(clone) for clone in workspace.clones],
         "user_repos": [str(repo.path) for repo in workspace.user_repos],
         "marketplace": config.get("marketplace") or None,
-        "kinds": [worker.kind_of(repo.path) for repo in workspace.user_repos], "plugin_root": str(worker.PLUGIN_ROOT),
+        "kinds": [worker.kind_of(repo if repo.folder else repo.path) for repo in workspace.user_repos],
+        "folders": [str(repo.path) for repo in workspace.user_repos if repo.folder],
+        "plugin_root": str(worker.PLUGIN_ROOT),
     }
 
 

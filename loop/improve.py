@@ -55,7 +55,8 @@ from typing import Collection, Mapping, NamedTuple  # noqa: E402
 from urllib.parse import unquote, urlsplit  # noqa: E402
 
 from loop import (  # noqa: E402
-    commands, common, config as loop_config, fix, listing, reconcile, runner, shiplog, state as loop_state, timer,
+    apply, commands, common, config as loop_config, fix, listing, reconcile, runner, shiplog, state as loop_state,
+    suggestions, timer,
 )
 from loop.checks import (  # noqa: E402
     DIRECTORY_MODE, PLUGIN, REGULAR_FILE_MODES, ShipFailure, TooLarge, base_of, budget, changed_files, inspect_step,
@@ -1352,6 +1353,9 @@ def ship_all(config: dict) -> int:
             print(f"cannot ship: {loop_state.sanitize(problem)}", file=sys.stderr)
             return 1
 
+    document = loop_state.read_document(state) or {"items": {}}
+    for line in suggestions.fix_warnings(document, {each.key for each in loop_config.repos(config) if not each.folder}):
+        print(loop_state.sanitize(line), flush=True)
     marketplace = Path(config["marketplace"]) if config.get("marketplace") else None
     attempts = [(ship_published, repo, branch) for repo, branch in published]
     attempts += [(ship_ready, repo, branch) for repo, branch in ready]
@@ -1427,12 +1431,20 @@ def dispatch(request: cli.Request) -> int:
     if request.command in ("timer-on", "timer-off"):
         commands.require_configured(state)
         return timer.timer_on(state) if request.command == "timer-on" else timer.timer_off(state)
+    if request.command == "show" and request.patch:
+        return apply.patch_command(state, request.number)
     if request.command == "show":
         return commands.show_item(state, request.number, request.as_json, request.detail)
+    if request.command == "apply":
+        return apply.command(state, request.number, request.undo)
     if request.command == "fix":
         return fix.fix_command(state, request.number)
+    if request.command == "dismiss" and request.suggestion is not None:
+        return commands.dismiss_suggestion(state, request.number, request.suggestion, request.reason)
     if request.command == "dismiss":
         return commands.dismiss_item(state, request.number, request.reason)
+    if request.command == "clear" and request.suggestion is not None:
+        return commands.clear_suggestion(state, request.number, request.suggestion)
     if request.command == "clear":
         return commands.clear_items(state, None if request.everything else request.number)
     if request.command == "repos":

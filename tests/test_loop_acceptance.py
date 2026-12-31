@@ -54,7 +54,7 @@ PLUGIN = "widget-plugin"
 INPUT_KEYS = {
     "session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "repos", "user_repos", "marketplace",
     "plugin_root", "post_mortem", "exclude", "commits", "left_out",
-    "kinds", "issues", "item",  # K9, K41 and K39 of Release 4.3.
+    "kinds", "folders", "issues", "item",  # K9, "The prompt", K41 and K39 of Release 4.3.
 }
 DENIED_COMMANDS = ["git push", "gh pr", "gh api", "gh issue", "gh release", "gh repo"]
 DEFERRED_SESSION_TOOLS = ["ScheduleWakeup", "CronCreate", "CronDelete", "Monitor", "RemoteTrigger", "PushNotification"]
@@ -1940,18 +1940,17 @@ class InstallTests(InstallTestCase):
         self.assertTrue((self.sandbox.state / "config.toml").is_file())
         self.assertTrue(self.shim.is_file())
 
-    def test_given_a_path_without_an_origin_when_installing_then_it_is_reported_and_nothing_written(self):
+    def test_given_a_path_that_is_no_repo_and_no_folder_when_installing_then_nothing_is_written(self):
         # Given
         repo, marketplace = self.create_installable_checkouts()
-        unpublished = self.sandbox.root / "work" / "unpublished-plugin"
-        unpublished.mkdir(parents=True)
-        fixtures.git(self.sandbox, unpublished, "init", "-q", "-b", "main")
-        plain = self.sandbox.root / "work" / "plain-directory"
-        plain.mkdir()
+        missing, file = self.sandbox.root / "work" / "missing", self.sandbox.root / "work" / "notes.txt"
+        file.write_text("Notes.\n", encoding="utf-8")
+        inside = repo / "inside"
+        inside.mkdir()
 
         # K2 of Release 4.3 gives the lines.
-        for bad, line in ((unpublished, f"{unpublished} is a git repository with no origin"),
-                          (plain, f"{plain} is not a git repository")):
+        for bad, line in ((missing, f"{missing} isn't a folder"), (file, f"{file} isn't a folder"),
+                          (inside, f"{inside} is inside the repository {repo}; add that instead")):
             with self.subTest(path=bad.name):
                 # When
                 result = self.install(bad, marketplace)
@@ -2344,6 +2343,30 @@ class InstallDiscoveryTests(InstallTestCase):
         self.assertDiscovered(result, marketplace, [widget])
         self.assertFalse(self.sandbox.state.exists())
         self.assertFalse(self.shim.exists())
+
+    def test_given_a_checkout_git_cannot_read_when_searched_then_it_is_skipped_and_only_naming_it_is_refused(self):
+        # Given a worktree whose repository is gone, and a checkout whose configuration doesn't parse.
+        search, marketplace, widget = self.build_search_directory()
+        worktree, damaged = search / "a-worktree", search / "damaged"
+        worktree.mkdir()
+        (worktree / ".git").write_text(f"gitdir: {self.sandbox.root / 'gone' / '.git'}\n", encoding="utf-8")
+        shutil.copytree(widget, damaged)
+        (damaged / ".git" / "config").write_text("[remote\n", encoding="utf-8")
+
+        # When / Then
+        with self.subTest("discover"):
+            self.assertDiscovered(self.run_command(INSTALL, ["--discover", "--search", str(search)]), marketplace,
+                                  [widget])
+        for path in (worktree, damaged):
+            with self.subTest(named=path.name):
+                named = self.run_command(INSTALL, ["--repos", str(path), "--marketplace", str(marketplace), "--yes"])
+                self.assertEqual(named.returncode, 1, named.stdout + named.stderr)
+                self.assertIn(str(path), named.stderr)
+                self.assertFalse((self.sandbox.state / "config.toml").exists())
+        with self.subTest("install what is found"):
+            self.assertSucceeded(self.run_command(INSTALL, ["--search", str(search), "--yes"]))
+            config = tomllib.loads((self.sandbox.state / "config.toml").read_text(encoding="utf-8"))
+            self.assertEqual(config["repos"], [str(widget)])
 
     def test_given_no_search_flag_when_discovering_then_the_current_directory_is_searched(self):
         # Given
@@ -2780,7 +2803,7 @@ class ImproveRunningTests(ItemCommandTestCase):
 
 UNTRUSTED_BRIEF = "brief, written by a review, untrusted:"
 NO_BRIEF = "brief: none; a review that sees the problem again writes one"
-NO_PLANNED_CHANGE = "no planned change in your repos"
+NO_PLANNED_CHANGE = "no planned change in your repos; only the changes it strongly suggests can fix it"
 
 
 def no_fix_yet(number):
@@ -3231,11 +3254,15 @@ class ImproveRefusalTests(ItemCommandTestCase):
     def test_given_an_unusable_id_when_shown_or_dismissed_then_exit_is_2_and_it_is_named(self):
         self.write_items(item_document(1))
         self.assertSucceeded(self.improve())
-        for command in ("show", "dismiss"):
+        # K34 of Release 4.3: `dismiss` takes a suggestion's id, and `show` says whose suggestion it names.
+        for command, dotted in (("show", "improve: 1.5 is a suggestion of #1; show takes the item's number"),
+                                ("dismiss", "1.5")):
             cases = {(command,): f"improve: {command} needs an item id; run `improve --help` for usage",
                      (command, "7"): "improve: no item 7", (command, "#7"): "improve: no item 7",
                      (command, "abc"): "improve: not an item id: abc", (command, "7x"): "improve: not an item id: 7x",
-                     (command, "#"): "improve: not an item id: #", (command, "1.5"): "improve: not an item id: 1.5"}
+                     (command, "#"): "improve: not an item id: #", (command, "1.5"): dotted,
+                     (command, "1."): "improve: not an item id: 1.",
+                     (command, "1.5.2"): "improve: not an item id: 1.5.2"}
             for arguments, message in cases.items():
                 with self.subTest(arguments=arguments):
                     # When / Then
@@ -5567,7 +5594,7 @@ Commands:
   improve show <id> --detail    Also show the files tied to the problem and the rest of
                                 the review's brief.
   improve fix <id>              Prepare a fix for an item: a model run that follows its
-                                brief. Nothing changes until you ship it.
+                                brief. Nothing changes until you ship it or apply it.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
                                 and merge its pull request, and update the marketplace. For
                                 the steps, run `improve ship --help`.
@@ -5635,7 +5662,8 @@ class ImproveHelpTests(ImproveTestCase):
                   ("dismiss", "-h"), ("review", "--help"), ("review", "-h"), ("review", "--dry-run", "--help"),
                   ("review", "--auto", "-h"), ("pause", "--help"), ("resume", "-h"), ("timer", "--help"),
                   ("timer", "on", "-h"), ("timer", "off", "--help"), ("repos", "--help"), ("repos", "add", "-h"),
-                  ("repos", "remove", "--help"), ("clear", "--help"), ("clear", "-h"))
+                  ("repos", "remove", "--help"), ("clear", "--help"), ("clear", "-h"), ("apply", "--help"),
+                  ("apply", "-h"))
     SHIP_HELP_FORMS = (("ship", "-h"), ("ship", "--help"))
 
     def setUp(self):
@@ -5713,11 +5741,13 @@ class ImproveHelpTests(ImproveTestCase):
                   r"(?ms)^Inside a Claude Code session.*?\n\n", r"(?ms)^  1  .*?(?=^  2  )")
     # The entries whose words K44 of Release 4.3 gives; tests/test_loop_cleanup_acceptance.py checks them.
     CLEARING_ENTRIES = r"(?m)^  improve (dismiss <id>|clear (<id>|--all)).*\n"
+    # The entries for a folder's fix, whose words are open, whether an option has its own or not.
+    FOLDER_ENTRIES = r"(?m)^  (improve apply <id>|improve show <id> --patch|--undo |--patch ).*\n"
 
     def without_open_parts(self, text):
         """The unwrapped help without the parts whose words are open."""
         text = self.unwrapped(text)
-        for part in (*self.OPEN_PARTS, self.CLEARING_ENTRIES):
+        for part in (*self.OPEN_PARTS, self.CLEARING_ENTRIES, self.FOLDER_ENTRIES):
             text = re.sub(part, "", text)
         return text
 
@@ -5777,9 +5807,19 @@ class ImproveHelpTests(ImproveTestCase):
         self.assertRegex(section, r"(?i)\bguide\b|improvement-loop\.md")
         self.assertRegex(section, r"(?i)\bopens (the|its|a) pull request\b")
 
+    def test_given_the_help_when_read_then_it_lists_the_commands_for_a_folders_fix_and_for_one_suggestion(self):
+        # When
+        commands = self.unwrapped(self.help_text("--help")).partition("\nCommands:\n")[2]
+
+        # Then
+        self.assertRegex(commands, r"(?m)^  improve apply <id>.* [A-Z]")
+        for name in ("--undo", "--patch", "<id>.<n>"):
+            with self.subTest(name=name):
+                self.assertIn(name, commands)
+
     def test_given_the_help_when_read_then_it_names_no_later_command_or_option(self):
-        # `improve repos` came with Release 4.3's K3 to K5; its `repos set` and skill folders didn't come with them.
-        later = (r"\bimprove (answer|apply|approve|config|discuss|repo|repos set|status)\b|--patch\b"
+        # `improve repos` came with Release 4.3's K3 to K5; its `repos set` didn't come with them.
+        later = (r"\bimprove (answer|approve|config|discuss|repo|repos set|status)\b"
                  r"|\b(answer <|discuss)\b|--(commit|detach|hold|no-hold|ship)\b")
         for arguments in (("--help",), ("ship", "--help")):
             with self.subTest(arguments=arguments):

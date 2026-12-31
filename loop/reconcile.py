@@ -10,7 +10,7 @@ import copy
 import traceback
 from typing import NamedTuple
 
-from loop import checks, common, config as loop_config, refs, state as loop_state
+from loop import checks, common, config as loop_config, folders, refs, state as loop_state
 from loop.config import Repo
 from loop.refs import QuarantinedRef
 
@@ -64,6 +64,8 @@ def reconcile_repo(loaded: loop_state.Loaded, repo: Repo, entries: dict) -> None
     items exactly as they were loaded, lists it as unreadable and logs why, so one bad repo or ref never stops the
     others (R1-35)."""
     kept = keep_items(loaded.document, repo.key)
+    if repo.folder and not has_snapshot(repo):
+        return  # Until its first snapshot a folder has no base and no fix, and is not listed as unreadable (K11).
     try:
         reads = refs.read_repo(repo)
         if reads is not None:
@@ -75,6 +77,16 @@ def reconcile_repo(loaded: loop_state.Loaded, repo: Repo, entries: dict) -> None
         common.log_line(loaded.state, f"can't reconcile {repo.key} ({repo.path}); its items stay as last seen\n"
                         f"{traceback.format_exc()}")
     loaded.unreadable.append(repo.key)
+
+
+def has_snapshot(repo: Repo) -> bool:
+    """Tell whether a folder's store is there with a base or a fix of ours: one with neither has nothing to read. A
+    store git can't list has something that can't be read, so the folder is read and listed as unreadable (K10)."""
+    if not (repo.home / "HEAD").is_file():
+        return False
+    base = refs.listing(repo.home, folders.SNAPSHOT)
+    mine = refs.listing(repo.home, common.quarantine_prefix(repo.path))
+    return base is None or mine is None or bool(base or mine)
 
 
 def keep_items(document: dict, key: str) -> tuple[dict, int]:
@@ -109,9 +121,25 @@ def reconcile_item(item: dict, repo: Repo, reads: dict[str, QuarantinedRef], pub
     ref = reads.get(branch)
     if item["state"] in loop_state.CHECKED_STATES:
         reconcile_unfinished(item, ref, branch in published, branch in with_pull_request)
+        if repo.folder and ref is not None and item["state"] in ("waiting", "blocked"):
+            close_if_applied_by_hand(item, repo, ref)
     elif item["state"] == "open" and ref is None and branch not in published:
         item["change"] = None
     loop_state.finish(item, before)
+
+
+def close_if_applied_by_hand(item: dict, repo: Repo, ref: QuarantinedRef) -> None:
+    """A folder's fix whose every path holds its version, or is absent where it deletes, is applied (K16)."""
+    if ref.sha != item["change"].get("head"):
+        return
+    try:
+        fix = folders.load_fix(repo.home, folders.base_of_fix(repo.home, ref.sha), ref.sha)
+    except (folders.FixGone, folders.Unreadable):
+        return  # What can't be read isn't applied: the item stays as it is. A fix whose content passes a limit lands
+        # here too, after its sizes were read and none of its content (R3-20), so no load reads huge content.
+    if folders.written_by_hand(repo, fix):
+        loop_state.set_state(item, "done", "applied")
+        item["approval"] = None
 
 
 def reconcile_unfinished(item: dict, ref: QuarantinedRef | None, is_published: bool, has_pull_request: bool) -> None:
@@ -155,10 +183,10 @@ def add_item_for_ref(loaded: loop_state.Loaded, repo: Repo, branch: str, ref: Qu
     it by its head commit's subject; a later load says it was prepared outside the item list."""
     summary = FOUND_OUTSIDE
     if loaded.fresh:
-        summary = (refs.commit_subject(repo.path, ref.sha) or branch)[:500]
-    reason = "pull-request-open" if has_pull_request else "ready-to-ship"
+        summary = (refs.commit_subject(repo.home, ref.sha) or branch)[:500]
+    reason = "pull-request-open" if has_pull_request else "ready-to-apply" if repo.folder else "ready-to-ship"
     item = loop_state.new_item(loaded.document, state="waiting", reason=reason, repo=repo.key, summary=summary)
-    item["change"] = loop_state.new_change(branch, ref.sha, refs.commit_date(repo.path, ref.sha))
+    item["change"] = loop_state.new_change(branch, ref.sha, refs.commit_date(repo.home, ref.sha))
 
 
 def dismissed_refs(document: dict, repo: Repo, reads: dict[str, QuarantinedRef]) -> list[tuple[Repo, str]]:
@@ -191,7 +219,8 @@ def run_checks(state_dir, due: list[DueCheck]) -> list[tuple[DueCheck, dict]]:
     results = []
     for change in due:
         try:
-            check = checks.evaluate(change.repo.path, change.branch, change.head)
+            check = (checks.evaluate_folder(change.repo, change.branch, change.head) if change.repo.folder
+                     else checks.evaluate(change.repo.path, change.branch, change.head))
         except Exception:  # noqa: BLE001 - the error is logged; the other changes are still checked.
             common.log_line(state_dir, f"could not check {change.branch} in {change.repo.key}\n"
                             f"{traceback.format_exc()}")
@@ -208,7 +237,7 @@ def store_checks(loaded: loop_state.Loaded, results: list[tuple[DueCheck, dict]]
         item = loop_state.item_numbered(loaded.document, change.number)
         if item is not None and still_due(item, change):
             published = entries is None or change.branch in published_branches(change.repo, entries)
-            loop_state.apply_check(item, check, published)
+            loop_state.apply_check(item, check, published, change.repo.folder)
 
 
 def still_due(item: dict, change: DueCheck) -> bool:
@@ -256,7 +285,9 @@ def sweep(state_dir) -> bool:
 
 
 def sweep_repo(loaded: loop_state.Loaded, repo: Repo) -> None:
-    present = refs.listing(repo.path, common.quarantine_prefix(repo.path))
+    if repo.folder and not (repo.home / "HEAD").is_file():
+        return
+    present = refs.listing(repo.home, common.quarantine_prefix(repo.path))
     if present is None:
         common.log_line(loaded.state, f"could not list the refs in {repo.key}; its dismissed fixes stay")
         return
@@ -265,7 +296,7 @@ def sweep_repo(loaded: loop_state.Loaded, repo: Repo) -> None:
         owner = loop_state.owner_of(loaded.document, repo.key, common.LOOP_BRANCH_PREFIX + suffix, sha)
         if owner is not None and owner["state"] == "dismissed":
             doomed.append(f"delete {common.quarantine_prefix(repo.path)}{suffix}")
-    if doomed and not refs.update_refs(repo.path, doomed):
+    if doomed and not refs.update_refs(repo.home, doomed):
         common.log_line(loaded.state, f"git refused to delete dismissed fixes in {repo.key}; they stay")
 
 

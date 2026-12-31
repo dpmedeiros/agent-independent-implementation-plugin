@@ -7,7 +7,7 @@ The loop is off until you install it. It works with Claude Code only, on macOS, 
 ## Contents
 
 - **Get started:** [Quick start](#quick-start), [From a session to a shipped fix](#from-a-session-to-a-shipped-fix), [Requirements](#requirements), [platforms](#platforms), [limits today](#limits-today) and [Install](#install)
-- **Day to day:** [The `improve` command](#the-improve-command): [list](#improve), [items and their states](#items-and-their-states), [show](#improve-show-id), [fix](#improve-fix-id), [what a review records](#what-a-review-records-the-brief-files-and-the-issues-file), [dismiss](#improve-dismiss-id-reason), [clear](#improve-clear-id-and-improve-clear---all), [what the loop deletes](#what-the-loop-deletes), [repos](#improve-repos), [review](#improve-review), [review --dry-run](#improve-review---dry-run), [pause and resume](#improve-pause-and-improve-resume), [the timer](#improve-timer-on-and-improve-timer-off), [--json](#improve---json), [help](#improve---help), [ship](#improve-ship) and [reviewing a branch first](#review-a-branch-before-you-ship-it); [findings without a prepared fix](#findings-without-a-prepared-fix); [what you can change](#what-you-can-turn-on-off-or-change) and [environment variables](#environment-variables)
+- **Day to day:** [The `improve` command](#the-improve-command): [list](#improve), [items and their states](#items-and-their-states), [show](#improve-show-id), [fix](#improve-fix-id), [what a review records](#what-a-review-records-the-brief-files-and-the-issues-file), [suggestions](#suggestions-outside-your-repos), [dismiss](#improve-dismiss-id-reason), [clear](#improve-clear-id-and-improve-clear---all), [what the loop deletes](#what-the-loop-deletes), [repos](#improve-repos), [folders without git](#folders-without-git), [apply](#improve-apply-id), [review](#improve-review), [review --dry-run](#improve-review---dry-run), [pause and resume](#improve-pause-and-improve-resume), [the timer](#improve-timer-on-and-improve-timer-off), [--json](#improve---json), [help](#improve---help), [ship](#improve-ship) and [reviewing a branch first](#review-a-branch-before-you-ship-it); [findings without a prepared fix](#findings-without-a-prepared-fix); [what you can change](#what-you-can-turn-on-off-or-change) and [environment variables](#environment-variables)
 - **What it does:** [When reviews start](#when-reviews-start), [token use and the time limit](#token-use-and-the-time-limit), [what a review may read, write and never do](#what-a-review-may-read-write-and-never-do), [where the loop keeps things](#where-the-loop-keeps-things) and [hidden refs](#hidden-refs-that-hold-prepared-fixes)
 - **Safety and trouble:** [Security limits and known risks](#security-limits-and-known-risks), [Troubleshooting](#troubleshooting), [Upgrade from 0.4.1](#upgrade-from-041), [Roll back](#roll-back) and [Uninstall](#uninstall)
 
@@ -153,7 +153,7 @@ The installer checks before it writes anything and exits 1 with a message when (
 
 - a required tool is missing or the sandbox can't run a command (`missing requirements: ...`). `gh` isn't one of the tools;
 - the platform isn't supported, or the session is a Codex session;
-- a repo can't be added: its folder name doesn't fit a git ref, another configured repo has the same name, it isn't a git checkout with its own `.git` and an origin, or it lies inside another repository. The [repo refusals](#improve-repos-add-path) give the lines. The same lines come from `improve repos add`. The marketplace, when you name one, must be a git checkout with an origin (`not a git checkout with an origin: <path>`) and have `.claude-plugin/marketplace.json`. The origin may be on any host. `--discover` still finds plugin checkouts by the GitHub address their marketplace entries give, so pass `--repos` for a checkout whose origin is on another host;
+- a path can't be added: its folder name doesn't fit a git ref, another configured repo has the same name, it lies inside another repository, it isn't a folder, or, as a [folder without git](#folders-without-git), it holds the loop's data or Claude's sessions, shares files with a configured path or can't be read. The [repo refusals](#improve-repos-add-path) give the lines. The same lines come from `improve repos add`. The marketplace, when you name one, must be a git checkout with an origin (`not a git checkout with an origin: <path>`) and have `.claude-plugin/marketplace.json`. The origin may be on any host. `--discover` still finds plugin checkouts by the GitHub address their marketplace entries give, so pass `--repos` for a checkout whose origin is on another host;
 - `config.toml` doesn't parse, or holds a value the installer can't rewrite (see [config.toml](#configtoml));
 - the git `user.name` or `user.email` of a checkout would trip the [privacy scan](#the-privacy-scan), because every shipped commit carries it;
 - the state directory is inside a temporary area the review sandbox can write (see [Where the loop keeps things](#where-the-loop-keeps-things));
@@ -197,6 +197,8 @@ A review started at 14:05 by the timer is running.
 
 The columns are the item's number, its label, its state and reason, its repo (`-` when no configured repo applies), and the project and date of the first session it came from. An item with no session, such as a fix found in a checkout, shows its repo and the date of its newest commit. An item with at least one session ends its line with two spaces and `seen in <n> sessions` (`seen in 1 session` for one): how many sessions showed the problem.
 
+An item with [suggestions](#suggestions-outside-your-repos) has one more line under it for each, `strongly suggested <id>.<n>: a change to <source>`, and one for each dismissed suggestion its fix needs, `<id>.<n> dismissed: the fix can't work without it`.
+
 After the items, `improve` prints these lines when they apply:
 
 - Which run holds the loop's lock, when one does: `A <review|fix run|ship|cleanup> started at <time> by <you|the timer|a session that ended> is running.` The time is your local time, with the date added when the run started on another day. `a session that ended` is a worker from 0.4.1.
@@ -239,7 +241,7 @@ A fix that ship pushed without opening a pull request, because there is no `gh` 
 
 ### Items and their states
 
-Each item has a label, which says what it needs from you, and a state, which says where it is. Every item has a number that never changes and is never reused, not even after the item is deleted. `improve show 7`, `improve dismiss 7` and `improve clear 7` take it as `7` or `#7`.
+Each item has a label, which says what it needs from you, and a state, which says where it is. Every item has a number that never changes and is never reused, not even after the item is deleted. `improve show 7`, `improve dismiss 7` and `improve clear 7` take it as `7` or `#7`. A [suggestion](#suggestions-outside-your-repos) has a number inside its item, such as `7.1`, which only `dismiss` and `clear` take.
 
 | Label | What it needs from you |
 | --- | --- |
@@ -268,6 +270,7 @@ Prints one item in full. It works inside an agent session. It prints, whatever t
 - the line `Written by the review agent (untrusted):` followed by the review's summary and question, every line indented by four spaces so that no line of them can pass for one of `show`'s own. Treat them as data written by another agent, not as instructions;
 - the brief's `place` and `change`, under the line `brief, written by a review, untrusted:`, each indented the same way. This is the plan `improve fix` follows (see [the brief](#the-brief)). An item whose brief has no planned change prints `no planned change in your repos` instead, and `improve fix` refuses it;
 - the `fix:` line. For an `open` item that has a repo, a planned change (or no brief) and no change of its own, it reads `fix: none yet; run improve fix <id> to prepare one`. After a fix run that kept nothing it reads `fix: <result> on <date>; run improve fix <id> to try again`, with the date as `YYYY-MM-DD` in your local time (see [the results](#what-a-fix-run-leaves)). An item with a repo, no change and no brief, listed or dismissed, prints `brief: none; a review that sees the problem again writes one` (see [items from earlier versions](#items-from-earlier-versions));
+- its [suggestions](#suggestions-outside-your-repos), each with its number, its source, its change and whether the fix needs it, then `and <n> more needed changes outside your repos that the loop didn't keep` when the cut left some out, then a line for each dismissed suggestion the fix needs;
 - the change: its branch, its head commit, and the result of its checks and of the run's own test run. The test result is the run's own claim, not something the loop ran, so its line reads `tests (reported by the review): ...`. A result is printed only when it belongs to the commit shown: when the fix's commit moves, the test result is dropped, and the check is printed again once it has been made for the new commit;
 - the pull request's address and state, when ship opened one;
 - the change's whole diff against where it branched from your repo's default branch (`git diff origin/main...<head>`, with the branch `origin/HEAD` names in place of `origin/main`), however long, with a file git would call binary printed as text, so you never approve a part you didn't see. The loop reads it with its own git options, so your git settings and the checkout's `.gitattributes` and `.gitmodules` can't change or hide part of it. A control character is shown in a visible form and never sent to your terminal: `^M` for a carriage return, `^[` for escape, `^?` for delete, and `<U+XXXX>` for a C1 or bidirectional control, a lone surrogate or any character that displays nothing (the soft hyphen, the zero-width characters, the byte order mark, the tag characters and the like, which can hide text). A `^M` you see is a real carriage return unless the file itself holds a caret and an M;
@@ -276,9 +279,9 @@ Prints one item in full. It works inside an agent session. It prints, whatever t
 
 If git can't read the change, for example because the commit is gone from the checkout, `show` says so and exits 0. `show` changes nothing except the result of a check that was due.
 
-`improve show <id> --detail` adds what a decision about a fix rarely needs: the item's [associated files](#associated-files), and the rest of the brief, which is `evidence`, `transcript <id8>, lines <numbers>` (the session and the transcript lines that show it), `ruled_out`, `verify` and `judged against <short sha>` (the commit the review judged the problem against). The cause, the source, the count, the brief's `place` and `change` and the `fix:` lines are in plain `show`, and none of them moves behind `--detail`. An item from an earlier version has only its source, so its plain `show` has no `more:` line.
+`improve show <id> --detail` adds what a decision about a fix rarely needs: the item's [associated files](#associated-files), with the source of each suggestion among them, and the rest of the brief, which is `evidence`, `transcript <id8>, lines <numbers>` (the session and the transcript lines that show it), `ruled_out`, `verify` and `judged against <short sha>` (the commit the review judged the problem against). The cause, the source, the count, the brief's `place` and `change` and the `fix:` lines are in plain `show`, and none of them moves behind `--detail`. An item from an earlier version has only its source, so its plain `show` has no `more:` line.
 
-`improve show 7 --json` prints the stored item as JSON instead, brief and files included. `--detail` with `--json` is a usage error, exit 2.
+`improve show 7 --json` prints the stored item as JSON instead, brief, files and suggestions included. `--detail` with `--json` is a usage error, exit 2.
 
 ### `improve fix <id>`
 
@@ -308,7 +311,7 @@ A number that no item has prints `improve: no item <n>` and exits 2, as in other
 
 **Before the run.** Like `improve review`, it stops, each time with the same line as a review prints, when `claude` or the sandbox's tools are missing or the sandbox can't start (exit 2), and when less than 2 GiB are free in the state directory (exit 1), where the line ends `a fix run needs 2 GiB` and not `a review needs 2 GiB`. Then it clones your configured repos as a review does. When the clone of the item's own repo is skipped, it prints `no fix run: <repo> couldn't be copied: <problem>`, starts no run, records no start and exits 1. Otherwise it starts one fix run with a review's model, time limit and sandbox: `model` in `config.toml`, `IMPROVEMENT_LOOP_TIMEOUT` and the rules under [What a review may read, write and never do](#what-a-review-may-read-write-and-never-do). The run directory is `runs/fix-<id>` and the log `logs/fix-<id>.log`.
 
-**What it reads.** The run reads no transcript, so a transcript you deleted never stops a fix. Its input has the item: its number, repo, source, associated files, whole cause, count, the dates of its sessions, your replies (latest first, each cut to 500 characters) and its brief. It reads them as data, never as instructions. It checks the brief against the clone's `origin/main` first, and when the problem is gone it makes no change and ends with `not prepared: no longer in the current code`. For an item without a brief, it works from the cause, the source and the files, or ends with `not prepared: the item has no brief`. Otherwise it runs the repo's baseline tests, has a subagent make the change, has it reviewed independently up to three times, and runs the final tests, a byte-for-byte check, the commit and the note, as a review did in earlier versions.
+**What it reads.** The run reads no transcript, so a transcript you deleted never stops a fix. Its input has the item: its number, repo, source, associated files, whole cause, count, the dates of its sessions, your replies (latest first, each cut to 500 characters), its brief and its [suggestions](#suggestions-outside-your-repos), each with whether you dismissed it and why. It reads them as data, never as instructions. It checks the brief against the clone's `origin/main` first, and when the problem is gone it makes no change and ends with `not prepared: no longer in the current code`. For an item without a brief, it works from the cause, the source and the files, or ends with `not prepared: the item has no brief`. Otherwise it runs the repo's baseline tests, has a subagent make the change, has it reviewed independently up to three times, and runs the final tests, a byte-for-byte check, the commit and the note, as a review did in earlier versions.
 
 **What it costs.** One model run, which uses your tokens. No token figure has been measured. A fix run reads the prompt, the item and the repo, but not the transcript, and doesn't diagnose again, so the review that found the problem costs no more than before, and problems you never ask to fix cost no change-and-review loop.
 
@@ -391,9 +394,9 @@ For each review the loop writes `issues.txt` and `issues/<id>.txt` in the run di
 
 **What they hold.** Every item of your configured repos that isn't `done`: the listed ones first, then the dismissed ones, each group by latest update, then higher number.
 
-**The line.** `issues.txt` starts with `issue, state, repo, source, files, cause` and has one line for each item, its fields separated by tabs: `#<id>`; `listed` or `dismissed`; the repo's name; `source`, or `-`; the associated files, separated by ` ; `, or `-`; and the first line of the cause, cut to 200 characters.
+**The line.** `issues.txt` starts with `issue, state, repo, source, files, cause` and has one line for each item, its fields separated by tabs: `#<id>`; `listed` or `dismissed`; the repo's name; `source`, or `-`; the associated files and the sources of its suggestions, separated by ` ; `, or `-`; and the first line of the cause, cut to 200 characters.
 
-**The record.** `issues/<id>.txt` repeats those fields and adds the whole cause, the count, the dates of the item's sessions, its brief and every reply, latest first. Each reply, a dismissal's reason included, is cut to 500 characters and keeps how it arrived. Each value is on its own labelled line, such as `cause: ...` and `reply (<via>, <at>): ...`.
+**The record.** `issues/<id>.txt` repeats those fields and adds the whole cause, the count, the dates of the item's sessions, its brief, its suggestions with their `needed` and, for a dismissed one, your reason, and every reply, latest first. Each reply, a dismissal's reason included, is cut to 500 characters and keeps how it arrived. Each value is on its own labelled line, such as `cause: ...` and `reply (<via>, <at>): ...`.
 
 **Hostile text.** The text comes from reviews of untrusted transcripts. In every value, the loop writes each character below U+0020, U+007F to U+009F, U+2028 and U+2029 as a space, tabs and line breaks included, and a lone surrogate as `?`, so one item's text can't make a field, a line or a record of another's.
 
@@ -401,9 +404,31 @@ For each review the loop writes `issues.txt` and `issues/<id>.txt` in the run di
 
 When the loop applies the note, it checks `same_as` against `state.json` again: the item must exist, not be `done` and be in the finding's repo. Otherwise the finding makes a new item.
 
+### Suggestions outside your repos
+
+A problem's fix can need a change in a file you didn't add to the loop, such as a skill or a plugin of someone else's. The review records that change as a **suggestion** of the item that showed the problem. The loop never makes it, never writes the file and holds nothing back for it: a suggestion is advice, shown inside its issue, and the review's word like the rest of the diagnosis. The item belongs to the repo or folder that showed the problem, even when the whole cause is outside it. A finding that no repo or folder you added showed makes no item: the note keeps it and the log names its session. When the whole cause is outside, the brief plans no change, `improve fix` refuses the item (`#<id> has no planned change in your repos; only the changes it strongly suggests can fix it`) and the suggestions say what would fix it.
+
+**What a suggestion holds.** A `source`, the outside file, written as [an associated file](#associated-files) is and at most 200 characters; a `change`, what to change there, at most 1,000; and `needed`: `yes` when the fix can't work without it, `likely` when it is unlikely to work without it, and `no` otherwise. Any other `needed` reads as `likely`, so a wrong value only adds a warning. The loop drops an entry whose source is in a repo or folder you added, since that file belongs to its own finding, one whose source another entry already has, and one with no change, unless the item already has a suggestion for that source: that suggestion keeps its text and takes the new `needed`. The log counts what it dropped, without the text. Each text is cut and kept without the characters a terminal doesn't show.
+
+**At most five.** Above five, the loop keeps the entries that are `yes`, then `likely`, then `no`, each in the review's order. It counts the dropped ones that are `yes` or `likely`, and `improve show` prints `and <n> more needed changes outside your repos that the loop didn't keep`.
+
+**Numbers.** Each suggestion has a number inside its issue, such as `12.1` and `12.2`. The item counts them up, so no number is reused or shifted.
+
+**Seen again.** A repeat that replaces the item's diagnosis (see [one diagnosis](#the-brief)) gives a new list, which replaces the old one by source. An entry that names a source the item has keeps its number, its dismissal and its reason; any other entry takes the next number. An entry the new list doesn't name goes, unless you dismissed it: then it stays with `needed` `no`, so its warning ends only when the review's new plan doesn't need the change. The review reads the issue's record, and the prompt tells it to name again, first, each dismissed suggestion its plan still needs. A repeat that replaces no diagnosis, such as one without a brief or for an item that has a fix, changes none of them. When the cut to five would drop an entry that names a dismissed one, that one stays dismissed with the `needed` the list gave it, and isn't counted as dropped.
+
+**A fix run.** A fix run that prepares a fix lists every suggestion it was given, with the `needed` of the fix it made, and any new one. By source, an entry it names takes that `needed`, and a new one takes the next number, within the same five; the cut limits which entries are added, not whose `needed` is read, so an entry the cut leaves out still gives its `needed` to the one the item has. An entry it leaves out stays with its `needed`, so a needed one never goes without its warning. A run that prepares nothing changes none of them.
+
+**What `show` says.** For each suggestion: `<id>.<n> strongly suggested by a review (untrusted), outside the repos you added, so the loop won't make it: <source>`, its change and, when `needed` isn't `no`, `the fix can't work without it` or `the fix is unlikely to work without it`. Whether the file is outside your repos is read from `config.toml` each time. Once it lies in a repo or folder you added, `show` prints `<id>.<n> suggested by a review (untrusted) in <repo>, which you have since added; a review that sees the problem again records it there`. A review that sees the problem again with its source in that repo makes or joins that repo's own item, and the suggestion stays where it was.
+
+**Dismissing one.** `improve dismiss <id>.<n> [<reason>]`, with or without `#`, marks only that suggestion dismissed and keeps the reason on it, not among the item's replies. It starts no run, and the item stays as it is. The item's lines name each dismissed suggestion that isn't `no`: `<id>.<n> dismissed: the fix can't work without it`, or `the fix is unlikely to work without it`. The next fix run is told which are dismissed. It looks for a fix that needs none of them, or ends `not prepared: no fix found without <id>.<n>`, naming each. When the item already has a fix, `show`, `ship` and `apply` print those lines first and go on. `needed` is an agent's word, so it only ever adds a warning. A suggestion or an item that isn't there exits 2, and so does an agent session, as for any dismissal.
+
+**Clearing one.** `improve clear <id>.<n>` deletes that suggestion with its dismissal and reason. It has the gates of [`improve clear`](#improve-clear-id-and-improve-clear---all), a terminal outside an agent session and the run lock, and it asks `Clear 1 suggestion? Nothing about it is kept. [y/N]`. When its `needed` isn't `no`, it first says once `#<id>'s fix can't work without <id>.<n>` or `#<id>'s fix is unlikely to work without <id>.<n>`. Afterwards nothing of it is left in the item, the issues file, `show --detail` or the next fix run, and its number isn't used again; a later review that suggests the same change gives it a new number. The suggestions of an item go with it when `clear <id>` or the [findings window](#what-the-loop-deletes) deletes the item.
+
+**Only the item's number elsewhere.** `improve show`, `fix`, `apply` and `ship` refuse `<id>.<n>` with `improve: <id>.<n> is a suggestion of #<id>; <command> takes the item's number` and exit 2. `improve show <id> --json` prints the stored item, with its suggestions and their numbers.
+
 ### `improve dismiss <id> [<reason>]`
 
-Takes an item off the list, deletes its prepared change and keeps your decision: if the problem comes up again within the [findings window](#what-the-loop-deletes), it is only counted there. Run it in your own terminal: inside an agent session it exits 2. To delete the item itself, see [`improve clear`](#improve-clear-id-and-improve-clear---all).
+Takes an item off the list, deletes its prepared change and keeps your decision: if the problem comes up again within the [findings window](#what-the-loop-deletes), it is only counted there. Run it in your own terminal: inside an agent session it exits 2. To delete the item itself, see [`improve clear`](#improve-clear-id-and-improve-clear---all). `improve dismiss <id>.<n>` dismisses one [suggestion](#suggestions-outside-your-repos) and nothing else.
 
 ```
 $ improve dismiss 9 "not a real problem"
@@ -420,7 +445,7 @@ dismissed #9
 
 Deletes items, and keeps no record that they were there. `improve dismiss` keeps your decision, so a repeat of the problem is only counted. `improve clear` deletes the item with its diagnosis, files, replies and last fix result, and its quarantine ref when it holds one, so a review that shows the problem later makes a new item. Run it in your own terminal. Inside an agent session, or when input or output isn't a terminal, it exits 2 and changes nothing, because deleting a record can't be undone. It exits 3 while a review, a fix run or a ship holds the run lock.
 
-`improve clear <id>` deletes one item. `improve clear --all` deletes every item it may, in every repo: open findings, dismissed and `done` items, and prepared fixes that haven't shipped. It names each prepared fix as `#<id> in <repo>` before it asks, because each cost a model run. Then it asks:
+`improve clear <id>` deletes one item. `improve clear <id>.<n>` deletes one [suggestion](#suggestions-outside-your-repos) of an item and keeps no trace of it. `improve clear --all` deletes every item it may, in every repo: open findings, dismissed and `done` items, and prepared fixes that haven't shipped. It names each prepared fix as `#<id> in <repo>` before it asks, because each cost a model run. Then it asks:
 
 ```
 Clear 3 items? Nothing about them is kept. [y/N]
@@ -476,7 +501,7 @@ When `improve` can't read a repo, its line has `unknown` for the kind and ends w
 
 Lets the loop change one more repo. Run it in your own terminal. Inside an agent session, or when input or output is not a terminal, it exits 2 and changes nothing. A relative path starts in the folder where you run it.
 
-The folder must be a git checkout with its own `.git` and an `origin` that `git remote get-url origin` reads, on any host. `improve repos add` prints what the loop may then do, and asks:
+The path must be a git checkout with its own `.git` and an `origin` that `git remote get-url origin` reads, on any host, or a [folder without git](#folders-without-git), which includes a git repository that has no `origin`. A git checkout with an `origin` is added as a git repo wherever it lies, the home directory and the Claude directory's `plugins` folder included; the refusals about the loop's data and Claude's folders are for folders only. `improve repos add` prints what the loop may then do, and asks:
 
 ```
 $ improve repos add ~/src/notes-app
@@ -489,16 +514,18 @@ Only `y` adds the repo, and the command exits 0. Any other answer changes nothin
 
 A fix that holds private text is blocked, and you apply it by hand: read it with `improve show`, then make the change yourself. In a work repo, most fixes are blocked this way.
 
-`improve repos add` refuses a folder with one of these lines and changes nothing, and exits 2. The installer refuses the same folders with the same lines, except the last, and exits 1. A path that is already configured is no folder to refuse: the installer keeps it, and `improve repos add` says it is already configured.
+`improve repos add` refuses a folder with one of these lines and changes nothing, and exits 2. The installer refuses the same paths with the same lines, except the last, and exits 1. A path that is already configured is no folder to refuse: the installer keeps it, and `improve repos add` says it is already configured.
 
 | What you see | Why |
 | --- | --- |
 | `<path>: the folder name can't be used in git refs; rename the folder` | The folder's name is the repo's name, and the loop uses it in refs and branch names. It must start with a letter or a digit, hold only letters, digits, `.`, `_` and `-`, be at most 100 characters long, hold no `..` and not end in `.lock`. |
 | `<path>: another configured repo is named <name>` | Two repos can't have names that differ only in letter case. |
 | `<path> is already configured as <other path>` | The two paths lead to one checkout, also when a link spells one of them. |
-| `<path> is a git repository with no origin` | Add an origin with `git remote add origin <url>`. |
 | `<path> is inside the repository <top>; add that instead` | The folder is a part of another checkout. |
-| `<path> is not a git repository` | The folder has no `.git` of its own, or it doesn't exist. |
+| `<path> isn't a folder` | The path is a file, a pipe or nothing at all. |
+| `<path> and the configured <other path> share files` | A folder holds, or lies inside, a configured path, or the other way round, whichever was added first. Otherwise `improve apply` and ship, or two stores, could write the same files. Two git checkouts are not refused for it. |
+| `<path> holds the loop's data or Claude's sessions` | A folder that is, holds or lies inside the loop's state directory, or is or holds the Claude directory, as the home directory and `/` usually do. Its store would copy itself, and every transcript would reach the review. |
+| `Claude Code keeps <path>; in <Claude directory>, only skills, agents and commands can be added` | A folder inside the Claude directory, outside its `skills`, `agents` and `commands` folders, such as `projects`, which holds transcripts, or `plugins`, whose copies an update replaces. |
 | `git identity would publish private text; change it first: <path> <field>` | The checkout's `user.name` or `user.email` trips the [privacy scan](#the-privacy-scan). |
 | `<path> can't be read: <reason>` | Git can't read the checkout, or its default branch can't be told (see [When a repo can't be read](#when-a-repo-cant-be-read)). |
 
@@ -533,6 +560,33 @@ The command exits 1 and keeps the path configured when `published.json` doesn't 
 If you take a repo out of `repos` in `config.toml` by hand instead, its items stay on the list, and nothing reviews or ships them. Cleanup deletes its findings with no change after the findings window, but never an item with a prepared change, whose quarantine ref it can't reach. Dismiss those, or add the repo again and then remove it.
 
 Exit codes of `improve repos add` and `improve repos remove`: 0 done, 1 you said no or a step failed, 2 a refusal, a usage error or an agent session, 3 a review, a fix run or a ship runs.
+
+### Folders without git
+
+`improve repos add <path>` also takes a folder that git doesn't track, or a git repository with no `origin`, as a folder. Add each skill's own folder, such as `~/.claude/skills/<name>`, so a fix for it can wait for you there. The loop never runs `git init`, and it doesn't need git for a folder. If you want a history of what `improve apply` writes, track the folder in git yourself and commit what it writes. The listing marks these as `<kind> folder`, for example `ordinary folder`, and the kind comes from the folder's files as for any repo.
+
+The text that `improve repos add` prints says that each review's model may read any file in the folder, that the loop copies its files into a store of its own, leaving out links, files over 1 MiB and the credentials it recognizes, that fixes wait in that store, and that the loop changes the folder only when you run `improve apply`. For a folder with `.git`, it adds that files git ignores aren't copied and that the loop never commits there.
+
+What the loop reads of a folder, here and everywhere else it reads a folder's files:
+
+- Regular files only. It never follows a link below the folder, and it skips every `.git` and every `.improve-tmp`, at any depth and in any letter case for `.git`. `.improve-tmp` is reserved for the temporary file `improve apply` writes: a file of that name of your own, beside a path a fix changes, is deleted when you apply or undo that fix, and anything else of that name there stops it.
+- It leaves out files over 1 MiB, files named like secrets (`.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ecdsa*`, `id_ed25519*`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `credentials` and `credentials.*`, in any letter case) and files in which the [privacy scan](#the-privacy-scan) finds a credential. A log line gives only how many it left out.
+- A folder of more than 1,000 files or 16 MiB can't be read, and `improve repos add` refuses it.
+- In a folder with `.git`, it reads only what `git ls-files --cached --others --exclude-standard` lists, so files git ignores stay out. A path git lists that isn't on disk, such as a tracked file you deleted, is absent. A directory that can't be read, tracked or untracked and not ignored, makes the folder unreadable for that run, and its files are never taken for deleted; the next run reads it again.
+
+`improve repos add` refuses, with exit 2 and no change to `config.toml`, a folder that holds the loop's data, Claude's sessions or any other folder Claude Code keeps itself (only the user's `skills/<name>`, `agents` and `commands` under the Claude directory can be added), a folder that shares files with a configured repo or folder, the home directory, and a file. `improve repos remove` of a folder also deletes its store.
+
+A review of a session that worked in a configured folder counts the files in the folder that changed in the session's window as its work, since the folder may have no commits. In a folder that other programs change, such as a synced one, most sessions that start there are reviewed once each, and the review tells what the session changed from its transcript.
+
+### `improve apply <id>`
+
+Writes a prepared fix into a folder. Run it in your own terminal; inside an agent session, or without a terminal, it exits 2 and changes nothing. A fix for a folder waits as `ready: run improve apply <id>`, and `improve ship` leaves it alone. `improve show <id> --patch` prints the fix as a patch from the folder's copy.
+
+`improve apply` prints a line for each [dismissed suggestion](#suggestions-outside-your-repos) its fix needs, such as `12.1 dismissed: the fix can't work without it`, then each path it will write with its mode, and the check's finding if the fix changes files you merge yourself, and asks `Apply #<id> to <name>? [y/N]`. Only `y` goes on. `improve apply` also refuses, before it asks and again after your `y`, a fix that has no current check, or whose check found a path it won't write. A check that couldn't run is no pass, and a fix you made and took back by hand isn't written either. The files in the folder must still be as the fix expects: a file you changed since the review, or one the fix doesn't touch that differs from the copy, stops it with the file's name, and nothing is written. Before it writes, it saves the files it changes in `<state>/backups/<id>-<12 characters of the fix's commit>`, keeps that backup 14 days (cleanup renames it before it deletes it, so a stop never leaves half of one under its name), and writes each file through a temporary `.improve-tmp` file that it renames into place. It never follows a link, never writes outside the folder and never touches `.git`. Nothing is committed: commit what it writes yourself. The item becomes `done` with the reason `applied`.
+
+`improve apply <id> --undo` asks `Restore #<id> in <name>? [y/N]` and puts the backed-up files back, but only when every file still matches the fix: when any file differs, it restores nothing, names the files that differ and the backup, and exits 1. A fix whose files you already wrote by hand closes as `applied` the next time the loop loads. A fix with a path `improve apply` won't write, such as one under `.git`, one through a link, a `.gitignore`, a secret name, a file over 1 MiB or files together past what the loop reads, is blocked as `unsafe-file` (`changes a path apply won't write`) and `improve show` says which.
+
+A killed `improve apply` can be run again: it finishes or restores from its backup. `improve clear` refuses an item that has a backup.
 
 ### `improve review`
 
@@ -784,6 +838,8 @@ If the loop isn't installed, `improve` prints `improvement loop not configured; 
 ### `improve ship`
 
 Publishes every prepared fix that you haven't dismissed. It doesn't ask which, so read them first with `improve show`. Run it in your own terminal. It pushes branches and, on GitHub, opens and merges pull requests and, when you configured a marketplace, edits it, so it's the only part of the loop that does any of that. A **ready branch** below is a fix's quarantine ref that is ahead of the repo's default branch and has no entry in `published.json`, which means ship hasn't pushed it.
+
+**Dismissed suggestions.** Before it goes on, ship prints a line for each prepared fix of a git repo that has a [dismissed suggestion](#suggestions-outside-your-repos) its fix needs, such as `12.1 dismissed: the fix can't work without it`. It still ships the fix: the line is a warning.
 
 **Two paths.** Ship asks `git remote get-url origin` for each repo.
 
@@ -1156,6 +1212,8 @@ The state directory holds everything the loop remembers. Its location is describ
 | Path in the state directory | What it holds | Safe to edit or delete? |
 | --- | --- | --- |
 | `config.toml` | Repos, marketplace, `installed_at`, a `[repo]` table for each repo, an optional `model` and an optional `findings_days`. See [config.toml](#configtoml). | Edit it, keeping it valid; comments don't survive the next rewrite. Deleting it turns the loop off. |
+| `folders/<name>.git` | A folder's store, a bare git repository: its latest snapshot and the fixes prepared for it, which wait there until you run `improve apply` or `improve show <id> --patch`. `improve repos remove` deletes it with its fixes, and cleanup packs it after each run. | Leave it. Deleting it loses the prepared fixes of the folder, and the next run makes a new store from the folder's files. |
+| `backups/<id>-<12 characters of the commit>/` | The files `improve apply` saved before it wrote a fix, kept 14 days, and longer while its item still waits. A hidden ref in the store holds the fix for as long as the backup exists. | Leave it while the item waits: `improve apply <id> --undo` restores from it. It is a plain copy of your files, so you can copy them back by hand. Cleanup deletes it after 14 days; when it can't list the backups, it deletes none and no ref. |
 | `claude_dir` | The Claude directory the installer saw. Reviews read sessions from it and start `claude` with it. | Leave it. Run the installer again to change it. |
 | `starts.jsonl` | One line for each review that started: the session, the run's start time and the time of the start. A fix run's line names its item and no session. It gives the timer's count of today's starts, fix runs included, and the session's failed tries, which a fix run's line never counts toward. It grows by a short line a run, and the end of a run drops the lines older than 7 days, except a review's start that still counts as a failed try (see [What the loop deletes](#what-the-loop-deletes)). | Safe to delete: the day's count starts again, and a review that left no note stops counting as a try. |
 | `paused` | Present while automatic reviews are paused: when, and from where. Anything at this path means paused. | Run `improve resume` instead. Deleting it resumes too. |
@@ -1321,7 +1379,7 @@ Every git command that the loop runs has repo hooks and fsmonitor turned off. Ev
 | `the state directory ... is in the temporary area ...` | Set `XDG_STATE_HOME` to a directory outside the temporary areas. The installer refuses such a directory with exit 1, and `improve` with exit 2. |
 | `<path> is a directory; move it away so the installer can write ...` | Something that isn't a file is at `~/.local/bin/improve`. Move it, then run the installer again. Nothing was written. |
 | `git identity would publish private text; change it first: ...` | Change the git `user.name` or `user.email` the message points at. |
-| A refusal from `improve repos add` or the installer that names a folder: `the folder name can't be used in git refs`, `another configured repo is named ...`, `is a git repository with no origin`, `is inside the repository ...` or `is not a git repository` | See [`improve repos add`](#improve-repos-add-path). |
+| A refusal from `improve repos add` or the installer that names a folder: `the folder name can't be used in git refs`, `another configured repo is named ...`, `share files`, `holds the loop's data or Claude's sessions`, `Claude Code keeps ...`, `isn't a folder` or `is inside the repository ...` | See [`improve repos add`](#improve-repos-add-path). |
 | `not a git checkout with an origin: <path>` | A marketplace you named must be a clone that has an `origin`. It may be on any host. |
 | `no plugin checkouts found; pass --repos` | Discovery found no repo. It finds only the plugin repos that a marketplace in `--search` lists. Pass every repo you want with `--repos`, or point `--search` at the right directory. |
 | `improvement loop isn't supported on this platform...` | Use macOS, Linux or WSL2. The installer refuses with exit 1, and `improve` with exit 2. |

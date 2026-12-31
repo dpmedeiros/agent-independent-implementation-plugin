@@ -16,7 +16,7 @@ GUIDE = PLUGIN_ROOT / "docs" / "improvement-loop.md"
 SUPPORTED_PLATFORMS = ("linux", "darwin")
 HELP_WORDS = ("-h", "--help", "help")
 HELP_FLAGS = ("-h", "--help")
-COMMAND_WORDS = ("show", "fix", "dismiss", "clear", "ship", "review", "pause", "resume", "timer", "repos")
+COMMAND_WORDS = ("show", "fix", "apply", "dismiss", "clear", "ship", "review", "pause", "resume", "timer", "repos")
 EXIT_USAGE = 2
 REVIEW_REFUSAL = ("run improve review in your own terminal; it spends tokens, and agent sessions only preview it "
                   "with --dry-run")
@@ -28,6 +28,8 @@ AGENT_REFUSALS = {
            "read the loop's state",
     "clear": "run `improve clear` in your own terminal; it deletes records for good, and agent sessions only read the "
              "loop's state",
+    "apply": "run `improve apply` in your own terminal; it changes your files, and agent sessions only read the "
+             "loop's state",
     "pause": "run improve pause in your own terminal; agent sessions only read the loop's state",
     "resume": "run improve resume in your own terminal; agent sessions only read the loop's state",
     "timer": "run improve timer in your own terminal; it installs or removes a background service",
@@ -36,11 +38,12 @@ AGENT_REFUSALS = {
 }
 AGENT_COMMANDS = {"review": "review", "auto": "review", "pause": "pause", "resume": "resume", "timer-on": "timer",
                   "timer-off": "timer", "ship": "ship", "dismiss": "dismiss", "repos-add": "repos",
-                  "repos-remove": "repos", "fix": "fix", "clear": "clear"}
+                  "repos-remove": "repos", "fix": "fix", "clear": "clear", "apply": "apply"}
 LINUX_ONLY = " Linux only for now."
 UNSUPPORTED_PLATFORM = ("improvement loop isn't supported on this platform; it supports macOS, Linux and Windows "
                         "through WSL2")
 ITEM_ID = re.compile(r"#?(\d+)")
+SUGGESTION_ID = re.compile(r"#?(\d+)\.(\d+)")
 HELP = """\
 improve - propose and ship fixes to your code
 
@@ -66,17 +69,23 @@ Commands:
                                 test results, its pull request, and earlier replies.
   improve show <id> --detail    Also show the files tied to the problem and the rest of
                                 the review's brief.
+  improve show <id> --patch     Print a fix for a folder as a patch, for patch -p1 or git
+                                apply in that folder.
   improve fix <id>              Prepare a fix for an item: a model run that follows its
-                                brief. Nothing changes until you ship it.
+                                brief. Nothing changes until you ship it or apply it.
+  improve apply <id>            Write a fix for a folder without git into the folder, after
+                                showing the files and asking. It keeps a backup for 14 days.
+  improve apply <id> --undo     Put the files back from that backup. Asks first.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
                                 and merge its pull request, and update the marketplace, if
                                 you configured one. For the steps, run `improve ship --help`.
   improve dismiss <id> [<reason>]
                                 Take an item off the list and keep that decision: a repeat
                                 within the window is only counted. Its prepared change is
-                                deleted, and the reason is kept with the item.
+                                deleted, and the reason is kept with the item. With
+                                <id>.<n>, dismiss only that suggestion of the item.
   improve clear <id>            Delete an item and all record of it: if the problem comes
-                                back, it is new.
+                                back, it is new. <id>.<n> clears one suggestion.
   improve clear --all           Delete every item the loop has, after showing what goes.
   improve repos                 List the repos the loop may change, with the kind of each.
   improve repos add <path>      Let the loop change the repo at <path>. Asks first.
@@ -195,7 +204,8 @@ class Request(NamedTuple):
     """A parsed command line. `command` is help, ship-help, list, dry-run, review, auto, show, dismiss, ship, pause,
     resume, timer-on, timer-off, repos, repos-add, repos-remove, fix or clear. `session` is the argument of a `review`,
     as typed, `path` that of `repos add` or `repos remove`, `detail` whether `show` was given `--detail` and
-    `everything` whether `clear` was given `--all`."""
+    `everything` whether `clear` was given `--all`. `suggestion` is the `<n>` of the `<id>.<n>` that a `dismiss` or a
+    `clear` was given, with `number` the `<id>` (K34)."""
 
     command: str
     number: int | None = None
@@ -205,6 +215,9 @@ class Request(NamedTuple):
     path: str | None = None
     detail: bool = False
     everything: bool = False
+    patch: bool = False
+    undo: bool = False
+    suggestion: int | None = None
 
 
 def state_dir() -> Path:
@@ -218,32 +231,69 @@ def unknown(argument: str) -> UsageError:
     return UsageError(f"improve: unknown argument: {argument}; run `improve --help` for usage")
 
 
+def whole_number(text: str, argument: str) -> int:
+    try:
+        return int(text)
+    except ValueError:  # Python refuses to convert more than 4,300 digits.
+        raise UsageError(f"improve: not an item id: {argument[:40]}...") from None
+
+
+def refused_suggestion(command: str, argument: str) -> UsageError | None:
+    """Return the refusal of a suggestion's id `<id>.<n>` by a command that takes only an item's number (K34), or None
+    when the argument isn't one."""
+    match = SUGGESTION_ID.fullmatch(argument)
+    if match is None:
+        return None
+    return UsageError(f"improve: {argument.removeprefix('#')} is a suggestion of #{match.group(1)}; {command} takes "
+                      "the item's number")
+
+
 def item_number(command: str, arguments: list[str]) -> int:
-    """Return the item id that opens a `show` or `dismiss`'s arguments, as an integer."""
+    """Return the item id that opens a command's arguments, as an integer."""
     if not arguments:
         raise UsageError(f"improve: {command} needs an item id; run `improve --help` for usage")
     match = ITEM_ID.fullmatch(arguments[0])
     if match is None:
-        raise UsageError(f"improve: not an item id: {arguments[0]}")
-    try:
-        return int(match.group(1))
-    except ValueError:  # Python refuses to convert more than 4,300 digits.
-        raise UsageError(f"improve: not an item id: {arguments[0][:40]}...") from None
+        raise refused_suggestion(command, arguments[0]) or UsageError(f"improve: not an item id: {arguments[0]}")
+    return whole_number(match.group(1), arguments[0])
+
+
+def item_or_suggestion(command: str, arguments: list[str]) -> tuple[int, int | None]:
+    """Return the item id that opens the arguments of `dismiss` or `clear`, and the suggestion's number when it is
+    written `<id>.<n>`, with or without `#` (K34)."""
+    match = SUGGESTION_ID.fullmatch(arguments[0]) if arguments else None
+    if match is None:
+        return item_number(command, arguments), None
+    return whole_number(match.group(1), arguments[0]), whole_number(match.group(2), arguments[0])
 
 
 def parse_show(arguments: list[str]) -> Request:
     """Parse the arguments after `show`: one id and, anywhere, --json or --detail, but not both: --json prints the
     whole stored item."""
-    rest = [argument for argument in arguments if argument not in ("--json", "--detail")]
+    rest = [argument for argument in arguments if argument not in ("--json", "--detail", "--patch")]
     number = item_number("show", rest)
     if len(rest) > 1:
         raise unknown(rest[1])
-    for flag in ("--json", "--detail"):
+    for flag in ("--json", "--detail", "--patch"):
         if arguments.count(flag) > 1:
             raise unknown(flag)
     if "--json" in arguments and "--detail" in arguments:
         raise UsageError("improve: --detail can't be used with --json, which prints the whole stored item")
-    return Request("show", number, "--json" in arguments, detail="--detail" in arguments)
+    if "--patch" in arguments and ("--json" in arguments or "--detail" in arguments):
+        raise UsageError("improve: --patch can't be used with --json or --detail; it prints only the fix's patch")
+    return Request("show", number, "--json" in arguments, detail="--detail" in arguments,
+                   patch="--patch" in arguments)
+
+
+def parse_apply(arguments: list[str]) -> Request:
+    """Parse the arguments after `apply`: one item id, and `--undo` after it."""
+    rest = [argument for argument in arguments if argument != "--undo"]
+    number = item_number("apply", rest)
+    if len(rest) > 1:
+        raise unknown(rest[1])
+    if arguments.count("--undo") > 1:
+        raise unknown("--undo")
+    return Request("apply", number, undo="--undo" in arguments)
 
 
 def parse_fix(arguments: list[str]) -> Request:
@@ -255,13 +305,13 @@ def parse_fix(arguments: list[str]) -> Request:
 
 
 def parse_dismiss(arguments: list[str]) -> Request:
-    number = item_number("dismiss", arguments)
+    number, suggestion = item_or_suggestion("dismiss", arguments)
     if len(arguments) > 2:
         raise unknown(arguments[2])
     reason = arguments[1] if len(arguments) == 2 else None
     if reason is not None and reason.startswith("--"):
         raise unknown(reason)  # A mistyped option must never dismiss anything (R1-47).
-    return Request("dismiss", number, reason=reason)
+    return Request("dismiss", number, reason=reason, suggestion=suggestion)
 
 
 def parse_clear(arguments: list[str]) -> Request:
@@ -274,10 +324,10 @@ def parse_clear(arguments: list[str]) -> Request:
         return Request("clear", everything=True)
     if arguments[0].startswith("-"):
         raise unknown(arguments[0])
-    number = item_number("clear", arguments)
+    number, suggestion = item_or_suggestion("clear", arguments)
     if len(arguments) > 1:
         raise unknown(arguments[1])
-    return Request("clear", number)
+    return Request("clear", number, suggestion=suggestion)
 
 
 def parse_review(arguments: list[str]) -> Request:
@@ -344,6 +394,8 @@ def parse(arguments: list[str]) -> Request:
         return parse_show(arguments[1:])
     if arguments[0] == "fix":
         return parse_fix(arguments[1:])
+    if arguments[0] == "apply":
+        return parse_apply(arguments[1:])
     if arguments[0] == "dismiss":
         return parse_dismiss(arguments[1:])
     if arguments[0] == "clear":
@@ -358,6 +410,8 @@ def parse(arguments: list[str]) -> Request:
         return parse_plain(arguments[0], arguments[1:])
     if arguments == ["ship"]:
         return Request("ship")
+    if arguments[0] == "ship" and (refusal := refused_suggestion("ship", arguments[1])):
+        raise refusal
     unknown_at = 1 if arguments[0] in ("ship", "--json") else 0
     raise unknown(arguments[unknown_at])
 

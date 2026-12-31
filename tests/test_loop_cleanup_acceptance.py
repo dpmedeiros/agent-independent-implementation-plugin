@@ -1441,7 +1441,6 @@ class ClearTests(OldItemsTestCase):
         for line in HELP_LINES:
             with self.subTest(line=line):
                 self.assertRegex(joined(result.stdout), line)
-        self.assertNotIn("<id>.<n>", result.stdout)
 
 
 if __name__ == "__main__":

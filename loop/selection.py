@@ -13,7 +13,7 @@ from pathlib import Path
 import time
 from typing import NamedTuple
 
-from loop import common, config as loop_config, sessions, sessiongit, state as loop_state, transcripts
+from loop import common, config as loop_config, folders, sessions, sessiongit, state as loop_state, transcripts
 from loop.sessiongit import COMMIT_LIMIT, Failed, Git, Hung, Repo, Share
 from loop.state import read_starts
 
@@ -109,6 +109,7 @@ class Session(NamedTuple):
     start: float
     late: bool
     share: Share
+    folders: tuple = ()
 
 
 class Review(NamedTuple):
@@ -306,7 +307,14 @@ class Selector:
                 repos.append(found)
         for repo in repos:
             repo.since = start if repo.since is None else min(repo.since, start)
-        return Session(seen, repos, hung, failed, start, late, share)
+        return Session(seen, repos, hung, failed, start, late, share, self.folders_of(seen.scan.folders))
+
+    def folders_of(self, directories: list) -> tuple:
+        """Return the configured folders (K2) that one of a session's folders is or is inside (K30), each once."""
+        tracked = [each for each in self.configured if each.folder]
+        return tuple(each for each in tracked
+                     if any(is_in(directory, [str(form) for form in common.both_forms(each.path)])
+                            for directory in directories))
 
     def configured_repos(self) -> dict:
         """Return {repo: key} for the configured repos git could identify, the first key when two paths are one repo."""
@@ -324,6 +332,12 @@ class Selector:
 
     def key_of(self, repo: Repo) -> str | None:
         return self.configured_repos().get(repo)
+
+    def in_folder(self, repo: Repo) -> bool:
+        """Tell whether a git repo is a configured folder, which is judged by its commits and files and has no
+        follow-ups."""
+        key = self.key_of(repo)
+        return any(each.folder and each.key == key for each in self.configured) if key is not None else False
 
     def has_configured_plugin(self) -> bool:
         """Tell whether a configured repo is a plugin or a skill, so its instructions could shape work in any repo."""
@@ -392,12 +406,14 @@ class Selector:
             return NOTHING_NEW
         if named:
             return FOLLOW_UP if follow_up else WOULD_REVIEW
-        if not session.repos:
+        if not session.repos and not session.folders:
             return NO_REPO
         counted = [repo for repo, pairs in labelled.items() if any(by in ("model", "user") for _, by in pairs)]
-        if never_reviewed and not counted:
+        changed = [each for each in session.folders if folders.changed_between(each.path, session.start, self.now)]
+        if never_reviewed and not counted and not changed:
             return NO_COMMITS
-        if not self.is_configured_work(counted if never_reviewed else session.repos):
+        if not self.is_configured_work(counted if never_reviewed else session.repos, changed if never_reviewed
+                                       else session.folders):
             return NOT_CONFIGURED
         verdict = FOLLOW_UP if follow_up else WOULD_REVIEW
         return verdict + (ACTIVE if self.now - candidate.activity < TWO_HOURS else "")
@@ -408,9 +424,10 @@ class Selector:
         through = reviewed_through(note)
         return last is not None and (through is None or last > through)
 
-    def is_configured_work(self, repos: list) -> bool:
-        """Rule 4 of 7.2: one of the repos is configured, or a configured repo is a plugin or skill (R2-8)."""
-        return any(self.key_of(repo) is not None for repo in repos) or self.has_configured_plugin()
+    def is_configured_work(self, repos: list, tracked: tuple | list = ()) -> bool:
+        """Rule 4 of 7.2: one of the repos is configured, or a configured repo is a plugin or skill (R2-8). A configured
+        folder the session worked in is one too (K30)."""
+        return bool(tracked) or any(self.key_of(repo) is not None for repo in repos) or self.has_configured_plugin()
 
     def follow_up_due(self, review: Review, labelled: dict, checked: list) -> bool:
         """Tell whether, within seven days of the review, a later commit by anyone changed a file that one of the
@@ -427,8 +444,8 @@ class Selector:
         """The session's own model commits are those authored up to the time the review read to; any commit authored
         after it counts, whoever made it. The loop's own commits are not in the log (`LOOP_COMMITS`)."""
         model = {commit.sha for commit, by in pairs if by == "model" and commit.authored <= through}
-        if not model:
-            return False
+        if not model or self.in_folder(repo):
+            return False  # 7.6's follow-ups don't apply to a configured folder (K30).
         checked.append(repo)
         changes = repo.changed_files()
         files = set().union(*(changes[sha][1] for sha in model if sha in changes))
@@ -443,6 +460,8 @@ class Selector:
     def project_of(self, session: Session) -> str:
         if session.repos:
             return (self.key_of(session.repos[0]) or session.repos[0].name)[:MAX_PROJECT_CHARACTERS]
+        if session.folders:
+            return session.folders[0].key[:MAX_PROJECT_CHARACTERS]
         folders = session.seen.scan.folders
         name = os.path.basename(folders[0].rstrip("/")) or "/" if folders else "unknown"
         return name[:MAX_PROJECT_CHARACTERS]

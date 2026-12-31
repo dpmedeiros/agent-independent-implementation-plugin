@@ -10,13 +10,13 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 
-from loop import common, config as loop_config, selection, state as loop_state, timer
+from loop import common, config as loop_config, folders, selection, state as loop_state, suggestions, timer
 
 INDENT = "    "
 DRY_RUN_HEADER = "Dry run: nothing is reviewed. Run improve review to review these now."
 NOT_READ_REASON = "a run reads the 1,000 most recently active within 10 minutes."
 NO_BRIEF = "brief: none; a review that sees the problem again writes one"
-NO_PLANNED_CHANGE = "no planned change in your repos"
+NO_PLANNED_CHANGE = "no planned change in your repos; only the changes it strongly suggests can fix it"
 BRIEF_HEADING = "brief, written by a review, untrusted:"
 HOLDERS = {"fix": "fix run"}
 NOTHING_LISTED = "No sessions were active in the last seven days."
@@ -150,11 +150,21 @@ def expired_line(count: object, days: int) -> list[str]:
             f"fixed {them}"]
 
 
+def suggestion_list_lines(item: dict) -> list[str]:
+    """Return the lines under an item's line in the list (K34): one for each suggestion, then each dismissed one whose
+    fix needs it."""
+    named = [f"strongly suggested {suggestions.name_of(item, entry)}: a change to {clean(entry['source'])}"
+             for entry in suggestions.entries_of(item)]
+    return [f"{INDENT}{line}" for line in [*named, *map(clean, suggestions.dismissed_lines(item))]]
+
+
 def listing(loaded: loop_state.Loaded, status: dict) -> str:
     """Return the text of a bare `improve`: the items, what runs, and the warnings."""
     items = [item for item in loop_state.all_items(loaded.document) if loop_state.is_listed(item)]
     lines = expired_line(status.get("expired"), loop_config.findings_days(loaded.settings)[0])
-    lines += table([item_columns(item) for item in items]) if items else ["No items."]
+    for item, row in zip(items, table([item_columns(item) for item in items]) if items else []):
+        lines += [row, *suggestion_list_lines(item)]
+    lines += [] if items else ["No items."]
     lines += running_line(status["running"])
     lines += warning_lines(loaded.state, status["warnings"])
     lines += unreadable_line(loaded.unreadable)
@@ -175,7 +185,7 @@ def head_lines(item: dict, detail: bool = False) -> list[str]:
               ("source (reported by the review)", item.get("source"))]
     if detail:
         files = [entry for entry in item.get("files") or [] if isinstance(entry, str)]
-        fields.append(("files", ", ".join(files)))
+        fields.append(("files", ", ".join(dict.fromkeys([*files, *suggestions.sources_of(item)]))))
     lines += [f"{name}: {clean(value)}" for name, value in fields if value not in (None, "")]
     lines += [seen] if (seen := seen_text(item)) else []
     lines += [f"session: {session_line(entry)}" for entry in sessions_of(item)]
@@ -246,9 +256,31 @@ def brief_lines(item: dict, detail: bool) -> list[str]:
     return [*plan, *([BRIEF_HEADING, *shown] if shown else [])]
 
 
+def suggestion_lines(item: dict, repos: list) -> list[str]:
+    """Return the item's suggestions (K34): each with its number, `strongly suggested by a review (untrusted)` and its
+    source, or, once its file lies in a repo or folder the user added, where it is now; then its change, and the warning
+    that its fix needs it. After them come the count the cut left out, and a line for each dismissed one that the fix
+    needs."""
+    lines = []
+    for entry in suggestions.entries_of(item):
+        name, home = suggestions.name_of(item, entry), suggestions.holder_of(entry["source"], repos)
+        lines.append(f"{name} suggested by a review (untrusted) in {clean(home.key)}, which you have since added; a "
+                     "review that sees the problem again records it there" if home else
+                     f"{name} strongly suggested by a review (untrusted), outside the repos you added, so the loop "
+                     f"won't make it: {clean(entry['source'])}")
+        lines.append(indented(str(entry.get("change") or "")))
+        warning = suggestions.WARNINGS.get(suggestions.needed_of(entry))
+        lines += [f"{INDENT}{warning}"] if warning else []
+    dropped = item.get("suggestions_dropped")
+    if loop_state.is_integer(dropped) and dropped > 0:
+        lines.append(f"and {dropped} more needed changes outside your repos that the loop didn't keep")
+    return lines + list(map(clean, suggestions.dismissed_lines(item)))
+
+
 def more_lines(item: dict, detail: bool) -> list[str]:
-    """Return the line that points to `--detail` when the item has files or a brief the plain text leaves out."""
-    if detail or not (item.get("files") or brief_of(item)):
+    """Return the line that points to `--detail` when the item has files, suggestions or a brief the plain text leaves
+    out."""
+    if detail or not (item.get("files") or brief_of(item) or suggestions.entries_of(item)):
         return []
     return [f"more: improve show {item['id']} --detail"]
 
@@ -301,25 +333,36 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
         return [loop_state.sanitize(f"the change can't be read: {problem}")]
     if base is None:
         return [f"the change can't be read: {common.NO_DEFAULT_BRANCH}"]
-    result = common.git(repo_path, *common.inspection_arguments("diff", "--no-color", "--text",
-                                                                f"{base}...{change['head']}"))
+    revisions = f"{base}...{change['head']}"
+    if common.is_store(repo_path):  # A folder's fix is read from its own base, never a merge base (K11).
+        try:
+            root = folders.root_commit(repo_path, change["head"])
+        except folders.Unreadable as problem:
+            return [loop_state.sanitize(f"the change can't be read: {problem}")]
+        if root is None:
+            return ["the change can't be read: it has no single first commit"]
+        revisions = f"{root}..{change['head']}"
+    result = common.git(repo_path, *common.inspection_arguments("diff", "--no-color", "--text", revisions))
     if result.returncode != 0:
         problem = common.failure_text(result.stderr) or "git diff failed"
         return [loop_state.sanitize(f"the change can't be read: {problem}")]
     return ["diff:", loop_state.visible(result.stdout).rstrip()]
 
 
-def show(item: dict, repo_path: Path | None, detail: bool = False) -> str:
-    """Return the text of `improve show`: the item, the review's words and brief marked untrusted, the change and its
-    diff, the pull request, and the replies. With `detail`, also the files and the rest of the brief; without it, a last
-    line says so when there is more."""
-    lines = head_lines(item, detail) + review_lines(item) + brief_lines(item, detail) + change_lines(item)
+def show(item: dict, repo_path: Path | None, detail: bool = False, repos: list = ()) -> str:
+    """Return the text of `improve show`: the item, the review's words and brief marked untrusted, its suggestions, the
+    change and its diff, the pull request, and the replies. `repos` are the configured ones, which tell whether a
+    suggestion's file lies in one now. With `detail`, also the files and the rest of the brief; without it, a last line
+    says so when there is more."""
+    lines = head_lines(item, detail) + review_lines(item) + brief_lines(item, detail)
+    lines += suggestion_lines(item, repos) + change_lines(item)
     lines += pull_request_lines(item) + diff_of(item, repo_path) + reply_lines(item) + more_lines(item, detail)
     return "\n".join(lines) + "\n"
 
 
 def repo_path_of(item: dict, repos: list) -> Path | None:
-    return next((repo.path for repo in repos if repo.key == item.get("repo")), None)
+    """Return where git reads the item's repo: its checkout, or for a folder its store."""
+    return next((repo.home for repo in repos if repo.key == item.get("repo")), None)
 
 
 # improve review --dry-run

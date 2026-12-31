@@ -300,9 +300,11 @@ class FailedApplicationTests(RecoveryTestCase):
         # Then
         self.assertEqual(self.quarantined(), {})
         self.assertNoStagingRefs()
-        self.assertEqual(self.item(1), before)
-        self.assertEqual([(item["repo"], item["state"], item["change"]) for number, item in self.items().items()
-                          if number != "1"], [(None, "open", None)])
+        # And the finding, whose repo isn't configured now, makes no item (K34, O48 of Release 4.3).
+        self.assertEqual(self.items(), {"1": before})
+        noted = read_json_lines(self.sandbox.state / "notes.jsonl")[-1]
+        self.assertEqual((noted["session"], len(noted["findings"])), (S1, 1))
+        self.assertRegex(self.worker_log(), rf"1 finding of session {S1[:8]} made no item: no configured repo")
         self.assertNotKept((BRANCH, PLUGIN, self.committed(BRANCH)))
 
     def test_given_a_branch_whose_ref_exists_when_applying_fails_then_that_ref_is_not_replaced(self):

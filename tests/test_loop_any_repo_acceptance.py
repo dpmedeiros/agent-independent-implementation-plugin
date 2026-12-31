@@ -1,7 +1,8 @@
 """Black-box acceptance tests for `improve repos`, the installer and `improve ship` with any git repo.
 
 The requirements are the rules K1 to K8 and the rows R4-A33 to R4-A37 of Release 4.3 in
-docs/design/improvement-loop-release-4.md, for repos with git; skill folders without git have a file of their own.
+docs/design/improvement-loop-release-4.md, for repos with an `origin`;
+tests/test_loop_folders_acceptance.py has the folders without one.
 `improve fix` follows the rules K38 to K40 and the rows R4-A59 and R4-A60.
 """
 
@@ -33,7 +34,7 @@ from test_loop_any_remote_acceptance import (  # noqa: E402
 )
 from test_loop_auto_acceptance import noon_zone  # noqa: E402
 from test_loop_items_acceptance import (  # noqa: E402
-    AGENT_CHANGE, CI_CHANGE, HIDDEN_TEXT, OTHER_PLUGIN, S1, S2, SKILL_CHANGE, commit, finding,
+    AGENT_CHANGE, CI_CHANGE, HIDDEN_TEXT, NO_PLAN, OTHER_PLUGIN, S1, S2, SKILL_CHANGE, commit, finding,
 )
 from test_loop_review_acceptance import CONTROL_TEXT, MORE_THAN_ANY_DISK  # noqa: E402
 from test_loop_ship_keeps_work_acceptance import MARKETPLACE, SECOND_BRANCH, SECOND_CHANGE  # noqa: E402
@@ -91,9 +92,7 @@ NAME_IN_USE = "{path}: another configured repo is named {name}"
 SAME_CHECKOUT = "is already configured as {path}"
 TWO_MATCHES = "{path} is configured as {first} and {second}; name one of them"
 CHANGED_MEANWHILE = "{name} changed while this waited; run it again"
-NO_ORIGIN = "{path} is a git repository with no origin"
 INSIDE = "{path} is inside the repository {top}; add that instead"
-NOT_GIT = "{path} is not a git repository"
 NO_MARKETPLACE = "no marketplace configured"
 LOOP_REFS = "refs/improvement-loop"
 FIX_CONSENT = (
@@ -101,7 +100,7 @@ FIX_CONSENT = (
     "you run improve ship."
 )
 FIX_HELP = ("improve fix <id> Prepare a fix for an item: a model run that follows its brief. Nothing changes until you "
-            "ship it.")
+            "ship it or apply it.")
 FIX_PREPARED = "prepared a fix for #{number}; run improve show {number}"
 FIX_REFUSED = "not kept: the branch was refused"
 # A brief as a review's finding gives it, and as the loop stores one (K42).
@@ -739,14 +738,6 @@ class RefusalTests(AnyRepoTestCase):
                 self.assertNotIn("[y/N]", result.stdout)
                 self.assertEqual(self.config_file().read_bytes(), before)
 
-    def test_given_a_repository_without_an_origin_when_added_then_it_is_refused(self):
-        # Given
-        app = self.create_repo()
-        fixtures.git(self.sandbox, app, "remote", "remove", "origin")
-
-        # When / Then
-        self.assertRefused(app, NO_ORIGIN.format(path=app))
-
     def test_given_a_name_in_use_in_any_letter_case_when_added_then_it_is_refused(self):
         for name in (PLUGIN, "Widget-Plugin"):
             twin = self.twin(name)
@@ -774,12 +765,6 @@ class RefusalTests(AnyRepoTestCase):
         # When / Then
         inside = app / "skills" / "example"
         self.assertRefused(inside, INSIDE.format(path=inside, top=app))
-
-    def test_given_a_folder_without_git_when_added_then_it_is_refused(self):
-        for name, files in {"plain-folder": {"notes.txt": "Notes.\n"}, "skill-folder": SKILL_FILES}.items():
-            folder = self.sandbox.root / "folders" / name
-            fixtures.write_files(folder, files)
-            self.assertRefused(folder, NOT_GIT.format(path=folder))
 
     def test_given_an_identity_with_private_text_when_added_then_it_is_refused_and_the_text_is_not_printed(self):
         # Given
@@ -1212,7 +1197,7 @@ class FixCommandTests(FixTestCase):
             "done": (self.seed_brief(state="done", reason="pushed"), "#{0} is done"),
             "without a repo": (self.seed_brief(repo=None), outside),
             "of a repo that isn't configured": (self.seed_brief(repo="another-repo"), outside),
-            "without a planned change": (self.seed_brief(**no_plan), "#{0} has no planned change in your repos"),
+            "without a planned change": (self.seed_brief(**no_plan), "#{0} has " + NO_PLAN),
             "dismissed, without a planned change": (self.seed_brief(state="dismissed", **no_plan), dismissed),
             "without a repo or a planned change": (self.seed_brief(repo=None, **no_plan), outside),
         }
@@ -1228,7 +1213,7 @@ class FixCommandTests(FixTestCase):
                 number = self.seed_brief(brief={**STORED_BRIEF, "change": change})
 
                 # When / Then
-                self.assertRefusedFix(number, f"#{number} has no planned change in your repos")
+                self.assertRefusedFix(number, f"#{number} has {NO_PLAN}")
                 self.assertNotRegex(self.shown(number), r"(?m)^fix: ")
 
     def test_given_an_unknown_item_or_wrong_arguments_when_asked_then_exit_is_2_and_no_run_starts(self):
@@ -1415,7 +1400,7 @@ class FixCommandTests(FixTestCase):
                 else:
                     self.assertPrepared(result)
 
-    def test_given_the_help_when_read_then_it_has_the_line_for_fixes_and_no_word_of_apply(self):
+    def test_given_the_help_when_read_then_it_has_the_line_for_fixes(self):
         for argument in ("help", "--help"):
             with self.subTest(argument=argument):
                 # When
@@ -1424,8 +1409,6 @@ class FixCommandTests(FixTestCase):
                 # Then
                 self.assertSucceeded(result)
                 self.assertIn(FIX_HELP, joined(result.stdout))
-                self.assertNotIn("apply it", joined(result.stdout))
-                self.assertNotIn("improve apply", result.stdout)
 
 
 class FixRunTests(FixTestCase):
@@ -1570,7 +1553,7 @@ class FixRunTests(FixTestCase):
         self.assertEqual(started["item"], {
             "id": 1, "repo": PLUGIN, "source": "skills/example/SKILL.md", "files": files, "cause": cause, "count": 2,
             "sessions": ["2026-12-19", "2026-12-20"], "brief": STORED_BRIEF,
-            "replies": [replies[1], {**replies[0], "text": "r" * 500}]})
+            "replies": [replies[1], {**replies[0], "text": "r" * 500}], "suggestions": []})
         run_dir = (self.sandbox.state / "runs").resolve() / "fix-1"
         self.assertItem(started, notes_path=str(run_dir / "note.jsonl"), user_repos=[str(self.repo)], kinds=["plugin"],
                         repos=[str(run_dir / "clones" / PLUGIN)])
