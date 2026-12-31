@@ -10,7 +10,8 @@ and its paid runs have passed. Release 4.3 is complete. Release 4.4 waits for a 
 unreadable (K10), so a hand-written index can't make the loop read or write outside it.
 
 **Fixed in 0.14.4.** A folder whose `.gitignore` git takes from its index and whose object is missing is unreadable
-(K10), so `improve apply <id> --undo` refuses before it writes, on every git version.
+(K10), so `improve apply <id> --undo` refuses before it writes, on every git version. From 0.14.7 that refusal, and
+every other `apply` or `--undo` refusal for a folder that can't be read, also names the backup when the item has one.
 
 ## Releases
 
