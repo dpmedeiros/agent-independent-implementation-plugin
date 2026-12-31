@@ -266,9 +266,9 @@ def index_only_ignore_files(folder: Path) -> dict:
     for entry in result.stdout.split(b"\0"):
         fields, _, path = entry.partition(b"\t")
         tag, _, rest = fields.partition(b" ")
-        mode, _, rest = rest.partition(b" ")
+        _mode, _, rest = rest.partition(b" ")
         sha, _, stage = rest.partition(b" ")
-        if tag == b"S" and stage == b"0" and mode != b"160000" and path.rsplit(b"/", 1)[-1] == b".gitignore":
+        if tag == b"S" and stage == b"0" and path.rsplit(b"/", 1)[-1] == b".gitignore":
             marked[path] = sha
     if not marked:
         return {}
@@ -300,7 +300,7 @@ OBJECT_ID = re.compile(rb"\b(?:[0-9a-f]{40}|[0-9a-f]{64})\b")  # A git failure t
 
 def check_ignore_files(folder: Path) -> None:
     """Raise Unreadable, naming the path, for an ignore file that git takes from the index and whose object isn't in
-    the repository: the folder's ignore rules are then unknown (K10). Nothing is fetched, as the loop's git has no
+    the repository as a blob, whatever the entry's mode: the folder's ignore rules are then unknown (K10). Nothing is fetched, as the loop's git has no
     transport and no lazy fetch (R3-19)."""
     wanted = index_only_ignore_files(folder)
     if not wanted:
@@ -315,7 +315,7 @@ def check_ignore_files(folder: Path) -> None:
     answers = result.stdout.splitlines()
     for number, (sha, path) in enumerate(first.items()):
         fields = answers[number].split(b" ") if number < len(answers) else []
-        if not (len(fields) == 3 and fields[0] == sha and fields[2].isdigit()):
+        if not (len(fields) == 3 and fields[0] == sha and fields[1] == b"blob" and fields[2].isdigit()):
             raise Unreadable(f"{text_of(path)} is an ignore file git takes from its index, and its object isn't here")
     if result.returncode != 0:
         raise Unreadable("git cat-file failed there")

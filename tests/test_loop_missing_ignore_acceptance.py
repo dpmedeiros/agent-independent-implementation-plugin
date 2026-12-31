@@ -58,25 +58,34 @@ class MissingIgnoreApplyTests(apply_tests.ApplyTestCase):
     def test_given_an_ignore_file_git_takes_from_the_index_with_no_object_when_applied_then_nothing_is_written(self):
         covered = {"docs/app.log": "IGNOREDMARKER\n"}
         cases = (
-            # label, the ignore file, its marks, untracked files, is a directory at its path
-            ("top, nothing untracked", ".gitignore", SKIP, {}, False),
-            ("in a directory that isn't on disk", "old docs/.gitignore", SKIP, {}, False),
-            ("beside a file its rules cover", "docs/.gitignore", SKIP, covered, False),
-            ("also assumed unchanged", ".gitignore", BOTH_MARKS, {}, False),
-            ("a directory at its path", ".gitignore", SKIP, {}, True),
+            # label, the ignore file, its marks, untracked files, is a directory at its path, and the mode and object the
+            # index is given for it instead of the file's own, which is then removed
+            ("top, nothing untracked", ".gitignore", SKIP, {}, False, None),
+            ("in a directory that isn't on disk", "old docs/.gitignore", SKIP, {}, False, None),
+            ("beside a file its rules cover", "docs/.gitignore", SKIP, covered, False, None),
+            ("also assumed unchanged", ".gitignore", BOTH_MARKS, {}, False, None),
+            ("a directory at its path", ".gitignore", SKIP, {}, True, None),
+            ("a submodule entry with no object", ".gitignore", SKIP, {}, False, ("160000", "1" * 40)),
+            ("its object a commit, as a submodule", ".gitignore", SKIP, {}, False, ("160000", "HEAD")),
+            ("its object a tree, as a file", ".gitignore", SKIP, {}, False, ("100644", "HEAD^{tree}")),
         )
-        for label, ignore, marks, untracked, directory in cases:
+        for label, ignore, marks, untracked, directory, recorded in cases:
             with self.subTest(label):
                 # Given
                 self.setUp()
                 changes = {**CHANGES, "docs/new.log": "Past the rules.\n"} if untracked is covered else CHANGES
                 self.repository({"docs/a.md": "A\n"}, [ignore], changes)
                 stored = loose_object(self, self.repo, ignore)
+                if recorded:
+                    mode, name = recorded
+                    sha = self.git(self.repo, "rev-parse", name) if name.startswith("HEAD") else name
+                    self.git(self.repo, "update-index", "--add", "--cacheinfo", f"{mode},{sha},{ignore}")
                 take_off_disk(self, self.repo, ignore, marks)
                 folders.write_folder(self.repo, untracked)
                 if directory:
                     (self.repo / ignore).mkdir()
-                stored.unlink()
+                if not recorded:
+                    stored.unlink()
                 before, snapshot = self.contents(), self.snapshot()
 
                 # When
