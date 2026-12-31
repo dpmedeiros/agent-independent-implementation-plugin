@@ -6,8 +6,11 @@ design files describe their status when they were written, so use this file wher
 **Next: Release 4.6.** Write its design, get it independently reviewed, and ask before building. Release 4.5 is built
 and its paid runs have passed. Release 4.3 is complete. Release 4.4 waits for a GitLab account.
 
+**Fixed in 0.14.6.** A path that git lists for a folder with a `.` or `..` part, or starting with `/`, makes the folder
+unreadable (K10), so a hand-written index can't make the loop read or write outside it.
+
 **Fixed in 0.14.4.** A folder whose `.gitignore` git takes from its index and whose object is missing is unreadable
-(K10), so `improve apply <id> --undo` refuses before it writes, on every git version. From 0.14.5 that refusal, and
+(K10), so `improve apply <id> --undo` refuses before it writes, on every git version. From 0.14.7 that refusal, and
 every other `apply` or `--undo` refusal for a folder that can't be read, also names the backup when the item has one.
 
 ## Releases
