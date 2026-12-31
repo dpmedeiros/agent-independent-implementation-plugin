@@ -61,7 +61,7 @@ emit({{"type": "result", "subtype": plan["subtype"], "is_error": plan["subtype"]
 
 IMPLEMENTER = ["independent-implementation:implementer", False, None]
 ASKING = "The fix needs a separate implementer. May I start the implementer agent?"
-GUIDE = str(ROOT / "guides/independent-implementation/references/implementation.md")
+GUIDE = str(ROOT / "skills/independent-implementation/SKILL.md")
 
 
 def tool_call(number, name, arguments, refused):

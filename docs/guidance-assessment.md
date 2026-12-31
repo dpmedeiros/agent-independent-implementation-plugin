@@ -60,10 +60,8 @@ Clean Code (629 words) is retired. Architecture falls from 346 to 166, JavaScrip
 
 An ordinary reviewer now has one required standard instead of two. Boundary changes still require two. Selecting sources adds 80 words for Review Sources. Script authors choose the coverage that observes the contract. The coordinator still checks applicability before assigning production work. Qualifying coverage can avoid a new assignment. A dispute still returns to the independent owner. These are changes to reading and procedure, with no measured reduction in model calls.
 
-## Separate questions for the hook audit
+## Follow-up on hooks
 
-- A recorded path can show that a guide was opened. It cannot show that an isolated reviewer received the text or applied it. Assess whether the ledger provides enough evidence to justify blocking a review.
-- The script warning uses paths and indexed references. It can miss integration coverage with a different name, or match a file that exercises nothing relevant. Evaluate changes to this heuristic separately from the coverage requirement.
-- Conditional references depend on the change under review. Assess whether any additional host enforcement is worthwhile using missed decisions and false denials, including reviews started through other skills.
+The [hook comparison](../evals/hook-comparison.md) separately measures whether the reviewer received the applicable criteria and whether tests detect the changed behavior. The guidance comparison alone cannot answer either question.
 
-This revision keeps the existing gate, reminder, ledger and script detection mechanisms. The changed review path points at the consolidated standard. The script prompt describes what the check observed.
+The guidance baseline `1fa5ad8` keeps the existing gate, reminder, ledger and script detection mechanisms. The changed review path points at the consolidated standard. The script prompt describes what the check observed.

@@ -78,7 +78,7 @@ def command(claude, model, budget, load_log):
         "--settings", json.dumps({"hooks": hooks}),
         "--strict-mcp-config",
         "--plugin-dir", str(PLUGIN),
-        # The plugin's hooks require reading its guides, which are outside the workspace.
+        # The installed skill and its references are outside the workspace.
         "--add-dir", str(PLUGIN),
         "--allowedTools", *ALLOWED_TOOLS,
         "--model", model,

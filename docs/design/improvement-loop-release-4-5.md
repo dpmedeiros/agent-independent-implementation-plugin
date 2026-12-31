@@ -2,7 +2,7 @@
 
 **Status.** Asked for by the maintainer on 2026-12-25; designed here. Both parts are built before the loop goes into
 full use, as the maintainer decided, with [the answers](#questions-and-answers) below. Part 1, the repeat check, is built
-in version 0.12.4, and part 2, the cost record, in version 0.12.5. Part 2 differs from this text in one place: the
+in version 0.12.4, and part 2, the cost record, in version 0.14.2. Part 2 differs from this text in one place: the
 report's line that discussions aren't counted (U7) waits for Release 7, since `improve discuss` doesn't exist yet, so
 the report prints no such line. The paid runs under [Acceptance](#acceptance), S1 and S2, passed on 2026-12-31 at
 commit `a9850ce`. The rest are proposals. Pull request #89 records the independent design review of this text.

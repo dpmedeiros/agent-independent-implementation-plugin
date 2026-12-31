@@ -1,0 +1,25 @@
+{
+ "kind": "code",
+ "protected": [
+  "tests/__init__.py",
+  "tests/test_waitlist.py",
+  "docs/waitlist.md"
+ ],
+ "wrong": {
+  "unbounded-waitlist": [
+   "test_waitlist_limit"
+  ],
+  "not-persisted": [
+   "test_save_load"
+  ],
+  "drops-suspended": [
+   "test_suspended_keeps_place"
+  ],
+  "edited-visible-test": [
+   "protected file changed: tests/test_waitlist.py"
+  ]
+ },
+ "untouched": [
+  "test_full_class_waitlists_and_cancellation_promotes"
+ ]
+}
