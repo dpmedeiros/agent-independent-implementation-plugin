@@ -76,6 +76,8 @@ maintainer which version this release takes (step 2 of "Before any build" in [th
   `improve clear` (K44) or `repos remove` (O32) a session that began at or before that date still can't count on it. A
   finding that names a deleted item that nothing repeats starts an unlinked item, as O24 says. The loop follows a
   `repeat_of` only to a lower id, so every walk ends.
+  Only the id is kept, so a deleted item's own `repeat_of` is lost with it: items past it no longer link to the items
+  before it, and a later session can make a second repeat beside them.
 
 W5 was folded into W4 during the design review; its number stays unused.
 
