@@ -41,7 +41,7 @@ FOUND_OUTSIDE = "prepared outside the item list"
 NEWER_SCHEMA_MESSAGE = (
     "the loop was updated by a newer plugin version; run improve from a session started after the update"
 )
-STATUS_KEYS = {"schema", "generation", "paused", "running", "items", "upgrades", "finished", "warnings"}
+STATUS_KEYS = {"schema", "generation", "paused", "running", "items", "upgrades", "finished", "warnings", "expired"}
 STATUS_ITEM_KEYS = {
     "id", "label", "state", "reason", "repo", "head", "protected", "github_only", "via_agent", "sessions", "project",
     "date", "pr",
@@ -390,12 +390,12 @@ class ReviewTestCase(FixRuns, ItemsTestCase):
         self.assertItem(item, state="open", change=None)
 
     def assertOnlyCounted(self, before, session, project=PLUGIN):
-        """The session was added to the item, and nothing else about the item changed."""
+        """The session was added to the item, and nothing else about the item changed but when it was last seen."""
         after = self.item(before["id"])
         self.assertEqual(after["sessions"],
                          [*before["sessions"], session_entry(session, project, self.run_date(session))])
         self.assertEqual(after["count"], len(after["sessions"]))
-        ignored = dict.fromkeys(("sessions", "count", "updated"))
+        ignored = dict.fromkeys(("sessions", "count", "updated", "last_seen"))
         self.assertEqual({**ITEM_DEFAULTS, **after, **ignored}, {**ITEM_DEFAULTS, **before, **ignored})
 
 
@@ -1441,7 +1441,8 @@ class CountingTests(ReviewTestCase):
         self.review(S1, self.changed(self.repeat(1, BRANCH)), [commit(BRANCH)])
 
         # Then
-        self.assertEqual({**self.item(1), "updated": None}, {**before, "updated": None})
+        ignored = {"updated": None, "last_seen": None}
+        self.assertEqual({**self.item(1), **ignored}, {**before, **ignored})
         self.assertEqual(set(self.items()), {"1"})
         self.assertEqual(self.quarantined(), {})
         self.assertNoStagingRefs()
@@ -1586,8 +1587,9 @@ exec {shlex.quote(REAL_GIT)} "$@"
         self.assertEqual(self.quarantined(), refs)
         for number in (ready, blocked, dismissed, shown_before):
             self.assertOnlyCounted(before[number], S1)
-        same = {**ITEM_DEFAULTS, **before[shown_by_s1], "updated": None}
-        self.assertEqual({**ITEM_DEFAULTS, **self.item(shown_by_s1), "updated": None}, same)
+        ignored = {"updated": None, "last_seen": None}
+        self.assertEqual({**ITEM_DEFAULTS, **self.item(shown_by_s1), **ignored},
+                         {**ITEM_DEFAULTS, **before[shown_by_s1], **ignored})
         self.assertEqual(len(self.items()), len(before))
         self.assertNotKept(*((branch, PLUGIN, self.committed(branch)) for branch in named.values()))
 
@@ -1650,6 +1652,39 @@ exec {shlex.quote(REAL_GIT)} "$@"
 
         # Then
         self.assertSessions(1, EARLIER_SESSION, S1)
+
+    def test_given_a_session_with_five_items_of_its_own_when_it_shows_more_then_only_its_repeats_are_applied(self):
+        """R4-A48, K19: an item is the session's own when the session is the first that showed it, in any state."""
+        # Given four items the session showed first, one of them dismissed, and two that an earlier session did.
+        self.seed()
+        self.seed(sessions=[session_entry(EARLIER_SESSION), session_entry(S1)], count=2)
+        causes = [f"Problem number {number}." for number in range(1, 7)]
+        self.review(S1, self.noted(*(finding(cause, target=str(self.repo)) for cause in causes[:4])))
+        self.assertEqual(set(self.items()), {"1", "2", "3", "4", "5", "6"})
+        self.dismiss(4)
+        logged = self.worker_log()
+
+        # When
+        self.review(S1, self.noted(finding(causes[4], target=str(self.repo)), finding(causes[5], target=str(self.repo)),
+                                   self.repeat(1)))
+
+        # Then the fifth is made, the sixth isn't, and the repeat after it still counts.
+        self.assertEqual({item["summary"] for item in self.items().values() if item["sessions"][0]["id"] == S1},
+                         set(causes[:5]))
+        self.assertEqual(self.stored_state()["next_id"], 8)
+        self.assertSessions(1, EARLIER_SESSION, S1)
+
+        # And the note keeps the sixth, and the log says that something was left out, without its text.
+        notes = read_json_lines(self.sandbox.state / "notes.jsonl")
+        self.assertIn(causes[5], [each["cause"] for each in notes[-1]["findings"]])
+        self.assertNotIn("unapplied", notes[-1])
+        added = self.worker_log()[len(logged):]
+        self.assertNotEqual(added.strip(), "", "the log doesn't say that a finding made no item")
+        self.assertNotIn(causes[5], added)
+
+        # And another session can still make one.
+        self.review(S2, self.noted(finding(causes[5], target=str(self.repo))))
+        self.assertItem(self.item(8), summary=causes[5], state="open")
 
     def test_given_a_pushed_fix_when_the_problem_recurs_then_a_new_item_starts_and_can_have_a_fix_of_its_own(self):
         """R4-A29: a pushed fix is finished, so what its sessions showed no longer counts."""

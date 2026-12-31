@@ -147,6 +147,16 @@ class ManualReviewTestCase(SessionsTestCase):
         self.commit(repo, cause, self.ago(minutes=40))
         return transcript
 
+    def follow_up_due(self):
+        """A reviewed session with nothing new, whose model commit was changed again after the review."""
+        transcript = self.session(self.api)
+        sha = self.commit(self.api, "By the model", self.ago(hours=4), files={"app.py": "one\n"})
+        self.print_commit(transcript, self.api, sha, self.ago(hours=4))
+        self.save(transcript)
+        self.write_notes(self.note(transcript, self.ago(hours=2), reviewed_through=self.end.isoformat()))
+        self.commit(self.api, "Rework", self.ago(minutes=30), email=OTHER, files={"app.py": "two\n"})
+        return self.agent_writes(transcript)
+
     # Running
 
     def review(self, *arguments, **env):
@@ -405,16 +415,6 @@ class ReviewOneSessionTests(ManualReviewTestCase):
         # Then
         self.assertSucceeded(result)
         self.assertIn(self.start_line(transcript, project="elsewhere"), result.stdout.splitlines())
-
-    def follow_up_due(self):
-        """A reviewed session with nothing new, whose model commit was changed again after the review."""
-        transcript = self.session(self.api)
-        sha = self.commit(self.api, "By the model", self.ago(hours=4), files={"app.py": "one\n"})
-        self.print_commit(transcript, self.api, sha, self.ago(hours=4))
-        self.save(transcript)
-        self.write_notes(self.note(transcript, self.ago(hours=2), reviewed_through=self.end.isoformat()))
-        self.commit(self.api, "Rework", self.ago(minutes=30), email=OTHER, files={"app.py": "two\n"})
-        return self.agent_writes(transcript)
 
     def test_given_a_follow_up_that_is_due_when_reviewed_then_it_runs_once_and_is_marked(self):
         for path in BY_HAND:
