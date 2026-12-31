@@ -3106,7 +3106,8 @@ dry run, `review`, `review <session>` and `--auto`.
   under `submodule.recurse=true` pushed the submodule's new commit, and `fetch.bundleURI` downloaded a bundle and wrote
   `refs/bundles/*`.
 - **R3-17. No git command of the loop runs a hook.** `common.HARDENING` is `-c core.hooksPath=/dev/null -c
-  core.fsmonitor=false -c fetch.bundleURI=`, then `-c hook.<event>.enabled=false` for each of `common.HOOK_EVENTS`, the
+  core.fsmonitor= -c fetch.bundleURI=` (0.14.8; before it `core.fsmonitor=false`, which git 2.32 to 2.35 ran as a
+  program), then `-c hook.<event>.enabled=false` for each of `common.HOOK_EVENTS`, the
   28 events of git 2.56's githooks(5). Every git command the loop starts passes it, through `common.git_raw`, `git`,
   `git_output`, `git_within` and `refs.update_refs`; only `ship`'s repo tests, `gh`'s own git and the agent's don't.
   Checked on git 2.56.1: `core.hooksPath` doesn't turn off a hook defined in configuration (`hook.<name>.command` with
@@ -3129,9 +3130,11 @@ dry run, `review`, `review <session>` and `--auto`.
   prints more than 64 MiB raises `common.CheckoutUnreadable` with `git <subcommand> ran out of time after <n> seconds`
   (`second` for 1) or `git <subcommand> printed more than 64 MiB`. In a review, the repo is left out with R3-11's line
   and note, and the run's later reviews leave it out without running git there again. Elsewhere `refs` takes it as a
-  failed read, so reconciliation lists the repo as unreadable (R1-35). A ref change (`refs.update_refs`) keeps no time
-  limit, because a kill can leave a `.lock` file, and each one follows a bounded read of the same repo. `ship`'s own
-  reads, `show`'s diff and `install.py`'s reads keep no limit: the user starts them.
+  failed read, so reconciliation lists the repo as unreadable (R1-35). A ref change (`refs.update_refs`) runs
+  with the same environment, so it opens no transport and fetches no missing object, but keeps no time limit, because a
+  kill can leave a `.lock` file, and each one follows a bounded read of the same repo. `show`'s diff and `install.py`'s
+  reads have the limits above: a diff that passes one is reported as unreadable and never shown in part, and `install`
+  refuses a path it can't read. `ship`'s own reads keep no limit: the user starts them.
 - **R3-20. Checking an agent's commits is bounded.** Inspecting one crafted commit took 1.5 GiB and 27 seconds. Every
   git command the checks run on a branch's commits goes through `checks.inspect_git(checkout, *arguments, stdin=None)`,
   which calls `common.git_within` without `common.LOCATING_VARIABLES` and with at most 30 seconds
@@ -3150,10 +3153,14 @@ dry run, `review`, `review <session>` and `--auto`.
   - `ship` opens each branch's budget with `fetch_missing=True`, which leaves the selector's environment out, so in a
     partial clone its checks still download what they read, as its rebase does (R1-58). That is the environment `ship`'s
     checks always had, since R3-15 has already removed `LOCATING_VARIABLES` from `improve`'s own.
-  - `refs.update_refs` writes only shas the checkout has, so it doesn't change. The staging fetch runs where no
-    promisor remote is configured, so it downloads nothing a partial checkout lacks, and it refuses a commit naming an
-    object neither side has (R3-11). The checks keep this environment for a quarantine ref that came another way, such
-    as one that 0.4's fetch, run in the partial checkout itself, accepted.
+  - `refs.update_refs` writes only shas the checkout has, but deleting a ref rewrites a hand-written `packed-refs` and
+    git then peels the refs it keeps, which in a partial clone fetched a missing object and ran the program that
+    `remote.<name>.uploadpack` names. It runs with `common.BOUNDED_ENVIRONMENT` and no time limit, and `ship` reaches it
+    only through the sweep of dismissed items' refs before and after its branches (`reconcile.sweep`). A deletion there
+    still succeeds: git fetches nothing and writes no peeled line for a ref whose object it lacks. The staging fetch
+    runs where no promisor remote is configured, so it downloads nothing a partial checkout lacks, and it refuses a
+    commit naming an object neither side has (R3-11). The checks keep this environment for a quarantine ref that came
+    another way, such as one that 0.4's fetch, run in the partial checkout itself, accepted.
   - A limit raises `checks.TooLarge` with `git ran out of time after 30 seconds`, `the checks ran out of time after 60
     seconds`, `git printed more than 64 MiB`, `the checks read more than 128 MiB from git` or `git ran out of memory`
     (stderr holds `Out of memory`), each number from its constant.
@@ -3549,9 +3556,12 @@ delegation, through Release 3's reviews; the maintainer hasn't approved it line 
   refs outside the item list (R3-8) until Release 4.1, which keeps none.
 - R3-15 also removes a user's other `GIT_*` settings, such as `GIT_TRACE` or `GIT_SSL_NO_VERIFY`, from `ship`'s
   commands; the same settings in the user's git configuration still apply.
-- `ship`'s own git reads, `show`'s diff, `install.py` and `update-ref` have no time limit (R3-19), and `show` and the
-  diff `ship <id>` prints read the whole diff without R3-20's limits: a cut diff would hide what the user approves, and
-  the user starts all of them. Like its rebase, `ship`'s checks may download an object a partial clone lacks (R3-20).
+- `ship`'s own git reads and `update-ref` have no time limit (R3-19). `ship`'s own reads, and the `update-ref -d` with
+  which it cleans up a branch, may download an object a partial clone lacks, as its checks and its rebase do (R3-20);
+  the transactions of `refs.update_refs` fetch nothing. The diff that `show` and
+  `ship <id>` print is read as a configured checkout is (R3-19): within `IMPROVEMENT_LOOP_SCAN_TIMEOUT` seconds, 64 MiB
+  of output and no fetch, and a diff that passes a limit or needs a missing object is reported as unreadable, because a
+  cut diff would hide what the user approves. `install.py`'s reads are bounded the same way.
 - The setup skill runs `install.py` inside a Claude Code session, so `claude_dir` takes that session's
   `CLAUDE_CONFIG_DIR`; the consent screen shows it. An install from before 0.5.0 under a custom directory gets no
   reviews of those sessions until the user reruns `install.py`. If an interactive session lets a repo set

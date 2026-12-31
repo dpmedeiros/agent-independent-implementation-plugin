@@ -13,6 +13,45 @@ unreadable (K10), so a hand-written index can't make the loop read or write outs
 (K10), so `improve apply <id> --undo` refuses before it writes, on every git version. From 0.14.7 that refusal, and
 every other `apply` or `--undo` refusal for a folder that can't be read, also names the backup when the item has one.
 
+**Fixed in 0.14.8.** `common.HARDENING` sets `core.fsmonitor=` and not `core.fsmonitor=false`: git 2.32 to 2.35 read
+`false` as a program's name and ran a `false` found on `PATH`, which a repository's own file could be when an entry was
+empty or relative. A git without the fix for CVE-2024-32465 ran a partial-clone checkout's
+`remote.<name>.uploadpack` program when it fetched a missing object, and `GIT_NO_LAZY_FETCH` alone doesn't stop that
+before git 2.44. `GIT_ALLOW_PROTOCOL=none` didn't stop a repository from running a program either, since `none` is an
+ordinary transport name that `remote.<name>.vcs`, an alias, `help.autocorrect` or a `git-remote-none` file on an empty or
+relative `PATH` entry can stand for. Every bounded read of a checkout (`common.BOUNDED_ENVIRONMENT`) and a review's two
+clone fetches (`--upload-pack=GIT_ALLOW_PROTOCOL=<common.NO_TRANSPORT> GIT_NO_LAZY_FETCH=1 git-upload-pack`) now set
+`GIT_ALLOW_PROTOCOL` to `common.NO_TRANSPORT`, 4096 slashes. Exec fails on a name that long with ENAMETOOLONG before git
+looks for an alias or an autocorrection. A single slash is not enough: it fires through `help.autocorrect`. The value
+relies on the system's path limit (PATH_MAX is 4096 on Linux and 1024 on macOS); macOS is untested. `improve show` diffed
+in the configured checkout without the bounded environment, so a partial clone fetched with its configured upload-pack
+program on any git. It now reads the diff with `common.checkout_git`: a diff that needs a missing object, or that passes
+the limits of a bounded read, prints `the change can't be read: <reason>`.
+
+## Follow-ups from 0.14.7 and 0.14.8
+
+Recorded on 2026-12-31 and not started. None has a design or a place in the release order. The maintainer decides which
+to take, and when.
+
+1. **Open defect: `improve ship` can run an agent-edited script.** It runs the filter programs and merge drivers that
+   your own git configuration names (`filter.<name>.clean`, `merge.<name>.driver` and the like, selected by
+   `.gitattributes`). When such a command is a script inside the repository, an agent's branch can edit it, and ship
+   runs it outside the sandbox. A configured clean filter running during ship was reproduced; the edited script was
+   not.
+2. **Unverified: a bundle URL may bypass the blocked transport.** A reviewer believes, from git's source, that a
+   promisor URL naming a local bundle file doesn't check `GIT_ALLOW_PROTOCOL`, so a git without `GIT_NO_LAZY_FETCH`
+   would read it and then run automatic gc with the repository's configuration. Try it first. If it runs a program,
+   `-c gc.auto=0 -c maintenance.auto=false` in `common.HARDENING` may close it.
+3. **macOS is untested** for `common.NO_TRANSPORT`, which relies on PATH_MAX.
+4. **Test gaps.** Nothing runs the old-git cases unless `LOOP_TEST_OLD_GIT` is set, and with a binary not named `git`
+   they can pass without testing it. No test takes `improve show` past a read limit. No test reaches the mid-write
+   refusal of `apply` for a folder that can't be read.
+5. **Refusals of `apply` and `--undo` that predate 0.14.7.** A read error while the backup is made, or a permission
+   error under a directory git ignores, can end in a traceback. A write that stops at a link, a file or an OS error
+   doesn't name the backup.
+6. **`GIT_SSH_COMMAND=false`** in `common.no_push_environment` is a bare program name, found on `PATH`. The agent and
+   ship's tests get it inside a sandbox.
+
 ## Releases
 
 Build them in this order. "Main design" is [the redesign](improvement-loop-redesign.md).
