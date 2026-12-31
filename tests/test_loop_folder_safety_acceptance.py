@@ -97,16 +97,19 @@ class HostileRepositoryTests(folder_tests.FolderTestCase):
         self.assertExit(self.on_terminal("apply", "1", "--undo"), 0)
 
         # Then
-        loose = set()
+        loose, seen = set(), set()
         for call in read_json_lines(log):
             argv = call["argv"]
             place = argv[argv.index("-C") + 1] if "-C" in argv else call["cwd"]
             if Path(place) in (folder, added):
+                seen.add((Path(place), *(word for word in ("ls-files", "check-ignore") if word in argv)))
                 self.assertIn("core.hooksPath=/dev/null", argv)
                 self.assertIn("core.fsmonitor=false", argv)
                 if {name: call["env"].get(name) for name in BOUNDED} != BOUNDED:
                     words = argv[argv.index("-C") + 2:] if "-C" in argv else argv
                     loose.add(" ".join(word for word in words if "=" not in word and word != "-c"))
+        self.assertLessEqual({(folder, "ls-files"), (folder, "check-ignore"), (added, "ls-files")}, seen,
+                             "the log has no git call in the folder")
         self.assertEqual(loose, set())
 
 
@@ -185,6 +188,47 @@ class LargeFixTests(folder_tests.FolderTestCase):
             with self.subTest(load=load):
                 self.assertLoadStaysSmall(300)
                 self.assertIn((self.item(1)["state"], self.item(1)["reason"]), (UNSAFE, ("blocked", "too-large")))
+
+
+class LimitedFixByHandTests(folder_tests.FolderTestCase):
+    """K16: a blocked fix made by hand closes, whichever limit blocked it, when what it changes can be read."""
+
+    def assertClosesByHand(self, changes, *reasons):
+        """The item is blocked for one of the reasons, also by the next load, until the folder has the changes."""
+        for _ in range(2):
+            self.status()
+            self.assertIn((self.item(1)["state"], self.item(1)["reason"]), [("blocked", reason) for reason in reasons])
+        folders.write_folder(self.repo, changes)
+        self.status()
+        self.assertState(1, *APPLIED)
+
+    def test_given_a_fix_past_a_limit_of_the_whole_folder_when_made_by_hand_then_it_closes(self):
+        size = sum(len(data) for _, data in folders.as_entries(BASE_FILES).values())
+        cases = {"1,000 files": {f"many/{number}.txt": "" for number in range(1000 - len(BASE_FILES))},
+                 "16 MiB": {**{f"large/{number}.txt": b"z" * folders.MIB for number in range(15)},
+                            "large/rest.txt": b"z" * (folders.MIB - size)}}
+        for label, more in cases.items():
+            with self.subTest(at=label):
+                # Given a folder at the limit, and a fix that adds one small file.
+                self.setUp()
+                folders.write_folder(self.repo, more)
+                self.take_snapshot({**BASE_FILES, **more})
+                self.prepare({"one-more.md": "New.\n"})
+
+                # When / Then
+                self.assertClosesByHand({"one-more.md": "New.\n"}, UNSAFE[1])
+
+    def test_given_a_fix_whose_check_ran_out_of_time_when_made_by_hand_then_it_closes(self):
+        # Given
+        self.prepare(NOTES_FIX)
+        install_stub_git(self.sandbox.bin, self.sandbox.root, {"words": ["log"], "sleep": 5})
+        checked = run(patched_command({"loop.checks.COMMAND_SECONDS": 2}, IMPROVE), self.sandbox.env(),
+                      cwd=self.sandbox.root)
+        self.assertExit(checked, 0)
+        self.sandbox.install_tools(("git",))
+
+        # When / Then
+        self.assertClosesByHand(NOTES_FIX, "too-large")
 
 
 class UncheckedFixTests(apply_tests.ApplyTestCase):

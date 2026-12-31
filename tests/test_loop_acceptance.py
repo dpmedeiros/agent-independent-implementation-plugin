@@ -2344,6 +2344,30 @@ class InstallDiscoveryTests(InstallTestCase):
         self.assertFalse(self.sandbox.state.exists())
         self.assertFalse(self.shim.exists())
 
+    def test_given_a_checkout_git_cannot_read_when_searched_then_it_is_skipped_and_only_naming_it_is_refused(self):
+        # Given a worktree whose repository is gone, and a checkout whose configuration doesn't parse.
+        search, marketplace, widget = self.build_search_directory()
+        worktree, damaged = search / "a-worktree", search / "damaged"
+        worktree.mkdir()
+        (worktree / ".git").write_text(f"gitdir: {self.sandbox.root / 'gone' / '.git'}\n", encoding="utf-8")
+        shutil.copytree(widget, damaged)
+        (damaged / ".git" / "config").write_text("[remote\n", encoding="utf-8")
+
+        # When / Then
+        with self.subTest("discover"):
+            self.assertDiscovered(self.run_command(INSTALL, ["--discover", "--search", str(search)]), marketplace,
+                                  [widget])
+        for path in (worktree, damaged):
+            with self.subTest(named=path.name):
+                named = self.run_command(INSTALL, ["--repos", str(path), "--marketplace", str(marketplace), "--yes"])
+                self.assertEqual(named.returncode, 1, named.stdout + named.stderr)
+                self.assertIn(str(path), named.stderr)
+                self.assertFalse((self.sandbox.state / "config.toml").exists())
+        with self.subTest("install what is found"):
+            self.assertSucceeded(self.run_command(INSTALL, ["--search", str(search), "--yes"]))
+            config = tomllib.loads((self.sandbox.state / "config.toml").read_text(encoding="utf-8"))
+            self.assertEqual(config["repos"], [str(widget)])
+
     def test_given_no_search_flag_when_discovering_then_the_current_directory_is_searched(self):
         # Given
         search, marketplace, widget = self.build_search_directory()
