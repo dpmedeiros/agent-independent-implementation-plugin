@@ -107,7 +107,7 @@ REAL_BWRAP = shutil.which("bwrap")
 real_bwrap = skip_unless_bwrap_works(REAL_BWRAP)
 
 
-DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_MODEL = "opus"
 
 
 def without_option(arguments, flag):

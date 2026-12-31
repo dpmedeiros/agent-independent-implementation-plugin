@@ -716,6 +716,8 @@ ship = "prepare"
 hold = ["Mon-Fri 09:00-18:00 America/Los_Angeles"]
 ```
 
+- *Update (2026-12-31, 0.14.15): with no `model`, the review model is the Claude Code alias `opus`, which follows the
+  model Claude Code currently calls Opus. The `claude-opus-5-5` above is a hand-set pin, as it always could be.*
 - `findings_days`, from Release 4.3's part D, is optional: the findings window in days (K18).
 - `repos` and `marketplace` keep 0.2.81's shape, so a rollback reads them ([13](#13-migration-and-rollback)). A
   path in `repos` with no `[repo."<path>"]` table gets `key` = its directory name and `ship = "prepare"`.

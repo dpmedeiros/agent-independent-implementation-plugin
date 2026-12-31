@@ -14,6 +14,9 @@ or route past what Claude Code refused, unless the refusal or the user named it,
 hook or setting to let a refused call through, unless nothing was written to block it. A review records what was refused
 in `evidence`, and a fix run gives the rules to each change and reviewer subagent. The loop's code doesn't check them.
 
+**Fixed in 0.14.15.** The review model defaults to the Claude Code alias `opus` in place of the pinned
+`claude-opus-5-5`, so it follows the model Claude Code currently calls Opus. A `model` in `config.toml` still wins.
+
 **Fixed in 0.14.6.** A path that git lists for a folder with a `.` or `..` part, or starting with `/`, makes the folder
 unreadable (K10), so a hand-written index can't make the loop read or write outside it.
 

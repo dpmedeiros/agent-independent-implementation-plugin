@@ -1101,7 +1101,7 @@ git -C <your checkout> log refs/remotes/origin/main..refs/improvement-loop/quara
 | Change or set the marketplace | Run the installer again with `--marketplace <path>`. You can also edit `marketplace` in `config.toml`. The loop works with none. |
 | List the repos | Run `improve repos`. |
 | Remove a repo | Run `improve repos remove <path>`. It deletes the loop's items, branches and records for the repo, and leaves the repo itself alone. If you delete its path from `repos` in `config.toml` instead, the repo's items stay on the list and nothing reviews or ships them. Cleanup deletes its findings with no change after the findings window, but never an item with a prepared change, whose quarantine ref it can't reach. |
-| Choose the review model | Add `model = "<model name>"` to `config.toml`. The default is `claude-opus-5-5`. The value goes to `claude --model`. |
+| Choose the review model | Add `model = "<model name>"` to `config.toml`. The default is the alias `opus`, which follows the model Claude Code currently calls Opus, so the model and its cost can change when Claude Code is updated. A `model` in `config.toml` pins one. The value goes to `claude --model`. |
 | Keep findings longer or shorter | Add `findings_days = <days>` to `config.toml`, a whole number from 7 to 365. The default is 14. See [What the loop deletes](#what-the-loop-deletes). |
 | Delete an item and all record of it | Run `improve clear <id>`, or `improve clear --all` for every item the loop may delete. |
 | Move the state directory | Set `XDG_STATE_HOME`, then install again, and turn the timer on again, since its service records the variable. A loop installed under the old location stays there, and the hook looks only at the new one. Your items stay in the old directory too. |
@@ -1113,7 +1113,7 @@ git -C <your checkout> log refs/remotes/origin/main..refs/improvement-loop/quara
 The hook and `improve` read `config.toml` each time they run. A review reads it again after it takes the run lock, so an edit reaches the next review. Keep it valid TOML. It looks like this:
 
 ```toml
-model = "claude-opus-5-5"
+model = "claude-opus-5-5"            # optional pin; with no model, the loop uses the alias opus
 installed_at = "2026-12-23T18:00:00+00:00"
 repos = ["/home/you/src/agent-foo-plugin", "/home/you/src/agent-bar-plugin"]
 marketplace = "/home/you/src/agent-plugin-marketplace"
