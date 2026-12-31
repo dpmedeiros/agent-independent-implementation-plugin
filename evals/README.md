@@ -61,6 +61,8 @@ and the [successful lookup after an upgrade](../.agents/evals/engineering-roles/
 Follow the portable replay procedure below in fresh sessions after freezing the guidance. Check how the agent explains
 the difference between clients and restores an inherited model. The [offline tests](../tests/test_engineering_role_setup.py)
 check the command and the files it writes in isolated profiles.
+When changing which model the coordinator gives test writers or reviewers, replay the [handoff models case](../.agents/evals/engineering-roles/handoff-models.yaml) with the portable replay procedure.
+When changing a role's model or effort in `agents/`, or the test writer model in the guidance, run the matching cases in `../.agents/evals/role-comparison/` at the old and new settings and compare pass rates, tokens and turns.
 
 ## Evaluate skill authoring and post-mortems
 

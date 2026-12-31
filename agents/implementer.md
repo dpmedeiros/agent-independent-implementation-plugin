@@ -1,8 +1,8 @@
 ---
 name: implementer
 description: Make authorized production changes assigned by the coordinator.
-model: claude-sonnet-5-5
-effort: high
+model: sonnet
+effort: medium
 tools: Read, Edit, Write, Bash, Grep, Glob
 ---
 
