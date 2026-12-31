@@ -126,15 +126,15 @@ The drafts record the smaller settled answers under their O numbers.
 
 ## Open decisions for the maintainer
 
-Get these answered before the third design reviews.
+None are open. The maintainer answered these on 2026-12-31, in the third session:
 
-| Question | Recommendation |
-| --- | --- |
-| Q5-9: a `gh` login that may merge but can't read checks: leave the pull request open, or merge as today? | Leave it open and say why (drafted): O63 refuses a merge while checks may be failing |
-| A third paid gate run for Release 5? The authoring guide wants a third kind of case, and O67 allows two runs | Yes, on Haiku, within the $10 for later releases |
-| Q6.8: a login that can't read the marketplace's rules: (a) leave the pin pending with a line, (b) the same, but `improve ship` asks first, or (c) pin as today, which could break D11 once? | (b): it keeps today's behavior reachable, and a person decides |
-| R7-Q5: where `claude` can no longer run, is dismissal the only way out for a fix that an instruction parked, or may `answer` withdraw it? | Keep dismissal (drafted) |
-| Release 6's launcher rewrite does nothing yet, since the launcher's text has never changed. Build it now, or in the first release that changes the text? | Later: until then it is code without a use. O87 stays the rule |
+| Number | Question | Answer |
+| --- | --- | --- |
+| O95 (Q5-9) | A `gh` login that may merge but can't read checks, with `improve ship` | Merge as today, and say the checks couldn't be read |
+| O96 | A third paid gate run for Release 5 | Yes, on Haiku, within the $10 |
+| O97 (Q6.8) | A login that can't read the marketplace's protection rules | `improve ship` says so and asks before it pushes the pin; the timer never pushes it |
+| O98 | When to build the launcher's silent rewrite | In the first release that changes the launcher's text; O87 stays the rule |
+| O99 (R7-Q5) | A parked fix where `claude` can't run | `improve dismiss` stays the only way out |
 
 `R7-Q4` in the Release 7 draft opens only if its check V7-2 shows that each discussion adds a folder to
 `~/.claude.json`.

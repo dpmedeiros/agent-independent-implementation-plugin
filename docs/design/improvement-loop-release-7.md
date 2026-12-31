@@ -20,7 +20,9 @@ discussions aren't counted (U7).
 The maintainer decided on 2026-12-31: **O70.** Only `improve fix <id>` starts a revision, after its consent text in a
 terminal (was R7-Q1; O42, O46). **O71.** `improve answer <id> <instruction>` is refused in an agent session until
 Release 8's Discuss button (was R7-Q2). **O72.** The [evals](#evals) run on Haiku, once each, stopping at the first
-failure, within one $10 cap for Releases 5 to 8 together (was R7-Q3).
+failure, within one $10 cap for Releases 5 to 8 together (was R7-Q3). **O99.** Where `claude` can no longer run, a fix
+that an instruction parked leaves only by `improve dismiss`, as drafted: `improve answer` withdraws no instruction (was
+R7-Q5).
 
 From Release 5: no stored approval (O63); `ship <id>` at the shown head is the OK, and `change.gate` and `change.tried`
 are keyed by head; only `review.attach` sets `change.made`, the commit a fix run attached, and the unattended step
@@ -402,14 +404,12 @@ The suite above checks code, not agents. These desk replays (the `.agents/evals/
 
 ## Risks
 
-An instruction parks a ready fix until a paid revision or a dismissal (O70); `answer` exits 3 while a review runs; a
-partly applied folder fix takes no instruction until `improve apply <id> --undo`. A Claude Code version that takes L7's
-flags but ignores one isn't noticed, as for reviews: V7-1 and V7-2 hold for the version they ran on. **Not covered:**
-the mod's Discuss button (Release 8); answers from agent sessions (O71); the loop's own questions (Release 6);
-withdrawing an instruction; recording a discussion's cost.
+An instruction parks a ready fix until a paid revision or a dismissal (O70), and only a dismissal where `claude` can no
+longer run (O99); `answer` exits 3 while a review runs; a partly applied folder fix takes no instruction until `improve
+apply <id> --undo`. A Claude Code version that takes L7's flags but ignores one isn't noticed, as for reviews: V7-1 and
+V7-2 hold for the version they ran on. **Not covered:** the mod's Discuss button (Release 8); answers from agent
+sessions (O71); the loop's own questions (Release 6); withdrawing an instruction (O99); recording a discussion's cost.
 
-**Questions.** **R7-Q5** (B12): an instruction parks a fix that `improve ship` could ship without Claude Code, so where
-`claude` can no longer run, `improve dismiss` is the only way out. Keep that (recommended: the user asked for
-the change, and L2's line says what it needs), or let `improve answer` withdraw an instruction? **R7-Q4** opens only if
-V7-2 shows that accepting the trust question adds each folder to `~/.claude.json`: a new folder per discussion
-(recommended; the guide says so) or `<state>/discussions/<id>/` reused, which needs a per-item claim this design cut.
+**Question.** **R7-Q4** opens only if V7-2 shows that accepting the trust question adds each folder to
+`~/.claude.json`: a new folder per discussion (recommended; the guide says so) or `<state>/discussions/<id>/` reused,
+which needs a per-item claim this design cut.
