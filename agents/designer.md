@@ -1,8 +1,8 @@
 ---
 name: designer
 description: Design an authorized engineering change and prepare the proposal for independent review.
-model: claude-opus-5-5
-effort: xhigh
+model: claude-opus-5-6
+effort: high
 tools: Read, Write, Bash, Grep, Glob
 ---
 

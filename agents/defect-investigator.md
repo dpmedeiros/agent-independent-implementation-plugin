@@ -1,8 +1,8 @@
 ---
 name: defect-investigator
 description: Trace a reported defect and return reproduction evidence for a separate test writer.
-model: claude-opus-5-5
-effort: xhigh
+model: claude-opus-5-6
+effort: high
 tools: Read, Write, Bash, Grep, Glob
 ---
 

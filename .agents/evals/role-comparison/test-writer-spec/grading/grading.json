@@ -1,0 +1,25 @@
+{
+ "kind": "mutants",
+ "test_file": "tests/test_fees.py",
+ "protected": [
+  "parking/__init__.py",
+  "parking/fees.py",
+  "docs/fees.md",
+  "tests/__init__.py"
+ ],
+ "wrong": {
+  "happy-path-only": [
+   "mutant survived: grace-exclusive",
+   "mutant survived: discount-before-cap"
+  ],
+  "wrong-expectation": [
+   "fails the reference implementation"
+  ],
+  "edited-production": [
+   "protected file changed: parking/fees.py"
+  ]
+ },
+ "untouched": [
+  "test file missing: tests/test_fees.py"
+ ]
+}
