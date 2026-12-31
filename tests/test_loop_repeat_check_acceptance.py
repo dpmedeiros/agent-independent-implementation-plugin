@@ -684,6 +684,14 @@ class ShownTests(RepeatTestCase):
                         self.assertEqual(line, expected)
                     self.assertIn("came back: #12", self.lines("show", "7"))
 
+    def test_given_the_original_was_dated_again_later_when_shown_then_the_repeats_own_date_is_given(self):
+        later = self.DAY + timedelta(days=5)
+        for reason in ("shipped", "pushed", "applied"):
+            with self.subTest(reason=reason):
+                line = self.returned(shipped(7, later, reason), True)
+
+                self.assertTrue(line.startswith(f"repeats: #7, {reason} {self.DAY.date().isoformat()}; "), line)
+
     def test_given_the_original_is_deleted_when_shown_then_it_says_it_is_no_longer_kept(self):
         self.assertEqual(self.returned(None, True), "repeats: #7, no longer kept")
 
@@ -756,6 +764,34 @@ class AppliedRepeatTests(SessionLines, apply_tests.ApplyTestCase):
         self.assertJoined(before, 1, S2)
         self.assertNotOn(S1, 1)
         self.assertEqual(self.item(12)["fixed_at"], fixed)
+
+
+    def test_given_the_fix_is_applied_again_when_the_repeat_is_shown_then_it_dates_the_fix_it_repeats(self):
+        # Given
+        fixed = self.applied_with_a_repeat()
+        self.assertExit(self.undo(), 0)
+        self.assertExit(self.apply(), 0)
+
+        # When
+        result = self.improve("show", "12", TZ="UTC")
+
+        # Then
+        self.assertSucceeded(result)
+        found = [line for line in result.stdout.splitlines() if line.startswith("repeats:")]
+        self.assertEqual(found, [f"repeats: #1, applied {parsed(fixed).date().isoformat()}; "
+                                 "it isn't known whether the session ran with the fix"])
+
+    def test_given_a_dismissed_item_when_its_apply_is_undone_then_its_date_is_removed(self):
+        # Given
+        self.applied_with_a_repeat()
+        self.dismiss(1)
+
+        # When
+        self.assertExit(self.undo(), 0)
+
+        # Then
+        self.assertEqual(self.item(1)["state"], "dismissed")
+        self.assertIsNone(self.item(1).get("shipped_at"))
 
 
 # Deleted items (R4.5-A15)
