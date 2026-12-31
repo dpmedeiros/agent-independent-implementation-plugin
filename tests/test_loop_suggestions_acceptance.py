@@ -256,6 +256,18 @@ class SuggestionTests(SuggestionTestCase):
         self.assertIn(REASON, issues.records[1])
         self.assertIn("1.1", issues.records[1])
 
+    def test_given_a_new_entry_without_its_change_when_dropped_then_the_log_counts_it(self):
+        """K34: the log counts every drop."""
+        entry = {"source": ONE, "needed": "yes"}
+        for label, use in (("a new item", lambda: self.suggest(entry, suggestion(TWO))),
+                           ("a repeat", lambda: self.see_again(S2, entry, suggestion(TWO))),
+                           ("a fix note", lambda: self.fix_it(suggestions=[entry, suggestion(TWO)]))):
+            with self.subTest(label):
+                log = len(self.worker_log())
+                use()
+                self.assertEqual(self.suggested(), {1: (TWO, "yes")})
+                self.assertRegex(self.worker_log()[log:], r"\b1 suggestion\b")
+
     def test_given_a_repeat_that_replaces_no_diagnosis_when_reviewed_then_the_suggestions_stay(self):
         # Given
         self.suggest(suggestion(ONE))
