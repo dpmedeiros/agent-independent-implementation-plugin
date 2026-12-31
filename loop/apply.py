@@ -86,6 +86,16 @@ def require_check(item: dict) -> None:
         raise Stop(f"#{number} {UNSAFE_TEXT}", EXIT_USAGE)
 
 
+def explain_unchecked(repo: loop_config.Repo) -> None:
+    """Raise Stop with K10's reason when a folder that holds .git can't be read, as that is why a fix may have no check:
+    one that couldn't run stores none (K33)."""
+    if folders.has_git(repo.path):
+        try:
+            folders.listed_paths(repo.path)
+        except folders.Unreadable as problem:
+            raise Stop(f"the folder can't be read: {problem}") from None
+
+
 def load_target(repo: loop_config.Repo, item: dict) -> Target:
     """Read the fix from the store. Raises Stop when the store or the commit is gone, when git can't read it, or when it
     passes a limit."""
@@ -500,6 +510,8 @@ def run(state: Path, number: int, undo: bool) -> int:
     repo = next((each for each in repos if item is not None and each.key == item.get("repo")), None)
     check_item(item, repo, number, undo)
     if not undo:
+        if loop_state.current_check(item) is None:
+            explain_unchecked(repo)
         require_check(item)
     target = load_target(repo, item)
     if undo and not backup_exists(state, item):

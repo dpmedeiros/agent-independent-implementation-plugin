@@ -17,8 +17,8 @@ import git_fixtures as fixtures  # noqa: E402
 import test_loop_apply_acceptance as apply_tests  # noqa: E402
 from test_loop_apply_acceptance import APPLIED  # noqa: E402
 import test_loop_folders_acceptance as folder_tests  # noqa: E402
-from test_loop_folders_acceptance import READY  # noqa: E402
-from test_loop_items_acceptance import S1, S2  # noqa: E402
+from test_loop_folders_acceptance import READY, UNSAFE  # noqa: E402
+from test_loop_items_acceptance import S1, S2, loop_branch  # noqa: E402
 
 UNREADABLE = "the folder can't be read"
 STARTS = {"notes.md": "Notes.\n"}
@@ -205,6 +205,95 @@ class MissingIgnoreReaderTests(folder_tests.FolderTestCase):
         stored.write_bytes(content)
         self.assertExit(self.on_terminal("repos", "add", folder), 0)
         self.assertIn(str(folder), self.config()["repos"])
+
+    def sparse_partial_clone(self):
+        """A sparse partial clone with no remote named `origin`, which never fetched `vendor/.gitignore`. Return it and
+        that object's name."""
+        source = self.without_origin("source", {"vendor/.gitignore": "*.log\n", "vendor/lib.md": "Lib.\n",
+                                                "docs/a.md": "A\n", "notes.md": "Notes.\n"}, "upstream")
+        self.git(source, "config", "uploadpack.allowFilter", "true")
+        self.git(source, "config", "uploadpack.allowAnySHA1InWant", "true")
+        folder = self.sandbox.root / "work" / "tools"
+        self.git(source, "clone", "-q", "-o", "upstream", "--filter=blob:none", "--no-checkout", source.as_uri(),
+                 str(folder))
+        self.git(folder, "sparse-checkout", "init", "--cone")
+        self.git(folder, "sparse-checkout", "set", "docs")
+        self.git(folder, "checkout", "-q", "main")
+        sha = self.git(folder, "rev-parse", ":vendor/.gitignore")
+        self.assertEqual(self.git(folder, "remote"), "upstream")
+        self.assertFalse((folder / "vendor").exists())
+        self.assertIn(f"?{sha}", self.git(folder, "rev-list", "--objects", "--all", "--missing=print").split())
+        return folder, sha
+
+    def test_given_a_sparse_partial_clone_when_added_then_the_refusal_names_the_file_and_nothing_is_fetched(self):
+        for label, untracked in (("nothing untracked", {}),
+                                 ("an untracked file under it", {"vendor/app.log": "IGNOREDMARKER\n"})):
+            with self.subTest(label):
+                # Given
+                self.setUp()
+                self.configure()
+                folder, sha = self.sparse_partial_clone()
+                folders.write_folder(folder, untracked)
+                before = folders.entries_of(folder, git=True)
+
+                # When
+                result = self.on_terminal("repos", "add", folder)
+
+                # Then
+                self.assertExit(result, 2)
+                output = " ".join((result.stdout + result.stderr).split())
+                self.assertIn(f"{folder} can't be read: ", output)
+                self.assertEqual(folders.entries_of(folder, git=True), before)
+                self.assertNotIn(str(folder), self.config()["repos"])
+                self.assertIn("vendor/.gitignore", output)
+
+                # And once the user has fetched the object, which the remote can still serve, the folder is added.
+                self.git(folder, "cat-file", "blob", sha)
+                self.assertExit(self.on_terminal("repos", "add", folder), 0)
+                self.assertIn(str(folder), self.config()["repos"])
+
+
+class MissingIgnoreSafePathTests(folder_tests.FolderTestCase):
+    """The safe-path test (K33), at a fix run's import and at a due check, which read the ignore rules through K10."""
+
+    STARTS = {"notes.md": "Notes.\n"}
+    FIX = {"new.log": "Past the rules.\n", "notes.md": "Better.\n"}
+
+    def stored_check(self):
+        return self.item(1)["change"]["check"]
+
+    def test_given_the_object_goes_before_a_fix_is_checked_then_no_result_is_stored_until_it_is_back(self):
+        for label in ("at a fix run's import", "at a due check"):
+            with self.subTest(label):
+                # Given a folder whose rules, only in its index, ignore a path that the fix writes.
+                self.setUp()
+                folder = self.without_origin("tools", {".gitignore": "*.log\n", **self.STARTS})
+                stored = loose_object(self, folder, ".gitignore")
+                content = stored.read_bytes()
+                take_off_disk(self, folder, ".gitignore")
+                self.configure(folder)
+
+                # When the object goes after the folder's snapshot was taken.
+                if label == "at a due check":
+                    self.prepare(self.FIX, 1, "tools", self.STARTS)
+                    stored.unlink()
+                    self.listed()
+                else:
+                    self.seed("tools")
+                    running, release = self.start_gated_fix(1, loop_branch("tools"), self.FIX)
+                    stored.unlink()
+                    release()
+                    self.finish_fix(1, running)
+
+                # Then neither that check nor the next listing's stores a result.
+                self.assertIsNone(self.stored_check())
+                self.listed()
+                self.assertIsNone(self.stored_check())
+
+                # And with the object back, the retried check blocks the fix.
+                stored.write_bytes(content)
+                self.listed()
+                self.assertEqual((self.item(1)["state"], self.item(1)["reason"]), UNSAFE)
 
 
 if __name__ == "__main__":

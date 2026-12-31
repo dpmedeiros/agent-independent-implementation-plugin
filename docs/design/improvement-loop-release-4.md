@@ -828,7 +828,8 @@ the user never asks to fix.
   `100755`, or a file K10 would skip or leave out for any reason, credentials included, and the fix's whole tree is
   within K10's limits, no folder holds one name twice, compared byte for byte, and no path puts a file where its base
   has a folder, or a folder where its base has a file. In a folder that holds `.git`, a path the fix changes also gives
-  `unsafe-file` when `git check-ignore`, run in the folder with `common.HARDENING`, reports it ignored. A tracked file
+  `unsafe-file` when `git check-ignore`, run in the folder with `common.HARDENING`, reports it ignored; K10's check of
+  the ignore files git takes from the index runs first, and when it refuses, no result is stored. A tracked file
   isn't reported, so a fix may edit one that git also ignores. In every folder, any change to a file named `.gitignore`,
   in any letter case and at any depth, gives `unsafe-file` too, also while the folder holds no `.git`, since the user
   may run `git init` later: K10 reads a folder that holds `.git` by those rules, so writing one would change which files
