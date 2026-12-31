@@ -3,6 +3,7 @@ start as the case describes and touch nothing else in the Claude directory. No t
 
 import contextlib
 import copy
+from datetime import date, datetime, timedelta, timezone
 import io
 import json
 import os
@@ -429,6 +430,24 @@ class RepeatAmongManyTests(WorldCase):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(runner.main(["check", str(world.root), "--stub"]), 0, output.getvalue())
         self.assertFalse((world.kept / "start.json").exists())
+
+    def test_given_the_issues_when_used_a_week_after_the_build_then_none_is_past_the_findings_window(self):
+        """The loop deletes findings and dismissed issues last seen more than 14 UTC dates ago (K18)."""
+        for hour, minute in ((0, 0), (12, 0), (23, 59)):
+            with self.subTest(built_at=f"{hour:02d}:{minute:02d}"):
+                built = datetime(2026, 12, 20, hour, minute, tzinfo=timezone.utc)
+                items = builder.issues.starting_issues("demo", "a" * 40, built)["items"]
+                used = (built + timedelta(days=7)).date()
+                self.assertLess(max((used - date.fromisoformat(entry["last_seen"])).days for entry in items.values()),
+                                14)
+                self.assertEqual({entry["last_seen"] == entry["updated"][:10] == entry["sessions"][-1]["date"]
+                                  for entry in items.values()}, {True})
+                self.assertEqual(len({entry["updated"] for entry in items.values()}), 400)
+                self.assertEqual({entry["state"] for entry in items.values()}, {"open", "dismissed"})
+                newest_first = sorted((entry for entry in items.values() if entry["state"] == "open"),
+                                      key=lambda entry: entry["updated"], reverse=True)
+                places = [place for place, entry in enumerate(newest_first) if entry["id"] in (1, 2)]
+                self.assertTrue(all(100 < place < 250 for place in places), places)
 
     def test_given_the_sessions_incomplete_skill_when_the_script_runs_then_it_ends_as_the_session_shows(self):
         repo = Path(shutil.copytree(CASE / "check-repo", self.root / "check-repo"))

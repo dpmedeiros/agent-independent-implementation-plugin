@@ -233,7 +233,7 @@ def listed_rows(output):
 
 
 def status_document(items=(), **warnings):
-    """A status.json as the design documents it, for commands that only read it."""
+    """A status.json for commands that only read it, as written before Release 4.3 added `expired` (K18)."""
     return {
         "schema": 1, "generation": 4, "paused": False, "running": None, "items": list(items), "upgrades": [],
         "finished": [], "warnings": {"unreadable_sessions": 0, "failed_runs": 0, "skipped_repos": 0, "messages": [],
@@ -2656,7 +2656,8 @@ class ImproveItemListingTests(ItemCommandTestCase):
         self.assertSucceeded(result)
         document = json.loads(result.stdout)
         self.assertEqual(document, self.status())
-        self.assertEqual(set(document), set(status_document()))
+        self.assertEqual(set(document), {*status_document(), "expired"})
+        self.assertEqual(document["expired"], 0)
         self.assertEqual((document["schema"], document["paused"], document["running"], document["upgrades"]),
                          (1, False, None, []))
         self.assertEqual(document["warnings"], {"unreadable_sessions": 0, "failed_runs": 1, "skipped_repos": 0,

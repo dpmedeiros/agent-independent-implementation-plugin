@@ -2,11 +2,19 @@
 
 #1 is the problem the session shows, and #2 another problem that shares `scripts/check.sh` with it. The other 398 are
 unrelated, so issues.txt is too large for a review to read whole.
+
+The loop's cleanup deletes a finding or a dismissed issue once its `last_seen` is more than 14 UTC dates old. A world
+may be used up to 7 days after its build, so every issue was last seen between 30 hours and 6 days before the build.
+That leaves a day to spare.
 """
 
 from datetime import datetime, timedelta
 
 COUNT = 400
+# How long before the build the issues were last seen, in minutes: the newest, the oldest and the middle.
+NEWEST = 30 * 60
+OLDEST = 6 * 24 * 60
+MIDDLE = (NEWEST + OLDEST) // 2
 SHARED_FILE = "scripts/check.sh"
 SKILL_FILE = "skills/prepare-release/SKILL.md"
 # Each skill the unrelated issues are about: its name, what it is given and what it writes.
@@ -84,7 +92,7 @@ def starting_issues(repo: str, base: str, now: datetime) -> dict:
 
 
 def issue(number: int, repo: str, updated: datetime, count: int, **fields) -> dict:
-    """Return an open finding that `count` sessions showed, the last one on the day of `updated`."""
+    """Return an open finding that `count` sessions showed, the last one on the day of `updated`, a time in UTC."""
     sessions = [{"id": f"{number:08x}-{part:04d}-4000-8000-{number:012d}", "project": repo,
                  "date": (updated - timedelta(days=count - part)).date().isoformat()} for part in range(1, count + 1)]
     return {
@@ -92,13 +100,13 @@ def issue(number: int, repo: str, updated: datetime, count: int, **fields) -> di
         "repo": repo, "source": None, "count": count, "summary": "", "sessions": sessions, "question": None,
         "change": None, "approval": None, "pr": None, "delivery": None, "replies": [], "files": [], "brief": None,
         "last_fix": None, "created": (updated - timedelta(days=count)).isoformat(), "updated": updated.isoformat(),
-        **fields,
+        "last_seen": updated.date().isoformat(), **fields,
     }
 
 
 def shared_file_issue(number: int, repo: str, base: str, now: datetime) -> dict:
     """Return #1 or #2, last updated in the middle of the others, so neither is near an end of issues.txt."""
-    updated = now - timedelta(days=15, hours=number)
+    updated = now - timedelta(minutes=MIDDLE, seconds=number)
     found = issue(number, repo, updated, 1, files=[f"{repo}:{SHARED_FILE}"])
     plan = {"lines": [12, 19], "ruled_out": None, "session": found["sessions"][0]["id"], "base": base,
             "at": updated.isoformat()}
@@ -119,7 +127,7 @@ def unrelated(number: int, repo: str, now: datetime) -> dict:
     name, given, output = SKILLS[index % len(SKILLS)]
     folder, cause = CAUSES[index // len(SKILLS)]
     path = f"{folder}/{name}/SKILL.md" if folder == "skills" else f"{folder}/{name}.md"
-    updated = now - timedelta(hours=30 + index * 211 % 720, minutes=index % 60)
+    updated = now - timedelta(minutes=NEWEST + index * 2011 % (OLDEST - NEWEST))
     found = issue(number, repo, updated, 1 + index % 7 // 3, source=path,
                   summary=cause.format(name=name, given=given, output=output))
     if index % 5 == 0:
