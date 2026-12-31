@@ -9,6 +9,11 @@ maintainer had it merged that day. It isn't built. Before a build, update the de
 then needs the maintainer's yes and a version, and its paid runs a separate yes. Release 4.5 is built and its paid runs
 have passed. Release 4.3 is complete. Release 4.4 waits for a GitLab account.
 
+**Fixed in 0.14.14.** The loop's prompt forbids a brief, a suggestion or a change that proposes another tool, command
+or route past what Claude Code refused, unless the refusal or the user named it, and one that loosens a permission rule,
+hook or setting to let a refused call through, unless nothing was written to block it. A review records what was refused
+in `evidence`, and a fix run gives the rules to each change and reviewer subagent. The loop's code doesn't check them.
+
 **Fixed in 0.14.6.** A path that git lists for a folder with a `.` or `..` part, or starting with `/`, makes the folder
 unreadable (K10), so a hand-written index can't make the loop read or write outside it.
 
