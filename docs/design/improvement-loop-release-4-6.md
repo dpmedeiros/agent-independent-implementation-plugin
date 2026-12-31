@@ -1,10 +1,10 @@
 # Improvement loop: Release 4.6, diagnosing a project's setup
 
 **Status.** Asked for by the maintainer on 2026-12-31, and limited the same day to the review, which diagnoses and
-proposes. Four rounds of independent review each required changes; the fix for round 4's one finding isn't independently
-confirmed yet, and the design isn't approved. Not built. The first version's questions, numbered O53 to O58, are all
-withdrawn. The O53 under [Questions](#questions) is a new question that reuses the first of those numbers; the
-maintainer answered it on 2026-12-31. K numbers are in [the Release 4 design](improvement-loop-release-4.md).
+proposes. Review rounds 1 to 4 each required changes, and round 5 passed on 2026-12-31; the design awaits the
+maintainer's approval. Not built. The first version's questions, numbered O53 to O58, are all withdrawn. The O53 under
+[Questions](#questions) is a new question that reuses the first of those numbers; the maintainer answered it on
+2026-12-31. K numbers are in [the Release 4 design](improvement-loop-release-4.md).
 
 ## Why
 
