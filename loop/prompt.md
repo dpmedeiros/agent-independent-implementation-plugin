@@ -73,7 +73,7 @@ Never propose or write, in a brief, a suggestion or a change to any file, anothe
 
 ## 4. Change
 
-Write the lesson: the cause, the source file and the smallest change that addresses it, in a few sentences. In `fix` mode, take the cause and the source file from `item`, and the change from `item.brief`, or from what you found in section 2 when it is null, as you checked them there. Give each change subagent the brief's `ruled_out` and `verify` with the lesson. The lesson must not quote the transcript or name any private term.
+Write the lesson: the cause, the source file and the smallest change that addresses it, in a few sentences. When Claude Code refused something that bears on the problem, the lesson also says what it refused and any route the refusal or the user named. In `fix` mode, take the cause and the source file from `item`, and the change from `item.brief`, or from what you found in section 2 when it is null, as you checked them there. Give each change subagent the brief's `ruled_out` and `verify` with the lesson. The lesson must not quote the transcript or name any private term.
 
 You orchestrate the change; subagents edit and review. Never give a subagent the transcript or its path. Give each change subagent and each reviewer subagent, word for word, section 3's rules about refusals, and tell the reviewer that a change which breaks them is a blocking finding.
 

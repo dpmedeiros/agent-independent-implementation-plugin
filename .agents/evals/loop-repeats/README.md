@@ -10,16 +10,17 @@ Use E1 when the prompt's text on `issues`, `same_as`, `files` or `brief` changes
 
 The runs call a paid model, Claude Haiku 5.5. Only the maintainer authorizes them, for one release at a time:
 
-- **Decision O55** of Release 4.6 allows one more start of E1 and one more of C2, on the built prompt: E1 has three starts in all and C2 two, with no repeat, and `--repeat-authorized` doesn't allow one. If one fails, stop. It supersedes the E1 limit of O52 and the C2 limit of O31, and E2 stays under O52, which has no start left for it.
+- **Decision O94**, of 2026-12-31, allows one more start of E2, on Haiku, so E2 has two starts in all, counting O52's. E2 is needed because the prompt's text on `fix` mode changed. There is no repeat, and `--repeat-authorized` doesn't allow one. It supersedes the E2 limit of O52.
+- **Decision O55** of Release 4.6 allows one more start of E1 and one more of C2, on the built prompt: E1 has three starts in all and C2 two, with no repeat, and `--repeat-authorized` doesn't allow one. If one fails, stop. It supersedes the E1 limit of O52 and the C2 limit of O31.
 - **Decision O35** of Release 4.5 allows at most two starts: one of S1, and one of S2 only if S1 passes. There is no repeat, and `--repeat-authorized` doesn't allow one.
 - **Decision O47** allowed two starts: one of E1, and one of E2 only if E1 passes. E1's start was made and failed, so E2 wasn't started. It stays counted.
-- **Decision O52** allows one more start of E1 and, only if it passes, one start of E2, so E1 has two starts in all and E2 one. O55 supersedes it for E1. There is no other repeat, and `--repeat-authorized` doesn't allow one.
+- **Decision O52** allows one more start of E1 and, only if it passes, one start of E2, so E1 has two starts in all and E2 one. O55 supersedes it for E1, and O94 for E2. There is no other repeat, and `--repeat-authorized` doesn't allow one.
 - **Decision O31** allowed three starts for the rest of Release 4.3. Two were used, and the last is C2's. C2 has that one start. O55 supersedes it for C2. There is no repeat, and `--repeat-authorized` doesn't allow one.
 - **Release 4.1** allowed four starts, for runs 1 to 4. They were for its own prompt, so any real start of run 1, 2 or 3 needs a new OK from the maintainer, and then `--repeat-authorized`. The ledger still allows at most four in all.
 
 [real_starts.py](real_starts.py) enforces these limits with one ledger, `~/.local/state/loop-eval/real-starts.jsonl`. A real start is refused in a world that isn't directly in that folder, and when a line of the ledger can't be read. `run.py` checks this first, and `start_claude.py` checks it again as it records the start. A start that leaves no valid note counts, and so does one that records no cost. After a failed run, stop: the prompt must change, and more starts need a new OK.
 
-The run itself uses Haiku, but a fix run may start a subagent on Sonnet, because a role of the plugin can name its own model. The maintainer accepted that on 2026-12-30. The budget of 5 USD covers the whole start.
+The run itself uses Haiku, but a fix run may start a subagent on Sonnet, because a role of the plugin can name its own model. The maintainer accepted that on 2026-12-30. E2's reviewer subagent runs on the model its role names, Opus today, which the maintainer accepted on 2026-12-31. The budget of 5 USD covers the whole start.
 
 `improve review` and `improve fix` refuse to run inside a Claude Code session, to stop an agent from spending tokens by mistake. The scripts here start them without that session's variables, so an agent may use `start --real` only when the maintainer has authorized these runs.
 
