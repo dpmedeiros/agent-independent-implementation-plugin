@@ -1,8 +1,11 @@
 # Improvement loop: Release 4.6, diagnosing a project's setup
 
 **Status.** Asked for by the maintainer on 2026-12-31, and limited the same day to the review, which diagnoses and
-proposes. Review rounds 1 to 4 each required changes, and round 5 passed on 2026-12-31; the design awaits the
-maintainer's approval. Not built. The first version's questions, numbered O53 to O58, are all withdrawn. The O53 under
+proposes. Review rounds 1 to 4 each required changes, and round 5 passed on 2026-12-31; the maintainer had it merged
+that day. Not built. Before a build it needs an update and another review for two later changes: the refusal rules that
+pull request #113 adds to `loop/prompt.md` are wider than this design's ban, since they also cover fix runs, loosening a
+guard and routes the user names, and pull request #114 makes the `opus` alias the default review model in place of
+`claude-opus-5-5`. The first version's questions, numbered O53 to O58, are all withdrawn. The O53 under
 [Questions](#questions) is a new question that reuses the first of those numbers; the maintainer answered it on
 2026-12-31. K numbers are in [the Release 4 design](improvement-loop-release-4.md).
 

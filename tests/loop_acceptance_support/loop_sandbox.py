@@ -75,6 +75,13 @@ def install_git_call_logger(sandbox):
     return {"STUB_GIT_CALL_LOG": str(log)}, log
 
 
+def fsmonitor_settings(argv):
+    """The values a logged git call gives core.fsmonitor with -c, in order. Only an empty one is off on every git the
+    loop supports: before 2.36, `false` or any other word is the name of a program that git runs."""
+    given = [argv[index + 1] for index, word in enumerate(argv[:-1]) if word == "-c"]
+    return [setting.partition("=")[2] for setting in given if setting.lower().startswith("core.fsmonitor=")]
+
+
 def toml_string_list(values):
     return "[" + ", ".join(json.dumps(str(value)) for value in values) + "]"
 
@@ -123,8 +130,6 @@ class Sandbox:
             write_executable(target / name, wrappers[name])
         # The shim runs `cat`, which is not one of the checked tools, so every tool directory carries it.
         write_executable(target / "cat", f'#!/bin/sh\nexec {shlex.quote(REAL_CAT)} "$@"\n')
-        # A git before 2.36 reads `core.fsmonitor=false` as a program's name and runs it, so it needs a `false`.
-        write_executable(target / "false", "#!/bin/sh\nexit 1\n")
         # Whatever runs `ssh` by its name reaches the fake remotes too, never a real host.
         fake_ssh = shlex.quote(str(SUPPORT / "fake_ssh.py"))
         write_executable(target / "ssh", f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {fake_ssh} "$@"\n')

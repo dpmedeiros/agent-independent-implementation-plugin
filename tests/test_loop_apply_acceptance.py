@@ -12,6 +12,7 @@ The files are compared by their bytes and permission bits. `starts` are a folder
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -22,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 
 import folder_fixtures as folders  # noqa: E402
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import REAL_GIT  # noqa: E402
+from loop_sandbox import REAL_GIT, write_executable  # noqa: E402
 from test_loop_acceptance import item_document, loop_branch, private_terms  # noqa: E402
 import test_loop_folders_acceptance as folder_tests  # noqa: E402
 from test_loop_folders_acceptance import (  # noqa: E402
@@ -809,6 +810,211 @@ class KilledRunTests(ApplyTestCase):
                 # When / Then
                 self.assertExit(self.apply() if command == "apply" else self.undo(), 0)
                 self.assertEqual(self.contents(), after if command == "apply" else before)
+
+
+class UnreadableFolderTests(ApplyTestCase):
+    """K32: a folder that can't be read doesn't match the fix, so a refusal for it also says where the backup is, when
+    there is one, and changes nothing."""
+
+    KILL = "import signal\nos.kill(os.getpid(), signal.SIGKILL)\n"
+    BACKUP_IS = "the backup is in"
+
+    def repository(self):
+        """A fix for a folder that holds `.git`, whose ignore rules git takes from the index."""
+        self.ready(SMALL, BASE_FILES)
+        folders.write_folder(self.repo, {".gitignore": "*.log\n"})
+        self.git(self.repo, "init", "-q", "-b", "main")
+        fixtures.commit_all(self.sandbox, self.repo, "Start")
+        self.git(self.repo, "update-index", "--skip-worktree", ".gitignore")
+        (self.repo / ".gitignore").unlink()
+
+    def killed(self):
+        """Leave an `apply` killed part way: a folder partly written, and its backup."""
+        self.assertExit(self.apply(**self.at("write:3", self.KILL)), -signal.SIGKILL)
+        self.assertStepReached()
+        self.assertTrue(self.backup.is_dir())
+
+    def too_many_files(self):
+        folders.write_folder(self.repo, {f"many/{number}": "" for number in range(2001)})
+
+    def lose_the_ignore_object(self):
+        sha = self.git(self.repo, "rev-parse", ":.gitignore").strip()
+        (self.repo / ".git" / "objects" / sha[:2] / sha[2:]).unlink()
+
+    def link_the_ignore_file(self):
+        rules = self.sandbox.root / "rules"
+        rules.write_text("*.log\n", encoding="utf-8")
+        (self.repo / ".gitignore").symlink_to(rules)
+
+    def assertNamesBackup(self, result, *said):
+        self.assertExit(result, 1)
+        self.assertSays(result, "can't be read", *said, f"{self.BACKUP_IS} {self.backup}")
+
+    def assertClaimsNoBackup(self, result, *said):
+        self.assertExit(result, 1)
+        self.assertSays(result, "can't be read", *said)
+        self.assertNotIn(self.BACKUP_IS, joined(result.stdout + result.stderr))
+        self.assertNotIn(str(self.backups), result.stdout + result.stderr)
+
+    def test_given_a_killed_apply_and_a_folder_that_cannot_be_read_when_either_command_runs_then_the_backup_is_named(
+            self):
+        # Given
+        self.ready(SMALL, BASE_FILES)
+        self.killed()
+        self.too_many_files()
+        before, backup, refs = self.contents(), self.in_backups(), self.backup_refs()
+
+        for label, command in (("apply", self.apply), ("undo", self.undo)):
+            with self.subTest(label):
+                # When
+                result = command()
+
+                # Then
+                self.assertNamesBackup(result, "2,000")
+                self.assertNotAsked(result)
+                self.assertEqual((self.contents(), self.in_backups(), self.backup_refs()), (before, backup, refs))
+                self.assertState(1, *READY)
+
+    def test_given_an_applied_fix_whose_folder_can_no_longer_be_read_when_either_command_runs_then_the_backup_is_named(
+            self):
+        for label, lose in (("its ignore file's object is gone", "lose_the_ignore_object"),
+                            ("its ignore file is a link", "link_the_ignore_file"),
+                            ("a file is at its path", None)):
+            with self.subTest(label):
+                # Given
+                self.setUp()
+                if lose:
+                    self.repository()
+                else:
+                    self.ready(SMALL, BASE_FILES)
+                self.assertExit(self.apply(), 0)
+                folder, backup, refs = self.repo, self.in_backups(), self.backup_refs()
+                if lose:
+                    getattr(self, lose)()
+                else:
+                    folder = self.repo.rename(self.sandbox.root / "moved")
+                    self.repo.write_text("Mine.\n", encoding="utf-8")
+                before = folders.entries_of(folder)
+
+                for command in (self.apply, self.undo):
+                    # When
+                    result = command()
+
+                    # Then
+                    self.assertNamesBackup(result)
+                    self.assertNotAsked(result)
+                    self.assertEqual(folders.entries_of(folder), before)
+                    self.assertEqual((self.in_backups(), self.backup_refs()), (backup, refs))
+                    self.assertState(1, *APPLIED)
+
+    def test_given_a_folder_that_cannot_be_read_by_the_answer_when_answered_yes_then_the_backup_is_named(self):
+        for label, options in (("apply after a kill", ()), ("undo", ("--undo",))):
+            with self.subTest(label):
+                # Given
+                self.setUp()
+                self.ready(SMALL, BASE_FILES)
+                if options:
+                    self.assertExit(self.apply(), 0)
+                else:
+                    self.killed()
+                backup, refs = self.in_backups(), self.backup_refs()
+                waiting = self.start_and_wait("apply", "1", *options)
+                self.too_many_files()
+                before = self.contents()
+
+                # When
+                result = waiting.answer("y\n")
+
+                # Then
+                self.assertNamesBackup(result, "2,000")
+                self.assertEqual((self.contents(), self.in_backups(), self.backup_refs()), (before, backup, refs))
+
+    def test_given_a_folder_gone_after_the_comparison_when_applied_again_then_the_backup_is_named(self):
+        # Given a killed apply, and a folder that gives way to a file once the second run has compared it.
+        self.ready(SMALL, BASE_FILES)
+        self.killed()
+        before, backup = self.contents(), self.in_backups()
+        moved = self.sandbox.root / "moved"
+        lose = (f"os.rename(FOLDER, {str(moved)!r})\n"
+                "with open(FOLDER, 'w') as file:\n    file.write('Mine.\\n')\n")
+
+        # When: the first ref written after the answer is the one that keeps the backup.
+        result = self.apply(**self.at("update-ref:1", lose))
+
+        # Then
+        self.assertStepReached()
+        self.assertIn("[y/N]", result.stdout)
+        self.assertNamesBackup(result)
+        self.assertEqual((folders.entries_of(moved), self.in_backups()), (before, backup))
+        self.assertState(1, *READY)
+
+    def test_given_a_killed_apply_with_no_current_check_when_the_folder_cannot_be_read_then_the_backup_is_named(self):
+        # Given a check made under older rules, as after an update of the plugin.
+        self.repository()
+        self.killed()
+        change = self.item(1)["change"]
+        self.edit_item(1, change={**change, "check": {**change["check"], "rules": 0}})
+        self.lose_the_ignore_object()
+        before, backup = self.contents(), self.in_backups()
+
+        # When
+        result = self.apply()
+
+        # Then
+        self.assertNamesBackup(result, ".gitignore")
+        self.assertNotAsked(result)
+        self.assertEqual((self.contents(), self.in_backups()), (before, backup))
+
+    def test_given_git_that_cannot_say_what_it_ignores_after_a_kill_when_applied_then_the_backup_is_named(self):
+        # Given
+        self.repository()
+        self.killed()
+        before, backup = self.contents(), self.in_backups()
+        write_executable(self.sandbox.bin / "git", "#!/bin/sh\ncase \" $* \" in *' check-ignore '*) exit 128;; esac\n"
+                                                   f'exec {shlex.quote(REAL_GIT)} "$@"\n')
+
+        # When
+        result = self.apply()
+
+        # Then
+        self.assertExit(result, 1)
+        self.assertSays(result, "git couldn't say which paths it ignores", f"{self.BACKUP_IS} {self.backup}")
+        self.assertEqual((self.contents(), self.in_backups()), (before, backup))
+
+    def test_given_no_backup_when_the_folder_cannot_be_read_then_no_refusal_claims_one(self):
+        with self.subTest("never applied"):
+            # Given
+            self.ready(SMALL, BASE_FILES)
+            self.too_many_files()
+            before = self.contents()
+
+            # When / Then
+            self.assertClaimsNoBackup(self.apply(), "2,000")
+            self.assertEqual((self.contents(), self.in_backups()), (before, {}))
+
+        with self.subTest("while it asks"):
+            self.setUp()
+            self.ready(SMALL, BASE_FILES)
+            waiting = self.start_and_wait("apply", "1")
+            self.too_many_files()
+            before = self.contents()
+            self.assertClaimsNoBackup(waiting.answer("y\n"), "2,000")
+            self.assertEqual((self.contents(), self.in_backups()), (before, {}))
+
+        with self.subTest("applied and undone"):
+            self.setUp()
+            self.ready(SMALL, BASE_FILES)
+            self.assertExit(self.apply(), 0)
+            self.assertExit(self.undo(), 0)
+            self.too_many_files()
+            self.assertClaimsNoBackup(self.apply(), "2,000")
+
+        with self.subTest("no current check"):
+            self.setUp()
+            self.repository()
+            self.lose_the_ignore_object()
+            self.assertClaimsNoBackup(self.apply(), ".gitignore")
+            self.assertEqual(self.in_backups(), {})
 
 
 class UndoTests(ApplyTestCase):
