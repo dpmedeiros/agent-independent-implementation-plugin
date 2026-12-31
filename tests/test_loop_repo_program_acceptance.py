@@ -31,6 +31,19 @@ OLD_GIT_VARIABLE = "LOOP_TEST_OLD_GIT"
 OLD_GIT = os.environ.get(OLD_GIT_VARIABLE)
 
 
+def old_git_problem():
+    """Say why the named binary can't be the `git` these cases run, or None. The loop finds `git` on PATH, so a binary
+    that is missing or has another name would leave the cases passing on another git."""
+    if not OLD_GIT:
+        return f"{OLD_GIT_VARIABLE} is not set"
+    if os.path.basename(OLD_GIT) != "git" or not os.path.isfile(OLD_GIT) or not os.access(OLD_GIT, os.X_OK):
+        return f"{OLD_GIT_VARIABLE} must name an executable file called git, not {OLD_GIT}"
+    return None
+
+
+OLD_GIT_PROBLEM = old_git_problem()
+
+
 class CheckoutTestCase(unittest.TestCase):
     """A hostile checkout, and a marker file that its programs write when they run."""
 
@@ -410,22 +423,24 @@ class OldGit:
 NEEDS_OLD_GIT = f"set {OLD_GIT_VARIABLE} to a git without the CVE-2024-32465 fix (2.32.0 or 2.45.0, say)"
 
 
-@unittest.skipUnless(OLD_GIT, NEEDS_OLD_GIT)
+@unittest.skipIf(OLD_GIT_PROBLEM, f"{OLD_GIT_PROBLEM}; {NEEDS_OLD_GIT}")
 class OldGitCloneTests(OldGit, CloneTests):
     pass
 
 
-@unittest.skipUnless(OLD_GIT, NEEDS_OLD_GIT)
+@unittest.skipIf(OLD_GIT_PROBLEM, f"{OLD_GIT_PROBLEM}; {NEEDS_OLD_GIT}")
 class OldGitTransportTests(OldGit, TransportTests):
     pass
 
 
-@unittest.skipUnless(OLD_GIT, NEEDS_OLD_GIT)
+@unittest.skipIf(OLD_GIT_PROBLEM, f"{OLD_GIT_PROBLEM}; {NEEDS_OLD_GIT}")
 class OldGitShowTests(OldGit, ShowTests):
     pass
 
 
-@unittest.skipUnless(OLD_GIT, f"set {OLD_GIT_VARIABLE} to a git before 2.36, which runs core.fsmonitor as a program")
+@unittest.skipIf(OLD_GIT_PROBLEM,
+                 f"{OLD_GIT_PROBLEM}; set {OLD_GIT_VARIABLE} to a git before 2.36, "
+                 "which runs core.fsmonitor as a program")
 class OldGitFsmonitorTests(CheckoutTestCase):
     """The loop's reads and clone, on a git before 2.36."""
 
