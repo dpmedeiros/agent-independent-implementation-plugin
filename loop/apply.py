@@ -43,6 +43,10 @@ class Stop(Exception):
         self.text, self.code = text, code
 
 
+class FolderUnread(Stop):
+    """A Stop because the folder can't be read. `run` adds where the item's backup is, when there is one (K32)."""
+
+
 def say(text: str, stream=None) -> None:
     print(loop_state.sanitize(text), file=stream or sys.stdout)
 
@@ -93,7 +97,7 @@ def explain_unchecked(repo: loop_config.Repo) -> None:
         try:
             folders.listed_paths(repo.path)
         except folders.Unreadable as problem:
-            raise Stop(f"the folder can't be read: {problem}") from None
+            raise FolderUnread(f"the folder can't be read: {problem}") from None
 
 
 def load_target(repo: loop_config.Repo, item: dict) -> Target:
@@ -138,13 +142,13 @@ def inspect(state: Path, target: Target, hint: bool = True) -> None:
     try:
         top = folders.open_top(repo.path)
     except folders.Unreadable as problem:
-        raise Stop(f"{repo.path} can't be read: {problem}") from None
+        raise FolderUnread(f"{repo.path} can't be read: {problem}") from None
     try:
         listed = set(folders.listed_paths(repo.path)) if folders.has_git(repo.path) else None
         taken = folders.read_folder(repo.path, folders.MATCH_LIMITS, top)
         standing = folders.stands(top, target.fix, target.before, listed, taken)
     except folders.Unreadable as problem:
-        raise Stop(f"the folder can't be read: {problem}") from None
+        raise FolderUnread(f"the folder can't be read: {problem}") from None
     finally:
         os.close(top)
     if target.fix.odd:
@@ -162,7 +166,7 @@ def recheck_ignored(target: Target) -> None:
         problem = folders.ignored_reason(target.repo.path,
                                          [change.path for change in target.fix.changes if change.target is not None])
     except folders.Unreadable as unread:
-        raise Stop(f"nothing was written: git couldn't say which paths it ignores: {unread}") from None
+        raise FolderUnread(f"nothing was written: git couldn't say which paths it ignores: {unread}") from None
     if problem:
         raise Stop(f"nothing was written: {problem}")
 
@@ -304,7 +308,7 @@ def write_paths(repo: loop_config.Repo, fix: folders.Fix, undo: bool, backup: Pa
     try:
         top = folders.open_top(repo.path)
     except folders.Unreadable as problem:
-        raise Stop(f"{repo.path} can't be read: {problem}") from None
+        raise FolderUnread(f"{repo.path} can't be read: {problem}") from None
     try:
         clear_temporary_files(top, fix)
         for change in sorted(fix.changes, key=lambda each: each.path):
@@ -314,7 +318,7 @@ def write_paths(repo: loop_config.Repo, fix: folders.Fix, undo: bool, backup: Pa
         raise Stop(f"stopped: {blocked.path.decode('utf-8', 'replace')} can't be written through a link or a file; "
                    "what was written stays") from None
     except folders.Unreadable as problem:
-        raise Stop(f"stopped: {problem}; what was written stays") from None
+        raise FolderUnread(f"stopped: {problem}; what was written stays") from None
     except OSError as error:
         raise Stop(f"stopped: {error.strerror or error}; what was written stays") from None
     finally:
@@ -409,7 +413,7 @@ def make_backup(state: Path, target: Target) -> Path:
     try:
         top = folders.open_top(target.repo.path)
     except folders.Unreadable as problem:
-        raise Stop(f"{target.repo.path} can't be read: {problem}") from None
+        raise FolderUnread(f"{target.repo.path} can't be read: {problem}") from None
     try:
         os.mkdir(temporary, 0o700)
         for change in target.fix.changes:
@@ -509,6 +513,14 @@ def run(state: Path, number: int, undo: bool) -> int:
     repos = loop_config.repos(loaded.settings)
     repo = next((each for each in repos if item is not None and each.key == item.get("repo")), None)
     check_item(item, repo, number, undo)
+    try:
+        return ask_and_write(state, number, undo, item, repo)
+    except FolderUnread as unread:
+        raise Stop(unread.text + backup_hint(state, item), unread.code) from None
+
+
+def ask_and_write(state: Path, number: int, undo: bool, item: dict, repo: loop_config.Repo) -> int:
+    """Everything after the item is known to be one the command takes."""
     if not undo:
         if loop_state.current_check(item) is None:
             explain_unchecked(repo)
