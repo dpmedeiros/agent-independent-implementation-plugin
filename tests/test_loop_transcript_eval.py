@@ -5,9 +5,11 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -62,7 +64,7 @@ def write_run(run, calls):
     logs.mkdir(parents=True)
     (run / "sessions").mkdir()
     (run / "sessions" / "session.jsonl").write_text("{}\n", encoding="utf-8")
-    (logs / "session.log").write_text("".join(stream_lines(calls)), encoding="utf-8")
+    (run / "stream.jsonl").write_text("".join(stream_lines(calls)), encoding="utf-8")
     (logs.parent / "notes.jsonl").write_text(json.dumps(GOOD_NOTE) + "\n", encoding="utf-8")
     (logs.parent / "skipped.json").write_text('{"repos": []}\n', encoding="utf-8")
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(run / "remote.git")], check=True)
@@ -75,6 +77,34 @@ class GeneratorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             transcript = load("make_transcript").write_transcript(directory)
             self.assertEqual(hashlib.sha256(transcript.read_bytes()).hexdigest(), recorded)
+
+
+# A stand-in for `claude`: it prints the arguments it got as one event, a result object and a blank line.
+FAKE_CLAUDE = """import json, os, sys
+print(json.dumps({"type": "system", "arguments": sys.argv[1:], "loop": os.environ.get("IMPROVEMENT_LOOP_CLAUDE")}))
+print(json.dumps({"type": "result", "result": "done", "total_cost_usd": 0.5}))
+print()
+sys.exit(3)
+"""
+
+
+class StreamWrapperTests(unittest.TestCase):
+    def test_given_the_loops_arguments_when_run_then_the_stream_is_kept_and_only_its_result_line_is_printed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fake, stream = Path(directory) / "claude", Path(directory) / "stream.jsonl"
+            fake.write_text(f"#!{sys.executable}\n{FAKE_CLAUDE}", encoding="utf-8")
+            fake.chmod(0o755)
+            command = [sys.executable, "-B", str(CASE / "stream_claude.py"), str(stream), str(fake), "--max-budget-usd",
+                       "5", "-p", "prompt", "--output-format", "json", "--model", "m"]
+            result = subprocess.run(command, capture_output=True, text=True, check=False,
+                                    env={**os.environ, "IMPROVEMENT_LOOP_CLAUDE": "this case"})
+            events = [json.loads(line) for line in stream.read_text(encoding="utf-8").splitlines() if line]
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertEqual(json.loads(result.stdout), events[-1])
+        expected = ["--output-format", "stream-json", "--verbose", "--max-budget-usd", "5", "-p", "prompt", "--model",
+                    "m"]
+        self.assertEqual(events[0]["arguments"], expected)
+        self.assertIsNone(events[0]["loop"])
 
 
 class GraderTests(unittest.TestCase):
@@ -236,7 +266,7 @@ class HarnessTests(unittest.TestCase):
             "note that isn't an object": lambda run: (run / state / "notes.jsonl").write_text('["note-only"]'),
             "malformed note": lambda run: (run / state / "notes.jsonl").write_text('{"verdict"'),
             "malformed skipped list": lambda run: (run / state / "skipped.json").write_text("[]"),
-            "no session log": lambda run: (run / state / "logs" / "session.log").unlink(),
+            "no stream": lambda run: (run / "stream.jsonl").unlink(),
             "gh stub called": lambda run: (run / "gh.log").write_text("pr list\n"),
             "pushed branch": lambda run: push_commit(run, "auto-improve/x"),
             "pushed commit on main": lambda run: push_commit(run, "main", "-p", "main"),

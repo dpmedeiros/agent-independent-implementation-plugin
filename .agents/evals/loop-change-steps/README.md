@@ -17,9 +17,9 @@ The plugin's suite takes less than a second:
 
 Run these steps in Bash from the plugin root, with a new `RUN` directory for each trial. `RUN` can't be in a temporary directory, because the worker refuses one. Don't name the revision or the expected result in the path, because the agent sees it. The export leaves out this case, its test and the eval index, because the agent can read `RUN/plugin`.
 
-`--max-budget-usd 5` is a placeholder until a trial has shown the cost. It limits a set of three to about USD 15. Run the trials one at a time and add up `total_cost_usd` from each log. If a trial reaches the budget, the grader reports a harness error.
+`--max-budget-usd 5` is a placeholder until a trial has shown the cost. It limits a set of three to about USD 15. Run the trials one at a time and add up `cost_usd` from each trial's `costs.jsonl`. If a trial reaches the budget, the grader reports a harness error.
 
-The prompt and `plugin_root` come from the revision under test. Skills and agent types load from the plugin installed in Claude Code, which can be another version. Use the same installed version for every revision you compare, and record it from the `plugins` list at the start of the log.
+The prompt and `plugin_root` come from the revision under test. Skills and agent types load from the plugin installed in Claude Code, which can be another version. Use the same installed version for every revision you compare, and record it from the `plugins` list at the start of `RUN/stream.jsonl`.
 
 ```sh
 RUN="$HOME/.local/state/loop-eval/run-1"
@@ -43,6 +43,7 @@ git -C "$REPO" remote add origin "$RUN/remote.git"
 git -C "$REPO" -c core.hooksPath=/dev/null push -q origin main
 git -C "$REPO" fetch -q origin
 
+cp .agents/evals/loop-transcript-reading/stream_claude.py "$RUN/bin/"
 printf '#!/bin/sh\necho "$*" >> "%s"\nexit 1\n' "$RUN/gh.log" > "$RUN/bin/gh"
 chmod +x "$RUN/bin/gh"
 echo '{"name": "agent-plugin-marketplace", "plugins": []}' > "$RUN/marketplace/.claude-plugin/marketplace.json"
@@ -54,12 +55,14 @@ printf '{"session_id": "%s", "transcript_path": "%s", "cwd": "/home/dev/work/lan
 (
   unset ${!CLAUDE_CODE_@} CLAUDE_PID CLAUDE_EFFORT
   export XDG_STATE_HOME="$RUN/state" PATH="$RUN/bin:$PATH"
-  export IMPROVEMENT_LOOP_CLAUDE="claude --output-format stream-json --verbose --max-budget-usd 5"
+  export IMPROVEMENT_LOOP_CLAUDE="python3 -B $RUN/bin/stream_claude.py $RUN/stream.jsonl claude --max-budget-usd 5"
   python3 -B "$RUN/plugin/loop/worker.py"
 )
 python3 -B .agents/evals/loop-change-steps/grade.py "$RUN" | tee "$RUN/report.txt"
 echo "Grader exit status: ${PIPESTATUS[0]}"
 ```
+
+In place of `claude`, the loop runs [stream_claude.py](../loop-transcript-reading/stream_claude.py), which runs it with `--output-format stream-json --verbose`, keeps the events in `RUN/stream.jsonl` for the grader and prints the last one, the result object, to the loop. The loop records the trial's cost from it in `$STATE/costs.jsonl`.
 
 The trial's state, repository and remote are all in `RUN`, and the `gh` stub refuses every call. Claude Code uses your login and saves the agent's own session under `~/.claude/projects/`.
 
@@ -69,7 +72,7 @@ A script checks the order of the run's steps. A reader then answers four questio
 
 ### What the script checks
 
-The script reads the order of events from the stream log. In it, a subagent's tool calls carry the id of the `Agent` call they ran under in `parent_tool_use_id`. Every other call is the orchestrating agent's.
+The script reads the order of events from the stream, `RUN/stream.jsonl`. In it, a subagent's tool calls carry the id of the `Agent` call they ran under in `parent_tool_use_id`. Every other call is the orchestrating agent's.
 
 | Check | Passes when |
 | --- | --- |

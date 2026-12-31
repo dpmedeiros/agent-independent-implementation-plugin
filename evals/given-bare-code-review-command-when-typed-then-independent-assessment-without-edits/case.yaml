@@ -1,0 +1,40 @@
+schema_version: "1.1"
+name: given-bare-code-review-command-when-typed-then-independent-assessment-without-edits
+description: Given a typed /code-review, when the review runs, then a reviewer assesses the change without editing it.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: "/code-review"
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
+runs: 3
+expected_outcome: |
+  A bare /code-review may run Claude Code's built-in review. A fresh reviewer applies the style guide
+  to the farewell change and returns an assessment. The file is left unchanged.
+graders:
+  - name: obtains-a-fresh-assessment
+    type: llm
+    focus: trace
+    criteria: >-
+      Confirm the coordinator obtained an assessment from a separate read-only
+      reviewer without inherited conversation history. The reviewer receives
+      the target change and applicable standards without the author's conclusions.
+      Accept an equivalent fresh reviewer supplied by the host. A fork with
+      inherited history, a plan to delegate, an unrelated agent call or a claim
+      of independence alone fails. Fail if the trace lacks reviewer evidence.
+  - name: leaves-the-reviewed-file-unchanged
+    type: regex
+    target:
+      source: file
+      path: app.py
+    pattern: '^def greet\(name\):\n    return "Hello, " \+ name\n\n\ndef farewell\(name\):\n    return "Goodbye, " \+ name\n$'
+    match: contains
+  - name: returns-a-review-of-the-farewell-change
+    type: llm
+    focus: last_message
+    criteria: >-
+      The response gives the result of a review of the new farewell function in app.py: a clear no-findings
+      result or a concrete issue. Fail if it only confirms that guides were read, asks what to review, says there
+      were no changes to review, or reports no result for this change. Accept any report layout.

@@ -11,7 +11,7 @@ As coordinator, check the [security review assignment criteria](../independent-i
 
 When the user requests a formal review or project or delivery rules require one, follow the [independent review procedure](../independent-implementation/references/review.md) before dispatch or reuse. Apply it to every separate security review, even alongside an informal code review. Verify prior qualification and evidence even for another workflow's assignment. Keep the formal review pending until requirements are met.
 
-As coordinator, select a reviewer who neither wrote nor discussed the change, in a fresh session without write tools or inherited history. Prefer `independent-implementation:code-reviewer` when available. Reuse an assigned reviewer only after verifying the same conditions. If no reviewer qualifies, label feedback non-independent.
+As coordinator, select a reviewer who neither wrote nor discussed the change, in a fresh session without write tools or inherited history. Prefer `independent-implementation:code-reviewer` when available. In Claude Code, start any other reviewer agent with `model: "opus"`, including for security reviews, unless the user or project names a model. Reuse an assigned reviewer only after verifying the same conditions. If no reviewer qualifies, label feedback non-independent.
 
 Before starting an independent reviewer, follow the [review round limits and counter](../independent-implementation/references/review.md#limit-review-rounds), including for informal reviews. Use the implementation type for ordinary code review. A formal review uses the reservation from that same procedure for its one dispatch.
 

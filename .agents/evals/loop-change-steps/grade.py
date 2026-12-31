@@ -107,15 +107,15 @@ def read_trial(run):
     """
     # The shared reader's calls lack the ids of the Agent calls they ran under.
     transcript, _calls, note, skipped = reading.read_trial(run)
-    log = run / "state" / "improvement-loop" / "logs" / f"{transcript.stem}.log"
-    calls = read_calls(log)
+    stream = run / reading.STREAM
+    calls = read_calls(stream)
     refs = subprocess.run(["git", "-C", str(run / "repos" / REPOSITORY), "for-each-ref", "--format=%(refname)",
                            "refs/improvement-loop/quarantine"], capture_output=True, text=True, check=False)
     if refs.returncode != 0:
         raise ValueError(f"the plugin repository can't be read: {refs.stderr.strip()}")
 
     problems = reading.harness_errors(run, transcript, list(calls.values()), skipped) + visibility_problems(calls)
-    if '"subtype":"error_max_budget' in log.read_text(encoding="utf-8").replace('": "', '":"'):
+    if '"subtype":"error_max_budget' in stream.read_text(encoding="utf-8").replace('": "', '":"'):
         problems.append("the run reached its budget")
     return calls, note, refs.stdout.split(), problems
 

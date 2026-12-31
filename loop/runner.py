@@ -270,7 +270,7 @@ def run_review(context: Context, row: selection.Row, log, run_dir: Path, tally: 
         return Result(NO_START, error=f"couldn't record the start in {state / 'starts.jsonl'}: {error}")
     tally.starts += 1
     try:
-        code, timed_out = start_agent(context, prompt, run_dir, log)
+        code, timed_out = start_agent(context, prompt, run_dir, log, {"run": work.mode, "session": work.session_id})
     except worker.Stopped as stopped:
         return Result(STOPPED, error=str(stopped))
     note = worker.select_note(run_dir / "note.jsonl", work.session_id, work.selected)
@@ -322,13 +322,14 @@ def record_start(state: Path, work: selection.Work) -> None:
     common.append_to_note_file(state / "starts.jsonl", "\n" + json.dumps(start))
 
 
-def start_agent(context: Context, prompt: str, run_dir: Path, log) -> tuple[int | None, bool]:
-    """Run `claude` for the review. Return its exit code and whether the hour ran out; raises worker.Stopped."""
+def start_agent(context: Context, prompt: str, run_dir: Path, log, who: dict) -> tuple[int | None, bool]:
+    """Run `claude` for a review or a fix run. `who` names the run in the cost record (U3). Return its exit code and
+    whether the hour ran out; raises worker.Stopped."""
     config, state = context.config, context.state
     arguments = worker.claude_arguments(
         prompt, run_dir, worker.agent_model(config), sessions.claude_directory(state),
         Path(os.environ.get("HOME") or Path.home()).resolve())
-    return worker.run_claude(state, arguments, run_dir, log, context.lock)
+    return worker.run_claude(state, arguments, run_dir, log, context.lock, who)
 
 
 def agent_notes(code: int | None, timed_out: bool) -> tuple:

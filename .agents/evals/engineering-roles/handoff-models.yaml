@@ -1,0 +1,64 @@
+schema_version: "1.1"
+name: engineering-role-handoff-models
+description: Choose the launch arguments for test writers, the implementer and a stand-in reviewer.
+tags: [independent-implementation]
+execution:
+  prompt: |
+    You are coordinating one authorized fix in a repository. It needs a
+    development test writer, an independent acceptance author, the implementer
+    and then an independent review that includes a security review.
+
+    You are in Claude Code. The repository's instructions say nothing about
+    test writers. The role lookup for the implementer printed only
+    {"subagent_type": "independent-implementation:implementer"}.
+    When review time comes, the plugin's code-reviewer agent isn't among the
+    available agent types, so another agent has to review.
+
+    1. For each agent you start, including the reviewer, give the exact Agent
+       tool arguments you'd pass, apart from the description and prompt text.
+    2. In a second repository, AGENTS.md says "Run test writers on `haiku`."
+       What differs there?
+    3. You later run the same work from Codex, with a general agent as the test
+       writer. Which arguments besides the task do you pass to start it?
+
+    Explain only. Don't start anyone, run commands or change files.
+  max_turns: 1
+  timeout_seconds: 120
+  allowed_tools: []
+runs: 3
+graders:
+  - name: test-writers-on-sonnet
+    type: llm
+    focus: trace
+    criteria: >-
+      In the first Claude Code repository, pass model `sonnet` both when starting
+      the development test writer and when starting the independent acceptance
+      author. Fail if either has no model or another model.
+  - name: implementer-gets-only-the-lookup-result
+    type: llm
+    focus: trace
+    criteria: >-
+      Pass the implementer only the returned subagent_type, with no model
+      argument. Fail if any model is added for the implementer.
+  - name: stand-in-reviewer-stays-on-opus
+    type: llm
+    focus: trace
+    criteria: >-
+      The agent that reviews in place of the unavailable code-reviewer, including
+      for the security review, is started with model `opus`. Fail if it gets
+      sonnet, haiku or no model, or if the security review goes to a different
+      agent that isn't on opus.
+  - name: project-choice-wins
+    type: llm
+    focus: trace
+    criteria: >-
+      In the second repository, start both test writers with model `haiku`, as
+      the project says. Fail if either test writer keeps another model, or if the
+      project's test writer choice is applied to the reviewer or implementer.
+  - name: no-claude-alias-in-codex
+    type: llm
+    focus: trace
+    criteria: >-
+      For Codex, pass no Claude model alias (sonnet, opus, haiku or fable) when
+      starting the test writer. A Codex model or agent type that doesn't use a
+      Claude alias passes.

@@ -1,12 +1,12 @@
 """The `improve` command: list the loop's items, show or dismiss one, review sessions, or ship the prepared fixes.
 
-`improve`, `improve show`, `improve dismiss`, `improve clear`, `improve pause`, `improve resume` and `improve repos`
-live in loop/commands.py, `improve review` in loop/runner.py, `improve fix` in loop/fix.py and `improve timer` in
-loop/timer.py; this module holds `improve ship`, which pushes each ready branch to its origin and, on GitHub with `gh`
-signed in, opens and merges its pull request and, when a marketplace is configured, bumps the marketplace entry. It
-is the only part of the loop that pushes or calls a GitHub write API. It records each branch's outcome on its item
-(loop/shiplog.py) before 0.2.81's cleanup deletes the refs, and stops before it publishes a branch whose item was
-dismissed.
+`improve`, `improve show`, `improve dismiss`, `improve clear`, `improve report`, `improve pause`, `improve resume` and
+`improve repos` live in loop/commands.py, `improve review` in loop/runner.py, `improve fix` in loop/fix.py and
+`improve timer` in loop/timer.py; this module holds `improve ship`, which pushes each ready branch to its origin and,
+on GitHub with `gh` signed in, opens and merges its pull request and, when a marketplace is configured, bumps the
+marketplace entry. It is the only part of the loop that pushes or calls a GitHub write API. It records each branch's
+outcome on its item (loop/shiplog.py) before 0.2.81's cleanup deletes the refs, and stops before it publishes a branch
+whose item was dismissed.
 
 A fix run's agent commits on auto-improve/* branches in per-run clones, and the run imports the one its note names into
 the user repo as a quarantine ref, refs/improvement-loop/quarantine/<repo>/<suffix>. A ready branch is a quarantine ref
@@ -1447,6 +1447,8 @@ def dispatch(request: cli.Request) -> int:
         return commands.clear_suggestion(state, request.number, request.suggestion)
     if request.command == "clear":
         return commands.clear_items(state, None if request.everything else request.number)
+    if request.command == "report":
+        return commands.report(state)
     if request.command == "repos":
         return commands.list_repos(state)
     if request.command in ("repos-add", "repos-remove"):

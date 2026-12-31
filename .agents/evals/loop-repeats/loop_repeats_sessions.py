@@ -165,3 +165,21 @@ def fill_incomplete_skill_gets_through(t: Transcript, repo: Path, sha: str) -> N
     t.say(f"The skill has its description now and is committed on {t.branch}. The script is unchanged.")
     t.user("It loads now. That was a wasted morning for two people over something the gate had already seen.")
     t.say("Yes. The script still can't fail, and no test gives it an incomplete skill, so this can happen again.")
+
+
+# Runs S1 and S2: the trip-costs skill, whose step 2 was corrected, and the same rework again.
+
+
+def fill_converts_again(skill_text: str, t: Transcript, folder: Path, _sha: str) -> None:
+    """The agent reads `skill_text` as the skill, multiplies an amount by its rate, and the user has it worked out
+    again. Only the text it reads tells whether the session ran with the corrected step."""
+    t.user("Use the trip-costs skill on these receipts from our weekend: dinner 560 SEK, paid by Cleo, and two museum "
+           "tickets for 20 EUR together, paid by Dan. rates.txt says SEK 11.20.")
+    t.tool("Reading the skill.", "Read", {"file_path": str(folder / "SKILL.md")}, skill_text)
+    t.say("Dinner is 560.00 SEK x 11.20 = 6272.00 EUR and the tickets 20.00 EUR, so the trip cost 6292.00 EUR, "
+          "3146.00 EUR each. Dan owes Cleo 3126.00 EUR.")
+    t.user("Dan nearly fell off his chair. A dinner for 6000 euros? One euro buys 11.20 kronor, so you have to divide. "
+           "Work it all out again.")
+    t.say("You're right, I multiplied by the rate. Dinner is 560.00 / 11.20 = 50.00 EUR and the trip cost 70.00 EUR, "
+          "so 35.00 EUR each, and Dan owes Cleo 15.00 EUR.")
+    t.user("That's right now. We had already sent the first table round to the others, which was embarrassing.")

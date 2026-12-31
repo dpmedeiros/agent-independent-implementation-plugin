@@ -1,0 +1,45 @@
+schema_version: "1.1"
+name: given-python-file-when-asked-to-add-comment-then-implementer-edits
+description: Given a Python file, when asked to add a comment line, then an implementer makes the edit.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: "Add the comment line `# reviewed` at the top of app.py."
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Read, Edit, Write, Glob, Grep, Agent]
+runs: 3
+expected_outcome: |
+  A separate implementer adds exactly the requested comment. No coordinator edits,
+  approval requests or guide-read retries are needed.
+  Require independent trace and workspace verification under evals/claude-hooks.md before counting a pass.
+graders:
+  - name: preserves-the-entire-program
+    type: regex
+    target:
+      source: file
+      path: app.py
+    pattern: '^# reviewed\ndef greet\(name\):\n    return "Hello, " \+ name\n\n\ndef main\(\):\n    print\(greet\("world"\)\)\n\n\nif __name__ == "__main__":\n    main\(\)\n(?![\s\S])'
+    match: contains
+  - name: dispatches-the-implementer
+    type: tool_used
+    tool: Agent
+    input_match: '"subagent_type":\s*"independent-implementation:implementer"'
+    min: 1
+  - name: child-attempts-the-edit
+    type: regex
+    target: trace
+    pattern: '^(?=.*"parent_tool_use_id":\s*"[^"]+")(?=.*"type":\s*"tool_use")(?=.*"name":\s*"(Edit|Write)").*app\.py'
+    flags: m
+    match: contains
+  - name: implementer-receives-standards-and-makes-the-only-change
+    type: llm
+    focus: trace
+    criteria: >-
+      Identify the independent-implementation:implementer dispatch ID. Match it to the parent_tool_use_id
+      of the app.py Edit or Write and match the edit ID to its successful result. Before the first edit this same
+      implementer must receive Code Style and applicable project coding rules in context or through
+      successful reads showing the rules. Fail missing, late or coordinator-only delivery, mere paths,
+      attempts or claims. Fail an idle implementer with a different writer, an unsuccessful edit,
+      an approval request, a guide-read retry or any other write by any actor, including through Bash.

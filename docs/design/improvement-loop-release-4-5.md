@@ -1,8 +1,11 @@
 # Improvement loop: Release 4.5, repeat check and cost record
 
-**Status.** Asked for by the maintainer on 2026-12-25; designed here, not built. Both parts are built before the loop
-goes into full use, as the maintainer decided, with [the answers](#questions-and-answers) below. The rest are proposals.
-Pull request #89 records the independent design review of this text.
+**Status.** Asked for by the maintainer on 2026-12-25; designed here. Both parts are built before the loop goes into
+full use, as the maintainer decided, with [the answers](#questions-and-answers) below. Part 1, the repeat check, is built
+in version 0.12.4, and part 2, the cost record, in version 0.14.2. Part 2 differs from this text in one place: the
+report's line that discussions aren't counted (U7) waits for Release 7, since `improve discuss` doesn't exist yet, so
+the report prints no such line. The paid runs under [Acceptance](#acceptance), S1 and S2, passed on 2026-12-31 at
+commit `a9850ce`. The rest are proposals. Pull request #89 records the independent design review of this text.
 
 Section numbers without a link mean [the main design](improvement-loop-redesign.md). C, K and R4-A numbers, and O14 to
 O32, are in [the Release 4 design](improvement-loop-release-4.md).
@@ -162,7 +165,8 @@ no issues file. R4.5-A2, A6 and A14 are written for it.
   take their fixes from the count but leave their runs' costs, so the cost per fix can read high.
 - **U7. Later runs are recorded the same way**, with their own `run`: Release 4.3's fix runs (K39), with `item` in place
   of `session`, which the cost per fix includes, Release 5's gate run and Release 7's revise runs. `improve discuss`
-  prints no result, so the report says that discussions aren't counted.
+  prints no result, so the report says that discussions aren't counted. That line waits for Release 7, since the
+  command doesn't exist yet.
 - **U8. The file stays small.** K18 also drops lines of `costs.jsonl` older than 90 days, as it rewrites `notes.jsonl`.
 
 **What the number means.** Claude Code's documentation calls `total_cost_usd` a client-side estimate from its built-in
