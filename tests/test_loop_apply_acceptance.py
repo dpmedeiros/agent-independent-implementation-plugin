@@ -121,6 +121,30 @@ class ApplyTestCase(folder_tests.FolderTestCase):
     def assertStepReached(self):
         self.assertTrue(self.mark.exists(), f"the step never came: {self.steps()}")
 
+    def assertAtStartOrTarget(self, starts, targets):
+        now = {path: entry for path, entry in self.contents().items() if Path(path).name != folders.TEMPORARY}
+        for path in {*starts, *targets, *now}:
+            self.assertIn(now.get(path), (starts.get(path), targets.get(path)), path)
+
+    def finish_with(self, command, starts, targets):
+        """Run `apply` or `--undo` after a run that stopped anywhere, and check what the folder and the item become."""
+        backup = folders.entries_of(self.backup) if self.backup.is_dir() else None
+        if command == "apply":
+            self.assertExit(self.apply(), 0)
+            self.assertEqual(self.contents(), targets)
+            self.assertState(1, *APPLIED)
+            self.assertEqual(folders.entries_of(self.backup),
+                             backup or {path: starts[path] for path in SMALL if path in starts})
+        elif backup is None:
+            self.assertUnwritten(self.undo(), 1, starts, NO_BACKUP)
+            return
+        self.assertExit(self.undo(), 0)
+        self.assertEqual(self.contents(), starts)
+        self.assertState(1, *READY)
+        self.assertNoTemporaryFile()
+        self.assertFalse(self.backup.exists())
+        self.assertEqual(self.backup_refs(), {})
+
 
 class ApplyTests(ApplyTestCase):
     """R4-A43 and R4-A51: applying a fix (K14, K31, K32)."""
@@ -561,122 +585,6 @@ class ApplyTests(ApplyTestCase):
                     self.assertState(1, *READY)
                     self.finish_with(finish, starts, targets)
 
-    # Kills
-
-    def assertAtStartOrTarget(self, starts, targets):
-        now = {path: entry for path, entry in self.contents().items() if Path(path).name != folders.TEMPORARY}
-        for path in {*starts, *targets, *now}:
-            self.assertIn(now.get(path), (starts.get(path), targets.get(path)), path)
-
-    def finish_with(self, command, starts, targets):
-        """Run `apply` or `--undo` after a run that stopped anywhere, and check what the folder and the item become."""
-        backup = folders.entries_of(self.backup) if self.backup.is_dir() else None
-        if command == "apply":
-            self.assertExit(self.apply(), 0)
-            self.assertEqual(self.contents(), targets)
-            self.assertState(1, *APPLIED)
-            self.assertEqual(folders.entries_of(self.backup),
-                             backup or {path: starts[path] for path in SMALL if path in starts})
-        elif backup is None:
-            self.assertUnwritten(self.undo(), 1, starts, NO_BACKUP)
-            return
-        self.assertExit(self.undo(), 0)
-        self.assertEqual(self.contents(), starts)
-        self.assertState(1, *READY)
-        self.assertNoTemporaryFile()
-        self.assertFalse(self.backup.exists())
-        self.assertEqual(self.backup_refs(), {})
-
-    def kill_at_every_step(self, undo, finish):
-        """Kill a run of `apply` or `--undo` before each of its steps, and finish with the command."""
-        for step in range(1, MOST_STEPS):
-            self.setUp()
-            starts, targets = self.ready(SMALL, BASE_FILES)
-            if undo:
-                self.assertExit(self.apply(), 0)
-            result = (self.undo if undo else self.apply)(**self.step_environment(STUB_KILLED_STEP=step))
-            with self.subTest(killed_before=step, steps=self.steps()):
-                self.assertAtStartOrTarget(starts, targets)
-                if result.returncode == 0:
-                    kinds = self.steps()
-                    self.assertEqual((kinds.count("write"), "state.json" in kinds), (len(SMALL), True))
-                    return
-                self.assertExit(result, -signal.SIGKILL)
-                self.finish_with(finish, starts, targets)
-        self.fail("the command never finished by itself")
-
-    def test_given_an_apply_killed_at_any_step_when_applied_again_then_it_finishes_and_can_be_undone(self):
-        self.kill_at_every_step(undo=False, finish="apply")
-
-    def test_given_an_apply_killed_at_any_step_when_undone_then_the_folder_is_restored(self):
-        self.kill_at_every_step(undo=False, finish="undo")
-
-    def test_given_an_undo_killed_at_any_step_when_applied_then_the_fix_is_there_again(self):
-        self.kill_at_every_step(undo=True, finish="apply")
-
-    def test_given_an_undo_killed_at_any_step_when_undone_again_then_the_folder_is_restored(self):
-        self.kill_at_every_step(undo=True, finish="undo")
-
-    def killed_apply(self, step="write:3", **fields):
-        starts, targets = self.ready(SMALL, BASE_FILES, **fields)
-        kill = "import signal\nos.kill(os.getpid(), signal.SIGKILL)\n"
-        self.assertExit(self.apply(**self.at(step, kill)), -signal.SIGKILL)
-        self.assertNotIn(self.contents(), (starts, targets))
-        return starts, targets
-
-    def test_given_an_edit_after_a_kill_when_either_command_runs_then_it_refuses_and_names_the_backup(self):
-        # Given
-        self.killed_apply()
-        folders.write_folder(self.repo, {"notes.md": "Mine.\n"})
-        before, backup = self.contents(), self.in_backups()
-
-        # When / Then
-        for command in (self.apply, self.undo):
-            self.assertUnwritten(command(), 1, before, "notes.md", self.backup)
-        self.assertEqual(self.in_backups(), backup)
-
-    def test_given_a_dismissal_after_a_kill_when_either_command_runs_then_only_undo_works(self):
-        # Given
-        starts, _ = self.killed_apply()
-        self.dismiss(1)
-        before = self.contents()
-
-        # When / Then
-        self.assertUnwritten(self.apply(), 2, before)
-        self.assertExit(self.undo(), 0)
-        self.assertEqual(self.contents(), starts)
-        self.assertItem(self.item(1), state="dismissed")
-
-    def test_given_an_old_backup_of_a_killed_apply_when_applied_again_then_its_14_days_start_again(self):
-        # Given
-        self.killed_apply()
-        kept = folders.entries_of(self.backup)
-        moment = (self.backup.stat().st_mtime - 13 * 24 * 3600,) * 2
-        for entry in (*self.backup.rglob("*"), self.backup):
-            os.utime(entry, moment)
-
-        # When
-        self.assertExit(self.apply(), 0)
-
-        # Then
-        self.assertEqual(folders.entries_of(self.backup), kept)
-        self.assertGreater(self.backup.stat().st_mtime, moment[0] + 12 * 24 * 3600)
-
-    def test_given_a_rename_in_a_folder_of_1000_files_when_killed_between_its_two_writes_then_both_commands_work(self):
-        # Given
-        starts = {f"many/{number}.txt": f"{number}\n" for number in range(1000)}
-        changes = {"many/0.txt": None, "many/renamed.txt": "0\n"}
-        for command in ("apply", "undo"):
-            with self.subTest(then=command):
-                self.setUp()
-                before, after = self.ready(changes, starts)
-                kill = "import signal\nos.kill(os.getpid(), signal.SIGKILL)\n"
-                self.assertExit(self.apply(**self.at("write:2", kill)), -signal.SIGKILL)
-
-                # When / Then
-                self.assertExit(self.apply() if command == "apply" else self.undo(), 0)
-                self.assertEqual(self.contents(), after if command == "apply" else before)
-
     # What it takes
 
     def test_given_items_it_does_not_take_when_applied_or_undone_then_each_is_refused_with_a_reason(self):
@@ -779,6 +687,100 @@ class ApplyTests(ApplyTestCase):
         self.assertFalse(ran.exists(), "a program of the repository's ran")
 
 
+class KilledRunTests(ApplyTestCase):
+    """R4-A52: a run of `apply` or `--undo` killed at any step, and what works after it (K32, K14, K15)."""
+
+    def kill_at_every_step(self, undo, finish):
+        """Kill a run of `apply` or `--undo` before each of its steps, and finish with the command."""
+        for step in range(1, MOST_STEPS):
+            self.setUp()
+            starts, targets = self.ready(SMALL, BASE_FILES)
+            if undo:
+                self.assertExit(self.apply(), 0)
+            result = (self.undo if undo else self.apply)(**self.step_environment(STUB_KILLED_STEP=step))
+            with self.subTest(killed_before=step, steps=self.steps()):
+                self.assertAtStartOrTarget(starts, targets)
+                if result.returncode == 0:
+                    kinds = self.steps()
+                    self.assertEqual((kinds.count("write"), "state.json" in kinds), (len(SMALL), True))
+                    return
+                self.assertExit(result, -signal.SIGKILL)
+                self.finish_with(finish, starts, targets)
+        self.fail("the command never finished by itself")
+
+    def test_given_an_apply_killed_at_any_step_when_applied_again_then_it_finishes_and_can_be_undone(self):
+        self.kill_at_every_step(undo=False, finish="apply")
+
+    def test_given_an_apply_killed_at_any_step_when_undone_then_the_folder_is_restored(self):
+        self.kill_at_every_step(undo=False, finish="undo")
+
+    def test_given_an_undo_killed_at_any_step_when_applied_then_the_fix_is_there_again(self):
+        self.kill_at_every_step(undo=True, finish="apply")
+
+    def test_given_an_undo_killed_at_any_step_when_undone_again_then_the_folder_is_restored(self):
+        self.kill_at_every_step(undo=True, finish="undo")
+
+    def killed_apply(self, step="write:3", **fields):
+        starts, targets = self.ready(SMALL, BASE_FILES, **fields)
+        kill = "import signal\nos.kill(os.getpid(), signal.SIGKILL)\n"
+        self.assertExit(self.apply(**self.at(step, kill)), -signal.SIGKILL)
+        self.assertNotIn(self.contents(), (starts, targets))
+        return starts, targets
+
+    def test_given_an_edit_after_a_kill_when_either_command_runs_then_it_refuses_and_names_the_backup(self):
+        # Given
+        self.killed_apply()
+        folders.write_folder(self.repo, {"notes.md": "Mine.\n"})
+        before, backup = self.contents(), self.in_backups()
+
+        # When / Then
+        for command in (self.apply, self.undo):
+            self.assertUnwritten(command(), 1, before, "notes.md", self.backup)
+        self.assertEqual(self.in_backups(), backup)
+
+    def test_given_a_dismissal_after_a_kill_when_either_command_runs_then_only_undo_works(self):
+        # Given
+        starts, _ = self.killed_apply()
+        self.dismiss(1)
+        before = self.contents()
+
+        # When / Then
+        self.assertUnwritten(self.apply(), 2, before)
+        self.assertExit(self.undo(), 0)
+        self.assertEqual(self.contents(), starts)
+        self.assertItem(self.item(1), state="dismissed")
+
+    def test_given_an_old_backup_of_a_killed_apply_when_applied_again_then_its_14_days_start_again(self):
+        # Given
+        self.killed_apply()
+        kept = folders.entries_of(self.backup)
+        moment = (self.backup.stat().st_mtime - 13 * 24 * 3600,) * 2
+        for entry in (*self.backup.rglob("*"), self.backup):
+            os.utime(entry, moment)
+
+        # When
+        self.assertExit(self.apply(), 0)
+
+        # Then
+        self.assertEqual(folders.entries_of(self.backup), kept)
+        self.assertGreater(self.backup.stat().st_mtime, moment[0] + 12 * 24 * 3600)
+
+    def test_given_a_rename_in_a_folder_of_1000_files_when_killed_between_its_two_writes_then_both_commands_work(self):
+        # Given
+        starts = {f"many/{number}.txt": f"{number}\n" for number in range(1000)}
+        changes = {"many/0.txt": None, "many/renamed.txt": "0\n"}
+        for command in ("apply", "undo"):
+            with self.subTest(then=command):
+                self.setUp()
+                before, after = self.ready(changes, starts)
+                kill = "import signal\nos.kill(os.getpid(), signal.SIGKILL)\n"
+                self.assertExit(self.apply(**self.at("write:2", kill)), -signal.SIGKILL)
+
+                # When / Then
+                self.assertExit(self.apply() if command == "apply" else self.undo(), 0)
+                self.assertEqual(self.contents(), after if command == "apply" else before)
+
+
 class UndoTests(ApplyTestCase):
     """R4-A44: restoring what an applied fix changed (K15)."""
 
@@ -802,6 +804,22 @@ class UndoTests(ApplyTestCase):
         # And it can be applied again.
         self.assertExit(self.apply(), 0)
         self.assertState(1, *APPLIED)
+
+    def test_given_files_the_user_deleted_before_applying_when_undone_then_only_their_owner_can_use_them(self):
+        # Given private files that the fix deletes too, so that the backup holds no copy of them.
+        starts = {**BASE_FILES, "private.md": "Private.\n", "private.sh": (0o755, "#!/bin/sh\n")}
+        self.ready({"notes.md": "Better.\n", "private.md": None, "private.sh": None}, starts)
+        for name in ("private.md", "private.sh"):
+            (self.repo / name).unlink()
+        self.assertExit(self.apply(), 0)
+        self.assertEqual(set(folders.entries_of(self.backup)), {"notes.md"})
+
+        # When
+        self.assertExit(self.undo(), 0)
+
+        # Then
+        self.assertEqual(self.contents(), folders.as_entries(
+            {**starts, "private.md": (0o600, "Private.\n"), "private.sh": (0o700, "#!/bin/sh\n")}))
 
     def test_given_no_complete_backup_when_undone_then_it_says_so_and_changes_nothing(self):
         # Given a fix never applied, and then one whose backup is gone but for what a kill left of another.

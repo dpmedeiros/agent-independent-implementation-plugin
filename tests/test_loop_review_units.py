@@ -1430,8 +1430,9 @@ class PromptTests(unittest.TestCase):
             " private text, and the user applies it by hand. In `fix` mode, the brief's `evidence` stands in for "
             "the session and its later work."),
         (3, "- The change needs no CI or git configuration file: none that `CI_PATHS` in `loop/privacy.py` "
-            "under `plugin_root` names, no `.lfsconfig` and no `.gitattributes`. Otherwise record `note-only`"
-            " and end `cause` with `; not changed: CI or git configuration is changed by hand`."),
+            "under `plugin_root` names, no `.lfsconfig` and no `.gitattributes`, and, in a repo in `folders`, no "
+            "`.gitignore`. Otherwise record `note-only` and end `cause` with `; not changed: CI or git "
+            "configuration is changed by hand`."),
         (3, "- When the change edits instruction text (skills, guides, agent definitions, `CLAUDE.md` or "
             "`AGENTS.md`), the change subagent in step 4 can follow the authoring rules: the "
             "`independent-implementation:skill-authoring` skill is available to you, or a clone in `repos` "

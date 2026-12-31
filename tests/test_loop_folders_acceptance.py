@@ -62,6 +62,8 @@ NOT_A_FOLDER = "{path} isn't a folder"
 INSIDE = "{path} is inside the repository {top}; add that instead"
 UNAPPLIED = ("{count} fixes for {name} haven't been applied and are deleted with its store; save one first with "
              "improve show <id> --patch.")
+PARTLY_APPLIED = ("#1 is only partly applied; finish it with improve apply 1 or restore the folder with "
+                  "improve apply 1 --undo first.")
 FIX_CONSENT = ("This starts a model run that prepares a fix for #1 in a copy of {name}. Nothing in the folder changes "
                "until you run improve apply.")
 LOOP_REFS = "refs/improvement-loop"
@@ -198,6 +200,12 @@ class FolderTestCase(ReviewTestCase):
 
     def install(self, *paths, extra=("--yes",)):
         return self.run_command(INSTALL, ["--repos", *map(str, paths), *extra])
+
+    def killed_at(self, step):
+        """The environment in which a run kills itself just before the step, such as `write:1`."""
+        script = self.sandbox.root / "kill.py"
+        script.write_text("import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n", encoding="utf-8")
+        return self.step_environment(STUB_STEP_SCRIPT=script, STUB_STEP_AT=step)
 
     def step_environment(self, folder=None, **variables):
         """The environment in which killed_step counts what changes this folder, the refs, the backups and the state."""
@@ -683,11 +691,59 @@ class AddTests(FolderTestCase):
         self.assertNotIn("folder", self.table_of(repo))
         self.assertEqual(self.listed_repos()[1], f"app  ordinary  {repo}")
 
+    def leave_a_store(self, name):
+        """Leave the store of a folder of this name, with a snapshot and one fix that no item holds."""
+        self.take_snapshot({"a.txt": "A\n"}, name)
+        folders.commit_to_store(self.sandbox, self.store(name), fixtures.quarantine_ref(name, loop_branch(name, 7)),
+                                {"a.txt": "Better.\n"}, self.snapshot(name))
+
+    def test_given_a_leftover_store_and_a_checkout_that_is_gone_when_removed_then_its_branches_count(self):
+        # Given
+        repo = fixtures.create_checkout(self.sandbox, "app", {"a.txt": "A\n"})
+        self.configure(repos=[repo])
+        self.leave_a_store("app")
+        self.add_items(item_document(1, repo="app"))
+        repo.rename(repo.with_name("moved-away"))
+
+        # When
+        declined, kept = self.on_terminal("repos", "remove", repo, typed="n\n"), self.store_refs("app")
+        removed = self.on_terminal("repos", "remove", repo)
+
+        # Then
+        question = r"delete the loop's 1 items? and 1 branch(es)? for it\? \[y/N\]"
+        self.assertExit(declined, 1)
+        self.assertEqual(len(kept), 2)
+        self.assertExit(removed, 0)
+        for result in (declined, removed):
+            self.assertRegex(joined(result.stdout), question)
+        self.assertEqual((self.items(), self.config()["repos"], self.store("app").exists()), ({}, [], False))
+
+    def test_given_two_folders_of_one_name_when_one_is_removed_then_the_store_stays_for_the_other(self):
+        # Given a second one, which only a hand edit can add.
+        twin = self.new_folder(NOTES, BASE_FILES, "elsewhere")
+        self.configure(self.repo, twin)
+        snapshot = self.take_snapshot()
+        before = folders.entries_of(self.sandbox.root / "work"), folders.entries_of(twin)
+
+        # When
+        result = self.on_terminal("repos", "remove", self.repo)
+
+        # Then
+        self.assertExit(result, 0)
+        self.assertEqual(self.config()["repos"], [str(twin)])
+        self.assertTrue(self.store().is_dir(), "the other folder's store went")
+        self.assertEqual(self.snapshot(), snapshot)
+        self.assertEqual((folders.entries_of(self.sandbox.root / "work"), folders.entries_of(twin)), before)
+
+        # And it goes with the last of them.
+        self.assertExit(self.on_terminal("repos", "remove", twin), 0)
+        self.assertFalse(self.store().exists())
+
     def test_given_a_store_left_by_an_uninstall_when_the_path_is_a_git_repo_then_its_fix_ships_and_both_go(self):
         # Given a store of the folder it was, and a fix prepared in the checkout it is now.
         repo = fixtures.create_plugin_repo(self.sandbox, "widget-plugin")
         self.configure(repos=[repo])
-        self.take_snapshot({"a.txt": "A\n"}, "widget-plugin")
+        self.leave_a_store("widget-plugin")
         branch = loop_branch("widget-plugin")
         clone = fixtures.create_clone(self.sandbox, "widget-plugin")
         fixtures.create_branch(self.sandbox, clone, branch, {
@@ -702,12 +758,12 @@ class AddTests(FolderTestCase):
         self.assertExit(shipped, 0)
         self.assertEqual(self.pull_request()["state"], "MERGED")
 
-        # And removing it deletes the store too, and counts the checkout's own branches.
+        # And removing it deletes the store too, and counts its branches with the checkout's own.
         fixtures.create_branch(self.sandbox, clone, loop_branch("widget-plugin", 1), {"docs/new.md": "New.\n"})
         self.assertSucceeded(self.improve())
         removed = self.on_terminal("repos", "remove", repo)
         self.assertExit(removed, 0)
-        self.assertRegex(joined(removed.stdout), r"delete the loop's 2 items and 1 branch(es)? for it\? \[y/N\]")
+        self.assertRegex(joined(removed.stdout), r"delete the loop's 2 items and 2 branches for it\? \[y/N\]")
         self.assertFalse(self.store("widget-plugin").exists())
 
     def test_given_an_install_of_a_checkout_whose_store_was_left_when_listed_then_it_is_a_git_repo(self):
@@ -958,6 +1014,7 @@ class AddTests(FolderTestCase):
         declined = self.remove(typed="n\n")
 
         # Then
+        self.assertNotIn("partly applied", declined.stdout)
         warning = UNAPPLIED.format(count=2, name=NOTES)
         question = f"Remove {NOTES} and delete the loop's 4 items and 3 branches for it? [y/N]"
         self.assertExit(declined, 1)
@@ -973,6 +1030,29 @@ class AddTests(FolderTestCase):
         self.assertEqual(folders.entries_of(self.repo), before)
         self.assertTrue((backup / "keep.txt").exists())
         self.assertEqual(self.status()["items"], [])
+
+    def test_given_a_killed_apply_when_the_folder_is_removed_then_the_partly_applied_fix_is_named_first(self):
+        # Given a fix that a kill left half written, and one that only waits.
+        self.prepare({**NOTES_FIX, "docs/old.md": None}, 1)
+        self.prepare({"keep.txt": "Better.\n"}, 2)
+        self.assertExit(self.on_terminal("apply", "1", **self.killed_at("write:2")), -signal.SIGKILL)
+        before = folders.entries_of(self.repo)
+        self.assertNotEqual(before, folders.as_entries(BASE_FILES))
+
+        # When
+        result = self.remove(typed="n\n")
+
+        # Then
+        self.assertExit(result, 1)
+        shown = joined(result.stdout).partition("[y/N]")[0]
+        self.assertIn(UNAPPLIED.format(count=2, name=NOTES), shown)
+        self.assertIn(PARTLY_APPLIED, shown)
+        self.assertEqual(shown.count("partly applied"), 1)
+        self.assertEqual(folders.entries_of(self.repo), before)
+
+        # And the restore it names works, after which the line is gone.
+        self.assertExit(self.on_terminal("apply", "1", "--undo"), 0)
+        self.assertNotIn("partly applied", self.remove(typed="n\n").stdout)
 
     def test_given_a_folder_without_a_waiting_fix_or_a_store_when_removed_then_there_is_no_warning(self):
         for store in (True, False):
@@ -1253,6 +1333,7 @@ class StoreTests(FolderTestCase):
         self.assertExit(self.on_terminal("apply", "1", "--undo"), 0)
         self.assertExit(self.on_terminal("apply", "2"), 0)
         first, second = backups / f"1-{old[:12]}", backups / f"2-{new[:12]}"
+        self.edit_item(1, state="done", reason="applied")
         folders.write_folder(first, {"notes.md": BASE_FILES["notes.md"]})
         folders.store_git(self.sandbox, self.store(), "update-ref", f"{folders.BACKUP_REFS}/{first.name}", old)
         folders.store_git(self.sandbox, self.store(), "update-ref", f"{folders.BACKUP_REFS}/9-{old[:12]}", old)
@@ -1270,15 +1351,49 @@ class StoreTests(FolderTestCase):
         self.assertEqual(self.store_refs(prefix=folders.BACKUP_REFS), {f"{folders.BACKUP_REFS}/{second.name}": new})
         self.assertExit(self.on_terminal("apply", "2", "--undo"), 0)
 
+    def test_given_an_old_backup_of_a_killed_apply_when_a_run_cleans_up_then_it_stays_while_the_item_waits(self):
+        for ending in ("undone", "dismissed", "applied"):
+            with self.subTest(then=ending):
+                # Given
+                self.setUp()
+                head = self.prepare({**NOTES_FIX, "docs/old.md": None})
+                self.assertExit(self.on_terminal("apply", "1", **self.killed_at("write:2")), -signal.SIGKILL)
+                backup = self.sandbox.state / "backups" / f"1-{head[:12]}"
+                kept = folders.entries_of(backup)
+                self.age(backup, 15)
+
+                # When
+                self.clean_review(S1)
+
+                # Then
+                self.assertState(1, *READY)
+                self.assertEqual(folders.entries_of(backup), kept)
+                self.assertEqual(self.store_refs(prefix=folders.BACKUP_REFS),
+                                 {f"{folders.BACKUP_REFS}/{backup.name}": head})
+                if ending == "undone":
+                    self.assertExit(self.on_terminal("apply", "1", "--undo"), 0)
+                    self.assertEqual(folders.entries_of(self.repo), folders.as_entries(BASE_FILES))
+                    continue
+
+                # And once it no longer waits, the backup's 14 days count: from now when `apply` finished it.
+                if ending == "dismissed":
+                    self.dismiss(1)
+                else:
+                    self.assertExit(self.on_terminal("apply", "1"), 0)
+                    self.clean_review(S2)
+                    self.assertEqual(folders.entries_of(backup), kept)
+                    self.age(backup, 15)
+                self.clean_review(S3)
+                self.assertFalse(backup.exists())
+                self.assertEqual(self.store_refs(prefix=folders.BACKUP_REFS), {})
+
     def test_given_an_old_dismissed_item_when_cleaned_up_then_it_stays_as_long_as_its_backup(self):
         for killed in (False, True):
             with self.subTest(apply_killed=killed):
                 # Given a fix that was applied, or whose apply was killed once its backup was there.
                 self.setUp()
                 head = self.prepare(NOTES_FIX)
-                script = self.sandbox.root / "kill.py"
-                script.write_text("import os, signal\nos.kill(os.getpid(), signal.SIGKILL)\n", encoding="utf-8")
-                kill = self.step_environment(STUB_STEP_SCRIPT=script, STUB_STEP_AT="write:1") if killed else {}
+                kill = self.killed_at("write:1") if killed else {}
                 self.assertExit(self.on_terminal("apply", "1", **kill), -signal.SIGKILL if killed else 0)
                 backup = self.sandbox.state / "backups" / f"1-{head[:12]}"
                 self.assertTrue(backup.is_dir())
@@ -1550,7 +1665,8 @@ class SafePathTests(FolderTestCase):
     def test_given_a_change_to_gits_ignore_rules_when_listed_then_it_is_blocked_with_and_without_git(self):
         rules = {".gitignore": "*.log\n", "docs/.gitignore": "*.tmp\n"}
         changes = {"adds one": {"tools/.gitignore": "x\n"}, "edits the top one": {".gitignore": "*.txt\n"},
-                   "edits a deeper one": {"docs/.gitignore": "x\n"}, "deletes one": {"docs/.gitignore": None}}
+                   "edits a deeper one": {"docs/.gitignore": "x\n"}, "deletes one": {"docs/.gitignore": None},
+                   "adds one in other letter case": {"tools/.GitIgnore": "x\n"}}
         for with_git in (False, True):
             with self.subTest(git=with_git):
                 # Given

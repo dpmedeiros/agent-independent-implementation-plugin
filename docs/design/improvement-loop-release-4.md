@@ -554,27 +554,29 @@ decision; this design doesn't change the hook.
   its quarantine refs, those in a leftover store included, also when the checkout is gone. On `y`, holding the run lock
   (exit 3 while a review or ship holds it) and the state lock for each change of `state.json`, it deletes in this order:
   the repo's quarantine and staging refs, in its checkout or store, and its `published.json` entries; the store under
-  its name, if one exists, also when the path is a git repo now, but not while another configured folder has that name,
-  which only a hand edit can cause; the repo's items; and last the path's entry and table in `config.toml`. It prints
-  `removed <name>; deleted <n> items and <m> branches` and exits 0. A kill leaves the path configured with part of its
-  data gone, and `repos remove` again finishes the rest. The repo is the configured path that equals `<path>` made
-  absolute without following links; if none does, the one configured path that leads to the same place. When several do,
-  it changes nothing, prints `<path> is configured as <path 1> and <path 2>; name one of them` and exits 2. Only that
-  path leaves `config.toml`. Under the run lock, after `y`, it reads the configuration and counts again; when the repo,
-  the items or the branches differ from the question, it deletes nothing, prints `<name> changed while this waited; run
-  it again` and exits 1. It deletes only what carries exactly this repo's name, and a ref itself, never what a symbolic
-  ref points to. It never touches the repo or folder itself, its branches, the branches ship pushed or their pull
-  requests; notes of reviewed sessions, backups and run logs stay until they expire. A repo taken out of `config.toml`
-  by hand is treated as 0.7.0 treats it: its items stay listed, and nothing reviews or ships them. When the checkout is
-  gone or can't be read, the question gives only `<n> items`, the refs stay, and it prints `removed <name>; deleted <n>
-  items; couldn't delete its branches in <path>` and exits 0; if that checkout is added again, they list as new items.
-  When `published.json` doesn't parse or git refuses a deletion, it exits 1 and the path stays configured. "Can't be
-  read" means its refs can't be listed; a missing default branch doesn't count, and a folder whose store is gone has no
-  branches. From part C, when a folder has a fix `waiting` or `blocked`, the question comes after `<k> fixes for <name>
-  haven't been applied and are deleted with its store; save one first with improve show <id> --patch.` For a waiting fix
-  that has a backup, it also prints `#<id> is only partly applied; finish it with improve apply <id> or restore the
-  folder with improve apply <id> --undo first.` Once the store is gone, no applied fix can be undone, though its backup
-  stays until it expires.
+  its name, if one exists, also when the path is a git repo now; the repo's items; and last the path's entry and table
+  in `config.toml`. It prints `removed <name>; deleted <n> items and <m> branches` and exits 0. A kill leaves the path
+  configured with part of its data gone, and `repos remove` again finishes the rest. The repo is the configured path
+  that equals `<path>` made absolute without following links; if none does, the one configured path that leads to the
+  same place. When several do, it changes nothing, prints `<path> is configured as <path 1> and <path 2>; name one of
+  them` and exits 2. Only that path leaves `config.toml`. While another configured folder has the same name, which only
+  a hand edit can cause, that is all it does: the store, refs, items and entries stay, since they may be the other
+  folder's, and the question and the last line count none. Under the run lock, after `y`, it reads the configuration and
+  counts again; when the repo, the items or the branches differ from the question, it deletes nothing, prints `<name>
+  changed while this waited; run it again` and exits 1. It deletes only what carries exactly this repo's name, and a ref
+  itself, never what a symbolic ref points to. It never touches the repo or folder itself, its branches, the branches
+  ship pushed or their pull requests; notes of reviewed sessions, backups and run logs stay until they expire. A repo
+  taken out of `config.toml` by hand is treated as 0.7.0 treats it: its items stay listed, and nothing reviews or ships
+  them. When the checkout is gone or can't be read, the question gives `<n> items`, and the branches of a leftover store
+  if there is one; the checkout's refs stay, and it prints `removed <name>; deleted <n> items; couldn't delete its
+  branches in <path>` and exits 0; if that checkout is added again, they list as new items. When `published.json`
+  doesn't parse or git refuses a deletion, it exits 1 and the path stays configured. "Can't be read" means its refs
+  can't be listed; a missing default branch doesn't count, and a folder whose store is gone has no branches. From part
+  C, when a folder has a fix `waiting` or `blocked`, the question comes after `<k> fixes for <name> haven't been applied
+  and are deleted with its store; save one first with improve show <id> --patch.` For a waiting fix that has a backup,
+  it also prints `#<id> is only partly applied; finish it with improve apply <id> or restore the folder with improve
+  apply <id> --undo first.` Once the store is gone, no applied fix can be undone, though its backup stays until it
+  expires.
 - **K6. The marketplace is optional** (D13). The installer accepts none, and `config.toml` may name none. Without
   `--marketplace`, the installer keeps a configured one, else takes the one it finds, else none. Without one, ship
   runs no marketplace check, and a merged GitHub fix ends `done` with `shipped` and the note `no marketplace
