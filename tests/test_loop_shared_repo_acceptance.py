@@ -142,7 +142,7 @@ class SelectionTimeTests(ReviewedSessionsTestCase):
         # use no protocol either (R3-19). One command outlasts the budget.
         sleep = shlex.quote(shutil.which("sleep"))
         write_executable(self.sandbox.bin / "git", "#!/bin/sh\n"
-                         f'case "$GIT_ALLOW_PROTOCOL $*" in "none "*--git-common-dir*) {sleep} 2;; esac\n'
+                         f'case "$GIT_ALLOW_PROTOCOL $*" in "{"/" * 4096} "*--git-common-dir*) {sleep} 2;; esac\n'
                          f'exec {shlex.quote(REAL_GIT)} "$@"\n')
 
     def last_run(self):

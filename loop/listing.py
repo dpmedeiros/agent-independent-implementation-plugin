@@ -347,9 +347,11 @@ def reply_lines(item: dict) -> list[str]:
 
 def diff_of(item: dict, repo_path: Path | None) -> list[str]:
     """Return the change's diff from the base, whole, or one line saying it can't be read. Read through
-    common.inspection_arguments, so no repo configuration runs a program. A cut diff would hide what the user is asked
-    to approve (R1-36), and so would a file git calls binary (R1-46). A control character is shown in a visible form,
-    not removed, so it can't join two lines of code (R1-52)."""
+    common.inspection_options, so no repo configuration runs a program, and as a bounded read of the checkout
+    (common.checkout_git), so git fetches no missing object of a partial clone: a diff that needs one can't be read. A
+    diff that passes the limits of such a read is reported as unreadable, never shown in part, since a cut diff would
+    hide what the user is asked to approve (R1-36), and so would a file git calls binary (R1-46). A control character
+    is shown in a visible form, not removed, so it can't join two lines of code (R1-52)."""
     change = item.get("change")
     if not isinstance(change, dict) or not loop_state.SAFE_SHA.fullmatch(str(change.get("head"))):
         return []
@@ -370,7 +372,10 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
         if root is None:
             return ["the change can't be read: it has no single first commit"]
         revisions = f"{root}..{change['head']}"
-    result = common.git(repo_path, *common.inspection_arguments("diff", "--no-color", "--text", revisions))
+    try:
+        result = common.checkout_git(repo_path, *common.inspection_options("diff", "--no-color", "--text", revisions))
+    except common.CheckoutUnreadable as problem:
+        return [loop_state.sanitize(f"the change can't be read: {problem}")]
     if result.returncode != 0:
         problem = common.failure_text(result.stderr) or "git diff failed"
         return [loop_state.sanitize(f"the change can't be read: {problem}")]
