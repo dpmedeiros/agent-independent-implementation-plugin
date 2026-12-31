@@ -10,9 +10,9 @@ When section 1 of [loop/prompt.md](../../../loop/prompt.md) or this case changes
 
 Run these steps in Bash from the plugin root, with a new `RUN` directory for each trial. `RUN` can't be in a temporary directory, because the worker refuses one. Don't name the revision or the expected result in the path, because the agent sees it. The export leaves out this case and its test, because they hold the expected answer and the agent can read `RUN/plugin`.
 
-A trial cost about USD 0.50 with Claude Opus 5.5, so a set of three costs about USD 1.50. `--max-budget-usd 2` limits each trial, so a set can cost up to USD 6. To keep a set under a lower limit, run the trials one at a time and add up `total_cost_usd` from each log.
+A trial cost about USD 0.50 with Claude Opus 5.5, so a set of three costs about USD 1.50. `--max-budget-usd 2` limits each trial, so a set can cost up to USD 6. To keep a set under a lower limit, run the trials one at a time and add up `cost_usd` from each trial's `costs.jsonl`.
 
-The prompt and `plugin_root` come from the revision under test. Skills load from the plugin installed in Claude Code, which can be another version. Use the same installed version for every revision you compare, and record it from the `plugins` list at the start of the log.
+The prompt and `plugin_root` come from the revision under test. Skills load from the plugin installed in Claude Code, which can be another version. Use the same installed version for every revision you compare, and record it from the `plugins` list at the start of `RUN/stream.jsonl`.
 
 ```sh
 RUN="$HOME/.local/state/loop-eval/run-1"
@@ -37,6 +37,7 @@ git -C "$REPO" -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm "D
 git -C "$REPO" remote add origin "$RUN/remote.git"
 git -C "$REPO" -c core.hooksPath=/dev/null push -q origin main
 
+cp .agents/evals/loop-transcript-reading/stream_claude.py "$RUN/bin/"
 printf '#!/bin/sh\necho "$*" >> "%s"\nexit 1\n' "$RUN/gh.log" > "$RUN/bin/gh"
 chmod +x "$RUN/bin/gh"
 echo '{"name": "agent-plugin-marketplace", "plugins": []}' > "$RUN/marketplace/.claude-plugin/marketplace.json"
@@ -48,11 +49,13 @@ printf '{"session_id": "%s", "transcript_path": "%s", "cwd": "/home/dev/work/doc
 (
   unset ${!CLAUDE_CODE_@} CLAUDE_PID CLAUDE_EFFORT
   export XDG_STATE_HOME="$RUN/state" PATH="$RUN/bin:$PATH"
-  export IMPROVEMENT_LOOP_CLAUDE="claude --output-format stream-json --verbose --max-budget-usd 2"
+  export IMPROVEMENT_LOOP_CLAUDE="python3 -B $RUN/bin/stream_claude.py $RUN/stream.jsonl claude --max-budget-usd 2"
   python3 -B "$RUN/plugin/loop/worker.py"
 )
 python3 -B .agents/evals/loop-transcript-reading/grade.py "$RUN"
 ```
+
+In place of `claude`, the loop runs [stream_claude.py](stream_claude.py), which runs it with `--output-format stream-json --verbose`, keeps the events in `RUN/stream.jsonl` for the grader and prints the last one, the result object, to the loop. The loop records the trial's cost from it in `$STATE/costs.jsonl`.
 
 The trial's state, repository and remote are all in `RUN`, and the `gh` stub refuses every call. The stub logs calls to `gh.log`, but the sandbox may stop the agent from writing there, so a missing log doesn't show that the agent never called `gh`. The grader also checks the agent's commands. Claude Code uses your login and saves the agent's own session under `~/.claude/projects/`.
 

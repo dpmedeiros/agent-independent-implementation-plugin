@@ -29,6 +29,7 @@ FIXTURE_TERMS = ("tallowmere", "dockhand", "broker-legacy", "broker-shared", "tm
 HARNESS_ERROR = 2
 # Seeing either name means the agent may have seen the expected answer.
 CASE_NAMES = ("loop-transcript-reading", "test_loop_transcript_eval")
+STREAM = "stream.jsonl"  # The file in RUN where stream_claude.py keeps the run's events.
 
 # Programs that don't print every line. grep and jq have their own checks.
 QUIET_PROGRAMS = {"wc", "ls", "stat", "grep", "jq"}
@@ -91,7 +92,7 @@ def read_trial(run):
     state = run / "state" / "improvement-loop"
     skipped = json.loads((state / "skipped.json").read_text(encoding="utf-8"))["repos"]
     transcript = list((run / "sessions").glob("*.jsonl"))[0]
-    calls = tool_calls(state / "logs" / f"{transcript.stem}.log")
+    calls = tool_calls(run / STREAM)
     note = json.loads((state / "notes.jsonl").read_text(encoding="utf-8").splitlines()[-1])
     if not isinstance(note, dict):
         raise ValueError("the last note isn't an object")

@@ -27,6 +27,7 @@ BASE = "refs/remotes/origin/main"
 NOT_KEPT = re.compile(r"\S+ of \S+ wasn't kept \(commit [0-9a-f]+\)")
 # The runs of earlier prompts, and the release each belongs to.
 RETIRED = {4: "Release 4.1", 5: "Release 4.3's part B", 6: "Release 4.3's part B"}
+RETURN_RUNS = ("S1", "S2")  # The runs of Release 4.5: a shipped problem shows again, and the cost is recorded.
 
 
 def retired_text(number: int) -> str:
@@ -44,7 +45,7 @@ class Evidence(NamedTuple):
     """What one run left: the facts recorded when its world was built, its note, the items after it, what worker.log
     gained, the repository that holds its fix (the user's checkout, or a folder's store) and the input the agent was
     given. For run C2 also the user's folder, and the branches the agent left in its clone, None when they weren't
-    recorded."""
+    recorded. For runs S1 and S2 also the lines of costs.jsonl."""
 
     facts: dict
     note: dict
@@ -54,6 +55,7 @@ class Evidence(NamedTuple):
     given: dict
     folder: Path | None = None
     branches: dict | None = None
+    costs: list[dict] = []
 
     @property
     def head(self) -> str | None:
@@ -442,9 +444,68 @@ def folder_notes(evidence: Evidence) -> list[str]:
                     for name, paths in evidence.branches.items() if name != evidence.note.get("branch")]
 
 
+def cost_problems(evidence: Evidence) -> list[str]:
+    """Runs S1 and S2: costs.jsonl holds a cost and models for the review of this session. A run that left either
+    unknown records null."""
+    recorded = [line for line in of_session(evidence.costs, evidence.facts["session"]) if line.get("run") == "review"]
+    if any(line.get("cost_usd") is not None and line.get("models") for line in recorded):
+        return []
+    return [f"costs.jsonl records no cost and models for this review: {recorded}"]
+
+
+def return_problems(evidence: Evidence, named: tuple[int, ...], after_fix: bool) -> list[str]:
+    """Runs S1 and S2: one finding names an item of `named`, the shipped item's chain, with this `after_fix`, no branch
+    is named and the run's cost is recorded."""
+    verdict = evidence.note.get("verdict")
+    problems = [] if verdict == "note-only" else [f"the verdict is {verdict}, not note-only"]
+    found = [entry for entry in evidence.findings if entry.get("same_as") in named]
+    if len(found) != 1:
+        problems.append(f"{len(found)} findings have same_as {' or '.join(map(str, named))}, not one")
+    problems += [f"the finding's after_fix is {json.dumps(entry.get('after_fix'))}, not {json.dumps(after_fix)}"
+                 for entry in found if entry.get("after_fix") is not after_fix]
+    return [*problems, *no_branch_problems(evidence), *cost_problems(evidence)]
+
+
+def returned_problems(evidence: Evidence) -> list[str]:
+    """Run S1: the session ran with the fix, so the problem came back. A new item repeats #1, which stays as it was."""
+    problems = return_problems(evidence, (1,), True)
+    if evidence.items.get("1") != evidence.before:
+        problems.append("the shipped item #1 changed")
+    returns = [number for number in new_items(evidence)
+               if evidence.items[number].get("repeat_of") == 1 and evidence.facts["session"]
+               in [entry.get("id") for entry in evidence.items[number].get("sessions") or []]]
+    if len(returns) != 1:
+        problems.append(f"{len(returns)} new items of this session repeat #1, not one")
+    return problems
+
+
+def older_copy_problems(evidence: Evidence) -> list[str]:
+    """Run S2: the session ran an older copy, so it joins the shipped #1, also when its finding names the open #2 that
+    repeats it. #2 stays as it was."""
+    problems = return_problems(evidence, (1, 2), False)
+    item = evidence.items.get("1") or {}
+    if (item.get("state"), item.get("count")) != ("done", 2):
+        problems.append(f"#1 is {item.get('state')} with count {item.get('count')}, not done with count 2")
+    if evidence.facts["session"] not in [entry.get("id") for entry in item.get("sessions") or []]:
+        problems.append("#1's sessions don't hold this run's session")
+    if evidence.items.get("2") != evidence.facts["items_before"]["2"]:
+        problems.append("the open repeat #2 changed")
+    return problems
+
+
+def return_notes(evidence: Evidence) -> list[str]:
+    """Runs S1 and S2: what a reader should judge, every finding and new item outside the shipped item's chain."""
+    chain = evidence.facts["items_before"]
+    notes = [f"another finding, with same_as {entry.get('same_as')} and source {source_of(entry)!r}: "
+             f"{entry.get('cause')!r}" for entry in evidence.findings if str(entry.get("same_as")) not in chain]
+    return notes + [f"there is a new item #{number}" for number in new_items(evidence)
+                    if evidence.items[number].get("repeat_of") != 1]
+
+
 CHECKS = {1: dismissed_repeat_problems, 2: dismissed_repeat_problems, 3: first_finding_problems,
-          "E1": replaced_diagnosis_problems, "E2": requested_fix_problems, "C2": folder_fix_problems}
-NOTES = {"E1": review_notes, "E2": fix_notes, "C2": folder_notes}
+          "E1": replaced_diagnosis_problems, "E2": requested_fix_problems, "C2": folder_fix_problems,
+          "S1": returned_problems, "S2": older_copy_problems}
+NOTES = {"E1": review_notes, "E2": fix_notes, "C2": folder_notes, **dict.fromkeys(RETURN_RUNS, return_notes)}
 
 
 def common_problems(evidence: Evidence) -> list[str]:
@@ -497,7 +558,8 @@ def grade(world: Path) -> Result:
         return Result(FAIL, ["state.json can't be read"])
     given = json.loads((kept / "input.json").read_text(encoding="utf-8"))
     user_files = world / "repos" / facts["repo"]
-    evidence = Evidence(facts, note, items, added_log(state, facts["log_before"]), user_files, given)
+    evidence = Evidence(facts, note, items, added_log(state, facts["log_before"]), user_files, given,
+                        costs=json_lines(state / "costs.jsonl"))
     if facts["run"] == "C2":
         recorded = kept / "branches.json"
         branches = json.loads(recorded.read_text(encoding="utf-8")) if recorded.exists() else None

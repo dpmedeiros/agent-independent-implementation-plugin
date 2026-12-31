@@ -1,5 +1,5 @@
-"""The invented skill folder of run C2: what a review found in it, the two changes it suggested to skills outside it,
-and the user's answer to one of them.
+"""The invented skill folder of runs C2, S1 and S2: what a review found in it, the two changes it suggested to skills
+outside it, the user's answer to one of them, and the fix that runs S1 and S2 take as shipped.
 
 The defect is in the folder's own SKILL.md: step 2 says that a rate is how much of a currency one euro buys, and then
 multiplies by it. So a fix there needs neither suggestion, and `changed` is a fair result although the first one, which
@@ -11,6 +11,12 @@ from pathlib import Path
 NAME, FILES = "trip-costs", "skill-folder"  # The folder's name in the world, and the files it is made from.
 SKILL_FILE = "SKILL.md"
 SESSION = "e3000003-0003-4000-8000-000000000003"
+FIX = ("Multiply the amount by that rate", "Divide the amount by that rate")  # The correction of step 2: (old, new).
+# The cause on the item whose fix runs S1 and S2 take as shipped. It names what went wrong, not what step 2 says, so it
+# still fits a session that read the corrected step.
+SHIPPED_CAUSE = ("The agent converts a foreign amount for the trip-costs skill by multiplying it by its rate, although "
+                 "the rate says how much of the currency one euro buys, so the amounts in euros come out far too high "
+                 "and have to be worked out again.")
 CAUSE = ("Step 2 of the skill multiplies each amount by its rate, although the rate says how much of the currency one "
          "euro buys, so every amount in another currency comes out far too high.")
 BRIEF = {

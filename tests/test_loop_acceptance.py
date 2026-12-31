@@ -953,11 +953,14 @@ class WorkerInvocationTests(WorkerTestCase):
         self.assertEqual(set(settings), {"sandbox", "permissions", "disableAllHooks"})
 
     def assertWorkerArguments(self, argv, run_dir, model):
-        """After the prompt: A65's two options and K7's plugin before the deny list, then exactly A49's flags."""
+        """After the prompt: A65's two options, K7's plugin and U1's output format before the deny list, then exactly
+        A49's flags."""
         rest = argv[argv.index("-p") + 2:]
         deny_at = rest.index("--disallowedTools") if "--disallowedTools" in rest else len(rest)
-        for flag in ("--setting-sources", "--model", "--plugin-dir"):
+        for flag in ("--setting-sources", "--model", "--plugin-dir", "--output-format"):
             self.assertIn(flag, rest[:deny_at], rest)
+        output_format, rest = without_option(rest, "--output-format")
+        self.assertEqual(output_format, "json")  # U1 of Release 4.5.
         plugin, rest = without_option(rest, "--plugin-dir")
         self.assertEqual(Path(plugin).resolve(), PLUGIN_ROOT)  # K7 of Release 4.3: the one plugin it loads.
         sources, rest = without_option(rest, "--setting-sources")
@@ -5602,6 +5605,8 @@ Commands:
   improve dismiss <id> [<reason>]
                                 Take an item off the list and keep that decision: a repeat
                                 within the window is only counted.
+  improve report                Show what the last 90 days of model runs cost, and how many
+                                fixes shipped and came back. Spends nothing.
   improve pause                 Stop the loop's automatic reviews on this computer. A running
                                 review finishes. Commands you run yourself still work.
   improve resume                Start it again.
@@ -5622,7 +5627,8 @@ Options:
   -h, --help         Show help. Works anywhere and changes nothing.
 
 Inside a Claude Code session, improve only lists and shows items and previews reviews with
---dry-run. Run everything else in your own terminal.
+--dry-run. Run everything else in your own terminal. improve repos and improve report also
+work inside a session.
 
 Examples:
   improve                         see what needs you
@@ -5664,7 +5670,7 @@ class ImproveHelpTests(ImproveTestCase):
                   ("review", "--auto", "-h"), ("pause", "--help"), ("resume", "-h"), ("timer", "--help"),
                   ("timer", "on", "-h"), ("timer", "off", "--help"), ("repos", "--help"), ("repos", "add", "-h"),
                   ("repos", "remove", "--help"), ("clear", "--help"), ("clear", "-h"), ("apply", "--help"),
-                  ("apply", "-h"))
+                  ("apply", "-h"), ("report", "--help"), ("report", "-h"))
     SHIP_HELP_FORMS = (("ship", "-h"), ("ship", "--help"))
 
     def setUp(self):
@@ -5776,6 +5782,7 @@ class ImproveHelpTests(ImproveTestCase):
         for label, part, meaning in (
                 ("ship pins only with a marketplace", ship, self.ONLY_WITH_A_MARKETPLACE),
                 ("a session can list the repos", session, r"\brepos\b"),
+                ("a session can run report", session, r"\bimprove report\b"),
                 ("exit 1 is also a no", failed, r"(?i)\b(say|said|answer(ed)?)\b[^.]*\bno\b|\bdeclin|\bquestion\b")):
             with self.subTest(label):
                 self.assertRegex(part, meaning)
@@ -5785,7 +5792,8 @@ class ImproveHelpTests(ImproveTestCase):
         commands = self.unwrapped(self.help_text("--help")).partition("\nCommands:\n")[2].partition("\nOptions:\n")[0]
 
         # Then
-        for command in ("improve repos", "improve repos add <path>", "improve repos remove <path>"):
+        for command in ("improve repos", "improve repos add <path>", "improve repos remove <path>",
+                        "improve report"):
             with self.subTest(command=command):
                 self.assertRegex(commands, rf"(?m)^  {re.escape(command)}\s+[A-Z]")
 
