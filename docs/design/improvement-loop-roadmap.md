@@ -35,7 +35,7 @@ The Release 4.3 design lists what it moved, under "What is removed" and O30.
 
 ## After Release 8
 
-The maintainer decided on 2026-12-25 to deliver every release above first. No item below has a design yet.
+The maintainer decided on 2026-12-25 to deliver every release above first. Only item 4 below has a design.
 
 1. **Skill re-checks, in the first release after 8.** When models change, test whether each enabled skill or plugin still
    helps, and recommend keeping, changing or retiring it. A skill can have versions for different models.
@@ -46,6 +46,17 @@ The maintainer decided on 2026-12-25 to deliver every release above first. No it
    `unittest` tests under `tests/`. A setting in `config.toml` would let a repo in another language name its own command.
    To settle in its design: who may set it, how its tools and packages reach the sandbox, which has no network, and
    its time limit.
+4. **The timer on macOS.** Reviews there run only by hand. The [main design](improvement-loop-redesign.md#11-the-timer)
+   describes the timer, but the maintainer decided on 2026-12-24 to leave it out until it is tested on a Mac. Before its
+   build: M15 and M16 of [the checks to run on a Mac](improvement-loop-redesign.md#153-to-test-on-a-mac).
+5. **A first report from past sessions.** Within a minute of the install and without a model call, show the mistakes
+   that repeat in the sessions already on the computer, each with a suggested fix. It would change P4, which reviews
+   only sessions active after the install, so the maintainer decides that first. The hard part is to tell a repeated
+   mistake from an ordinary failing test, with almost no false findings.
+6. **Codex.** Read Codex sessions as well as Claude Code's. It would change D17, which leaves Codex out because the
+   loop's hooks, sandbox and scheduler exist only for Claude Code, so the maintainer decides that first.
+
+The maintainer asked on 2026-12-31 to add items 4 to 6 to this plan. P4 and D17 stand until they are changed.
 
 ## Keeping this current
 
