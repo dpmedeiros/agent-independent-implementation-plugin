@@ -8,6 +8,9 @@ design files describe their status when they were written, so use this file wher
 version, and its paid runs a separate yes. Release 4.5 is built and its paid runs have passed. Release 4.3 is complete.
 Release 4.4 waits for a GitLab account.
 
+**Fixed in 0.14.6.** A path that git lists for a folder with a `.` or `..` part, or starting with `/`, makes the folder
+unreadable (K10), so a hand-written index can't make the loop read or write outside it.
+
 **Fixed in 0.14.4.** A folder whose `.gitignore` git takes from its index and whose object is missing is unreadable
 (K10), so `improve apply <id> --undo` refuses before it writes, on every git version.
 
