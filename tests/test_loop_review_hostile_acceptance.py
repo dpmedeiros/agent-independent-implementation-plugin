@@ -36,7 +36,7 @@ ENDS_WITHIN = 25
 # The same for a run that reads a configured checkout that hangs, at each load of state and sweep.
 ENDS_AFTER_ITS_LOADS = 40
 GIT_LIMIT = {"IMPROVEMENT_LOOP_SCAN_TIMEOUT": "1"}
-SELECTORS_ENVIRONMENT = {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0",
+SELECTORS_ENVIRONMENT = {"GIT_ALLOW_PROTOCOL": "/" * 4096, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0",
                          "GIT_OPTIONAL_LOCKS": "0"}
 REFUSED_LINK = "is a link or not a directory; the loop deletes nothing through it"
 

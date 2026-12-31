@@ -1984,7 +1984,7 @@ class InspectionArgumentsTests(unittest.TestCase):
     `git -C <repo>` for a diff or log that reads branch content."""
 
     OVERRIDES = (
-        "core.hooksPath=/dev/null", "core.fsmonitor=false",
+        "core.hooksPath=/dev/null", "core.fsmonitor=",
         "log.showSignature=false", "diff.noprefix=false", "diff.mnemonicPrefix=false",
     )
     FLAGS = ("--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/")
