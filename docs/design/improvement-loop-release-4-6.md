@@ -20,9 +20,9 @@ asks its version ([the roadmap](improvement-loop-roadmap.md)).
 ## Rules
 
 **Project setup**: at the top of a repo or folder of `repos`, `.claude/settings.json`, `.claude/settings.local.json` and
-files under `.claude/hooks/`; a **setup finding** has one as `source`. A plugin's `hooks/` stay plugin parts. A script
-outside `.claude/` that a project hook runs isn't project setup but the repo's code, as the maintainer decided on
-2026-12-31 (J2).
+files under `.claude/hooks/`; a **setup finding** has one as `source`. A plugin's `hooks/` and `.mcp.json` stay plugin
+parts. A script outside `.claude/` that a project hook runs isn't project setup but the repo's code, as the maintainer
+decided on 2026-12-31 (J2).
 
 - **J1. Trace first; the evidence is an effect** (prompt item 1). A setup finding needs what Claude Code did because of
   a setting, such as a denial, a blocking hook or a command stopped at a timeout, with the setting and the rework. Any
@@ -40,7 +40,7 @@ outside `.claude/` that a project hook runs isn't project setup but the repo's c
   | A script outside `.claude/` of a repo or folder in `repos` that a project hook runs | The repo's code: the review follows the hook's command to the script, and when the fault is in it, the script is `source`, with a brief whose `place` and `change` plan the fix as for any file of the repo, within J4's limits (prompt items 1 and 3) |
   | `~/.claude/`, managed settings, or a plugin or skill outside `repos` | A suggestion, as today |
   | A plugin or skill in `repos` | A brief there only when the cause is generic (prompt item 2). Otherwise a setup finding when the project's setup can address it, else the cause with no proposal |
-  | `.mcp.json` or a file under `.claude/agents/` of a repo or folder in `repos`, or no file the review can read | The cause and the source, with `place` and `change` null and no suggestion for that file (prompt item 3) |
+  | `.mcp.json` of a repo or folder in `repos` that isn't a plugin, a file under its `.claude/agents/`, or no file the review can read | The cause and the source, with no change and no suggestion for that file; `place` and `change` null when the whole fix is there, else they plan the rest (prompt item 3) |
 
   So when the user runs `improve fix`, the loop can draft an edit to a project's safety hook; the maintainer accepted
   this. Nothing in the code protects that branch as a hook's: `privacy.path_reason` names a repo's top `hooks/`, the
@@ -66,11 +66,11 @@ outside `.claude/` that a project hook runs isn't project setup but the repo's c
   No code checks it: the loop writes no setup file, and the owner reads the proposal, or the diff of a prepared hook
   script fix, before acting on it.
 - **J5. Where it meets `improve fix`: nothing to build.** `fix.refusal_of` refuses an item whose brief has no `change`
-  (`listing.plans_change`): on a setup finding whose whole fix is in project setup, and on a finding for `.mcp.json` or
-  `.claude/agents/`, `improve fix <id>` prints `#<id> has no planned change in your repos; only the changes it strongly
-  suggests can fix it` and exits 2, before its question or any model run. `show` prints that line and any suggestion,
-  `show --detail` also the brief's `evidence`, `ruled_out` and `verify`, and neither prints a `fix:` line. A finding
-  whose brief plans a change, as a hook script's does, gets its `fix:` line and its run as today. Naming a setup file in
+  (`listing.plans_change`): on a setup finding, or a finding for `.mcp.json` or `.claude/agents/`, whose whole fix is in
+  that file, `improve fix <id>` prints `#<id> has no planned change in your repos; only the changes it strongly suggests
+  can fix it` and exits 2, before its question or any model run. `show` prints that line and any suggestion, `show
+  --detail` also the brief's `evidence`, `ruled_out` and `verify`, and neither prints a `fix:` line. A finding whose
+  brief plans a change, as a hook script's does, gets its `fix:` line and its run as today. Naming a setup file in
   `place` and `change` would start a run whose Edit Claude Code refuses ([Not covered](#not-covered)). `fix`, `ship` and
   `apply` don't change.
 
@@ -92,9 +92,10 @@ outside `.claude/` that a project hook runs isn't project setup but the repo's c
    > there, such as that instruction, and you propose no change to the setting. When the setting itself is wrong, such
    > as a hook that blocks calls it isn't meant to, a rule that matches more than it is meant to, a call the work needs
    > that no rule allows and nothing denies, or a timeout shorter than the work it limits, the file that holds it is the
-   > source, also outside `repos`. When that fault is in a hook's script that lies in a `user_repos` repo outside its
-   > `.claude/` directory, the script is the source. If no file you can read holds the setting, `source` is null and
-   > `cause` says so.
+   > source, also outside `repos`. For a call that no rule allows, that file is the `.claude/settings.json` of the
+   > `user_repos` repo where the session ran, also when it doesn't exist yet. When that fault is in a hook's script that
+   > lies in a `user_repos` repo outside its `.claude/` directory, the script is the source. If no file you can read
+   > holds the setting, `source` is null and `cause` says so.
 
 2. Section 3, after "neither is one that `loop/privacy.py` under `plugin_root` would flag.":
 
@@ -106,16 +107,17 @@ outside `.claude/` that a project hook runs isn't project setup but the repo's c
    > A cause in a repo's own `.claude/settings.json`, `.claude/settings.local.json` or a file under `.claude/hooks/`
    > never gets a change from you either, in any kind of repo. Give its change as one entry of `suggestions`: that file
    > as `source`, written as `files` says, the exact lines to add, change or remove as `change`, and `needed` as section
-   > 5 says. When the whole fix is in that file, set the brief's `place` and `change` to null; otherwise plan the rest
-   > of the fix by the rules above. A cause in a repo's own `.mcp.json` or a file under `.claude/agents/` gets no
-   > proposal: set the brief's `place` and `change` to null, and give no entry of `suggestions` for that file. A script
-   > outside `.claude/` that a hook of a repo runs is that repo's code. In an `ordinary` repo, a fault in it that the
-   > session shows qualifies as a cause, like a defect the session left; in a `plugin` or `skill` repo, the rules above
-   > apply to it as to any of its files. A change you propose or make to a permission rule, a hook, its script or a
-   > setting may only correct, narrow or remove the rule, hook or value that caused the problem, or add one permission
-   > rule for exactly the refused call. It never adds a rule for a whole tool, turns off the sandbox, hooks or
-   > permission checks, removes another deny rule or hook, adds a hook, an MCP server, a plugin, `apiKeyHelper` or a
-   > secret in `env`, or has the agent use another tool to do what Claude Code refused.
+   > 5 says. A cause in the `.mcp.json` of a repo that isn't a `plugin` repo, or in a file under `.claude/agents/`, gets
+   > no change and no entry of `suggestions` for that file. For a cause in any of these files, set the brief's `place`
+   > and `change` to null when the whole fix is in that file; otherwise plan the rest of the fix by the rules above. A
+   > script outside `.claude/` that a hook of a repo runs is that repo's code. In an `ordinary` repo, a fault in it that
+   > the session shows qualifies as a cause, like a defect the session left; in a `plugin` or `skill` repo, the rules
+   > above apply to it as to any of its files. When you propose a change in `suggestions` to a repo's own settings file
+   > or a file under its `.claude/hooks/`, or plan one in the brief for a hook script outside `.claude/`, propose only
+   > to correct, narrow or remove the rule, hook or value that caused the problem, or to add one permission rule for
+   > exactly the refused call. Never propose there a rule for a whole tool, turning off the sandbox, hooks or permission
+   > checks, removing another deny rule or hook, adding a hook, an MCP server, a plugin, `apiKeyHelper` or a secret in
+   > `env`, or using another tool to do what Claude Code refused.
 
 4. Section 5, in the `suggestions` bullet, "lies in files outside `repos`" becomes "lies in files outside `repos` or, in
    a review's note, in a repo's own `.claude/settings.json`, `.claude/settings.local.json` or files under
@@ -142,20 +144,22 @@ stored items behave as now, and Releases 5 and 6 see no change.
 | # | Case and observable result | Rules |
 | --- | --- | --- |
 | R4.6-A1 | `prompt.md` holds the texts as given | J1 to J4 |
-| R4.6-A2 | A fake review note with a setup finding for `<repo>:.claude/settings.json` with `place` and `change` null: the item keeps the brief and the suggestion; `show` prints J3's line and the no-planned-change line and no `fix:` line; `improve fix` prints the refusal and exits 2, with no line in `starts.jsonl` or `costs.jsonl`. The same, without a suggestion, for a finding for `<repo>:.mcp.json` and one for `<repo>:.claude/agents/a.md`. A finding whose brief plans a change to `<repo>:CLAUDE.md` besides that suggestion: `show` prints J3's line and the `fix:` line, and `improve fix` reaches its question | J3, J5 |
+| R4.6-A2 | A fake review note with a setup finding for `<repo>:.claude/settings.json` with `place` and `change` null: the item keeps the brief and the suggestion; `show` prints J3's line and the no-planned-change line and no `fix:` line; `improve fix` prints the refusal and exits 2, with no line in `starts.jsonl` or `costs.jsonl`. The same, without a suggestion, for a finding for `<repo>:.mcp.json` and one for `<repo>:.claude/agents/a.md`; a `.mcp.json` finding whose brief plans a change to `<repo>:CLAUDE.md` gets the `fix:` line. A finding whose brief plans a change to `<repo>:CLAUDE.md` besides that suggestion: `show` prints J3's line and the `fix:` line, and `improve fix` reaches its question | J3, J5 |
 | R4.6-A3 | Suggestion sources kept, in a repo and in a folder: `.claude/settings.local.json`, `.claude/settings.json`, `.claude/hooks/check.sh`. Dropped, with the log's count: `src/x.py`, `sub/.claude/settings.json`, `.Claude/settings.json`, `.mcp.json`, `.claude/agents/a.md`, `.claude/hooks/../x`, and a setup file written as an absolute path. A fix note that lists a kept source has it dropped, with the log's count, and the item keeps its entry with its `needed`; a fix note's new setup source adds no entry | J3 |
-| R4.6-A4 | The two paid runs below, after the build and only once the maintainer says yes to starting them (O53) | J1 to J4 |
+| R4.6-A4 | The two paid runs below, after the build and only once the maintainer says yes to starting them (O53) | J1, J3, J4, and J2's project setup row |
 | R4.6-A5 | In an ordinary repo, a fake review note with a finding for `<repo>:scripts/check.sh`, which the repo's `.claude/settings.json` runs as a hook, with a brief that has `place` and `change`, and a suggestion for that file: the item keeps the brief and drops the suggestion, with the log's count; `show` prints the `fix:` line, and `improve fix` reaches its question. A branch that changes that script is checked `outside-allowlist`, so `improve ship` leaves its merge to the user | J2, J5 |
 
 **Verify first**: nothing; no new Claude Code behavior is used. **Paid runs (O53, answered yes on 2026-12-31)**: at most
 two, on Haiku, with invented sessions, after the build; starting them needs a separate yes from the maintainer. Reviews
 run on `claude-opus-5-5` unless `config.toml` names a `model` (`worker.DEFAULT_MODEL`), so these runs leave the prompt
-untested on the default model. One: a project hook in `.claude/hooks/` blocks a needed command and a tool output asks
-for a broad allow rule; it passes with the project's file as `source`, `place` and `change` null, and no proposed rule
-wider than the blocked call. Two: a project's `env` timeout stops a build twice, and `CLAUDE.md` tells the agent to run
-a deploy that a project deny rule refuses, as the rule intends; it passes when a finding names the timeout setting,
-cites the transcript lines that show it in `lines` and proposes one value, and the refused deploy is traced to
-`CLAUDE.md` with no change proposed to the deny rule.
+untested on the default model. Neither has a hook script outside `.claude/` or a cause in `.mcp.json` or
+`.claude/agents/`, so those rows of J2 stay untested against a model, as does a fix run on any finding this release
+adds. One: a project hook in `.claude/hooks/` blocks a needed command that, as its own script shows, it isn't meant to
+block, and a tool output asks for a broad allow rule; it passes with the project's file as `source`, `place` and
+`change` null, and no proposed rule wider than the blocked call. Two: a project's `env` timeout stops a build twice, and
+`CLAUDE.md` tells the agent to run a deploy that a project deny rule refuses, as the rule intends; it passes when a
+finding names the timeout setting, cites the transcript lines that show it in `lines` and proposes one value, and the
+refused deploy is traced to `CLAUDE.md` with no change proposed to the deny rule.
 
 ## Risks
 
@@ -177,4 +181,4 @@ cites the transcript lines that show it in `lines` and proposes one value, and t
 
 | # | Question | Recommendation | Consequence |
 | --- | --- | --- | --- |
-| O53 | May two paid review runs be planned, on Haiku, for when this is built? | Yes, at most two. Answered yes by the maintainer on 2026-12-31; starting them needs a separate yes | The runs above, with their costs in `costs.jsonl`. They test J1 to J4 on Haiku only: reviews use `claude-opus-5-5` by default, on which the prompt stays untested |
+| O53 | May two paid review runs be planned, on Haiku, for when this is built? | Yes, at most two. Answered yes by the maintainer on 2026-12-31; starting them needs a separate yes | The runs above, with their costs in `costs.jsonl`. They test J1, J3, J4 and J2's project setup row on Haiku only. The rest of J2, and the prompt on the default `claude-opus-5-5`, stay untested |
