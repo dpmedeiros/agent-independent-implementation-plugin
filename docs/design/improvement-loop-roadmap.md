@@ -6,6 +6,9 @@ design files describe their status when they were written, so use this file wher
 **Next: Release 4.6.** Write its design, get it independently reviewed, and ask before building. Release 4.5 is built
 and its paid runs have passed. Release 4.3 is complete. Release 4.4 waits for a GitLab account.
 
+**Fixed in 0.14.11.** The review model defaults to the Claude Code alias `opus` in place of the pinned
+`claude-opus-5-5`, so it follows the model Claude Code currently calls Opus. A `model` in `config.toml` still wins.
+
 **Fixed in 0.14.6.** A path that git lists for a folder with a `.` or `..` part, or starting with `/`, makes the folder
 unreadable (K10), so a hand-written index can't make the loop read or write outside it.
 

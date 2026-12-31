@@ -3079,7 +3079,8 @@ class AgentModelTests(unittest.TestCase):
         isolated_environment(self, make_temp_dir(self))
 
     def test_given_a_config_with_or_without_model_when_resolved_then_the_configured_or_default_model_is_used(self):
-        for config, expected in (({}, "claude-opus-5-5"), ({"model": "sample-model-2"}, "sample-model-2")):
+        for config, expected in (({}, "opus"), ({"model": "sample-model-2"}, "sample-model-2"),
+                                 ({"model": ""}, "opus"), ({"model": 5}, "opus")):
             with self.subTest(config=config):
                 # When
                 result = load("worker").agent_model(config)

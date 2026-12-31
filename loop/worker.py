@@ -57,7 +57,7 @@ CLONE_SECONDS = 600
 # Credential files under the user's home that the agent's Read tool is denied, as a second barrier behind the
 # sandbox's lack of network access.
 CREDENTIAL_PATHS = (".ssh/**", ".config/gh/**", ".git-credentials", ".netrc", ".config/git/credentials", ".aws/**")
-DEFAULT_MODEL = "claude-opus-5-5"
+DEFAULT_MODEL = "opus"
 MAX_NOTE_BYTES = 64 * 1024
 # A session id may be this long, so a suffix still leaves a name a file system takes.
 RUN_NAME_LIMIT = 200
