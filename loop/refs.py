@@ -15,7 +15,7 @@ import tempfile
 import time
 from typing import NamedTuple
 
-from loop import common
+from loop import common, folders
 from loop.config import Repo
 
 STAGING = "refs/improvement-loop/incoming"
@@ -115,18 +115,22 @@ def commits_ahead(repo_path: Path, sha: str) -> bool | None:
     return None if base is None else commits_over(repo_path, base, sha)
 
 
-def commits_over(repo_path: Path, base: str, sha: str) -> bool | None:
+def commits_over(repo_path: Path, base: str | None, sha: str) -> bool | None:
+    if base is None:
+        return None
     result = checkout_read(repo_path, "rev-list", "--count", f"{base}..{sha}")
     count = result.stdout.strip() if result else ""
     return int(count) > 0 if result and result.returncode == 0 and count.isdigit() else None
 
 
-def fix_base(store: Path, base: str, sha: str) -> str:
+def fix_base(store: Path, base: str, sha: str) -> str | None:
     """Return a folder's fix's base: the one commit without a parent in its history, never a merge base (K11). A fix
-    with no such commit counts against the latest snapshot."""
-    result = common.git_raw(store, "rev-list", "--max-parents=0", sha)
-    roots = result.stdout.decode().split() if result.returncode == 0 else []
-    return roots[0] if len(roots) == 1 else base
+    with no such commit counts against the latest snapshot. None when git couldn't tell: a failed read is no fix without
+    a root."""
+    try:
+        return folders.root_commit(store, sha) or base
+    except folders.Unreadable:
+        return None
 
 
 def read_repo(repo: Repo) -> dict[str, QuarantinedRef] | None:

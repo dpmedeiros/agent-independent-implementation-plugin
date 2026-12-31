@@ -121,9 +121,31 @@ def missing_requirements() -> list[str]:
     return missing
 
 
+def read_checkout(path: Path, *arguments: str) -> str | None:
+    """Return the stripped output of a git read in a path the user names, or None when git fails. The read is bounded as
+    every read of a repository that may be anyone's is (R3-19): no transport, no lazy fetch, a time and an output limit.
+    Raises InstallError when it passes a limit."""
+    try:
+        return common.checkout_output(path, *arguments)
+    except common.CheckoutUnreadable as problem:
+        raise InstallError(f"{path} can't be read: {problem}") from None
+
+
 def origin_url(path: Path) -> str | None:
-    """Return the URL of a checkout's origin, or None when it has none."""
-    return common.git_output(path, "remote", "get-url", "origin") if common.is_checkout(path) else None
+    """Return the URL of a checkout's origin, or None when it has none: `git remote get-url` exits 2 for a remote that
+    isn't there. Any other failure is no answer, and raises InstallError, so a checkout git can't read isn't added as
+    one with no origin."""
+    if not common.is_checkout(path):
+        return None
+    try:
+        result = common.checkout_git(path, "remote", "get-url", "origin")
+    except common.CheckoutUnreadable as problem:
+        raise InstallError(f"{path} can't be read: {problem}") from None
+    if result.returncode == 0:
+        return result.stdout.strip() or None
+    if result.returncode == 2:
+        return None
+    raise InstallError(f"{path} can't be read: {common.failure_text(result.stderr) or 'git remote failed'}")
 
 
 def origin_repo(path: Path) -> str | None:
@@ -202,7 +224,7 @@ def name_refusal(path: Path, others: list[Path]) -> str | None:
 def checkout_refusal(path: Path) -> str | None:
     """Return why a folder isn't a checkout the loop can use (K2), or None. It needs its own `.git` and an origin."""
     if not common.is_checkout(path):
-        top = common.git_output(path, "rev-parse", "--show-toplevel") if common.is_directory(path) else None
+        top = read_checkout(path, "rev-parse", "--show-toplevel") if common.is_directory(path) else None
         return f"{path} is inside the repository {top}; add that instead" if top else f"{path} is not a git repository"
     return None if origin_url(path) else f"{path} is a git repository with no origin"
 
@@ -222,12 +244,15 @@ GIT_FOLDER_TEXT = "Files git ignores aren't copied. The loop never commits there
 def classify(path: Path) -> tuple[bool, str | None]:
     """Return whether a path is added as a folder (K2) and the refusal, if any: a checkout with an origin is a git repo,
     the top of a repository without one and any folder outside a repository are folders, and a folder inside a
-    repository, a file, a pipe or nothing is refused."""
+    repository, a file, a pipe, nothing or a path git can't be read in is refused."""
     if not common.is_directory(path):
         return False, f"{path} isn't a folder"
-    if common.is_checkout(path):
-        return (False, None) if origin_url(path) else (True, None)
-    top = common.git_output(path, "rev-parse", "--show-toplevel")
+    try:
+        if common.is_checkout(path):
+            return (False, None) if origin_url(path) else (True, None)
+        top = read_checkout(path, "rev-parse", "--show-toplevel")
+    except InstallError as problem:
+        return False, str(problem)
     if top:
         return False, f"{path} is inside the repository {top}; add that instead"
     return True, None
@@ -284,12 +309,12 @@ def folder_refusal(path: Path, taken: list[tuple[Path, bool]]) -> str | None:
 
 
 def new_target_refusal(path: Path, taken: list[tuple[Path, bool]]) -> tuple[bool, str | None]:
-    """Return (is a folder, refusal) for a path that isn't configured yet: K1, K2, then K35 for a folder. For a git repo
-    that shares files with a configured folder, K35 refuses it too."""
-    problem = data_refusal(path, common.state_dir()) or name_refusal(path, [other for other, _ in taken])
-    if problem:
-        return False, problem
-    is_folder, problem = classify(path)
+    """Return (is a folder, refusal) for a path that isn't configured yet: K35's refusal about the loop's data and
+    Claude's folders, for a folder only, then K1, K2, and K35's rest for a folder. A git checkout with an origin is
+    added as before, wherever it lies. For a git repo that shares files with a configured folder, K35 refuses it too."""
+    is_folder, classified = classify(path)
+    problem = (data_refusal(path, common.state_dir()) if is_folder else None) or name_refusal(
+        path, [other for other, _ in taken]) or classified
     if problem:
         return False, problem
     if is_folder:

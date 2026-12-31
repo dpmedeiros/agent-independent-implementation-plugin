@@ -435,14 +435,16 @@ def checkout_seconds() -> int:
     return seconds_from_environment(SCAN_TIMEOUT_VARIABLE, DEFAULT_SCAN_SECONDS)
 
 
-def checkout_git(repo: Path, *arguments: str, text: bool = True) -> subprocess.CompletedProcess:
+def checkout_git(repo: Path, *arguments: str, text: bool = True, stdin: bytes | None = None
+                 ) -> subprocess.CompletedProcess:
     """Run git in a configured checkout like the selector runs it in a transcript's folder (R3-19): no transport and no
     lazy fetch, within `checkout_seconds()`, 64 MiB of output and, on Linux, 1 GiB of memory. Raises CheckoutUnreadable
-    when it runs out of time or prints too much. Anything else, a failing exit included, is the result's."""
+    when it runs out of time or prints too much. Anything else, a failing exit included, is the result's. `stdin` is
+    what the command reads."""
     seconds = checkout_seconds()
     try:
         return git_within(repo, *arguments, seconds=seconds, env=BOUNDED_ENVIRONMENT, text=text,
-                          max_output=OUTPUT_LIMIT, memory=MEMORY_LIMIT, drop=LOCATING_VARIABLES)
+                          max_output=OUTPUT_LIMIT, memory=MEMORY_LIMIT, drop=LOCATING_VARIABLES, stdin=stdin)
     except subprocess.TimeoutExpired:
         unit = "second" if seconds == 1 else "seconds"
         raise CheckoutUnreadable(f"git {subcommand_of(arguments)} ran out of time after {seconds} {unit}") from None

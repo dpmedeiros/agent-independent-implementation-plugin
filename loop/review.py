@@ -315,11 +315,15 @@ def checked_suggestions(state: Path, listed: list, repos: list[Repo]) -> suggest
         if checked is not None and checked["source"] not in (each["source"] for each in entries):
             entries.append(checked)
     kept = suggestions.cut(entries)
-    dropped = len(listed) - len(kept.kept)
+    log_dropped(state, len(listed) - len(kept.kept))
+    return kept
+
+
+def log_dropped(state: Path, dropped: int) -> None:
+    """Count in the log the suggestions that were dropped, without their text: every drop is counted (K34)."""
     if dropped:
         common.log_line(state, f"{dropped} {'suggestion' if dropped == 1 else 'suggestions'} named by a finding "
                                f"{'was' if dropped == 1 else 'were'} dropped")
-    return kept
 
 
 def diagnosis_of(state: Path, finding: Finding, repos: list[Repo], session: str, bases: dict[str, str]) -> Diagnosis:
@@ -458,11 +462,11 @@ def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session:
             if own >= MAX_NEW_ITEMS:
                 left_out += 1
                 continue
-            touched.append(add_item(loaded.document, entry, session)["id"])
+            touched.append(add_item(loaded.document, entry, session, loaded.state)["id"])
             own += 1
             continue
         join_target(entry.target, session)
-        take_diagnosis(entry.target, entry)
+        take_diagnosis(entry.target, entry, loaded.state)
         touched.append(entry.target["id"])
     if without_repo:
         common.log_line(loaded.state, f"{without_repo} {'finding' if without_repo == 1 else 'findings'} of session "
@@ -486,7 +490,7 @@ def join_target(target: dict, session: SessionInfo) -> None:
     loop_state.finish(target, before)
 
 
-def take_diagnosis(target: dict, entry: Resolved) -> None:
+def take_diagnosis(target: dict, entry: Resolved, state: Path) -> None:
     """Add a repeat's files to the item, newest first (K43). When the repeat has a valid brief and the item has no
     change, the repeat's cause, source, brief and suggestions replace the item's as a unit, the source too when the
     repeat has none, and the old source joins the files (K42, K34); otherwise the item's diagnosis stays. A session
@@ -495,7 +499,7 @@ def take_diagnosis(target: dict, entry: Resolved) -> None:
     old_source = target.get("source")
     if diagnosis.brief is not None and not target.get("change"):
         target.update(summary=finding.cause, brief=diagnosis.brief, source=finding.source)
-        suggestions.replace(target, diagnosis.suggestions)
+        log_dropped(state, suggestions.replace(target, diagnosis.suggestions))
     first = [old_source] if old_source and old_source != target.get("source") else []
     files = merged_files(target.get("files"), [*first, *diagnosis.files], target.get("source"), entry.repo)
     if files != (target.get("files") or []):
@@ -513,7 +517,7 @@ def attach(target: dict, branch: str, found: Inspected, tests: dict | None, fold
     loop_state.finish(target, before)
 
 
-def add_item(document: dict, entry: Resolved, session: SessionInfo) -> dict:
+def add_item(document: dict, entry: Resolved, session: SessionInfo, state: Path) -> dict:
     finding = entry.finding
     question = None
     if finding.question:
@@ -522,7 +526,7 @@ def add_item(document: dict, entry: Resolved, session: SessionInfo) -> dict:
         document, repo=entry.repo.key if entry.repo else None, source=finding.source, summary=finding.cause,
         sessions=[session.entry()], question=question, files=entry.diagnosis.files, brief=entry.diagnosis.brief,
         last_seen=loop_state.today_text())
-    suggestions.replace(item, entry.diagnosis.suggestions)
+    log_dropped(state, suggestions.replace(item, entry.diagnosis.suggestions))
     return item
 
 
@@ -551,6 +555,16 @@ def apply_note(state_dir: Path, note: dict, session: SessionInfo, bases: dict[st
 # Applying a fix run's note
 
 
+def has_snapshot_root(repo: Repo, sha: str) -> bool:
+    """Tell whether a folder's fix has the folder's latest snapshot as its one commit without a parent. A store git
+    can't read, or with no snapshot, says no: two reads that both found nothing don't match."""
+    try:
+        root, snapshot = folders.root_commit(repo.home, sha), folders.rev(repo.home, folders.SNAPSHOT)
+    except folders.Unreadable:
+        return False
+    return root is not None and root == snapshot
+
+
 def candidate_branches(findings: list[Finding], repos: list[Repo], staged: dict[str, dict[str, str]]) -> dict:
     """Return {(repo key, branch): sha} for the branches that pass every rule that needs no state: named by one
     finding whose target is the repo, `auto-improve/<repo key>-` named, staged by this run, and ahead of the base."""
@@ -563,8 +577,7 @@ def candidate_branches(findings: list[Finding], repos: list[Repo], staged: dict[
         if repo is None or branch not in unique or not plain_branch(branch, repo):
             continue
         sha = staged.get(repo.key, {}).get(branch.removeprefix(common.LOOP_BRANCH_PREFIX))
-        if sha is not None and repo.folder and folders.root_commit(repo.home, sha) != folders.rev(repo.home,
-                                                                                                 folders.SNAPSHOT):
+        if sha is not None and repo.folder and not has_snapshot_root(repo, sha):
             continue  # A folder's fix has the run's snapshot as the one commit without a parent (K11).
         if sha is not None and refs.commits_ahead(repo.home, sha):
             found[(repo.key, branch)] = sha
@@ -688,7 +701,7 @@ def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict
                                       f"{candidates[(repo.key, branch)]}"])}
         if repo.key not in run_transactions(state_dir, commands):
             return record_fix(item, NOT_KEPT_REFUSED)
-        suggestions.merge_fix_note(item, listed)
+        log_dropped(state_dir, suggestions.merge_fix_note(item, listed))
         attach(item, branch, inspected[(repo.key, branch)], tests_of(note), repo.folder)
         return None
 

@@ -335,7 +335,10 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
         return [f"the change can't be read: {common.NO_DEFAULT_BRANCH}"]
     revisions = f"{base}...{change['head']}"
     if common.is_store(repo_path):  # A folder's fix is read from its own base, never a merge base (K11).
-        root = folders.root_commit(repo_path, change["head"])
+        try:
+            root = folders.root_commit(repo_path, change["head"])
+        except folders.Unreadable as problem:
+            return [loop_state.sanitize(f"the change can't be read: {problem}")]
         if root is None:
             return ["the change can't be read: it has no single first commit"]
         revisions = f"{root}..{change['head']}"

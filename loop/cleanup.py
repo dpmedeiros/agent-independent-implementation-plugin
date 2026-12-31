@@ -134,10 +134,25 @@ def is_old(item: dict, days: int) -> bool:
     return False
 
 
-def has_backup(state: Path, item: dict) -> bool:
-    """Tell whether `apply` left a backup for the item's fix (K18): the item stays as long as it does."""
+BACKUP_KEPT = "apply left a backup of its files; restore it first with improve apply --undo"
+BACKUP_UNKNOWN = "the backups can't be searched, so it may have one; restore it first with improve apply --undo"
+
+
+def backup_blocker(state: Path, item: dict) -> str | None:
+    """Return why an item must stay for its backup (K18), or None: `apply` left one, or the backups can't be searched
+    and it may have one (K36), which no search that failed may count as none."""
     place = folders.backup_path(state, item)
-    return place is not None and os.path.lexists(place)
+    if place is None:
+        return None
+    try:
+        return BACKUP_KEPT if folders.backup_exists(place) else None
+    except folders.Unreadable:
+        return BACKUP_UNKNOWN
+
+
+def has_backup(state: Path, item: dict) -> bool:
+    """Tell whether an item stays for its backup (K18)."""
+    return backup_blocker(state, item) is not None
 
 
 def waiting_backups(document: dict) -> set[str]:
@@ -176,21 +191,30 @@ def clean_backups(state: Path) -> None:
     waiting = waiting_backups(document)
     try:
         entries = [entry for entry in os.scandir(backups)]
-    except OSError:
+    except FileNotFoundError:
         entries = []
+    except OSError as error:
+        # The backups that are there are unknown, so no ref that holds a fix for one is deleted (K36).
+        common.log_line(state, f"cleanup could not list the backups: {error.strerror or error}; no backup ref was "
+                               "deleted")
+        return
+    present = set()
     for entry in entries:
         moment = newest_change(Path(entry.path))
         if entry.name in waiting or not is_older(moment, BACKUP_DAYS, now):
-            continue
-        if not delete_backup(Path(entry.path)):
+            present.add(entry.name)
+        elif not delete_backup(Path(entry.path)):
+            present.add(entry.name)
             common.log_line(state, f"cleanup could not delete the backup {entry.name}")
-    present = {entry.name for entry in entries if os.path.lexists(entry.path)}
     settings = loop_config.with_defaults(loop_config.load(state) or {})
     for repo in loop_config.repos(settings):
         if not (repo.home / "HEAD").is_file():
             continue
         held = refs.listing(repo.home, f"{folders.BACKUP_REFS}/")
-        gone = [f"delete {folders.BACKUP_REFS}/{name}" for name in (held or {}) if name not in present]
+        if held is None:
+            common.log_line(state, f"cleanup could not list the backup refs of {repo.key}; none was deleted")
+            continue
+        gone = [f"delete {folders.BACKUP_REFS}/{name}" for name in held if name not in present]
         if gone and not refs.update_refs(repo.home, gone):
             common.log_line(state, f"cleanup could not delete the backup refs of {repo.key}")
 
@@ -338,8 +362,9 @@ def clear_blocker(item: dict, checkouts: Checkouts, entries: dict, state: Path |
     """Return why an item can't be cleared now (K44), or None: its branch is being shipped, it has an open pull request,
     or `reach_problem` says its ref can't be deleted or is followed."""
     pull_request = item.get("pr")
-    if state is not None and has_backup(state, item):
-        return "apply left a backup of its files; restore it first with improve apply --undo"
+    problem = backup_blocker(state, item) if state is not None else None
+    if problem:
+        return problem
     if item.get("state") == "shipping":
         return "its branch is being shipped"
     if isinstance(pull_request, dict) and pull_request.get("state") == "OPEN":

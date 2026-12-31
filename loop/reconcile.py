@@ -80,12 +80,13 @@ def reconcile_repo(loaded: loop_state.Loaded, repo: Repo, entries: dict) -> None
 
 
 def has_snapshot(repo: Repo) -> bool:
-    """Tell whether a folder's store is there with a base or a fix of ours: one with neither has nothing to read."""
+    """Tell whether a folder's store is there with a base or a fix of ours: one with neither has nothing to read. A
+    store git can't list has something that can't be read, so the folder is read and listed as unreadable (K10)."""
     if not (repo.home / "HEAD").is_file():
         return False
-    if refs.checkout_base(repo.home) is not None:
-        return True
-    return bool(refs.listing(repo.home, common.quarantine_prefix(repo.path)))
+    base = refs.listing(repo.home, folders.SNAPSHOT)
+    mine = refs.listing(repo.home, common.quarantine_prefix(repo.path))
+    return base is None or mine is None or bool(base or mine)
 
 
 def keep_items(document: dict, key: str) -> tuple[dict, int]:
@@ -129,16 +130,23 @@ def reconcile_item(item: dict, repo: Repo, reads: dict[str, QuarantinedRef], pub
 
 def close_if_applied_by_hand(item: dict, repo: Repo, ref: QuarantinedRef) -> None:
     """A folder's fix whose every path holds its version, or is absent where it deletes, is applied (K16)."""
-    if ref.sha != item["change"].get("head"):
+    if ref.sha != item["change"].get("head") or is_too_large(item):
         return
     try:
-        base = folders.root_commit(repo.home, ref.sha)
-        fix = folders.load_fix(repo.home, base, ref.sha) if base else None
+        fix = folders.load_fix(repo.home, folders.base_of_fix(repo.home, ref.sha), ref.sha)
     except (folders.FixGone, folders.Unreadable):
-        return
-    if fix is not None and folders.written_by_hand(repo, fix):
+        return  # What can't be read isn't applied: the item stays as it is.
+    if folders.written_by_hand(repo, fix):
         loop_state.set_state(item, "done", "applied")
         item["approval"] = None
+
+
+def is_too_large(item: dict) -> bool:
+    """Tell whether the item's current check found its fix past what the loop reads, so no load reads it again
+    (R3-20)."""
+    check = loop_state.current_check(item)
+    return check is not None and (check["status"] == "too-large" or (
+        check["status"] == checks.UNSAFE_FILE and check.get("detail") == folders.TOO_BIG))
 
 
 def reconcile_unfinished(item: dict, ref: QuarantinedRef | None, is_published: bool, has_pull_request: bool) -> None:

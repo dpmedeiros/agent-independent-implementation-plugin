@@ -44,11 +44,13 @@ def cut(entries: list[dict]) -> Listed:
                   [entry for place, entry in enumerate(entries) if place not in kept], entries)
 
 
-def settle(item: dict, listed: Listed) -> Listed:
+def settle(item: dict, listed: Listed) -> tuple[Listed, int]:
     """Cut the list again for an item (K34): an entry without a `change` text counts only when the item already has an
-    entry for its source, so it never takes the place of one that can be added."""
+    entry for its source, so it never takes the place of one that can be added. Return the list and how many entries
+    that left out, which the caller logs: the log counts every drop."""
     held = {entry["source"] for entry in entries_of(item)}
-    return cut([entry for entry in listed.entries if entry["change"] is not None or entry["source"] in held])
+    usable = [entry for entry in listed.entries if entry["change"] is not None or entry["source"] in held]
+    return cut(usable), len(listed.entries) - len(usable)
 
 
 # What an item holds
@@ -124,13 +126,14 @@ def added(entry: dict, number: int) -> dict:
 # Joining a list to an item
 
 
-def replace(item: dict, listed: Listed) -> None:
+def replace(item: dict, listed: Listed) -> int:
     """Give a repeat's list to an item whose diagnosis it replaces (K34), by source: an entry the item has keeps its
     number, dismissal and reason; another takes the next number. An entry the list doesn't name goes unless it is
     dismissed, which stays with `needed` `no`. A dismissed entry the cut left out stays with the `needed` the list gave
     it, and isn't counted as dropped. `suggestions_dropped` counts the others the cut left out whose `needed` isn't
-    `no`. An entry without a `change` keeps the text the item has."""
-    listed = settle(item, listed)
+    `no`. An entry without a `change` keeps the text the item has. Return how many entries it left out for having no
+    `change` and no entry of the item to take it."""
+    listed, unsettled = settle(item, listed)
     old, number = entries_of(item), next_number(item)
     known = {entry["source"]: entry for entry in old}
     entries = []
@@ -149,14 +152,15 @@ def replace(item: dict, listed: Listed) -> None:
     held = {entry["source"] for entry in old if is_dismissed(entry)}
     store(item, entries, number, sum(1 for entry in listed.over if entry["needed"] != "no"
                                      and entry["source"] not in held))
+    return unsettled
 
 
-def merge_fix_note(item: dict, listed: Listed) -> None:
+def merge_fix_note(item: dict, listed: Listed) -> int:
     """Join the list of a fix note that prepared a fix (K34): an entry it names takes its `needed`, also one the cut to
     five left out, a new one takes the next number if the cut kept it, and every other entry stays as it is, so a needed
     one never goes without a warning. The note's cut adds to `suggestions_dropped` the needed entries it left out that
-    the item doesn't hold."""
-    listed = settle(item, listed)
+    the item doesn't hold. Return how many entries it left out for having no `change`, as `replace` does."""
+    listed, unsettled = settle(item, listed)
     old, number = entries_of(item), next_number(item)
     needs = {entry["source"]: entry["needed"] for entry in (*listed.kept, *listed.over)}
     entries = [{**entry, "needed": needs.get(entry["source"], entry.get("needed"))} for entry in old]
@@ -168,6 +172,7 @@ def merge_fix_note(item: dict, listed: Listed) -> None:
     lost = sum(1 for entry in listed.over if entry["needed"] != "no" and entry["source"] not in held)
     dropped = item.get("suggestions_dropped")
     store(item, entries, number, (dropped if loop_state.is_integer(dropped) else 0) + lost)
+    return unsettled
 
 
 def dismiss(entry: dict, reason: str | None) -> None:

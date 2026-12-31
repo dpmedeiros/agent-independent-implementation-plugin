@@ -18,13 +18,17 @@ import stat
 import sys
 
 from loop import (
-    commands, common, config as loop_config, folders, listing, reconcile, runner, state as loop_state, suggestions,
+    checks, commands, common, config as loop_config, folders, listing, reconcile, runner, state as loop_state,
+    suggestions,
 )
 
 NO_TERMINAL = "improve apply asks you to confirm; run it in a terminal"
 EXIT_FAILED, EXIT_USAGE, EXIT_LOCK_HELD = 1, 2, 3
 CHANGED = "#{number} changed; nothing was applied"
 GONE = "the fix of #{number} is gone"
+UNREAD = "the fix of #{number} can't be read now: {problem}"
+TOO_LARGE = "the fix of #{number} is past what the loop reads"
+UNCHECKED = "#{number} has no current check, so nothing was written; run improve to check it, then try again"
 NO_BACKUP = "#{number} has no backup"
 UNSAFE_TEXT = "changes a path apply won't write"
 BACKUP_DAYS = 14
@@ -71,26 +75,51 @@ def check_item(item: dict | None, repo: loop_config.Repo | None, number: int, un
         raise Stop(f"#{number} can't be applied now: {loop_state.state_text(item)}", EXIT_USAGE)
 
 
+def require_check(item: dict) -> None:
+    """Refuse an item without a current check that lets its fix be written (K14): the check must have been made at the
+    fix's commit under the current rules, and not have found a path `apply` won't write. A check that couldn't run is
+    none, not a pass, and so is one an item closed by hand never had."""
+    number, check = item["id"], loop_state.current_check(item)
+    if check is None:
+        raise Stop(UNCHECKED.format(number=number))
+    if check.get("status") == checks.UNSAFE_FILE:
+        raise Stop(f"#{number} {UNSAFE_TEXT}", EXIT_USAGE)
+
+
 def load_target(repo: loop_config.Repo, item: dict) -> Target:
-    """Read the fix from the store. Raises Stop when the store or the commit is gone."""
+    """Read the fix from the store. Raises Stop when the store or the commit is gone, when git can't read it, or when it
+    passes a limit."""
     number, head = item["id"], item["change"].get("head")
     try:
-        base = folders.root_commit(repo.home, head) if (repo.home / "HEAD").is_file() else None
-        if base is None:
-            raise folders.FixGone(head)
+        base = folders.base_of_fix(repo.home, head)
         fix = folders.load_fix(repo.home, base, head)
         return Target(repo, item, fix, folders.base_files(repo.home, base))
-    except (folders.FixGone, folders.Unreadable):
+    except folders.FixTooLarge:
+        raise Stop(TOO_LARGE.format(number=number)) from None
+    except folders.FixGone:
         raise Stop(GONE.format(number=number)) from None
+    except folders.Unreadable as problem:
+        raise Stop(UNREAD.format(number=number, problem=problem)) from None
 
 
 def backup_of(state: Path, item: dict) -> Path:
     return folders.backup_path(state, item)
 
 
+def backup_exists(state: Path, item: dict) -> bool:
+    """Tell whether the item's backup is there. Raises Stop when the backups can't be searched, which is no answer."""
+    try:
+        return folders.backup_exists(backup_of(state, item))
+    except folders.Unreadable as problem:
+        raise Stop(f"the backups can't be searched: {problem}") from None
+
+
 def backup_hint(state: Path, item: dict) -> str:
-    place = backup_of(state, item)
-    return f"; the backup is in {place}" if place.is_dir() else ""
+    try:
+        place = backup_of(state, item)
+        return f"; the backup is in {place}" if folders.backup_exists(place) else ""
+    except folders.Unreadable:
+        return ""
 
 
 def inspect(state: Path, target: Target, hint: bool = True) -> None:
@@ -119,8 +148,11 @@ def recheck_ignored(target: Target) -> None:
     """In a folder that holds .git, git's ignore rules may have come to cover a path the fix writes (K14)."""
     if not folders.has_git(target.repo.path):
         return
-    problem = folders.ignored_reason(target.repo.path,
-                                     [change.path for change in target.fix.changes if change.target is not None])
+    try:
+        problem = folders.ignored_reason(target.repo.path,
+                                         [change.path for change in target.fix.changes if change.target is not None])
+    except folders.Unreadable as unread:
+        raise Stop(f"nothing was written: git couldn't say which paths it ignores: {unread}") from None
     if problem:
         raise Stop(f"nothing was written: {problem}")
 
@@ -336,7 +368,7 @@ def make_backup(state: Path, target: Target) -> Path:
     if common.git_raw(store, "update-ref", ref, head).returncode != 0:
         raise Stop("git couldn't keep the fix: nothing was applied")
     common.make_private_directory(final.parent)
-    if final.is_dir():
+    if backup_exists(state, target.item):
         os.utime(final)
         return final
     temporary = final.parent / f".making-{final.name}-{secrets.token_hex(4)}"
@@ -377,12 +409,13 @@ def discard(path: Path) -> None:
 def remove_backup(state: Path, target: Target) -> None:
     """Delete the backup by renaming it first, so a stop leaves no complete one, then its ref last (K15)."""
     final = backup_of(state, target.item)
-    if final.is_dir():
+    if backup_exists(state, target.item):
         gone = final.parent / f".removing-{final.name}-{secrets.token_hex(4)}"
         os.rename(final, gone)
         discard(gone)
     ref = f"{folders.BACKUP_REFS}/{final.name}"
-    common.git_raw(target.repo.home, "update-ref", "-d", ref)
+    if common.git_raw(target.repo.home, "update-ref", "-d", ref).returncode != 0:
+        common.log_line(state, f"couldn't delete the ref {ref}; cleanup deletes it once the backup is gone")
 
 
 # Recording
@@ -430,8 +463,10 @@ def run(state: Path, number: int, undo: bool) -> int:
     repos = loop_config.repos(loaded.settings)
     repo = next((each for each in repos if item is not None and each.key == item.get("repo")), None)
     check_item(item, repo, number, undo)
+    if not undo:
+        require_check(item)
     target = load_target(repo, item)
-    if undo and not backup_of(state, item).is_dir():
+    if undo and not backup_exists(state, item):
         raise Stop(NO_BACKUP.format(number=number))
     inspect(state, target)
     if not undo:
@@ -471,6 +506,8 @@ def unchanged(state: Path, number: int, seen: dict, undo: bool) -> dict:
 def finish(state: Path, number: int, undo: bool, seen: dict, repo: loop_config.Repo) -> int:
     """Everything after the `y`, holding the run lock."""
     item = unchanged(state, number, seen, undo)
+    if not undo:
+        require_check(item)
     target = load_target(repo, item)
     inspect(state, target)
     if not undo:
@@ -508,13 +545,18 @@ def patch_command(state: Path, number: int) -> int:
         say(f"#{number} {UNSAFE_TEXT}, so it has no patch", sys.stderr)
         return EXIT_USAGE
     head = item["change"].get("head")
-    base = folders.root_commit(repo.home, head) if (repo.home / "HEAD").is_file() else None
-    if base is None:
+    try:
+        base = folders.base_of_fix(repo.home, head)
+        result = folders.read_store(repo.home, *patch_arguments(base, head))
+    except folders.FixGone:
         say(GONE.format(number=number), sys.stderr)
         return EXIT_FAILED
-    result = common.git_raw(repo.home, *patch_arguments(base, head))
+    except folders.Unreadable as problem:
+        say(UNREAD.format(number=number, problem=problem), sys.stderr)
+        return EXIT_FAILED
     if result.returncode != 0:
-        say(GONE.format(number=number), sys.stderr)
+        say(UNREAD.format(number=number, problem=f"git diff failed: {common.failure_text(result.stderr.decode())}"),
+            sys.stderr)
         return EXIT_FAILED
     if sys.stdout.isatty():
         print(loop_state.visible(result.stdout.decode("utf-8", errors="replace")), end="")

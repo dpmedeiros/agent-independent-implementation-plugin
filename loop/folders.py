@@ -37,7 +37,8 @@ SECRET_NAMES = (".env", ".netrc", ".npmrc", ".pypirc", ".git-credentials", "cred
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 ATTRIBUTES = "* -text -filter -ident !working-tree-encoding\n"
-BLOB_LIMIT = 64 * MIB
+# The most content of a fix that is read: two versions of K10's 16 MiB.
+BLOB_LIMIT = 32 * MIB
 TOO_BIG = "its files are past what the loop reads of a folder"
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
@@ -52,7 +53,11 @@ MATCH_LIMITS = Limits(2000, 32 * MIB)
 
 
 class Unreadable(Exception):
-    """The folder can't be read this time. The text says why."""
+    """The folder, or its store, can't be read this time. The text says why."""
+
+
+class OverLimit(Unreadable):
+    """A read of the store passed one of R3-20's limits: time, output or memory."""
 
 
 @dataclass(frozen=True)
@@ -92,6 +97,12 @@ def is_git_name(name: bytes) -> bool:
 
 def is_skipped_name(name: bytes) -> bool:
     return is_git_name(name) or name == TEMPORARY.encode()
+
+
+def is_writable_path(path: bytes) -> bool:
+    """Tell whether no part of a path is a name K10 skips, a dot part or empty: such a path is never written, matched or
+    read, wherever the skipped name stands in it (K10, K33)."""
+    return not any(is_skipped_name(part) or part in (b".", b"..") or not part for part in path.split(b"/"))
 
 
 def unreadable(path: bytes | str, error: OSError) -> Unreadable:
@@ -134,6 +145,8 @@ def read_file(directory: int, name: bytes, path: bytes) -> File | None | int:
 
 
 LEFT_OUT = -1
+# What an open says of a path that isn't there, is a link where a folder should be, or isn't a folder.
+ABSENT = (errno.ENOENT, errno.ENOTDIR, errno.ELOOP)
 
 
 def open_top(path: str | Path) -> int:
@@ -200,18 +213,20 @@ class Reader:
             os.close(child)
 
     def take_listed(self, top: int, listed: list) -> None:
+        """Take the files git lists. A path that isn't on disk, or lies under a link or a file, is absent; one under a
+        folder that can't be read makes the folder unreadable, raised as Unreadable (K10)."""
         for path in listed:
             parts = path.split(b"/")
             if path.endswith(b"/") or any(is_skipped_name(part) for part in parts) or not all(parts):
                 continue
-            directory = descend(top, parts[:-1])
+            directory = descend(top, parts[:-1], path)
             if directory is None:
                 continue
             try:
                 try:
                     status = os.stat(parts[-1], dir_fd=directory, follow_symlinks=False)
                 except OSError as error:
-                    if error.errno in (errno.ENOENT, errno.ENOTDIR):
+                    if error.errno in ABSENT:
                         continue
                     raise unreadable(path, error) from error
                 if stat.S_ISREG(status.st_mode):
@@ -220,16 +235,18 @@ class Reader:
                 os.close(directory)
 
 
-def descend(top: int, parts: list) -> int | None:
+def descend(top: int, parts: list, path: bytes) -> int | None:
     """Return an open directory at the path below `top`, or None when a part is missing, is a link or isn't a folder.
-    The caller closes it."""
+    Raises Unreadable when a part exists and can't be opened. The caller closes it."""
     current = os.dup(top)
     for part in parts:
         try:
             following = os.open(part, DIRECTORY_FLAGS, dir_fd=current)
-        except OSError:
+        except OSError as error:
             os.close(current)
-            return None
+            if error.errno in ABSENT:
+                return None
+            raise unreadable(path, error) from error
         os.close(current)
         current = following
     return current
@@ -240,7 +257,9 @@ def has_git(path: str | Path) -> bool:
 
 
 def listed_paths(path: str | Path) -> list:
-    """Return the paths git lists for a folder that holds `.git` (K10). Raises Unreadable."""
+    """Return the paths git lists for a folder that holds `.git` (K10). Raises Unreadable. Git prints a warning, and
+    still exits 0, for a folder it couldn't open, whose files it then leaves out, so any text on its standard error is
+    a failed read."""
     folder = Path(path)
     try:
         top = common.checkout_git(folder, "rev-parse", "--show-toplevel")
@@ -252,6 +271,9 @@ def listed_paths(path: str | Path) -> list:
         raise Unreadable(str(error)) from error
     if result.returncode != 0:
         raise Unreadable("git ls-files failed there")
+    if result.stderr.strip():
+        problem = common.failure_text(result.stderr.decode("utf-8", errors="replace"))
+        raise Unreadable(f"git ls-files couldn't read all of it: {problem}")
     return list(dict.fromkeys(entry for entry in result.stdout.split(b"\0") if entry))
 
 
@@ -285,18 +307,41 @@ def changed_between(path: str | Path, start: float, end: float) -> bool:
 # The store
 
 
-def git_in(store: Path, *arguments: str, stdin: bytes | None = None, text: bool = False, seconds: int = GIT_SECONDS):
-    """Run git in a store within a limit. Raises Unreadable when it runs out of time."""
+def git_in(store: Path, *arguments: str, stdin: bytes | None = None, seconds: int = GIT_SECONDS):
+    """Run a git command that writes to a store, within a time limit, and return its output as bytes. Raises Unreadable
+    when it runs out of time. Reads use `read_store`."""
     try:
-        return common.git_within(store, *arguments, seconds=seconds, text=text, drop=common.LOCATING_VARIABLES,
+        return common.git_within(store, *arguments, seconds=seconds, text=False, drop=common.LOCATING_VARIABLES,
                                  stdin=stdin)
     except subprocess.TimeoutExpired:
         raise Unreadable(f"git {common.subcommand_of(arguments)} ran out of time") from None
 
 
+def read_store(store: Path, *arguments: str, stdin: bytes | None = None, env: dict | None = None):
+    """Run a git read in a store within R3-20's limits, as every read of an agent's fix is (`checks.inspect_git`): no
+    transport and no lazy fetch, and limits on time, output and memory. Return its output as bytes. A failing exit is
+    the result's, for the caller to tell from an answer. Raises OverLimit when a limit passes."""
+    from loop import checks  # noqa: PLC0415 - checks reads this module too, so the import can't sit at the top.
+    try:
+        return checks.inspect_git(store, *arguments, stdin=stdin, env=env)
+    except checks.TooLarge as problem:
+        raise OverLimit(str(problem)) from None
+
+
+def failed(result, what: str) -> Unreadable:
+    """The error for a read that exited with a failure the caller can't take for an answer."""
+    said = common.failure_text(result.stderr.decode("utf-8", errors="replace"))
+    return Unreadable(f"git {what} failed in the store: {said}")
+
+
 def config_value(store: Path, name: str) -> str:
-    result = common.git_raw(store, "config", "--local", "--get", name)
-    return result.stdout.decode("utf-8", errors="replace").strip() if result.returncode == 0 else ""
+    """Return a setting of the store's own configuration, or "" when it has none. Raises Unreadable."""
+    result = read_store(store, "config", "--local", "--get", name)
+    if result.returncode == 1:
+        return ""  # `git config --get` exits 1 for a setting that isn't there.
+    if result.returncode != 0:
+        raise failed(result, "config")
+    return result.stdout.decode("utf-8", errors="replace").strip()
 
 
 def ensure_store(repo: config.Repo) -> Path:
@@ -345,13 +390,22 @@ def commit_stream(ref: str, files: dict, moment: int) -> bytes:
 
 
 def rev(store: Path, name: str) -> str | None:
-    result = common.git_raw(store, "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}")
-    return result.stdout.decode().strip() if result.returncode == 0 else None
+    """Return the commit a name leads to, or None when there is none. Raises Unreadable when git failed: an answer
+    that couldn't be read is not an answer of "none"."""
+    result = read_store(store, "rev-parse", "--verify", "--quiet", f"{name}^{{commit}}")
+    if result.returncode == 1:
+        return None  # `--verify --quiet` exits 1, with nothing printed, for a name that leads to no commit.
+    if result.returncode != 0:
+        raise failed(result, "rev-parse")
+    return result.stdout.decode().strip()
 
 
-def tree_of(store: Path, commit: str) -> str | None:
-    result = common.git_raw(store, "rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}")
-    return result.stdout.decode().strip() if result.returncode == 0 else None
+def tree_of(store: Path, commit: str) -> str:
+    """Return a commit's tree. Raises Unreadable when git can't tell."""
+    result = read_store(store, "rev-parse", "--verify", "--quiet", f"{commit}^{{tree}}")
+    if result.returncode != 0:
+        raise failed(result, "rev-parse")
+    return result.stdout.decode().strip()
 
 
 def snapshot(repo: config.Repo) -> tuple[str | None, int]:
@@ -362,8 +416,8 @@ def snapshot(repo: config.Repo) -> tuple[str | None, int]:
     taken = read_folder(repo.path)
     store = ensure_store(repo)
     scratch = "refs/improvement-loop/snapshot-in-progress"
-    result = git_in(store, "fast-import", "--quiet", "--force", stdin=commit_stream(scratch, taken.files,
-                                                                                    int(time.time())))
+    result = git_in(store, "fast-import", "--quiet", "--force",
+                    stdin=commit_stream(scratch, taken.files, int(time.time())))
     try:
         if result.returncode != 0:
             raise Unreadable("git fast-import failed in the store")
@@ -377,6 +431,7 @@ def snapshot(repo: config.Repo) -> tuple[str | None, int]:
             raise Unreadable("git update-ref failed in the store")
         return new, taken.left_out
     finally:
+        # The next snapshot overwrites the scratch ref, so a failure to delete it costs nothing.
         common.git_raw(store, "update-ref", "-d", scratch)
 
 
@@ -388,10 +443,24 @@ def write_attributes(clone: Path) -> None:
 
 
 def root_commit(store: Path, head: str) -> str | None:
-    """Return the one commit without a parent in a fix's history, or None when there is not exactly one."""
-    result = common.git_raw(store, "rev-list", "--max-parents=0", head)
-    roots = result.stdout.decode().split() if result.returncode == 0 else []
+    """Return the one commit without a parent in a fix's history, or None when there is not exactly one. Raises
+    Unreadable when git failed."""
+    result = read_store(store, "rev-list", "--max-parents=0", head)
+    if result.returncode != 0:
+        raise failed(result, "rev-list")
+    roots = result.stdout.decode().split()
     return roots[0] if len(roots) == 1 else None
+
+
+def base_of_fix(store: Path, head: str) -> str:
+    """Return a fix's base (K11). Raises FixGone when the store or the commit is gone or has no single first commit, and
+    Unreadable when git failed."""
+    if not (store / "HEAD").is_file() or rev(store, head) is None:
+        raise FixGone(head)
+    base = root_commit(store, head)
+    if base is None:
+        raise FixGone(head)
+    return base
 
 
 def pack_store(store: Path, seconds: int = PACK_SECONDS) -> bool:
@@ -430,6 +499,17 @@ def backup_path(state: Path, item: dict) -> Path | None:
     return state / "backups" / backup_name(item["id"], head)
 
 
+def backup_exists(path: Path) -> bool:
+    """Tell whether a backup's folder is there. Raises Unreadable when the backups can't be searched: that is no answer
+    of "no backup" (K36)."""
+    try:
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as error:
+        raise unreadable(path, error) from error
+
+
 # What a fix changes
 
 
@@ -458,17 +538,44 @@ class FixTooLarge(FixGone):
     """The fix's files are past BLOB_LIMIT: they can't be read, which isn't that the fix is gone."""
 
 
+def over_limit(output: bytes, separators: int) -> None:
+    """Raise FixTooLarge when git's output holds more entries than K32 reads, before anything parses it."""
+    if output.count(b"\0") > separators:
+        raise FixTooLarge("it names more files than the loop reads")
+
+
+def blob_sizes(store: Path, shas: list) -> dict:
+    """Return {sha: size} for these blobs from `cat-file --batch-check`, which reads no content. Raises FixGone for an
+    object that is missing or isn't a blob."""
+    result = read_store(store, "cat-file", "--batch-check", stdin=("\n".join(shas) + "\n").encode())
+    if result.returncode != 0:
+        raise failed(result, "cat-file")
+    lines = result.stdout.decode().split("\n")
+    sizes = {}
+    for sha, line in zip(shas, lines):
+        fields = line.split(" ")
+        if len(fields) != 3 or fields[0] != sha or fields[1] != "blob" or not fields[2].isdigit():
+            raise FixGone(sha)
+        sizes[sha] = int(fields[2])
+    return sizes
+
+
 def read_blobs(store: Path, shas: list) -> dict:
-    """Return {sha: bytes} for these blobs, read with `cat-file --batch`. Raises FixGone for a missing object."""
+    """Return {sha: bytes} for these blobs. Their sizes are read first, and past BLOB_LIMIT together none is read: it
+    raises FixTooLarge. Raises FixGone for a missing object."""
     if not shas:
         return {}
     wanted = list(dict.fromkeys(shas))
-    result = git_in(store, "cat-file", "--batch", stdin=("\n".join(wanted) + "\n").encode())
+    if sum(blob_sizes(store, wanted).values()) > BLOB_LIMIT:
+        raise FixTooLarge(wanted[0])
+    result = read_store(store, "cat-file", "--batch", stdin=("\n".join(wanted) + "\n").encode())
+    if result.returncode != 0:
+        raise failed(result, "cat-file")
     data, found, position = result.stdout, {}, 0
     for sha in wanted:
         end = data.find(b"\n", position)
         header = data[position:end].split(b" ") if end >= 0 else []
-        if result.returncode != 0 or len(header) != 3 or header[1] != b"blob":
+        if len(header) != 3 or header[1] != b"blob":
             raise FixGone(sha)
         size = int(header[2])
         found[sha] = data[end + 1:end + 1 + size]
@@ -477,11 +584,13 @@ def read_blobs(store: Path, shas: list) -> dict:
 
 
 def raw_changes(store: Path, base: str, head: str) -> list:
-    """Return (old mode, new mode, old sha, new sha, path) for each path that differs. Raises FixGone."""
-    result = git_in(store, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--no-ext-diff",
-                    "--ignore-submodules=none", base, head)
+    """Return (old mode, new mode, old sha, new sha, path) for each path that differs. Raises FixTooLarge past the files
+    K32 reads, and Unreadable when git failed."""
+    result = read_store(store, "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--no-ext-diff",
+                        "--ignore-submodules=none", base, head)
     if result.returncode != 0:
-        raise FixGone(head)
+        raise failed(result, "diff-tree")
+    over_limit(result.stdout, 2 * MATCH_LIMITS.files + 1)
     tokens, changes, index = result.stdout.split(b"\0"), [], 0
     while index + 1 < len(tokens) and tokens[index].startswith(b":"):
         old_mode, new_mode, old_sha, new_sha, _status = tokens[index][1:].decode().split(" ")
@@ -491,10 +600,22 @@ def raw_changes(store: Path, base: str, head: str) -> list:
 
 
 def load_fix(store: Path, base: str, head: str) -> Fix:
-    """Read what a fix changes from the store. Raises FixGone when the store or a commit is gone, and FixTooLarge, which
-    is one, when its blobs are past BLOB_LIMIT."""
+    """Read what a fix changes from the store, within R3-20's limits: the sizes of its blobs come before any content.
+    Raises FixGone when the store or a commit is gone, FixTooLarge, which is one, when its files pass a limit, and
+    Unreadable when git failed."""
     if not (store / "HEAD").is_file() or rev(store, base) is None or rev(store, head) is None:
         raise FixGone(head)
+    try:
+        return read_fix(store, base, head)
+    except OverLimit as problem:
+        raise FixTooLarge(str(problem)) from None
+
+
+def read_fix(store: Path, base: str, head: str) -> Fix:
+    # Git's diff of two trees keeps every difference in memory before it prints one, so the trees are counted first, by
+    # a listing that streams and is cut off at its output limit (R3-20).
+    list_tree(store, base)
+    list_tree(store, head)
     raw = raw_changes(store, base, head)
     absent = "0" * len(raw[0][2]) if raw else ""
     odd, wanted = [], []
@@ -504,8 +625,6 @@ def load_fix(store: Path, base: str, head: str) -> Fix:
             continue
         wanted += [sha for sha in (old_sha, new_sha) if sha != absent]
     blobs = read_blobs(store, wanted)
-    if sum(len(content) for content in blobs.values()) > BLOB_LIMIT:
-        raise FixTooLarge(head)
     changes = []
     for old_mode, new_mode, old_sha, new_sha, path in raw:
         if path in odd:
@@ -516,43 +635,65 @@ def load_fix(store: Path, base: str, head: str) -> Fix:
     return Fix(base, head, changes, odd)
 
 
-def base_files(store: Path, base: str) -> dict:
-    """Return {path: File} for the base's tree."""
-    result = git_in(store, "ls-tree", "-r", "-z", "--full-tree", base)
+class TreeEntry(NamedTuple):
+    mode: str
+    kind: str
+    sha: str
+    size: int
+    path: bytes
+
+
+def list_tree(store: Path, commit: str) -> list:
+    """Return the TreeEntry of every path in a commit's tree, sizes included, none of them read. Raises FixTooLarge
+    past the files K32 reads, and Unreadable when git failed."""
+    try:
+        result = read_store(store, "ls-tree", "-r", "-l", "-z", "--full-tree", commit)
+    except OverLimit as problem:
+        raise FixTooLarge(str(problem)) from None
     if result.returncode != 0:
-        raise FixGone(base)
+        raise failed(result, "ls-tree")
+    over_limit(result.stdout, MATCH_LIMITS.files)
     entries = []
     for line in result.stdout.split(b"\0"):
         if line:
             head, _, path = line.partition(b"\t")
-            mode, kind, sha = head.decode().split(" ")
-            if kind == "blob" and mode in REGULAR_MODES:
-                entries.append((path, mode, sha))
-    blobs = read_blobs(store, [sha for _, _, sha in entries])
-    return {path: File(mode == "100755", blobs[sha]) for path, mode, sha in entries}
+            mode, kind, sha, size = head.decode().split()
+            entries.append(TreeEntry(mode, kind, sha, int(size) if size.isdigit() else 0, path))
+    return entries
+
+
+def base_files(store: Path, base: str) -> dict:
+    """Return {path: File} for the base's tree, which `apply` compares the folder with. Raises FixTooLarge, FixGone and
+    Unreadable as `load_fix` does."""
+    entries = [entry for entry in list_tree(store, base) if entry.kind == "blob" and entry.mode in REGULAR_MODES]
+    if sum(entry.size for entry in entries) > BLOB_LIMIT:
+        raise FixTooLarge(base)
+    try:
+        blobs = read_blobs(store, [entry.sha for entry in entries])
+    except OverLimit as problem:
+        raise FixTooLarge(str(problem)) from None
+    return {entry.path: File(entry.mode == "100755", blobs[entry.sha]) for entry in entries}
 
 
 # The safe-path test (K33)
 
 
 def unsafe_reason(repo: config.Repo, fix_base: str, head: str) -> str | None:
-    """Return why apply wouldn't write the paths a fix changes, or None when it would (K33)."""
+    """Return why apply wouldn't write the paths a fix changes, or None when it would (K33). Raises FixGone, for a fix
+    that can't be read because its commits are gone, and Unreadable: a read that failed says nothing, so no caller may
+    take it for a fix that is safe."""
     store = repo.home
     try:
         fix = load_fix(store, fix_base, head)
-        before = base_files(store, fix_base)
+        before = {entry.path for entry in list_tree(store, fix_base)}
     except FixTooLarge:
         return TOO_BIG
-    except FixGone:
-        return None
     if fix.odd:
         return f"it changes a link or submodule: {text_of(fix.odd[0])}"
     for change in fix.changes:
         path = change.path
         parts = path.split(b"/")
-        if any(is_skipped_name(part) or part in (b".", b"..") or not part for part in parts):
-            return f"it changes {text_of(path)}"
-        if parts[-1].lower() == b".gitignore":
+        if not is_writable_path(path) or parts[-1].lower() == b".gitignore":
             return f"it changes {text_of(path)}"
         for length in range(1, len(parts)):
             if b"/".join(parts[:length]) in before:
@@ -563,7 +704,10 @@ def unsafe_reason(repo: config.Repo, fix_base: str, head: str) -> str | None:
             found = change.target
             if is_secret_name(parts[-1]) or len(found.content) > FILE_LIMIT or holds_credential(found.content):
                 return f"it writes {text_of(path)}, which the loop leaves out"
-    reason = tree_reason(store, head, fix_base)
+    try:
+        reason = tree_reason(store, head)
+    except FixTooLarge:
+        return TOO_BIG
     if reason:
         return reason
     if has_git(repo.path):
@@ -571,47 +715,44 @@ def unsafe_reason(repo: config.Repo, fix_base: str, head: str) -> str | None:
     return None
 
 
-def tree_reason(store: Path, head: str, base: str) -> str | None:
-    """Check the target's tree with git's own path rules and K10's limits for the whole tree."""
-    with tempfile.TemporaryDirectory(prefix="tree-check-") as scratch:
-        index = os.path.join(scratch, "index")
-        result = common.git_raw(store, "-c", "core.protectHFS=true", "-c", "core.protectNTFS=true", "read-tree", head,
-                                env={"GIT_INDEX_FILE": index})
-    if result.returncode != 0:
-        return "git refuses one of its paths"
-    listing = git_in(store, "ls-tree", "-r", "-l", "-z", "--full-tree", head)
-    if listing.returncode != 0:
-        return "git can't list its files"
-    entries = [line for line in listing.stdout.split(b"\0") if line]
-    names = set()
-    size = 0
-    for line in entries:
-        head_part, _, path = line.partition(b"\t")
-        fields = head_part.split()
-        if fields[0] not in (b"100644", b"100755"):
-            return f"its tree holds a link or submodule: {text_of(path)}"
-        size += int(fields[3])
-        if path in names:
-            return f"it has two names for {text_of(path)}"
-        names.add(path)
+def tree_reason(store: Path, head: str) -> str | None:
+    """Check the target's tree with K10's limits for the whole tree and git's own path rules. Raises FixTooLarge and
+    Unreadable as `load_fix` does."""
+    entries = list_tree(store, head)
+    names, size = set(), 0
+    for entry in entries:
+        if entry.mode not in REGULAR_MODES:
+            return f"its tree holds a link or submodule: {text_of(entry.path)}"
+        size += entry.size
+        if entry.path in names:
+            return f"it has two names for {text_of(entry.path)}"
+        names.add(entry.path)
     if len(entries) > READ_LIMITS.files or size > READ_LIMITS.size:
         return TOO_BIG
-    return None
+    with tempfile.TemporaryDirectory(prefix="tree-check-") as scratch:
+        result = read_store(store, "-c", "core.protectHFS=true", "-c", "core.protectNTFS=true", "read-tree", head,
+                            env={"GIT_INDEX_FILE": os.path.join(scratch, "index"), "LC_ALL": "C"})
+    if result.returncode == 0:
+        return None
+    if b"invalid path" in result.stderr:
+        return "git refuses one of its paths"
+    raise failed(result, "read-tree")
 
 
 def ignored_reason(folder: Path, paths: list) -> str | None:
-    """Return why git's ignore rules in the folder cover a path, or None (K33)."""
+    """Return why git's ignore rules in the folder cover a path, or None (K33). Raises Unreadable when git can't say. It
+    runs as every read of a folder that may be anyone's does (R3-19): no transport and no lazy fetch."""
     if not paths:
         return None
     try:
-        result = common.git_within(folder, "check-ignore", "-z", "--stdin", seconds=GIT_SECONDS, text=False,
-                                   stdin=b"".join(path + b"\0" for path in paths), drop=common.LOCATING_VARIABLES)
-    except subprocess.TimeoutExpired:
-        return "git check-ignore ran out of time"
+        result = common.checkout_git(folder, "check-ignore", "-z", "--stdin", text=False,
+                                     stdin=b"".join(path + b"\0" for path in paths))
+    except common.CheckoutUnreadable as error:
+        raise Unreadable(str(error)) from error
     if result.returncode == 1:
-        return None
+        return None  # `check-ignore` exits 1 when none of the paths is ignored.
     if result.returncode != 0:
-        return "git check-ignore failed"
+        raise Unreadable("git check-ignore failed there")
     named = [entry for entry in result.stdout.split(b"\0") if entry]
     return f"git ignores {text_of(named[0])}" if named else None
 
@@ -675,7 +816,10 @@ class Blocked(Exception):
 
 def current(top: int, path: bytes, listed: set | None = None):
     """Return what stands at a path: a File, None when nothing does, or NEITHER when anything stands there that K10
-    doesn't return under exactly that name, or anything above is a link or isn't a folder."""
+    doesn't return under exactly that name, or anything above is a link or isn't a folder. A path with a part K10
+    skips is never matched."""
+    if not is_writable_path(path):
+        return NEITHER
     parts = path.split(b"/")
     try:
         directory = open_parent(top, parts[:-1])

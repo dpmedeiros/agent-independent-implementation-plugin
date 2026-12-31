@@ -93,16 +93,18 @@ def seconds_text(count: int) -> str:
     return f"{count} second" if count == 1 else f"{count} seconds"
 
 
-def inspect_git(checkout: Path, *arguments: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
+def inspect_git(checkout: Path, *arguments: str, stdin: bytes | None = None,
+                env: dict | None = None) -> subprocess.CompletedProcess:
     """Run a git command that reads a branch's commits, within R3-20's limits, and return its output as bytes. Raises
-    TooLarge when a limit is reached. A command that fails any other way is the result's, as in common.git_raw."""
+    TooLarge when a limit is reached. A command that fails any other way is the result's, as in common.git_raw. `env`
+    adds variables to the command's environment."""
     with budget() as fix:
         seconds, size = min(COMMAND_SECONDS, fix.seconds), min(COMMAND_BYTES, fix.size)
         started = time.monotonic()
         try:
             result = common.git_within(checkout, *arguments, seconds=seconds, text=False, max_output=size,
                                        memory=sessiongit.MEMORY_LIMIT, stdin=stdin,
-                                       env=None if fix.fetch_missing else common.BOUNDED_ENVIRONMENT,
+                                       env={**({} if fix.fetch_missing else common.BOUNDED_ENVIRONMENT), **(env or {})},
                                        drop=common.LOCATING_VARIABLES)
         except subprocess.TimeoutExpired:
             raise TooLarge(f"git ran out of time after {seconds_text(COMMAND_SECONDS)}" if seconds == COMMAND_SECONDS
@@ -1051,12 +1053,12 @@ def evaluate_folder(repo, branch: str, head: str) -> Check | None:
     """Check a folder's fix in its store (K12): first whether apply would write every path it changes (K33), then the
     usual checks over its base, the one snapshot it was made from. Return None when a read failed."""
     store = repo.home
-    base = folders.root_commit(store, head)
-    if base is None:
-        return None
     try:
-        unsafe = folders.unsafe_reason(repo, base, head)
-    except folders.Unreadable:
+        base = folders.root_commit(store, head)
+        unsafe = folders.unsafe_reason(repo, base, head) if base else None
+    except (folders.Unreadable, folders.FixGone):
+        return None  # A read that failed says nothing about the fix: no check is stored, and the next listing retries.
+    if base is None:
         return None
     if unsafe:
         return Check(head, UNSAFE_FILE, unsafe, None)
