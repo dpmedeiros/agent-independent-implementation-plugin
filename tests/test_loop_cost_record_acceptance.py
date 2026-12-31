@@ -32,6 +32,8 @@ import test_loop_review_acceptance as review_tests  # noqa: E402
 
 MIB = 1 << 20
 LOG_LIMIT = 64 * 1024
+FULL_DEVICE = Path("/dev/full")  # every write to it fails as on a full disk
+needs_full_device = unittest.skipUnless(FULL_DEVICE.exists(), f"needs {FULL_DEVICE}, which this system doesn't have")
 MISSING = object()
 HAIKU, SONNET = "model-haiku-test", "model-sonnet-test"
 RESULT_TEXT = "RESULT-FIRST the review is done\nRESULT-LAST caf\u00e9 \u2192 finished"
@@ -107,7 +109,7 @@ def fill_log(sandbox, name):
     """Make every write to this run log fail as on a full disk."""
     logs = sandbox.state / "logs"
     logs.mkdir(mode=0o700, exist_ok=True)
-    (logs / f"{name}.log").symlink_to("/dev/full")
+    (logs / f"{name}.log").symlink_to(FULL_DEVICE)
 
 
 def all_logs(sandbox):
@@ -603,6 +605,7 @@ class FailedRunTests(CostTestCase):
                 self.assertIn("costs.jsonl", all_logs(self.sandbox))
 
 
+    @needs_full_device
     def test_given_run_logs_that_cannot_be_written_when_two_sessions_are_reviewed_then_both_notes_apply(self):
         # Given
         sessions = [self.session_with_work(), self.session_with_work(end=self.ago(hours=4))]
@@ -702,6 +705,7 @@ class FixRunCostTests(Outputs, any_repo_tests.FixTestCase):
         self.assertIn("costs.jsonl", all_logs(self.sandbox))
 
 
+    @needs_full_device
     def test_given_a_run_log_that_cannot_be_written_when_a_fix_runs_then_it_ends_as_it_would_otherwise(self):
         # Given
         fill_log(self.sandbox, "fix-1")
