@@ -8,12 +8,14 @@ first that many. What a rule does, in this order and before the real git runs:
 - `run`: run this command to its end.
 - `stderr_bytes`: print that many bytes on stderr.
 - `sleep`: wait that many seconds.
+- `kill_parent`: with true, kill the process that started this git with SIGKILL, and exit.
 - `fail`: print this text on stderr and exit 128, without running git.
 """
 
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -46,6 +48,9 @@ def follow(rule):
     while left > 0:
         left -= os.write(2, b"x" * min(left, CHUNK))
     time.sleep(rule.get("sleep", 0))
+    if rule.get("kill_parent"):
+        os.kill(os.getppid(), signal.SIGKILL)
+        sys.exit(1)
     if "fail" in rule:
         print(rule["fail"], file=sys.stderr)
         sys.exit(128)

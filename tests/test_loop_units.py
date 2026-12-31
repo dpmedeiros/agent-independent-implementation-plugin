@@ -3289,9 +3289,10 @@ class RepoNameTests(InstallerTestCase):
 class ConfiguredRepoTests(InstallerTestCase):
     """A repo the installer is given is checked each time, whether config.toml names it already or not."""
 
-    def test_given_a_repo_that_is_gone_or_has_no_origin_when_installed_again_then_it_is_refused(self):
-        for name in ("no-origin", "gone"):
-            for configured in (False, True):
+    def test_given_a_repo_that_is_gone_or_a_configured_one_without_an_origin_when_installed_then_it_is_refused(self):
+        """K2 of Release 4.3: a configured git repo stays one without its origin. Another without one is a folder."""
+        for name, states in (("no-origin", (True,)), ("gone", (False, True))):
+            for configured in states:
                 with self.subTest(repo=name, configured=configured):
                     # Given
                     install, config = load("install"), load("config")

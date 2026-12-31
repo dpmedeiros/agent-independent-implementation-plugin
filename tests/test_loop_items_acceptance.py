@@ -57,7 +57,7 @@ REFUSED = "not kept: the branch was refused"
 # bidirectional ones, variation selectors, a byte order mark and tag characters, which can spell a hidden sentence.
 HIDDEN_TEXT = "\x1b\u00ad\u200b\u200d\u202e\u2066\ufe0f\ufeff\U000e0041\U000e0100"
 NO_BRIEF = "brief: none; a review that sees the problem again writes one"
-NO_PLAN = "no planned change in your repos"
+NO_PLAN = "no planned change in your repos; only the changes it strongly suggests can fix it"
 BRIEF_HEADING = "brief, written by a review, untrusted:"
 MORE = "more: improve show 1 --detail"
 ISSUES_HEADER = "issue, state, repo, source, files, cause"
@@ -888,8 +888,9 @@ class LeftOutRepoTests(ReviewTestCase):
         self.assertItem(self.item(2), state="open", repo=OTHER_PLUGIN)
         self.assertSessions(2, S1)
 
-    def test_given_items_that_no_finding_may_join_when_named_without_a_target_then_each_is_a_new_item(self):
-        """Rule 4 of 6.5: a done item, one of a repo that isn't configured, and one without a repo."""
+    def test_given_items_that_no_finding_may_join_when_named_without_a_target_then_no_item_is_made(self):
+        """Rule 4 of 6.5: a done item, one of a repo that isn't configured, and one without a repo. A finding without a
+        repo stays in the note only (K34 of Release 4.3)."""
         # Given
         self.seed(state="done", reason="gone")
         self.seed("removed-plugin")
@@ -900,11 +901,7 @@ class LeftOutRepoTests(ReviewTestCase):
         self.review_without_the_clone(*(self.repeat(number, target=None) for number in (1, 2, 3)))
 
         # Then
-        after = self.items()
-        self.assertEqual({number: after[number] for number in before}, before)
-        self.assertEqual(set(after), {"1", "2", "3", "4", "5", "6"})
-        for number in (4, 5, 6):
-            self.assertItem(after[str(number)], state="open", repo=None, count=1)
+        self.assertEqual(self.items(), before)
 
 
 class ImportTests(ReviewTestCase):
@@ -1957,7 +1954,7 @@ class BriefTests(ReviewTestCase):
         self.assertIn(NO_PLAN, shown)
         self.assertEqual([line for line in shown if line.startswith(("fix: ", "brief: none"))], [])
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn("#1 has no planned change in your repos", result.stderr)
+        self.assertIn(f"#1 has {NO_PLAN}", result.stderr)
         self.assertEqual([entry["session"] for entry in self.sandbox.claude_runs()], [S1])
         self.assertWithoutChange(self.item(1))
 

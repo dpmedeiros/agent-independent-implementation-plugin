@@ -29,7 +29,9 @@ is `fix:<item id>`:
   gets a tree that names a blob it was never given, "shallow_tip" (true) lists the new commit in the clone's
   `.git/shallow`, as an agent that wrote its own tip there would, "packfile_uri" ({"path": <a file of the commit>,
   "uri": <url>}) sets the clone's `uploadpack.blobPackfileUri` so that its upload-pack offers that file's blob as a
-  packfile at the URL to a fetch that asks for one, "session" limits the commit to that session's run, and empty
+  packfile at the URL to a fetch that asks for one, "worktree" (true) makes the commit in a linked worktree of the
+  clone, "append" ({path: text}) adds text to the end of files and "deleted" ([path]) removes files, "orphan" (true)
+  gives the commit no parent, "session" limits the commit to that session's run, and empty
   "files" leave the new branch at origin/main.
 - STUB_CLAUDE_GATE: a JSON object {"ready": <file>, "release": <file>}, with an optional "on": <session id>. After
   its other work the stub creates the ready file, then waits until the release file exists, for at most
@@ -240,8 +242,30 @@ def offer_blob_as_packfile_uri(clone, path, uri):
     git(clone, "config", "uploadpack.blobPackfileUri", f"{blob} {'1' * 40} {uri}")
 
 
+def linked_worktree(clone, branch):
+    """Check the branch out in a new linked worktree beside the clone, as the prompt has the agent do."""
+    worktree = clone.parent.parent / f"worktree-{clone.name}"
+    git(clone, "worktree", "add", "-q", "-b", branch, str(worktree), "origin/main")
+    return worktree
+
+
+def change_files(clone, request):
+    for relative, text in request.get("append", {}).items():
+        with open(clone / relative, "ab") as file:
+            file.write(text.encode("utf-8"))
+    for relative in request.get("deleted", []):
+        (clone / relative).unlink()
+
+
 def commit_branch(clone, request):
-    git(clone, "switch", "-q", "-c", request["branch"], "origin/main")
+    main_clone = clone
+    if request.get("worktree"):
+        clone = linked_worktree(clone, request["branch"])
+    elif request.get("orphan"):
+        git(clone, "switch", "-q", "--orphan", request["branch"])
+    else:
+        git(clone, "switch", "-q", "-c", request["branch"], "origin/main")
+    change_files(clone, request)
     for relative, content in request["files"].items():
         path = clone / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -252,7 +276,7 @@ def commit_branch(clone, request):
     for path, sha in request.get("absent_blobs", {}).items():
         pretend_to_have(clone, sha)
         git(clone, "update-index", "--add", "--cacheinfo", f"100644,{sha},{path}")
-    message = clone / ".git" / "agent-message"
+    message = main_clone / ".git" / "agent-message"
     message.write_bytes(b"Agent change\n" + (b"m" * 63 + b"\n") * (request.get("message_mib", 0) * 16384))
     git(clone, "-c", "commit.gpgsign=false", "commit", "-q", "-F", str(message))
     with open(os.environ["STUB_CLAUDE_RECORD"] + ".commits", "a", encoding="utf-8") as record:
