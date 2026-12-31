@@ -144,8 +144,12 @@ class Recording:
             if self.output is not None:
                 reading = read_result(read_output(self.output))
             if reading.text:
-                self.log.write(reading.text.rstrip("\n") + "\n")
+                # The log's own buffer would keep the text after a failed write and fail its close. Flush what the
+                # loop wrote before, then write straight to the file: a failure leaves nothing pending.
                 self.log.flush()
+                data = (reading.text.rstrip("\n") + "\n").encode("utf-8", errors="backslashreplace")
+                while data:
+                    data = data[os.write(self.log.fileno(), data):]
         except OSError as error:
             log_problem(self.state, f"couldn't read the output of a run for {FILE_NAME}: {error}")
         line = {"at": loop_state.now_text(), **self.who, "seconds": seconds, "exit": code,
