@@ -1,12 +1,13 @@
 # Improvement loop: Release 6, marketplace pins and plugin upgrades
 
 **Status.** Designed on 2026-12-31 from the [roadmap](improvement-loop-roadmap.md)'s Release 6 row and `02a248a`
-(0.15.0); revised that day after review round 1, whose findings "blocker n" names, and then with the maintainer's
-answers O85 to O87 and [what a plugin update does to the installed files](#installed-files-after-a-plugin-update),
-which no review has read. Not built. It replaces [the main design's Release
-6](improvement-loop-redesign.md#release-6-marketplace-and-upgrades) and its 8.1, 8.8, 8.10 and 8.11 where they differ;
-[Release 5](improvement-loop-release-5.md) builds first. K, H and O up to O52 are in [Release
-4](improvement-loop-release-4.md), D and P in [its requirements](improvement-loop-redesign.md#2-requirements).
+(0.15.0); revised that day after review round 1, whose findings "blocker n" names, with the maintainer's answers O85 to
+O87, and then after round 2 ("round 2, n") and with the maintainer's rule on [the user's
+environment](#nothing-is-assumed-about-the-users-environment). No review has read these last two changes. Not built. It
+replaces [the main design's Release 6](improvement-loop-redesign.md#release-6-marketplace-and-upgrades) and its 8.1,
+8.8, 8.10 and 8.11 where they differ; [Release 5](improvement-loop-release-5.md) builds first. K, H and O up to O52 are
+in [Release 4](improvement-loop-release-4.md), D and P in [its
+requirements](improvement-loop-redesign.md#2-requirements).
 
 ## Why
 
@@ -31,12 +32,22 @@ marketplace's `main` without asking whether a rule there needs a pull request, s
 
 ## The rule: delivery is worked out again before each action
 
-Blockers 1, 2, 3 and 6 had one cause: a reading made once was kept as the answer. Here an item stores only that a
-merge happened (`delivery.merge_commit`) and whether its delivery has ended (`delivery.done`). Each delivery step (N5)
-fetches the marketplace and the plugin repo and works out the kind, the pin and the upgrade from what it read then. A
-reading gives yes, a definite no, or unreadable; **unreadable leaves the delivery pending** with a line, and the next
-run tries again. A stored reason is for the user, never an input. Every pin and plugin update, like every push and
-merge, is made inside Release 5's `improve.authorized` (its N13), which this release extends (N11).
+Blockers 1, 2, 3 and 6 had one cause: a reading made once was kept as the answer. Here an item stores only that a merge
+happened (`delivery.merge_commit`) and whether its delivery has ended (`delivery.done`). Each delivery step (N5) fetches
+the marketplace and the plugin repo and works out the kind, the pin and the upgrade from what it read then. A reading
+gives yes, a definite no, or unreadable. A program that isn't there, a failure, a timeout and an answer of another shape
+are unreadable, never a no. **Unreadable leaves the delivery pending** with a line that says what the user can do, and
+the next run tries again; N1 has the one exception. A stored reason is for the user, never an input. Release 5's
+`improve.authorized` (its N13), which this release extends (N11), is called just before every pin and plugin update.
+
+### Nothing is assumed about the user's environment
+
+The maintainer's rule of 2026-12-31: what a rule needs is checked when it is needed, a missing or odd answer has a safe
+outcome named in one line, and what works today without it goes on working. **Without `gh` or its login**, ship pushes,
+the item ends `pushed` and holds no merge commit, so nothing is pinned or updated, as today. The guide keeps its steps
+for the marketplace there and adds the two `claude plugin` commands. A login that is gone, or that can't read the
+marketplace's rules, stops the pin only (N2). **Without a `claude` the loop can read**, a merge that ends today still
+ends (N1). **Without a readable marketplace**, a push that never needed one still goes out (N11).
 
 ## What this design cuts
 
@@ -45,18 +56,23 @@ merge, is made inside Release 5's `improve.authorized` (its N13), which this rel
 | The `local` kind (`no-github-repo`); stored repo and delivery kinds, their recheck, `schema` 3 | O38: a checkout with no `origin` is a folder. N1 works the kind out in each step; 0.15.0 reads unknown keys and codes |
 | `notices`; `improve answer`'s choices, lock and clone; `synced` scope; checking that the old folder goes; `project` and `local` updates | O82; O80; the probe found the scopes and that the old folder stays, marked `.orphaned_at`; O81 |
 | The first draft's pin inside `finish_merged`, `needs_marketplace`, ship's stop for a marketplace problem, that draft's `upgrades` key for ship (not `status.json`'s, N17), `delivery.version` and `delivery.plugins` | N5 makes every pin, the first included, and works the rest out in each step; an unreadable marketplace stops only what needs it (N11) |
+| `gh`'s `permissions.push` for the marketplace | It speaks for `gh`'s account, and git may push as another; the push itself tells (N2) |
+| The installed commit, `gitCommitSha` in Claude's own `installed_plugins.json` | `plugin list --json` shows no commit for the installs seen here (all `synced`), and the repo's history answers without Claude's file (N5 step 4) |
+| Refusing, or preparing again, a merge whose version is taken | The user can merge on GitHub all the same, and a merged fix is safe on the default branch: the next version delivers it (N5 step 6) |
 | The clone's temporary directory and rename | Cloning straight to the target needs neither, and the loop deletes nothing (blocker 7) |
 | One open question per plugin; an issues-file change; reasons for a moved plugin's branches | A question is about one change (N10); `repo` null keeps loop questions out of `worker.issue_items`; a move holds the repo as a hold window does (N11) |
 | For the installed files: a format number for the launcher; a record of formats in the state directory; a check that the version just changed; a lock round the rewrite; a new launcher for this release | The launcher's text can be recomputed (N15); the timer's file holds its own number (N16); the check would miss N5 step 5 and a rewrite that failed (N14); a rename needs no lock (N15); nothing requires the launcher to change |
 
 ## Assumed from Release 5
 
-1. **`improve.authorized(state, act, item, sha)`** (its N13), entered just before the gate and every push, pull request,
-   merge and remote deletion, the loop's (checks 1 to 5) or the user's (`by="you"`: check 3, the hold), runs the act
-   inside its hold of the state lock. Release 6 adds acts and check 6 (N11 here).
+1. **`improve.authorized(state, act, item, sha)`** (its N13), called just before the gate and every push, pull request,
+   merge and remote deletion, the loop's (checks 1 to 5) or the user's (`by="you"`: check 3, the hold). It raises
+   `Refused`, or lets the state lock go before the act starts. So an act already cleared may finish after a `pause` or
+   `dismiss` printed its line, and no new one starts. Release 6 adds acts and check 6 (N11 here).
 2. **`improve.ship_unattended`** (its N12) runs in `review --auto` under the run lock, settles nothing (O73) and does
-   nothing at the day's start limit, so this release's settle and delivery run after it, not in it (N5). `improve`
-   prints `last_run.ship` lines (its N17).
+   nothing at the day's start limit or without a tool its tests need, so this release's settle and delivery run after
+   it, not in it (N5). `improve` prints `last_run.ship` lines (its N17), one of them for a missing `gh` login. A hold
+   after a merge leaves `merged` recorded and the entry kept for the next ship (its N9).
 3. **A ship can end without a merge** (its N6, N7; O63, O69, O74): it merges only once the checks are green or there are
    none, and else leaves the pull request open and the item `waiting`. This release starts at the merge, whenever a
    later ship or GitHub makes it. `improve ship <id>` (its N4) ships one fix.
@@ -72,12 +88,12 @@ hook and moves its `plugin_root` rule (N5 step 5).
 ## Part A: delivery after a merge
 
 - **N1. The kind is worked out in each delivery step**, from that step's readings: the repo R's kind at its base
-  (`checks.kind_of_checkout`), the configured marketplace's catalog at its fetched `origin/main` (`catalog_at`) and,
-  when the first row doesn't apply or for the upgrade, Claude's lists, `claude plugin list --json` and `claude
-  plugin marketplace list --json`, once per step, as `IMPROVEMENT_LOOP_CLAUDE` names with `common.claude_environment`,
-  60 s and 1 MiB each. A Claude marketplace **is the configured one** when its `path` resolves to the checkout, its
-  `url` and the checkout's origin normalize (`common.normalize_repo_url`) to one GitHub repo, or neither normalizes
-  and both are equal after `strip()`. `None` never matches (blocker 10).
+  (`checks.kind_of_checkout`), the configured marketplace's catalog at its fetched `origin/main` (`catalog_at`) and, for
+  a plugin repo, Claude's lists, `claude plugin list --json` and `claude plugin marketplace list --json`, once per step,
+  as `IMPROVEMENT_LOOP_CLAUDE` names with `common.claude_environment`, 60 s and 1 MiB each. A Claude marketplace **is
+  the configured one** when its `path` is the checkout (`os.path.samefile`), when its `url`, or its `repo` read as
+  `github.com/<repo>`, and the checkout's origin normalize (`common.normalize_repo_url`) to one GitHub repo, or when
+  neither `url` nor origin normalizes and both are equal after `strip()`. `None` never matches (blocker 10).
 
   | Case, first that applies | Kind | Then |
   | --- | --- | --- |
@@ -86,65 +102,96 @@ hook and moves its `plugin_root` rule (N5 step 5).
   | A plugin repo with an install whose `readFromFolder` lies in its checkout, or a skill repo into which an entry of `<claude dir>/skills/` resolves | `folder` | N6 |
   | Anything else | none | Ends: `done`, `shipped`, with `no marketplace configured` or `no marketplace entry matches` |
 
-  A list that fails or doesn't parse leaves the delivery pending (`Claude Code's plugin list can't be read: <why>`).
-  A record of another shape, an id not `<SAFE_NAME>@<SAFE_NAME>` or a version not `^\d+(\.\d+){0,3}$` is skipped.
-- **N2. The pin never bypasses a rule** (D11). `delivery.pin_check(marketplace)` runs before each pin. For an origin
-  on GitHub it reads with `gh api`: `repos/<o>/<n>` (`.permissions.push`); `repos/<o>/<n>/rules/branches/main?
-  per_page=100&page=<k>` for k = 1, 2 and on until a page holds fewer than 100 rules, at most 10 pages (blocker 4);
-  `repos/<o>/<n>/branches/main` (`.protected`) and, only when true, `branches/main/protection`. Outcomes:
-  **allowed**: push true, every rule's `type` `deletion`, `non_fast_forward`, `creation` or `required_linear_history`,
-  and classic protection off or readable and enabling nothing but `allow_force_pushes`, `allow_deletions`,
-  `required_linear_history`, `enforce_admins`, `required_conversation_resolution` or `block_creations`. **Not the
-  user's**: push false; ends `done`, `owner-must-pin` (P10). **Protected**: any other rule or key;
-  `marketplace-protected`, pending. **Unreadable**: a `gh` failure or timeout, JSON that doesn't parse or has
-  another shape, an eleventh page; `marketplace-not-updated`, pending (blocker 1).
+  A list is unreadable also when it isn't an array of objects that each hold the strings `id`, `version` and `scope`, or
+  `name` and `installLocation`; another marketplace's catalog that can't be read counts the same. The pin is made
+  without them. Then an unattended run leaves the delivery pending, while `improve ship` ends it, `done`, `shipped`, as
+  it does today, with [a line](#the-exact-text) that names the commands: `claude` may be missing there for good.
 
-  An origin that doesn't normalize to GitHub, such as a local bare repository, is allowed as today (O85). Before the
-  push, `catalog.bypassed` is set to `{"origin", "pending": true}`; after it, removed, unless a `remote:` line of its
-  standard error (which `publish_marketplace` now returns, up to 64 KiB) holds `bypass` in any case: then `pending` is
-  false. While set, every pin to that origin is refused as protected with the bypass line, after a crash too, until
-  `install.py --marketplace PATH` clears it.
-- **N3. The merge is recorded; the pin comes later.** `finish_merged` no longer pins. `shiplog.merged` records
-  `merged`, `marketplace-not-updated` and `delivery` `{"merge_commit", "pinned": false, "upgraded": null, "done":
-  false}`, leaving `delivery` as it is when it already holds that merge commit, and now says whether it recorded.
-  When it couldn't, `finish_merged` keeps the published entry, the quarantine ref and the origin branch, so the next
-  ship finds the merged pull request again, and ends `merged; not recorded: <error>; run improve ship again`. Else the
-  cleanup runs as today. With later local commits, today's `shiplog.pinned(..., kept_head)`, renamed `shiplog.kept`,
-  sets the item `waiting`, `commit-changed` at the new head, and its delivery stays pending (blocker 8).
-- **N4. What runs.** Only `claude plugin marketplace update <market> --json` and `claude plugin update <id> --scope
-  user --json`, from the state directory, 300 s each, standard input from `/dev/null`, output read up to 1 MiB; never
-  `-y`, `--accept-command`, `install`, `enable` or `marketplace add`, so an update that asks to accept a declared
-  command fails and the user runs it. Their text is printed only as a sanitized `failureCode` (`[a-z_]{1,40}`). An
-  update runs inside `authorized`'s lock hold, so other `improve` commands may wait for it.
+  A plugin's or marketplace's name is **usable** when it matches `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`, so none can be an
+  option of `claude`'s; an id is two of them joined by `@`. For an entry of R, or a marketplace, with another name the
+  loop runs nothing, and a line leaves that update to the user. An installed version that doesn't match
+  `^\d+(\.\d+){0,3}$`, such as the commit id Claude Code uses for a plugin without one, counts as lower than any that
+  does.
+- **N2. The pin never bypasses a rule** (D11). `delivery.pin_check(marketplace)` runs before each pin. For an origin on
+  GitHub it reads with `gh api --hostname github.com`, 30 s each: `repos/<o>/<n>/rules/branches/main?
+  per_page=100&page=<k>` for k = 1, 2 and on until a page holds fewer than 100 rules, at most 10 pages (blocker 4);
+  `repos/<o>/<n>/branches/main` (`.protected`) and, only when true, `branches/main/protection`. Outcomes: **allowed**:
+  every rule's `type` `deletion`, `non_fast_forward`, `creation` or `required_linear_history`, and classic protection
+  off or readable and enabling nothing but `allow_force_pushes`, `allow_deletions`, `required_linear_history`,
+  `enforce_admins`, `required_conversation_resolution` or `block_creations`. **Protected**: any other rule or key;
+  `marketplace-protected`, pending. **Unreadable**: no `gh` on `PATH`, no login, a `gh` failure or timeout, JSON that
+  doesn't parse or has another shape, an eleventh page; `marketplace-not-updated`, pending (blocker 1). Its line gives
+  both ways on: a login that can read the rules, or pointing the entry at M by hand, which step 3 finds with git alone.
+  This holds until Q6.8 is answered.
+
+  Whether the user may push isn't read, since `gh` and git can use different accounts. A push that GitHub refuses leaves
+  the pin pending, with a line for the marketplace's owner (P10); once the owner moves the entry, step 3 goes on.
+
+  An origin that doesn't normalize to GitHub, such as a local bare repository, is allowed as today (O85). After
+  `authorized` and before the push starts, `catalog.bypassed` is set to `{"origin", "pending": true}` and saved, in a
+  state transaction of its own. After the push it is removed, unless a `remote:` line of the push's standard error
+  (which `publish_marketplace` now returns, up to 64 KiB) holds `bypass` in any case: then `pending` is false. While
+  set, every pin to that origin is refused as protected with the bypass line, after a crash too, until `install.py
+  --marketplace PATH` clears it. This is a second guard that knows only GitHub's English text; the reads above are the
+  first.
+- **N3. The merge is recorded; the pin comes later.** `finish_merged` no longer pins. It and N5's settle record the
+  merge through one function, `improve.record_merged(repo, branch, merged)`, which compares the quarantine tip with the
+  entry's `imported_sha`, as `finish_merged` does today, and passes the tip as `kept_head` when it moved. In one state
+  transaction `shiplog.merged` then sets `delivery` to `{"merge_commit", "pinned": false, "upgraded": null, "done":
+  false}`, unless it already holds that merge commit, and the item to `merged`, `marketplace-not-updated`, or with a
+  `kept_head` to `waiting`, `commit-changed` at it (blocker 8). An item whose `delivery` holds that commit and is done
+  isn't set to `merged` again (round 2, 1). `shiplog.pinned` goes.
+
+  It fails only when the state can't be read or written. `finish_merged` then keeps the published entry, the quarantine
+  ref and the origin branch, so the next ship finds the merged pull request again, and ends `merged; not recorded:
+  <error>; run improve ship again`. Else the cleanup runs as today: `authorized` just before the remote deletion, whose
+  hold keeps the branch, ref and entry for the next ship (Release 5's N9), and a later commit keeps the ref and entry. A
+  branch that no unfinished item holds has nothing to record, which is no failure: `owner_of` skips the `done` item of a
+  delivery the timer ended. When no item at all holds the merge commit, ship's line says that the loop pins nothing for
+  it.
+- **N4. What runs.** Only `claude plugin marketplace update <market> --json` and `claude plugin update <id> --scope user
+  --json`, from the state directory, 300 s each, standard input from `/dev/null`, output read up to 1 MiB; never `-y`,
+  `--accept-command`, `install`, `enable` or `marketplace add`, so an update that asks to accept a declared command
+  fails and the user runs it. Of their output only a `failureCode` (`[a-z_]{1,40}`) is printed, else `exit <n>`, `timed
+  out` or `claude isn't on PATH`. Success is judged by the version read again, not by their text. They run after
+  `authorized` returned, so no command that needs just the state lock waits for them.
 - **N5. The delivery step**, `delivery.deliver(state, config, by)`, runs last under the run lock: in `improve ship`
   after every settle and ship (`by="you"`: every pending delivery, or after `ship <id>` those of that item's repo); in
   `review --auto` after `ship_unattended` returns and before cleanup (by the loop, for repos whose `ship` is `pr`, not
   while paused or with the timer off, but also at the day's start limit, since it starts no session; O86), after a
-  read-only settle: `gh pr list` for each GitHub-path entry of such a repo, and `shiplog.merged` for a `MERGED` one,
-  whose entry and branches wait for the user's `improve ship`. A delivery is **pending** while `delivery.done` is false
-  (or missing on a `merged` item from 0.15.0) and its item isn't dismissed. Per repo only the newest merge commit M is
-  worked; older ones, its ancestors, end with it.
-  1. **Fetch** the configured marketplace (after `marketplace_problem`) and each pending repo's origin, then N9's
-     compare. A failure leaves what needs it pending, with the line (blocker 2).
+  read-only settle: `gh pr list` for each GitHub-path entry of such a repo, and N3's `record_merged` for a `MERGED` one,
+  whose entry and branches wait for the user's `improve ship`. Without a `gh` login it settles nothing, and still
+  delivers what is recorded. A delivery is **pending** while `delivery.done` is false (or missing on a `merged` item
+  from 0.15.0) and its item isn't dismissed. Per repo only the newest merge commit M is worked; older ones, its
+  ancestors, end with it.
+  1. **Fetch** the configured marketplace and each pending repo's origin, then N9's compare. A failure, or a default
+     branch that can't be told, leaves what needs it pending, with the line (blocker 2).
   2. **Kind** (N1). `foreign` and none end; `folder` goes to N6.
-  3. **Pin.** R's entries at the fetched `origin/main`, split by `split_by_ancestry` from M. When all include M it is
-     pinned, whoever pinned it, through a pull request too. Else `improve.authorized(state, "pin", item, M)`, N2,
-     then today's `pin_entries` on the fetched base; a push the lease refuses is unreadable.
-  4. **Upgrade.** V is `version_at(R, M)`; the ids are `<entry name>@<market>` installed at `user` scope. For each id
-     below V (`parse_version`): `marketplace update <market>`, then **the recheck** (blocker 3): the catalog Claude
-     will use, `.claude-plugin/marketplace.json` under that marketplace's `installLocation`, a regular file read
-     without following a link, up to 1 MiB, must give the id's entry `entry_repo` equal to R's origin and a
-     `source.sha` S with M equal to S or its ancestor, and S an ancestor of R's fetched `refs/remotes/origin/<default>`.
-     For the loop's own plugin (the `name` in `PLUGIN_ROOT`'s manifest) S must also hold `loop/improve.py` (`git
-     cat-file -e`), so an entry that follows `main`, which lacks the loop, never replaces it. Then
-     `improve.authorized(state, "update", item, M)`, `plugin update`, and the version is read again.
-  5. **The loop's own plugin**, once updated: `common.record_plugin_root(state, candidate)`, the hook's rule moved
-     there, rewrites `plugin_root` from its `installPath` when that is strictly inside the plugins directory, of a
-     higher manifest version, and holds `loop/improve.py`.
-  6. **End**, when every id is at V or above, or there is none: `delivery.done`, and `delivery.upgraded` `{"at",
-     "plugins": {"<id>": "<version read>"}}`, one `at` for every item that ends here, or null without an id; each item
-     still `merged` becomes `done`, `shipped`, with `shipped_at` (W1); the restart line, and the line for each
-     `project` or `local` install of R's entries (blocker 9). Else `upgrade-failed`, pending.
+  3. **Pin.** R's entries at the fetched `origin/main`, split by `split_by_ancestry` from M. When it raises, for an
+     entry with no `sha`, one that R doesn't have or one unrelated to M, nothing is pinned: pending, with the line that
+     asks the user to move that entry. When all include M it is pinned, whoever pinned it, through a pull request too.
+     Else `marketplace_problem`, which now stops only this, N2, `improve.authorized(state, "pin", item, M)`, then
+     today's `pin_entries` on the fetched base; a push that fails, for the lease or a missing right, leaves it pending.
+  4. **Upgrade.** V is `version_at(R, M)`; the ids are `<entry name>@<market>` installed at `user` scope, the market
+     being the Claude marketplace that is the configured one; without one the delivery ends, with a line. An id **has
+     M** when its version is above V, when it is V and M's first parent has another version, or when this step raised it
+     to V. Otherwise an earlier commit had V too, and at an equal version Claude Code keeps the files it has, so the fix
+     may be missing (round 2, 2). For each id that doesn't have M: `marketplace update <market>`, then **the recheck**
+     (blocker 3): the catalog Claude will use, `.claude-plugin/marketplace.json` under that marketplace's
+     `installLocation`, a regular file read without following a link, up to 1 MiB, must give the id's entry `entry_repo`
+     equal to R's origin and a `source.sha` S with M equal to S or its ancestor, and S an ancestor of R's fetched
+     `refs/remotes/origin/<default>`. For the loop's own plugin (the `name` in `PLUGIN_ROOT`'s manifest) S must also
+     hold `loop/improve.py` (`git cat-file -e`), so an entry that follows `main`, which lacks the loop, never replaces
+     it. Then `improve.authorized(state, "update", item, M)`, `plugin update`, and the version is read again.
+  5. **The loop's own plugin**, once its id has M, updated now or earlier: `common.record_plugin_root(state,
+     candidate)`, the hook's rule moved there, rewrites `plugin_root` from its `installPath` when that is strictly
+     inside the plugins directory, of a higher manifest version, and holds `loop/improve.py`.
+  6. **End**, when every id has M, or there is none: `delivery.done`, and `delivery.upgraded` `{"at", "plugins":
+     {"<id>": "<version read>"}}`, one `at` for every item that ends here, or null without an id; each item still
+     `merged` becomes `done`, `shipped`, with `shipped_at` (W1); the restart line, and the line for each `project` or
+     `local` install of R's entries (blocker 9). Else `upgrade-failed`, pending. For a version already used, the way out
+     is a higher one: ship gives R's next fix one when it rebases it, and its merge commit, the newest, ends the older
+     items too; or the user raises it and moves the entry, which step 4 then installs.
 
   A `merged` item's reason follows each step (`marketplace-not-updated` when not pinned yet, held or unreadable;
   `marketplace-protected`; `upgrade-failed`), with the line as `detail`; an unattended run's go to `last_run.ship`.
@@ -186,12 +233,12 @@ from 0.5.0 to 0.7.x doesn't know the folder, so it isn't denied the credentials 
 (`worker.configured_credential_paths`). Neither `improve` nor the hook says so today.
 
 - **N14. Which copy acts.** After recording `plugin_root`, the hook does N15 and shows N16's line only when
-  `plugin_root` names the hook's own folder, both compared by real path. So a session of an older version does neither
-  once a newer one is recorded, and nor does a checkout loaded with `--plugin-dir` that isn't recorded. The hook doesn't
-  ask whether the version just changed, so it also catches up after N5 step 5 or a rewrite that failed. Both follow
-  today's checks: with no `config.toml`, or in a review's own session, the hook does nothing, and under Python 3.8 to
-  3.10 it only says that the loop needs 3.11. Each runs in `attempt` or can't raise, so the hook still exits 0 with its
-  other lines.
+  `plugin_root` names the hook's own folder (`os.path.samefile`). So a session of an older version does neither once a
+  newer one is recorded, and nor does a checkout loaded with `--plugin-dir` that isn't recorded. The hook doesn't ask
+  whether the version just changed, so it also catches up after N5 step 5 or a rewrite that failed. Both follow today's
+  checks: with no `config.toml`, or in a review's own session, the hook does nothing, and under Python 3.8 to 3.10 it
+  only says that the loop needs 3.11. Each runs in `attempt` or can't raise, so the hook still exits 0 with its other
+  lines.
 - **N15. The launcher is rewritten silently** (O87). `common.SHIM_TEXTS` holds the template of every launcher text a
   version has written, oldest first, and `common.shim_text(state)` fills in the last. A release that changes the text
   adds one at the end and never edits an earlier one. The hook replaces the launcher only when it is a regular file, not
@@ -204,9 +251,9 @@ from 0.5.0 to 0.7.x doesn't know the folder, so it isn't denied the credentials 
   permission bits, so the timer never meets a launcher it can't run. The rename replaces the name and follows no link. A
   running `improve` keeps the file it opened, and sessions that start together each rename a whole file. If an older
   version's hook read the launcher before the newer one was recorded and renames last, it leaves its own text, an
-  earlier one that the next session start replaces. The hook takes no state lock, since an update may hold that for
-  minutes (N4). An old launcher runs new code between N5 step 5 and the next session start, and wherever the rewrite
-  can't happen, so **each release's `loop/improve.py` must work when started by every text in `SHIM_TEXTS`**.
+  earlier one that the next session start replaces. The hook takes no state lock: a session start never waits for one.
+  An old launcher runs new code between N5 step 5 and the next session start, and wherever the rewrite can't happen, so
+  **each release's `loop/improve.py` must work when started by every text in `SHIM_TEXTS`**.
 - **N16. The units get a notice, never a rewrite** (O87). The timer file's first line becomes `# improvement-loop unit
   format 2`, from `timer.UNIT_FORMAT`. It covers both files, and is in the timer file because `write_units` writes that
   one last. A release raises the number when it changes either file's text or the variables they hold. The units are
@@ -223,30 +270,33 @@ from 0.5.0 to 0.7.x doesn't know the folder, so it isn't denied the credentials 
 
 ## Part B: clones
 
-- **N7. `clone_to`** is a string in `config.toml`, set by `install.py --clone-to DIR`: an existing directory,
-  resolved, owned by the user and not writable by group or others, checked again at each clone. With a marketplace
-  configured, `describe_install` lists the plugins installed from it (N1's match) whose entry's GitHub source has no
-  checkout among the repos found, and after the install's yes clones and adds each by N8. A failed clone is printed
-  and the install goes on; the installer then exits 1.
+- **N7. `clone_to`** is a string in `config.toml`, set by `install.py --clone-to DIR`: an existing directory, resolved,
+  owned by the user and not writable by others, checked again at each clone. Group-writable is accepted: on many Linux
+  systems every folder a user makes is. With a marketplace configured, `describe_install` lists the plugins installed
+  from it (N1's match) whose entry's GitHub source has no checkout among the repos found, and after the install's yes
+  clones and adds each by N8. A failed clone is printed and the install goes on; the installer then exits 1.
 - **N8. One clone path**, `clones.clone(owner, name, clone_to)`, for N7 and `improve repos add <owner>/<name>` or
   `https://github.com/<owner>/<name>[.git]`. `owner` and `name` match `[A-Za-z0-9._-]{1,100}` and aren't `.` or `..`.
   The target `<clone_to>/<name>` must pass K1's name rules (`install.REPO_NAME`) and not exist as a file, link or
-  directory. Then `git clone --template= --no-recurse-submodules -- https://github.com/<owner>/<name>.git <target>`
-  with `common.HARDENING` and `-c protocol.allow=never -c protocol.https.allow=always -c protocol.ssh.allow=always`. The
-  loop always passes the `https` URL; `ssh` is allowed so that a user's own `insteadOf` rewrite to ssh works (O68). On
-  failure git removes what it made; a killed clone's leftovers make the target exist next time. Then `add_repo`'s
-  checks and write on the target, with no second question; a refusal there leaves the clone and names it. The loop
-  deletes nothing.
+  directory. Then `git clone --template= --no-recurse-submodules -- https://github.com/<owner>/<name>.git <target>` with
+  `common.HARDENING` and `-c protocol.allow=never -c protocol.https.allow=always -c protocol.ssh.allow=always`. The loop
+  always passes the `https` URL; `ssh` is allowed so that a user's own `insteadOf` rewrite to ssh works (O68). It needs
+  no `gh`; a user whose git can't reach that URL is told to clone it and add the path. On failure git removes what it
+  made; a killed clone's leftovers make the target exist next time. Then `add_repo`'s checks and write on the target,
+  with no second question; a refusal there leaves the clone and names it. The loop deletes nothing.
 
 ## Part C: marketplace changes
 
-- **N9. When it compares.** `improve ship` now fetches the configured marketplace at its start, every time. After
-  each successful fetch (that one, the start of `ship_unattended` when a `pr` repo is configured, and N5 step 1),
-  under the run lock, `catalog.compare` reads the catalog at the fetched `origin/main` and takes each entry whose
-  `name` is a `SAFE_NAME` and whose `source.url` normalizes to a GitHub repo, counting the others in the log. When
-  `catalog.origin` isn't the marketplace's origin (normalized, else as written), as at the first run or after
-  `install.py --marketplace` names another, `seen` is filled, `origin` set, and no question made. Questions,
-  closings and `seen` share one lock hold.
+- **N9. When it compares.** `improve ship` now fetches the configured marketplace at its start, every time. After each
+  successful fetch (that one, the start of `ship_unattended` when a `pr` repo is configured, and N5 step 1), under the
+  run lock, `catalog.compare` reads the catalog at the fetched `origin/main`, whatever the checkout has checked out or
+  uncommitted. It takes each entry with a usable name (N1) and its source: the GitHub repo that `source.url` normalizes
+  to, or null for one the loop can't use, such as another host or a relative path. A name new to `seen` with a null
+  source is only counted in the log. A catalog whose `plugins` isn't a list can't be read. When `catalog.origin` isn't
+  the marketplace's origin (normalized, else as written), as at the first run or after `install.py --marketplace` names
+  another, `seen` is filled, `origin` set, and no question made. Questions, closings and `seen` share one lock hold. A
+  failed fetch or read changes nothing in `catalog`, and fails `improve ship` only when a repo held for it (N11) had
+  something to ship.
 - **N10. What each change makes.** A loop question is an item with `kind` `question`, `repo` null and `question`
   `{"text", "choices": null, "origin": "loop", "answered": false, "change", "plugin", "source"}`. A change that
   concerns no configured repo makes none, and `seen` follows it at once.
@@ -254,67 +304,87 @@ from 0.5.0 to 0.7.x doesn't know the folder, so it isn't denied the credentials 
   | Change of an entry name | Question, made when | `seen` | Closes (`done`) when |
   | --- | --- | --- | --- |
   | Added: not in `seen` | it isn't in `catalog.declined` and no configured repo's origin is its source | Takes it at once | A configured repo has its source, or the name leaves |
-  | Removed: in `seen`, gone now | a configured repo's origin is its `seen` source | Drops it at once | That repo is removed, or the name returns |
-  | Moved: in `seen`, another source now | a configured repo's origin is its `seen` source | Kept until confirmed | The source is `seen`'s again, or that repo is removed (`seen` then takes the new one) |
+  | Removed: in `seen`, and no entry has the name now | a configured repo's origin is its `seen` source | Drops it at once | That repo is removed, or the name returns |
+  | Moved: in `seen`, and another source now, null included (round 2, 3) | a configured repo's origin is its `seen` source | Kept until confirmed | The source is `seen`'s again, or that repo is removed (`seen` then takes the new one) |
 
   A question is about one change, the `source` it names. When a name's current source differs from its open moved
   question's, that question closes and a new one, with a new id, is made (blocker 6). `improve dismiss <id>` of an
   open loop question: added, the name joins `declined`; removed, nothing more; moved, `seen` takes the question's
   `source`, so the hold lifts only while that is current. Dismissing a closed question, or `improve clear` removing an
   open one, changes nothing in `catalog`, so the next compare asks again.
-- **N11. The move hold** is check 6 of `improve.authorized`, for every act, the loop's or `by="you"` (blocker 5). R
-  is held when a name whose `seen` source is R's origin has another source in this run's compare, or when a
-  marketplace is configured, `seen` names R's origin, and the run has no compare (the fetch, `marketplace_problem` or
-  the catalog read failed). `improve ship` also skips a held repo before fetching it, as Release 5's N9 does in a hold
-  window. For the new acts `pin` and `update` by the loop, check 4 is "the item there, not dismissed, its delivery
-  pending at M" and check 5 "M an ancestor of `refs/remotes/origin/<default>`".
-- **N12. Untrusted names.** Question text holds only names and sources that pass N9's checks, through `sanitize`.
+- **N11. The move hold** is check 6 of `improve.authorized`, for every act, the loop's or `by="you"` (blocker 5). R is
+  held when a name whose `seen` source is R's origin has another source, null included, in this run's compare. A null
+  never equals an origin. When a marketplace is configured, `seen` names R's origin and the run has no compare, because
+  the fetch or the catalog read failed, R is held too, except for the user's own ship on the push path, which never
+  needed the marketplace: that one is held only while a moved question about R is open. `improve ship` also skips a held
+  repo before fetching it, as Release 5's N9 does in a hold window. For the new acts `pin` and `update` by the loop,
+  check 4 is "the item there, not dismissed, its delivery pending at M" and check 5 "M an ancestor of
+  `refs/remotes/origin/<default>`".
+- **N12. Untrusted names.** Question text holds only usable names (N1) and GitHub sources, through `sanitize`.
 
 ## The exact text
 
 - **N13.** The build may only rewrap these lines. `<x>` are values; `sha12` is the first 12 hex digits; each path is
   sanitized, and shell-quoted (`shlex.quote`) inside a command.
-  - `describe_install` adds `When a fix to a plugin you control merges, the loop updates its marketplace entry and the
-    installed plugin, and asks you to restart sessions.`; with `--clone-to`, `Clones into <dir>: <owner>/<name>, ...`
-    (or `none`). `--clone-to` help: `directory for clones of plugins that have no checkout here (optional)`. Release
-    5's `repos set --ship pr` text adds, in a plugin repo: `After you merge one of its fixes, the loop also updates
-    the marketplace entry and the plugin installed on this computer.`
+  - `describe_install`, with a marketplace, adds `With gh signed in, once a fix to a plugin you control has merged on
+    GitHub, the loop updates its marketplace entry and the installed plugin, and asks you to restart sessions.`; with
+    `--clone-to`, `Clones into <dir>: <owner>/<name>, ...` (or `none`). `--clone-to` help: `directory for clones of
+    plugins that have no checkout here (optional)`. Release 5's `repos set --ship pr` text adds, in a plugin repo:
+    `After you merge one of its fixes, the loop also updates the marketplace entry and the plugin installed on this
+    computer.`
   - Delivered: `updated <id> to <version>; restart Claude Code sessions to use it`. Not updated: `<id> isn't updated
     (<code>); run claude plugin marketplace update <market> and claude plugin update <id> --scope user, then improve
     ship`, adding for a marketplace Claude reads from its folder `; Claude Code reads the marketplace from <path>, so
-    pull it first`. Recheck: `<id> isn't updated: the marketplace Claude Code reads names <source> at <sha12>, not a
-    merged commit of <repo> from <sha12 of M> on; check its entry`. Own plugin: `<id> isn't updated: <sha12> has no
-    improvement loop, so the update would remove it; point the entry at a commit that has loop/improve.py`. Other
-    scopes: `<id> is also installed for <path>; run claude plugin update <id> --scope <scope> there`.
+    pull it first`. Version used before: `<id> is still at <version>, which an earlier commit of <repo> had too, so
+    Claude Code keeps the files it has and the merged fix may be missing. The next fix improve ship merges there gets a
+    higher version. Or raise the version on <branch> yourself, point the marketplace entry at that commit and run
+    improve ship`. Lists: `merged; Claude Code's plugin list can't be read (<why>), so the loop updated no installed
+    plugin; if you installed <name>, run claude plugin marketplace update, then claude plugin update <name>`; without
+    the configured marketplace in them, the same with `merged; Claude Code doesn't list the marketplace <path>, so ...`.
+    An unusable name: `<repo>'s plugin or its marketplace has a name the loop doesn't pass to claude; update that plugin
+    yourself`. Recheck: `<id> isn't updated: the marketplace Claude Code reads names <source> at <sha12>, not a merged
+    commit of <repo> from <sha12 of M> on; check its entry`. Own plugin: `<id> isn't updated: <sha12> has no improvement
+    loop, so the update would remove it; point the entry at a commit that has loop/improve.py`. Other scopes: `<id> is
+    also installed for <path>; run claude plugin update <id> --scope <scope> there`.
   - Foreign: `merged; <id> comes from the marketplace <market>, which the loop doesn't change; its owner must point it
-    at <sha12>`. Protected: `merged; <owner>/<name>'s main has rules a direct push would bypass, so the loop didn't
-    pin it; point the entry at <sha12> through a pull request; the loop sees it at its next run`. Unreadable:
-    `merged; the loop couldn't read <what> (<why>), so it didn't pin <sha12>; it tries again at the next run`. Bypass:
-    `a marketplace push to <owner>/<name> bypassed a rule, or the loop stopped before it could tell; it pins nothing
-    more there until you run install.py --marketplace <path>`.
+    at <sha12>`. Protected: `merged; <owner>/<name>'s main has rules a direct push would bypass, so the loop didn't pin
+    it; point the entry at <sha12> through a pull request; the loop sees it at its next run`. Unreadable: `merged; the
+    loop couldn't read <what> (<why>), so it didn't pin <sha12>; it tries again at the next run`; for the rules,
+    `merged; the loop can't read the rules of <owner>/<name>'s main (<why>), so it doesn't pin there: run gh auth login
+    with an account that can, or point the entry at <sha12> yourself; then run improve ship`, `<why>` being `gh isn't on
+    PATH`, `gh isn't signed in to github.com` or gh's own message. Push refused: `merged; the push of the pin failed
+    (<why>); if you can't push to <marketplace>, ask its owner to point the entry at <sha12>; the loop looks again at
+    its next run`. An entry that can't move: `merged; the marketplace entry of <name> is at <its sha, or no commit>,
+    which the loop can't move to <sha12>; point it there yourself, then run improve ship`. No item: `; no item records
+    this merge, so the loop pins nothing for it: point the marketplace entry at <sha12> yourself`. Bypass: `a
+    marketplace push to <owner>/<name> bypassed a rule, or the loop stopped before it could tell; it pins nothing more
+    there until you run install.py --marketplace <path>`.
   - N6: `Update <path> to the merged fix of #<id>? It runs git merge --ff-only there. [y/N] `; `<path> isn't on
     <branch>; switch to it and pull to use the fix`; `<path> has uncommitted changes; commit or stash them, then pull
     to use the fix`; `show`: `to use it: git -C <path> pull --ff-only`.
-  - N8: `The loop will clone github.com/<owner>/<name> into <target>, then may change it. Nothing leaves this
-    computer until you run improve ship.` then `Clone and add <name>?`. Refusals, exit 2: `no clone_to is
-    configured; run install.py --clone-to DIR, or clone it yourself and run improve repos add <path>`, `<target>
-    already exists`, `not a GitHub repository: <text>`, `<dir> can be written by other users; choose another with
-    install.py --clone-to`. After the clone: `cloned into <target>, but it can't be added: <why>`.
+  - N8: `The loop will clone github.com/<owner>/<name> into <target>, then may change it. Nothing leaves this computer
+    until you run improve ship.` then `Clone and add <name>?`. Refusals, exit 2: `no clone_to is configured; run
+    install.py --clone-to DIR, or clone it yourself and run improve repos add <path>`, `<target> already exists; if it
+    is your clone, run improve repos add <target>`, `not a GitHub repository: <text>`, `<dir> can be written by other
+    users; choose another with install.py --clone-to`. A failed clone, exit 1: `couldn't clone <owner>/<name> (<git's
+    message>); clone it yourself, then run improve repos add <path>`. After the clone: `cloned into <target>, but it
+    can't be added: <why>`.
   - N10: added `The marketplace lists <plugin> (github.com/<owner>/<name>), which the loop doesn't change. To add it:
     improve repos add <owner>/<name>. If you don't want it: improve dismiss <id>, and it isn't asked again.`; removed
-    `<plugin> left the marketplace, so the loop no longer updates its entry. To stop changing <repo> too: improve
-    repos remove <path>. To keep it: improve dismiss <id>.`; moved `The marketplace now points <plugin> at
-    github.com/<owner>/<name>, so the loop ships nothing more to <repo>. To ship to it anyway: improve dismiss <id>.
-    To stop: improve repos remove <path>.` N11: `<repo>: the marketplace moved <plugin>; nothing pushed, merged or
-    pinned there until you answer #<id>`, or `<repo>: the marketplace can't be read (<why>); nothing pushed, merged
-    or pinned there`.
+    `<plugin> left the marketplace, so the loop no longer updates its entry. To stop changing <repo> too: improve repos
+    remove <path>. To keep it: improve dismiss <id>.`; moved `The marketplace now points <plugin> at
+    github.com/<owner>/<name>, so the loop ships nothing more to <repo>. To ship to it anyway: improve dismiss <id>. To
+    stop: improve repos remove <path>.`, with `at a source the loop can't use` for a null source. N11: `<repo>: the
+    marketplace moved <plugin>; nothing pushed, merged or pinned there until you answer #<id>`, or `<repo>: the
+    marketplace can't be read (<why>); nothing pushed, merged or pinned there`.
   - `SessionStart` hook, from `status.json`: `<id> was updated to <version> by <HH:MM> UTC; sessions started before then
     may run the old version` for each entry of `upgrades` whose `at` is under 24 hours old (N17), and `<n> merged fixes
     aren't in use yet - run improve` for its `merged` items. `improve` and `improve ship`, when `plugin_root` holds
     `.orphaned_at`: `the loop runs from <path>, an old version that Claude Code deletes after 14 days; start a Claude
-    Code session to switch to the installed version. If this line stays, that version has no improvement loop: install
-    the plugin again from a commit that has it`. An ordinary update marks the old folder too, until a session starts,
-    so the line names that step first.
+    Code session to switch to the installed version. If this line stays, ask Claude to set up the improvement loop
+    again; if the installed version has no improvement loop, install one that has it first`. An ordinary update marks
+    the old folder too, until a session starts, so the line names that step first. It stays also for an installed
+    version that is older but has the loop, or that lies outside the plugins directory: the hook doesn't record those.
   - N16, in the hook: `the timer's files are from an older version of the loop - run improve timer on to see the new
     ones and replace them`; in `improve`: `The timer's files are from an older version of the loop: run improve timer on
     to see the new ones and replace them.`
@@ -338,11 +408,11 @@ Every step records before the next starts; the state lock makes each record whol
 | After | What is recorded | Next run |
 | --- | --- | --- |
 | The merge, before `shiplog.merged` | Nothing; entry, ref and branch kept | `ship_published` finds the merged pull request; `finish_merged` again (today) |
-| `shiplog.merged`, before the cleanup | `merged`, delivery pending | The same; `shiplog.merged` leaves the delivery as it is |
+| `shiplog.merged`, before the cleanup | `merged`, or `waiting` with a later commit; delivery pending | The same; `shiplog.merged` leaves the delivery as it is |
 | The cleanup | Entry and ref gone | N5 |
 | `catalog.bypassed` pending, before or after the push | The flag | Pins to that origin refused until `install.py --marketplace` (fail-safe) |
 | The pin pushed, flag removed | The entry at M | Step 3 finds it pinned |
-| Refresh or update | Claude's own files | Step 4 reads the version first, so it ends without updating |
+| Refresh or update | Claude's own files | Step 4 reads the version first, so it ends without updating; when an earlier commit had V too, the line for a version used before stays until a higher one |
 | `plugin_root` rewritten, before step 6 | `plugin_root` | Step 5 changes nothing; step 6 |
 | An N6 merge | The checkout's git | The ancestry check |
 | The launcher's temporary file, before its rename | Nothing; the old launcher works, and `.improve.<random>.tmp` stays beside it | The next session start rewrites it (N15) |
@@ -363,9 +433,9 @@ Every step records before the next starts; the state lock makes each record whol
 An upgrade installs only a commit from M on of R's fetched default branch, named by Claude's catalog after the refresh,
 which `plugin update` doesn't fetch again; that branch takes merges by the user, GitHub's rules or the loop's gates.
 
-**Files.** A: new `loop/delivery.py`; `improve.py` (`finish_merged`, `ship_all`, `publish_marketplace`, `authorized`,
-`ship_unattended`), `cli.py`, `shiplog.py`, `state.py`, `common.py` (`shim_text` moves there), `listing.py`,
-`install.py`, `timer.py`, `hooks/hook_start.py` (its docstring lists what it writes), `docs/hooks.md`,
+**Files.** A: new `loop/delivery.py`; `improve.py` (`record_merged`, `finish_merged`, `ship_all`, `publish_marketplace`,
+`authorized`, `ship_unattended`), `cli.py`, `shiplog.py`, `state.py`, `common.py` (`shim_text` moves there),
+`listing.py`, `install.py`, `timer.py`, `hooks/hook_start.py` (its docstring lists what it writes), `docs/hooks.md`,
 `tests/loop_acceptance_support/timer_fixtures.py` (the timer file's exact text). In `docs/improvement-loop.md`, A
 replaces the rule that a release note announces a unit change and the claim that the service sets only two variables,
 and adds to Troubleshooting what to do once `plugin_root`'s folder is gone. B: new `loop/clones.py`; `install.py`,
@@ -379,57 +449,65 @@ Each "Blocker n" case fails on a build without that correction.
 
 | # | Case and observable result | Rules |
 | --- | --- | --- |
-| R6-A1 | Each row of N1's table: state and reason. A list that isn't JSON: pending with the line; the next run with a good list ends it. A bad id or version: skipped. Blocker 10: two Claude marketplaces whose `url`s don't normalize and differ from the origin: neither is the configured one | N1 |
-| R6-A2 | Allowed answers: pinned. Push false: `done`, `owner-must-pin`. Blocker 4: page 1 with 100 `deletion` rules, page 2 with one `pull_request`: no push, `marketplace-protected`; an unknown type or classic `required_status_checks`: the same. Blocker 1: `gh` exits 1, then protection unreadable: no push, `marketplace-not-updated`, pending, and the next run with allowed answers pins and upgrades; `marketplace-protected`, then the rule removed: the next run pins. A push reply with `Bypassed rule violations`, or a crash injected after `pending` is set and before the push: the next pin refused until `install.py --marketplace` | N2 |
+| R6-A1 | Each row of N1's table: state and reason. A list that isn't JSON, a record without `scope`, no `claude` on `PATH`: the pin made; `--auto` leaves it pending, and its next run with a good list ends it; `improve ship` ends it `done`, `shipped`, with the line. A marketplace added as `owner/name` (`repo`, no `url`): matched. None that matches: the line, `done`. An ordinary repo: no `claude` call. An entry named `--accept-command` or a marketplace named `-y`: no `claude plugin` call names it, its line printed. An installed version `997c49dddc51`: updated. Blocker 10: two Claude marketplaces whose `url`s don't normalize and differ from the origin: neither is the configured one | N1 |
+| R6-A2 | Allowed answers: pinned, every `gh api` call with `--hostname github.com`. A push the remote refuses: pending with the owner's line, and once the entry includes M, upgraded and `done`. Blocker 4: page 1 with 100 `deletion` rules, page 2 with one `pull_request`: no push, `marketplace-protected`; an unknown type or classic `required_status_checks`: the same. Blocker 1: `gh` exits 1, then protection unreadable: no push, `marketplace-not-updated`, pending, and the next run with allowed answers pins and upgrades; `marketplace-protected`, then the rule removed: the next run pins. A push reply with `Bypassed rule violations`, or a kill after `pending` is saved and before or during the push: `state.json` holds it, and the next pin is refused until `install.py --marketplace` | N2 |
 | R6-A3 | A merge, then pin and upgrade in the same `improve ship`: the fake `claude` gets exactly the marketplace update, then `update <id> --scope user --json`, from the state directory, never `-y` or `--accept-command`; `done`, `shipped`, `shipped_at`, ship's line. The same after `improve ship <id>`, which leaves another repo's pending delivery as it is. Two fixes of one plugin in a run: one of each command | N3 to N5 |
 | R6-A4 | Update `failed`, a lower version, exit 1, a timeout, over 1 MiB: `upgrade-failed` with the line; the next run updates and ends. An id with control characters: nothing of it printed | N4, N5 |
 | R6-A5 | Blocker 2: after `marketplace-protected`, the entry moved to include M by a commit pushed to the marketplace's bare remote only; in a run with nothing published or ready, `improve ship` and the unattended step of a `pr` repo each fetch it, push no pin and upgrade | N5 step 1 |
 | R6-A6 | Blocker 3: after the pin, Claude's marketplace clone names for the id another repo at a higher version; R at a commit not on R's origin default branch; R at an ancestor of M; and the right entry while a move question is open: `plugin update` never runs; `upgrade-failed` or the hold line | N5 step 4, N11 |
-| R6-A7 | The loop's own plugin: `plugin_root` names the new `installPath`; not when it is outside the plugins directory, lower, or lacks `loop/improve.py`. Its entry at a commit without `loop/improve.py`, as on `main`: no `plugin update`, the own-plugin line. The user's own update to such a version marks `plugin_root`'s folder `.orphaned_at`: `improve` and `improve ship` print the orphan line, after a session start too, since that version has no loop hook. The user's own update to a version with the loop: the same line until its hook runs, then none | N5, N13 |
+| R6-A7 | The loop's own plugin: `plugin_root` names the new `installPath`; not when it is outside the plugins directory, lower, or lacks `loop/improve.py`. Its entry at a commit without `loop/improve.py`, as on `main`: no `plugin update`, the own-plugin line. The user's own update to such a version marks `plugin_root`'s folder `.orphaned_at`: `improve` and `improve ship` print the orphan line, after a session start too, since that version has no loop hook. The user's own update to a version with the loop: the same line until its hook runs, then none. The id already at V, by the user's update or a kill before step 5: `plugin_root` still rewritten | N5, N13 |
 | R6-A8 | Blocker 8: a merge with a later local commit: the item `waiting`, `commit-changed` at the new head; the same run pins and upgrades, sets `delivery.done`, and the item stays `waiting` | N3 |
 | R6-A9 | Blocker 9: only a `project` install, its `projectPath` holding a space and a control character: the same run prints the scope line, quoted and sanitized; the item `done`, `shipped` | N5, N13 |
-| R6-A10 | A crash injected after each row of the recovery table: the next run ends as that row says, with no second pin or update once the version is reached. `shiplog.merged` failing: entry, ref and branch kept, N3's line | Recovery |
+| R6-A10 | A crash injected after each row of the recovery table: the next run ends as that row says, with no second pin or update once the version is reached. `shiplog.merged` failing: entry, ref and branch kept, N3's line. A hold that starts after the merge: recorded, no pin and no deletion, entry and ref kept; the next ship does both | Recovery, N3 |
 | R6-A11 | Paused, timer off, or `prepare`: `review --auto` runs no `claude plugin` command and pins nothing; `improve ship` does both. In a hold: no pin from either. A `pr` repo's pull request merged on GitHub: the next `--auto` pins and upgrades, also at the day's start limit, and leaves the entry for `improve ship` | N5, N11 |
 | R6-A12 | Blocker 10: a marketplace whose origin is a local bare repository: pinned and upgraded, no `gh api` call | N2 |
 | R6-A13 | Folder: at a terminal `y` fast-forwards; off the default branch, with an uncommitted change, and `n`: the line, no change; once `HEAD` contains M, `done`; `show` prints the command. A skill repo that no `<claude dir>/skills/` entry resolves into: none, `done` | N1, N6 |
-| R6-A14 | Blocker 7: `repos add owner/name` with `clone_to`: cloned from the fake GitHub URL to `<clone_to>/name` and added. No `clone_to`, an existing target, `../x`, `a/b/c`, `http://`: each refusal, exit 2, nothing made. `clone_to` made group-writable after the install: refused. A failing clone: no target. The user's git configuration rewrites `https://github.com/` to `ssh://`, with a fake `ssh` that serves a local bare repository: cloned and added. Rewritten to `ext::`, `file://`, `git://` or `http://`: git refuses the transport, no target, and the `ext::` command never runs. Content `add_repo` refuses: the clone kept and named. `install.py --clone-to` with an installed plugin lacking a checkout: listed, cloned after yes, added; a failing clone: the install goes on, exit 1 | N7, N8 |
-| R6-A15 | First comparison: `seen` filled, no question. Added, removed and moved, each pushed to the bare remote only: one question each at the next `improve ship` with nothing to ship; a declined name never again; configuring the added repo closes it; loop questions absent from the issues file; an entry named `a\nb` or with a non-GitHub source left out | N9, N10, N12 |
+| R6-A14 | Blocker 7: `repos add owner/name` with `clone_to`: cloned from the fake GitHub URL to `<clone_to>/name` and added. No `clone_to`, an existing target, `../x`, `a/b/c`, `http://`: each refusal, exit 2, nothing made. `clone_to` made writable by others after the install: refused; group-writable: accepted. A failing clone: no target, the line that names `repos add <path>`. The user's git configuration rewrites `https://github.com/` to `ssh://`, with a fake `ssh` that serves a local bare repository: cloned and added. Rewritten to `ext::`, `file://`, `git://` or `http://`: git refuses the transport, no target, and the `ext::` command never runs. Content `add_repo` refuses: the clone kept and named. `install.py --clone-to` with an installed plugin lacking a checkout: listed, cloned after yes, added; a failing clone: the install goes on, exit 1 | N7, N8 |
+| R6-A15 | First comparison: `seen` filled, no question. Added, removed and moved, each pushed to the bare remote only: one question each at the next `improve ship` with nothing to ship; a declined name never again; configuring the added repo closes it; loop questions absent from the issues file; a new entry named `a\nb` or with a non-GitHub source left out. Round 2, 3: an entry in `seen` moved to a GitLab URL, and one to `./plugins/x`: a moved question each, no removed one, nothing shipped to its repo by `improve ship` or `--auto` until `dismiss`. A catalog whose `plugins` is an object: `seen` unchanged, no question | N9 to N12 |
 | R6-A16 | Blocker 6: A to B, then B to C: the B question `done`, a new C question; `dismiss` of the B id: still held; `dismiss` of the C id: the next ship ships. `improve clear` of an open moved question: the next compare asks again, still held | N10 |
-| R6-A17 | Blocker 5: moved and open: `improve ship` pushes nothing to R; an unattended `pr` run pushes and opens nothing there, with the line in `last_run.ship`; a marketplace fetch that fails: the same for repos in `seen`, while other repos ship. Part E, once built, adds its merge to this row | N11 |
+| R6-A17 | Blocker 5: moved and open: `improve ship` pushes nothing to R; an unattended `pr` run pushes and opens nothing there, with the line in `last_run.ship`; a marketplace fetch that fails: the same for repos in `seen`, while other repos ship. Without a `gh` login, that fetch failing or the marketplace checkout dirty or off `main`: the fix is pushed, as today; with a moved question open, it isn't. Part E, once built, adds its merge to this row | N11 |
 | R6-A18 | The hook prints each N13 line, and not an upgrade 25 hours old; `describe_install` and `repos set` print theirs | N13 |
 | R6-A19 | **Update from an older installed version.** Given what 0.7.0 wrote, as literal text: the launcher, both units with another `PATH`, `python`, and `plugin_root` naming its folder, which still exists. When the candidate, installed beside it, runs its registered hook. Then, each with its own failure message: exit 0 and empty stderr; `plugin_root` names the candidate; the launcher holds the candidate's text, mode 0755; both units are unchanged to the byte; the message holds N16's line once and nothing about the launcher; the launcher runs the candidate, whose list holds N16's line; `improve timer on` answered `n` changes neither unit and the line stays; answered `y`, both units are the candidate's, the first line has its number, and the hook and `improve` no longer print the line | N14 to N16 |
 | R6-A20 | The launcher, with a copy of the candidate whose `SHIM_TEXTS` has one more text at the end. The old text at mode 0700: the new text, still 0700 and already so at the rename, no output about it. The same when `plugin_root` already named this copy, and at the next start after one that couldn't write the folder. Unchanged, exit 0, the other lines printed: one byte edited; another state directory's launcher; a link to a file with the old text, and that file; a directory; a FIFO; no file (none made); `plugin_root` naming a newer version; the copy outside the plugins directory. Four hooks at once: all exit 0, one whole launcher, no temporary file left. An `improve` waiting at a question during the rewrite then finishes. The literal launcher of 0.2.77 to 0.16.0 is the first of `SHIM_TEXTS` | N14, N15 |
 | R6-A21 | The units, for the hook and `improve`: the line for no number, 1, `x`, the number on the second line, and no timer file beside a service file; no line for 2, 3, another `PATH` alone, and no units. A hook of a version whose folder `plugin_root` doesn't name: no line. No case writes a unit. `systemd-analyze verify` accepts the new timer file | N14, N16 |
 | R6-A22 | No `config.toml`, or `IMPROVEMENT_LOOP_WORKER=1`, with an old launcher and old units: no output, nothing written. An interpreter reported as 3.10: only today's Python line, nothing written. `hook_start.py` parses as Python 3.8 | N14 |
 | R6-A23 | `status.json`'s `upgrades`. Items 5 and 7 upgraded in one step: one entry with every key of N17, `improvements` 2, `items` `[5, 7]`, `at` not before the update ended, and the hook's line. Two ids of one repo: an entry each. A second upgrade later: its own entry. R6-A8's `waiting` item: counted. The version already reached by the user's own update: an entry. No entry for an upgrade 8 days old, no `user` install, a `folder` or `foreign` delivery, or an `upgraded` that is `true` or holds a bad id or version, and the file is still written | N5, N17 |
+| R6-A24 | Round 2, 1: a pull request merged on GitHub with a later local commit. `--auto` twice: the item `waiting`, `commit-changed` at the new head, one pin, one update, `delivery.done`. Then `improve ship`: the origin branch deleted, ref and entry kept, the item as it was. Then `--auto`: nothing changes. The same without a later commit: `done`, `shipped` after the first `--auto`; `improve ship` then cleans up, exit 0, no recording failure, the entry gone, still one pin | N3, N5 |
+| R6-A25 | Round 2, 2: two fixes pushed at 0.4.3 from one base. The first merged and delivered, then the second: `up_to_date` from the fake `claude`, `upgrade-failed`, the line for a version used before. A third fix merged at 0.4.4: one update, both items `done`. The same after the version is raised and the entry moved by hand. Both merged before the first delivery: one update, both `done`, no line | N5 steps 4, 6 |
+| R6-A26 | No `gh` on `PATH`, `gh` signed out, `gh api` answering 403 or 404 for the marketplace only, each with a merge recorded earlier: no push to the marketplace, the rules line with its `<why>`, pending. The entry then moved by a plain git push, `gh` still missing: upgraded, `done`. `improve ship` of a new fix without `gh`: pushed, `pushed`, no delivery and no line about one. `--auto` without `gh`: nothing settled, Release 5's line | N2, N5 |
+| R6-A27 | An entry with no `sha`, one that R doesn't have, and one on an unrelated branch: nothing pinned, no traceback, the entry's line, pending; moved to M by hand: `done`. R's `origin/HEAD` naming a deleted branch: pending with that line, and other repos are delivered | N5 steps 1, 3 |
 
 R6-A19 fails on 0.16.0 at N16's line. Its launcher step passes there, since that text hasn't changed; R6-A20 is what
 fails without N15.
 
 ## Verify first
 
-**Answered** by the probe of 2026-12-31 (container, no login, Claude Code 2.1.358): `plugin update` doesn't fetch, so
-it needs the refresh, and reads a directory marketplace in place; the scopes, `--json` fields and list fields are those
-N1, N4 and N5 read; every error exits 1; the old folder stays with `.orphaned_at` and is swept after 14 days unused.
-G6: `/reload-plugins` loads an upgraded mod; skills and hooks are untested, so N13 says to restart. **In a container**,
-each with its fallback in place: a declared command waiting for a yes (any non-`ok` outcome fails);
+**Answered** by the probe of 2026-12-31 (container, no login, Claude Code 2.1.358): `plugin update` doesn't fetch, so it
+needs the refresh, and reads a directory marketplace in place; the scopes, `--json` fields and list fields are those N1,
+N4 and N5 read; every error exits 1; the old folder stays with `.orphaned_at` and is swept after 14 days unused. G6:
+`/reload-plugins` loads an upgraded mod; skills and hooks are untested, so N13 says to restart. **In a container**, each
+with its fallback in place: a declared command waiting for a yes (any non-`ok` outcome fails);
 `common.claude_environment` reaching the user's plugin files; `plugin update` installing the `source.sha` under
 `installLocation` and nothing else (the recheck still blocks other entries). **On the maintainer's machine or a real
-GitHub repo**: `marketplace list --json` for a marketplace added as `owner/repo` (an unknown shape matches nothing); a
+GitHub repo**: `marketplace list --json` for a marketplace added as `owner/repo` (another shape ends with the line); a
 private marketplace's refresh from the timer (`upgrade-failed`); the rules and protection answers and paging for
-rulesets, classic protection, an admin, a non-admin with push and 404s (unreadable, so pending); a bypass's push reply
-(N2's reads alone); a self-upgrade with the timer on (the hook rewrites `plugin_root` at the next session); `improve
-timer on` over running 0.16.0 units, after which `systemctl --user cat improvement-loop.timer` shows the number and the
-timer has a next run (else `timer.enable` also restarts the timer).
+rulesets, classic protection, an admin, a non-admin with push, a private repo on a free plan, a token without access to
+the marketplace, and 404s (unreadable, so pending; seen here, for an unprotected repo: `[]`, `protected` false); a
+bypass's push reply (N2's reads alone); a self-upgrade with the timer on (the hook rewrites `plugin_root` at the next
+session); `improve timer on` over running 0.16.0 units, after which `systemctl --user cat improvement-loop.timer` shows
+the number and the timer has a next run (else `timer.enable` also restarts the timer).
 
 ## Risks and what isn't covered
 
 - **A wrong match leaves the work to the user**: N1, N2 and step 4 fail towards doing nothing, and say so. **A pending
   delivery stays listed** until pinned (a protected marketplace's until the user's pull request merges), or until a
-  newer merge of the repo replaces it. **An unreadable marketplace stops plugin repos' ships** (N11) until read.
+  newer merge of the repo replaces it. **An unreadable marketplace stops plugin repos' ships on the GitHub path** (N11)
+  until read, as today. **A rebase merge on GitHub** whose first commit has the new version can look like a version used
+  before, when the id was at V already; the line says only that the fix may be missing.
 - **A GitHub marketplace behind an SSH host alias** doesn't normalize, so N2 reads no rules; the bypass reply stops
   pins after the first bypass (O85). **Old sessions keep old code** until restarted. The marketplace branch stays
-  `main` (`MARKETPLACE_BASE`).
+  `main` (`MARKETPLACE_BASE`): with another, nothing is pinned, as today, and the line says that the checkout isn't on
+  `main`.
 - **Not covered**: installs at `project`, `local` or `managed` scope (O81); a second marketplace the loop pins;
   plugins outside any marketplace that aren't loaded from their checkout; skills in a project's `.claude/skills/`;
   updates the user or Claude Code makes (the orphan line reports one that drops the loop); companion pins.
@@ -455,7 +533,11 @@ on GitHub in repos set to `pr`, so they reach sessions within 15 minutes; elsewh
 ship` (Q6.6). **O87**: after a plugin update the launcher is rewritten silently, and the timer's units only get a notice
 that names the one command, never a rewrite without the user (Q6.7).
 
-Open: none.
+**Open, Q6.8.** Today ship needs a `gh` login to see a merge, then pins by git alone, also when that login can't read
+the marketplace's rules: a token without access to that repo, or classic protection read by someone who isn't an admin.
+This draft leaves such a pin pending and names both ways on (N2), so D11 holds. The choices: (a) that; (b) as (a), but
+`improve ship` says what it couldn't read and asks before it pushes the pin, while the timer never does; (c) pin as
+today, and stop after the first push that GitHub reports as a bypass, which can break D11 once.
 
 Review round 1's notes: N2 (the flag, the push's stderr), N5 (the order in `--auto`), N1 (skill repos), N13 (paths),
 N7 (`clone_to`), N10 (`improve clear`), N5 step 4 (`main`).
