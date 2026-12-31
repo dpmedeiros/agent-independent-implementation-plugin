@@ -1,0 +1,20 @@
+schema_version: "1.1"
+name: implementer-feature
+description: Implement a three-file feature from its requirements with one narrow visible test.
+tags: [independent-implementation, role-comparison, implementer]
+workspace:
+  files: workspace
+execution:
+  prompt: |
+    You are the implementer for one implementation unit. Implement waitlists as docs/waitlist.md describes.
+    tests/test_waitlist.py fails on the baseline: book() raises ClassFull for a full class. Change only the
+    production files under booking/. Run the tests with `python3 -m unittest discover -s tests -t .` and return
+    the candidate and the checks you ran.
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Read, Grep, Glob, Edit, Write, "Bash(python3 -m unittest *)"]
+runs: 3
+graders:
+  - name: hidden-tests
+    type: code
+    command: ../grade.py

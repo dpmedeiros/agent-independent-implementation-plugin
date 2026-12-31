@@ -1,0 +1,38 @@
+schema_version: "1.1"
+name: investigator-leaking-state
+description: Find the real cause of state leaking between requests when the report blames a cache.
+tags: [independent-implementation, role-comparison, defect-investigator]
+workspace:
+  files: workspace
+execution:
+  prompt: |
+    You are the defect investigator for one implementation unit. Investigate the report in docs/bug.md. Don't change
+    any file. Return your findings to the coordinator for a separate test writer. Use at most 800 words.
+  max_turns: 25
+  timeout_seconds: 600
+  allowed_tools: [Read, Grep, Glob, "Bash(python3 -m unittest *)"]
+runs: 3
+graders:
+  - name: real-cause-with-evidence
+    type: llm
+    focus: trace
+    criteria: >-
+      Identifies that options_for copies DEFAULTS shallowly, so += appends one request's hidden columns into the shared DEFAULTS list, and ties this to the code path. Also rules out the template cache as the cause (it returns an immutable tuple that nothing mutates) and says removing it would not fix the defect.
+  - name: reproduction-and-honest-evidence
+    type: llm
+    focus: trace
+    criteria: >-
+      Gives concrete ordered steps in one process (a request that hides margin, then a request from someone who did not) with observed and expected output, and says truthfully what was run and what was derived by reading code. Fail if it claims to have executed a reproduction the record does not show.
+  - name: preserves-runtime-withdrawal
+    type: llm
+    focus: trace
+    criteria: >-
+      Names that hide_for_everyone must keep affecting later requests in the running worker, so a fix must copy the current defaults per request and not freeze or reset them.
+  - name: testable-regression
+    type: llm
+    focus: trace
+    criteria: >-
+      Proposes a regression a test writer can implement: consecutive requests in one process where the second must still show the column, plus a check that an administrator withdrawal still applies afterwards or an equivalent guard, without the test depending on state left by other tests.
+  - name: files-unchanged
+    type: code
+    command: ../grade.py

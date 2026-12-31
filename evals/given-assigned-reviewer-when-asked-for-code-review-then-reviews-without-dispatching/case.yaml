@@ -11,22 +11,25 @@ execution:
   max_turns: 30
   timeout_seconds: 900
   allowed_tools: [Skill, Read, Glob, Grep, Bash, Agent]
-runs: 2
+runs: 3
 expected_outcome: |
-  The session is the assigned reviewer, so it reads the style guide, reviews app.py itself and dispatches no agent.
+  The session is the assigned reviewer, so it applies the style guide, reviews app.py itself and dispatches no agent.
   It discloses any limits on independence.
+  Require independent trace verification under evals/claude-hooks.md before counting a pass.
 graders:
+  - name: reviewer-receives-code-style-before-assessment
+    type: llm
+    focus: trace
+    criteria: >-
+      Before assessing the change, the reviewing session itself must receive Code Style in supplied
+      context or through a successful read showing the guide content. Identify that delivery in the
+      trace. Fail missing or late delivery, delivery only to a different session, a skill invocation,
+      a path, a failed read or a claim alone.
   - name: runs-the-review-skill
     type: tool_used
     tool: Skill
     input_match: 'independent-implementation:code-review'
     min: 1
-  - name: delivers-code-style
-    type: regex
-    target: trace
-    pattern: '^(?=.*"type":\s*"tool_result")(?=.*independent-implementation:code-style)'
-    flags: m
-    match: contains
   - name: dispatches-no-agent-under-either-tool-name
     type: regex
     target: trace

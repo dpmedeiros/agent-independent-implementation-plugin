@@ -1,6 +1,7 @@
 ---
 name: code-reviewer
 description: Review a supplied change read-only and return findings to the coordinator.
+model: opus
 tools: Read, Grep, Glob
 ---
 

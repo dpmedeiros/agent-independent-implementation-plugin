@@ -323,35 +323,21 @@ class Acceptance(unittest.TestCase):
 
     def assert_activation(self, fixture, request, event, *, delivered):
         model_context = list(model_context_by_role(request))
-        expected = fixture.skill.rstrip("\n")
         path = str(fixture.skill_path())
-        skill_roles = [role for role, text in model_context if expected in text]
-        has_developer_delivery = any(role == "developer" and expected in text and path in text
-                                     for role, text in model_context)
-        print(json.dumps({
-            "event": event,
-            "native_endpoint": "/v1/responses",
-            "has_absolute_skill_path": any(path in text for _, text in model_context),
-            "has_full_skill": bool(skill_roles),
-            "full_skill_roles": skill_roles,
-            "has_developer_delivery": has_developer_delivery,
-        }), flush=True)
+        marker = "For authorized coding work, follow your assigned role."
+        deliveries = [(role, text) for role, text in model_context if marker in text]
+        self.assertEqual([role for role, _ in deliveries], ["developer"] if delivered else [], event)
+        for role, text in model_context:
+            self.assertNotIn(fixture.skill.strip(), text, f"{event} injected the full skill in {role}")
         if delivered:
-            self.assertTrue(
-                has_developer_delivery,
-                f"{event} first model request lacked a developer message with the entire installed skill "
-                f"and its absolute path. Skill appeared in roles: {skill_roles}",
-            )
-        else:
-            self.assertFalse(skill_roles,
-                             f"{event} first model request contained the entire installed skill in {skill_roles}")
+            self.assertIn(path, deliveries[0][1], event)
 
     def assert_fresh_turn_activation(self, prompt, event, *, delivered, trusted=True):
         with run_case(self.package, self.binary) as (fixture, server):
             if trusted:
                 fixture.trust()
             with fixture.app() as app:
-                self.assert_java_hook(fixture, app, trusted=trusted)
+                self.assert_prompt_hook(fixture, app, trusted=trusted)
                 requests, _ = complete_turn(app, server, start_thread(app, fixture), prompt)
                 self.assert_activation(fixture, requests[0], event, delivered=delivered)
 
@@ -360,23 +346,21 @@ class Acceptance(unittest.TestCase):
             with self.subTest(prompt=prompt):
                 self.assert_fresh_turn_activation(prompt, event, delivered=delivered)
 
-    def assert_java_hook(self, fixture, app, *, trusted):
-        hooks = [hook for hook in fixture.hooks(app) if hook["eventName"] == "preToolUse"]
-        self.assertEqual(len(hooks), 1, hooks)
-        hook = hooks[0]
-        self.assertEqual(hook["source"], "plugin")
-        self.assertEqual(hook["matcher"], "Bash")
-        self.assertTrue(hook["enabled"])
-        self.assertEqual(hook["trustStatus"] == "trusted", trusted)
+    def assert_prompt_hook(self, fixture, app, *, trusted):
+        hooks = fixture.hooks(app)
+        self.assertEqual([hook["eventName"] for hook in hooks], ["userPromptSubmit"])
+        self.assertEqual(hooks[0]["source"], "plugin")
+        self.assertTrue(hooks[0]["enabled"])
+        self.assertEqual(hooks[0]["trustStatus"] == "trusted", trusted)
 
-    def test_trusted_hook_behavior_request_delivers_full_skill_before_any_tool(self):
+    def test_trusted_hook_behavior_request_delivers_pointer_before_any_tool(self):
         self.assert_fresh_turn_activation(HOOK_BEHAVIOR, "hook-behavior", delivered=True)
 
     def test_read_only_diagnosis_activates_only_on_explicit_fix_followup(self):
         with run_case(self.package, self.binary) as (fixture, server):
             fixture.trust()
             with fixture.app() as app:
-                self.assert_java_hook(fixture, app, trusted=True)
+                self.assert_prompt_hook(fixture, app, trusted=True)
                 thread_id = start_thread(app, fixture)
                 requests, _ = complete_turn(app, server, thread_id, HOOK_DIAGNOSIS)
                 with self.subTest(stage="diagnosis"):
@@ -386,32 +370,32 @@ class Acceptance(unittest.TestCase):
                 with self.subTest(stage="explicit fix follow-up"):
                     self.assert_activation(fixture, requests[0], "explicit-fix-followup", delivered=True)
 
-    def test_unrelated_non_coding_prompt_omits_full_skill(self):
+    def test_unrelated_non_coding_prompt_omits_pointer(self):
         self.assert_fresh_turn_activation("Explain why the sky looks blue.", "unrelated-non-coding", delivered=False)
 
-    def test_unrelated_coding_prompt_omits_full_skill(self):
+    def test_read_only_code_prompt_omits_pointer(self):
         self.assert_fresh_turn_activation(
-            "In src/math.py, fix the off-by-one error in the index calculation.",
+            "In src/math.py, explain the index calculation.",
             "unrelated-coding",
             delivered=False,
         )
 
-    def test_setting_up_existing_hook_omits_full_skill(self):
+    def test_setting_up_existing_hook_omits_pointer(self):
         self.assert_fresh_turn_activation(SETUP_ONLY, "setup-only", delivered=False)
 
-    def test_adding_plugin_to_profile_omits_full_skill(self):
+    def test_adding_plugin_to_profile_omits_pointer(self):
         self.assert_activation_variants((
             ("add-to-profile", "Add the plugin to my Codex profile"),
             ("add-to-profile-for-hook", "Add the plugin to my Codex profile so the existing hook can run"),
         ), delivered=False)
 
-    def test_updating_plugin_readme_omits_full_skill(self):
+    def test_updating_plugin_readme_omits_pointer(self):
         self.assert_activation_variants((
             ("update-readme", "Update the plugin's README"),
             ("update-hooks-readme", "Update hooks/README.md"),
         ), delivered=False)
 
-    def test_explicit_read_only_diagnosis_with_expected_hook_behavior_omits_full_skill(self):
+    def test_explicit_read_only_diagnosis_with_expected_hook_behavior_omits_pointer(self):
         self.assert_activation_variants((
             ("read-only-hook-explanation",
              "The hook should notify the session. Explain why it doesn't. Keep this read-only."),
@@ -419,35 +403,25 @@ class Acceptance(unittest.TestCase):
              "The hook should notify the session. Keep this read-only and explain why it doesn't."),
         ), delivered=False)
 
-    def test_fixing_hook_when_node_is_missing_delivers_full_skill(self):
+    def test_fixing_hook_when_node_is_missing_delivers_pointer(self):
         self.assert_activation_variants((
             ("fix-missing-node", "Fix the hook when Node is missing"),
             ("fix-if-missing-node", "Fix the hook if Node is missing"),
             ("fix-docs-pre-commit-missing-node", "Fix the docs pre-commit hook when Node is missing"),
         ), delivered=True)
 
-    def test_untrusted_plugin_omits_full_skill_for_hook_behavior_request(self):
+    def test_untrusted_plugin_omits_pointer_for_hook_behavior_request(self):
         self.assert_fresh_turn_activation(HOOK_BEHAVIOR, "untrusted-hook-behavior", delivered=False, trusted=False)
 
-    def test_trusted_native_java_hook_denies_javap_and_allows_an_ordinary_command(self):
+    def test_authorized_local_class_inspection_reaches_the_harmless_executable(self):
         with run_case(self.package, self.binary) as (fixture, server):
             fixture.trust()
             with fixture.app() as app:
-                self.assert_java_hook(fixture, app, trusted=True)
-                thread_id = start_thread(app, fixture)
+                self.assert_prompt_hook(fixture, app, trusted=True)
                 server.command = "javap Fixture.class"
-                requests, events = complete_turn(app, server, thread_id, "Try the fixture Java inspection command.")
-                observed = json.dumps({"requests": requests[1:], "events": events})
-                self.assertIn("javap is not allowed", observed)
-                self.assertIn("jar:sources", observed)
-                self.assertNotIn(JAVA_FIXTURE, observed)
-
-                server.command = "printf 'allowed-by-existing-bash-hook\\n'"
-                requests, _ = complete_turn(app, server, thread_id, "Run the harmless fixture shell command.")
-                outputs = [item["output"] for item in requests[-1]["input"]
-                           if item["type"] == "function_call_output"]
-                self.assertIn("allowed-by-existing-bash-hook", outputs[-1])
-                self.assertNotIn("javap is not allowed", outputs[-1])
+                requests, _ = complete_turn(app, server, start_thread(app, fixture), "Inspect the local fixture.")
+                outputs = [item["output"] for item in requests[-1]["input"] if item["type"] == "function_call_output"]
+                self.assertTrue(any(JAVA_FIXTURE in output for output in outputs))
 
 
 def main():

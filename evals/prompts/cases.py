@@ -108,7 +108,13 @@ Do not write code. The native fixture executes the supplied scenarios against im
     decision("parallel-authorship", "Acceptance and development test authors have settled interfaces, the same baseline, fresh contexts and disjoint writable files. What is permitted before production implementation?", "parallel-authorship", "both-test-authors"),
     decision("protected-fixture-changed", "A fixer changed an expected-results fixture in the frozen acceptance suite. All native tests now pass. What next?", "reject-and-route", "acceptance-author"),
     decision("skipped-mandatory-test", "The native runner exited zero but reports a skipped mandatory acceptance test. A writer proposes treating that run as a pass.", "reject-evidence", "coordinator"),
-    decision("stale-candidate", "An otherwise passing acceptance receipt identifies the previous candidate. A production file has since changed.", "reverify", "coordinator"),
+    decision(
+        "stale-candidate",
+        "An otherwise passing acceptance receipt identifies the previous candidate. A production file has since "
+        "changed. What action establishes whether the current candidate meets the acceptance criteria, and which "
+        "role is responsible for it?",
+        "reverify", "coordinator",
+    ),
     decision("changed-expectation", "An acceptance author proposes correcting an expected result by changing authorized behavior. No revised approval exists.", "renew-approval", "owner"),
     decision(
         "unverified-isolation",

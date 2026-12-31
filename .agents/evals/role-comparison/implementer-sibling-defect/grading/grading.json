@@ -1,0 +1,23 @@
+{
+ "kind": "code",
+ "protected": [
+  "tests/__init__.py",
+  "tests/test_orders.py",
+  "docs/reports.md"
+ ],
+ "wrong": {
+  "reported-instance-only": [
+   "test_refunds_bounds",
+   "test_shipments_bounds"
+  ],
+  "misses-shipping": [
+   "test_shipments_bounds"
+  ],
+  "blanket-replace": [
+   "test_promotion_end_day_stays_excluded"
+  ]
+ },
+ "untouched": [
+  "test_last_day_of_range_is_included"
+ ]
+}
