@@ -25,6 +25,7 @@ from loop import (
     checks, common, config as loop_config, folders, privacy, reconcile, refs, repeats, state as loop_state, suggestions,
 )
 from loop.config import Repo
+from loop.suggestions import Listed
 
 MAX_FINDINGS = 5
 # K19: the most items a session may make as the first to show a problem.
@@ -93,7 +94,7 @@ class Diagnosis(NamedTuple):
 
     brief: dict | None
     files: list[str]
-    suggestions: suggestions.Listed = suggestions.Listed([], [])
+    suggestions: Listed = Listed([], [])
 
 
 class Resolved(NamedTuple):

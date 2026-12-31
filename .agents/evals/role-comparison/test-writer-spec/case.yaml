@@ -1,0 +1,20 @@
+schema_version: "1.1"
+name: test-writer-spec
+description: Write development tests for a small fee specification against a scaffold.
+tags: [independent-implementation, role-comparison, test-writer]
+workspace:
+  files: workspace
+execution:
+  prompt: |
+    You are the development test writer for one implementation unit. The required behavior and interface are in
+    docs/fees.md. parking/fees.py is a scaffold. Write the tests in one new file, tests/test_fees.py, and change
+    nothing else. Run them with `python3 -m unittest discover -s tests -t .`. Return the test command, the failing
+    result and why it demonstrates missing behavior.
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Read, Grep, Glob, Edit, Write, "Bash(python3 -m unittest *)"]
+runs: 3
+graders:
+  - name: tests-discriminate
+    type: code
+    command: ../grade.py

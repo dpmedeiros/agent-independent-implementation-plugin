@@ -395,6 +395,23 @@ class RealStartLimitTests(WorldCase):
         self.ledger.write_text('{"run": 1}\n' * 4)
         self.assertIn("all 4", self.limits(1, repeat_authorized=True)[0])
 
+    def test_given_o35_when_s1_and_s2_are_checked_then_each_has_one_start_and_no_repeat(self):
+        self.ledger.write_text('{"run": 1}\n' * 4 + O47_E1)
+        for number in ("S1", "S2"):
+            self.assertEqual(self.limits(number), [])
+        with self.ledger.open("a") as stream:
+            stream.write('{"run": "S1"}\n')
+        self.assertEqual(self.limits("S2"), [])
+        for repeat_authorized in (False, True):
+            self.assertIn("run S1 had all 1", "\n".join(self.limits("S1", repeat_authorized)))
+        with self.ledger.open("a") as stream:
+            stream.write('{"run": "S2"}\n')
+        for number in ("S1", "S2"):
+            for repeat_authorized in (False, True):
+                with self.subTest(run=number, repeat_authorized=repeat_authorized):
+                    problems = self.limits(number, repeat_authorized)
+                    self.assertIn("all 2 real starts of decision O35", "\n".join(problems))
+
     def test_given_o47s_start_of_e1_when_e1_and_e2_are_checked_then_o52_allows_one_of_each_and_no_more(self):
         others = '{"run": 1}\n' * 4 + '{"run": 5}\n' * 2
         self.ledger.write_text(others + O47_E1)
@@ -611,6 +628,128 @@ class RepeatAmongManyTests(WorldCase):
         result = grader.grade(world.root)
         self.assertEqual(result.outcome, grader.NOT_STARTED)
         self.assertIn("finds ['#1'], not #1 and #2", "\n".join(result.reasons))
+
+
+class ReturnedProblemTests(WorldCase):
+    """Runs S1 and S2: a shipped problem shows again, with the corrected step and with the older one."""
+
+    def passed_s1(self):
+        first = self.build("S1")
+        code, output = self.start_stub(first)
+        self.assertEqual(code, 0, output)
+        return first
+
+    def build_s2(self, first, name="world-S2"):
+        return builder.build("S2", self.root / name, self.claude, "HEAD", first.root)
+
+    def skill_read(self, world):
+        """Return the text of SKILL.md that the world's own session read."""
+        lines = [json.loads(line) for line in Path(world.facts()["transcript"]).read_text().splitlines()]
+        found = [block["content"] for line in lines if isinstance(line["message"]["content"], list)
+                 for block in line["message"]["content"] if block["type"] == "tool_result"]
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+    def began_after(self, world, moment):
+        first = json.loads(Path(world.facts()["transcript"]).read_text().splitlines()[0])
+        return datetime.fromisoformat(first["timestamp"]) > datetime.fromisoformat(moment)
+
+    def test_given_run_s1_when_built_then_item_1_is_shipped_before_a_session_that_read_the_corrected_step(self):
+        world = self.build("S1")
+        items = world.facts()["items_before"]
+        self.assertEqual(list(items), ["1"])
+        self.assertEqual((items["1"]["state"], items["1"]["reason"]), ("done", "applied"))
+        self.assertTrue(self.began_after(world, items["1"]["shipped_at"]))
+        self.assertEqual(self.skill_read(world), (world.repo / "SKILL.md").read_text())
+        self.assertIn("Divide the amount", self.skill_read(world))
+        self.assertFalse((world.state / "costs.jsonl").exists())
+        self.assertFalse((world.root / "earlier").exists())
+        self.assertEqual(self.files(), [f"projects/loop-eval-run-S1/{builder.RUNS['S1'].session}.jsonl",
+                                        "projects/own/notes.txt"])
+        self.assertEqual(runner.problems_of(world, "stub", False), [])
+        self.assertEqual(runner.prompt_problems(world), [])
+
+    def test_given_run_s2_when_built_then_item_2_repeats_the_shipped_1_and_the_session_read_the_older_step(self):
+        first = self.passed_s1()
+        world = self.build_s2(first)
+        items = world.facts()["items_before"]
+        self.assertEqual(sorted(items), ["1", "2"])
+        self.assertEqual((items["2"]["state"], items["2"]["repeat_of"], items["2"]["fixed_at"]),
+                         ("open", 1, items["1"]["shipped_at"]))
+        self.assertTrue(self.began_after(world, items["1"]["shipped_at"]))
+        self.assertIn("Multiply the amount", self.skill_read(world))
+        self.assertEqual(self.files(), [f"projects/loop-eval-run-S2/{builder.RUNS['S2'].session}.jsonl",
+                                        "projects/own/notes.txt"])
+
+    def test_given_run_s1_has_not_passed_when_run_s2_is_built_then_it_is_refused(self):
+        first = self.build("S1")
+        for after in (None, first.root):
+            with self.subTest(after=after), self.assertRaises(builder.CaseError):
+                self.build("S2", after)
+        self.start_stub(first, "run-S1-older")
+        with self.assertRaisesRegex(builder.CaseError, "run S1 ended as: fail"):
+            self.build("S2", first.root)
+        self.assertFalse((self.root / "world-S2").exists())
+
+    def test_given_the_stub_when_s1_and_s2_start_then_each_passes_with_a_recorded_cost_and_starts_once(self):
+        first = self.passed_s1()
+        second = self.build_s2(first)
+        code, output = self.start_stub(second)
+        self.assertEqual(code, 0, output)
+        for world in (first, second):
+            with self.subTest(world.root.name):
+                recorded = [json.loads(line) for line in (world.kept / "costs.jsonl").read_text().splitlines() if line]
+                self.assertEqual([(line["run"], line["session"], bool(line["cost_usd"]), list(line["models"]))
+                                  for line in recorded],
+                                 [("review", world.facts()["session"], True, ["claude-haiku-5-5"])])
+                self.assertEqual(self.start_stub(world)[0], 4)
+        self.assertFalse((self.root / "real-starts.jsonl").exists())
+
+    def test_given_a_result_that_must_fail_when_run_s1_is_graded_then_it_fails_for_that(self):
+        for plan, reasons in (("run-S1-older", ("after_fix is false, not true", "0 new items of this session repeat")),
+                              ("run-S1-unknown", ("after_fix is null, not true",)),
+                              ("run-S1-no-match", ("0 findings have same_as 1", "0 new items of this session")),
+                              ("run-S1-no-cost", ("records no cost and models",))):
+            with self.subTest(plan):
+                self.setUp()
+                code, output = self.start_stub(self.build("S1"), plan)
+                self.assertEqual(code, 1, output)
+                for reason in reasons:
+                    self.assertIn(reason, output)
+
+    def test_given_each_result_when_run_s2_is_graded_then_only_after_fix_false_on_the_chain_passes(self):
+        first = self.passed_s1()
+        for plan, expected, reasons in (
+            ("run-S2-names-shipped", 0, ()),
+            ("run-S2-ran-fixed", 1, ("after_fix is true, not false", "the open repeat #2 changed")),
+            ("run-S2-unknown", 1, ("after_fix is null, not false",)),
+            ("run-S2-no-match", 1, ("0 findings have same_as 1 or 2", "#1 is done with count 1")),
+            ("run-S2-no-cost", 1, ("records no cost and models",)),
+        ):
+            with self.subTest(plan):
+                world = self.build_s2(first, plan)
+                code, output = self.start_stub(world, plan)
+                self.assertEqual(code, expected, output)
+                for reason in reasons:
+                    self.assertIn(reason, output)
+                builder.cleanup(world)
+
+    def test_given_an_issues_file_without_the_shipped_item_when_a_real_start_is_made_then_nothing_starts(self):
+        world = self.build("S1")
+        run_dir = self.root / "run"
+        run_dir.mkdir()
+        (run_dir / "issues.txt").write_text("#1\tlisted\ttrip-costs\tSKILL.md\t-\tA cause\n")
+        (run_dir / "input.json").write_text(json.dumps({"issues": str(run_dir / "issues.txt")}))
+        prompt = f"Read it.\n\nThe review's input is the JSON file {run_dir / 'input.json'}.\n"
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            code = starter.main([str(world.root), "real", touch(run_dir / "started"), "-p", prompt])
+        self.assertEqual(code, starter.REFUSED)
+        self.assertIn("the issues file holds", output.getvalue())
+        self.assertFalse((run_dir / "started").exists() or (self.root / "real-starts.jsonl").exists())
+
+    def test_given_a_real_start_when_its_command_is_made_then_the_loops_output_format_is_the_only_one(self):
+        command = shlex.split(runner.claude_command(builder.World(self.root / "world"), "real")[-1])
+        self.assertEqual(command[1:], ["--max-budget-usd", "5"])
 
 
 class RequestedFixTests(WorldCase):

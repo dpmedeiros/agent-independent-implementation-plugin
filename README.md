@@ -13,7 +13,7 @@ codex plugin marketplace add dpmedeiros/agent-plugin-marketplace --ref main
 codex plugin add independent-implementation@agent-plugin-marketplace
 ```
 
-Review and trust the plugin’s hooks in `/hooks` or Settings > Hooks.
+Review and trust the [workflow reminder](docs/hooks.md) in `/hooks` or Settings > Hooks.
 
 ### Claude Code
 
@@ -89,7 +89,7 @@ You can also [choose a model for a role](skills/setup-engineering-roles/SKILL.md
 
 - [Code Review](skills/code-review/SKILL.md) uses a fresh read-only reviewer by default, including when another skill requests a review. If the host can't provide one, the report says so. You can ask for a [formal independent review](skills/independent-implementation/references/review.md) to verify the session and the evidence for the exact revision. [Review Sources](skills/review-sources/SKILL.md) covers source selection.
 - [Skill Authoring](skills/skill-authoring/SKILL.md) covers changes to skills, prompts, and hooks.
-- [Inspect Java Dependencies](skills/inspect-java-dependencies/SKILL.md) locates the source for the exact dependency version. The Bash hook directs direct `javap` calls to the source archive procedure.
+- [Inspect Java Dependencies](skills/inspect-java-dependencies/SKILL.md) locates the source for the exact dependency version.
 - [Implementation Post-mortem](skills/implementation-post-mortem/SKILL.md) diagnoses what went wrong, identifies who owns the fix and recommends where to make it. The session diagnoses itself by default, and you can ask for a separate agent instead. If a long session has been idle long enough for its prompt cache to expire (about an hour), start a fresh session on the same machine and give the skill the old session’s ID. Reopening the old session reloads its whole context first.
 
 ## Improvement loop (opt-in, Claude Code)
@@ -101,7 +101,7 @@ Reviews start in one of two ways:
 - **Automatically, on a timer.** On Linux, and on WSL2 with systemd, `improve timer on` installs a timer. Every 15 minutes it reviews sessions you have left for two hours whose repos got commits, at most 2 each time and 10 a day. The timer is off until you turn it on, so after an upgrade from a version before 0.5.0, automatic reviews stop until you do.
 - **By hand, in your terminal.** `improve review` reviews your recent sessions now, `improve review <session>` reviews one, and `improve review --dry-run` lists which sessions a review would cover and why, without reviewing anything. On macOS this is the only way.
 
-Ending a session starts no review. A review only diagnoses: it records each problem with a plan for the fix and counts the sessions that show it, and `improve` prints that count as `seen in <n> sessions`. A shipped fix is dated, so when its problem comes back, the new item says which fix it repeats, and `improve show` says whether the session ran with it. To get a fix, run `improve fix <id>` in your terminal. It shows the plan, asks, and then starts one model run that prepares the fix on a branch of its own, which uses your tokens. You read each prepared fix and run `improve ship` yourself, and nothing is pushed before that.
+Ending a session starts no review. A review only diagnoses: it records each problem with a plan for the fix and counts the sessions that show it, and `improve` prints that count as `seen in <n> sessions`. A shipped fix is dated, so when its problem comes back, the new item says which fix it repeats, and `improve show` says whether the session ran with it. To get a fix, run `improve fix <id>` in your terminal. It shows the plan, asks, and then starts one model run that prepares the fix on a branch of its own, which uses your tokens. You read each prepared fix and run `improve ship` yourself, and nothing is pushed before that. The loop records what each model run cost, as Claude Code estimates it, and `improve report` sums the last 90 days beside the fixes that shipped and the ones whose problem came back.
 
 Add any repo with `improve repos add <path>`, and list or remove repos with `improve repos` and `improve repos remove <path>`. A folder without git works too: the loop keeps a copy of its files, prepares fixes there, and changes your files only when you run `improve apply`. A marketplace is optional. To set it up, ask Claude Code to set up the improvement loop. The [improvement loop guide](docs/improvement-loop.md) covers installing, every `improve` command, what the loop may read and write, and uninstalling.
 

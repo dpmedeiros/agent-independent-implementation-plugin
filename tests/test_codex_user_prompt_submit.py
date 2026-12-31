@@ -93,12 +93,13 @@ class CodexUserPromptSubmitTest(unittest.TestCase):
     def prompt_context(self, prompt, turn_id="turn-1"):
         return self.event_context("UserPromptSubmit", prompt=prompt, turn_id=turn_id)
 
-    def assert_installed_skill(self, context, skill_text):
+    def assert_skill_pointer(self, context, skill_text):
         self.assertIn(str(self.skill), context, "Expected the absolute installed skill path in Codex context")
-        self.assertTrue(skill_text in context, "Expected the complete current installed skill in Codex context")
+        self.assertNotIn(skill_text, context)
+        self.assertLessEqual(len(context), 768)
         self.assertNotIn(self.project_skill_text, context)
 
-    def test_when_the_user_requests_a_hook_change_then_codex_supplies_the_installed_skill(self):
+    def test_when_the_user_requests_a_hook_change_then_codex_points_at_the_installed_skill(self):
         prompts = (
             INCIDENT_PROMPT,
             FIX_PROMPT,
@@ -112,7 +113,7 @@ class CodexUserPromptSubmitTest(unittest.TestCase):
 
         for prompt in prompts:
             with self.subTest(prompt=prompt):
-                self.assert_installed_skill(self.prompt_context(prompt), self.skill_text)
+                self.assert_skill_pointer(self.prompt_context(prompt), self.skill_text)
 
     def test_when_the_user_does_not_request_a_hook_change_then_the_prompt_hook_supplies_no_context(self):
         prompts = (
@@ -138,17 +139,19 @@ class CodexUserPromptSubmitTest(unittest.TestCase):
 
     def test_when_diagnosis_leads_to_a_hook_fix_then_only_the_fix_prompt_receives_new_skill_context(self):
         self.assertEqual("", self.prompt_context(DIAGNOSIS_PROMPT, "turn-1").strip())
-        self.assert_installed_skill(self.prompt_context(FIX_PROMPT, "turn-2"), self.skill_text)
+        self.assert_skill_pointer(self.prompt_context(FIX_PROMPT, "turn-2"), self.skill_text)
         self.assertEqual("", self.prompt_context(UNRELATED_PROMPT, "turn-3").strip())
 
-    def test_when_the_installed_skill_changes_then_the_next_hook_change_receives_its_current_contents(self):
-        self.assert_installed_skill(self.prompt_context(FIX_PROMPT, "turn-1"), self.skill_text)
+    def test_when_the_installed_skill_changes_the_pointer_stays_bounded(self):
+        original = self.prompt_context(FIX_PROMPT, "turn-1")
+        self.assert_skill_pointer(original, self.skill_text)
         refreshed_skill = self.skill_text + "\nFollow the refreshed instruction in this installed test fixture.\n"
         self.skill.write_text(refreshed_skill, encoding="utf-8")
 
         context = self.prompt_context(FIX_PROMPT, "turn-2")
 
-        self.assert_installed_skill(context, refreshed_skill)
+        self.assert_skill_pointer(context, refreshed_skill)
+        self.assertEqual(context, original)
 
     def test_when_codex_starts_resumes_or_compacts_then_it_supplies_no_skill_context(self):
         for source in ("startup", "resume", "compact"):

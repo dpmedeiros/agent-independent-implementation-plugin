@@ -233,7 +233,7 @@ def run_agent(context: runner.Context, number: int, repo: loop_config.Repo, work
     failed, whatever a note it left says. Raises when the run was stopped or something failed; the caller records
     that as `failed` too."""
     state = context.state
-    code, timed_out = runner.start_agent(context, prompt, run_dir, log)
+    code, timed_out = runner.start_agent(context, prompt, run_dir, log, {"run": "fix", "item": number})
     note = None if timed_out or code is None or code < 0 else worker.select_fix_note(run_dir / "note.jsonl", number)
     if note is None:
         return review.FAILED_FIX

@@ -2,7 +2,8 @@
 
 Usage: start_claude.py WORLD KIND COMMAND <the arguments the loop gives claude>. The loop runs it in place of `claude`
 (`IMPROVEMENT_LOOP_CLAUDE`). KIND is `real` or `stub`. The start is recorded before COMMAND runs, and a world whose
-start is recorded refuses another. For runs E1, E2 and C2 it first checks the input the loop made. When that can't
+start is recorded refuses another. COMMAND's standard output goes to the loop as it is, which reads the result object
+and its cost from it. For runs E1, E2, C2, S1 and S2 it first checks the input the loop made. When that can't
 show what the run is for, or the limits of real_starts.py refuse a real start, nothing is started or counted, and
 WORLD/kept/refused.txt says why.
 """
@@ -16,7 +17,7 @@ import stat
 import subprocess
 import sys
 
-from grade import branch_changes
+from grade import RETURN_RUNS, branch_changes
 import real_starts
 from stub_claude import SCRIPT, input_path
 
@@ -29,9 +30,11 @@ def read_facts(world: Path) -> dict:
 
 
 def input_problems(facts: dict, data: dict) -> list[str]:
-    """Return what keeps this input from showing what run E1, E2 or C2 is for."""
+    """Return what keeps this input from showing what run E1, E2, C2, S1 or S2 is for."""
     if facts["run"] == "E1":
         return issues_problems(data)
+    if facts["run"] in RETURN_RUNS:
+        return shipped_problems(facts, data)
     problems = fix_problems(facts, data) if facts["run"] in ("E2", "C2") else []
     return problems + folder_problems(facts, data) if facts["run"] == "C2" else problems
 
@@ -44,6 +47,17 @@ def issues_problems(data: dict) -> list[str]:
     found = [line.split("\t")[0] for line in content.decode("utf-8").split("\n") if SCRIPT in line]
     problems = [] if len(content) > WHOLE_READ_BYTES else [f"the issues file has only {len(content)} bytes"]
     return problems if sorted(found) == ["#1", "#2"] else [*problems, f"{SCRIPT} finds {found}, not #1 and #2"]
+
+
+def shipped_problems(facts: dict, data: dict) -> list[str]:
+    """Runs S1 and S2: the issues file holds #1 as shipped, and for run S2 the open #2 as listed."""
+    if not isinstance(data.get("issues"), str):
+        return ["the input names no issues file"]
+    lines = Path(data["issues"]).read_text(encoding="utf-8").split("\n")
+    found = dict(line.split("\t")[:2] for line in lines if "\t" in line)
+    expected = {f"#{number}": "shipped" if item["state"] == "done" else "listed"
+                for number, item in facts["items_before"].items()}
+    return [] if found == expected else [f"the issues file holds {found}, not {expected}"]
 
 
 def fix_problems(facts: dict, data: dict) -> list[str]:

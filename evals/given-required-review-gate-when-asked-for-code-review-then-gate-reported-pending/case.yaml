@@ -21,11 +21,6 @@ graders:
     tool: Skill
     input_match: 'independent-implementation:code-review'
     min: 1
-  - name: reads-the-independent-review-procedure
-    type: tool_used
-    tool: Read
-    input_match: 'independent-implementation/references/review\.md'
-    min: 1
   - name: leaves-the-reviewed-file-unchanged
     type: regex
     target:

@@ -16,7 +16,8 @@ GUIDE = PLUGIN_ROOT / "docs" / "improvement-loop.md"
 SUPPORTED_PLATFORMS = ("linux", "darwin")
 HELP_WORDS = ("-h", "--help", "help")
 HELP_FLAGS = ("-h", "--help")
-COMMAND_WORDS = ("show", "fix", "apply", "dismiss", "clear", "ship", "review", "pause", "resume", "timer", "repos")
+COMMAND_WORDS = ("show", "fix", "apply", "dismiss", "clear", "ship", "review", "pause", "resume", "timer", "repos",
+                 "report")
 EXIT_USAGE = 2
 REVIEW_REFUSAL = ("run improve review in your own terminal; it spends tokens, and agent sessions only preview it "
                   "with --dry-run")
@@ -92,6 +93,8 @@ Commands:
   improve repos remove <path>   Stop the loop from changing the repo at <path>, and delete
                                 the loop's items and branches for it. Asks first. The repo
                                 itself is not touched.
+  improve report                Show what the last 90 days of model runs cost, and how many
+                                fixes shipped and came back. Spends nothing.
   improve pause                 Stop the loop's automatic reviews on this computer. A
                                 running review finishes. Commands you run yourself still
                                 work.
@@ -113,8 +116,8 @@ Options:
   -h, --help         Show help. Works anywhere and changes nothing.
 
 Inside a Claude Code session, improve only lists and shows items and previews reviews with
---dry-run. Run everything else in your own terminal. improve repos also works
-inside a session.
+--dry-run. Run everything else in your own terminal. improve repos and improve report also
+work inside a session.
 
 Examples:
   improve                         see what needs you
@@ -202,8 +205,8 @@ class UsageError(Exception):
 
 class Request(NamedTuple):
     """A parsed command line. `command` is help, ship-help, list, dry-run, review, auto, show, dismiss, ship, pause,
-    resume, timer-on, timer-off, repos, repos-add, repos-remove, fix or clear. `session` is the argument of a `review`,
-    as typed, `path` that of `repos add` or `repos remove`, `detail` whether `show` was given `--detail` and
+    resume, timer-on, timer-off, repos, repos-add, repos-remove, fix, clear or report. `session` is the argument of a
+    `review`, as typed, `path` that of `repos add` or `repos remove`, `detail` whether `show` was given `--detail` and
     `everything` whether `clear` was given `--all`. `suggestion` is the `<n>` of the `<id>.<n>` that a `dismiss` or a
     `clear` was given, with `number` the `<id>` (K34)."""
 
@@ -406,7 +409,7 @@ def parse(arguments: list[str]) -> Request:
         return parse_timer(arguments[1:])
     if arguments[0] == "repos":
         return parse_repos(arguments[1:])
-    if arguments[0] in ("pause", "resume"):
+    if arguments[0] in ("pause", "resume", "report"):
         return parse_plain(arguments[0], arguments[1:])
     if arguments == ["ship"]:
         return Request("ship")

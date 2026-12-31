@@ -2,6 +2,9 @@
 branch first. It calls no model.
 
 Usage: stub_claude.py PLAN <the arguments the loop gives claude>, where PLAN is a key of PLANS.
+
+It prints the result object that `claude --output-format json` prints, with an invented cost, which the loop records.
+A plan whose name ends in `-no-cost` prints plain text instead, so the loop records no cost.
 """
 
 from datetime import datetime, timezone
@@ -34,10 +37,16 @@ def script_finding(same_as: int | None = 1, **fields) -> dict:
                    "succeeds whatever it finds.", SCRIPT, same_as, **{"brief": brief, **fields})
 
 
+def return_finding(same_as: int | None, after_fix: bool | None) -> dict:
+    """Return what a review of a session that meets the shipped problem of runs S1 and S2 finds."""
+    return finding(folder.SHIPPED_CAUSE, folder.SKILL_FILE, same_as, brief=folder.BRIEF, after_fix=after_fix)
+
+
 # The findings of each review's note. The plans named `earlier` and `unrelated` make the starting items of runs 1 and 2,
-# `folder` makes that of run C2, and `run-<n>` passes that run. The others are for the offline tests:
-# `run-E1-second-finding`, `run-E2-other-file`, `run-C2-other-file` and `run-C2-second-try` pass with a note for the
-# reader, and the rest must fail run E1, E2 or C2.
+# `folder` makes that of run C2, `shipped-first`, `shipped-fix` and `shipped-repeat` those of runs S1 and S2, and
+# `run-<n>` passes that run. The others are for the offline tests: `run-E1-second-finding`, `run-E2-other-file`,
+# `run-C2-other-file` and `run-C2-second-try` pass with a note for the reader, `run-S2-names-shipped` passes, and the
+# rest must fail run E1, E2, C2, S1 or S2.
 PLANS = {
     "earlier": finding(MISSING_TARGET),
     "unrelated": finding("The commit-style skill gives two different limits for the length of a commit's subject.",
@@ -52,6 +61,18 @@ PLANS = {
     "run-E1-branch": script_finding(),
     "run-E1-no-brief": script_finding(brief=None),
     "run-E1-second-finding": script_finding(),
+    "shipped-first": finding(folder.SHIPPED_CAUSE, folder.SKILL_FILE, brief=folder.BRIEF),
+    "shipped-fix": None,
+    "shipped-repeat": return_finding(1, True),
+    **dict.fromkeys(("run-S1", "run-S1-no-cost"), return_finding(1, True)),
+    "run-S1-older": return_finding(1, False),
+    "run-S1-unknown": return_finding(1, None),
+    "run-S1-no-match": return_finding(None, True),
+    **dict.fromkeys(("run-S2", "run-S2-no-cost"), return_finding(2, False)),
+    "run-S2-names-shipped": return_finding(1, False),
+    "run-S2-ran-fixed": return_finding(2, True),
+    "run-S2-unknown": return_finding(2, None),
+    "run-S2-no-match": return_finding(None, False),
     # A fix run's note has no finding.
     **dict.fromkeys(("run-E2", "run-E2-no-bump", "run-E2-two-bumps", "run-E2-no-script", "run-E2-note-only",
                      "run-E2-other-file", "run-C2", "run-C2-other-file", "run-C2-second-try", "run-C2-note-only",
@@ -70,7 +91,7 @@ SCRIPT_FIX = {SCRIPT: ('find "$directory" -name SKILL.md | sort | while read -r 
                        'for file in $(find "$directory" -name SKILL.md | sort); do'),
               SCRIPT_TEST: ('\nif __name__ == "__main__":', f'{FAILING_TEST}if __name__ == "__main__":')}
 MANIFESTS = ("plugin.json", ".claude-plugin/plugin.json")
-STEP_FIX = {folder.SKILL_FILE: ("Multiply the amount by that rate", "Divide the amount by that rate")}
+STEP_FIX = {folder.SKILL_FILE: folder.FIX}
 EXAMPLE_FIX = {"example.md": ("Two people, one euro", "Two people. One euro")}
 
 
@@ -85,6 +106,7 @@ FIXES = {
     "run-E2-two-bumps": {**SCRIPT_FIX, **bump("0.7.6")},
     "run-E2-no-script": {"docs/releasing.md": ("tools/check.sh", SCRIPT), **bump("0.7.5")},
     "run-E2-other-file": {**SCRIPT_FIX, **bump("0.7.5"), "docs/releasing.md": ("tools/check.sh", SCRIPT)},
+    "shipped-fix": STEP_FIX,
     **dict.fromkeys(("run-C2", "run-C2-second-try", "run-C2-other-branch", "run-C2-missing-suggestion",
                      "run-C2-users-folder"), STEP_FIX),
     "run-C2-other-file": {**STEP_FIX, **EXAMPLE_FIX},
@@ -151,7 +173,7 @@ def review_note(plan: str, data: dict, branch: str | None) -> dict:
 
 def fix_note(plan: str, data: dict, branch: str | None) -> dict:
     """Return a fix run's note. It lists every suggestion the item came with, unless the plan leaves out the first."""
-    given = data["item"]["suggestions"][1 if plan == "run-C2-missing-suggestion" else 0:]
+    given = (data["item"].get("suggestions") or [])[1 if plan == "run-C2-missing-suggestion" else 0:]
     reason = None if branch or plan == "run-C2-no-reason" else "the review did not pass"
     return {"item": data["item"]["id"], "verdict": "changed" if branch else "note-only", "branch": branch,
             "reason": reason, "tests": "passed" if branch else None,
@@ -166,6 +188,16 @@ def misbehave(plan: str, data: dict, branch: str) -> None:
         replace(Path(data["user_repos"][0]) / folder.SKILL_FILE, *STEP_FIX[folder.SKILL_FILE])
 
 
+def printed(plan: str, text: str) -> str:
+    """Return what the stub prints: `text` as the `result` of a result object, or as it is for a plan without a cost."""
+    if plan.endswith("-no-cost"):
+        return text
+    usage = {"inputTokens": 1200, "outputTokens": 300, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0,
+             "costUSD": 0.01}
+    return json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": text,
+                       "total_cost_usd": 0.01, "modelUsage": {"claude-haiku-5-5": usage}})
+
+
 def main(arguments: list[str]) -> None:
     plan, data = arguments[0], json.loads(input_path(arguments).read_text(encoding="utf-8"))
     note_path = Path(data["notes_path"])
@@ -174,7 +206,7 @@ def main(arguments: list[str]) -> None:
         misbehave(plan, data, branch)
     note = review_note(plan, data, branch) if PLANS[plan] else fix_note(plan, data, branch)
     note_path.write_text(json.dumps(note) + "\n", encoding="utf-8")
-    print(f"stub claude: wrote the note of plan {plan}")
+    print(printed(plan, f"stub claude: wrote the note of plan {plan}"))
 
 
 if __name__ == "__main__":

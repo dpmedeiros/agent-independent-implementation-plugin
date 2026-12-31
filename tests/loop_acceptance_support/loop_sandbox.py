@@ -123,6 +123,8 @@ class Sandbox:
             write_executable(target / name, wrappers[name])
         # The shim runs `cat`, which is not one of the checked tools, so every tool directory carries it.
         write_executable(target / "cat", f'#!/bin/sh\nexec {shlex.quote(REAL_CAT)} "$@"\n')
+        # A git before 2.36 reads `core.fsmonitor=false` as a program's name and runs it, so it needs a `false`.
+        write_executable(target / "false", "#!/bin/sh\nexit 1\n")
         # Whatever runs `ssh` by its name reaches the fake remotes too, never a real host.
         fake_ssh = shlex.quote(str(SUPPORT / "fake_ssh.py"))
         write_executable(target / "ssh", f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {fake_ssh} "$@"\n')

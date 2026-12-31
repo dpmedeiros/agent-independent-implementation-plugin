@@ -1,4 +1,4 @@
-"""Offline acceptance through exported assignments, Claude hook events and the comparison CLI."""
+"""Offline acceptance through exported assignments and the comparison CLI."""
 
 from itertools import product
 import json
@@ -9,7 +9,6 @@ import sys
 import tempfile
 import unittest
 
-import gate_test_support as support
 from guidance_history import use_fixture_history
 
 
@@ -77,19 +76,6 @@ class ExportedGuidance(unittest.TestCase):
             _, restored = self.prepare("test-writer", "codex", plugin)
             self.assertEqual(original["plugin"], restored["plugin"])
             self.assertEqual(original["criteria"], restored["criteria"])
-
-
-class ReviewGuidance(support.ScriptTestCase):
-    def test_architecture_alone_cannot_unlock_review(self):
-        read = support.post_read(str(ROOT / GUIDES / "CLEAN_ARCHITECTURE.md"))
-        self.assert_silent(self.run_script_on("record.py", read))
-        call = support.pre_skill(support.BUNDLED_CODE_REVIEW)
-        self.assert_denied_by(self.run_script_on("read_gate.py", call), STYLE.name)
-
-    def test_style_alone_unlocks_review(self):
-        self.assert_silent(self.run_script_on("record.py", support.post_read(str(ROOT / STYLE))))
-        call = support.pre_skill(support.BUNDLED_CODE_REVIEW)
-        self.assert_silent(self.run_script_on("read_gate.py", call))
 
 
 class ComparisonPlan(unittest.TestCase):

@@ -15,9 +15,10 @@ LEDGER = "real-starts.jsonl"
 # wasn't started. Decision O52 allows one more E1 start and, only if it passes, one E2 start, so E1 and E2 have three
 # starts in all, counting O47's, and PER_RUN limits each run. The starts of Release 4.1 were made for its own prompt,
 # so each further one needs a new OK. Decision O31 allowed three starts. Runs 5 and 6 used two, and the last is for C2,
-# which has that one start and no repeat.
+# which has that one start and no repeat. Decision O35 of Release 4.5 allows one start of S1 and one of S2, and no
+# repeat.
 AUTHORIZED = {"Release 4.1": ((1, 2, 3, 4), 4, True), "decision O52": (("E1", "E2"), 3, False),
-              "decision O31": ((5, 6, "C2"), 3, False)}
+              "decision O31": ((5, 6, "C2"), 3, False), "decision O35": (("S1", "S2"), 2, False)}
 # How many starts a run of a decision that isn't repeatable may have in all, counting an earlier decision's. A run that
 # isn't listed has one.
 PER_RUN = {"E1": 2, "E2": 1}

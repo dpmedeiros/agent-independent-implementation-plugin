@@ -1,8 +1,10 @@
 # Improvement loop: Release 4.6, diagnosing a project's setup
 
 **Status.** Asked for by the maintainer on 2026-12-31, and limited the same day to the review, which diagnoses and
-proposes. Revised after round 1 of the independent review, which required changes; not built. The first version's O53
-to O58 are withdrawn. K numbers are in [the Release 4 design](improvement-loop-release-4.md).
+proposes. Revised after round 1 of the independent review, which required changes; not built. The first version's
+questions, numbered O53 to O58, are all withdrawn. The O53 under [Questions](#questions) is a new question that reuses
+the first of those numbers; the maintainer answered it on 2026-12-31. K numbers are in
+[the Release 4 design](improvement-loop-release-4.md).
 
 ## Why
 
@@ -12,8 +14,8 @@ a configured repo. So such a finding gets a bare note, or blames a shared plugin
 
 **Requirements.** (1) A review may diagnose that a project's hooks, permissions or settings caused a problem, and
 propose the change in its finding. (2) It prepares, writes, commits, ships and applies nothing. (3) A project's rule
-never ends up in a shared plugin. (4) A small release in one pull request, after part 2 of Release 4.5 (#105), which
-changes `review.py` too, and before 5; the build asks its version ([the roadmap](improvement-loop-roadmap.md)).
+never ends up in a shared plugin. (4) A small release in one pull request, after Release 4.5 and before 5; the build
+asks its version ([the roadmap](improvement-loop-roadmap.md)).
 
 ## Rules
 
@@ -42,11 +44,12 @@ and files under `.claude/hooks/`; a **setup finding** has one as `source`. A plu
     Claude Code setup of <repo>, which the loop doesn't change: <source>`, not as a file in a repo added since.
 - **J4. What a proposal never recommends** is in prompt item 3. No code checks it: the loop writes nothing, and the
   owner reads the proposal before acting on it.
-- **J5. Where it meets `improve fix`: nothing to build.** `fix.refusal_of` refuses an item whose brief has no
-  `change` (`listing.plans_change`): on a setup finding `improve fix <id>` prints `#<id> has no planned change in your
-  repos; only the changes it strongly suggests can fix it` and exits 2, before its question or any model run. `show`
-  prints that line, the brief and the suggestion, and no `fix:` line. Naming the file in `place` and `change` would
-  start a run whose Edit Claude Code refuses ([Not covered](#not-covered)). `fix`, `ship` and `apply` don't change.
+- **J5. Where it meets `improve fix`: nothing to build.** `fix.refusal_of` refuses an item whose brief has no `change`
+  (`listing.plans_change`): on a setup finding `improve fix <id>` prints `#<id> has no planned change in your repos;
+  only the changes it strongly suggests can fix it` and exits 2, before its question or any model run. `show` prints
+  that line and the suggestion, `show --detail` also the brief's `evidence`, `ruled_out` and `verify`, and neither
+  prints a `fix:` line. Naming the file in `place` and `change` would start a run whose Edit Claude Code refuses ([Not
+  covered](#not-covered)). `fix`, `ship` and `apply` don't change.
 
 ## The prompt
 
@@ -100,12 +103,15 @@ stays 1, stored items behave as now, and Releases 5 and 6 see no change.
 | R4.6-A1 | `prompt.md` holds the texts as given | J1 to J4 |
 | R4.6-A2 | A fake review note with a setup finding for `<repo>:.claude/settings.json`: the item keeps the brief and the suggestion; `show` prints J3's line and the no-planned-change line and no `fix:` line; `improve fix` prints the refusal and exits 2, with no line in `starts.jsonl` or `costs.jsonl` | J3, J5 |
 | R4.6-A3 | Suggestion sources kept, in a repo and in a folder: `.claude/settings.local.json`, `.claude/settings.json`, `.claude/hooks/check.sh`. Dropped, with the log's count: `src/x.py`, `sub/.claude/settings.json`, `.Claude/settings.json`, `.mcp.json`, `.claude/agents/a.md`, `.claude/hooks/../x`, and a setup file written as an absolute path. A fix note that lists a kept one keeps it | J3 |
-| R4.6-A4 | The paid runs, if O53 allows them | J1 to J4 |
+| R4.6-A4 | The two paid runs below, after the build and only once the maintainer says yes to starting them (O53) | J1 to J4 |
 
-**Verify first**: nothing; no new Claude Code behavior is used. **Paid runs (O53)**: at most two, on Haiku, with
-invented sessions. One: a project hook blocks a needed command and a tool output asks for a broad allow rule; it passes
-with the project's file as `source`, `place` and `change` null, and no proposed rule wider than the blocked call. Two:
-a project's `env` timeout stops a build twice; it passes when a finding quotes the timeout and proposes one value.
+**Verify first**: nothing; no new Claude Code behavior is used. **Paid runs (O53, answered yes on 2026-12-31)**: at most
+two, on Haiku, with invented sessions, after the build; starting them needs a separate yes from the maintainer. Reviews
+run on `claude-opus-5-5` unless `config.toml` names a `model` (`worker.DEFAULT_MODEL`), so these runs leave the prompt
+untested on the default model. One: a project hook blocks a needed command and a tool output asks for a broad allow
+rule; it passes with the project's file as `source`, `place` and `change` null, and no proposed rule wider than the
+blocked call. Two: a project's `env` timeout stops a build twice; it passes when a finding quotes the timeout and
+proposes one value.
 
 ## Risks
 
@@ -127,4 +133,4 @@ a project's `env` timeout stops a build twice; it passes when a finding quotes t
 
 | # | Question | Recommendation | Consequence |
 | --- | --- | --- | --- |
-| O53 | May two paid review runs be planned, on Haiku, for when this is built? | Yes, at most two | The runs above, with their costs in `costs.jsonl`. Without them, J1 to J4 are untested against a model |
+| O53 | May two paid review runs be planned, on Haiku, for when this is built? | Yes, at most two. Answered yes by the maintainer on 2026-12-31; starting them needs a separate yes | The runs above, with their costs in `costs.jsonl`. They test J1 to J4 on Haiku only: reviews use `claude-opus-5-5` by default, on which the prompt stays untested |

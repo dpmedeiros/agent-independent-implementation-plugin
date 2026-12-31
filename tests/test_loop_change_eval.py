@@ -122,7 +122,7 @@ def write_run(run, log_entries, last_note):
         directory.mkdir(parents=True)
     (run / "sessions" / "session.jsonl").write_text("{}\n", encoding="utf-8")
     log = "".join(json.dumps(entry) + "\n" for entry in log_entries)
-    (state / "logs" / "session.log").write_text(log, encoding="utf-8")
+    (run / "stream.jsonl").write_text(log, encoding="utf-8")
     (state / "notes.jsonl").write_text(json.dumps(last_note) + "\n", encoding="utf-8")
     (state / "skipped.json").write_text('{"repos": []}\n', encoding="utf-8")
     git(run, "init", "-q", "--bare", "-b", "main", str(run / "remote.git"))
