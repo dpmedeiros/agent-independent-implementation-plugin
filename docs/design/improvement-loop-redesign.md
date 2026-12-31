@@ -4008,6 +4008,21 @@ goes into full use, after Release 4.4 (O34). Releases 5 and 7 add their model ru
 without the user only a fix the user asked for with `improve fix`, and this release's build must keep it so wherever it
 reads a change.*
 
+*Proposed on 2026-12-31, for the maintainer to decide when this design is updated: close three gaps in what
+[8.4](#84-ship-steps) step 2 and the test signal of [8.7](#87-merge-guards) say about tests.*
+
+- *The count reaches the user only in the pull request's body. Ship's printed line should also give it, or say `no tests
+  ran`, on every path. A push to another host opens no pull request, so today its `pushed to origin; merge it there`
+  reads the same whether the tests passed or none exist.*
+- *A repo without a `tests/` folder should count as zero tests. `run_tests` returns before it runs anything there.*
+- *A fix's own new test shouldn't be the only test signal. O10 lets a new `tests/test_x.py` merge alone. Ship finds no
+  tests in a Rust repo whose `tests/` holds only `.rs` files, or whose Python tests sit in a subfolder without an
+  `__init__.py`. There that one new test makes the count more than zero, and in a repo without checks no other test
+  guards the merge. One answer is to count only tests that the default branch already has.*
+
+*Until this release, only the user starts a ship, so this can wait for it. The change adds no setting. A test command
+for each repo is separate work, after Release 8 in the [roadmap](improvement-loop-roadmap.md#after-release-8).*
+
 - **Files.** `loop/improve.py` (`ship` confirmation, `ship <id>`, `--commit`, `--detach`, approvals, settling in
   `review` and `ship`, pull request text and tokens, the merge command of [8.4](#84-ship-steps), the guards of
   [8.7](#87-merge-guards), test counts from `run_tests`, `repos add` and `repos set` with `--ship`, pushes for `pr` and

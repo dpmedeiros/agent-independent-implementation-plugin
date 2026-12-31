@@ -17,7 +17,7 @@ Build them in this order. "Main design" is [the redesign](improvement-loop-redes
 | 4.4 | Merge requests on GitLab | Postponed by the maintainer on 2026-12-30: there is no GitLab account to test with. Release 4.5 goes first | [Plan](improvement-loop-release-4.md#release-44-merge-requests-on-gitlab) | A GitLab account. Then write its design, and test the push option on a real GitLab project |
 | 4.5 | A check for problems that return after a fix, and a cost record | Part 1, the repeat check, is built in version 0.12.4. Its prompt change hasn't been run against a model yet. Part 2 isn't built | [Release 4.5](improvement-loop-release-4-5.md) | Nothing: its "Verify first" checks were made on 2026-12-30, and the design records them. The paid runs are made after part 2, which records their cost |
 | 4.6 (proposed) | A review may propose fixes to a project's hooks, permissions and settings. The owner sees the diff before any merge | Planned, not designed. Its number and its place, after 4.5 and before 5, are proposed. Release 4.3's design covers `CLAUDE.md`, `AGENTS.md` and `.claude/skills/` in an ordinary repo, but doesn't name hooks, permissions or settings. The maintainer wants them in their own small release before the loop goes into full use | Not written | Write its design. Get it independently reviewed |
-| 5 | Approvals, and shipping without the user where a repo allows it | Designed before 4.3 to 4.5 | [Main design](improvement-loop-redesign.md#release-5-approvals-and-automatic-shipping) | Per O46, no repo prepares a fix unasked: `pr` and `merge` push or merge only a fix the user asked for with `improve fix`. Update the design: add what 4.3 moved here (hold windows, `repos set`, `push_reason` and the `github_only` rewording) and the cost record for its gate run. Before `push_reason` is written, settle whether the protected `scripts/` row matches at any depth. Run its "Verify first" checks |
+| 5 | Approvals, and shipping without the user where a repo allows it | Designed before 4.3 to 4.5 | [Main design](improvement-loop-redesign.md#release-5-approvals-and-automatic-shipping) | Per O46, no repo prepares a fix unasked: `pr` and `merge` push or merge only a fix the user asked for with `improve fix`. Update the design: add what 4.3 moved here (hold windows, `repos set`, `push_reason` and the `github_only` rewording) and the cost record for its gate run. Decide the proposal of 2026-12-31 on what ship says when no tests ran, at the start of this release's section. Before `push_reason` is written, settle whether the protected `scripts/` row matches at any depth. Run its "Verify first" checks |
 | 6 | Marketplace pins and plugin upgrades after a merge | Designed before 4.3 to 4.5 | [Main design](improvement-loop-redesign.md#release-6-marketplace-and-upgrades) | Update the design: add what 4.3 moved here (cloning repos for the user, delivery kinds). Run its "Verify first" checks |
 | 7 | Instructions to the loop, and discussions about an item | Designed before 4.3 to 4.5 | [Main design](improvement-loop-redesign.md#release-7-instructions-and-discussions) | Update the design: drop asking for an early fix through `answer`, which `improve fix` does (O42); add questions in notes, moved from 4.3, and the cost record for its model runs. Run its "Verify first" checks |
 | 8 | The mod, which shows the loop's items inside Claude Code | Designed before 4.3 to 4.5 | [Main design](improvement-loop-redesign.md#release-8-the-mod) | Update the design. Pass the [prototype gate](improvement-loop-redesign.md#106-prototype-gate), which needs the maintainer |
@@ -35,13 +35,17 @@ The Release 4.3 design lists what it moved, under "What is removed" and O30.
 
 ## After Release 8
 
-The maintainer decided on 2026-12-25 to deliver every release above first. Neither item below has a design yet.
+The maintainer decided on 2026-12-25 to deliver every release above first. No item below has a design yet.
 
 1. **Skill re-checks, in the first release after 8.** When models change, test whether each enabled skill or plugin still
    helps, and recommend keeping, changing or retiring it. A skill can have versions for different models.
 2. **Autonomous delivery, in a later release.** Agents resolve review findings and merge without a person, where the
    user chose that. Changes to hooks, permissions and settings need a separate opt-in. Release 5 keeps its current
    rules (O6, O9, D11). Still open: what must pass before a merge in a repo that has no CI.
+3. **A test command for each repo (proposed on 2026-12-31, not decided).** Ship and fix runs find only Python's
+   `unittest` tests under `tests/`. A setting in `config.toml` would let a repo in another language name its own command.
+   To settle in its design: who may set it, how its tools and packages reach the sandbox, which has no network, and
+   its time limit.
 
 ## Keeping this current
 
