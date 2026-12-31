@@ -74,8 +74,9 @@ python3 -B .agents/evals/role-comparison/run.py run --cap "$budget" --state "$st
 python3 -B .agents/evals/role-comparison/run.py report --state "$state_dir"
 ```
 
-- `check` uses the offline [stand-in](../.agents/evals/role-comparison/standin/claude) for `claude` and calls no model. It exercises the harness only. Read its records with `report --state "$state_dir/check"`.
-- `run` calls paid models. Get an approved budget first and pass it as `--cap`, which defaults to $90. `--phase` limits the run.
+- `check` uses the offline [stand-in](../.agents/evals/role-comparison/standin/claude) for `claude` and calls no model. It exercises the harness only and exits nonzero on a problem. Read its records with `report --state "$state_dir/check"`.
+- `run` calls paid models. Get an approved budget first and pass it as `--cap`, which is required. `--phase` limits the run.
+- Each session runs in `bwrap` with the network, the CLI, its plugin copy, its working directory and a temporary config directory. It cannot see the checkout, the state directory, the case files or the rest of your home directory. It does get your CLI credentials file, which code run by a case could read or change. Use a native `claude` install; the run stops before spending if the CLI cannot start there.
 - `--state` must be outside the repository. It defaults to `~/.local/state/independent-implementation/role-comparison`, under `$XDG_STATE_HOME` when set. A state directory keeps its spend, results and frozen copy of the plugin, and `run` skips trials already passed or failed. Use a new one for a new comparison.
 - The `test-writer` phase needs `USAGE_METER_REPO`, a clone of the repository that the [stand-in case](../.agents/evals/test-author-gaps/stand-in.yaml) names, with its engine types in `.claude-plugin/types/`.
 

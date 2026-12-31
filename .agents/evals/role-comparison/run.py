@@ -7,6 +7,7 @@
 import argparse
 import difflib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -171,6 +172,37 @@ def child_environment():
     return env
 
 
+def host_config():
+    """The credentials and global config files the CLI uses on this host."""
+    configured = os.environ.get("CLAUDE_CONFIG_DIR")
+    home = Path(configured) if configured else Path.home() / ".claude"
+    return home / ".credentials.json", (home if configured else Path.home()) / ".claude.json"
+
+
+def sandbox(command, cwd, config):
+    """Wrap a session so it sees only the system, its CLI, plugin, working directory and a private config.
+
+    Everything else, including every checkout, the state directory and the case files, is absent. The network stays.
+    """
+    wrapped = ["bwrap", "--die-with-parent", "--unshare-pid", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+               "--tmpfs", str(Path.home()), "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc"]
+    for name in ("/bin", "/sbin", "/lib", "/lib64"):
+        wrapped += ["--symlink", os.readlink(name), name] if os.path.islink(name) else ["--ro-bind-try", name, name]
+    resolver = os.path.realpath("/etc/resolv.conf")  # may link into /run
+    wrapped += ["--ro-bind-try", resolver, resolver]
+    readable = {command[0], os.path.realpath(command[0])}
+    if "--plugin-dir" in command:
+        readable.add(command[command.index("--plugin-dir") + 1])
+    for path in sorted(readable):
+        if not path.startswith("/usr/"):
+            wrapped += ["--ro-bind", path, path]
+    wrapped += ["--bind", str(config), str(config), "--bind", str(cwd), str(cwd)]
+    credentials = host_config()[0]
+    if credentials.is_file():  # the real file, so a refreshed token is not lost
+        wrapped += ["--bind", str(credentials), str(config / ".credentials.json")]
+    return [*wrapped, "--chdir", str(cwd), "--", *command]
+
+
 def claude_command(model, effort, tools, allowed, extra):
     command = [shutil.which("claude"), "-p", "--restricted", "--setting-sources", "project", "--strict-mcp-config",
                "--permission-mode", "dontAsk", "--permission-prompts", "none", "--no-chrome",
@@ -181,10 +213,9 @@ def claude_command(model, effort, tools, allowed, extra):
     return command
 
 
-def transcripts(session):
-    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    main = list(home.glob(f"projects/*/{session}.jsonl"))
-    subs = list(home.glob(f"projects/*/{session}/subagents/*.jsonl"))
+def transcripts(folder, session):
+    main = list(folder.glob(f"*-projects/*/{session}.jsonl"))
+    subs = list(folder.glob(f"*-projects/*/{session}/subagents/*.jsonl"))
     return main, subs
 
 
@@ -225,30 +256,46 @@ def launch(state, label, model, effort, command, prompt, cwd, budget, timeout, f
     """One paid session. Returns measurements, or raises Stop before launching past the cap."""
     session = str(uuid.uuid4())
     command = [*command, "--session-id", session, "--max-budget-usd", f"{budget:.2f}"]
-    index = state.reserve(label, budget)
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / f"{label.rsplit(':', 1)[-1]}-command.json").write_text(json.dumps(command))
-    start = time.monotonic()
-    process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, cwd=cwd, env=child_environment(), start_new_session=True)
-    timed_out = False
-    try:
-        stdout, stderr = process.communicate(prompt, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        os.killpg(process.pid, signal.SIGKILL)
-        stdout, stderr = process.communicate()
-    except BaseException:
-        os.killpg(process.pid, signal.SIGKILL)
-        raise
     kind = "judge" if label.endswith(":judge") else "run"
+    if not shutil.which("bwrap"):
+        raise Stop("bwrap is required to isolate sessions")
+    with tempfile.TemporaryDirectory(prefix="h-") as private:
+        config = Path(private).resolve()
+        settings = host_config()[1]
+        if settings.is_file():  # account and onboarding state, without other projects or MCP servers
+            kept = {k: v for k, v in json.loads(settings.read_text()).items() if k not in ("projects", "mcpServers")}
+            (config / ".claude.json").write_text(json.dumps(kept))
+        env = {**child_environment(), "CLAUDE_CONFIG_DIR": str(config)}
+        probe = subprocess.run(sandbox([command[0], "--version"], cwd, config), capture_output=True, text=True,
+                               env=env, timeout=60)
+        if probe.returncode != 0:
+            raise Stop(f"the session sandbox cannot start the CLI: {probe.stderr[-500:]}")
+        index = state.reserve(label, budget)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{label.rsplit(':', 1)[-1]}-command.json").write_text(json.dumps(command))
+        start = time.monotonic()
+        process = subprocess.Popen(sandbox(command, cwd, config), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)
+        timed_out = False
+        try:
+            stdout, stderr = process.communicate(prompt, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            os.killpg(process.pid, signal.SIGKILL)
+            stdout, stderr = process.communicate()
+        except BaseException:
+            os.killpg(process.pid, signal.SIGKILL)
+            raise
+        if (config / "projects").is_dir():  # keep the transcripts; never follow a link the session left there
+            shutil.copytree(config / "projects", folder / f"{kind}-projects", dirs_exist_ok=True,
+                            ignore=lambda at, names: [n for n in names if os.path.islink(os.path.join(at, n))])
     (folder / f"{kind}-stdout.jsonl").write_text(stdout)
     (folder / f"{kind}-stderr.txt").write_text(stderr)
     events = events_of(stdout)
     result = next((e for e in reversed(events) if e.get("type") == "result"), {})
     cost = result.get("total_cost_usd")
     state.settle(index, cost)
-    main, subs = transcripts(session)
+    main, subs = transcripts(folder, session)
     observed = settings_used(main)
     usage = result.get("usage") or {}
     run = {
@@ -404,10 +451,13 @@ def run_code(state, label, case, model, effort, snapshot, folder, force_judge=Fa
     return run
 
 
-def git(workspace, *arguments):
-    return subprocess.run(["git", "-C", str(workspace), "-c", "user.name=w", "-c", "user.email=w@example.invalid",
-                           "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *arguments],
-                          check=True, capture_output=True, text=True).stdout
+def git(workspace, *arguments, git_dir=None):
+    """Run git on a workspace. After a session, pass a git_dir it could not edit."""
+    location = ["--git-dir", str(git_dir), "--work-tree", str(workspace)] if git_dir else []
+    return subprocess.run(["git", "-C", str(workspace), *location, "-c", "user.name=w",
+                           "-c", "user.email=w@example.invalid", "-c", "commit.gpgsign=false",
+                           "-c", "core.hooksPath=/dev/null", *arguments], check=True, capture_output=True, text=True,
+                          env={**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}).stdout
 
 
 def author_workspace(case, spec, snapshot):
@@ -431,6 +481,7 @@ def author_workspace(case, spec, snapshot):
     git(workspace, "init", "-q")
     git(workspace, "add", "-A")
     git(workspace, "commit", "-qm", "Start")
+    shutil.copytree(workspace / ".git", workspace.parent / "host.git")  # outside what the session sees
     return workspace
 
 
@@ -439,14 +490,17 @@ def saved_run(state, label, model, effort):
     for folder in sorted(state.directory.glob(f"runs/{label.replace(':', '_')}_??????")):
         stdout_path, diff = folder / "run-stdout.jsonl", folder / "diff.patch"
         command_path = folder / f"{label.rsplit(':', 1)[-1]}-command.json"
-        if not (stdout_path.exists() and diff.exists() and command_path.exists()):
+        checked = folder / "session.json"
+        if not (stdout_path.exists() and diff.exists() and command_path.exists() and checked.exists()):
+            continue
+        if json.loads(checked.read_text())["status"] != "ok":
             continue
         command = json.loads(command_path.read_text())
         session = command[command.index("--session-id") + 1]
         stdout = stdout_path.read_text()
         events = events_of(stdout)
         result = next((e for e in reversed(events) if e.get("type") == "result"), {})
-        main, subs = transcripts(session)
+        main, subs = transcripts(folder, session)
         if result.get("subtype") != "success" or settings_used(main) != [(model, effort)]:
             continue
         usage = result.get("usage") or {}
@@ -485,9 +539,11 @@ def run_author(state, label, case, model, effort, snapshot, folder, force_judge=
         init = next((e for e in run["events"] if e.get("subtype") == "init"), {})
         if "plugins" in init and "independent-implementation" not in json.dumps(init["plugins"]):
             run["status"], run["issues"] = "error", ["plugin was not loaded"]
-        git(workspace, "add", "-A")
-        diff = git(workspace, "diff", "--cached", "HEAD")
+        host_git = workspace.parent / "host.git"
+        git(workspace, "add", "-A", git_dir=host_git)
+        diff = git(workspace, "diff", "--cached", "--no-ext-diff", "--no-textconv", "HEAD", git_dir=host_git)
         (folder / "diff.patch").write_text(diff)
+        (folder / "session.json").write_text(json.dumps({"status": run["status"]}))
     # A timed-out or turn-limited run is already a failure; grading it would only cost more.
     if run["status"] == "ok" or (force_judge and run["status"] == "fail"):
         graders = {g["name"]: g["criteria"] for g in spec["graders"]}
@@ -530,14 +586,22 @@ def role_instructions(snapshot, case):
     return "\n\n".join(parts)
 
 
+def text_of(root, name):
+    """A file's text, or where a link points. Never reads through a link the session made."""
+    path = root
+    for part in Path(name).parts:
+        path = path / part
+        if path.is_symlink():
+            return f"symlink to {os.readlink(path)}"
+    return path.read_text(errors="replace") if path.is_file() else None
+
+
 def changed_files(source, workspace):
     """Full text of what the run changed, without executing anything in the workspace."""
     diff = []
     for name in sorted({p.relative_to(root).as_posix() for root in (source, workspace) for p in root.rglob("*")
-                        if p.is_file() and not {"__pycache__", ".git"} & set(p.relative_to(root).parts)}):
-        before, after = source / name, workspace / name
-        old = before.read_text(errors="replace") if before.is_file() else None
-        new = after.read_text(errors="replace") if after.is_file() else None
+                        if (p.is_symlink() or p.is_file()) and not {"__pycache__", ".git"} & set(p.relative_to(root).parts)}):
+        old, new = text_of(source, name), text_of(workspace, name)
         if old != new:
             diff.extend(difflib.unified_diff((old or "").splitlines(), (new or "").splitlines(), name, name,
                                              lineterm=""))
@@ -565,6 +629,10 @@ def run_role(state, label, case, model, effort, snapshot, folder, force_judge=Fa
     diff = changed_files(directory / "workspace", workspace)
     (folder / "diff.patch").write_text(diff)
     if run["status"] != "ok" and not (force_judge and run["status"] == "fail"):
+        return run
+    links = sorted(p.relative_to(workspace).as_posix() for p in workspace.rglob("*") if p.is_symlink())
+    if links:  # no case needs one, and grading or judging would follow it
+        run["status"], run["issues"] = "fail", run["issues"] + [f"workspace contains a symlink: {links[:3]}"]
         return run
     problems = []
     if any(g["type"] == "code" for g in spec["graders"]):
@@ -685,7 +753,9 @@ def command_check(state):
     save(state, run, "check", "subagent", "check", 1, folder)
     print("SUBAGENT model/effort:", sorted({tuple(p) for used in run["subagents"].values() for p in used}, key=str)
           or "none observed")
-    print("check", "OK" if ok and run["status"] == "pass" else "has problems; read results.jsonl")
+    ok &= run["status"] == "pass"
+    print("check", "OK" if ok else "has problems; read results.jsonl")
+    return ok
 
 
 def command_report(state):
@@ -713,17 +783,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("check", "run", "report"))
     parser.add_argument("--phase", action="append", choices=PHASES)
-    parser.add_argument("--cap", type=float, default=90.0)
+    parser.add_argument("--cap", type=float, help="approved spend limit in USD; required for run")
     parser.add_argument("--state", type=Path, default=DEFAULT_STATE,
                         help="directory outside the repository; check uses its check/ subdirectory")
     options = parser.parse_args()
+    if options.cap is None:
+        if options.command == "run":
+            parser.error("run needs --cap, the approved budget")
+        options.cap = 90.0  # check spends only the stand-in's invented costs
+    elif not 0 < options.cap < math.inf:
+        parser.error("--cap must be a positive, finite number")
     try:
         # A separate ledger keeps the stand-in's invented costs out of the paid record.
         state = State(options.state / "check" if options.command == "check" else options.state, options.cap)
         if options.command == "run":
             command_run(state, options.phase or PHASES)
         elif options.command == "check":
-            command_check(state)
+            return 0 if command_check(state) else 1
         else:
             command_report(state)
     except Stop as stop:

@@ -14,6 +14,7 @@ import tempfile
 SKIPPED = shutil.ignore_patterns("__pycache__", ".git")
 # Imports unittest before the workspace is importable, so the workspace cannot shadow it.
 RUNNER = """import json, sys, unittest
+print("STARTED", flush=True)
 sys.path.insert(0, "/work")
 suite = unittest.defaultTestLoader.discover("/work/tests", pattern=sys.argv[1], top_level_dir="/work")
 result = unittest.TextTestRunner(stream=sys.stderr).run(suite)
@@ -55,6 +56,8 @@ def run_tests(workspace, overlays, pattern="test*.py"):
             done = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
             return {"ran": 0, "failed": ["timeout"]}
+        if "STARTED" not in done.stdout.splitlines():  # the harness broke, not the model's code
+            raise RuntimeError(f"the test sandbox did not start: {done.stderr[-500:]}")
         lines = [line for line in done.stdout.splitlines() if line.startswith("RESULT ")]
         if done.returncode != 0 or not lines:
             return {"ran": 0, "failed": [f"test run broke: {done.stderr[-500:]}"]}
