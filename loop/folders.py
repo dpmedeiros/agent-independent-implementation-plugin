@@ -38,6 +38,7 @@ DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 ATTRIBUTES = "* -text -filter -ident !working-tree-encoding\n"
 BLOB_LIMIT = 64 * MIB
+TOO_BIG = "its files are past what the loop reads of a folder"
 SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
@@ -453,6 +454,10 @@ class FixGone(Exception):
     """The fix's commit or its store is gone."""
 
 
+class FixTooLarge(FixGone):
+    """The fix's files are past BLOB_LIMIT: they can't be read, which isn't that the fix is gone."""
+
+
 def read_blobs(store: Path, shas: list) -> dict:
     """Return {sha: bytes} for these blobs, read with `cat-file --batch`. Raises FixGone for a missing object."""
     if not shas:
@@ -486,7 +491,8 @@ def raw_changes(store: Path, base: str, head: str) -> list:
 
 
 def load_fix(store: Path, base: str, head: str) -> Fix:
-    """Read what a fix changes from the store. Raises FixGone when the store or a commit is gone."""
+    """Read what a fix changes from the store. Raises FixGone when the store or a commit is gone, and FixTooLarge, which
+    is one, when its blobs are past BLOB_LIMIT."""
     if not (store / "HEAD").is_file() or rev(store, base) is None or rev(store, head) is None:
         raise FixGone(head)
     raw = raw_changes(store, base, head)
@@ -499,7 +505,7 @@ def load_fix(store: Path, base: str, head: str) -> Fix:
         wanted += [sha for sha in (old_sha, new_sha) if sha != absent]
     blobs = read_blobs(store, wanted)
     if sum(len(content) for content in blobs.values()) > BLOB_LIMIT:
-        raise FixGone(head)
+        raise FixTooLarge(head)
     changes = []
     for old_mode, new_mode, old_sha, new_sha, path in raw:
         if path in odd:
@@ -535,11 +541,12 @@ def unsafe_reason(repo: config.Repo, fix_base: str, head: str) -> str | None:
     try:
         fix = load_fix(store, fix_base, head)
         before = base_files(store, fix_base)
+    except FixTooLarge:
+        return TOO_BIG
     except FixGone:
         return None
     if fix.odd:
         return f"it changes a link or submodule: {text_of(fix.odd[0])}"
-    seen = {}
     for change in fix.changes:
         path = change.path
         parts = path.split(b"/")
@@ -556,10 +563,6 @@ def unsafe_reason(repo: config.Repo, fix_base: str, head: str) -> str | None:
             found = change.target
             if is_secret_name(parts[-1]) or len(found.content) > FILE_LIMIT or holds_credential(found.content):
                 return f"it writes {text_of(path)}, which the loop leaves out"
-        lowered = path.lower()
-        if lowered in seen and seen[lowered] != path:
-            return f"it has two names for {text_of(path)}"
-        seen[lowered] = path
     reason = tree_reason(store, head, fix_base)
     if reason:
         return reason
@@ -580,7 +583,7 @@ def tree_reason(store: Path, head: str, base: str) -> str | None:
     if listing.returncode != 0:
         return "git can't list its files"
     entries = [line for line in listing.stdout.split(b"\0") if line]
-    lowered = {}
+    names = set()
     size = 0
     for line in entries:
         head_part, _, path = line.partition(b"\t")
@@ -588,12 +591,11 @@ def tree_reason(store: Path, head: str, base: str) -> str | None:
         if fields[0] not in (b"100644", b"100755"):
             return f"its tree holds a link or submodule: {text_of(path)}"
         size += int(fields[3])
-        folded = path.lower()
-        if folded in lowered:
+        if path in names:
             return f"it has two names for {text_of(path)}"
-        lowered[folded] = path
+        names.add(path)
     if len(entries) > READ_LIMITS.files or size > READ_LIMITS.size:
-        return "its files are past what the loop reads of a folder"
+        return TOO_BIG
     return None
 
 

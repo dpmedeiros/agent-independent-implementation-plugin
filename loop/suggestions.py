@@ -25,21 +25,30 @@ CLEAR_WARNINGS = {"yes": "can't work without", "likely": "is unlikely to work wi
 
 
 class Listed(NamedTuple):
-    """A checked list: the entries kept, each `{"source", "change", "needed"}` in the agent's order, and the ones the
-    cut to five left out."""
+    """A checked list: the entries kept, each `{"source", "change", "needed"}` in the agent's order, the ones the cut to
+    five left out, and every valid entry before the cut. An entry's `change` is None when the agent gave no text, which
+    only an item that already has an entry for its source can use (`settle`)."""
 
     kept: list[dict]
     over: list[dict]
+    entries: list[dict] = []
 
 
 def cut(entries: list[dict]) -> Listed:
     """Keep at most five entries: those with `needed` `yes`, then `likely`, then `no`, each in the order given (K34)."""
     if len(entries) <= MAX_SUGGESTIONS:
-        return Listed(entries, [])
+        return Listed(entries, [], entries)
     ranked = sorted(range(len(entries)), key=lambda place: (NEEDED_ORDER.index(entries[place]["needed"]), place))
     kept = set(ranked[:MAX_SUGGESTIONS])
     return Listed([entry for place, entry in enumerate(entries) if place in kept],
-                  [entry for place, entry in enumerate(entries) if place not in kept])
+                  [entry for place, entry in enumerate(entries) if place not in kept], entries)
+
+
+def settle(item: dict, listed: Listed) -> Listed:
+    """Cut the list again for an item (K34): an entry without a `change` text counts only when the item already has an
+    entry for its source, so it never takes the place of one that can be added."""
+    held = {entry["source"] for entry in entries_of(item)}
+    return cut([entry for entry in listed.entries if entry["change"] is not None or entry["source"] in held])
 
 
 # What an item holds
@@ -120,13 +129,15 @@ def replace(item: dict, listed: Listed) -> None:
     number, dismissal and reason; another takes the next number. An entry the list doesn't name goes unless it is
     dismissed, which stays with `needed` `no`. A dismissed entry the cut left out stays with the `needed` the list gave
     it, and isn't counted as dropped. `suggestions_dropped` counts the others the cut left out whose `needed` isn't
-    `no`."""
+    `no`. An entry without a `change` keeps the text the item has."""
+    listed = settle(item, listed)
     old, number = entries_of(item), next_number(item)
     known = {entry["source"]: entry for entry in old}
     entries = []
     for entry in listed.kept:
         if entry["source"] in known:
-            entries.append({**known[entry["source"]], "change": entry["change"], "needed": entry["needed"]})
+            change = entry["change"] if entry["change"] is not None else known[entry["source"]]["change"]
+            entries.append({**known[entry["source"]], "change": change, "needed": entry["needed"]})
         else:
             entries.append(added(entry, number))
             number += 1
@@ -141,11 +152,13 @@ def replace(item: dict, listed: Listed) -> None:
 
 
 def merge_fix_note(item: dict, listed: Listed) -> None:
-    """Join the list of a fix note that prepared a fix (K34): an entry it names takes its `needed`, a new one takes the
-    next number, and every other entry stays as it is, so a needed one never goes without a warning. The note's cut
-    adds to `suggestions_dropped` the needed entries it left out that the item doesn't hold."""
+    """Join the list of a fix note that prepared a fix (K34): an entry it names takes its `needed`, also one the cut to
+    five left out, a new one takes the next number if the cut kept it, and every other entry stays as it is, so a needed
+    one never goes without a warning. The note's cut adds to `suggestions_dropped` the needed entries it left out that
+    the item doesn't hold."""
+    listed = settle(item, listed)
     old, number = entries_of(item), next_number(item)
-    needs = {entry["source"]: entry["needed"] for entry in listed.kept}
+    needs = {entry["source"]: entry["needed"] for entry in (*listed.kept, *listed.over)}
     entries = [{**entry, "needed": needs.get(entry["source"], entry.get("needed"))} for entry in old]
     held = {entry["source"] for entry in old}
     for entry in listed.kept:

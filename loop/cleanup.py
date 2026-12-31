@@ -12,6 +12,7 @@ refuses to delete. `improve clear` and cleanup both decide those cases with `rea
 import os
 from pathlib import Path
 import re
+import secrets
 import time
 import traceback
 from typing import NamedTuple
@@ -153,6 +154,20 @@ def newest_change(path: Path) -> float | None:
         return None
 
 
+def delete_backup(path: Path) -> bool:
+    """Delete a backup by renaming it first (K15), so a kill leaves no folder under the real name with part of its files,
+    which `--undo` would take for a whole backup. What stands under another name already, as a kill left it, is deleted
+    where it is. Return False when the rename or the deletion failed; what remains is deleted by a later cleanup."""
+    if BACKUP_NAME.fullmatch(path.name):
+        gone = path.with_name(f".removing-{path.name}-{secrets.token_hex(4)}")
+        try:
+            os.rename(path, gone)
+        except OSError:
+            return False
+        path = gone
+    return common.remove_tree(path)
+
+
 def clean_backups(state: Path) -> None:
     """Delete the backups `apply` made that are older than BACKUP_DAYS, with what a kill left under other names, and the
     backup refs whose backup is gone (K15, K36). A backup stays while its item still waits."""
@@ -167,7 +182,7 @@ def clean_backups(state: Path) -> None:
         moment = newest_change(Path(entry.path))
         if entry.name in waiting or not is_older(moment, BACKUP_DAYS, now):
             continue
-        if not common.remove_tree(Path(entry.path)):
+        if not delete_backup(Path(entry.path)):
             common.log_line(state, f"cleanup could not delete the backup {entry.name}")
     present = {entry.name for entry in entries if os.path.lexists(entry.path)}
     settings = loop_config.with_defaults(loop_config.load(state) or {})
