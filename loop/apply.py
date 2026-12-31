@@ -455,9 +455,14 @@ def record(state: Path, number: int, undo: bool) -> None:
     """Record the state `apply` or `--undo` leaves, unless the item was dismissed meanwhile."""
     with loop_state.transaction(state) as loaded:
         item = loop_state.item_numbered(loaded.document, number)
-        if item is None or item.get("state") == "dismissed" or not isinstance(item.get("change"), dict):
+        if item is None or not isinstance(item.get("change"), dict):
             return
         before = loop_state.snapshot(item)
+        if item.get("state") == "dismissed":
+            if undo:  # The item stays dismissed, but its fix is no longer in the folder (W1).
+                item.pop("shipped_at", None)
+                loop_state.finish(item, before)
+            return
         if undo:
             check = loop_state.current_check(item)
             loop_state.set_state(item, "waiting", "ready-to-apply")

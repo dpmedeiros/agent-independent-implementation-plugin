@@ -189,7 +189,8 @@ def repeats_line(item: dict, original: int, first: dict | None) -> str:
     if first is None:
         return f"repeats: #{original}, no longer kept"
     shipped = loop_state.is_shipped(first)
-    fixed = first["shipped_at"] if shipped else item.get("fixed_at")
+    fixed = item.get("fixed_at") if loop_state.moment_of(item.get("fixed_at")) is not None else (
+        first["shipped_at"] if shipped else None)
     how = first.get("reason") if shipped and first.get("reason") in loop_state.PUBLISHED_REASONS else "fixed"
     when = f"{how} {loop_state.local_time(fixed)[:10]}" if loop_state.moment_of(fixed) is not None else how
     ran = "the session ran with the fix" if item.get("after_fix") is True else (
