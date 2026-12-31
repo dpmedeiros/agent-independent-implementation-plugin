@@ -28,9 +28,29 @@ in the configured checkout without the bounded environment, so a partial clone f
 program on any git. It now reads the diff with `common.checkout_git`: a diff that needs a missing object, or that passes
 the limits of a bounded read, prints `the change can't be read: <reason>`.
 
-**Open defect, not fixed in 0.14.8.** `improve ship` runs the filter programs and merge drivers that your own git
-configuration names (`filter.<name>.clean`, `merge.<name>.driver` and the like, selected by `.gitattributes`). When such
-a command is a script inside the repository, an agent's branch can edit it, and ship runs it outside the sandbox.
+## Follow-ups from 0.14.7 and 0.14.8
+
+Recorded on 2026-12-31 and not started. None has a design or a place in the release order. The maintainer decides which
+to take, and when.
+
+1. **Open defect: `improve ship` can run an agent-edited script.** It runs the filter programs and merge drivers that
+   your own git configuration names (`filter.<name>.clean`, `merge.<name>.driver` and the like, selected by
+   `.gitattributes`). When such a command is a script inside the repository, an agent's branch can edit it, and ship
+   runs it outside the sandbox. A configured clean filter running during ship was reproduced; the edited script was
+   not.
+2. **Unverified: a bundle URL may bypass the blocked transport.** A reviewer believes, from git's source, that a
+   promisor URL naming a local bundle file doesn't check `GIT_ALLOW_PROTOCOL`, so a git without `GIT_NO_LAZY_FETCH`
+   would read it and then run automatic gc with the repository's configuration. Try it first. If it runs a program,
+   `-c gc.auto=0 -c maintenance.auto=false` in `common.HARDENING` may close it.
+3. **macOS is untested** for `common.NO_TRANSPORT`, which relies on PATH_MAX.
+4. **Test gaps.** Nothing runs the old-git cases unless `LOOP_TEST_OLD_GIT` is set, and with a binary not named `git`
+   they can pass without testing it. No test takes `improve show` past a read limit. No test reaches the mid-write
+   refusal of `apply` for a folder that can't be read.
+5. **Refusals of `apply` and `--undo` that predate 0.14.7.** A read error while the backup is made, or a permission
+   error under a directory git ignores, can end in a traceback. A write that stops at a link, a file or an OS error
+   doesn't name the backup.
+6. **`GIT_SSH_COMMAND=false`** in `common.no_push_environment` is a bare program name, found on `PATH`. The agent and
+   ship's tests get it inside a sandbox.
 
 ## Releases
 
