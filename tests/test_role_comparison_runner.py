@@ -37,6 +37,16 @@ if HAS_YAML:
     with mock.patch.object(sys, "path", list(sys.path)):
         SPEC.loader.exec_module(run)
 
+# A shallow clone lacks the commit that the runner snapshots its baseline instructions from.
+HISTORY = HAS_YAML and subprocess.run(["git", "-C", str(ROOT), "cat-file", "-e", run.BASE_COMMIT + "^{commit}"],
+                                      capture_output=True).returncode == 0
+
+
+def needs_runner(test):
+    """For tests that snapshot the baseline and launch sandboxed sessions."""
+    test = unittest.skipUnless(SANDBOX, "bwrap cannot start here")(test)
+    return unittest.skipUnless(HISTORY, "the baseline commit is not in this clone")(test)
+
 ROLE = ("implementer", "implementer-feature", "role")
 READONLY_ROLE = ("designer", "investigator-ordering", "role")
 AUTHOR = ("test-writer", "stored-state", "author")
@@ -94,6 +104,10 @@ elif mode == "symlink":
     Path("leak.txt").symlink_to(SETTINGS["secret_file"])
     Path("docs/bug.md").unlink()
     Path("docs/bug.md").symlink_to(SETTINGS["secret_file"])
+elif mode == "projects-link":
+    projects = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects"
+    projects.rename(projects.with_name("projects-moved"))
+    projects.symlink_to(SETTINGS["private"])
 elif mode == "git-config":
     mark = SETTINGS["marker"]
     with open(".git/config", "a") as config:
@@ -130,6 +144,9 @@ class RunnerTest(unittest.TestCase):
         self.secret = "host-secret-7f3a9c"
         self.secret_file = self.tmp / "host-secret.txt"
         self.secret_file.write_text(self.secret + "\n")
+        self.private = self.tmp / "host-private"
+        self.private.mkdir()
+        (self.private / "secret.txt").write_text(self.secret + "\n")
         self.marker = self.tmp / "host-command-ran"
         self.fake()
         path = f"{self.bin}{os.pathsep}/usr/bin"
@@ -142,6 +159,7 @@ class RunnerTest(unittest.TestCase):
     def fake(self, mode="ok"):
         settings = {"mode": mode, "config": str(self.config), "secret": self.secret,
                     "secret_file": str(self.secret_file), "marker": str(self.marker),
+                    "private": str(self.private),
                     "hidden": [str(ROOT / ".agents"), str(self.state)]}
         executable(self.bin / "claude", FAKE.replace("__SETTINGS__", repr(json.dumps(settings))))
 
@@ -182,27 +200,27 @@ class RunnerTest(unittest.TestCase):
 
     # ---------- broken sandbox and check ----------
 
-    @unittest.skipUnless(SANDBOX, "bwrap cannot start here")
+    @needs_runner
     def test_sandbox_that_cannot_start_is_a_grader_error_not_a_model_failure(self):
         self.break_grading_sandbox()
         status, output = self.paid()
         self.assertEqual(self.statuses(), ["error"], output)
         self.assertNotEqual(status, 0, output)
 
-    @unittest.skipUnless(SANDBOX, "bwrap cannot start here")
+    @needs_runner
     def test_check_succeeds_on_a_working_harness(self):
         status, output = self.main("check", "--state", str(self.state))
         self.assertEqual(status, 0, output)
         self.assertIn("check OK", output)
 
-    @unittest.skipUnless(SANDBOX, "bwrap cannot start here")
+    @needs_runner
     def test_check_exits_nonzero_when_the_sandbox_cannot_start(self):
         self.break_grading_sandbox()
         status, output = self.main("check", "--state", str(self.state))
         self.assertNotIn("check OK", output)
         self.assertNotEqual(status, 0, output)
 
-    @unittest.skipUnless(SANDBOX, "bwrap cannot start here")
+    @needs_runner
     def test_check_exits_nonzero_when_it_reports_problems(self):
         launch = run.launch
 
@@ -227,12 +245,15 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.statuses(), ["error", "error"], output)
         self.assertNotEqual(status, 0, output)
 
+    @needs_runner
     def test_resume_does_not_accept_a_session_that_ran_without_the_plugin(self):
         self.assert_rejected_session_stays_rejected("no-plugin")
 
+    @needs_runner
     def test_resume_does_not_accept_a_session_that_exited_nonzero(self):
         self.assert_rejected_session_stays_rejected("exit")
 
+    @needs_runner
     def test_resume_reuses_a_valid_session_when_only_its_judge_failed(self):
         self.fake("bad-judge")
         self.paid(AUTHOR)
@@ -259,12 +280,14 @@ class RunnerTest(unittest.TestCase):
                 self.assertNotEqual(status, 0, output)
                 self.assertEqual(self.ledger(), [], f"launched with --cap {cap}: {output}")
 
+    @needs_runner
     def test_cap_below_the_budget_refuses_before_launch(self):
         status, output = self.paid(AUTHOR, cap="0.5")
         self.assertNotEqual(status, 0, output)
         self.assertIn("cap", output)
         self.assertEqual((self.ledger(), list(self.config.iterdir())), ([], []))
 
+    @needs_runner
     def test_session_without_a_result_event_is_charged_its_whole_budget(self):
         self.fake("no-result")
         self.paid(AUTHOR)
@@ -302,16 +325,17 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(answer.startswith("PROBE-DONE "), f"the probe did not run: {answer!r} {output}")
         self.assertEqual(json.loads(answer[len("PROBE-DONE "):]), [], "code in the session read grading files")
 
-    @unittest.skipUnless(SANDBOX, "bwrap cannot start here")
+    @needs_runner
     def test_role_session_cannot_read_grading_answers(self):
         self.assert_session_cannot_read_answers(ROLE)
 
-    @unittest.skipUnless(SANDBOX, "bwrap cannot start here")
+    @needs_runner
     def test_author_session_cannot_read_grading_answers(self):
         self.assert_session_cannot_read_answers(AUTHOR)
 
     # ---------- the host and a finished workspace ----------
 
+    @needs_runner
     def test_collecting_changes_does_not_follow_workspace_symlinks(self):
         self.fake("symlink")
         _, output = self.paid(READONLY_ROLE)
@@ -323,6 +347,16 @@ class RunnerTest(unittest.TestCase):
             self.assertNotIn("JUDGE-SAW-SECRET", text, "host file content sent to the judge")
         self.assertNotIn("pass", self.statuses(), "a read-only run that planted links passed")
 
+    @needs_runner
+    def test_keeping_transcripts_does_not_follow_a_linked_projects_directory(self):
+        self.fake("projects-link")
+        _, output = self.paid(AUTHOR)
+        self.assertTrue(list(self.state.glob("runs/*/run-stdout.jsonl")), output)
+        leaked = [str(path.relative_to(self.state)) for path in self.state.rglob("*")
+                  if path.is_file() and not path.is_symlink() and self.secret in path.read_text(errors="replace")]
+        self.assertEqual(leaked, [], "a host directory the session linked to was copied into the state")
+
+    @needs_runner
     def test_host_git_ignores_config_the_session_edited(self):
         self.fake("git-config")
         _, output = self.paid(AUTHOR)

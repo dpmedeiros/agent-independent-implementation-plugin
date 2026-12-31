@@ -286,8 +286,9 @@ def launch(state, label, model, effort, command, prompt, cwd, budget, timeout, f
         except BaseException:
             os.killpg(process.pid, signal.SIGKILL)
             raise
-        if (config / "projects").is_dir():  # keep the transcripts; never follow a link the session left there
-            shutil.copytree(config / "projects", folder / f"{kind}-projects", dirs_exist_ok=True,
+        projects = config / "projects"
+        if projects.is_dir() and not projects.is_symlink():  # keep the transcripts; never follow a session's link
+            shutil.copytree(projects, folder / f"{kind}-projects", dirs_exist_ok=True,
                             ignore=lambda at, names: [n for n in names if os.path.islink(os.path.join(at, n))])
     (folder / f"{kind}-stdout.jsonl").write_text(stdout)
     (folder / f"{kind}-stderr.txt").write_text(stderr)
