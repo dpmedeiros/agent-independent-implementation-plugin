@@ -300,8 +300,8 @@ OBJECT_ID = re.compile(rb"\b(?:[0-9a-f]{40}|[0-9a-f]{64})\b")  # A git failure t
 
 def check_ignore_files(folder: Path) -> None:
     """Raise Unreadable, naming the path, for an ignore file that git takes from the index and whose object isn't in
-    the repository as a blob, whatever the entry's mode: the folder's ignore rules are then unknown (K10). Nothing is fetched, as the loop's git has no
-    transport and no lazy fetch (R3-19)."""
+    the repository as a blob, whatever the entry's mode: the folder's ignore rules are then unknown (K10). Nothing is
+    fetched, as the loop's git has no transport and no lazy fetch (R3-19)."""
     wanted = index_only_ignore_files(folder)
     if not wanted:
         return
