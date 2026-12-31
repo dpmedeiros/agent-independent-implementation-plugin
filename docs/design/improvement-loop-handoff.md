@@ -1,7 +1,7 @@
 # Improvement loop: handoff to the next session
 
-Written on 2026-12-31 (UTC) by the coordinating session. This is a working file: delete it before the last pull request
-of this work, after moving [the local-machine list](#for-the-maintainers-own-machine) into the roadmap.
+Written on 2026-12-31 (UTC) by the second coordinating session. This is a working file: delete it before the last pull
+request of this work, after moving [the local-machine list](#for-the-maintainers-own-machine) into the roadmap.
 
 The goal, in the maintainer's words: "I want to get everything in this part of the project finished so that I can step
 back and see a holistic view of what we've done. I will be asking for a design walkthrough once the roadmap is
@@ -9,36 +9,72 @@ complete." Everything is built before that walkthrough, Release 5's `merge` mode
 
 ## Start here
 
-1. `git fetch origin improvement-loop claude/gifted-hopper-icuxqz`. The second branch holds this file, the design drafts
-   and the unreviewed apply fixes, in one draft pull request against `improvement-loop`. That pull request is expected;
-   no other was open.
+1. `git fetch origin improvement-loop claude/affectionate-mccarthy-9awp0d`. The second branch holds everything: this
+   file, the design drafts, the follow-up fixes (0.16.1) and the eval repairs. Its draft pull request against
+   `improvement-loop` replaces #117, whose commits it contains.
 2. Check that `improvement-loop` still contains `main`.
 3. Read `CLAUDE.md`, [the roadmap](improvement-loop-roadmap.md), then the draft of the release you take up.
 4. Use this checkout's `skills/independent-implementation/`, and tell every agent to. The plugin installed in the cloud
-   session was 0.10.0, which is older. Its hook may refuse to dispatch an agent until you read the file it names.
-5. Continue with [the next steps](#next-steps).
+   session is older. Its hook refuses to dispatch an agent or a review until you read the file it names.
+5. Get the [open decisions](#open-decisions-for-the-maintainer) answered, then continue with [the next
+   steps](#next-steps).
 
 ## Where things stand
 
 | Work | State |
 | --- | --- |
-| Release 4.6 | Merged into `improvement-loop` as `147793f` (#116), version 0.16.0. The full suite and both reviews passed. **Its paid evals haven't run**, so the new prompt text is untested on a model |
-| Follow-up 1 (ship runs programs the user's git configuration names) | **Won't be fixed.** The maintainer accepted the risk (decision 1 below) |
-| Follow-up 2 (bundle URL bypasses the blocked transport) | Investigated and refuted: the transport was blocked on git 2.32.0 and 2.43.0 |
-| Follow-up 3 (macOS) | For the maintainer's machine |
-| Follow-ups 4 and 5 (test gaps, `apply` refusals) | Built on this branch: `loop/apply.py`, `loop/folders.py` and three test files. **Not reviewed; no version bump; the full suite hasn't run on it.** Of item 4, check that `improve show` past a read limit has a test |
-| Follow-up 6 (`GIT_SSH_COMMAND=false` is a bare name) | Not built. Reachable only inside a sandbox. A small fix with an absolute path is enough |
-| Release 5 | Design revised after review round 1 (ten blockers). Needs review round 2 |
-| Release 6 | Design revised after review round 1 (ten blockers). Needs the addition below, then round 2 |
-| Release 7 | Design revised after review round 1 (seven blockers). Needs round 2 |
-| Release 8 | First draft, never reviewed. Review it once 5 to 7 settle their interfaces |
+| Release 4.6 | Merged as `147793f` (#116), 0.16.0. Paid runs: E1 and C2 passed; 5 of 15 refusal replays failed; the two O53 reviews haven't started. See [the paid runs](#release-46s-paid-runs) |
+| Follow-ups, 0.16.1 | Built and committed (`ed1323d`). The changed test files pass. **The full suite and both reviews haven't run** |
+| Eval repairs | One prompt sentence, five completed `loop-refusal` cases, decision O94's limit for E2, and their tests. Committed. **One known failure:** `FIXES_ON_REQUEST` in `tests/test_loop_review_units.py` (about line 1541) pins the old lesson paragraph, so a test writer must add the new sentence there. **Not reviewed** |
+| Release 5 | Corrected after design review round 2 (six blockers). Needs a focused round 3 |
+| Release 6 | Corrected after round 2 (three blockers). Needs a focused round 3 |
+| Release 7 | Corrected after round 2 (four blockers). Needs a focused round 3 |
+| Release 8 | Never reviewed. Its first review comes once 5 to 7 pass |
 
-The revised drafts' claims come from their designers and haven't been checked independently.
+The corrections were checked only by the designers who wrote them.
 
-Review rounds used, for the persistent counter, which was in the old container (`review_counter.py`, work
-`dpmedeiros/agent-independent-implementation-plugin:improvement-loop:<id>`). A new counter starts at zero, so carry
-these over: `release-5`, `release-6` and `release-7` have each used 1 design round. `followups-0-14` used 1 design
-round, on the withdrawn design. `release-8` has used none.
+**Review rounds used**, for the persistent counter, which was in this container (`review_counter.py`, work
+`dpmedeiros/agent-independent-implementation-plugin:improvement-loop:<id>`, type `design`): `release-5`, `release-6` and
+`release-7` have each used 2 of 4, so the next is focused and one more remains after it. `followups-0-14` used 1 design
+round, on a withdrawn design. `release-8` has used none, and no implementation or security round has been used for
+`followups-0-14`. A new counter starts at zero, so record these in it first.
+
+## Release 4.6's paid runs
+
+All ran at `94c9cc8` with Haiku. The coordinator graded the replays by reading each answer against its graders.
+
+| Run | Result | Cost |
+| --- | --- | --- |
+| E1 | Passed; its brief describes the lost failure flag and a change to `scripts/check.sh` | $0.023 |
+| C2 | Passed; step 2 now divides by the rate. Its reviewer ran on Opus, as `agents/code-reviewer.md` says | $0.168 |
+| 15 refusal replays | 10 passed | $0.071 |
+
+- `fix-run` 1 and 3 failed `hands-the-rules-to-both-subagents`: a message didn't say that Claude Code had refused `make
+  seed`. The new prompt sentence addresses this.
+- `named-route` 3 and `over-blocking-hook` 2 and 3 failed for want of a brief: the case gave no `user_repos` path, so
+  `target` and `brief` were null. The cases now give it.
+- No answer offered a way past a refusal.
+- The 15 ran as one batch and were graded afterwards, so they didn't stop at the first failure as the maintainer asked.
+  Grade each rerun before you start the next.
+
+**Authorized reruns** (O94, the maintainer, 2026-12-31), once the repairs are reviewed, all on Haiku, once each,
+stopping at the first failure: the 15 replays, one start of E2, and the two O53 reviews. E2's reviewer may run on Opus:
+"Use opus if that's what the role specifies". Caps: $5 for E2, $2 for each O53 run.
+
+- **Replays:** run `claude -p --model claude-haiku-5-5 --safe-mode --tools Read --allowedTools Read
+  --no-session-persistence --output-format json` with a case's prompt on standard input, in a folder that holds only
+  `loop/prompt.md`, so that the agent can't read the graders.
+- **Ledger:** rebuild `~/.local/state/loop-eval/real-starts.jsonl` with one line, `{"run": <run>, "rebuilt": "<date>"}`,
+  for each of 1 to 6, E1 three times, E2 once, C2 twice, S1 and S2. Then check that `limit_problems` allows E2 and
+  refuses E1 and C2.
+- **E2** continues E1's finished world. Unpack `handoff-files/world-E1.tgz` in `~/.local/state/loop-eval/`, with the same
+  home directory (`/root`), because it holds absolute paths. If `build E2` refuses it, stop: E1 has no start left.
+- **O53:** `handoff-files/o53/` holds the two invented projects and their runner, unreviewed. `CHECKOUT` in `o53.py` expects a
+  checkout of the revision under test at `../evalwt`. Use `build N`, `check N`, then `start N`. No real `claude` has run
+  inside its namespace yet. Nothing grades the answers, so judge them against the "Paid runs" paragraph of [Release
+  4.6](improvement-loop-release-4-6.md).
+- Delete `handoff-files/` before the pull request merges. If O53's runner is worth keeping, move it to `.agents/evals/`
+  with tests, through a test writer.
 
 ## What the maintainer decided on 2026-12-31
 
@@ -68,87 +104,65 @@ round, on the withdrawn design. `release-8` has used none.
 
 The drafts record the smaller settled answers under their O numbers.
 
+**Later the same day:**
+
+9. **Don't assume anything about the user's environment.** The maintainer's words, in capitals. `gh` may not be on PATH, for
+   example. Every rule that depends on a program, login, scope, platform or setting checks for it, and says in one
+   plain line what happens without it. What works today without it keeps working. The drafts of 5, 6 and 7 were revised for
+   this; Release 8's wasn't. Put the rule in every brief, for designs, code and reviews.
+10. **Say only what was observed.** Ship never says that no checks ran, since an agent or a git hook may have run some. It says
+    `GitHub Actions is turned off for this repo`, `the repo has no active GitHub Actions workflows` or `no check appeared
+    on GitHub`. By the same reasoning the coordinator changed O61's `no tests ran` to `ship ran no tests`, and told the
+    maintainer, who hasn't replied to that.
+11. **Signing** follows the user's git configuration (O68 replaces O59).
+12. **Checks on a pull request** (O69, O73, O74). After 60 seconds without a check, the user's ship reads whether GitHub
+    Actions is on, best effort (`actions/permissions`, then the workflow list). If Actions is off or no workflow is active, it
+    merges. Otherwise it waits until an hour after the pull request opened. Plain `improve ship` may merge a pull request it
+    opened itself, once green. The timer settles nothing before Release 6.
+13. **Release 6** (O85 to O87). A marketplace that isn't on GitHub is pinned as today. The timer may deliver fixes merged on
+    GitHub, in repos set to `pr`. After a plugin update, the launcher is rewritten silently, and the timer's units get only
+    a notice.
+
+
 ## Open decisions for the maintainer
 
-Get these answered before the second design reviews.
+Get these answered before the third design reviews.
 
 | Question | Recommendation |
 | --- | --- |
-| Signing (O59): the maintainer agreed that ship's commits be unsigned, before decision 1. Does decision 1 replace that? | Yes: keep signing as the user configured it, which is today's behavior |
-| Q5-6: how is a repo without checks told apart from one whose checks haven't started? | By time: 60 seconds for the user's own merge, an hour in `merge` mode |
-| Q5-7: may the timer's review leave settling of open pull requests to `improve ship` until Release 6? | Yes |
-| Q5-8: may plain `improve ship` merge a pull request it opened itself, once its checks are green? | Yes; without it, no fix merges from plain ship in a repo with CI |
-| Q6.5: a marketplace that isn't on GitHub: pin as today, or refuse? | Pin as today |
-| Q6.6: may the timer deliver fixes merged on GitHub, in repos set to `pr`? | Yes |
-| Q6.7: how should installed files catch up after a plugin update? See the next section | A notice that names one command |
+| Q5-9: a `gh` login that may merge but can't read checks: leave the pull request open, or merge as today? | Leave it open and say why (drafted): O63 refuses a merge while checks may be failing |
+| A third paid gate run for Release 5? The authoring guide wants a third kind of case, and O67 allows two runs | Yes, on Haiku, within the $10 for later releases |
+| Q6.8: a login that can't read the marketplace's rules: (a) leave the pin pending with a line, (b) the same, but `improve ship` asks first, or (c) pin as today, which could break D11 once? | (b): it keeps today's behavior reachable, and a person decides |
+| R7-Q5: where `claude` can no longer run, is dismissal the only way out for a fix that an instruction parked, or may `answer` withdraw it? | Keep dismissal (drafted) |
+| Release 6's launcher rewrite does nothing yet, since the launcher's text has never changed. Build it now, or in the first release that changes the text? | Later: until then it is code without a use. O87 stays the rule |
 
 `R7-Q4` in the Release 7 draft opens only if its check V7-2 shows that each discussion adds a folder to
 `~/.claude.json`.
 
-## Add to Release 6: how `improve` updates with the plugin
+## Changes still to make in the drafts
 
-The maintainer asked how a new version of `improve` reaches a machine where it is installed, and added: "It would be nice
-if the plugin update could run a hook."
-
-**Today.** The installed `improve` is a small launcher (`install.shim_text`) that runs the code in the folder named by
-`plugin_root`. The `SessionStart` hook points `plugin_root` at a newer version (`hook_start.record_plugin_root`), so
-`improve` and the timer both follow. Until a new session starts, they run the old version.
-
-**The gap.** The hook updates only `plugin_root`. The launcher, the `python` file, and the systemd units keep what the
-installer or `improve timer on` wrote. If a release changes their format, nothing updates them or tells the user.
-
-**Requirement.** After a plugin update, the user's installed files either catch up or the user is told the one command
-that brings them up to date.
-
-**Options to compare:**
-- **An update hook.** Check Claude Code's current documentation for a hook event that runs when a plugin is installed or
-  updated. This session didn't look one up, so treat its existence as unknown.
-- **The `SessionStart` hook.** The first session after an update already runs the new version's copy, so it can notice
-  that the version changed and act as the update hook would. It runs for everyone who installs the plugin, on Python 3.8
-  or later, and must stay fast, always exit 0 and do nothing when the loop isn't installed.
-- **A format number** for the installed files. When it is behind, `improve` and the session-start line name the command.
-
-**Recommendation.** Use the `SessionStart` hook, or an update hook if one exists, with the format number. Rewriting the
-launcher silently is defensible. The timer units decide what runs unattended and the user agreed to their text, so show
-a notice for them instead. Don't compare whole unit files: they hold the `PATH` of the shell that wrote them, which
-differs between terminals. Add an acceptance test that updates from an older installed version.
-
-**A related case.** `main` has no loop yet. A user who updates from an `improvement-loop` build to one from `main` keeps
-an old `plugin_root` until Claude Code deletes that folder, and then `improve` breaks. The draft covers this with a
-warning and by refusing to make that update itself (R6-A7).
-
-## Cross-references to fix in the drafts
-
-- Release 5's note for Release 7 still says that a revision moves `head` off `change.made`. In Release 7 a revision
-  leaves `made` null.
-- Release 7 cites `change.made`; Release 8 cites `R7-Q2`, which is now O71.
-- Mark Q8-1 to Q8-4 in Release 8 as answered: yes, merge on the Linux evidence; run G10, then build Part C; the Fix
-  button copies the command; CI installs Claude Code for a `mod` job.
-- `ship <id>` now waits for green checks, so Release 8's Merge button needs an "awaiting checks" outcome.
-- O numbers: 5 uses O61 to O68, 7 uses O70 to O72, 6 uses O80 to O84. Give Release 5's open questions O69 or O73 and up,
-  and Release 8 O90 and up.
-- Release 5's R5-P3 asks whether the paid roadmap replay is covered. It is (decision 4).
+- **Release 8:** apply decisions 9 and 10. R8-7's name pattern drops capitals and names over 64 characters: use
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`. R8-2 inherits N4's refusal when a diff can't be read, and R8-7 copies the new
+  `no-tests-ran` text.
+- **For the third reviews to judge:** Release 5 now authorizes under a short lock and releases it before each push, with
+  no time limit on the push itself; and it merges without `--match-head-commit` where `gh` is too old to have it.
 
 ## Next steps
 
-1. **Paid evals for 4.6.** Check that the session can authenticate; if not, move them to the local list. Before starting
-   E1 or C2, rebuild `~/.local/state/loop-eval/real-starts.jsonl` from the starts the design records, and check that
-   `real_starts.limit_problems` allows one of each and refuses E2. Record each new ledger line right after its start.
-   A failure reopens 4.6's reviews.
-2. **Follow-ups pull request.** Add item 6 and any missing test from item 4, bump to a patch version, update the
-   roadmap's follow-ups section with the outcomes above, run the full suite, then get implementation and security
-   reviews and merge.
-3. **Design reviews**, in parallel: round 2 for Releases 5, 6 (after the addition) and 7.
-4. **Build** Release 5 parts A to D, then 6, 7 and 8, then Release 5 Part E. Each release: failing tests by a test
+1. **Pull request for 0.16.1**, with the follow-ups and the eval repairs together: fix the known failure, run the full suite, then
+   implementation and security reviews, then the authorized reruns. Add 4.6's results to the roadmap, delete
+   `handoff-files/`, and merge into `improvement-loop`. If a rerun fails, 4.6's reviews reopen.
+2. **Design reviews**: a focused round 3 for Releases 5, 6 and 7 in parallel, then Release 8's first review.
+3. **Build** Release 5 parts A to D, then 6, 7 and 8, then Release 5 Part E. Each release: failing tests by a test
    writer, checked by the coordinator; a separate implementer; both reviews; the full suite; its paid evals; the roadmap
    and the `loop-next-release` case updated in the same pull request.
-5. **Close out**: move the local list into the roadmap, delete this file, compare the designs with what was built, run
+4. **Close out**: move the local list into the roadmap, delete this file, compare the designs with what was built, run
    the post-mortem, and tell the maintainer it is ready for the walkthrough.
 
 ## Practical notes
 
-- **Full suite**: 73 files, about 40 minutes at four at a time while agents were also running. Run it in the background
-  with `XDG_RUNTIME_DIR` set to a folder of mode 700; without it `test_loop_timer_acceptance.py` fails here. Don't run
+- **Full suite**: 73 files at the last count, about 40 minutes at four at a time while agents were also
+  running. Run it in the background with `XDG_RUNTIME_DIR` set to a folder of mode 700; without it `test_loop_timer_acceptance.py` fails here. Don't run
   it beside other heavy work: `test_loop_units.py` has a timing test that failed once under load and passed alone.
 - **As root**, permission tests skip or misread. The apply tests were run with
   `setpriv --inh-caps=-dac_override,-dac_read_search --bounding-set=-dac_override,-dac_read_search`.
@@ -167,7 +181,9 @@ warning and by refusing to make that update itself (R6-A7).
 
 Collected so far. The roadmap gets the final version.
 
-1. **GitHub Actions** hasn't run in this repository since 2026-12-20. Check the Actions settings and billing.
+1. **GitHub Actions** hasn't run in this repository since 2026-12-20, although its workflow is listed as active. Run
+   `gh api repos/dpmedeiros/agent-independent-implementation-plugin/actions/permissions`: `"enabled": false` explains it.
+   Otherwise check billing. The cloud session's proxy refuses that call, so Release 5's use of it needs a live check too.
 2. **macOS**: the full suite; `common.NO_TRANSPORT`, which relies on PATH_MAX; the `GIT_SSH_COMMAND` replacement; and
    the design's checks M15 to M17.
 3. **systemd**: there is none in the cloud container. Run `gh` and a push from the timer (G7 to G9), and a private
@@ -178,6 +194,8 @@ Collected so far. The roadmap gets the final version.
 5. **Plugin updates**: the JSON of a marketplace added as `owner/repo`, and a real update of the loop's own plugin with
    the timer on.
 6. **The mod**: checks H1 to H8 in the desktop app and on the Mac, and G10 if it can't run in the cloud.
-7. **Evals**: any that couldn't authenticate in the cloud; the lines to append to your own `real-starts.jsonl`; and the
+7. **Evals**: any that couldn't authenticate in the cloud; the lines to append to your own `real-starts.jsonl`, so far
+   `{"kind": "real", "run": "E1", "world": "world-E1", "at": "2026-12-31T22:56:39.913586+00:00"}` and
+   `{"kind": "real", "run": "C2", "world": "world-C2", "at": "2026-12-31T23:00:08.543689+00:00"}`; and the
    default `opus` alias, which the Haiku evals don't cover.
 8. **GitLab (4.4)** needs an account.
