@@ -782,7 +782,12 @@ the user never asks to fix.
   blob, loose or packed, a file on disk, an unmarked one and other names don't matter. `apply` and `--undo` refuse
   before writing: `--undo` isn't let through, as without the rules it can't tell which paths git lists and would
   compare and write against a reading that may be wrong. K32 and K16 read through K10, so an ignored file is never
-  compared or written. A repository whose tracked and untracked files exceed the limits is refused as unreadable (K35).
+  compared or written. Whoever made the folder controls its index, so a listed path (also a `.gitignore` the index
+  marks skip-worktree) that starts with `/` or has a `.` or `..` part makes the folder unreadable on every git version,
+  before any listed path is used: nothing outside the folder is opened, read, compared or written. The reason names the
+  path on one line, with control characters removed. A trailing slash, as an untracked nested repository has, and names
+  that only hold dots are as before. A repository whose tracked and untracked files exceed the limits is refused as
+  unreadable (K35).
 - **K30. Selection.** A session one of whose folders is a configured folder, or inside one, counts that folder among its
   repos (7.2). For rule 3, a file the reader takes there whose modification time falls in the session's window stands
   for a commit by `model`; 7.6's follow-ups don't apply to folders. A session in another repo qualifies as before, by
