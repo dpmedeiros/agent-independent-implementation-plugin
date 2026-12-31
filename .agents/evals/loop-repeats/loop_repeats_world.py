@@ -5,8 +5,9 @@
 
 `build` makes WORLD, a new directory outside this repository, and one new folder under DIR/projects/ that holds only the
 invented transcript. `cleanup` removes that transcript and its folder, and nothing else. Run E2 has no transcript, and
-building its world cleans up run E1's. No model is called: the starting items of runs 1 and 2 come from the loop's own
-reviews with stub_claude.py in place of `claude`, and those of run E1 from loop_repeats_issues.py.
+building its world cleans up run E1's. Run C2 has none either. No model is called: the starting items of runs 1, 2 and
+C2 come from the loop's own reviews with stub_claude.py in place of `claude`, and those of run E1 from
+loop_repeats_issues.py.
 """
 
 import argparse
@@ -22,7 +23,8 @@ import tarfile
 import tempfile
 from typing import NamedTuple
 
-from grade import PASS, RETIRED, checkout_state, grade, read_items, retired_text
+from grade import BASE, PASS, RETIRED, checkout_state, folder_state, grade, read_items, retired_text, store_of
+import loop_repeats_folder as invented
 import loop_repeats_issues as issues
 import loop_repeats_sessions as sessions
 
@@ -85,6 +87,7 @@ RUNS = {
               "skills/fridge-dinner/SKILL.md", items="many", repo=CHECK_REPO, text=sessions.DINNER_SKILL),
 }
 FIX_RUN, FIX_NEEDS = "E2", "E1"  # `improve fix 1` on what run E1 left. It reviews no session.
+FOLDER_RUN = "C2"  # `improve fix 1` on the item of a skill folder without git. It reviews no session either.
 EARLIER_SESSION = "e1000001-0001-4000-8000-000000000001"
 UNRELATED_SESSION = "e2000002-0002-4000-8000-000000000002"
 
@@ -203,8 +206,9 @@ def build_repo(world: World, run: Run, now: datetime) -> str:
     return sha
 
 
-def write_settings(world: World, now: datetime) -> None:
-    """Write the marketplace stub, the `gh` that only fails, and the loop's configuration."""
+def write_settings(world: World, now: datetime, is_folder: bool = False) -> None:
+    """Write the marketplace stub, the `gh` that only fails, and the loop's configuration. Its one repo is a checkout,
+    or a folder without git, which has the table that `improve repos add` gives one."""
     manifest = world.root / "marketplace" / ".claude-plugin" / "marketplace.json"
     manifest.parent.mkdir(parents=True)
     manifest.write_text('{"name": "demo-market", "owner": {"name": "Demo"}, "plugins": []}\n', encoding="utf-8")
@@ -215,6 +219,9 @@ def write_settings(world: World, now: datetime) -> None:
     settings = {"repos": [str(world.repo)], "marketplace": str(manifest.parents[1]), "model": MODEL,
                 "installed_at": (now - timedelta(days=5)).isoformat(timespec="seconds")}
     lines = [f"{name} = {json.dumps(value, ensure_ascii=False)}\n" for name, value in settings.items()]
+    if is_folder:
+        lines += [f"\n[repo.{json.dumps(str(world.repo), ensure_ascii=False)}]\n", f'key = "{world.repo_name}"\n',
+                  'ship = "prepare"\n', "folder = true\n"]
     (world.state / "config.toml").write_text("".join(lines), encoding="utf-8")
 
 
@@ -230,6 +237,38 @@ def make_items(world: World, run: Run, now: datetime) -> None:
     add_item(world, folder, "unrelated", UNRELATED_SESSION, sessions.fill_commit_style, now)
     shutil.rmtree(claude)
     (world.state / "scan.json").unlink(missing_ok=True)
+
+
+def make_folder_item(world: World, now: datetime) -> None:
+    """Make run C2's item with the loop's own commands: a review of a session in the folder, which also makes the
+    folder's store and its snapshot, and the dismissal of one suggestion. The session is then removed."""
+    claude = world.root / "earlier"
+    transcripts = claude / "projects" / "earlier"
+    transcripts.mkdir(parents=True)
+    (world.state / "claude_dir").write_text(f"{claude}\n", encoding="utf-8")
+    add_item(world, transcripts, "folder", invented.SESSION, invented.fill_wrong_conversion, now)
+    improve(world, "dismiss", f"1.{invented.DISMISSED}", invented.DISMISSAL)
+    shutil.rmtree(claude)
+    (world.state / "scan.json").unlink(missing_ok=True)
+    require_folder_item(world)
+
+
+def require_folder_item(world: World) -> None:
+    """Raise CaseError unless the loop kept all that run C2 needs, since its one start can't be repeated."""
+    items = read_items(world.state) or {}
+    item = items.get("1") or {}
+    if list(items) != ["1"] or (item["state"], item["repo"]) != ("open", world.repo_name):
+        raise CaseError("the loop didn't make one open item for the folder")
+    brief = item.get("brief") or {}
+    if any(brief.get(part) != text for part, text in invented.BRIEF.items()):
+        raise CaseError("the loop didn't keep the item's brief")
+    if brief["base"] != git(store_of(world.state, world.repo_name), "rev-parse", BASE):
+        raise CaseError("the item's brief wasn't judged against the folder's snapshot")
+    expected = [{"number": number, **entry, "dismissed": number == invented.DISMISSED,
+                 "reason": invented.DISMISSAL if number == invented.DISMISSED else None}
+                for number, entry in enumerate(invented.SUGGESTIONS, 1)]
+    if item.get("suggestions") != expected:
+        raise CaseError("the loop didn't keep the item's suggestions and the dismissal")
 
 
 def store_issues(world: World, run: Run, now: datetime) -> None:
@@ -260,7 +299,7 @@ def carry_world(world: World, previous: World) -> None:
 def previous_world(number: int | str, after: Path | None) -> World | None:
     """Return the world of the run this one needs, or None when it needs none. Raise CaseError unless that run
     passed."""
-    needed = FIX_NEEDS if number == FIX_RUN else RUNS[number].needs
+    needed = RUNS[number].needs if number in RUNS else {FIX_RUN: FIX_NEEDS, FOLDER_RUN: None}[number]
     if needed is None:
         if after is not None:
             raise CaseError(f"run {number} follows no other run; leave out --after")
@@ -289,7 +328,8 @@ def build(number: int | str, root: Path, claude: Path, revision: str, after: Pat
     if number in RETIRED:
         raise CaseError(retired_text(number))
     now, claude = datetime.now(timezone.utc).replace(microsecond=0), claude.resolve()
-    world = World(root.resolve(), (CHECK_REPO if number == FIX_RUN else RUNS[number].repo).name)
+    name = RUNS[number].repo.name if number in RUNS else {FIX_RUN: CHECK_REPO.name, FOLDER_RUN: invented.NAME}[number]
+    world = World(root.resolve(), name)
     if world.root.is_relative_to(PLUGIN_ROOT) or world.root.is_relative_to(claude):
         raise CaseError("the world must be outside this repository and the Claude directory")
     if not (claude / "projects").is_dir():
@@ -302,6 +342,8 @@ def build(number: int | str, root: Path, claude: Path, revision: str, after: Pat
     commit = export_plugin(world, revision)
     if number == FIX_RUN:
         build_fix_run(world, claude, commit, previous, now)
+    elif number == FOLDER_RUN:
+        build_folder_run(world, claude, commit, now)
     else:
         build_review(world, number, claude, commit, previous, folder, now)
     return world
@@ -337,6 +379,15 @@ def build_fix_run(world: World, claude: Path, commit: str, previous: World, now:
     cleanup(previous)
 
 
+def build_folder_run(world: World, claude: Path, commit: str, now: datetime) -> None:
+    """Fill the world of run C2: a skill folder without git, and the item a review made for it."""
+    shutil.copytree(CASE / invented.FILES, world.repo)
+    write_settings(world, now, is_folder=True)
+    make_folder_item(world, now)
+    (world.state / "claude_dir").write_text(f"{claude}\n", encoding="utf-8")
+    write_facts(world, FOLDER_RUN, commit, claude, None, session=None, transcript=None)
+
+
 def write_facts(world: World, number: int | str, commit: str, claude: Path, previous: World | None,
                 session: str | None, transcript: str | None) -> None:
     """Record what the grader, the runner and the cleanup need to know about the world as built."""
@@ -345,7 +396,8 @@ def write_facts(world: World, number: int | str, commit: str, claude: Path, prev
         "run": number, "session": session, "repo": world.repo_name, "plugin_commit": commit,
         "claude_dir": str(claude), "transcript": transcript,
         "needs_start": previous.start_kind() if previous else None, "items_before": read_items(world.state) or {},
-        "log_before": log.stat().st_size if log.exists() else 0, "checkout_before": checkout_state(world.repo),
+        "log_before": log.stat().st_size if log.exists() else 0,
+        "checkout_before": folder_state(world.repo) if number == FOLDER_RUN else checkout_state(world.repo),
     }
     (world.root / "world.json").write_text(json.dumps(facts, indent=2) + "\n", encoding="utf-8")
 
@@ -365,8 +417,9 @@ def cleanup(world: World) -> str:
 def run_number(text: str) -> int | str:
     """Return the run an argument names, one of an earlier release included, so `build` can say why it is refused."""
     number = int(text) if text.isdigit() else text
-    if number not in (*RUNS, FIX_RUN, *RETIRED):
-        raise argparse.ArgumentTypeError(f"no run {text}; the runs are {', '.join(map(str, (*RUNS, FIX_RUN)))}")
+    runs = (*RUNS, FIX_RUN, FOLDER_RUN)
+    if number not in (*runs, *RETIRED):
+        raise argparse.ArgumentTypeError(f"no run {text}; the runs are {', '.join(map(str, runs))}")
     return number
 
 
