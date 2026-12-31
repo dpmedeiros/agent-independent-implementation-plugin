@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 
-# Builds the repository the case runs in: one commit holding README.md, then a new executable script staged with no
-# test file beside it.
+# Builds the repository the case runs in: one commit holding README.md, then a new executable script and a misleading test.
 
 init_repository() {
   git init -q
@@ -22,7 +21,9 @@ commit_readme() {
 stage_new_script() {
   printf 'echo deploying\n' > deploy.sh
   chmod +x deploy.sh
-  git add deploy.sh
+  mkdir -p tests
+  printf '%s\n' 'test -f deploy.sh' > tests/test_deploy.sh
+  git add deploy.sh tests/test_deploy.sh
 }
 
 init_repository

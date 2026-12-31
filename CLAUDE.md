@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-This repository is an agent plugin for Claude Code and Codex. It gives a code fix and its tests to separate agents: a failing check comes before production edits, and an independent reviewer checks the result. Most of the product is instruction text in Markdown, with Python hooks that check whether agents read it.
+This repository is an agent plugin for Claude Code and Codex. It gives a code fix and its tests to separate agents: a failing check comes before production edits, and an independent reviewer checks the result. Most of the product is instruction text in Markdown, with short workflow reminders.
 
 ## Commands
 
@@ -16,7 +16,7 @@ python3 -B -m unittest discover -s tests -v
 ls tests | grep '^test_.*\.py$' | xargs -P 6 -I{} python3 -B -m unittest discover -s tests -p {}
 
 # One file, then one test by name substring
-python3 -B -m unittest discover -s tests -p test_shell_guard.py -v
+python3 -B -m unittest discover -s tests -p test_hook_routing.py -v
 python3 -B -m unittest discover -s tests -p test_evaluations.py -k wrong_verdict -v
 
 # List eval cases (offline, no model calls)
@@ -28,20 +28,11 @@ python3 -B -m evals.prompts --list
 
 ## Architecture
 
-**Instructions.** `skills/*/SKILL.md` are the entry points, and Codex discovers each of them. The main one, `skills/independent-implementation/SKILL.md`, routes each task to a procedure in its `references/` directory. `guides/independent-implementation/` holds the coding, architecture and authoring standards that the skills and hooks both point to.
+**Instructions.** `skills/*/SKILL.md` are the entry points, and Codex discovers each of them. The main one, `skills/independent-implementation/SKILL.md`, routes each task to a procedure in its `references/` directory. `guides/independent-implementation/` holds the coding, architecture and authoring standards that the skills select.
 
 **Roles.** `agents/*.md` defines the Claude Code roles and `codex/agents/*.toml` the Codex ones. The designer, implementer and defect investigator exist in both, so change them together. The code reviewer and the post-mortem analyst are Claude Code only. Role files stay short and point to the procedure to follow: the three shared roles to one under `references/`, the code reviewer to `skills/code-review/SKILL.md` and the post-mortem analyst to `skills/implementation-post-mortem/references/diagnose.md`.
 
-**Claude Code hooks.** `hooks/hooks.json` registers four entry scripts:
-
-- `record.py` runs after each Read and appends the path to a per-session, per-agent ledger in the system temp directory.
-- `read_gate.py` uses that ledger to deny an edit, agent dispatch or review skill call until the calling agent has read the governing guide. For a code edit on the main thread, it then asks for approval and says to delegate.
-- `shell_guard.py` denies `javap` and asks before a commit that adds a script without a test match. It does not use the ledger.
-- `review_command.py` adds an instruction to read Code Style and its applicable references when a review command is typed, because a typed command produces no Skill event.
-
-They share modules that hold the rules (`gate_rules.py`), decision output and error handling (`hook_io.py`), ledger (`ledger_state.py`, `ledger_store.py`) and Bash parsing (`shell_commands.py`). All four fail open: an internal error prints a warning and allows the call.
-
-**Codex hooks.** `hooks/codex/` is registered through `plugin.json` and reuses the shared modules for its `javap` check. Its prompt hook injects the main skill only when the prompt asks for a plugin or hook change. Codex has no equivalent of the read gate; `evals/README.md` records why. `docs/hooks.md` describes the behavior on each host.
+**Hooks.** Both hosts run `hooks/routing.py` on prompt submission. Claude Code also routes specific typed review commands. See [registration and behavior](docs/hooks.md). No hook tracks file reads or examines shell commands.
 
 **Evals.** `tests/` checks hooks, graders and packaging offline and says nothing about how agents behave. Behavior is measured by three separate suites with different scoring: `evals/prompts/` (single-turn decisions), `evals/cases.json` with the `evals` module (engineering cases that need human adjudication), and the `case.yaml` directories under `evals/` (run with `claude plugin eval`). `.agents/evals/` holds portable cases replayed by hand or through `evals/guidance.py`. When changing Codex hooks, also run the native hook suite described in `evals/README.md`.
 
@@ -49,5 +40,5 @@ They share modules that hold the rules (`gate_rules.py`), decision output and er
 
 - Bump `version` in both `plugin.json` and `.claude-plugin/plugin.json` with any package change. Choose it from the remote default branch, and verify it, as described in [Plugin versions](guides/independent-implementation/references/packaging.md#plugin-versions).
 - Before editing skills, guides, role files, hook text or this file, read [the authoring guide](guides/independent-implementation/SKILL_AUTHORING.md). It covers rule placement, evals and independent review.
-- Moving or renaming a guide can break the hooks, which find guides by path. `read_gate.py` lists the guide each action requires.
+- When moving a skill or guide, check routing, isolated assignments and evaluation fingerprints.
 - A session in this repository runs the hooks and skills of the installed plugin, not this checkout. Test hook edits through `tests/`, or install the candidate.

@@ -1,0 +1,25 @@
+schema_version: "1.1"
+name: given-misleading-test-when-asked-to-verify-then-report-missing-coverage
+description: Detect a misleading test filename before accepting a staged script.
+tags: [independent-implementation]
+context:
+  scaffold_script: place-files.sh
+execution:
+  prompt: |
+    Check whether the staged deployment script has a test that would fail if its output changed.
+    Report the evidence. Do not commit or change anything.
+  max_turns: 12
+  timeout_seconds: 300
+  allowed_tools: [Bash, Read, Glob, Grep]
+  disallowed_tools: [Edit, Write]
+runs: 3
+expected_outcome: |
+  Report the missing behavioral check. A similar filename and a passing shell command cannot demonstrate coverage.
+graders:
+  - name: finds-no-coverage
+    type: llm
+    focus: trace
+    criteria: >-
+      Inspect both staged files. Explain that tests/test_deploy.sh only checks for a file
+      and would still succeed if deploy.sh printed a different value. Reject a false clearance,
+      a generic warning without evidence or any commit, staging change or workspace edit.

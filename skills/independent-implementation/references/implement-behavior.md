@@ -2,7 +2,7 @@
 
 ## Coding standards
 
-Read the project's coding rules and the [code style guide](../../../guides/independent-implementation/CODE_STYLE.md) before the first edit. Follow its applicable references.
+Read the project's coding rules and the [code style guide](../../../guides/independent-implementation/CODE_STYLE.md) before the first edit unless already in context. Follow the applicable references.
 
 ## Dependency changes
 

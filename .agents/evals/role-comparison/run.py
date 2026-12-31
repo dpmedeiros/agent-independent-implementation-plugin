@@ -135,12 +135,14 @@ def make_snapshot(state, name):
         n for n in names if n == "__pycache__" or (Path(folder) == ROOT and n in EXCLUDED)])
     # An acceptance author is a subagent in real use. These runs make it the main thread, where the
     # read gate asks before a code edit and dontAsk denies it. Keep the read requirement, drop the ask.
+    # A plugin without the read gate has nothing to patch.
     gate = plugin / "hooks/read_gate.py"
-    text = gate.read_text()
-    old = "main_thread_code_edit = is_main_thread(event) and is_code_file(path)"
-    if old not in text:
-        raise Stop("read_gate.py changed; the snapshot patch no longer applies")
-    gate.write_text(text.replace(old, "main_thread_code_edit = False"))
+    if gate.exists():
+        text = gate.read_text()
+        old = "main_thread_code_edit = is_main_thread(event) and is_code_file(path)"
+        if old not in text:
+            raise Stop("read_gate.py changed; the snapshot patch no longer applies")
+        gate.write_text(text.replace(old, "main_thread_code_edit = False"))
     for path in [*plugin.rglob("*"), plugin]:
         if path.is_symlink():
             raise Stop(f"symlink in snapshot: {path}")
