@@ -4004,9 +4004,11 @@ goes into full use, after Release 4.4 (O34). Releases 5 and 7 add their model ru
 
 ### Release 4.6: diagnosing a project's setup
 
-Proposed on 2026-12-31 in [its own file](improvement-loop-release-4-6.md), revised after its first review: a review may
-trace a problem to a project's hooks, permissions or settings and propose the change as a suggestion in its finding.
-It changes no file, and preparing such fixes isn't part of it, so `improve fix` refuses those findings as it does now.
+Proposed on 2026-12-31 in [its own file](improvement-loop-release-4-6.md), revised after two reviews: a review may trace
+a problem to a project's hooks, permissions or settings and propose the change as a suggestion in its finding. It
+changes no file, and preparing such fixes isn't part of it, so `improve fix` refuses a finding whose whole fix is in
+those files, as it does now. A script outside `.claude/` that a project hook runs is the repo's code, which `improve
+fix` can prepare as before.
 
 ### Release 5: approvals and automatic shipping
 
