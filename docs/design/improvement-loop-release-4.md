@@ -772,7 +772,16 @@ the user never asks to fix.
   path once, also one in a merge conflict. Those are the tracked files, also one git ignores, and the untracked ones git
   doesn't ignore by its own rules there, as the working tree holds them. A listed path that isn't on disk, such as a
   tracked file the user deleted, is absent, not unreadable. A listed folder, such as a submodule or a nested repository,
-  isn't a regular file and is skipped. If the command fails, the folder is unreadable for that run. K32 and K16 read
+  isn't a regular file and is skipped. If the command fails, the folder is unreadable for that run, and so is one where
+  it prints a warning. A `.gitignore` at any depth that the index marks skip-worktree, with no regular file at its path
+  (also none where the directory isn't on disk), makes git take its rules from the index; when that object isn't in the
+  repository, the rules are unknown, so the folder is unreadable on every git version, whatever git warns and whether or
+  not anything is untracked, and the reason names the file's path from the folder. A sparse partial clone is refused
+  this way too. One `git ls-files` and one `git cat-file --batch-check` ask for this, with no transport and no lazy
+  fetch, so nothing is fetched and no program of the repository runs. A present object, loose or packed, a file on disk,
+  an unmarked one and other names don't matter. `apply` and `--undo` refuse before writing: `--undo` isn't let through,
+  as without the rules it can't tell which paths git lists and would compare and write against a reading that may be
+  wrong. K32 and K16 read
   through K10, so an ignored file is never compared or written. A repository whose tracked and untracked files exceed
   the limits is refused as unreadable (K35).
 - **K30. Selection.** A session one of whose folders is a configured folder, or inside one, counts that folder among its

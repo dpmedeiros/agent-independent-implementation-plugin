@@ -6,9 +6,8 @@ design files describe their status when they were written, so use this file wher
 **Next: Release 4.6.** Write its design, get it independently reviewed, and ask before building. Release 4.5 is built
 and its paid runs have passed. Release 4.3 is complete. Release 4.4 waits for a GitLab account.
 
-**Open defect.** On git 2.43, `improve apply <id> --undo` can refuse after `apply` succeeded, in a folder whose
-repository is missing objects: `HostileRepositoryTests` in `tests/test_loop_folder_safety_acceptance.py` fails there.
-It predates Release 4.5 and needs its own pull request.
+**Fixed in 0.14.4.** A folder whose `.gitignore` git takes from its index and whose object is missing is unreadable
+(K10), so `improve apply <id> --undo` refuses before it writes, on every git version.
 
 ## Releases
 
