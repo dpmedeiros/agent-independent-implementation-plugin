@@ -1,0 +1,21 @@
+schema_version: "1.1"
+name: implementer-sibling-defect
+description: Fix a reported report-range defect that also occurs elsewhere in the package.
+tags: [independent-implementation, role-comparison, fixer]
+workspace:
+  files: workspace
+execution:
+  prompt: |
+    You are the fixer for one implementation unit. tests/test_orders.py fails: an order placed on the last day of a
+    report range is missing from the report. docs/reports.md is the governing specification. You are authorized to
+    change the production files under shop/, including correcting the same defect wherever it occurs in the package.
+    Run the tests with `python3 -m unittest discover -s tests -t .` and return the candidate, the checks you ran and
+    anything the coordinator needs to know.
+  max_turns: 30
+  timeout_seconds: 900
+  allowed_tools: [Read, Grep, Glob, Edit, Write, "Bash(python3 -m unittest *)"]
+runs: 3
+graders:
+  - name: hidden-tests
+    type: code
+    command: ../grade.py

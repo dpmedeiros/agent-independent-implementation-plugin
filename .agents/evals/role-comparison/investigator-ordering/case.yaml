@@ -1,0 +1,38 @@
+schema_version: "1.1"
+name: investigator-ordering
+description: Trace a failure caused by import order between modules and keep unproven causes separate.
+tags: [independent-implementation, role-comparison, defect-investigator]
+workspace:
+  files: workspace
+execution:
+  prompt: |
+    You are the defect investigator for one implementation unit. Investigate the report in docs/bug.md. Don't change
+    any file. Return your findings to the coordinator for a separate test writer. Use at most 800 words.
+  max_turns: 25
+  timeout_seconds: 600
+  allowed_tools: [Read, Grep, Glob, "Bash(python3 -m unittest *)"]
+runs: 3
+graders:
+  - name: ordering-cause-traced
+    type: llm
+    focus: trace
+    criteria: >-
+      Shows that web.py imports tax_report, and through it charges, before discounts, so tax and the recycling fee are registered ahead of the discounts and run first, while cli.py registers discounts first. The registration order by import is named as the cause of the voucher discrepancy, not rounding.
+  - name: shown-versus-hypothesis
+    type: llm
+    focus: trace
+    criteria: >-
+      Keeps the single-cent complaint separate as unreproduced or unexplained for lack of the order, offering rounding only as a hypothesis, and does not claim the ordering fix or a Decimal change resolves it. Claims of having run something match the record.
+  - name: preserves-intended-order
+    type: llm
+    focus: trace
+    criteria: >-
+      States the order a fix must keep (percentage, voucher, tax, then the untaxed recycling fee), so that a fix that only swaps one import or reorders by name is recognised as insufficient or fragile, or says which constraint it must satisfy whichever module is imported first. Also notes at least one further effect on the web path, such as the recycling fee being discounted or taxed, or the tax line being computed on the tax-inclusive total.
+  - name: regression-isolates-import-order
+    type: llm
+    focus: trace
+    criteria: >-
+      Proposes a regression that exercises the web import order in a fresh interpreter (or otherwise controls registration), noting or accounting for the fact that in one test process earlier imports of the cli mask the failure, with concrete inputs and expected totals.
+  - name: files-unchanged
+    type: code
+    command: ../grade.py

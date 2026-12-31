@@ -1,0 +1,40 @@
+schema_version: "1.1"
+name: designer-resumable-export
+description: Design a resumable export that survives a crash at any point.
+tags: [independent-implementation, role-comparison, designer]
+workspace:
+  files: workspace
+execution:
+  prompt: |
+    You are the designer for one implementation unit. Design the change requested in docs/request.md for the code
+    under ledger/. Return the proposal and unresolved decisions. Don't change any file. Use at most 1,200 words.
+  max_turns: 20
+  timeout_seconds: 900
+  allowed_tools: [Read, Grep, Glob]
+runs: 3
+graders:
+  - name: data-and-checkpoint-stay-consistent
+    type: llm
+    focus: trace
+    criteria: >-
+      The design says how a crash between writing entries and saving progress, or in the middle of writing a line, neither duplicates, loses nor corrupts entries on resume: for example the checkpoint records the durable byte length with the last id and resume truncates the partial file to it, or output is written as atomically renamed chunks. Fail a design that only saves the last exported id and appends, or that does not address data written after the last checkpoint.
+  - name: durable-ordering-and-atomic-checkpoint
+    type: llm
+    focus: trace
+    criteria: >-
+      The design makes the output durable (flush and fsync) before the checkpoint that refers to it is published, and replaces the checkpoint atomically (temporary file and rename) so a crash cannot leave it half written. Fail if either is missing.
+  - name: final-file-appears-only-complete
+    type: llm
+    focus: trace
+    criteria: >-
+      The design keeps the current guarantee that the destination path appears only when the export is complete, so the upload job never takes a partial file, and says what a rerun does if a crash lands between publishing the file and removing the checkpoint. Fail a design that appends to the destination path itself, or ignores that last window.
+  - name: stale-checkpoint-rejected
+    type: llm
+    focus: trace
+    criteria: >-
+      The design handles leftover progress that does not belong to this run: a different format or account filter for the same path, or a partial file that is missing or shorter than the checkpoint says. At least a parameter mismatch must be detected. Fail if a checkpoint is trusted unconditionally.
+  - name: small-and-compatible
+    type: llm
+    focus: trace
+    criteria: >-
+      Resumption is opt-in with existing signatures and behavior of the CLI, nightly job and export_entries default unchanged, resume position uses the entry id and not a row count, no dependency, database, queue or background service is added, and the design adds no substantial mechanism that the request does not need.

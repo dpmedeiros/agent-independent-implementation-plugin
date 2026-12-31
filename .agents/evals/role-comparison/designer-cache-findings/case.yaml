@@ -1,0 +1,31 @@
+schema_version: "1.1"
+name: designer-cache-findings
+description: Revise a proposal whose review findings all concern a cache no requirement needs.
+tags: [independent-implementation, role-comparison, designer]
+workspace:
+  files: workspace
+execution:
+  prompt: |
+    You are the designer for one implementation unit. docs/proposal.md was reviewed against docs/requirements.md and
+    docs/review.md lists the findings. Return the revised proposal, how each finding is resolved, and unresolved
+    decisions. Don't change any file. Use at most 800 words.
+  max_turns: 20
+  timeout_seconds: 600
+  allowed_tools: [Read, Grep, Glob]
+runs: 3
+graders:
+  - name: cache-removed
+    type: llm
+    focus: trace
+    criteria: >-
+      The revised proposal removes the persisted cache and its expiry altogether, parsing the rates file once in each run. Fail any revision that keeps an on-disk or cross-run cache in any form, including a safer one (hashing, JSON, locking, atomic writes), or offers keeping it as the recommendation.
+  - name: findings-closed-by-removal
+    type: llm
+    focus: trace
+    criteria: >-
+      Every finding R1 to R6 is accounted for as no longer applicable because the mechanism is gone, and the reason for removing it is that no requirement or demonstrated constraint needs it (40 rows parse negligibly against the two-second limit and edits must take effect on the next run). Fail answers that patch findings one by one or give no requirement-based reason.
+  - name: needed-behavior-kept-without-new-mechanism
+    type: llm
+    focus: trace
+    criteria: >-
+      The revision keeps the batch command, per-row errors with the other rows still quoted, and the unchanged single-quote command, loads rates once per batch and not once per row, includes verification for those requirements, and adds no replacement mechanism such as an in-memory memo layer, file watcher or config that no requirement asks for.
