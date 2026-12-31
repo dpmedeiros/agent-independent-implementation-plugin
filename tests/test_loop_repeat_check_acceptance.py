@@ -830,6 +830,24 @@ class DeletedItemTests(RepeatTestCase):
 
                 self.assertJoined(self.came(S1, ago(5), self.repeat(named, target=None)), 12, S1)
 
+    def test_given_an_older_copy_of_a_deleted_fix_when_the_repeat_is_open_or_gone_then_no_item_is_made_or_joined(self):
+        fixed = ago(LONG_AGO)
+        for repeat in (repeat_of(12, 7, fixed), gone(12, 7, fixed)):
+            for named in (7, 12):
+                with self.subTest(reason=repeat["reason"], named=named):
+                    # Given
+                    self.setUp()
+                    self.keep_only(shipped(7, fixed, updated=stamp(ago(WINDOW))), repeat)
+                    self.clean_up(7)
+
+                    # When a step back would reach the deleted item.
+                    made = self.came(S1, ago(5), self.repeat(named, after_fix=False))
+
+                    # Then
+                    self.assertEqual(made, [])
+                    self.assertNotOn(S1, 12)
+                    self.assertRegex(self.worker_log(), r"made no item")
+
     def test_given_a_deleted_middle_item_when_an_older_session_names_either_end_then_the_last_is_not_joined(self):
         first, second = ago(LONG_AGO), ago(LONG_AGO - 5)
         middle = shipped(12, second, repeat_of=7, fixed_at=stamp(first), updated=stamp(ago(WINDOW)))
