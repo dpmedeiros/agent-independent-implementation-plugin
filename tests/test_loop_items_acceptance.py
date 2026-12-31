@@ -1038,7 +1038,8 @@ class ImportTests(ReviewTestCase):
         self.assertLastFix(1, REFUSED)
         self.assertSessions(1, EARLIER_SESSION)
 
-    def test_given_a_finding_with_an_unknown_target_when_reviewed_then_its_item_has_no_repo_and_no_change(self):
+    def test_given_a_finding_with_an_unknown_target_when_reviewed_then_only_the_note_has_it(self):
+        """K34, O48: a finding that no configured repo showed makes no item, and joins none."""
         # Given
         self.seed()
         before = self.item(1)
@@ -1049,9 +1050,9 @@ class ImportTests(ReviewTestCase):
 
         # Then
         self.assertEqual(self.quarantined(), {})
-        self.assertEqual(self.item(1), before)
-        self.assertWithoutChange(self.item(2))
-        self.assertIsNone(self.item(2)["repo"])
+        self.assertEqual(self.items(), {"1": before})
+        self.assertIn("The same problem in other words.",
+                      (self.sandbox.state / "notes.jsonl").read_text(encoding="utf-8"))
 
     def test_given_a_ref_git_refuses_when_a_fix_run_ends_then_the_item_has_no_change_and_the_log_names_the_commit(
             self):

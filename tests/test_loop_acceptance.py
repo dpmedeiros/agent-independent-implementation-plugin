@@ -3230,11 +3230,15 @@ class ImproveRefusalTests(ItemCommandTestCase):
     def test_given_an_unusable_id_when_shown_or_dismissed_then_exit_is_2_and_it_is_named(self):
         self.write_items(item_document(1))
         self.assertSucceeded(self.improve())
-        for command in ("show", "dismiss"):
+        # K34 of Release 4.3: `dismiss` takes a suggestion's id, and `show` says whose suggestion it names.
+        for command, dotted in (("show", "improve: 1.5 is a suggestion of #1; show takes the item's number"),
+                                ("dismiss", "1.5")):
             cases = {(command,): f"improve: {command} needs an item id; run `improve --help` for usage",
                      (command, "7"): "improve: no item 7", (command, "#7"): "improve: no item 7",
                      (command, "abc"): "improve: not an item id: abc", (command, "7x"): "improve: not an item id: 7x",
-                     (command, "#"): "improve: not an item id: #", (command, "1.5"): "improve: not an item id: 1.5"}
+                     (command, "#"): "improve: not an item id: #", (command, "1.5"): dotted,
+                     (command, "1."): "improve: not an item id: 1.",
+                     (command, "1.5.2"): "improve: not an item id: 1.5.2"}
             for arguments, message in cases.items():
                 with self.subTest(arguments=arguments):
                     # When / Then

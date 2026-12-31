@@ -890,8 +890,10 @@ the user never asks to fix.
   - **An entry** has `source`, the outside file, written as K43 says, at most 200 characters; `change`, what to change
     there, at most 1,000; and `needed`. `needed` is `yes` when the fix can't work without the change, `likely` when it
     is unlikely to work without it, and `no` otherwise. Any other value reads as `likely`, so a bad value only adds a
-    warning. The loop drops an entry whose `source` names a configured repo or lies inside a configured path, since
-    that file belongs to its own repo's finding, and one whose `source` another entry already has.
+    warning. The loop drops an entry whose `source` names a configured repo or lies inside a configured path, since that
+    file belongs to its own repo's finding, and one whose `source` another entry already has. An entry without a
+    `change` text is dropped too, unless the item already has an entry for its `source`: then that entry keeps its text
+    and takes the new `needed`.
   - **Above 5**, the loop keeps the entries with `needed` `yes`, then `likely`, then `no`, each in the review's order.
     It counts the dropped ones whose `needed` isn't `no` in the item's `suggestions_dropped`, and `show` prints
     `and <n> more needed changes outside your repos that the loop didn't keep`. The log counts every drop. When the cut

@@ -22,7 +22,7 @@ from test_loop_acceptance import item_document, loop_branch  # noqa: E402
 import test_loop_folders_acceptance as folder_tests  # noqa: E402
 import test_loop_items_acceptance as items_tests  # noqa: E402
 from test_loop_folders_acceptance import BASE_FILES, NOTES, NOTES_FIX, READY, SKILL  # noqa: E402
-from test_loop_items_acceptance import S1, S2, S3, S4, brief, finding, fix_key  # noqa: E402
+from test_loop_items_acceptance import S1, S2, S3, S4, brief, commit, finding, fix_key  # noqa: E402
 
 ONE, TWO, THREE = "~/skills/report/SKILL.md", "plugin:writer/skills/draft/SKILL.md", "/opt/shared/rules.md"
 REASON = "I keep that file as it is."
@@ -92,7 +92,9 @@ class SuggestionTestCase(SuggestedItems, folder_tests.FolderTestCase):
                                 note={"verdict": "note-only", "branch": None, "reason": reason, **note})
 
     def fix_it(self, number=1, name=NOTES, files=None, **note):
-        return self.prepare_fix(number, loop_branch(name), NOTES_FIX if files is None else files, note=note)
+        branch = loop_branch(name)
+        return self.prepare_fix(number, branch, note=note,
+                                commits=[commit(branch, NOTES_FIX if files is None else files, repo=name)])
 
 
 class SuggestionTests(SuggestionTestCase):
@@ -189,6 +191,50 @@ class SuggestionTests(SuggestionTestCase):
         self.assertEqual(self.suggested(), {1: (ONE, "yes"), 2: (TWO, "likely"), 3: (THREE, "likely")})
         self.assertWarned(dismissed_line("1.1"))
 
+    def test_given_a_dismissed_entry_named_without_its_change_when_seen_again_then_its_warning_stays(self):
+        """K34: the warning goes only when the new plan doesn't need the change."""
+        # Given
+        self.suggest(suggestion(ONE), suggestion(TWO, "no"))
+        self.dismiss_suggestion("1.1", REASON)
+
+        # When
+        self.see_again(S2, {"source": ONE, "needed": "likely"}, suggestion(TWO, "no"))
+
+        # Then
+        self.assertEqual(self.suggested(), {1: (ONE, "likely"), 2: (TWO, "no")})
+        self.assertWarned(dismissed_line("1.1", "likely"))
+
+    def test_given_a_fix_note_that_names_an_entry_without_its_change_when_applied_then_it_takes_the_need(self):
+        """K34: by source, an entry the note names takes its `needed`."""
+        # Given
+        self.suggest(suggestion(ONE))
+        self.dismiss_suggestion("1.1", REASON)
+
+        # When
+        self.fix_it(suggestions=[{"source": ONE, "needed": "no"}])
+
+        # Then
+        self.assertEqual(self.suggested(), {1: (ONE, "no")})
+        self.assertWarned()
+
+    def test_given_a_fix_note_that_lists_all_six_when_it_is_cut_then_the_dismissed_one_takes_its_need(self):
+        """K34: a dismissed entry the cut drops stays with the `needed` the list gave it."""
+        # Given an item with five suggestions besides a dismissed one, which a fix run is told to list too.
+        self.suggest(suggestion(ONE))
+        self.dismiss_suggestion("1.1", REASON)
+        five = [suggestion(f"/opt/{number}.md") for number in range(5)]
+        self.see_again(S2, *five, suggestion(ONE, "likely"))
+        self.assertWarned(dismissed_line("1.1", "likely"))
+
+        # When the fix does without the dismissed one
+        self.fix_it(suggestions=[*five, suggestion(ONE, "no")])
+
+        # Then
+        self.assertEqual(self.suggested(), {1: (ONE, "no"), **{
+            number + 2: (f"/opt/{number}.md", "yes") for number in range(5)}})
+        self.assertFalse(self.item(1).get("suggestions_dropped"))
+        self.assertWarned()
+
     def test_given_repeats_with_new_plans_when_reviewed_then_entries_keep_their_numbers_and_dismissals(self):
         # Given
         self.suggest(suggestion(ONE), suggestion(TWO))
@@ -242,7 +288,7 @@ class SuggestionTests(SuggestionTestCase):
         self.assertEqual(self.item(1)["suggestions"][0]["change"], "c" * 1000)
         self.assertFalse(self.item(1).get("suggestions_dropped"))
         logged = self.worker_log()[log:]
-        self.assertRegex(logged, r"\d.*suggestion|suggestion.*\d")
+        self.assertRegex(logged, rf"\b{len(dropped) + 1} suggestions\b")
         self.assertNotIn("api:x.md", logged)
 
     def test_given_seven_entries_when_reviewed_then_the_five_most_needed_stay_and_the_rest_are_counted(self):
@@ -297,7 +343,7 @@ class SuggestionTests(SuggestionTestCase):
                 self.assertEqual(self.items(), {})
                 notes = (self.sandbox.state / "notes.jsonl").read_text(encoding="utf-8")
                 self.assertIn("A cause outside.", notes.splitlines()[-1])
-                self.assertIn(session[:8], self.worker_log()[log:])
+                self.assertRegex(self.worker_log()[log:], r"finding.*\bno\b.*\bitem|\bno\b.*\bitem.*finding")
 
     def test_given_an_item_without_a_repo_from_an_earlier_version_when_used_then_only_a_fix_is_refused(self):
         # Given
@@ -458,6 +504,7 @@ class ClearSuggestionTests(SuggestionTestCase):
     def test_given_a_folder_fix_when_its_item_is_cleared_then_its_objects_go_at_the_next_pack(self):
         # Given
         head = self.prepare(NOTES_FIX)
+        self.assertTrue(folders.has_object(self.sandbox, self.store(), head))
 
         # When
         self.assertExit(self.on_terminal("clear", "1"), 0)
@@ -517,7 +564,7 @@ class ShipWarningTests(SuggestedItems, items_tests.ReviewTestCase):
 
         # Then
         self.assertExit(result, 0)
-        self.assertIn(dismissed_line("1.1", "likely"), result.stdout)
+        self.assertTrue(result.stdout.startswith(dismissed_line("1.1", "likely") + "\n"), result.stdout)
         self.assertEqual(self.pull_request()["state"], "MERGED")
         self.assertNotIn(ONE, json.dumps(self.sandbox.prs()))
 
