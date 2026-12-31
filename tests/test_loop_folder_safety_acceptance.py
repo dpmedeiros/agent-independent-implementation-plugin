@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 import folder_fixtures as folders  # noqa: E402
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import (  # noqa: E402
-    REAL_GIT, install_stub_git, patched_command, read_json_lines, run, write_executable,
+    REAL_GIT, fsmonitor_settings, install_stub_git, patched_command, read_json_lines, run, write_executable,
 )
 from test_loop_acceptance import IMPROVE, INSTALL, MEASURED_COMMAND, loop_branch, private_terms  # noqa: E402
 import test_loop_apply_acceptance as apply_tests  # noqa: E402
@@ -129,7 +129,7 @@ class HostileRepositoryTests(folder_tests.FolderTestCase):
             if Path(place) in (folder, added):
                 seen.add((Path(place), *(word for word in ("ls-files", "check-ignore") if word in argv)))
                 self.assertIn("core.hooksPath=/dev/null", argv)
-                self.assertIn("core.fsmonitor=false", argv)
+                self.assertEqual(fsmonitor_settings(argv), [""])
                 if {name: call["env"].get(name) for name in BOUNDED} != BOUNDED:
                     words = argv[argv.index("-C") + 2:] if "-C" in argv else argv
                     loose.add(" ".join(word for word in words if "=" not in word and word != "-c"))

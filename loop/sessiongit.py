@@ -198,9 +198,9 @@ class Repo:
         return self.email or None
 
     def log_arguments(self, *format_and_more: str) -> list:
-        return [*common.inspection_arguments("log", *SEARCHED_REFS,
-                                             f"--since=@{max(int(self.since or 0), EARLIEST_SINCE)}",
-                                             f"--max-count={COMMIT_LIMIT + 1}", *LOOP_COMMITS, *format_and_more)]
+        return [*common.inspection_options("log", *SEARCHED_REFS,
+                                           f"--since=@{max(int(self.since or 0), EARLIEST_SINCE)}",
+                                           f"--max-count={COMMIT_LIMIT + 1}", *LOOP_COMMITS, *format_and_more)]
 
     def history(self) -> History:
         """Return the commits since `since`, once. The newest 1,000 are read, whatever their authors' dates say. An

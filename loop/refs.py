@@ -19,8 +19,8 @@ from loop import common, folders
 from loop.config import Repo
 
 STAGING = "refs/improvement-loop/incoming"
-# The import's git commands read no configuration file, and a lazy fetch is off, whatever the user's environment says
-# (R3-11).
+# The import's git commands read no configuration file, and a git that knows GIT_NO_LAZY_FETCH starts no lazy fetch,
+# whatever the user's environment says (R3-11). The repositories it works in are the loop's own, with no promisor remote.
 IMPORT_ENVIRONMENT = {"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_SYSTEM": "/dev/null", "GIT_NO_LAZY_FETCH": "1"}
 IMPORT_TIMEOUT_VARIABLE = "IMPROVEMENT_LOOP_IMPORT_TIMEOUT"
 DEFAULT_IMPORT_SECONDS = 300

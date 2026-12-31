@@ -58,8 +58,10 @@ HOOK_EVENTS = (
     "p4-post-changelist", "p4-pre-submit", "post-index-change",
 )
 # Run every git command with repo hooks and fsmonitor off, so a repo's configuration can't run a program, and with no
-# bundle URI, so none downloads one, a partial clone's on-demand fetch included (R3-16).
-HARDENING = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "fetch.bundleURI=",
+# bundle URI, so none downloads one, a partial clone's on-demand fetch included (R3-16). The fsmonitor value is empty:
+# git 2.32 to 2.35 read `false` as the name of a program and ran the first `false` on PATH, and an empty value turns the
+# feature off on every git from 2.32 on without running anything.
+HARDENING = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=", "-c", "fetch.bundleURI=",
              *(part for event in HOOK_EVENTS for part in ("-c", f"hook.{event}.enabled=false")))
 # A no-push environment's git configuration: no credential helper or extra header, no signing, and every push URL
 # rewritten to a scheme git can't reach. An empty credential.helper resets the list the global configuration builds.
@@ -117,7 +119,9 @@ LOCATING_VARIABLES = (
     "GIT_REPLACE_REF_BASE",
 )
 # What a read in a transcript's folder or in a configured checkout is allowed (R2-14, R2-21, R3-19): no transport, no
-# lazy fetch, no lock, no prompt; at most 64 MiB of output and, on Linux, 1 GiB of private memory.
+# lazy fetch, no lock, no prompt; at most 64 MiB of output and, on Linux, 1 GiB of private memory. Git before 2.45 knows
+# GIT_NO_LAZY_FETCH only in a release with the fix for CVE-2024-32465, so GIT_ALLOW_PROTOCOL=none is what keeps a lazy
+# fetch from starting a program there.
 BOUNDED_ENVIRONMENT = {
     "GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
 }

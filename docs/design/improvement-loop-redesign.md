@@ -3106,7 +3106,8 @@ dry run, `review`, `review <session>` and `--auto`.
   under `submodule.recurse=true` pushed the submodule's new commit, and `fetch.bundleURI` downloaded a bundle and wrote
   `refs/bundles/*`.
 - **R3-17. No git command of the loop runs a hook.** `common.HARDENING` is `-c core.hooksPath=/dev/null -c
-  core.fsmonitor=false -c fetch.bundleURI=`, then `-c hook.<event>.enabled=false` for each of `common.HOOK_EVENTS`, the
+  core.fsmonitor= -c fetch.bundleURI=` (0.14.6; before it `core.fsmonitor=false`, which git 2.32 to 2.35 ran as a
+  program), then `-c hook.<event>.enabled=false` for each of `common.HOOK_EVENTS`, the
   28 events of git 2.56's githooks(5). Every git command the loop starts passes it, through `common.git_raw`, `git`,
   `git_output`, `git_within` and `refs.update_refs`; only `ship`'s repo tests, `gh`'s own git and the agent's don't.
   Checked on git 2.56.1: `core.hooksPath` doesn't turn off a hook defined in configuration (`hook.<name>.command` with

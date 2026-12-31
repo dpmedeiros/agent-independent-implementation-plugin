@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from loop_sandbox import (  # noqa: E402
-    PLUGIN_ROOT, REAL_GIT, install_stub_git, read_json_lines,
+    PLUGIN_ROOT, REAL_GIT, fsmonitor_settings, install_stub_git, read_json_lines,
 )
 from test_loop_acceptance import (  # noqa: E402
     HOOK_START, IMPROVE, INSTALL, SESSION_CWD, ImproveTestCase, InstallTestCase, directory_entries, prompt_section,
@@ -362,11 +362,14 @@ class HardeningTests(unittest.TestCase):
 
     def test_given_the_hardening_when_read_then_it_turns_off_hooks_fsmonitor_and_bundle_downloads(self):
         events = needed(self, "common", "HOOK_EVENTS")
-        settings = ["core.hooksPath=/dev/null", "core.fsmonitor=false", "fetch.bundleURI=",
+        settings = ["core.hooksPath=/dev/null", "core.fsmonitor=", "fetch.bundleURI=",
                     *(f"hook.{event}.enabled=false" for event in events)]
         words = list(load("common").HARDENING)
         self.assertEqual(words[::2], ["-c"] * len(settings))
         self.assertCountEqual(words[1::2], settings)
+
+    def test_given_a_git_that_reads_fsmonitor_as_a_program_name_when_the_hardening_is_read_then_it_names_none(self):
+        self.assertEqual(fsmonitor_settings(list(load("common").HARDENING)), [""])
 
     def test_given_each_way_the_loop_runs_git_when_called_then_the_hardening_comes_before_the_command(self):
         # Given
@@ -393,8 +396,9 @@ class HardeningTests(unittest.TestCase):
                     # Then
                     argv = read_json_lines(log)[-1]["argv"]
                     given = {argv[index + 1] for index, word in enumerate(argv[:-1]) if word == "-c"}
-                    self.assertLessEqual({"core.hooksPath=/dev/null", "core.fsmonitor=false",
+                    self.assertLessEqual({"core.hooksPath=/dev/null",
                                           *(f"hook.{event}.enabled=false" for event in self.EVENTS)}, given)
+                    self.assertEqual(fsmonitor_settings(argv), [""])
 
 
 class GitCall(NamedTuple):

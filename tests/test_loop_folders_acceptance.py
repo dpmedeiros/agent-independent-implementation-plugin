@@ -26,7 +26,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 
 import folder_fixtures as folders  # noqa: E402
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import PLUGIN_ROOT, REAL_GIT, SUPPORT, install_stub_git, read_json_lines  # noqa: E402
+from loop_sandbox import (  # noqa: E402
+    PLUGIN_ROOT, REAL_GIT, SUPPORT, fsmonitor_settings, install_stub_git, read_json_lines,
+)
 from session_fixtures import set_mtime  # noqa: E402
 from terminal import WaitingCommand, run_on_terminal  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
@@ -647,7 +649,7 @@ class AddTests(FolderTestCase):
         for argv in asked:
             self.assertEqual(argv[argv.index("ls-files") + 1:], ["-z", "-co", "--exclude-standard", "--deduplicate"])
             self.assertIn("core.hooksPath=/dev/null", argv)
-            self.assertIn("core.fsmonitor=false", argv)
+            self.assertEqual(fsmonitor_settings(argv), [""])
         self.assertEqual(self.input_of(S1)["user_repos"], [str(self.repo)])
 
         # And the next run reads it.
