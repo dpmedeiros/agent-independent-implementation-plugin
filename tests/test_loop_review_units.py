@@ -1101,11 +1101,11 @@ class CheckLimitTests(unittest.TestCase):
         for number, call in enumerate(calls):
             with self.subTest(call=number):
                 self.assertEqual({name: call["env"].get(name) for name in ("GIT_ALLOW_PROTOCOL", "GIT_NO_LAZY_FETCH")},
-                                 {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"})
+                                 {"GIT_ALLOW_PROTOCOL": "/" * 4096, "GIT_NO_LAZY_FETCH": "1"})
                 self.assertEqual(set(elsewhere) & set(call["env"]), set())
         self.assertEqual(check and check.status, "ready")
 
-    BOUNDED = {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"}
+    BOUNDED = {"GIT_ALLOW_PROTOCOL": "/" * 4096, "GIT_NO_LAZY_FETCH": "1"}
     UNSET = {"GIT_ALLOW_PROTOCOL": None, "GIT_NO_LAZY_FETCH": None}
 
     def without_the_bounded_variables(self):

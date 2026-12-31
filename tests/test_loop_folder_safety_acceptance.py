@@ -29,7 +29,7 @@ import test_loop_folders_acceptance as folder_tests  # noqa: E402
 from test_loop_folders_acceptance import BASE_FILES, NOTES, NOTES_FIX, READY, UNSAFE  # noqa: E402
 from test_loop_items_acceptance import S1, S2, commit  # noqa: E402
 
-BOUNDED = {"GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1"}
+BOUNDED = {"GIT_ALLOW_PROTOCOL": "/" * 4096, "GIT_NO_LAZY_FETCH": "1"}
 OLD = {"last_seen": "2026-01-01", "updated": "2026-01-01T00:00:00+00:00"}
 AS_ROOT = os.geteuid() == 0
 

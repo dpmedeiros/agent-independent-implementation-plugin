@@ -56,9 +56,11 @@ BWRAP_CHECK_SECONDS = 10
 CLONE_SECONDS = 600
 # The program a clone's fetch runs in the user's checkout. A git without the CVE-2024-32465 fix has that upload-pack
 # fetch a partial clone's missing objects from its promisor remote with the program `remote.<name>.uploadpack` names,
-# and GIT_NO_LAZY_FETCH, which git knows from 2.44, doesn't stop it there. GIT_ALLOW_PROTOCOL=none does: upload-pack
-# opens no transport, so a clone whose objects the checkout lacks fails, as it does on a git with the fix.
-CHECKOUT_UPLOAD_PACK = "GIT_ALLOW_PROTOCOL=none GIT_NO_LAZY_FETCH=1 git-upload-pack"
+# and GIT_NO_LAZY_FETCH, which git knows from 2.44, doesn't stop it there. GIT_ALLOW_PROTOCOL=<common.NO_TRANSPORT>
+# does: upload-pack opens no transport, so a clone whose objects the checkout lacks fails, as it does on a git with the
+# fix. The value is the one of common.BOUNDED_ENVIRONMENT, and is explained there. It is a plain run of slashes, so the
+# shell that runs this command takes it as one word.
+CHECKOUT_UPLOAD_PACK = f"GIT_ALLOW_PROTOCOL={common.NO_TRANSPORT} GIT_NO_LAZY_FETCH=1 git-upload-pack"
 # Credential files under the user's home that the agent's Read tool is denied, as a second barrier behind the
 # sandbox's lack of network access.
 CREDENTIAL_PATHS = (".ssh/**", ".config/gh/**", ".git-credentials", ".netrc", ".config/git/credentials", ".aws/**")

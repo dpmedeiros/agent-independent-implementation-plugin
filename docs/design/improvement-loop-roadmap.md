@@ -13,7 +13,24 @@ unreadable (K10), so a hand-written index can't make the loop read or write outs
 (K10), so `improve apply <id> --undo` refuses before it writes, on every git version. From 0.14.7 that refusal, and
 every other `apply` or `--undo` refusal for a folder that can't be read, also names the backup when the item has one.
 
-**Fixed in 0.14.8.** `common.HARDENING` sets `core.fsmonitor=` and not `core.fsmonitor=false`: git 2.32 to 2.35 read `false` as a program's name and ran a `false` found on `PATH`, which a repository's own file could be when an entry was empty or relative. A review's two clone fetches pass `--upload-pack=GIT_ALLOW_PROTOCOL=none GIT_NO_LAZY_FETCH=1 git-upload-pack`: a git without the fix for CVE-2024-32465 ran a partial-clone checkout's `remote.<name>.uploadpack` program when it fetched a missing object, and `GIT_NO_LAZY_FETCH` alone doesn't stop that before git 2.44.
+**Fixed in 0.14.8.** `common.HARDENING` sets `core.fsmonitor=` and not `core.fsmonitor=false`: git 2.32 to 2.35 read
+`false` as a program's name and ran a `false` found on `PATH`, which a repository's own file could be when an entry was
+empty or relative. A git without the fix for CVE-2024-32465 ran a partial-clone checkout's
+`remote.<name>.uploadpack` program when it fetched a missing object, and `GIT_NO_LAZY_FETCH` alone doesn't stop that
+before git 2.44. `GIT_ALLOW_PROTOCOL=none` didn't stop a repository from running a program either, since `none` is an
+ordinary transport name that `remote.<name>.vcs`, an alias, `help.autocorrect` or a `git-remote-none` file on an empty or
+relative `PATH` entry can stand for. Every bounded read of a checkout (`common.BOUNDED_ENVIRONMENT`) and a review's two
+clone fetches (`--upload-pack=GIT_ALLOW_PROTOCOL=<common.NO_TRANSPORT> GIT_NO_LAZY_FETCH=1 git-upload-pack`) now set
+`GIT_ALLOW_PROTOCOL` to `common.NO_TRANSPORT`, 4096 slashes. Exec fails on a name that long with ENAMETOOLONG before git
+looks for an alias or an autocorrection. A single slash is not enough: it fires through `help.autocorrect`. The value
+relies on the system's path limit (PATH_MAX is 4096 on Linux and 1024 on macOS); macOS is untested. `improve show` diffed
+in the configured checkout without the bounded environment, so a partial clone fetched with its configured upload-pack
+program on any git. It now reads the diff with `common.checkout_git`: a diff that needs a missing object, or that passes
+the limits of a bounded read, prints `the change can't be read: <reason>`.
+
+**Open defect, not fixed in 0.14.8.** `improve ship` runs the filter programs and merge drivers that your own git
+configuration names (`filter.<name>.clean`, `merge.<name>.driver` and the like, selected by `.gitattributes`). When such
+a command is a script inside the repository, an agent's branch can edit it, and ship runs it outside the sandbox.
 
 ## Releases
 

@@ -76,8 +76,9 @@ NO_PUSH_CONFIG = (
 # worker removes it from the agent's environment.
 ALLOW_TEMP_STATE = "IMPROVEMENT_LOOP_ALLOW_TEMP_STATE"
 # Set for every git command the loop runs, and for no other program (R1-58): a replace ref can't swap one commit's
-# content for another's. A missing object is fetched on demand only where BOUNDED_ENVIRONMENT isn't used: `improve
-# ship`'s own commands and its checks (R3-20), in the user's own checkout, a partial clone included.
+# content for another's. A missing object can be fetched on demand only by a command that doesn't use
+# BOUNDED_ENVIRONMENT: `improve ship`'s own commands and its checks (R3-20), which run in the user's own checkout, a
+# partial clone included, and the ref transactions of refs.update_refs, which name commits the checkout already holds.
 GIT_OBJECT_VARIABLES = {"GIT_NO_REPLACE_OBJECTS": "1"}
 # Settings and flags for every diff or log that a check or `show` relies on (R1-51), so neither the user's git
 # settings nor the checkout's files can run a program, hide a change, or change how paths and lines are written: the
@@ -120,10 +121,20 @@ LOCATING_VARIABLES = (
 )
 # What a read in a transcript's folder or in a configured checkout is allowed (R2-14, R2-21, R3-19): no transport, no
 # lazy fetch, no lock, no prompt; at most 64 MiB of output and, on Linux, 1 GiB of private memory. Git before 2.45 knows
-# GIT_NO_LAZY_FETCH only in a release with the fix for CVE-2024-32465, so GIT_ALLOW_PROTOCOL=none is what keeps a lazy
-# fetch from starting a program there.
+# GIT_NO_LAZY_FETCH only in a release with the fix for CVE-2024-32465, so GIT_ALLOW_PROTOCOL is what keeps a lazy fetch
+# from starting a program there.
+#
+# The protocol list names a transport that no repository setting or file can stand for. `none` is not that: it is an
+# ordinary name, so `remote.<name>.vcs`, a URL `none::x`, an alias `remote-none` or a file `git-remote-none` on an empty
+# or relative PATH entry makes git run a program as that transport. NO_TRANSPORT is 4096 slashes: git runs
+# `git-remote-<name>` and, when that fails, looks for an alias or an autocorrection with the same name, but a name this
+# long makes exec fail with ENAMETOOLONG before it looks, and a program file can't have a slash in its name. One slash
+# isn't enough: `help.autocorrect` reads it as a near miss of a short alias. This relies on the operating system's path
+# limit, PATH_MAX, which is 4096 on Linux and 1024 on macOS; no test ran on macOS. A system with a longer limit needs a
+# longer value.
+NO_TRANSPORT = "/" * 4096
 BOUNDED_ENVIRONMENT = {
-    "GIT_ALLOW_PROTOCOL": "none", "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
+    "GIT_ALLOW_PROTOCOL": NO_TRANSPORT, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0",
 }
 MIB = 1024 * 1024
 OUTPUT_LIMIT, MEMORY_LIMIT = 64 * MIB, 1024 * MIB
