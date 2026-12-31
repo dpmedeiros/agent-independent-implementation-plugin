@@ -62,7 +62,25 @@ Follow the portable replay procedure below in fresh sessions after freezing the 
 the difference between clients and restores an inherited model. The [offline tests](../tests/test_engineering_role_setup.py)
 check the command and the files it writes in isolated profiles.
 When changing which model the coordinator gives test writers or reviewers, replay the [handoff models case](../.agents/evals/engineering-roles/handoff-models.yaml) with the portable replay procedure.
-When changing a role's model or effort in `agents/`, or the test writer model in the guidance, run the matching cases in `../.agents/evals/role-comparison/` at the old and new settings and compare pass rates, tokens and turns.
+When changing a role's model or effort in `agents/`, or the test writer model in the guidance, run the matching cases in `../.agents/evals/role-comparison/` at the old and new settings and compare pass rates, tokens and turns. The [role comparison runner](#compare-role-models-and-efforts) does this.
+
+### Compare role models and efforts
+
+The [role comparison runner](../.agents/evals/role-comparison/run.py) repeats the comparison behind the 0.12.0 role models. It needs Linux, `bwrap` and PyYAML (checked with 6.0.5).
+
+```sh
+python3 -B .agents/evals/role-comparison/run.py check
+python3 -B .agents/evals/role-comparison/run.py run --cap "$budget" --state "$state_dir"
+python3 -B .agents/evals/role-comparison/run.py report --state "$state_dir"
+```
+
+- `check` uses the offline [stand-in](../.agents/evals/role-comparison/standin/claude) for `claude` and calls no model. It exercises the harness only and exits nonzero on a problem. Read its records with `report --state "$state_dir/check"`.
+- `run` calls paid models. Get an approved budget first and pass it as `--cap`, which is required. `--phase` limits the run.
+- Each session runs in `bwrap` with the network, the CLI, its plugin copy, its working directory and a temporary config directory. It cannot see the checkout, the state directory, the case files or the rest of your home directory. It does get your CLI credentials file, which code run by a case could read or change. That code can also read the inherited environment and use the network. Use a native `claude` install; the run stops before spending if the CLI cannot start there.
+- `--state` must be outside the repository. It defaults to `~/.local/state/independent-implementation/role-comparison`, under `$XDG_STATE_HOME` when set. A state directory keeps its spend, results and frozen copy of the plugin, and `run` skips trials already passed or failed. Use a new one for a new comparison.
+- The `test-writer` phase needs `USAGE_METER_REPO`, a clone of the repository that the [stand-in case](../.agents/evals/test-author-gaps/stand-in.yaml) names, with its engine types in `.claude-plugin/types/`.
+
+`BASE_COMMIT` and the arms in the script record the compared settings. The arms use full model IDs, while the role files now use aliases. Change the arms before comparing other settings.
 
 ## Evaluate skill authoring and post-mortems
 
