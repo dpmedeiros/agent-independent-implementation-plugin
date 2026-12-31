@@ -56,6 +56,10 @@ class Unreadable(Exception):
     """The folder, or its store, can't be read this time. The text says why."""
 
 
+class Denied(Unreadable):
+    """The operating system refused a read: a permission the user can give back."""
+
+
 class OverLimit(Unreadable):
     """A read of the store passed one of R3-20's limits: time, output or memory."""
 
@@ -107,7 +111,8 @@ def is_writable_path(path: bytes) -> bool:
 
 def unreadable(path: bytes | str, error: OSError) -> Unreadable:
     shown = path if isinstance(path, str) else text_of(path)
-    return Unreadable(f"{shown} can't be read: {error.strerror or error}")
+    return (Denied if isinstance(error, PermissionError) else Unreadable)(
+        f"{shown} can't be read: {error.strerror or error}")
 
 
 def read_file(directory: int, name: bytes, path: bytes) -> File | None | int:
@@ -154,8 +159,9 @@ def open_top(path: str | Path) -> int:
     try:
         return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
     except OSError as error:
-        raise Unreadable(f"{path} isn't a folder" if error.errno in (errno.ENOENT, errno.ENOTDIR)
-                         else f"{path} can't be read: {error.strerror}") from error
+        if error.errno in (errno.ENOENT, errno.ENOTDIR):
+            raise Unreadable(f"{path} isn't a folder") from error
+        raise unreadable(str(path), error) from error
 
 
 class Reader:
@@ -848,7 +854,11 @@ def stand(directory: int, name: bytes, path: bytes, listed: set | None = None):
     try:
         status = os.stat(name, dir_fd=directory, follow_symlinks=False)
     except OSError as error:
-        return None if error.errno == errno.ENOENT else NEITHER
+        if error.errno == errno.ENOENT:
+            return None
+        if isinstance(error, PermissionError):
+            raise unreadable(path, error) from error  # What stands there is unknown, not something else.
+        return NEITHER
     if not stat.S_ISREG(status.st_mode) or is_skipped_name(name):
         return NEITHER
     try:
@@ -864,9 +874,11 @@ def stand(directory: int, name: bytes, path: bytes, listed: set | None = None):
 
 def open_parent(top: int, parts: list, make: bool = False) -> int | None:
     """Return an open directory at the path `parts` below `top`, made as needed when `make` says, or None when a part
-    is missing. Raises Blocked when a part is a link or isn't a folder. The caller closes it."""
+    is missing. Raises Blocked when a part is a link or isn't a folder, and Unreadable when one can't be opened. The
+    caller closes it."""
     current_fd = os.dup(top)
-    for part in parts:
+    for number, part in enumerate(parts):
+        making = False
         try:
             try:
                 following = os.open(part, DIRECTORY_FLAGS, dir_fd=current_fd)
@@ -874,12 +886,16 @@ def open_parent(top: int, parts: list, make: bool = False) -> int | None:
                 if not make:
                     os.close(current_fd)
                     return None
+                making = True
                 os.mkdir(part, 0o777, dir_fd=current_fd)
+                making = False
                 following = os.open(part, DIRECTORY_FLAGS, dir_fd=current_fd)
         except OSError as error:
             os.close(current_fd)
             if error.errno in (errno.ELOOP, errno.ENOTDIR, errno.ENOENT, errno.EEXIST):
                 raise Blocked(b"/".join(parts)) from None
+            if isinstance(error, PermissionError) and not making:
+                raise unreadable(b"/".join(parts[:number + 1]), error) from error
             raise
         os.close(current_fd)
         current_fd = following
