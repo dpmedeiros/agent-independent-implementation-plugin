@@ -834,6 +834,50 @@ class UndoTests(ApplyTestCase):
         self.assertNotAsked(result)
         self.assertState(1, *APPLIED)
 
+    def test_given_a_cleanup_that_deletes_the_backup_while_it_asks_when_answered_yes_then_nothing_is_written(self):
+        """K15: without a backup nothing is restored, since only its copy has a deleted file's permission bits."""
+        # Given an applied fix that deleted a script, whose backup is past its 14 days.
+        self.ready({"notes.md": "Better.\n", "private.sh": None},
+                   {**BASE_FILES, "private.sh": (0o750, "#!/bin/sh\n")})
+        self.assertExit(self.apply(), 0)
+        before = self.contents()
+        moment = (self.backup.stat().st_mtime - 15 * 24 * 3600,) * 2
+        for entry in (*self.backup.rglob("*"), self.backup):
+            os.utime(entry, moment)
+        waiting = self.start_and_wait("apply", "1", "--undo")
+
+        # When a review cleans up before the answer
+        self.clean_review(folder_tests.S1)
+        self.assertFalse(self.backup.exists(), "the review kept the backup")
+        result = waiting.answer("y\n")
+
+        # Then
+        self.assertUnwritten(result, 1, before, NO_BACKUP)
+        self.assertNotIn(RESTORED, result.stdout)
+        self.assertState(1, *APPLIED)
+
+    def test_given_each_kind_of_change_when_undoing_then_the_question_says_what_the_undo_will_do(self):
+        """K14, K15: the design fixes no words for these lines, so only their sense is checked."""
+        # Given
+        self.ready({"edited.md": "Better.\n", "old.md": None, "new.md": "New.\n", "gains.sh": (0o755, "x\n"),
+                    "loses.sh": "x\n"},
+                   {"edited.md": "First.\n", "old.md": "Old.\n", "gains.sh": "x\n", "loses.sh": (0o755, "x\n")})
+        self.assertExit(self.apply(), 0)
+
+        # When
+        result = self.undo(typed="n\n")
+
+        # Then
+        self.assertExit(result, 1)
+        shown = result.stdout.partition("[y/N]")[0]
+        for path, said, never in (("edited.md", r"644", r"delet|remov|new file"),
+                                  ("old.md", r"644", r"delet|remov"), ("new.md", r"delet|remov", r"new file"),
+                                  ("gains.sh", r"755\D+644", r"644\D+755"), ("loses.sh", r"644\D+755", r"755\D+644")):
+            with self.subTest(path=path):
+                (line,) = [line for line in shown.splitlines() if path in line]
+                self.assertRegex(line, said)
+                self.assertNotRegex(line, never)
+
     def test_given_a_dismissed_applied_fix_when_undone_then_it_stays_dismissed(self):
         # Given
         starts, _ = self.ready(SMALL, BASE_FILES)
