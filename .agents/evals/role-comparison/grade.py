@@ -5,6 +5,7 @@ Usage: grade.py CASE_DIRECTORY FINISHED_WORKSPACE
 """
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -23,6 +24,15 @@ failed += [test.id() for test in result.unexpectedSuccesses]
 print("RESULT " + json.dumps({"ran": result.testsRun - len(result.skipped), "failed": failed}))
 """
 TIMEOUT = 60
+INTERPRETER = "/usr/bin/python3"
+
+
+def sandbox_interpreter():
+    """The real path of the interpreter. /usr/bin/python3 may link into /etc/alternatives, which the sandbox lacks."""
+    real = os.path.realpath(INTERPRETER)
+    if not real.startswith("/usr/"):
+        raise RuntimeError(f"{INTERPRETER} resolves to {real}, outside /usr, which is all the sandbox mounts")
+    return real
 
 
 def files_of(root):
@@ -47,11 +57,12 @@ def run_tests(workspace, overlays, pattern="test*.py"):
         for overlay in overlays:
             shutil.copytree(overlay, work, dirs_exist_ok=True, ignore=SKIPPED)
         runner.write_text(RUNNER)
+        interpreter = sandbox_interpreter()
         command = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
                    "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
                    "--symlink", "usr/bin", "/bin", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
                    "--bind", str(work), "/work", "--ro-bind", str(runner), "/runner.py", "--chdir", "/work",
-                   "--setenv", "PATH", "/usr/bin", "/usr/bin/python3", "-B", "-P", "/runner.py", pattern]
+                   "--setenv", "PATH", "/usr/bin", interpreter, "-B", "-P", "/runner.py", pattern]
         try:
             done = subprocess.run(command, capture_output=True, text=True, timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
