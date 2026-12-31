@@ -155,6 +155,21 @@ def now_text() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def today_text() -> str:
+    """Return today's UTC date, which is how `last_seen` and the `expired` entries are dated (K18)."""
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def days_since(stamp: object) -> int | None:
+    """Return how many UTC dates before today a date or time was, or None when it isn't one."""
+    moment = moment_of(stamp)
+    try:
+        then = moment.astimezone(timezone.utc).date() if moment is not None else None
+    except (OverflowError, ValueError):
+        return None
+    return None if then is None else (datetime.now(timezone.utc).date() - then).days
+
+
 def has_unanswered_question(item: dict) -> bool:
     question = item.get("question")
     return isinstance(question, dict) and not question.get("answered")
@@ -342,6 +357,8 @@ def record_outcome(item: dict, state: str | None = None, reason: str | None = No
     if head is not None and isinstance(item.get("change"), dict):
         move_head(item["change"], head)
     if state is not None and item["state"] != "dismissed":
+        if state == "open" and item["state"] != "open":
+            item["last_seen"] = today_text()  # The problem is unfixed again, so the findings window starts over (K18).
         set_state(item, state, reason)
         item["approval"] = None
     finish(item, before)
@@ -606,7 +623,25 @@ def status_document(loaded: Loaded) -> dict:
         "schema": 1, "generation": 0, "paused": common.is_paused(state), "running": running_status(state),
         "items": [status_item(item) for item in all_items(document) if is_listed(item)], "upgrades": [],
         "finished": finished_sessions(state, document), "warnings": warnings_of(state, document, messages),
+        "expired": expired_total(document, loop_config.findings_days(loaded.settings)[0]),
     }
+
+
+def live_expired(document: dict, days: int) -> list[dict]:
+    """Return the entries of `expired` that are still inside the findings window: well formed, and no more than `days`
+    dates before today (K18)."""
+    entries = document.get("expired")
+    live = []
+    for entry in entries if isinstance(entries, list) else []:
+        age = days_since(entry.get("date")) if isinstance(entry, dict) else None
+        if age is not None and age <= days and is_integer(entry.get("count")) and entry["count"] > 0:
+            live.append(entry)
+    return live
+
+
+def expired_total(document: dict, days: int) -> int:
+    """Return how many findings expired inside the window: only entries still inside it count."""
+    return sum(entry["count"] for entry in live_expired(document, days))
 
 
 def warnings_of(state: Path, document: dict, messages: list[str]) -> dict:

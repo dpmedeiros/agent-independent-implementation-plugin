@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 
-from loop import common, selection, state as loop_state, timer
+from loop import common, config as loop_config, selection, state as loop_state, timer
 
 INDENT = "    "
 DRY_RUN_HEADER = "Dry run: nothing is reviewed. Run improve review to review these now."
@@ -141,10 +141,20 @@ def unreadable_line(keys: list[str]) -> list[str]:
     return [f"can't read {clean(', '.join(keys))}; their items are shown as last seen"]
 
 
+def expired_line(count: object, days: int) -> list[str]:
+    """Return the line that says how many findings the window removed (K18), or none when no entry is inside it."""
+    if not loop_state.is_integer(count) or count < 1:
+        return []
+    what, them = ("finding", "it") if count == 1 else ("findings", "them")
+    return [f"{count} {what} expired in the last {days} days: no review saw {them} again, and nobody dismissed or "
+            f"fixed {them}"]
+
+
 def listing(loaded: loop_state.Loaded, status: dict) -> str:
     """Return the text of a bare `improve`: the items, what runs, and the warnings."""
     items = [item for item in loop_state.all_items(loaded.document) if loop_state.is_listed(item)]
-    lines = table([item_columns(item) for item in items]) if items else ["No items."]
+    lines = expired_line(status.get("expired"), loop_config.findings_days(loaded.settings)[0])
+    lines += table([item_columns(item) for item in items]) if items else ["No items."]
     lines += running_line(status["running"])
     lines += warning_lines(loaded.state, status["warnings"])
     lines += unreadable_line(loaded.unreadable)

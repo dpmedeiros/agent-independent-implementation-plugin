@@ -1,11 +1,13 @@
 """The reading and dismissing commands: `improve`, `improve show`, `improve dismiss` and `improve review --dry-run`,
-and the commands that list, add and remove repos (`improve repos`, `improve repos add` and `improve repos remove`).
+the commands that list, add and remove repos (`improve repos`, `improve repos add` and `improve repos remove`) and the
+command that deletes items for good (`improve clear`).
 
 Each one loads state through `loop.reconcile` or `loop.state`, which take the state lock only for local work. The
 commands raise the loading errors (a newer schema, a file that doesn't parse, a value the config can't keep) for
 `improve.main` to turn into an exit code.
 """
 
+from collections import Counter
 from datetime import datetime, timezone
 import json
 import os
@@ -15,14 +17,17 @@ import time
 from typing import NamedTuple
 
 from loop import (
-    checks, common, config as loop_config, install, listing, reconcile, refs, runner, selection, state as loop_state,
-    timer,
+    checks, cleanup, common, config as loop_config, install, listing, reconcile, refs, runner, selection,
+    state as loop_state, timer,
 )
 
 NO_ITEM = "improve: no item {number}"
 EXIT_USAGE = 2
 EXIT_LOCK_HELD = 3
 REPOS_NO_TERMINAL = "repos add and repos remove ask you to confirm; run them in a terminal"
+CLEAR_NO_TERMINAL = "clearing asks you to confirm; run it in a terminal"
+CLEAR_PUBLISHED_UNREADABLE = "published.json can't be read; nothing was cleared"
+CLEAR_CHANGED = "the items changed; nothing was cleared"
 PAUSED_TEXT = "Paused: automatic reviews stop on this computer until improve resume. A review that is running finishes."
 RESUMED_TEXT = "Resumed: the next timer run reviews again."
 RESUMED_WITHOUT_TIMER = "Resumed. No timer is installed: run improve timer on, or review by hand with improve review."
@@ -406,3 +411,102 @@ def remove_repo(state: Path, text: str) -> int:
         return delete_repo_data(state, again)
     finally:
         common.release_worker_lock(lock)
+
+
+# clear (K44)
+
+KIND_TEXTS = {"open": ("open finding", "open findings"), "dismissed": ("dismissed item", "dismissed items"),
+              "done": ("done item", "done items"), "fix": ("prepared fix", "prepared fixes")}
+
+
+def clearing_kind(item: dict) -> str:
+    """Return what clearing an item deletes, for the question: a prepared fix (a change that isn't `done` or dismissed,
+    which cost a model run), a dismissed item, a `done` item or an open finding."""
+    if item.get("state") in ("done", "dismissed"):
+        return item["state"]
+    return "fix" if item.get("change") else "open"
+
+
+def clearing_lines(items: list[dict], everything: bool) -> list[str]:
+    """Return what the question is about: for one item its number and kind, and for all of them the count of each kind,
+    then each prepared fix that would be lost, as `#<id> in <repo>`."""
+    kinds = Counter(clearing_kind(item) for item in items)
+    fixes = [f"#{item['id']} in {item['repo']}" for item in items if clearing_kind(item) == "fix"]
+    if not everything:
+        if fixes:
+            return [f"{fixes[0]}: a prepared fix, which cost a model run."]
+        return [f"#{items[0]['id']}: {KIND_TEXTS[next(iter(kinds))][0]}."]
+    lines = ["Everything below is deleted, and nothing about it is kept:"]
+    lines += [f"  {counted(kinds[kind], *KIND_TEXTS[kind])}" for kind in KIND_TEXTS if kinds[kind]]
+    return lines + (["Each prepared fix cost a model run:", *(f"  {fix}" for fix in fixes)] if fixes else [])
+
+
+def say_lines(lines: list[str], stream=None) -> None:
+    for line in lines:
+        print(loop_state.sanitize(line), file=stream or sys.stdout)
+
+
+def clear_items(state: Path, number: int | None) -> int:
+    """`improve clear <id>` (`number`) and `improve clear --all` (None): delete items and their quarantine refs with no
+    record kept (K44), after the user says `y`. Return 0 when done or when `--all` has nothing it may clear, 1 when the
+    user said no, the items changed while it asked, published.json can't be read or git refused a ref, 2 for a refusal
+    and 3 while a run holds the lock. Once the user says yes, everything is worked out again under both locks, and only
+    the items the question named, each exactly as it was, are deleted."""
+    if not at_terminal(CLEAR_NO_TERMINAL):
+        return EXIT_USAGE
+    settings = loop_config.with_defaults(require_configured(state))
+    document = loop_state.read_document(state) or loop_state.new_document()
+    loop_state.drop_old_details(document)
+    entries = common.published_state(state)
+    if entries is None:
+        print(CLEAR_PUBLISHED_UNREADABLE, file=sys.stderr)
+        return 1
+    if number is not None and loop_state.item_numbered(document, number) is None:
+        print(NO_ITEM.format(number=number), file=sys.stderr)
+        return EXIT_USAGE
+    plan = cleanup.plan_clear(document, settings, entries, number)
+    if number is not None and number in plan.kept:
+        print(loop_state.sanitize(f"improve: #{number} can't be cleared now: {plan.kept[number]}"), file=sys.stderr)
+        return EXIT_USAGE
+    say_lines([f"#{each} can't be cleared now: {why}; it stays" for each, why in plan.kept.items()])
+    if not plan.items:
+        print("Nothing to clear.")
+        return 0
+    say_lines(clearing_lines(plan.items, number is None))
+    if not confirmed(f"Clear {counted(len(plan.items), 'item', 'items')}? Nothing about "
+                     f"{'it' if len(plan.items) == 1 else 'them'} is kept."):
+        print("Cancelled; nothing was changed.")
+        return 1
+    lock = common.acquire_worker_lock_after_cleanup(state, "cleanup", "user")
+    if lock is None:
+        print(listing.held_text(state), file=sys.stderr)
+        return EXIT_LOCK_HELD
+    try:
+        return clear_under_lock(state, number, plan)
+    finally:
+        common.release_worker_lock(lock)
+
+
+def clear_under_lock(state: Path, number: int | None, asked: cleanup.ClearPlan) -> int:
+    """Delete the items the question named, holding the run lock, in one hold of the state lock. An item the question
+    didn't name stays, whenever it was made. Nothing is logged but how many items went; the log is written after the
+    state, so it can't stop it."""
+    with loop_state.transaction(state) as loaded:
+        entries = common.published_state(state)
+        if entries is None:
+            print(CLEAR_PUBLISHED_UNREADABLE, file=sys.stderr)
+            return 1
+        planned = cleanup.plan_clear(loaded.document, loaded.settings, entries, number)
+        now = {item["id"]: item for item in planned.items}
+        if any(item["id"] not in now or loop_state.snapshot(now[item["id"]]) != loop_state.snapshot(item)
+               for item in asked.items):
+            print(CLEAR_CHANGED, file=sys.stderr)
+            return 1
+        cleared, refused = cleanup.clear_items(loaded, [now[item["id"]] for item in asked.items])
+        if number is None and cleared:
+            loaded.document["expired"] = []
+    if cleared:
+        common.log_line(state, f"cleared {counted(cleared, 'item', 'items')}")
+        print(f"cleared {counted(cleared, 'item', 'items')}")
+    say_lines([f"#{each} wasn't cleared: git refused to delete its branch" for each in refused], sys.stderr)
+    return 1 if refused else 0
