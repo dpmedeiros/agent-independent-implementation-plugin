@@ -470,6 +470,8 @@ def clear_items(state: Path, number: int | None) -> int:
         return EXIT_USAGE
     say_lines([f"#{each} can't be cleared now: {why}; it stays" for each, why in plan.kept.items()])
     if not plan.items:
+        if number is None and loop_state.expired_total(document, loop_config.findings_days(settings)[0]):
+            return clear_expired_count(state)
         print("Nothing to clear.")
         return 0
     say_lines(clearing_lines(plan.items, number is None))
@@ -487,6 +489,25 @@ def clear_items(state: Path, number: int | None) -> int:
         common.release_worker_lock(lock)
 
 
+def clear_expired_count(state: Path) -> int:
+    """Empty the count of expired findings when `clear --all` has no item to clear, without a question: the count is no
+    item, and nothing else changes. Return 3 while a run holds the lock and 1 when published.json can't be read."""
+    lock = common.acquire_worker_lock_after_cleanup(state, "cleanup", "user")
+    if lock is None:
+        print(listing.held_text(state), file=sys.stderr)
+        return EXIT_LOCK_HELD
+    try:
+        with loop_state.transaction(state) as loaded:
+            if common.published_state(state) is None:
+                print(CLEAR_PUBLISHED_UNREADABLE, file=sys.stderr)
+                return 1
+            loaded.document["expired"] = []
+    finally:
+        common.release_worker_lock(lock)
+    print("Cleared only the count of expired findings; no item was cleared.")
+    return 0
+
+
 def clear_under_lock(state: Path, number: int | None, asked: cleanup.ClearPlan) -> int:
     """Delete the items the question named, holding the run lock, in one hold of the state lock. An item the question
     didn't name stays, whenever it was made. Nothing is logged but how many items went; the log is written after the
@@ -502,8 +523,9 @@ def clear_under_lock(state: Path, number: int | None, asked: cleanup.ClearPlan) 
                for item in asked.items):
             print(CLEAR_CHANGED, file=sys.stderr)
             return 1
-        cleared, refused = cleanup.clear_items(loaded, [now[item["id"]] for item in asked.items])
-        if number is None and cleared:
+        cleared, refused = cleanup.clear_items(loaded.document, [now[item["id"]] for item in asked.items],
+                                               planned.checkouts)
+        if number is None:
             loaded.document["expired"] = []
     if cleared:
         common.log_line(state, f"cleared {counted(cleared, 'item', 'items')}")

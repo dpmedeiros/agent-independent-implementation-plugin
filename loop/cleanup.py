@@ -248,10 +248,12 @@ def clean_records(state: Path) -> None:
 
 
 class ClearPlan(NamedTuple):
-    """What `improve clear` may delete, in id order, and why it can't clear each other item now."""
+    """What `improve clear` may delete, in id order, why it can't clear each other item now, and the checkouts the plan
+    read. The deletion reuses them, so git isn't asked to list a repo's refs again."""
 
     items: list[dict]
     kept: dict[int, str]
+    checkouts: Checkouts
 
 
 def clear_blocker(item: dict, checkouts: Checkouts, entries: dict) -> str | None:
@@ -277,14 +279,15 @@ def plan_clear(document: dict, settings: dict, entries: dict, number: int | None
             kept[item["id"]] = why
         else:
             items.append(item)
-    return ClearPlan(items, kept)
+    return ClearPlan(items, kept, checkouts)
 
 
-def clear_items(loaded: loop_state.Loaded, items: list[dict]) -> tuple[int, list[int]]:
-    """Delete these items of the loaded document, each after its ref, and return how many went and the ids of those that
-    stayed because git refused to delete their ref. One that stays doesn't stop the others."""
-    checkouts, refused = Checkouts(loaded.settings), []
+def clear_items(document: dict, items: list[dict], checkouts: Checkouts) -> tuple[int, list[int]]:
+    """Delete these items of the document, each after its ref, and return how many went and the ids of those that
+    stayed because git refused to delete their ref. One that stays doesn't stop the others. The checkouts are those the
+    plan of these items read, so each item's repo has been read."""
+    refused = []
     for item in items:
-        if not delete_item(loaded.document, item, checkouts):
+        if not delete_item(document, item, checkouts):
             refused.append(item["id"])
     return len(items) - len(refused), refused
