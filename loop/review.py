@@ -299,28 +299,33 @@ def checked_files(state: Path, finding: Finding, repos: list[Repo], repo: Repo |
     return kept
 
 
-def checked_suggestion(entry: object, names: set[str], terms: list[str], repos: list[Repo]) -> dict | None:
+def checked_suggestion(entry: object, names: set[str], terms: list[str], repos: list[Repo],
+                       setup: bool = False) -> dict | None:
     """Return one suggestion as an item keeps it (K34), or None. Its `source` is written as a file in K43's forms and
-    outside every configured repo, since a file in one belongs to that repo's own finding. Its `change` is cut to 1,000
-    characters as `show` prints it, and a `needed` other than `yes` and `no` reads as `likely`, so a bad value only adds
-    a warning. An entry with no `change` has it as None: the item it joins keeps its entry's text for that source, or
-    drops the entry (`suggestions.settle`), which only the item can tell."""
+    outside every configured repo, since a file in one belongs to that repo's own finding. A review's finding (`setup`)
+    also keeps a source in a repo's project setup (J3), which `suggestions.setup_holder_of` tells. Its `change` is cut
+    to 1,000 characters as `show` prints it, and a `needed` other than `yes` and `no` reads as `likely`, so a bad value
+    only adds a warning. An entry with no `change` has it as None: the item it joins keeps its entry's text for that
+    source, or drops the entry (`suggestions.settle`), which only the item can tell."""
     if not isinstance(entry, dict):
         return None
     source, change = entry.get("source"), shown_field(entry.get("change"), suggestions.CHANGE_CHARACTERS)
-    if not is_valid_file(source, names, terms) or suggestions.holder_of(source, repos):
+    if not is_valid_file(source, names, terms):
+        return None
+    if suggestions.holder_of(source, repos) and not (setup and suggestions.setup_holder_of(source, repos)):
         return None
     needed = entry.get("needed")
     return {"source": source, "change": change, "needed": needed if needed in ("yes", "no") else "likely"}
 
 
-def checked_suggestions(state: Path, listed: list, repos: list[Repo]) -> suggestions.Listed:
+def checked_suggestions(state: Path, listed: list, repos: list[Repo], setup: bool = False) -> suggestions.Listed:
     """Return the suggestions a finding or a fix note keeps (K34): the valid ones, a source once, cut to five. The log
-    counts the ones it dropped, without the text. The item that takes the list cuts it again (`suggestions.settle`)."""
+    counts the ones it dropped, without the text. The item that takes the list cuts it again (`suggestions.settle`).
+    Only a review's finding passes `setup`: a fix note's entry for project setup is dropped (J3)."""
     names = set().union(*(each.names for each in repos))
     terms, entries = common.private_terms(), []
     for entry in listed:
-        checked = checked_suggestion(entry, names, terms, repos)
+        checked = checked_suggestion(entry, names, terms, repos, setup)
         if checked is not None and checked["source"] not in (each["source"] for each in entries):
             entries.append(checked)
     kept = suggestions.cut(entries)
@@ -341,7 +346,7 @@ def diagnosis_of(state: Path, finding: Finding, repos: list[Repo], session: str,
     repo = repo_for(finding.target, repos)
     brief = checked_brief(state, finding.brief, repo, session, bases.get(repo.key) if repo else None)
     return Diagnosis(brief, checked_files(state, finding, repos, repo), checked_suggestions(state, finding.suggestions,
-                                                                                            repos))
+                                                                                            repos, setup=True))
 
 
 def merged_files(known: object, named: list[str], source: str | None, repo: Repo | None) -> list[str]:

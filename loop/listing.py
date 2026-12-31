@@ -284,6 +284,21 @@ def brief_lines(item: dict, detail: bool) -> list[str]:
     return [*plan, *([BRIEF_HEADING, *shown] if shown else [])]
 
 
+def suggestion_heading(item: dict, entry: dict, repos: list) -> str:
+    """Return the line that names one suggestion and says where its source lies: in a repo's Claude Code setup, which
+    the loop never changes (J3); in a repo or folder the user added since; or outside every one."""
+    name, source = suggestions.name_of(item, entry), clean(entry["source"])
+    setup, home = suggestions.setup_holder_of(entry["source"], repos), suggestions.holder_of(entry["source"], repos)
+    if setup:
+        return (f"{name} strongly suggested by a review (untrusted), in the Claude Code setup of {clean(setup.key)}, "
+                f"which the loop doesn't change: {source}")
+    if home:
+        return (f"{name} suggested by a review (untrusted) in {clean(home.key)}, which you have since added; a review "
+                "that sees the problem again records it there")
+    return (f"{name} strongly suggested by a review (untrusted), outside the repos you added, so the loop won't make "
+            f"it: {source}")
+
+
 def suggestion_lines(item: dict, repos: list) -> list[str]:
     """Return the item's suggestions (K34): each with its number, `strongly suggested by a review (untrusted)` and its
     source, or, once its file lies in a repo or folder the user added, where it is now; then its change, and the warning
@@ -291,11 +306,7 @@ def suggestion_lines(item: dict, repos: list) -> list[str]:
     needs."""
     lines = []
     for entry in suggestions.entries_of(item):
-        name, home = suggestions.name_of(item, entry), suggestions.holder_of(entry["source"], repos)
-        lines.append(f"{name} suggested by a review (untrusted) in {clean(home.key)}, which you have since added; a "
-                     "review that sees the problem again records it there" if home else
-                     f"{name} strongly suggested by a review (untrusted), outside the repos you added, so the loop "
-                     f"won't make it: {clean(entry['source'])}")
+        lines.append(suggestion_heading(item, entry, repos))
         lines.append(indented(str(entry.get("change") or "")))
         warning = suggestions.WARNINGS.get(suggestions.needed_of(entry))
         lines += [f"{INDENT}{warning}"] if warning else []

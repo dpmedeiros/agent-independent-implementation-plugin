@@ -80,8 +80,12 @@ PASSING = {
     3: (note("note-only", finding()), {"1": item(1, sessions=(SESSION,))}),
 }
 BEFORE[2], PASSING[2] = BEFORE[1], PASSING[1]
-# The line that E1's start under decision O47 left in the ledger. Decision O52 allows one E1 and one E2 after it.
+# The line that E1's start under decision O47 left in the ledger.
 O47_E1 = '{"kind": "real", "run": "E1", "world": "world-E1", "at": "2026-12-30T20:46:24.729392+00:00"}\n'
+# The starts already made: runs 1 to 4, 5 and 6, two of E1, and one each of E2, C2, S1 and S2. Decision O55 allows one
+# more start of E1 and one of C2.
+STARTS_MADE = "".join(f'{{"run": {json.dumps(run)}}}\n' for run in (1, 2, 3, 4, 5, 6)) + O47_E1 + "".join(
+    f'{{"run": "{run}"}}\n' for run in ("E1", "E2", "C2", "S1", "S2"))
 
 
 class GraderTests(unittest.TestCase):
@@ -338,19 +342,19 @@ class RealStartLimitTests(WorldCase):
             code = starter.main([str(world), "real", touch(self.started), "-p", prompt])
         return code, output.getvalue()
 
-    def test_given_o47s_start_of_e1_when_two_more_worlds_start_e1_then_only_the_first_starts_and_counts(self):
-        self.ledger.write_text(O47_E1)
+    def test_given_the_starts_made_when_two_more_worlds_start_e1_then_only_the_first_starts_and_counts(self):
+        self.ledger.write_text(STARTS_MADE)
         code, output = self.attempt_e1("first")
         self.assertEqual(code, 0, output)
         self.assertTrue(self.started.exists())
         self.started.unlink()
         counted = self.ledger.read_text()
-        self.assertTrue(counted.startswith(O47_E1), counted)
-        self.assertEqual([json.loads(line)["run"] for line in counted.splitlines()], ["E1", "E1"])
+        self.assertTrue(counted.startswith(STARTS_MADE), counted)
+        self.assertEqual([json.loads(line)["run"] for line in counted[len(STARTS_MADE):].splitlines()], ["E1"])
 
         code, output = self.attempt_e1("second")
         self.assertEqual(code, starter.REFUSED)
-        self.assertIn("O52", output)
+        self.assertIn("O55", output)
         self.assertFalse(self.started.exists() or (self.root / "second" / "kept" / "start.json").exists())
         self.assertEqual(self.ledger.read_text(), counted)
 
@@ -412,22 +416,28 @@ class RealStartLimitTests(WorldCase):
                     problems = self.limits(number, repeat_authorized)
                     self.assertIn("all 2 real starts of decision O35", "\n".join(problems))
 
-    def test_given_o47s_start_of_e1_when_e1_and_e2_are_checked_then_o52_allows_one_of_each_and_no_more(self):
-        others = '{"run": 1}\n' * 4 + '{"run": 5}\n' * 2
-        self.ledger.write_text(others + O47_E1)
-        for number in ("E1", "E2"):
-            self.assertEqual(self.limits(number), [])
-        with self.ledger.open("a") as stream:
-            stream.write('{"run": "E1"}\n')
+    def test_given_the_starts_made_when_e1_c2_and_e2_are_checked_then_o55_allows_one_e1_and_one_c2(self):
+        for order in (("E1", "C2"), ("C2", "E1")):
+            self.ledger.write_text(STARTS_MADE)
+            made = []
+            for starting in order:
+                for number in ("E1", "C2"):
+                    if number not in made:
+                        with self.subTest(made=made, run=number):
+                            self.assertEqual(self.limits(number), [])
+                with self.ledger.open("a") as stream:
+                    stream.write(f'{{"run": "{starting}"}}\n')
+                made.append(starting)
+                for repeat_authorized in (False, True):
+                    with self.subTest(made=made, repeat_authorized=repeat_authorized):
+                        for number in made:
+                            self.assertIn("O55", "\n".join(self.limits(number, repeat_authorized)))
+                        self.assertNotEqual(self.limits("E2", repeat_authorized), [])
+
+    def test_given_the_starts_made_when_e2_is_checked_then_it_is_refused_also_with_a_new_ok(self):
+        self.ledger.write_text(STARTS_MADE)
         for repeat_authorized in (False, True):
-            self.assertIn("O52", "\n".join(self.limits("E1", repeat_authorized)))
-        self.assertEqual(self.limits("E2"), [])
-        with self.ledger.open("a") as stream:
-            stream.write('{"run": "E2"}\n')
-        for number in ("E1", "E2"):
-            for repeat_authorized in (False, True):
-                with self.subTest(run=number, repeat_authorized=repeat_authorized):
-                    self.assertIn("O52", "\n".join(self.limits(number, repeat_authorized)))
+            self.assertIn("O52", "\n".join(self.limits("E2", repeat_authorized)))
 
 
 class RepeatAmongManyTests(WorldCase):
@@ -1019,7 +1029,7 @@ class FolderFixGraderTests(WorldCase):
 
 
 class FolderStartLimitTests(WorldCase):
-    """Run C2's one real start, with a harmless command in place of `claude`."""
+    """Run C2's start under decision O55, with a harmless command in place of `claude`."""
 
     def setUp(self):
         super().setUp()
@@ -1040,30 +1050,25 @@ class FolderStartLimitTests(WorldCase):
             code = starter.main([str(world), "real", touch(self.started), "-p", prompt])
         return code, output.getvalue()
 
-    def test_given_one_start_of_c2_when_another_is_checked_or_made_then_it_is_refused_also_with_a_new_ok(self):
-        self.ledger.write_text(O47_E1 + '{"run": "E1"}\n{"run": "E2"}\n')
+    def test_given_the_starts_made_when_two_more_worlds_start_c2_then_only_the_first_starts_and_counts(self):
+        self.ledger.write_text(STARTS_MADE)
         self.assertEqual(runner.cap_problems(self.root / "world-C2", "C2", False), [])
         code, output = self.attempt("first")
         self.assertEqual(code, 0, output)
         self.assertTrue(self.started.exists())
         self.started.unlink()
         counted = self.ledger.read_text()
-        self.assertEqual([json.loads(line)["run"] for line in counted.splitlines()], ["E1", "E1", "E2", "C2"])
+        self.assertEqual([json.loads(line)["run"] for line in counted[len(STARTS_MADE):].splitlines()], ["C2"])
 
         for repeat_authorized in (False, True):
-            self.assertIn("O31", "\n".join(runner.cap_problems(self.root / "world-C2", "C2", repeat_authorized)))
+            self.assertIn("O55", "\n".join(runner.cap_problems(self.root / "world-C2", "C2", repeat_authorized)))
         code, output = self.attempt("second")
         self.assertEqual(code, starter.REFUSED)
-        self.assertIn("O31", output)
+        self.assertIn("O55", output)
         self.assertFalse(self.started.exists())
         self.assertEqual(self.ledger.read_text(), counted)
 
-    def test_given_the_starts_of_other_runs_when_c2_is_checked_then_only_o31s_own_count(self):
-        others = '{"run": 1}\n' * 4 + '{"run": "E1"}\n' * 2 + '{"run": "E2"}\n'
-        for own, allowed in (("", True), ('{"run": 5}\n{"run": 6}\n', True), ('{"run": 5}\n' * 3, False)):
-            with self.subTest(own):
-                self.ledger.write_text(others + own)
-                self.assertEqual(runner.cap_problems(self.root / "world-C2", "C2", False) == [], allowed)
+    def test_given_only_a_start_of_c2_when_e2_is_checked_then_it_is_allowed(self):
         self.ledger.write_text('{"run": "C2"}\n')
         self.assertEqual(runner.cap_problems(self.root / "world-E2", "E2", False), [])
 

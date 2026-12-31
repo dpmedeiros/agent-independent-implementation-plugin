@@ -216,3 +216,24 @@ def holder_of(source: str, repos: list[Repo]) -> Repo | None:
         if any(place == root or root in place.parents for root in roots):
             return repo
     return None
+
+
+SETUP_FILES = (".claude/settings.json", ".claude/settings.local.json")
+SETUP_HOOKS = ".claude/hooks/"
+
+
+def setup_holder_of(source: str, repos: list[Repo]) -> Repo | None:
+    """Return the configured repo whose project setup a source names (J3), or None. The source is written as
+    `<name>:<path>`, and `<path>` is, byte for byte, `.claude/settings.json`, `.claude/settings.local.json` or a path
+    under `.claude/hooks/` with no empty, `.` or `..` part. A path outside the repo's top, or in another letter case,
+    isn't project setup."""
+    name, colon, path = source.partition(":")
+    repo = next((repo for repo in repos if name in repo.names), None) if colon and name != "plugin" else None
+    if repo is None:
+        return None
+    if path in SETUP_FILES:
+        return repo
+    inside = path.removeprefix(SETUP_HOOKS) if path.startswith(SETUP_HOOKS) else None
+    if inside is None or any(part in ("", ".", "..") for part in inside.split("/")):
+        return None
+    return repo
