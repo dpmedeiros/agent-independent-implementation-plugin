@@ -1106,9 +1106,8 @@ sentences and items 9 and 10: part E adds item 9, and part C adds the folder sen
    > blocks an ordinary repo's fix that holds private text, and the user applies it by hand.
 3. Section 3, the conditions on CI and on the authoring rules:
    > - The change needs no CI or git configuration file: none that `CI_PATHS` in `loop/privacy.py` under `plugin_root`
-   > names, no `.lfsconfig` and no
-   > `.gitattributes`, and in a repo that `folders` marks true, no `.gitignore`. Otherwise record `note-only` and end `cause` with `; not changed:
-   > CI or git configuration is changed by hand`.
+   > names, no `.lfsconfig` and no `.gitattributes`, and, in a repo in `folders`, no `.gitignore`. Otherwise record
+   > `note-only` and end `cause` with `; not changed: CI or git configuration is changed by hand`.
    > - When the change edits instruction text (skills, guides, agent definitions, `CLAUDE.md` or `AGENTS.md`), the
    > change subagent in step 4 can follow the authoring rules: the `independent-implementation:skill-authoring` skill is
    > available to you, or a clone in `repos` holds `guides/independent-implementation/SKILL_AUTHORING.md`. If neither
