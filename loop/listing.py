@@ -10,13 +10,13 @@ from datetime import datetime, timezone
 import os
 from pathlib import Path
 
-from loop import common, config as loop_config, selection, state as loop_state, timer
+from loop import common, config as loop_config, folders, selection, state as loop_state, timer
 
 INDENT = "    "
 DRY_RUN_HEADER = "Dry run: nothing is reviewed. Run improve review to review these now."
 NOT_READ_REASON = "a run reads the 1,000 most recently active within 10 minutes."
 NO_BRIEF = "brief: none; a review that sees the problem again writes one"
-NO_PLANNED_CHANGE = "no planned change in your repos"
+NO_PLANNED_CHANGE = "no planned change in your repos; only the changes it strongly suggests can fix it"
 BRIEF_HEADING = "brief, written by a review, untrusted:"
 HOLDERS = {"fix": "fix run"}
 NOTHING_LISTED = "No sessions were active in the last seven days."
@@ -301,8 +301,13 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
         return [loop_state.sanitize(f"the change can't be read: {problem}")]
     if base is None:
         return [f"the change can't be read: {common.NO_DEFAULT_BRANCH}"]
-    result = common.git(repo_path, *common.inspection_arguments("diff", "--no-color", "--text",
-                                                                f"{base}...{change['head']}"))
+    revisions = f"{base}...{change['head']}"
+    if common.is_store(repo_path):  # A folder's fix is read from its own base, never a merge base (K11).
+        root = folders.root_commit(repo_path, change["head"])
+        if root is None:
+            return ["the change can't be read: it has no single first commit"]
+        revisions = f"{root}..{change['head']}"
+    result = common.git(repo_path, *common.inspection_arguments("diff", "--no-color", "--text", revisions))
     if result.returncode != 0:
         problem = common.failure_text(result.stderr) or "git diff failed"
         return [loop_state.sanitize(f"the change can't be read: {problem}")]
@@ -319,7 +324,8 @@ def show(item: dict, repo_path: Path | None, detail: bool = False) -> str:
 
 
 def repo_path_of(item: dict, repos: list) -> Path | None:
-    return next((repo.path for repo in repos if repo.key == item.get("repo")), None)
+    """Return where git reads the item's repo: its checkout, or for a folder its store."""
+    return next((repo.home for repo in repos if repo.key == item.get("repo")), None)
 
 
 # improve review --dry-run

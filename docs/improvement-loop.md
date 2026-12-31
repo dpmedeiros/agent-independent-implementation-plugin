@@ -7,7 +7,7 @@ The loop is off until you install it. It works with Claude Code only, on macOS, 
 ## Contents
 
 - **Get started:** [Quick start](#quick-start), [From a session to a shipped fix](#from-a-session-to-a-shipped-fix), [Requirements](#requirements), [platforms](#platforms), [limits today](#limits-today) and [Install](#install)
-- **Day to day:** [The `improve` command](#the-improve-command): [list](#improve), [items and their states](#items-and-their-states), [show](#improve-show-id), [fix](#improve-fix-id), [what a review records](#what-a-review-records-the-brief-files-and-the-issues-file), [dismiss](#improve-dismiss-id-reason), [clear](#improve-clear-id-and-improve-clear---all), [what the loop deletes](#what-the-loop-deletes), [repos](#improve-repos), [review](#improve-review), [review --dry-run](#improve-review---dry-run), [pause and resume](#improve-pause-and-improve-resume), [the timer](#improve-timer-on-and-improve-timer-off), [--json](#improve---json), [help](#improve---help), [ship](#improve-ship) and [reviewing a branch first](#review-a-branch-before-you-ship-it); [findings without a prepared fix](#findings-without-a-prepared-fix); [what you can change](#what-you-can-turn-on-off-or-change) and [environment variables](#environment-variables)
+- **Day to day:** [The `improve` command](#the-improve-command): [list](#improve), [items and their states](#items-and-their-states), [show](#improve-show-id), [fix](#improve-fix-id), [what a review records](#what-a-review-records-the-brief-files-and-the-issues-file), [dismiss](#improve-dismiss-id-reason), [clear](#improve-clear-id-and-improve-clear---all), [what the loop deletes](#what-the-loop-deletes), [repos](#improve-repos), [folders without git](#folders-without-git), [apply](#improve-apply-id), [review](#improve-review), [review --dry-run](#improve-review---dry-run), [pause and resume](#improve-pause-and-improve-resume), [the timer](#improve-timer-on-and-improve-timer-off), [--json](#improve---json), [help](#improve---help), [ship](#improve-ship) and [reviewing a branch first](#review-a-branch-before-you-ship-it); [findings without a prepared fix](#findings-without-a-prepared-fix); [what you can change](#what-you-can-turn-on-off-or-change) and [environment variables](#environment-variables)
 - **What it does:** [When reviews start](#when-reviews-start), [token use and the time limit](#token-use-and-the-time-limit), [what a review may read, write and never do](#what-a-review-may-read-write-and-never-do), [where the loop keeps things](#where-the-loop-keeps-things) and [hidden refs](#hidden-refs-that-hold-prepared-fixes)
 - **Safety and trouble:** [Security limits and known risks](#security-limits-and-known-risks), [Troubleshooting](#troubleshooting), [Upgrade from 0.4.1](#upgrade-from-041), [Roll back](#roll-back) and [Uninstall](#uninstall)
 
@@ -533,6 +533,33 @@ The command exits 1 and keeps the path configured when `published.json` doesn't 
 If you take a repo out of `repos` in `config.toml` by hand instead, its items stay on the list, and nothing reviews or ships them. Cleanup deletes its findings with no change after the findings window, but never an item with a prepared change, whose quarantine ref it can't reach. Dismiss those, or add the repo again and then remove it.
 
 Exit codes of `improve repos add` and `improve repos remove`: 0 done, 1 you said no or a step failed, 2 a refusal, a usage error or an agent session, 3 a review, a fix run or a ship runs.
+
+### Folders without git
+
+`improve repos add <path>` also takes a folder that git doesn't track, or a git repository with no `origin`, as a folder. Add each skill's own folder, such as `~/.claude/skills/<name>`, so a fix for it can wait for you there. The loop never runs `git init`, and it doesn't need git for a folder. If you want a history of what `improve apply` writes, track the folder in git yourself and commit what it writes. The listing marks these as `<kind> folder`, for example `ordinary folder`, and the kind comes from the folder's files as for any repo.
+
+The text that `improve repos add` prints says that each review's model may read any file in the folder, that the loop copies its files into a store of its own, leaving out links, files over 1 MiB and the credentials it recognizes, that fixes wait in that store, and that the loop changes the folder only when you run `improve apply`. For a folder with `.git`, it adds that files git ignores aren't copied and that the loop never commits there.
+
+What the loop reads of a folder, here and everywhere else it reads a folder's files:
+
+- Regular files only. It never follows a link below the folder, and it skips every `.git` and every `.improve-tmp`.
+- It leaves out files over 1 MiB, files named like secrets (`.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `id_rsa*`, `id_ecdsa*`, `id_ed25519*`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `credentials` and `credentials.*`, in any letter case) and files in which the [privacy scan](#the-privacy-scan) finds a credential. A log line gives only how many it left out.
+- A folder of more than 1,000 files or 16 MiB can't be read, and `improve repos add` refuses it.
+- In a folder with `.git`, it reads only what `git ls-files --cached --others --exclude-standard` lists, so files git ignores stay out.
+
+`improve repos add` refuses, with exit 2 and no change to `config.toml`, a folder that holds the loop's data, Claude's sessions or any other folder Claude Code keeps itself (only the user's `skills/<name>`, `agents` and `commands` under the Claude directory can be added), a folder that shares files with a configured repo or folder, the home directory, and a file. `improve repos remove` of a folder also deletes its store.
+
+A review of a session that worked in a configured folder counts the files in the folder that changed in the session's window as its work, since the folder may have no commits. In a folder that other programs change, such as a synced one, most sessions that start there are reviewed once each, and the review tells what the session changed from its transcript.
+
+### `improve apply <id>`
+
+Writes a prepared fix into a folder. Run it in your own terminal; inside an agent session, or without a terminal, it exits 2 and changes nothing. A fix for a folder waits as `ready: run improve apply <id>`, and `improve ship` leaves it alone. `improve show <id> --patch` prints the fix as a patch from the folder's copy.
+
+`improve apply` prints each path it will write with its mode, and the check's finding if the fix changes files you merge yourself, and asks `Apply #<id> to <name>? [y/N]`. Only `y` goes on. The files in the folder must still be as the fix expects: a file you changed since the review, or one the fix doesn't touch that differs from the copy, stops it with the file's name, and nothing is written. Before it writes, it saves the files it changes in `<state>/backups/<id>-<12 characters of the fix's commit>`, keeps that backup 14 days, and writes each file through a temporary `.improve-tmp` file that it renames into place. It never follows a link, never writes outside the folder and never touches `.git`. Nothing is committed: commit what it writes yourself. The item becomes `done` with the reason `applied`.
+
+`improve apply <id> --undo` asks `Restore #<id> in <name>? [y/N]` and puts the backed-up files back, but only where a file is still the fix's version; one you changed since stays and is named. A fix whose files you already wrote by hand closes as `applied` the next time the loop loads. A fix with a path `improve apply` won't write, such as one under `.git`, one through a link, a `.gitignore`, a secret name or a file over 1 MiB, is blocked as `unsafe-file` (`changes a path apply won't write`) and `improve show` says which.
+
+A killed `improve apply` can be run again: it finishes or restores from its backup. `improve clear` refuses an item that has a backup.
 
 ### `improve review`
 

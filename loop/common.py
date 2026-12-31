@@ -20,7 +20,7 @@ from typing import Mapping
 from urllib.parse import urlsplit
 
 from loop import cli
-from loop.config import repo_name
+from loop.config import is_folder, repo_name
 from loop.transcripts import read_bytes, read_regular_file
 
 LOOP_BRANCH_PREFIX = "auto-improve/"
@@ -258,6 +258,18 @@ def is_checkout(path: Path) -> bool:
         return False
 
 
+def is_store(repo: Path | str) -> bool:
+    """Tell whether a path is a folder's store (K11): a `<name>.git` directly in a `folders` directory. Git reads it with
+    --git-dir, so that `safe.bareRepository=explicit` doesn't stop the loop's own store."""
+    path = Path(repo)
+    return path.name.endswith(".git") and path.parent.name == "folders" and not (path / ".git").exists()
+
+
+def git_prefix(repo: Path | str) -> list[str]:
+    """Return what starts a loop git command in a checkout or a store, up to HARDENING."""
+    return ["git", "-C", str(repo), *(["--git-dir=."] if is_store(repo) else [])]
+
+
 def git_raw(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = True,
             stdin: bytes | None = None) -> subprocess.CompletedProcess:
     """Run git in a repository with HARDENING, capturing bytes. Never raises for a non-zero exit.
@@ -267,7 +279,7 @@ def git_raw(repo: Path, *arguments: str, env: dict | None = None, inherit: bool 
     the command reads; with none, it reads nothing.
     """
     return subprocess.run(
-        ["git", "-C", str(repo), *HARDENING, *arguments], capture_output=True, check=False, input=stdin,
+        [*git_prefix(repo), *HARDENING, *arguments], capture_output=True, check=False, input=stdin,
         stdin=None if stdin is not None else subprocess.DEVNULL, env=git_environment(env, inherit),
     )
 
@@ -396,7 +408,7 @@ def git_within(repo: Path, *arguments: str, seconds: float, env: dict | None = N
             input_file.write(stdin)
             input_file.seek(0)
         process = subprocess.Popen(
-            ["git", "-C", str(repo), *HARDENING, *arguments],
+            [*git_prefix(repo), *HARDENING, *arguments],
             stdin=input_file if stdin is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=git_environment(env, inherit, drop),
             start_new_session=True,
@@ -824,7 +836,8 @@ def skipped_message(state: Path, count: int) -> str:
 
 
 def configured_repos(config: dict) -> list[Path]:
-    return [Path(repo) for repo in config.get("repos", []) if isinstance(repo, str)]
+    """Return the configured git repos, which ship publishes from. A folder is never shipped (K12)."""
+    return [Path(repo) for repo in config.get("repos", []) if isinstance(repo, str) and not is_folder(config, repo)]
 
 
 def make_private_directory(path: Path) -> Path:

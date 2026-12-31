@@ -16,7 +16,7 @@ GUIDE = PLUGIN_ROOT / "docs" / "improvement-loop.md"
 SUPPORTED_PLATFORMS = ("linux", "darwin")
 HELP_WORDS = ("-h", "--help", "help")
 HELP_FLAGS = ("-h", "--help")
-COMMAND_WORDS = ("show", "fix", "dismiss", "clear", "ship", "review", "pause", "resume", "timer", "repos")
+COMMAND_WORDS = ("show", "fix", "apply", "dismiss", "clear", "ship", "review", "pause", "resume", "timer", "repos")
 EXIT_USAGE = 2
 REVIEW_REFUSAL = ("run improve review in your own terminal; it spends tokens, and agent sessions only preview it "
                   "with --dry-run")
@@ -28,6 +28,8 @@ AGENT_REFUSALS = {
            "read the loop's state",
     "clear": "run `improve clear` in your own terminal; it deletes records for good, and agent sessions only read the "
              "loop's state",
+    "apply": "run `improve apply` in your own terminal; it changes your files, and agent sessions only read the "
+             "loop's state",
     "pause": "run improve pause in your own terminal; agent sessions only read the loop's state",
     "resume": "run improve resume in your own terminal; agent sessions only read the loop's state",
     "timer": "run improve timer in your own terminal; it installs or removes a background service",
@@ -36,7 +38,7 @@ AGENT_REFUSALS = {
 }
 AGENT_COMMANDS = {"review": "review", "auto": "review", "pause": "pause", "resume": "resume", "timer-on": "timer",
                   "timer-off": "timer", "ship": "ship", "dismiss": "dismiss", "repos-add": "repos",
-                  "repos-remove": "repos", "fix": "fix", "clear": "clear"}
+                  "repos-remove": "repos", "fix": "fix", "clear": "clear", "apply": "apply"}
 LINUX_ONLY = " Linux only for now."
 UNSUPPORTED_PLATFORM = ("improvement loop isn't supported on this platform; it supports macOS, Linux and Windows "
                         "through WSL2")
@@ -66,17 +68,23 @@ Commands:
                                 test results, its pull request, and earlier replies.
   improve show <id> --detail    Also show the files tied to the problem and the rest of
                                 the review's brief.
+  improve show <id> --patch     Print a fix for a folder as a patch, for patch -p1 or git
+                                apply in that folder.
   improve fix <id>              Prepare a fix for an item: a model run that follows its
-                                brief. Nothing changes until you ship it.
+                                brief. Nothing changes until you ship it or apply it.
+  improve apply <id>            Write a fix for a folder without git into the folder, after
+                                showing the files and asking. It keeps a backup for 14 days.
+  improve apply <id> --undo     Put the files back from that backup. Asks first.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
                                 and merge its pull request, and update the marketplace, if
                                 you configured one. For the steps, run `improve ship --help`.
   improve dismiss <id> [<reason>]
                                 Take an item off the list and keep that decision: a repeat
                                 within the window is only counted. Its prepared change is
-                                deleted, and the reason is kept with the item.
+                                deleted, and the reason is kept with the item. With
+                                <id>.<n>, dismiss only that suggestion of the item.
   improve clear <id>            Delete an item and all record of it: if the problem comes
-                                back, it is new.
+                                back, it is new. <id>.<n> clears one suggestion.
   improve clear --all           Delete every item the loop has, after showing what goes.
   improve repos                 List the repos the loop may change, with the kind of each.
   improve repos add <path>      Let the loop change the repo at <path>. Asks first.
@@ -205,6 +213,8 @@ class Request(NamedTuple):
     path: str | None = None
     detail: bool = False
     everything: bool = False
+    patch: bool = False
+    undo: bool = False
 
 
 def state_dir() -> Path:
@@ -234,16 +244,30 @@ def item_number(command: str, arguments: list[str]) -> int:
 def parse_show(arguments: list[str]) -> Request:
     """Parse the arguments after `show`: one id and, anywhere, --json or --detail, but not both: --json prints the
     whole stored item."""
-    rest = [argument for argument in arguments if argument not in ("--json", "--detail")]
+    rest = [argument for argument in arguments if argument not in ("--json", "--detail", "--patch")]
     number = item_number("show", rest)
     if len(rest) > 1:
         raise unknown(rest[1])
-    for flag in ("--json", "--detail"):
+    for flag in ("--json", "--detail", "--patch"):
         if arguments.count(flag) > 1:
             raise unknown(flag)
     if "--json" in arguments and "--detail" in arguments:
         raise UsageError("improve: --detail can't be used with --json, which prints the whole stored item")
-    return Request("show", number, "--json" in arguments, detail="--detail" in arguments)
+    if "--patch" in arguments and ("--json" in arguments or "--detail" in arguments):
+        raise UsageError("improve: --patch can't be used with --json or --detail; it prints only the fix's patch")
+    return Request("show", number, "--json" in arguments, detail="--detail" in arguments,
+                   patch="--patch" in arguments)
+
+
+def parse_apply(arguments: list[str]) -> Request:
+    """Parse the arguments after `apply`: one item id, and `--undo` after it."""
+    rest = [argument for argument in arguments if argument != "--undo"]
+    number = item_number("apply", rest)
+    if len(rest) > 1:
+        raise unknown(rest[1])
+    if arguments.count("--undo") > 1:
+        raise unknown("--undo")
+    return Request("apply", number, undo="--undo" in arguments)
 
 
 def parse_fix(arguments: list[str]) -> Request:
@@ -344,6 +368,8 @@ def parse(arguments: list[str]) -> Request:
         return parse_show(arguments[1:])
     if arguments[0] == "fix":
         return parse_fix(arguments[1:])
+    if arguments[0] == "apply":
+        return parse_apply(arguments[1:])
     if arguments[0] == "dismiss":
         return parse_dismiss(arguments[1:])
     if arguments[0] == "clear":

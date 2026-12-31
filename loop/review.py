@@ -20,7 +20,7 @@ from pathlib import Path
 import re
 from typing import NamedTuple
 
-from loop import checks, common, config as loop_config, privacy, reconcile, refs, state as loop_state
+from loop import checks, common, config as loop_config, folders, privacy, reconcile, refs, state as loop_state
 from loop.config import Repo
 
 MAX_FINDINGS = 5
@@ -341,14 +341,14 @@ def import_branches(state: Path, repo: Repo, clone: Path, run_id: str, branches:
                     staged: dict[str, str]) -> None:
     for branch in branches:
         suffix = branch.removeprefix(common.LOOP_BRANCH_PREFIX)
-        problem = refs.stage(repo.path, clone, run_id, repo.key, suffix, staged)
+        problem = refs.stage(repo.home, clone, run_id, repo.key, suffix, staged)
         if problem:
             common.log_line(state, f"could not import {branch} into {repo.path}: {problem}")
 
 
 def delete_staging(repos: list[Repo], run_id: str) -> None:
     for repo in repos:
-        refs.delete_staging(repo.path, run_id)
+        refs.delete_staging(repo.home, run_id)
 
 
 # Applying a review's note
@@ -392,11 +392,14 @@ def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session:
     """Apply each finding. Return the ids of the items it created or joined, in order, each once. A finding that joins
     no item makes one only while fewer than five items have this session as their first (K19); the log counts the
     others, and a repeat still joins its item."""
-    touched, left_out = [], 0
+    touched, left_out, without_repo = [], 0, 0
     firsts = (loop_state.first_session(item).get("id") for item in loop_state.all_items(loaded.document))
     own = sum(1 for first in firsts if first == session.id)
     for entry in resolved:
         if entry.target is None:
+            if entry.finding.target is None and entry.repo is None:
+                without_repo += 1  # No configured repo showed the problem: the note keeps it, no item does (K34).
+                continue
             if own >= MAX_NEW_ITEMS:
                 left_out += 1
                 continue
@@ -406,6 +409,9 @@ def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session:
         join_target(entry.target, session)
         take_diagnosis(entry.target, entry)
         touched.append(entry.target["id"])
+    if without_repo:
+        common.log_line(loaded.state, f"{without_repo} {'finding' if without_repo == 1 else 'findings'} made no item: "
+                                      "no configured repo shows the problem")
     if left_out:
         common.log_line(loaded.state, f"{left_out} {'finding' if left_out == 1 else 'findings'} made no item: the "
                                       f"session already has {MAX_NEW_ITEMS} items of its own")
@@ -441,13 +447,13 @@ def take_diagnosis(target: dict, entry: Resolved) -> None:
     loop_state.finish(target, before)
 
 
-def attach(target: dict, branch: str, found: Inspected, tests: dict | None) -> None:
+def attach(target: dict, branch: str, found: Inspected, tests: dict | None, folder: bool = False) -> None:
     """Give an item the branch a fix run made for it."""
     before = loop_state.snapshot(target)
     target["change"] = loop_state.new_change(branch, found.sha, found.date, tests)
-    loop_state.set_state(target, "waiting", "ready-to-ship")
+    loop_state.set_state(target, "waiting", "ready-to-apply" if folder else "ready-to-ship")
     if found.check is not None:
-        loop_state.apply_check(target, found.check, False)
+        loop_state.apply_check(target, found.check, False, folder)
     loop_state.finish(target, before)
 
 
@@ -499,7 +505,10 @@ def candidate_branches(findings: list[Finding], repos: list[Repo], staged: dict[
         if repo is None or branch not in unique or not plain_branch(branch, repo):
             continue
         sha = staged.get(repo.key, {}).get(branch.removeprefix(common.LOOP_BRANCH_PREFIX))
-        if sha is not None and refs.commits_ahead(repo.path, sha):
+        if sha is not None and repo.folder and folders.root_commit(repo.home, sha) != folders.rev(repo.home,
+                                                                                                 folders.SNAPSHOT):
+            continue  # A folder's fix has the run's snapshot as the one commit without a parent (K11).
+        if sha is not None and refs.commits_ahead(repo.home, sha):
             found[(repo.key, branch)] = sha
     return found
 
@@ -509,9 +518,10 @@ def inspect_candidates(candidates: dict, repos: list[Repo]) -> dict[tuple[str, s
     by_key = {repo.key: repo for repo in repos}
     inspected = {}
     for (key, branch), sha in candidates.items():
-        check = checks.evaluate(by_key[key].path, branch, sha)
+        repo = by_key[key]
+        check = checks.evaluate_folder(repo, branch, sha) if repo.folder else checks.evaluate(repo.path, branch, sha)
         inspected[(key, branch)] = Inspected(sha, check._asdict() if check is not None else None,
-                                             refs.commit_date(by_key[key].path, sha))
+                                             refs.commit_date(repo.home, sha))
     return inspected
 
 
@@ -527,7 +537,7 @@ def accepted_branches(repos: list[Repo], candidates: dict, entries: dict) -> set
     present = {}
     published = {}
     for repo in repos:
-        listing = refs.listing(repo.path, common.quarantine_prefix(repo.path))
+        listing = refs.listing(repo.home, common.quarantine_prefix(repo.path))
         present[repo.key] = None if listing is None else set(listing)
         published[repo.key] = reconcile.published_branches(repo, entries)
     return {(key, branch) for (key, branch) in candidates
@@ -539,7 +549,7 @@ def run_transactions(state: Path, commands: dict[str, tuple[Repo, list[str]]]) -
     """Run each repo's ref transaction. Return the keys of the repos where it succeeded; a failure is logged."""
     done = set()
     for key, (repo, lines) in commands.items():
-        if refs.update_refs(repo.path, lines):
+        if refs.update_refs(repo.home, lines):
             done.add(key)
         else:
             common.log_line(state, f"git refused the ref changes for {key}; the fix is recorded without a change")
@@ -618,7 +628,7 @@ def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict
                                       f"{candidates[(repo.key, branch)]}"])}
         if repo.key not in run_transactions(state_dir, commands):
             return record_fix(item, NOT_KEPT_REFUSED)
-        attach(item, branch, inspected[(repo.key, branch)], tests_of(note))
+        attach(item, branch, inspected[(repo.key, branch)], tests_of(note), repo.folder)
         return None
 
 
@@ -628,7 +638,7 @@ def unkept_branches(repos: list[Repo], staged: dict[str, dict[str, str]]) -> lis
     turns out needless costs less than a commit nobody is told of."""
     found = []
     for repo in repos:
-        held = set((refs.listing(repo.path, common.quarantine_prefix(repo.path)) or {}).values())
+        held = set((refs.listing(repo.home, common.quarantine_prefix(repo.path)) or {}).values())
         for suffix, sha in sorted(staged.get(repo.key, {}).items()):
             if sha not in held:
                 found.append((f"{common.LOOP_BRANCH_PREFIX}{suffix}", repo.key, sha))

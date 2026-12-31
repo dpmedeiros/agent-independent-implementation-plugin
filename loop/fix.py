@@ -25,6 +25,8 @@ from loop import config as loop_config
 NO_TERMINAL = "improve fix asks you to confirm; run it in a terminal"
 CONSENT = ("This starts a model run that prepares a fix for #{number} in a copy of {repo}. Nothing in your files "
            "changes until you run improve ship.")
+FOLDER_CONSENT = ("This starts a model run that prepares a fix for #{number} in a copy of {repo}. Nothing in the folder "
+                  "changes until you run improve apply.")
 QUESTION = "Prepare a fix for #{number}?"
 PREPARED = "prepared a fix for #{number}; run improve show {number}"
 CHANGED = "#{number} changed; no run was started"
@@ -45,7 +47,7 @@ def refusal_of(item: dict, repos: list[loop_config.Repo]) -> str | None:
     if item.get("repo") not in {repo.key for repo in repos}:
         return f"#{number} isn't in a repo you added"
     if not listing.plans_change(listing.brief_of(item)):
-        return f"#{number} has no planned change in your repos"
+        return f"#{number} has no planned change in your repos; only the changes it strongly suggests can fix it"
     return None
 
 
@@ -69,7 +71,8 @@ def fix_command(state: Path, number: int) -> int:
         runner.say(refusal, sys.stderr)
         return EXIT_USAGE
     print(listing.show(item, listing.repo_path_of(item, repos)), end="")
-    runner.say(CONSENT.format(number=number, repo=item["repo"]))
+    is_folder = next((repo.folder for repo in repos if repo.key == item["repo"]), False)
+    runner.say((FOLDER_CONSENT if is_folder else CONSENT).format(number=number, repo=item["repo"]))
     if not commands.confirmed(QUESTION.format(number=number)):
         return EXIT_FAILED
     try:

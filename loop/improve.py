@@ -55,7 +55,7 @@ from typing import Collection, Mapping, NamedTuple  # noqa: E402
 from urllib.parse import unquote, urlsplit  # noqa: E402
 
 from loop import (  # noqa: E402
-    commands, common, config as loop_config, fix, listing, reconcile, runner, shiplog, state as loop_state, timer,
+    apply, commands, common, config as loop_config, fix, listing, reconcile, runner, shiplog, state as loop_state, timer,
 )
 from loop.checks import (  # noqa: E402
     DIRECTORY_MODE, PLUGIN, REGULAR_FILE_MODES, ShipFailure, TooLarge, base_of, budget, changed_files, inspect_step,
@@ -1427,8 +1427,12 @@ def dispatch(request: cli.Request) -> int:
     if request.command in ("timer-on", "timer-off"):
         commands.require_configured(state)
         return timer.timer_on(state) if request.command == "timer-on" else timer.timer_off(state)
+    if request.command == "show" and request.patch:
+        return apply.patch_command(state, request.number)
     if request.command == "show":
         return commands.show_item(state, request.number, request.as_json, request.detail)
+    if request.command == "apply":
+        return apply.command(state, request.number, request.undo)
     if request.command == "fix":
         return fix.fix_command(state, request.number)
     if request.command == "dismiss":

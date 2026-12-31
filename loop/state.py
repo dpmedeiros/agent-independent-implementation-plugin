@@ -29,9 +29,9 @@ NOT_CONFIGURED = "improvement loop not configured; run install.py (see the guide
 LISTED_STATES = ("open", "revising", "waiting", "blocked", "approved", "shipping", "merged")
 CHECKED_STATES = ("waiting", "approved", "blocked")
 FIX_STATES = ("revising", "approved", "shipping", "merged", "done")
-BLOCKING_STATUSES = ("privacy", "ci-config", "too-large")
+BLOCKING_STATUSES = ("privacy", "ci-config", "too-large", "unsafe-file")
 # The reasons of a `done` item whose fix reached its origin, as a merge or as a branch.
-PUBLISHED_REASONS = ("shipped", "pushed")
+PUBLISHED_REASONS = ("shipped", "pushed", "applied")
 # The first version of the merge rules whose stored results name kinds and places, in short text (K21).
 FIRST_SHORT_RULES = 4
 # The check statuses, and item reasons, that hold a change back from merging by itself.
@@ -90,6 +90,14 @@ REASON_TEXTS = {
     "owner-must-pin": "merged; the marketplace owner must update it",
     "gone": "removed outside the loop",
 }
+
+# The reasons only a folder's fix has (K31); a text may hold the item's `{id}`.
+FOLDER_REASON_TEXTS = {
+    "ready-to-apply": "ready: run improve apply {id}",
+    "unsafe-file": "changes a path apply won't write",
+    "applied": "applied to the folder",
+}
+ALL_REASON_TEXTS = {**REASON_TEXTS, **FOLDER_REASON_TEXTS}
 
 
 class NewerStateError(Exception):
@@ -193,7 +201,8 @@ def is_listed(item: dict) -> bool:
 
 def reason_text(item: dict) -> str | None:
     """Return the fixed text of an item's reason code, or None when it has no known one."""
-    return REASON_TEXTS.get(item.get("reason"))
+    text = ALL_REASON_TEXTS.get(item.get("reason"))
+    return text.replace("{id}", str(item.get("id"))) if text else None
 
 
 def state_text(item: dict) -> str:
@@ -279,7 +288,7 @@ def owner_of(document: dict, repo_key: str, branch: str, sha: str | None = None)
     return min(held, key=lambda item: (item.get("state") == "dismissed", -item["id"]), default=None)
 
 
-def apply_check(item: dict, check: dict, published: bool) -> None:
+def apply_check(item: dict, check: dict, published: bool, folder: bool = False) -> None:
     """Store a check result on its item and let it decide the item's reason, as the design's R1-4 says.
 
     A check always sets what `protected` and `github_only` report. It replaces `ready-to-ship` with
@@ -289,8 +298,21 @@ def apply_check(item: dict, check: dict, published: bool) -> None:
     before = snapshot(item)
     item["change"]["check"] = dict(check)
     if item["state"] in CHECKED_STATES:
-        place(item, check, published)
+        place_folder(item, check) if folder else place(item, check, published)
     finish(item, before)
+
+
+def place_folder(item: dict, check: dict) -> None:
+    """Place a folder's fix (K12): blocked as usual or for an unsafe file, else waiting to be applied, with what a git
+    repo's check would hold back for a person to merge named in the detail."""
+    status, detail = check["status"], check["detail"]
+    if status in BLOCKING_STATUSES:
+        set_state(item, "blocked", status, detail)
+        item["approval"] = None
+    elif item["state"] in ("waiting", "blocked", "approved"):
+        held = f"{REASON_TEXTS[status]}: {detail}" if status in MERGE_CODES and detail else None
+        set_state(item, "waiting", "ready-to-apply", held)
+        item["approval"] = None
 
 
 def place(item: dict, check: dict, published: bool) -> None:
@@ -697,7 +719,7 @@ def status_item(item: dict) -> dict:
     sessions = item.get("sessions") if isinstance(item.get("sessions"), list) else []
     return {
         "id": item["id"], "label": label(item), "state": item["state"],
-        "reason": item["reason"] if item.get("reason") in REASON_TEXTS else None, "repo": safe_name(item.get("repo")),
+        "reason": item["reason"] if item.get("reason") in ALL_REASON_TEXTS else None, "repo": safe_name(item.get("repo")),
         "head": change.get("head") if SAFE_SHA.fullmatch(str(change.get("head"))) else None,
         "protected": protected_flag(check), "github_only": github_only_flag(check), "via_agent": via_agent(item),
         "sessions": [entry["id"] for entry in sessions if isinstance(entry, dict) and common.is_safe_session_id(

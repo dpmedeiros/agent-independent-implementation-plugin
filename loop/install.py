@@ -34,7 +34,7 @@ if sys.version_info < (3, 11):
     print("improvement loop needs Python 3.11+", file=sys.stderr)
     sys.exit(1)
 
-from loop import common, config as loop_config, privacy, state as loop_state, timer  # noqa: E402
+from loop import common, config as loop_config, folders, privacy, state as loop_state, timer  # noqa: E402
 
 REQUIRED_TOOLS = ("git", "jq", "claude")
 REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
@@ -212,6 +212,92 @@ def repo_refusal(path: Path, others: list[Path]) -> str | None:
     return name_refusal(path, others) or checkout_refusal(path)
 
 
+FOLDER_TEXT = (
+    "Each review's model may read any file in it. The loop also copies its files into a store of its own, leaving out "
+    "links, files over 1 MiB and the credentials it recognizes, keeps fixes there and changes the folder only when "
+    "you run improve apply.")
+GIT_FOLDER_TEXT = "Files git ignores aren't copied. The loop never commits there; commit what improve apply writes yourself."
+
+
+def classify(path: Path) -> tuple[bool, str | None]:
+    """Return whether a path is added as a folder (K2) and the refusal, if any: a checkout with an origin is a git repo,
+    the top of a repository without one and any folder outside a repository are folders, and a folder inside a
+    repository, a file, a pipe or nothing is refused."""
+    if not common.is_directory(path):
+        return False, f"{path} isn't a folder"
+    if common.is_checkout(path):
+        return (False, None) if origin_url(path) else (True, None)
+    top = common.git_output(path, "rev-parse", "--show-toplevel")
+    if top:
+        return False, f"{path} is inside the repository {top}; add that instead"
+    return True, None
+
+
+def forms_of(path: Path | str) -> list[Path]:
+    """Return a path made absolute, and with its links followed, which K35 compares both."""
+    return list({Path(os.path.abspath(path)), Path(os.path.realpath(path))})
+
+
+def holds_or_is(outer: Path, inner: Path) -> bool:
+    return outer == inner or outer in inner.parents
+
+
+def shares_files(path: Path, other: Path | str) -> bool:
+    return any(holds_or_is(one, two) or holds_or_is(two, one) for one in forms_of(path) for two in forms_of(other))
+
+
+def claude_directory(state: Path) -> Path:
+    return common.recorded_claude_directory(state) or Path(own_claude_directory() or common.home_claude_directory())
+
+
+def data_refusal(path: Path, state: Path) -> str | None:
+    """Return why a folder can't be added because of what it holds or lies in (K35): the loop's data, or Claude's own
+    folders, of which only the user's skills, agents and commands can be added."""
+    claude = claude_directory(state)
+    for form in forms_of(path):
+        for held in (*forms_of(state), *forms_of(claude)):
+            if holds_or_is(form, held) or holds_or_is(held, form) and held in forms_of(state):
+                return f"{path} holds the loop's data or Claude's sessions"
+    for form in forms_of(path):
+        for held in forms_of(claude):
+            if held in form.parents and not any(holds_or_is(held / name, form) for name in ("skills", "agents",
+                                                                                          "commands")):
+                return f"Claude Code keeps {path}; in {claude}, only skills, agents and commands can be added"
+    return None
+
+
+def folder_refusal(path: Path, taken: list[tuple[Path, bool]]) -> str | None:
+    """Return why a folder can't be added (K35), or None: the loop's data, files shared with a configured path, or a
+    read K10 can't finish. `taken` holds the paths already configured or added, each with whether it is a folder."""
+    state = common.state_dir()
+    problem = data_refusal(path, state)
+    if problem:
+        return problem
+    shared = next((other for other, _ in taken if other != path and shares_files(path, other)), None)
+    if shared is not None:
+        return f"{path} and the configured {shared} share files"
+    try:
+        folders.read_folder(path)
+    except folders.Unreadable as unreadable:
+        return f"{path} can't be read: {unreadable}"
+    return None
+
+
+def new_target_refusal(path: Path, taken: list[tuple[Path, bool]]) -> tuple[bool, str | None]:
+    """Return (is a folder, refusal) for a path that isn't configured yet: K1, K2, then K35 for a folder. For a git repo
+    that shares files with a configured folder, K35 refuses it too."""
+    problem = data_refusal(path, common.state_dir()) or name_refusal(path, [other for other, _ in taken])
+    if problem:
+        return False, problem
+    is_folder, problem = classify(path)
+    if problem:
+        return False, problem
+    if is_folder:
+        return True, folder_refusal(path, taken)
+    shared = next((other for other, other_folder in taken if other_folder and shares_files(path, other)), None)
+    return False, f"{path} and the configured {shared} share files" if shared is not None else None
+
+
 def identity_refusal(checkouts: list[Path]) -> str | None:
     """Return the refusal for a git identity that would publish private text, naming each checkout and field, or
     None."""
@@ -222,17 +308,23 @@ def identity_refusal(checkouts: list[Path]) -> str | None:
     return f"git identity would publish private text; change it first: {listing}"
 
 
-def validate(repos: list[Path], marketplace: Path | None, configured: list[Path]) -> None:
-    """Refuse a new repo whose name K1 refuses, and a repo, new or configured, that K2 refuses. Check the marketplace
-    when there is one, and every git identity."""
-    taken = list(configured)
+def validate(repos: list[Path], marketplace: Path | None, configured: list[Path],
+             configured_folders: tuple | list = ()) -> list[Path]:
+    """Refuse a new path that K1, K2 or K35 refuses, and a configured git repo that K2 refuses. Check the marketplace
+    when there is one, and every git identity. Return the folders among `repos`, new or configured."""
+    taken = [(path, path in configured_folders) for path in configured]
+    found = []
     for repo in repos:
-        if repo not in configured:
-            problem = name_refusal(repo, taken)
-            if problem:
-                raise InstallError(problem)
-            taken.append(repo)
-        problem = checkout_refusal(repo)
+        if repo in configured:
+            if repo in configured_folders:
+                found.append(repo)
+                continue
+            problem = checkout_refusal(repo)
+        else:
+            is_folder, problem = new_target_refusal(repo, taken)
+            taken.append((repo, is_folder))
+            if is_folder:
+                found.append(repo)
         if problem:
             raise InstallError(problem)
     if marketplace is not None:
@@ -240,9 +332,11 @@ def validate(repos: list[Path], marketplace: Path | None, configured: list[Path]
             raise InstallError(f"not a git checkout with an origin: {marketplace}")
         if not (marketplace / MARKETPLACE_FILE).is_file():
             raise InstallError(f"{marketplace} has no {MARKETPLACE_FILE}")
-    problem = identity_refusal([*repos, *([marketplace] if marketplace is not None else [])])
+    problem = identity_refusal([*(repo for repo in repos if repo not in found),
+                                *([marketplace] if marketplace is not None else [])])
     if problem:
         raise InstallError(problem)
+    return found
 
 
 def private_identity_fields(checkouts: list[Path]) -> list[tuple[Path, str]]:
@@ -268,17 +362,18 @@ def existing_config() -> dict:
         raise InstallError(str(error)) from error
 
 
-def merged_config(existing: dict, repos: list[Path], marketplace: Path | None) -> dict:
-    """Return the config with the repos added, the marketplace set when there is one and the defaults filled in; the
-    rest is kept."""
-    return loop_config.with_install(existing, [str(repo) for repo in repos],
-                                    str(marketplace) if marketplace is not None else None)
+def merged_config(existing: dict, repos: list[Path], marketplace: Path | None, folder_paths: list[Path] = ()) -> dict:
+    """Return the config with the repos and folders added, the marketplace set when there is one and the defaults
+    filled in; the rest is kept. `repos` holds every path being installed, the folders among them too."""
+    return loop_config.with_install(existing, [str(repo) for repo in repos if repo not in folder_paths],
+                                    str(marketplace) if marketplace is not None else None,
+                                    [str(path) for path in folder_paths])
 
 
-def config_text(existing: dict, repos: list[Path], marketplace: Path | None) -> str:
+def config_text(existing: dict, repos: list[Path], marketplace: Path | None, folder_paths: list[Path] = ()) -> str:
     """Return the text of the merged config, or raise InstallError when it holds a value the writer can't keep."""
     try:
-        return loop_config.dump(merged_config(existing, repos, marketplace))
+        return loop_config.dump(merged_config(existing, repos, marketplace, folder_paths))
     except loop_config.ConfigError as error:
         raise InstallError(str(error)) from error
 
@@ -319,7 +414,7 @@ def say(text: str = "", stream=None, multiline: bool = False) -> None:
     print(loop_state.sanitize(text, multiline), file=stream or sys.stdout)
 
 
-def describe_install(repos: list[Path], marketplace: Path | None, units: list) -> None:
+def describe_install(repos: list[Path], marketplace: Path | None, units: list, folder_paths: list[Path] = ()) -> None:
     """Print everything the install adds, what it turns on, and the repos and marketplace it may change. `units` are the
     timer's files, when it is to be installed."""
     say("The installer will add:")
@@ -332,6 +427,9 @@ def describe_install(repos: list[Path], marketplace: Path | None, units: list) -
     say("Repos the loop may change:")
     for path in repos:
         say(f"  {path}")
+        if path in folder_paths:
+            text = FOLDER_TEXT + (f" {GIT_FOLDER_TEXT}" if common.is_checkout(path) else "")
+            say(textwrap.fill(text, width=88, initial_indent="      ", subsequent_indent="      "), multiline=True)
     say(f"Marketplace: {marketplace if marketplace is not None else 'none'}")
     say()
     if units:
@@ -358,7 +456,7 @@ def check_shim_path() -> None:
         raise InstallError(f"{path} is a directory; move it away so the installer can write the `improve` command")
 
 
-def write_install(repos: list[Path], marketplace: Path | None) -> None:
+def write_install(repos: list[Path], marketplace: Path | None, folder_paths: list[Path] = ()) -> None:
     """Write the state files and the shim. config.toml is read, merged and written in one hold of the state lock,
     after its text is made, so a config the writer can't keep, or a shim path that can't take the shim, stops the
     install before anything is written."""
@@ -367,8 +465,8 @@ def write_install(repos: list[Path], marketplace: Path | None) -> None:
     replace_queue(state)
     with loop_state.state_lock(state):
         existing = existing_config()
-        config = config_text(existing, repos, marketplace)
-        changed = merged_config(existing, repos, marketplace) != existing
+        config = config_text(existing, repos, marketplace, folder_paths)
+        changed = merged_config(existing, repos, marketplace, folder_paths) != existing
         contents = state_file_contents()
         files = [(state / "config.toml", config, None)] if changed else []
         files += [(state / name, contents[name], None) for name in INSTALLED_FILES if name in contents]
@@ -377,6 +475,11 @@ def write_install(repos: list[Path], marketplace: Path | None) -> None:
             say(f"{'written' if write_if_changed(path, content, mode) else 'unchanged'}: {path.absolute()}")
         if not changed:
             say(f"unchanged: {(state / 'config.toml').absolute()}")
+    for path in folder_paths:  # After config.toml: a kill between the two leaves a folder whose store a run makes (K11).
+        try:
+            folders.ensure_store(loop_config.Repo(path.name, path, True))
+        except folders.Unreadable as problem:
+            raise InstallError(f"the store of {path.name} wasn't made ({problem}); the next review makes it") from problem
 
 
 def replace_queue(state: Path) -> None:
@@ -417,14 +520,16 @@ def install(options: argparse.Namespace) -> int:
     existing = existing_config()
     configured = existing.get("marketplace")
     repos, marketplace = resolve_targets(options, configured if isinstance(configured, str) else None)
-    validate(repos, marketplace, [Path(path) for path in loop_config.repo_paths(existing)])
-    config_text(existing, repos, marketplace)
+    configured_paths = [Path(path) for path in loop_config.repo_paths(existing)]
+    configured_folders = [path for path in configured_paths if loop_config.is_folder(existing, str(path))]
+    folder_paths = validate(repos, marketplace, configured_paths, configured_folders)
+    config_text(existing, repos, marketplace, folder_paths)
     listed = all_repos(existing, repos)
-    describe_install(listed, marketplace, timer_files(options))
+    describe_install(listed, marketplace, timer_files(options), [*configured_folders, *folder_paths])
     if not options.yes and not confirm():
         print("Cancelled; nothing was written.")
         return 1
-    write_install(repos, marketplace)
+    write_install(repos, marketplace, folder_paths)
     warn_if_shim_unreachable()
     print_next_commands()
     return install_timer() if options.timer else 0

@@ -11,16 +11,19 @@ refuses to delete. `improve clear` and cleanup both decide those cases with `rea
 
 import os
 from pathlib import Path
+import re
 import time
 import traceback
 from typing import NamedTuple
 
-from loop import common, config as loop_config, reconcile, refs, selection, state as loop_state, transcripts
+from loop import common, config as loop_config, folders, reconcile, refs, selection, state as loop_state, transcripts
 
 DONE_DAYS = 90
 NOTE_DAYS = 90
 START_DAYS = 7
+BACKUP_DAYS = 14
 DAY_SECONDS = 24 * 3600
+BACKUP_NAME = re.compile(r"(\d+)-([0-9a-f]{12})")
 
 
 class Checkouts:
@@ -33,8 +36,8 @@ class Checkouts:
     def refs_of(self, repo: loop_config.Repo) -> dict[str, str] | None:
         """Return the repo's quarantine refs as {suffix: sha}, or None when its checkout can't be read."""
         if repo.key not in self.present:
-            readable = refs.is_own_checkout(repo.path)
-            self.present[repo.key] = refs.listing(repo.path, common.quarantine_prefix(repo.path)) if readable else None
+            readable = refs.is_readable(repo)
+            self.present[repo.key] = refs.listing(repo.home, common.quarantine_prefix(repo.path)) if readable else None
         return self.present[repo.key]
 
 
@@ -65,7 +68,7 @@ def delete_own_ref(document: dict, item: dict, checkouts: Checkouts) -> bool:
     sha = present.get(suffix)
     if sha is None or loop_state.owner_of(document, repo.key, branch, sha) is not item:
         return True
-    if not refs.update_refs(repo.path, [f"delete {ref}"]):
+    if not refs.update_refs(repo.home, [f"delete {ref}"]):
         return False
     del present[suffix]
     return True
@@ -92,7 +95,7 @@ def log_failure(state: Path, text: str) -> None:
 def clean_up(state: Path) -> None:
     """Delete what is old (K18): items, notes and starts. The caller holds the run lock. Whatever goes wrong is logged
     and goes no further, so it never changes the result of the run or loses its note."""
-    for step in (clean_items, clean_records):
+    for step in (clean_backups, clean_items, clean_records, pack_stores):
         try:
             step(state)
         except Exception:  # noqa: BLE001 - the run's result and its note are not cleanup's to change.
@@ -130,6 +133,66 @@ def is_old(item: dict, days: int) -> bool:
     return False
 
 
+def has_backup(state: Path, item: dict) -> bool:
+    """Tell whether `apply` left a backup for the item's fix (K18): the item stays as long as it does."""
+    place = folders.backup_path(state, item)
+    return place is not None and os.path.lexists(place)
+
+
+def waiting_backups(document: dict) -> set[str]:
+    """Return the names of the backups whose items still wait, which cleanup keeps however old they are (K15)."""
+    return {folders.backup_name(item["id"], item["change"]["head"]) for item in loop_state.all_items(document)
+            if item.get("state") == "waiting" and isinstance(item.get("change"), dict)
+            and isinstance(item["change"].get("head"), str)}
+
+
+def newest_change(path: Path) -> float | None:
+    try:
+        return path.lstat().st_mtime
+    except OSError:
+        return None
+
+
+def clean_backups(state: Path) -> None:
+    """Delete the backups `apply` made that are older than BACKUP_DAYS, with what a kill left under other names, and the
+    backup refs whose backup is gone (K15, K36). A backup stays while its item still waits."""
+    backups, now = state / "backups", time.time()
+    document = loop_state.read_document(state) or {"items": {}}
+    waiting = waiting_backups(document)
+    try:
+        entries = [entry for entry in os.scandir(backups)]
+    except OSError:
+        entries = []
+    for entry in entries:
+        moment = newest_change(Path(entry.path))
+        if entry.name in waiting or not is_older(moment, BACKUP_DAYS, now):
+            continue
+        if not common.remove_tree(Path(entry.path)):
+            common.log_line(state, f"cleanup could not delete the backup {entry.name}")
+    present = {entry.name for entry in entries if os.path.lexists(entry.path)}
+    settings = loop_config.with_defaults(loop_config.load(state) or {})
+    for repo in loop_config.repos(settings):
+        if not (repo.home / "HEAD").is_file():
+            continue
+        held = refs.listing(repo.home, f"{folders.BACKUP_REFS}/")
+        gone = [f"delete {folders.BACKUP_REFS}/{name}" for name in (held or {}) if name not in present]
+        if gone and not refs.update_refs(repo.home, gone):
+            common.log_line(state, f"cleanup could not delete the backup refs of {repo.key}")
+
+
+def pack_stores(state: Path) -> None:
+    """Pack each folder's store (K36): `git gc --prune=now --quiet`, so what no ref holds goes at once. A store that
+    can't be packed is logged, and the next run packs it."""
+    settings = loop_config.with_defaults(loop_config.load(state) or {})
+    done = set()
+    for repo in loop_config.repos(settings):
+        if not repo.folder or repo.home in done or not (repo.home / "HEAD").is_file():
+            continue
+        done.add(repo.home)
+        if not folders.pack_store(repo.home):
+            common.log_line(state, f"couldn't pack the store of {repo.key}")
+
+
 def clean_items(state: Path) -> None:
     """Delete the old items and their refs in one hold of the state lock, and count the open findings the window
     removed. With published.json unreadable nothing is deleted, as no one can tell which branches were published."""
@@ -145,7 +208,7 @@ def clean_items(state: Path) -> None:
         document, checkouts = loaded.document, Checkouts(loaded.settings)
         gone = removed_open = 0
         for item in loop_state.all_items(document):
-            if not is_old(item, days) or reach_problem(item, checkouts, entries):
+            if not is_old(item, days) or has_backup(state, item) or reach_problem(item, checkouts, entries):
                 continue
             if delete_item(document, item, checkouts):
                 gone, removed_open = gone + 1, removed_open + (item["state"] == "open")
@@ -256,10 +319,12 @@ class ClearPlan(NamedTuple):
     checkouts: Checkouts
 
 
-def clear_blocker(item: dict, checkouts: Checkouts, entries: dict) -> str | None:
+def clear_blocker(item: dict, checkouts: Checkouts, entries: dict, state: Path | None = None) -> str | None:
     """Return why an item can't be cleared now (K44), or None: its branch is being shipped, it has an open pull request,
     or `reach_problem` says its ref can't be deleted or is followed."""
     pull_request = item.get("pr")
+    if state is not None and has_backup(state, item):
+        return "apply left a backup of its files; restore it first with improve apply --undo"
     if item.get("state") == "shipping":
         return "its branch is being shipped"
     if isinstance(pull_request, dict) and pull_request.get("state") == "OPEN":
@@ -267,14 +332,15 @@ def clear_blocker(item: dict, checkouts: Checkouts, entries: dict) -> str | None
     return reach_problem(item, checkouts, entries)
 
 
-def plan_clear(document: dict, settings: dict, entries: dict, number: int | None = None) -> ClearPlan:
+def plan_clear(document: dict, settings: dict, entries: dict, number: int | None = None,
+               state: Path | None = None) -> ClearPlan:
     """Sort the items, or only item `number`, into those `improve clear` may delete and those it keeps."""
     checkouts = Checkouts(settings)
     items, kept = [], {}
     for item in loop_state.all_items(document):
         if number is not None and item["id"] != number:
             continue
-        why = clear_blocker(item, checkouts, entries)
+        why = clear_blocker(item, checkouts, entries, state)
         if why:
             kept[item["id"]] = why
         else:
