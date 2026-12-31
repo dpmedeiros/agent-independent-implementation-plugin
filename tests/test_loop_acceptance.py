@@ -952,11 +952,14 @@ class WorkerInvocationTests(WorkerTestCase):
         self.assertEqual(set(settings), {"sandbox", "permissions", "disableAllHooks"})
 
     def assertWorkerArguments(self, argv, run_dir, model):
-        """After the prompt: A65's two options and K7's plugin before the deny list, then exactly A49's flags."""
+        """After the prompt: A65's two options, K7's plugin and U1's output format before the deny list, then exactly
+        A49's flags."""
         rest = argv[argv.index("-p") + 2:]
         deny_at = rest.index("--disallowedTools") if "--disallowedTools" in rest else len(rest)
-        for flag in ("--setting-sources", "--model", "--plugin-dir"):
+        for flag in ("--setting-sources", "--model", "--plugin-dir", "--output-format"):
             self.assertIn(flag, rest[:deny_at], rest)
+        output_format, rest = without_option(rest, "--output-format")
+        self.assertEqual(output_format, "json")  # U1 of Release 4.5.
         plugin, rest = without_option(rest, "--plugin-dir")
         self.assertEqual(Path(plugin).resolve(), PLUGIN_ROOT)  # K7 of Release 4.3: the one plugin it loads.
         sources, rest = without_option(rest, "--setting-sources")

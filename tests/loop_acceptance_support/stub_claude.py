@@ -16,10 +16,15 @@ Each run appends one JSON line to STUB_CLAUDE_RECORD with:
   (None when HEAD is detached), `head_sha`, its `remotes`, whether it is `shallow`, and `files`, the text of each
   top-level regular file
 - `lock`: `<state>/worker.lock` as JSON, or None
+- `stdout`: what its standard output is: whether it is a `regular` file, its count of `links` (0 when no path names
+  it), its permission `mode`, and whether it is `also_stderr`
 
 It prints a marker to stdout and to stderr. Optional behavior, all from the environment, where a fix run's session id
 is `fix:<item id>`:
 - STUB_CLAUDE_EXIT_CODES: a JSON object mapping a session id to the exit code for that session.
+- STUB_CLAUDE_STDOUT: a JSON object mapping a session id to {"file": <path>} and optionally "size". Instead of the
+  marker, stdout gets that file's bytes, written before the gate and the sleep. "size" then extends stdout, a regular
+  file, to that many bytes without writing them.
 - STUB_CLAUDE_NOTE: a JSON object mapping a session id to a list of note lines. Each line that is a string
   is written as is; any other value is written as JSON. They go to the input's `notes_path`.
 - STUB_CLAUDE_COMMIT: a JSON object {"branch": <name>, "files": {path: content}}, or a list of them. In the first
@@ -64,6 +69,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -162,6 +168,26 @@ def state_directory():
     return Path(os.environ.get("XDG_STATE_HOME", "/nonexistent")) / "improvement-loop"
 
 
+def describe_stdout():
+    """What standard output is, for the record."""
+    out, errors = os.fstat(1), os.fstat(2)
+    return {"regular": stat.S_ISREG(out.st_mode), "links": out.st_nlink, "mode": stat.S_IMODE(out.st_mode),
+            "also_stderr": (out.st_dev, out.st_ino) == (errors.st_dev, errors.st_ino)}
+
+
+def print_output(session):
+    """The marker, or the bytes a test chose for this run's standard output."""
+    chosen = json.loads(os.environ.get("STUB_CLAUDE_STDOUT", "{}")).get(session)
+    if chosen is None:
+        print(f"stub-claude-stdout {session}")
+        return
+    data = Path(chosen["file"]).read_bytes()
+    while data:
+        data = data[os.write(1, data):]
+    if "size" in chosen:
+        os.ftruncate(1, chosen["size"])
+
+
 def record_run(argv, data, from_file):
     state = state_directory()
     repos = data.get("repos") if isinstance(data.get("repos"), list) else []
@@ -170,6 +196,7 @@ def record_run(argv, data, from_file):
         "session": session_key(data), "input": data, "input_file": from_file, "prompt": prompt_argument(argv),
         "starts": lines_of(state / "starts.jsonl"), "gh_config_entries": gh_config_entries(),
         "lock": json_file(state / "worker.lock"), "clones": {str(repo): describe_clone(repo) for repo in repos},
+        "stdout": describe_stdout(),
     }
     with open(os.environ["STUB_CLAUDE_RECORD"], "a", encoding="utf-8") as record:
         record.write(json.dumps(entry) + "\n")
@@ -381,7 +408,7 @@ arguments = sys.argv[1:]
 review_input, is_file = read_input(prompt_argument(arguments))
 session_id = session_key(review_input)
 own_record = record_run(arguments, review_input, is_file)
-print(f"stub-claude-stdout {session_id}")
+print_output(session_id)
 print(f"stub-claude-stderr {session_id}", file=sys.stderr)
 write_note(review_input)
 write_unusual_note(review_input)
