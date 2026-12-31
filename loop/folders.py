@@ -256,6 +256,71 @@ def has_git(path: str | Path) -> bool:
     return os.path.lexists(os.path.join(path, ".git"))
 
 
+def index_only_ignore_files(folder: Path) -> dict:
+    """Return {path: object} for each `.gitignore` the index marks skip-worktree with no regular file at its path, so
+    that git takes its rules from the index (K10). One `ls-files` lists them all. Raises Unreadable."""
+    result = common.checkout_git(folder, "ls-files", "-z", "-s", "-t", "--", ":(glob)**/.gitignore", text=False)
+    if result.returncode != 0:
+        raise Unreadable("git ls-files failed there")
+    marked = {}
+    for entry in result.stdout.split(b"\0"):
+        fields, _, path = entry.partition(b"\t")
+        tag, _, rest = fields.partition(b" ")
+        _mode, _, rest = rest.partition(b" ")
+        sha, _, stage = rest.partition(b" ")
+        if tag == b"S" and stage == b"0" and path.rsplit(b"/", 1)[-1] == b".gitignore":
+            marked[path] = sha
+    if not marked:
+        return {}
+    top = open_top(folder)
+    try:
+        return {path: sha for path, sha in marked.items() if not has_regular_file(top, path)}
+    finally:
+        os.close(top)
+
+
+def has_regular_file(top: int, path: bytes) -> bool:
+    """Tell whether a regular file stands at a path below `top`, reached through no link."""
+    parts = path.split(b"/")
+    directory = descend(top, parts[:-1], path)
+    if directory is None:
+        return False
+    try:
+        return stat.S_ISREG(os.stat(parts[-1], dir_fd=directory, follow_symlinks=False).st_mode)
+    except OSError as error:
+        if error.errno in ABSENT:
+            return False
+        raise unreadable(path, error) from error
+    finally:
+        os.close(directory)
+
+
+OBJECT_ID = re.compile(rb"\b(?:[0-9a-f]{40}|[0-9a-f]{64})\b")  # A git failure that names an object it couldn't read.
+
+
+def check_ignore_files(folder: Path) -> None:
+    """Raise Unreadable, naming the path, for an ignore file that git takes from the index and whose object isn't in
+    the repository as a blob, whatever the entry's mode: the folder's ignore rules are then unknown (K10). Nothing is
+    fetched, as the loop's git has no transport and no lazy fetch (R3-19)."""
+    wanted = index_only_ignore_files(folder)
+    if not wanted:
+        return
+    # In path order, so that the first object without a definite answer is the first path's. A partial clone's git can
+    # die at a missing object instead of saying "missing", after answering for those before it.
+    first = {}
+    for path in sorted(wanted):
+        first.setdefault(wanted[path], path)
+    result = common.checkout_git(folder, "cat-file", "--batch-check", text=False,
+                                 stdin=b"".join(sha + b"\n" for sha in first))
+    answers = result.stdout.splitlines()
+    for number, (sha, path) in enumerate(first.items()):
+        fields = answers[number].split(b" ") if number < len(answers) else []
+        if not (len(fields) == 3 and fields[0] == sha and fields[1] == b"blob" and fields[2].isdigit()):
+            raise Unreadable(f"{text_of(path)} is an ignore file git takes from its index, and its object isn't here")
+    if result.returncode != 0:
+        raise Unreadable("git cat-file failed there")
+
+
 def listed_paths(path: str | Path) -> list:
     """Return the paths git lists for a folder that holds `.git` (K10). Raises Unreadable. Git prints a warning, and
     still exits 0, for a folder it couldn't open, whose files it then leaves out, so any text on its standard error is
@@ -267,6 +332,8 @@ def listed_paths(path: str | Path) -> list:
             raise Unreadable("git doesn't read its .git as the repository of the folder")
         result = common.checkout_git(folder, "ls-files", "-z", "-co", "--exclude-standard", "--deduplicate",
                                      text=False)
+        if result.returncode == 0 or OBJECT_ID.search(result.stderr):
+            check_ignore_files(folder)  # Before the warning, which doesn't name the file, so the reason does.
     except common.CheckoutUnreadable as error:
         raise Unreadable(str(error)) from error
     if result.returncode != 0:
@@ -745,6 +812,7 @@ def ignored_reason(folder: Path, paths: list) -> str | None:
     if not paths:
         return None
     try:
+        check_ignore_files(folder)
         result = common.checkout_git(folder, "check-ignore", "-z", "--stdin", text=False,
                                      stdin=b"".join(path + b"\0" for path in paths))
     except common.CheckoutUnreadable as error:

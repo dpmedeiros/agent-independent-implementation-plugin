@@ -55,27 +55,48 @@ class HostileRepositoryTests(folder_tests.FolderTestCase):
         return folder
 
     def test_given_a_repository_with_a_program_for_missing_objects_when_the_loop_uses_it_then_it_never_runs(self):
-        # Given
+        # Given two such repositories, whose ignore rules can't be had without their programs (K10).
         self.contacts = self.sandbox.root / "contacts"
         folder, added = self.hostile_repository("tools"), self.hostile_repository("other-tools")
-        run([REAL_GIT, "-C", str(folder), "check-ignore", "new.md"], self.sandbox.env())
+        sha = self.git(folder, "rev-parse", ":.gitignore").strip()
+        stored = folder / ".git" / "objects" / sha[:2] / sha[2:]
+        run([REAL_GIT, "-C", str(folder), "cat-file", "blob", sha], self.sandbox.env())
         self.assertTrue(self.contacts.exists(), "the fixture is dead: git asked the remote for nothing")
-        self.configure(folder)
+        other = self.new_folder("other-notes")
+        self.configure(folder, other)
         self.seed("tools")
-        branch = loop_branch("tools")
-        change = {"notes.md": "Better.\n", "new.md": "New.\n"}
+        self.prepare({"notes.md": "Better.\n"}, 1, "tools", {"notes.md": "Notes.\n"})
+
+        def refused(code, *command):
+            result = self.on_terminal(*command)
+            self.assertExit(result, code)
+            self.assertIn("can't be read", result.stdout + result.stderr)
+
+        def with_the_object():
+            stored.parent.mkdir(exist_ok=True)
+            here = self.without_origin("same-rules", {".gitignore": "*.log\n"}, "elsewhere")
+            stored.write_bytes((here / ".git" / "objects" / sha[:2] / sha[2:]).read_bytes())
+
+        def applied():
+            with_the_object()
+            self.assertExit(self.on_terminal("apply", "1"), 0)
+
+        def not_undone():
+            stored.unlink()
+            refused(1, "apply", "1", "--undo")
+            self.assertEqual((folder / "notes.md").read_text(encoding="utf-8"), "Better.\n")
 
         # When / Then
         for label, use in (
-                ("add", lambda: self.assertExit(self.on_terminal("repos", "add", added), 0)),
-                ("install", lambda: self.assertExit(self.install(folder, added), 0)),
+                ("add", lambda: refused(2, "repos", "add", added)),
+                ("install", lambda: self.assertExit(self.install(folder, added), 1)),
                 ("list the repos", lambda: self.improve("repos")),
-                ("review", lambda: self.clean_review(S1, cwd=folder)),
-                ("import and check", lambda: self.prepare_fix(1, branch, commits=[commit(branch, change)])),
+                ("review", lambda: self.clean_review(S1, cwd=other)),
                 ("list", self.status), ("show", self.shown),
-                ("apply", lambda: self.assertExit(self.on_terminal("apply", "1"), 0)),
-                ("undo", lambda: self.assertExit(self.on_terminal("apply", "1", "--undo"), 0)),
-                ("remove", lambda: self.assertExit(self.on_terminal("repos", "remove", added), 0))):
+                ("apply without the object", lambda: refused(1, "apply", "1")),
+                ("apply", applied),
+                ("undo without the object", not_undone),
+                ("remove", lambda: self.assertExit(self.on_terminal("repos", "remove", folder), 0))):
             with self.subTest(label):
                 self.contacts.unlink(missing_ok=True)
                 use()
@@ -83,7 +104,11 @@ class HostileRepositoryTests(folder_tests.FolderTestCase):
 
     def test_given_any_use_of_a_repository_when_git_runs_in_it_then_no_transport_or_lazy_fetch_is_allowed(self):
         # Given
-        folder, added = self.without_origin("tools", {"notes.md": "Notes.\n"}), self.without_origin("other-tools")
+        files = {".gitignore": "*.log\n", "notes.md": "Notes.\n"}
+        folder, added = self.without_origin("tools", files), self.without_origin("other-tools", files)
+        for each in (folder, added):  # Their rules come from the index, so the loop must ask if they are there.
+            self.git(each, "update-index", "--skip-worktree", ".gitignore")
+            (each / ".gitignore").unlink()
         self.configure(folder)
         self.seed("tools")
         log = install_stub_git(self.sandbox.bin, self.sandbox.root)
