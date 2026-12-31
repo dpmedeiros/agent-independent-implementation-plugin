@@ -170,6 +170,15 @@ def entry_url(entry: object) -> str | None:
     return url if isinstance(url, str) else None
 
 
+def listed_origin(path: Path) -> str | None:
+    """Return a found checkout's normalized origin, or None for one git can't read: a search skips what it didn't
+    ask for, and only a path the user names is refused for it."""
+    try:
+        return origin_repo(path)
+    except InstallError:
+        return None
+
+
 def discover(search: Path) -> dict:
     """Find the marketplace and the plugin checkouts it lists, in search and its immediate subdirectories."""
     if not search.is_dir():
@@ -178,7 +187,7 @@ def discover(search: Path) -> dict:
     checkouts = [path.resolve() for path in candidates if common.is_checkout(path)]
     marketplace = next((path for path in checkouts if (path / MARKETPLACE_FILE).is_file()), None)
     listed = marketplace_repos(marketplace) if marketplace else set()
-    repos = [path for path in checkouts if path != marketplace and origin_repo(path) in listed]
+    repos = [path for path in checkouts if path != marketplace and listed_origin(path) in listed]
     return {"marketplace": str(marketplace) if marketplace else None, "repos": [str(path) for path in repos]}
 
 

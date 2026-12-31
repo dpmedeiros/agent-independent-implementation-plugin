@@ -130,23 +130,16 @@ def reconcile_item(item: dict, repo: Repo, reads: dict[str, QuarantinedRef], pub
 
 def close_if_applied_by_hand(item: dict, repo: Repo, ref: QuarantinedRef) -> None:
     """A folder's fix whose every path holds its version, or is absent where it deletes, is applied (K16)."""
-    if ref.sha != item["change"].get("head") or is_too_large(item):
+    if ref.sha != item["change"].get("head"):
         return
     try:
         fix = folders.load_fix(repo.home, folders.base_of_fix(repo.home, ref.sha), ref.sha)
     except (folders.FixGone, folders.Unreadable):
-        return  # What can't be read isn't applied: the item stays as it is.
+        return  # What can't be read isn't applied: the item stays as it is. A fix whose content passes a limit lands
+        # here too, after its sizes were read and none of its content (R3-20), so no load reads huge content.
     if folders.written_by_hand(repo, fix):
         loop_state.set_state(item, "done", "applied")
         item["approval"] = None
-
-
-def is_too_large(item: dict) -> bool:
-    """Tell whether the item's current check found its fix past what the loop reads, so no load reads it again
-    (R3-20)."""
-    check = loop_state.current_check(item)
-    return check is not None and (check["status"] == "too-large" or (
-        check["status"] == checks.UNSAFE_FILE and check.get("detail") == folders.TOO_BIG))
 
 
 def reconcile_unfinished(item: dict, ref: QuarantinedRef | None, is_published: bool, has_pull_request: bool) -> None:

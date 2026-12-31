@@ -411,7 +411,13 @@ def remove_backup(state: Path, target: Target) -> None:
     final = backup_of(state, target.item)
     if backup_exists(state, target.item):
         gone = final.parent / f".removing-{final.name}-{secrets.token_hex(4)}"
-        os.rename(final, gone)
+        try:
+            os.rename(final, gone)
+        except OSError as error:
+            # The folder is restored and recorded by now, so this is a line, not a failure; cleanup deletes the backup.
+            say(f"couldn't delete the backup {final}: {error.strerror or error}; cleanup deletes it after 14 days",
+                sys.stderr)
+            return
         discard(gone)
     ref = f"{folders.BACKUP_REFS}/{final.name}"
     if common.git_raw(target.repo.home, "update-ref", "-d", ref).returncode != 0:
