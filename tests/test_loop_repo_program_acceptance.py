@@ -438,6 +438,49 @@ class OldGitShowTests(OldGit, ShowTests):
     pass
 
 
+class SshTests(CheckoutTestCase):
+    """common.no_push_environment turns ssh off without naming a program that PATH or the checkout can supply."""
+
+    COMMANDS = (("fetch", "origin"), ("ls-remote", "origin"))
+
+    def checkout(self):
+        checkout = self.root / "checkout"
+        self.git(self.root, "init", "-q", "-b", "main", str(checkout))
+        self.git(checkout, "remote", "add", "origin", "git@host.invalid:acme/widget.git")
+        self.marker_program(checkout / "false")
+        return checkout
+
+    def environment(self):
+        environment = {**load("common").no_push_environment(os.environ), "GIT_CONFIG_GLOBAL": "/dev/null"}
+        self.addCleanup(shutil.rmtree, environment["GH_CONFIG_DIR"], ignore_errors=True)
+        return environment
+
+    def run_git(self, checkout, environment, command):
+        return subprocess.run([REAL_GIT, "-C", str(checkout), *command], env=environment, capture_output=True,
+                              text=True, timeout=30, check=False)
+
+    def test_given_a_false_in_the_checkout_and_a_relative_path_entry_when_ssh_is_used_then_it_fails_and_never_runs(
+            self):
+        checkout = self.checkout()
+        for entry in ("", "."):
+            self.set_path(entry)
+            environment = self.environment()
+            for command in self.COMMANDS:
+                with self.subTest(path_entry=entry, command=command[0]):
+                    # Given: the fixture can fire, since git looks a bare `false` up on this PATH.
+                    self.marker.unlink(missing_ok=True)
+                    self.run_git(checkout, {**environment, "GIT_SSH_COMMAND": "false"}, command)
+                    self.assertTrue(self.marker.exists(), "a bare `false` didn't run the checkout's program")
+                    self.marker.unlink()
+
+                    # When
+                    result = self.run_git(checkout, environment, command)
+
+                    # Then
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertFalse(self.marker.exists(), "the checkout's `false` ran")
+
+
 @unittest.skipIf(OLD_GIT_PROBLEM,
                  f"{OLD_GIT_PROBLEM}; set {OLD_GIT_VARIABLE} to a git before 2.36, "
                  "which runs core.fsmonitor as a program")

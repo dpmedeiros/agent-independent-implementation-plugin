@@ -39,29 +39,28 @@ in the configured checkout without the bounded environment, so a partial clone f
 program on any git. It now reads the diff with `common.checkout_git`: a diff that needs a missing object, or that passes
 the limits of a bounded read, prints `the change can't be read: <reason>`.
 
+**Fixed in 0.16.1.** A read that fails while `apply` makes its backup, and a permission error under a directory git
+ignores, end in a refusal and no longer in a traceback. A refusal before anything is written exits 2 when a permission
+stops the read, and 1 for other read failures. A write that stops part way, at a link, a file, a changed path or an OS
+error, names the backup when the item has one. `common.no_push_environment` sets `GIT_SSH_COMMAND` to `/usr/bin/false`
+and not `false`, which git looked up on `PATH`, so an empty or `.` entry could run a checkout's own `false`.
+
 ## Follow-ups from 0.14.7 and 0.14.8
 
-Recorded on 2026-12-31 and not started. None has a design or a place in the release order. The maintainer decides which
-to take, and when.
+Recorded on 2026-12-31, with their outcomes.
 
-1. **Open defect: `improve ship` can run an agent-edited script.** It runs the filter programs and merge drivers that
-   your own git configuration names (`filter.<name>.clean`, `merge.<name>.driver` and the like, selected by
-   `.gitattributes`). When such a command is a script inside the repository, an agent's branch can edit it, and ship
-   runs it outside the sandbox. A configured clean filter running during ship was reproduced; the edited script was
-   not.
-2. **Unverified: a bundle URL may bypass the blocked transport.** A reviewer believes, from git's source, that a
-   promisor URL naming a local bundle file doesn't check `GIT_ALLOW_PROTOCOL`, so a git without `GIT_NO_LAZY_FETCH`
-   would read it and then run automatic gc with the repository's configuration. Try it first. If it runs a program,
-   `-c gc.auto=0 -c maintenance.auto=false` in `common.HARDENING` may close it.
-3. **macOS is untested** for `common.NO_TRANSPORT`, which relies on PATH_MAX.
-4. **Test gaps.** Nothing runs the old-git cases unless `LOOP_TEST_OLD_GIT` is set, and with a binary not named `git`
-   they can pass without testing it. No test takes `improve show` past a read limit. No test reaches the mid-write
-   refusal of `apply` for a folder that can't be read.
-5. **Refusals of `apply` and `--undo` that predate 0.14.7.** A read error while the backup is made, or a permission
-   error under a directory git ignores, can end in a traceback. A write that stops at a link, a file or an OS error
-   doesn't name the backup.
-6. **`GIT_SSH_COMMAND=false`** in `common.no_push_environment` is a bare program name, found on `PATH`. The agent and
-   ship's tests get it inside a sandbox.
+1. **`improve ship` can run an agent-edited script** through your own git configuration's filter programs and merge
+   drivers. The maintainer accepted this on 2026-12-31 as the user's own configuration, not a defect to fix. No design
+   guards against the user's own git configuration.
+2. **A bundle URL bypassing the blocked transport** was investigated and refuted: the transport was blocked on git
+   2.32.0 and 2.43.0.
+3. **macOS is untested** for `common.NO_TRANSPORT`, which relies on PATH_MAX, and for the `GIT_SSH_COMMAND` value
+   `/usr/bin/false`. It waits for the maintainer's machine.
+4. **Test gaps: closed.** The old-git tests now refuse a binary not named `git`, and are still skipped unless
+   `LOOP_TEST_OLD_GIT` is set. `improve show` past a read limit is tested. The mid-write refusal of `apply` for a folder
+   that can't be read is tested, and those cases skip as root.
+5. **Refusals of `apply` and `--undo` that predate 0.14.7:** fixed in 0.16.1.
+6. **`GIT_SSH_COMMAND=false`:** fixed in 0.16.1.
 
 ## Releases
 

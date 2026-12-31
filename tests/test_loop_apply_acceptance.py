@@ -1130,6 +1130,23 @@ class LostPermissionTests(ApplyTestCase):
         self.assertEqual(self.contents()["notes.md"], folders.as_entries(BASE_FILES)["notes.md"])
         self.assertState(1, *READY)
 
+    def test_given_a_folder_unreadable_after_the_first_write_when_applying_then_it_stops_and_names_the_backup(self):
+        _, targets = self.ready(SMALL, BASE_FILES)
+        folder = self.repo / "new"
+        self.addCleanup(lambda: folder.exists() and folder.chmod(0o700))
+
+        # A folder on the fix's path, not yet reached, appears with no permissions.
+        result = self.apply(**self.at("write:1", "os.mkdir(os.path.join(FOLDER, 'new'), 0)\n"))
+
+        self.assertStepReached()
+        folder.chmod(0o700)
+        self.assertExit(result, 1)
+        self.assertSays(result, "can't be read", "what was written stays", f"the backup is in {self.backup}")
+        self.assertNotIn("docs/old.md", self.contents())
+        self.assertEqual(self.contents()["notes.md"], folders.as_entries(BASE_FILES)["notes.md"])
+        self.assertNotIn("new/page.md", self.contents())
+        self.assertState(1, *READY)
+
 
 NO_SPACE = "raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))\n"
 IN_PLACE_OF_NEW = "import shutil\nshutil.rmtree(os.path.join(FOLDER, 'new'), ignore_errors=True)\n"
