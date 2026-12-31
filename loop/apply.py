@@ -227,8 +227,9 @@ def create_mode(executable: bool, undo: bool, copied: int | None) -> int:
     return (0o777 if executable else 0o666) & ~mask
 
 
-def write_file(directory: int, name: bytes, content: bytes, mode: int) -> None:
-    """Write the content to the temporary name beside the path and rename it over the path."""
+def write_file(directory: int, name: bytes, content: bytes, mode: int, still_expected=None) -> None:
+    """Write the content to the temporary name beside the path and rename it over the path. `still_expected` runs once the
+    temporary file is complete, just before the rename, and raises to stop it; the temporary file is then removed."""
     temporary = folders.TEMPORARY.encode()
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, ONLY_OWNER,
                          dir_fd=directory)
@@ -238,6 +239,8 @@ def write_file(directory: int, name: bytes, content: bytes, mode: int) -> None:
             os.fchmod(descriptor, mode)
         finally:
             os.close(descriptor)
+        if still_expected is not None:
+            still_expected()
         os.rename(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
     except BaseException:
         try:
@@ -314,13 +317,22 @@ def write_path(top: int, change: folders.Change, want: folders.File | None, othe
     directory = folders.open_parent(top, parts[:-1], make=want is not None)
     if directory is None:
         return  # Nothing above it, so there is nothing to remove.
+    def changed() -> Stop:
+        return Stop(f"stopped: {folders.text_of(change.path)} changed while it ran, and keeps the change; what was "
+                    "written stays" + (f"; the backup is in {backup}" if backup else ""))
+
+    def still_expected() -> None:
+        """Read the path again once the new content is staged: it must still hold what it held (K32)."""
+        again = folders.stand(directory, parts[-1], change.path)
+        if again is folders.NEITHER or again != other:
+            raise changed()
+
     try:
         found = folders.stand(directory, parts[-1], change.path)
         if found == want and found is not folders.NEITHER:
             return
         if found is folders.NEITHER or found != other:
-            raise Stop(f"stopped: {folders.text_of(change.path)} changed while it ran, and keeps the change; what was "
-                       "written stays" + (f"; the backup is in {backup}" if backup else ""))
+            raise changed()
         if want is None:
             os.unlink(parts[-1], dir_fd=directory)
             return
@@ -328,7 +340,7 @@ def write_path(top: int, change: folders.Change, want: folders.File | None, othe
         copied = copied_mode(backup, change.path) if undo else None
         mode = new_mode(want.executable, present, copied) if present is not None else create_mode(
             want.executable, undo, copied)
-        write_file(directory, parts[-1], want.content, mode)
+        write_file(directory, parts[-1], want.content, mode, still_expected)
     finally:
         os.close(directory)
 
