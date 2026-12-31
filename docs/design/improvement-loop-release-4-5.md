@@ -4,8 +4,8 @@
 full use, as the maintainer decided, with [the answers](#questions-and-answers) below. Part 1, the repeat check, is built
 in version 0.12.4, and part 2, the cost record, in version 0.12.5. Part 2 differs from this text in one place: the
 report's line that discussions aren't counted (U7) waits for Release 7, since `improve discuss` doesn't exist yet, so
-the report prints no such line. The paid runs under [Acceptance](#acceptance) haven't been made. The rest are
-proposals. Pull request #89 records the independent design review of this text.
+the report prints no such line. The paid runs under [Acceptance](#acceptance), S1 and S2, passed on 2026-12-31 at
+commit `a9850ce`. The rest are proposals. Pull request #89 records the independent design review of this text.
 
 Section numbers without a link mean [the main design](improvement-loop-redesign.md). C, K and R4-A numbers, and O14 to
 O32, are in [the Release 4 design](improvement-loop-release-4.md).
