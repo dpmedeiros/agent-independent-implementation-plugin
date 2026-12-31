@@ -18,7 +18,7 @@ import tempfile
 import time
 from typing import NamedTuple
 
-from loop import common, config, privacy
+from loop import common, config, privacy, state
 
 MIB = 1024 * 1024
 TEMPORARY = ".improve-tmp"
@@ -256,6 +256,15 @@ def has_git(path: str | Path) -> bool:
     return os.path.lexists(os.path.join(path, ".git"))
 
 
+def refuse_leaving_paths(listed) -> None:
+    """Raise Unreadable, naming the first path, for a path git lists that starts with `/` or has a `.` or `..` part: it
+    leads out of the folder or names it, and the index that lists it may be hand-written (K10). A trailing slash, as a
+    nested repository has, and names that only hold dots are fine. This comes before any use of a listed path."""
+    for path in listed:
+        if path.startswith(b"/") or any(part in (b".", b"..") for part in path.split(b"/")):
+            raise Unreadable(f"git lists {state.sanitize(text_of(path))}, which leads out of the folder")
+
+
 def index_only_ignore_files(folder: Path) -> dict:
     """Return {path: object} for each `.gitignore` the index marks skip-worktree with no regular file at its path, so
     that git takes its rules from the index (K10). One `ls-files` lists them all. Raises Unreadable."""
@@ -272,6 +281,7 @@ def index_only_ignore_files(folder: Path) -> dict:
             marked[path] = sha
     if not marked:
         return {}
+    refuse_leaving_paths(marked)
     top = open_top(folder)
     try:
         return {path: sha for path, sha in marked.items() if not has_regular_file(top, path)}
@@ -332,6 +342,8 @@ def listed_paths(path: str | Path) -> list:
             raise Unreadable("git doesn't read its .git as the repository of the folder")
         result = common.checkout_git(folder, "ls-files", "-z", "-co", "--exclude-standard", "--deduplicate",
                                      text=False)
+        if result.returncode == 0:
+            refuse_leaving_paths(entry for entry in result.stdout.split(b"\0") if entry)
         if result.returncode == 0 or OBJECT_ID.search(result.stderr):
             check_ignore_files(folder)  # Before the warning, which doesn't name the file, so the reason does.
     except common.CheckoutUnreadable as error:
