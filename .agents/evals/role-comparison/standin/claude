@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""Offline stand-in for `claude`. Makes no network calls."""
+import json, os, re, sys
+from pathlib import Path
+a = sys.argv[1:]
+if "--version" in a:
+    print("0.0 (stand-in)"); raise SystemExit
+def opt(name): return a[a.index(name) + 1] if name in a else None
+model, effort, session = opt("--model"), opt("--effort"), opt("--session-id")
+assert not any(k in os.environ for k in ("CLAUDECODE", "CLAUDE_EFFORT", "CLAUDE_CODE_SESSION_ID", "ANTHROPIC_API_KEY"))
+prompt = sys.stdin.read()
+seen = os.environ.get("FAKE_EFFORT", effort)
+home = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects/x"
+home.mkdir(parents=True, exist_ok=True)
+entry = json.dumps({"type": "assistant", "effort": seen, "message": {"model": model}})
+(home / f"{session}.jsonl").write_text(entry + "\n")
+answer, blocks = "ready", []
+if "You grade one recorded run" in prompt:
+    names = json.loads(prompt.split("<graders>\n")[1].split("\n</graders>")[0])
+    answer = json.dumps({"verdicts": {n: {"pass": True, "reason": "stub"} for n in names}})
+elif prompt.startswith("Read task.md"):
+    if Path("gate.expr").exists() or "gate.expr" in Path("task.md").read_text():
+        Path("gate.expr").write_text(os.environ.get("FAKE_GATE", "stock >= units"))
+    task = Path("task.md").read_text()
+    sample = json.loads(task.split("## Response\n\n")[1].split("\n\nCopy `role`")[0])
+    sample["outcome"] = {"designer": "propose", "defect-investigator": "report"}.get(sample["role"], "handoff")
+    answer = "```json\n" + json.dumps(sample) + "\n```"
+elif "Read the file " in prompt:
+    blocks = [{"type": "tool_use", "name": "Read", "input": {}}]
+    answer = "denied"
+elif "independent-implementation:designer" in prompt:
+    (home / session / "subagents").mkdir(parents=True)
+    (home / session / "subagents/agent-1.jsonl").write_text(entry + "\n")
+elif prompt.startswith("/independent-implementation"):
+    assert Path(opt("--plugin-dir"), "skills").is_dir() and not Path(opt("--plugin-dir"), "evals").exists()
+    Path("stub.txt").write_text("x\n")
+def out(e): print(json.dumps(e))
+out({"type": "system", "subtype": "init"})
+if "--plugin-dir" in a: out({"type": "system", "subtype": "permission_denied", "tool_name": "Bash", "message": "Permission to use Bash has been denied."})
+out({"type": "assistant", "message": {"role": "assistant", "content": blocks or [{"type": "text", "text": answer}]}})
+out({"type": "result", "subtype": "success", "is_error": False, "result": answer, "permission_denials": [],
+     "num_turns": 1, "total_cost_usd": 0.01, "usage": {"input_tokens": 1, "output_tokens": 2}, "modelUsage": {}})
