@@ -22,7 +22,7 @@ import traceback
 from typing import NamedTuple
 
 from loop import (
-    common, config as loop_config, listing, reconcile, refs, review, selection, sessions,
+    cleanup, common, config as loop_config, listing, reconcile, refs, review, selection, sessions,
     state as loop_state, timer, transcripts, worker,
 )
 
@@ -460,8 +460,8 @@ def fail_auto(state: Path, text: str) -> int:
 
 
 def run_under_lock(context: Context, argument: str | None) -> int:
-    """Steps 2 to 6 of R3-5, then release the lock and sweep once more when a dismissed item still has a ref. Without
-    `git` nothing is reconciled or swept, since both need it."""
+    """Steps 2 to 6 of R3-5, then clean up (K18), release the lock and sweep once more when a dismissed item still has a
+    ref. Without `git` nothing is reconciled, swept or cleaned up, since each needs it."""
     state = context.state
     has_git = False
     try:
@@ -470,6 +470,7 @@ def run_under_lock(context: Context, argument: str | None) -> int:
         done = locked_run(context, argument) if has_git else without_git(context)
         if has_git:
             reconcile.sweep(state)
+            cleanup.clean_up(state)
     finally:
         common.release_worker_lock(context.lock)
     if has_git and reconcile.has_dismissed_refs(state):

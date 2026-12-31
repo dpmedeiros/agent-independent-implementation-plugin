@@ -1621,7 +1621,7 @@ class FixRunTests(FixTestCase):
         # Then
         self.assertPrepared(result)
         self.assertEqual(self.item(1)["change"]["tests"], {"ran": None, "result": "42 passed"})
-        may_change = {"state", "reason", "detail", "change", "updated", "last_fix"}
+        may_change = {"state", "reason", "detail", "change", "updated", "last_fix", "last_seen"}
         self.assertItem(self.item(1), **{name: value for name, value in before["1"].items() if name not in may_change})
         self.assertEqual(self.item(2), before["2"])
         (added,) = set(fixtures.local_refs(self.sandbox, self.repo).splitlines()) ^ refs

@@ -3,7 +3,8 @@
 `loop_sandbox.install_stub_git` writes the wrapper that runs it with a settings file: {"git": <the real git>, "log":
 <path>, "rules": [...]}. Each call appends {"argv", "cwd", "env"} to the log. A rule applies to a call that has every
 one of its `words` as an argument and, with `folder`, that runs in that folder by its `-C`. A rule with `once`, a path,
-applies to the first such call only. What a rule does, in this order and before the real git runs:
+applies to the first such call only, and one with `after`, a number, and `count`, a path, to every such call but the
+first that many. What a rule does, in this order and before the real git runs:
 - `run`: run this command to its end.
 - `stderr_bytes`: print that many bytes on stderr.
 - `sleep`: wait that many seconds.
@@ -30,6 +31,11 @@ def applies(rule, argv):
             os.close(os.open(rule["once"], os.O_CREAT | os.O_EXCL))
         except FileExistsError:
             return False
+    if "after" in rule:
+        with open(rule["count"], "a", encoding="utf-8") as count:
+            count.write("x")
+            count.flush()
+            return os.fstat(count.fileno()).st_size > rule["after"]
     return True
 
 

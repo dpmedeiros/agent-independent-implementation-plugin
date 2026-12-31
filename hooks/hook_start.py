@@ -136,7 +136,7 @@ def read_status(state: Path):
 
 
 def label_counts(status: dict) -> dict:
-    counts = {"approval": 0, "finding": 0, "question": 0}
+    counts = {"approval": 0, "finding": 0, "question": 0, "expired": warning_count(status, "expired")}
     items = status.get("items")
     for item in items if isinstance(items, list) else []:
         label = item.get("label") if isinstance(item, dict) else None
@@ -146,7 +146,8 @@ def label_counts(status: dict) -> dict:
 
 
 def counts_message(counts: dict) -> str:
-    """Return `Improvement loop: <counts> - run `improve` to see them` for the labels that need the user, or ""."""
+    """Return `Improvement loop: <counts> - run `improve` to see them` for the labels that need the user and the
+    findings that expired (K18), or ""."""
     parts = []
     if counts["approval"]:
         parts.append(f"{counts['approval']} fix needs your OK" if counts["approval"] == 1
@@ -155,6 +156,9 @@ def counts_message(counts: dict) -> str:
         parts.append(f"{counts['finding']} finding" + ("" if counts["finding"] == 1 else "s"))
     if counts["question"]:
         parts.append(f"{counts['question']} question" + ("" if counts["question"] == 1 else "s"))
+    if counts["expired"]:
+        parts.append(f"{counts['expired']} finding expired" if counts["expired"] == 1
+                     else f"{counts['expired']} findings expired")
     return f"Improvement loop: {', '.join(parts)} - run `improve` to see them" if parts else ""
 
 

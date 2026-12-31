@@ -16,7 +16,7 @@ GUIDE = PLUGIN_ROOT / "docs" / "improvement-loop.md"
 SUPPORTED_PLATFORMS = ("linux", "darwin")
 HELP_WORDS = ("-h", "--help", "help")
 HELP_FLAGS = ("-h", "--help")
-COMMAND_WORDS = ("show", "fix", "dismiss", "ship", "review", "pause", "resume", "timer", "repos")
+COMMAND_WORDS = ("show", "fix", "dismiss", "clear", "ship", "review", "pause", "resume", "timer", "repos")
 EXIT_USAGE = 2
 REVIEW_REFUSAL = ("run improve review in your own terminal; it spends tokens, and agent sessions only preview it "
                   "with --dry-run")
@@ -26,6 +26,8 @@ AGENT_REFUSALS = {
     "review": REVIEW_REFUSAL,
     "fix": "run `improve fix` in your own terminal; it starts a model run that spends tokens, and agent sessions only "
            "read the loop's state",
+    "clear": "run `improve clear` in your own terminal; it deletes records for good, and agent sessions only read the "
+             "loop's state",
     "pause": "run improve pause in your own terminal; agent sessions only read the loop's state",
     "resume": "run improve resume in your own terminal; agent sessions only read the loop's state",
     "timer": "run improve timer in your own terminal; it installs or removes a background service",
@@ -34,7 +36,7 @@ AGENT_REFUSALS = {
 }
 AGENT_COMMANDS = {"review": "review", "auto": "review", "pause": "pause", "resume": "resume", "timer-on": "timer",
                   "timer-off": "timer", "ship": "ship", "dismiss": "dismiss", "repos-add": "repos",
-                  "repos-remove": "repos", "fix": "fix"}
+                  "repos-remove": "repos", "fix": "fix", "clear": "clear"}
 LINUX_ONLY = " Linux only for now."
 UNSUPPORTED_PLATFORM = ("improvement loop isn't supported on this platform; it supports macOS, Linux and Windows "
                         "through WSL2")
@@ -70,9 +72,12 @@ Commands:
                                 and merge its pull request, and update the marketplace, if
                                 you configured one. For the steps, run `improve ship --help`.
   improve dismiss <id> [<reason>]
-                                Take an item off the list and delete its prepared change. The
-                                reason is kept with the item. If the problem comes up again,
-                                it is only counted there.
+                                Take an item off the list and keep that decision: a repeat
+                                within the window is only counted. Its prepared change is
+                                deleted, and the reason is kept with the item.
+  improve clear <id>            Delete an item and all record of it: if the problem comes
+                                back, it is new.
+  improve clear --all           Delete every item the loop has, after showing what goes.
   improve repos                 List the repos the loop may change, with the kind of each.
   improve repos add <path>      Let the loop change the repo at <path>. Asks first.
   improve repos remove <path>   Stop the loop from changing the repo at <path>, and delete
@@ -114,7 +119,8 @@ Examples:
 Exit codes:
   0  done, or nothing to do
   1  a review or a ship step failed; the message says which
-     Also 1: you answered no to a question of improve repos, or a removal failed
+     Also 1: you answered no to a question of improve repos or improve clear, or a
+     removal or a clearing failed
   2  usage error, unknown item, not allowed here, or a missing tool
   3  another review or ship is running; the message says since when and what started it
 
@@ -187,8 +193,9 @@ class UsageError(Exception):
 
 class Request(NamedTuple):
     """A parsed command line. `command` is help, ship-help, list, dry-run, review, auto, show, dismiss, ship, pause,
-    resume, timer-on, timer-off, repos, repos-add, repos-remove or fix. `session` is the argument of a `review`, as
-    typed, `path` that of `repos add` or `repos remove`, and `detail` whether `show` was given `--detail`."""
+    resume, timer-on, timer-off, repos, repos-add, repos-remove, fix or clear. `session` is the argument of a `review`,
+    as typed, `path` that of `repos add` or `repos remove`, `detail` whether `show` was given `--detail` and
+    `everything` whether `clear` was given `--all`."""
 
     command: str
     number: int | None = None
@@ -197,6 +204,7 @@ class Request(NamedTuple):
     session: str | None = None
     path: str | None = None
     detail: bool = False
+    everything: bool = False
 
 
 def state_dir() -> Path:
@@ -254,6 +262,22 @@ def parse_dismiss(arguments: list[str]) -> Request:
     if reason is not None and reason.startswith("--"):
         raise unknown(reason)  # A mistyped option must never dismiss anything (R1-47).
     return Request("dismiss", number, reason=reason)
+
+
+def parse_clear(arguments: list[str]) -> Request:
+    """Parse the arguments after `clear`: one item id, or `--all` alone."""
+    if not arguments:
+        raise UsageError("improve: clear needs an item id or --all; run `improve --help` for usage")
+    if arguments[0] == "--all":
+        if len(arguments) > 1:
+            raise unknown(arguments[1])
+        return Request("clear", everything=True)
+    if arguments[0].startswith("-"):
+        raise unknown(arguments[0])
+    number = item_number("clear", arguments)
+    if len(arguments) > 1:
+        raise unknown(arguments[1])
+    return Request("clear", number)
 
 
 def parse_review(arguments: list[str]) -> Request:
@@ -322,6 +346,8 @@ def parse(arguments: list[str]) -> Request:
         return parse_fix(arguments[1:])
     if arguments[0] == "dismiss":
         return parse_dismiss(arguments[1:])
+    if arguments[0] == "clear":
+        return parse_clear(arguments[1:])
     if arguments[0] == "review":
         return parse_review(arguments[1:])
     if arguments[0] == "timer":

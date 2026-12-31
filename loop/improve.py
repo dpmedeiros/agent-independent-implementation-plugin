@@ -1,7 +1,7 @@
 """The `improve` command: list the loop's items, show or dismiss one, review sessions, or ship the prepared fixes.
 
-`improve`, `improve show`, `improve dismiss`, `improve pause`, `improve resume` and `improve repos` live in
-loop/commands.py, `improve review` in loop/runner.py, `improve fix` in loop/fix.py and `improve timer` in
+`improve`, `improve show`, `improve dismiss`, `improve clear`, `improve pause`, `improve resume` and `improve repos`
+live in loop/commands.py, `improve review` in loop/runner.py, `improve fix` in loop/fix.py and `improve timer` in
 loop/timer.py; this module holds `improve ship`, which pushes each ready branch to its origin and, on GitHub with `gh`
 signed in, opens and merges its pull request and, when a marketplace is configured, bumps the marketplace entry. It
 is the only part of the loop that pushes or calls a GitHub write API. It records each branch's outcome on its item
@@ -1433,6 +1433,8 @@ def dispatch(request: cli.Request) -> int:
         return fix.fix_command(state, request.number)
     if request.command == "dismiss":
         return commands.dismiss_item(state, request.number, request.reason)
+    if request.command == "clear":
+        return commands.clear_items(state, None if request.everything else request.number)
     if request.command == "repos":
         return commands.list_repos(state)
     if request.command in ("repos-add", "repos-remove"):

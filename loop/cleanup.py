@@ -1,0 +1,293 @@
+"""Cleanup (K18): what a run deletes when it ends, and the deletion `improve clear` (K44) shares with it.
+
+A review run and a fix run end by calling `clean_up`. The caller holds the run lock, and the item pass takes the state
+lock. Nothing here may change the result of the run that calls it, so a failure is logged.
+
+An item goes with its quarantine ref, and the ref first: a stop between the two leaves an item without a ref, which the
+next cleanup deletes, and never a ref nobody follows. A ref goes only if the item still owns it (`state.owner_of`). An
+item that still has a change the loop follows, or one whose repo can't be read, stays, and so does one whose ref git
+refuses to delete. `improve clear` and cleanup both decide those cases with `reach_problem` and `delete_item`.
+"""
+
+import os
+from pathlib import Path
+import time
+import traceback
+from typing import NamedTuple
+
+from loop import common, config as loop_config, reconcile, refs, selection, state as loop_state, transcripts
+
+DONE_DAYS = 90
+NOTE_DAYS = 90
+START_DAYS = 7
+DAY_SECONDS = 24 * 3600
+
+
+class Checkouts:
+    """The configured repos, and the quarantine refs of each, read when first asked for."""
+
+    def __init__(self, settings: dict):
+        self.repos = {repo.key: repo for repo in loop_config.repos(settings)}
+        self.present: dict[str, dict[str, str] | None] = {}
+
+    def refs_of(self, repo: loop_config.Repo) -> dict[str, str] | None:
+        """Return the repo's quarantine refs as {suffix: sha}, or None when its checkout can't be read."""
+        if repo.key not in self.present:
+            readable = refs.is_own_checkout(repo.path)
+            self.present[repo.key] = refs.listing(repo.path, common.quarantine_prefix(repo.path)) if readable else None
+        return self.present[repo.key]
+
+
+def reach_problem(item: dict, checkouts: Checkouts, entries: dict) -> str | None:
+    """Return why an item with a change can't be deleted now, or None: its ref can't be deleted because its repo isn't
+    configured or can't be read (the ref would come back as a new item, 6.6), or a published.json entry names its
+    branch, which the loop still follows. An item without a change has none."""
+    change = item.get("change")
+    if not isinstance(change, dict):
+        return None
+    repo = checkouts.repos.get(item.get("repo"))
+    if repo is None:
+        return "its repo isn't configured, so its branch can't be deleted"
+    if checkouts.refs_of(repo) is None:
+        return "its repo can't be read, so its branch can't be deleted"
+    if change["branch"] in reconcile.published_branches(repo, entries):
+        return "its branch is pushed to origin"
+    return None
+
+
+def delete_own_ref(document: dict, item: dict, checkouts: Checkouts) -> bool:
+    """Delete the quarantine ref of an item's change when the item still owns it. Return False when git refuses; a ref
+    that is gone or that another item holds is left alone and counts as done. The item's repo can be read."""
+    repo, branch = checkouts.repos[item["repo"]], item["change"]["branch"]
+    present = checkouts.refs_of(repo)
+    ref = common.quarantine_ref(repo.path, branch)
+    suffix = ref.removeprefix(common.quarantine_prefix(repo.path))
+    sha = present.get(suffix)
+    if sha is None or loop_state.owner_of(document, repo.key, branch, sha) is not item:
+        return True
+    if not refs.update_refs(repo.path, [f"delete {ref}"]):
+        return False
+    del present[suffix]
+    return True
+
+
+def delete_item(document: dict, item: dict, checkouts: Checkouts) -> bool:
+    """Delete an item from the document after its ref. Return False, with both left as they are, when git refuses."""
+    if isinstance(item.get("change"), dict) and not delete_own_ref(document, item, checkouts):
+        return False
+    del document["items"][str(item["id"])]
+    return True
+
+
+def log_failure(state: Path, text: str) -> None:
+    try:
+        common.log_line(state, text)
+    except OSError:
+        pass
+
+
+# The end of a run
+
+
+def clean_up(state: Path) -> None:
+    """Delete what is old (K18): items, notes and starts. The caller holds the run lock. Whatever goes wrong is logged
+    and goes no further, so it never changes the result of the run or loses its note."""
+    for step in (clean_items, clean_records):
+        try:
+            step(state)
+        except Exception:  # noqa: BLE001 - the run's result and its note are not cleanup's to change.
+            log_failure(state, f"cleanup could not finish {step.__name__}\n{traceback.format_exc()}")
+
+
+def last_seen_of(item: dict) -> str | None:
+    """Return the date an item was last seen: its `last_seen`, else its newest session's date, else the day it was
+    created (an item an earlier version stored, or one reconcile made for a ref)."""
+    if loop_state.days_since(item.get("last_seen")) is not None:
+        return item["last_seen"]
+    sessions = item.get("sessions") if isinstance(item.get("sessions"), list) else []
+    dates = [entry.get("date") for entry in sessions if isinstance(entry, dict)]
+    known = [date for date in dates if loop_state.days_since(date) is not None]
+    return min(known, key=loop_state.days_since) if known else item.get("created")
+
+
+def is_open_question(item: dict) -> bool:
+    """Tell whether an item is one of the loop's own questions, which stays until it is answered or dismissed."""
+    question = item.get("question")
+    return item.get("kind") == "question" and not (isinstance(question, dict) and question.get("answered"))
+
+
+def is_old(item: dict, days: int) -> bool:
+    """Tell whether an item is old enough to go (K18): a `done` item 90 days after its last change; a dismissed item and
+    an `open` finding with no change, but not one of the loop's own open questions, more than `days` dates after the
+    day it was last seen. An item with any other state, or an open one with a change, never is."""
+    state = item.get("state")
+    if state == "done":
+        age = loop_state.days_since(item.get("updated"))
+        return age is not None and age > DONE_DAYS
+    if state == "dismissed" or (state == "open" and not item.get("change") and not is_open_question(item)):
+        age = loop_state.days_since(last_seen_of(item))
+        return age is not None and age > days
+    return False
+
+
+def clean_items(state: Path) -> None:
+    """Delete the old items and their refs in one hold of the state lock, and count the open findings the window
+    removed. With published.json unreadable nothing is deleted, as no one can tell which branches were published."""
+    with loop_state.transaction(state) as loaded:
+        entries = common.published_state(state) if reconcile.apply(loaded) else None
+        if entries is None:
+            common.log_line(state, "cleanup deleted no item and no ref: published.json does not parse")
+            return
+        days, usable = loop_config.findings_days(loaded.settings)
+        if not usable:
+            common.log_line(state, "findings_days in config.toml isn't a whole number from 7 to 365; the window is "
+                                   f"{days} days")
+        document, checkouts = loaded.document, Checkouts(loaded.settings)
+        gone = removed_open = 0
+        for item in loop_state.all_items(document):
+            if not is_old(item, days) or reach_problem(item, checkouts, entries):
+                continue
+            if delete_item(document, item, checkouts):
+                gone, removed_open = gone + 1, removed_open + (item["state"] == "open")
+            else:
+                common.log_line(state, f"git refused to delete the ref of #{item['id']}; the item stays")
+        expired = [*loop_state.live_expired(document, days)]
+        if removed_open:
+            expired.append({"date": loop_state.today_text(), "count": removed_open})
+        if expired != (document.get("expired") or []):
+            document["expired"] = expired
+        if gone:
+            common.log_line(state, f"cleanup deleted {gone} {'item' if gone == 1 else 'items'}")
+
+
+# Notes and starts
+
+
+def read_lines(path: Path) -> list[bytes] | None:
+    """Return the lines of a regular file as bytes, or None when it doesn't exist. A link or another kind of entry
+    raises NotRegularFile, and no link is followed."""
+    try:
+        descriptor = common.open_note_file(path, os.O_RDONLY)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(descriptor, "rb") as file:
+        return file.read().split(b"\n")
+
+
+def parsed(line: bytes) -> object:
+    """Parse a line as the readers do: only a newline ends one, and a byte that isn't UTF-8 reads as U+FFFD."""
+    return loop_state.parse_line(line.decode("utf-8", "replace"))
+
+
+def is_older(moment: float | None, days: int, now: float) -> bool:
+    return moment is not None and now - moment > days * DAY_SECONDS
+
+
+def old_notes(notes: list[tuple[int, dict]], now: float) -> set[int]:
+    """Return the line numbers of the notes to drop: each session's notes older than 90 days, except its newest note
+    that isn't `failed`, its newest follow-up and every note after that newest one, which selection and 7.6 read. A
+    session whose notes are all `failed` keeps them."""
+    by_session: dict[str, list[tuple[int, dict]]] = {}
+    for entry in notes:
+        by_session.setdefault(entry[1]["session"], []).append(entry)
+    doomed = set()
+    for entries in by_session.values():
+        reviewed = [place for place, (_, note) in enumerate(entries) if not selection.is_failed(note)]
+        if not reviewed:
+            continue
+        follow_ups = [place for place in reviewed if entries[place][1].get("run") == "follow-up"]
+        kept = {*range(reviewed[-1], len(entries)), *follow_ups[-1:]}
+        doomed.update(line for place, (line, note) in enumerate(entries)
+                      if place not in kept and is_older(selection.reviewed_at(note), NOTE_DAYS, now))
+    return doomed
+
+
+def failing_starts(notes: list[dict], starts: list[dict]) -> set[tuple[str, float]]:
+    """Return the session and time of each review's start that still counts as a failed try (6.5 rule 1): none of its
+    session's notes matches it, and it is later than the session's last note that isn't `failed`."""
+    since = {note["session"]: selection.reviewed_at(note) for note in notes if not selection.is_failed(note)}
+    return {(session, at) for session, at in loop_state.failed_start_times(notes, starts, None)
+            if at > (since.get(session) or -1)}
+
+
+def old_starts(starts: list[tuple[int, dict]], notes: list[dict], now: float) -> set[int]:
+    """Return the line numbers of the starts to drop: those older than 7 days, a fix run's too, except a review's start
+    that still counts as a failed try, so a session skipped after two failures stays skipped."""
+    failing = failing_starts(notes, [start for _, start in starts])
+    return {line for line, start in starts if is_older(transcripts.parse_time(start["at"]), START_DAYS, now)
+            and (start.get("session"), transcripts.parse_time(start["at"])) not in failing}
+
+
+def drop_lines(path: Path, lines: list[bytes], doomed: set[int]) -> None:
+    """Write the file again without the doomed lines and without empty ones, as a new private file that replaces it.
+    Every other line stays byte for byte, one that parses or not."""
+    kept = [line for number, line in enumerate(lines) if line and number not in doomed]
+    common.write_atomically(path, b"".join(line + b"\n" for line in kept))
+
+
+def clean_records(state: Path) -> None:
+    """Drop the old lines of notes.jsonl and starts.jsonl (K18), holding the run lock, which the appends hold too."""
+    now = time.time()
+    notes_path, starts_path = state / "notes.jsonl", state / "starts.jsonl"
+    note_lines, start_lines = read_lines(notes_path), read_lines(starts_path)
+    if note_lines is None or start_lines is None:
+        return
+    notes = [(number, note) for number, note in ((number, parsed(line)) for number, line in enumerate(note_lines))
+             if isinstance(note, dict) and common.is_safe_session_id(note.get("session"))]
+    starts = [(number, start) for number, start in ((number, parsed(line)) for number, line in enumerate(start_lines))
+              if loop_state.is_start(start)]
+    doomed_notes = old_notes(notes, now)
+    doomed_starts = old_starts(starts, [note for _, note in notes], now)
+    if doomed_notes:
+        drop_lines(notes_path, note_lines, doomed_notes)
+    if doomed_starts:
+        drop_lines(starts_path, start_lines, doomed_starts)
+
+
+# improve clear (K44)
+
+
+class ClearPlan(NamedTuple):
+    """What `improve clear` may delete, in id order, why it can't clear each other item now, and the checkouts the plan
+    read. The deletion reuses them, so git isn't asked to list a repo's refs again."""
+
+    items: list[dict]
+    kept: dict[int, str]
+    checkouts: Checkouts
+
+
+def clear_blocker(item: dict, checkouts: Checkouts, entries: dict) -> str | None:
+    """Return why an item can't be cleared now (K44), or None: its branch is being shipped, it has an open pull request,
+    or `reach_problem` says its ref can't be deleted or is followed."""
+    pull_request = item.get("pr")
+    if item.get("state") == "shipping":
+        return "its branch is being shipped"
+    if isinstance(pull_request, dict) and pull_request.get("state") == "OPEN":
+        return "it has an open pull request"
+    return reach_problem(item, checkouts, entries)
+
+
+def plan_clear(document: dict, settings: dict, entries: dict, number: int | None = None) -> ClearPlan:
+    """Sort the items, or only item `number`, into those `improve clear` may delete and those it keeps."""
+    checkouts = Checkouts(settings)
+    items, kept = [], {}
+    for item in loop_state.all_items(document):
+        if number is not None and item["id"] != number:
+            continue
+        why = clear_blocker(item, checkouts, entries)
+        if why:
+            kept[item["id"]] = why
+        else:
+            items.append(item)
+    return ClearPlan(items, kept, checkouts)
+
+
+def clear_items(document: dict, items: list[dict], checkouts: Checkouts) -> tuple[int, list[int]]:
+    """Delete these items of the document, each after its ref, and return how many went and the ids of those that
+    stayed because git refused to delete their ref. One that stays doesn't stop the others. The checkouts are those the
+    plan of these items read, so each item's repo has been read."""
+    refused = []
+    for item in items:
+        if not delete_item(document, item, checkouts):
+            refused.append(item["id"])
+    return len(items) - len(refused), refused

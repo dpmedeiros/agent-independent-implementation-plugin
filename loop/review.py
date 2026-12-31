@@ -24,6 +24,8 @@ from loop import checks, common, config as loop_config, privacy, reconcile, refs
 from loop.config import Repo
 
 MAX_FINDINGS = 5
+# K19: the most items a session may make as the first to show a problem.
+MAX_NEW_ITEMS = 5
 CAUSE_CHARACTERS = 500
 QUESTION_CHARACTERS = 500
 SOURCE_CHARACTERS = 300
@@ -387,21 +389,34 @@ def resolve(document: dict, findings: list[Finding], diagnoses: list[Diagnosis],
 
 
 def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session: SessionInfo) -> list[int]:
-    """Apply each finding. Return the ids of the items it created or joined, in order, each once."""
-    touched = []
+    """Apply each finding. Return the ids of the items it created or joined, in order, each once. A finding that joins
+    no item makes one only while fewer than five items have this session as their first (K19); the log counts the
+    others, and a repeat still joins its item."""
+    touched, left_out = [], 0
+    firsts = (loop_state.first_session(item).get("id") for item in loop_state.all_items(loaded.document))
+    own = sum(1 for first in firsts if first == session.id)
     for entry in resolved:
         if entry.target is None:
+            if own >= MAX_NEW_ITEMS:
+                left_out += 1
+                continue
             touched.append(add_item(loaded.document, entry, session)["id"])
+            own += 1
             continue
         join_target(entry.target, session)
         take_diagnosis(entry.target, entry)
         touched.append(entry.target["id"])
+    if left_out:
+        common.log_line(loaded.state, f"{left_out} {'finding' if left_out == 1 else 'findings'} made no item: the "
+                                      f"session already has {MAX_NEW_ITEMS} items of its own")
     return list(dict.fromkeys(touched))
 
 
 def join_target(target: dict, session: SessionInfo) -> None:
     """Count a repeat on the item it names (C2): the session joins when it isn't there yet, and `count` is then the
-    number of sessions. The item keeps its state, replies and change, a dismissed one too."""
+    number of sessions. The item keeps its state, replies and change, a dismissed one too. Either way the item was seen
+    today, which starts its findings window again (K18), without any other change to it."""
+    target["last_seen"] = loop_state.today_text()
     if any(isinstance(known, dict) and known.get("id") == session.id for known in target["sessions"]):
         return
     before = loop_state.snapshot(target)
@@ -443,7 +458,8 @@ def add_item(document: dict, entry: Resolved, session: SessionInfo) -> dict:
         question = {"text": finding.question, "choices": None, "origin": "review", "answered": False}
     return loop_state.new_item(
         document, repo=entry.repo.key if entry.repo else None, source=finding.source, summary=finding.cause,
-        sessions=[session.entry()], question=question, files=entry.diagnosis.files, brief=entry.diagnosis.brief)
+        sessions=[session.entry()], question=question, files=entry.diagnosis.files, brief=entry.diagnosis.brief,
+        last_seen=loop_state.today_text())
 
 
 def apply_note(state_dir: Path, note: dict, session: SessionInfo, bases: dict[str, str]) -> list[int]:

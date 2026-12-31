@@ -233,7 +233,7 @@ def listed_rows(output):
 
 
 def status_document(items=(), **warnings):
-    """A status.json as the design documents it, for commands that only read it."""
+    """A status.json for commands that only read it, as written before Release 4.3 added `expired` (K18)."""
     return {
         "schema": 1, "generation": 4, "paused": False, "running": None, "items": list(items), "upgrades": [],
         "finished": [], "warnings": {"unreadable_sessions": 0, "failed_runs": 0, "skipped_repos": 0, "messages": [],
@@ -255,6 +255,10 @@ def write_status(sandbox, document):
     (sandbox.state / "status.json").write_text(text, encoding="utf-8")
 
 
+# When seeded items were last seen and changed: always lately, so no cleanup finds them too old (K18 of Release 4.3).
+CHANGED_LATELY = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
 def item_document(number, state="open", **fields):
     """An item as state.json stores it: by default a finding without a change, from one session."""
     return {
@@ -263,7 +267,7 @@ def item_document(number, state="open", **fields):
         "summary": f"Finding number {number}",
         "sessions": [{"id": f"session-{number}", "project": "api", "date": "2026-12-20"}], "question": None,
         "change": None, "approval": None, "pr": None, "delivery": None, "replies": [],
-        "created": "2026-12-20T10:00:00+00:00", "updated": "2026-12-20T10:00:00+00:00", **fields,
+        "created": "2026-12-20T10:00:00+00:00", "updated": CHANGED_LATELY, "last_seen": CHANGED_LATELY[:10], **fields,
     }
 
 
@@ -2652,7 +2656,8 @@ class ImproveItemListingTests(ItemCommandTestCase):
         self.assertSucceeded(result)
         document = json.loads(result.stdout)
         self.assertEqual(document, self.status())
-        self.assertEqual(set(document), set(status_document()))
+        self.assertEqual(set(document), {*status_document(), "expired"})
+        self.assertEqual(document["expired"], 0)
         self.assertEqual((document["schema"], document["paused"], document["running"], document["upgrades"]),
                          (1, False, None, []))
         self.assertEqual(document["warnings"], {"unreadable_sessions": 0, "failed_runs": 1, "skipped_repos": 0,
@@ -5567,9 +5572,8 @@ Commands:
                                 and merge its pull request, and update the marketplace. For
                                 the steps, run `improve ship --help`.
   improve dismiss <id> [<reason>]
-                                Take an item off the list and delete its prepared change. The
-                                reason is kept with the item. If the problem comes up again,
-                                it is only counted there.
+                                Take an item off the list and keep that decision: a repeat
+                                within the window is only counted.
   improve pause                 Stop the loop's automatic reviews on this computer. A running
                                 review finishes. Commands you run yourself still work.
   improve resume                Start it again.
@@ -5631,7 +5635,7 @@ class ImproveHelpTests(ImproveTestCase):
                   ("dismiss", "-h"), ("review", "--help"), ("review", "-h"), ("review", "--dry-run", "--help"),
                   ("review", "--auto", "-h"), ("pause", "--help"), ("resume", "-h"), ("timer", "--help"),
                   ("timer", "on", "-h"), ("timer", "off", "--help"), ("repos", "--help"), ("repos", "add", "-h"),
-                  ("repos", "remove", "--help"))
+                  ("repos", "remove", "--help"), ("clear", "--help"), ("clear", "-h"))
     SHIP_HELP_FORMS = (("ship", "-h"), ("ship", "--help"))
 
     def setUp(self):
@@ -5707,11 +5711,13 @@ class ImproveHelpTests(ImproveTestCase):
     # commands, what works inside a session, and exit code 1. Tests below check what each says.
     OPEN_PARTS = (r"(?m)^  improve repos\b.*\n", r"(?m)^  improve ship  .*\n",
                   r"(?ms)^Inside a Claude Code session.*?\n\n", r"(?ms)^  1  .*?(?=^  2  )")
+    # The entries whose words K44 of Release 4.3 gives; tests/test_loop_cleanup_acceptance.py checks them.
+    CLEARING_ENTRIES = r"(?m)^  improve (dismiss <id>|clear (<id>|--all)).*\n"
 
     def without_open_parts(self, text):
         """The unwrapped help without the parts whose words are open."""
         text = self.unwrapped(text)
-        for part in self.OPEN_PARTS:
+        for part in (*self.OPEN_PARTS, self.CLEARING_ENTRIES):
             text = re.sub(part, "", text)
         return text
 
@@ -5801,7 +5807,9 @@ class ImproveHelpTests(ImproveTestCase):
                  (("ship", "--force"), "--force"), (("--json", "extra"), "extra"),
                  (("show", "1", "extra"), "extra"), (("show", "1", "--bogus"), "--bogus"),
                  (("dismiss", "1", "a reason", "extra"), "extra"), (("pause", "extra"), "extra"),
-                 (("resume", "--bogus"), "--bogus"), (("timer", "on", "extra"), "extra"))
+                 (("resume", "--bogus"), "--bogus"), (("timer", "on", "extra"), "extra"),
+                 (("clear", "1", "extra"), "extra"), (("clear", "1", "--bogus"), "--bogus"),
+                 (("clear", "--all", "extra"), "extra"))
         for arguments, unknown in cases:
             for label, variables in {"terminal": {}, "agent session": {"CLAUDECODE": "1"}}.items():
                 with self.subTest(arguments=arguments, environment=label):

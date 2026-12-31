@@ -19,7 +19,7 @@ import signal
 import sys
 from pathlib import Path
 
-from loop import commands, common, listing, reconcile, review, runner, state as loop_state, worker
+from loop import cleanup, commands, common, listing, reconcile, review, runner, state as loop_state, worker
 from loop import config as loop_config
 
 NO_TERMINAL = "improve fix asks you to confirm; run it in a terminal"
@@ -100,7 +100,7 @@ def fix_command(state: Path, number: int) -> int:
 
 def run_under_lock(state: Path, lock, number: int, seen: dict) -> int:
     """Everything after the `y`, holding the run lock: prepare state, read the item again and stop for what it needs
-    (K38), run, and sweep the refs of items dismissed meanwhile. `seen` is the item as the user saw it."""
+    (K38), run, then end the run (`end_run`). `seen` is the item as the user saw it."""
     runner.prepare_state(state)
     if shutil.which("git") is None:
         runner.say(runner.MISSING_GIT, sys.stderr)
@@ -119,12 +119,25 @@ def run_under_lock(state: Path, lock, number: int, seen: dict) -> int:
         if problem:
             runner.say(problem, sys.stderr)
             return code
-    code = run_in_directory(state, lock, config, number, repo)
     try:
+        return run_in_directory(state, lock, config, number, repo)
+    finally:
+        end_run(state, number)
+
+
+def end_run(state: Path, number: int) -> None:
+    """The steps after a run, whatever its outcome and without changing it. The item was seen today (K18), so after an
+    attempt it has a whole window to be retried or dismissed. Then the refs of items dismissed meanwhile are swept, and
+    cleanup deletes what is old. A failure is logged."""
+    try:
+        with loop_state.transaction(state) as loaded:
+            item = loop_state.item_numbered(loaded.document, number)
+            if item is not None:
+                item["last_seen"] = loop_state.today_text()
         reconcile.sweep(state)
-    except OSError:
+    except reconcile.READ_ERRORS:
         worker.log_error(state)
-    return code
+    cleanup.clean_up(state)
 
 
 def repo_of_unchanged_item(state: Path, config: dict, number: int, seen: dict) -> loop_config.Repo | None:

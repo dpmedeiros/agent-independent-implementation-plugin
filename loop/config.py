@@ -17,6 +17,8 @@ BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 REPO_TABLE = "repo"
 DEFAULT_SHIP = "prepare"
 REFUSAL = "config.toml has a value improve can't rewrite: "
+DEFAULT_FINDINGS_DAYS = 14
+FINDINGS_DAYS_RANGE = range(7, 366)
 
 
 class ConfigError(Exception):
@@ -120,6 +122,17 @@ class Repo(NamedTuple):
 
 def repos(document: dict) -> list[Repo]:
     return [Repo(repo_key(document, path), Path(path)) for path in repo_paths(document)]
+
+
+def findings_days(document: dict) -> tuple[int, bool]:
+    """Return the findings window in days (K18) and whether the setting is usable. `findings_days` is optional: without
+    it the window is 14 days, and so it is for a value that isn't a whole number from 7 to 365, which isn't usable."""
+    value = document.get("findings_days")
+    if value is None:
+        return DEFAULT_FINDINGS_DAYS, True
+    if isinstance(value, int) and not isinstance(value, bool) and value in FINDINGS_DAYS_RANGE:
+        return value, True
+    return DEFAULT_FINDINGS_DAYS, False
 
 
 def now_text() -> str:

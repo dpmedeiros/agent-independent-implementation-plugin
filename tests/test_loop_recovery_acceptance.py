@@ -166,8 +166,8 @@ class FailedApplicationTests(RecoveryTestCase):
         self.assertIn("fix: failed", result.stdout.splitlines())
         self.assertEqual(self.quarantined(), {})
         self.assertNoStagingRefs()
-        self.assertEqual({**self.item(1), "last_fix": None, "updated": None},
-                         {**before, "last_fix": None, "updated": None})
+        ignored = {"last_fix": None, "updated": None, "last_seen": None}
+        self.assertEqual({**self.item(1), **ignored}, {**before, **ignored})
 
         # And when
         self.prepare_fix(1, new)
@@ -1721,6 +1721,31 @@ class SessionStartTests(RecoveryTestCase):
         message = json.loads(result.stdout or "{}").get("systemMessage", "")
         self.assertIn("Improvement loop: 1 fix needs your OK, 1 question - run `improve` to see them", message)
         self.assertIn("1 loop run(s) failed", message)
+
+    def message_for(self, document):
+        write_status(self.sandbox, document)
+        result = self.run_command(HOOK_START, stdin="{}", env=self.hook_env())
+        self.assertSucceeded(result)
+        return json.loads(result.stdout or "{}").get("systemMessage", "")
+
+    def test_given_expired_findings_when_a_session_starts_then_their_count_joins_the_others(self):
+        """R4-A63, K18."""
+        for label, items, others in (("alone", [], ()), ("with a finding", status_items(finding=1), ("1 finding",))):
+            with self.subTest(label):
+                # When
+                message = self.message_for({**status_document(items), "expired": 5})
+
+                # Then
+                for part in ("5 findings expired", *others):
+                    self.assertRegex(message, rf"(?<!\w){part}(?!\w)")
+
+    def test_given_no_usable_count_of_expired_findings_when_a_session_starts_then_nothing_is_said(self):
+        """An earlier version's status.json has no count."""
+        for expired in (None, 0, -1, True, "5", [5]):
+            with self.subTest(expired=expired):
+                # When / Then
+                document = status_document() if expired is None else {**status_document(), "expired": expired}
+                self.assertEqual(self.message_for(document), "")
 
 
 if __name__ == "__main__":

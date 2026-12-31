@@ -1299,11 +1299,13 @@ def keep_logs_small(state: Path) -> None:
         os.close(logs)
 
 
-def write_atomically(path: Path, content: str) -> None:
-    """Replace a file's content in one rename, so a concurrent reader sees the old or the new text, never part."""
+def write_atomically(path: Path, content: str | bytes) -> None:
+    """Replace a file's content in one rename, so a concurrent reader sees the old or the new text, never part. The new
+    file is private and takes the name; a link or another name of the old file is never written through."""
     descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        with os.fdopen(descriptor, "wb" if isinstance(content, bytes) else "w",
+                       encoding=None if isinstance(content, bytes) else "utf-8") as handle:
             handle.write(content)
         os.replace(temporary, path)
     except BaseException:

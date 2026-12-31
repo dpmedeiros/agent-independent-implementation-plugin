@@ -225,7 +225,11 @@ files, written under the run lock, and safe to delete.
 
 **Verify first**: that the installed `claude`'s `json` output has `total_cost_usd`, `modelUsage` and `result`, when a
 run succeeds and when it fails, and that a `stream-json` run ends with the same object, which the evals' wrapper
-passes on. So far this was read in the documentation, not tested.
+passes on. Checked on 2026-12-30 with Claude Code 2.1.358, and
+it holds. A Haiku run with `--output-format json` printed one object with all three. So did a run without a login, exit
+1, with `is_error` true, a cost of 0 and an empty `modelUsage`. The `stream-json` logs of the paid runs E1 and E2 end
+with such an object, and in E2's the costs of Haiku and of a subagent's Sonnet add up to `total_cost_usd`. Not checked:
+a run that fails after it has spent tokens.
 
 **Paid runs (O35).** At most two, on Haiku, with invented sessions that show a shipped problem again: with the fixed
 text in the transcript, passing with `same_as` and `after_fix` true, and with the older text, passing with `after_fix`
