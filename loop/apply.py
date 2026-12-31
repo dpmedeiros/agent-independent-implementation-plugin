@@ -164,6 +164,18 @@ def mode_text(file: folders.File | None) -> str:
     return "none" if file is None else ("755" if file.executable else "644")
 
 
+def undo_line(change: folders.Change) -> str:
+    """What `--undo` does to one path: the reverse of the fix's change (K15)."""
+    path = folders.text_of(change.path)
+    if change.start is None:
+        return f"  {path}  removed"
+    if change.target is None:
+        return f"  {path}  restored, mode {mode_text(change.start)}"
+    if change.start.content == change.target.content:
+        return f"  {path}  mode {mode_text(change.target)} -> {mode_text(change.start)}"
+    return f"  {path}  restored, mode {mode_text(change.start)}"
+
+
 def change_line(change: folders.Change) -> str:
     path = folders.text_of(change.path)
     if change.target is None:
@@ -179,7 +191,7 @@ def show_plan(target: Target, undo: bool) -> None:
     item = target.item
     say(f"#{item['id']} {'restores' if undo else 'changes'} these files in {target.repo.path}:")
     for change in target.fix.changes:
-        say(change_line(change))
+        say(undo_line(change) if undo else change_line(change))
     detail = item.get("detail")
     if detail and not undo:
         say(str(detail))
@@ -415,8 +427,8 @@ def remove_backup(state: Path, target: Target) -> None:
             os.rename(final, gone)
         except OSError as error:
             # The folder is restored and recorded by now, so this is a line, not a failure; cleanup deletes the backup.
-            say(f"couldn't delete the backup {final}: {error.strerror or error}; cleanup deletes it after 14 days",
-                sys.stderr)
+            say(f"couldn't delete the backup {final}: {error.strerror or error}; cleanup deletes it once the item no "
+                f"longer waits and the backup is {BACKUP_DAYS} days old", sys.stderr)
             return
         discard(gone)
     ref = f"{folders.BACKUP_REFS}/{final.name}"
@@ -515,6 +527,8 @@ def finish(state: Path, number: int, undo: bool, seen: dict, repo: loop_config.R
     if not undo:
         require_check(item)
     target = load_target(repo, item)
+    if undo and not backup_exists(state, item):
+        raise Stop(NO_BACKUP.format(number=number))  # A cleanup may have deleted it while the question waited.
     inspect(state, target)
     if not undo:
         recheck_ignored(target)
