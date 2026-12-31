@@ -32,8 +32,16 @@ S1, S2 = (session_id(f"repeat-{number}") for number in (1, 2))
 MISSING = object()
 
 
+def this_second():
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+# One moment for the whole run, so that a stored time and the same `ago` computed later are equal.
+NOW = this_second()
+
+
 def ago(days, **more):
-    return datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=days, **more)
+    return NOW - timedelta(days=days, **more)
 
 
 def stamp(moment):
@@ -139,7 +147,7 @@ class ShippedDateTests(DatedAssertions, RepeatTestCase):
         # Given
         self.prepared_branch()
         self.status()
-        before = ago(0)
+        before = this_second()
 
         # When
         self.assertSucceeded(self.improve("ship"))
@@ -173,7 +181,7 @@ class PushedDateTests(DatedAssertions, remote_tests.AnyRemoteTestCase):
         # Given
         self.prepared_branch()
         self.status()
-        before = ago(0)
+        before = this_second()
 
         # When
         self.assertPushed(self.improve("ship"))
@@ -187,7 +195,7 @@ class AppliedDateTests(DatedAssertions, apply_tests.ApplyTestCase):
     def test_given_a_folder_fix_when_applied_again_and_undone_then_the_date_is_set_kept_and_removed(self):
         # Given
         self.ready(apply_tests.SMALL)
-        before = ago(0)
+        before = this_second()
 
         # When
         self.assertExit(self.apply(), 0)
@@ -211,7 +219,7 @@ class AppliedDateTests(DatedAssertions, apply_tests.ApplyTestCase):
         # Given
         self.ready({"notes.md": "Written by hand.\n"})
         (self.repo / "notes.md").write_text("Written by hand.\n", encoding="utf-8")
-        before = ago(0)
+        before = this_second()
 
         # When
         self.status()

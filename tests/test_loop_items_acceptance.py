@@ -888,20 +888,34 @@ class LeftOutRepoTests(ReviewTestCase):
         self.assertItem(self.item(2), state="open", repo=OTHER_PLUGIN)
         self.assertSessions(2, S1)
 
-    def test_given_items_that_no_finding_may_join_when_named_without_a_target_then_no_item_is_made(self):
-        """Rule 4 of 6.5: a done item, one of a repo that isn't configured, and one without a repo. A finding without a
-        repo stays in the note only (K34 of Release 4.3)."""
+    def test_given_items_of_no_configured_repo_when_named_without_a_target_then_no_item_is_made(self):
+        """Rule 4 of 6.5: an item of a repo that isn't configured, and one without a repo. A finding without a repo
+        stays in the note only (K34 of Release 4.3)."""
         # Given
-        self.seed(state="done", reason="gone")
         self.seed("removed-plugin")
         self.seed(None)
         before = self.items()
 
         # When
-        self.review_without_the_clone(*(self.repeat(number, target=None) for number in (1, 2, 3)))
+        self.review_without_the_clone(*(self.repeat(number, target=None) for number in (1, 2)))
 
         # Then
         self.assertEqual(self.items(), before)
+
+    def test_given_a_done_item_that_never_shipped_when_named_without_a_target_then_a_new_item_takes_its_repo(self):
+        """W4 of Release 4.5: the named item's repo, and a new item that repeats no more than the `gone` one did."""
+        # Given
+        self.seed(state="done", reason="gone")
+        before = self.item(1)
+
+        # When
+        self.review_without_the_clone(self.repeat(1, target=None))
+
+        # Then
+        self.assertEqual(self.item(1), before)
+        self.assertEqual(set(self.items()), {"1", "2"})
+        self.assertItem(self.item(2), state="open", repo=PLUGIN, repeat_of=None)
+        self.assertSessions(2, S1)
 
 
 class ImportTests(ReviewTestCase):
@@ -1685,7 +1699,8 @@ exec {shlex.quote(REAL_GIT)} "$@"
         self.assertItem(self.item(8), summary=causes[5], state="open")
 
     def test_given_a_pushed_fix_when_the_problem_recurs_then_a_new_item_starts_and_can_have_a_fix_of_its_own(self):
-        """R4-A29: a pushed fix is finished, so what its sessions showed no longer counts."""
+        """R4-A29: a pushed fix is finished, so what its sessions showed no longer counts. A review is still shown the
+        issue as shipped, and a repeat of it says which fix came back (W2 and W4 of Release 4.5)."""
         # Given a fix that ship pushed and left there, as nobody is signed in to gh.
         first, second = loop_branch(PLUGIN, 0), loop_branch(PLUGIN, 1)
         self.review(S1, self.noted(finding(target=str(self.repo))))
@@ -1700,10 +1715,13 @@ exec {shlex.quote(REAL_GIT)} "$@"
         issues = self.issues_given_to(S3, self.noted(self.repeat(1)))
 
         # Then
-        self.assertEqual((issues.text.splitlines(), issues.records), ([ISSUES_HEADER], {}))
+        header, line = issues.text.splitlines()
+        self.assertEqual((header, set(issues.records)), (ISSUES_HEADER, {1}))
+        self.assertTrue(line.startswith(f"#1\tshipped\t{PLUGIN}\t"), line)
         self.assertEqual(self.item(1), pushed)
         self.assertEqual(set(self.items()), {"1", "2"})
         self.assertWithoutChange(self.item(2))
+        self.assertItem(self.item(2), repeat_of=1, fixed_at=pushed["shipped_at"])
         self.assertSessions(2, S3)
 
         # And when
