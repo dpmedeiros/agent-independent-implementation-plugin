@@ -21,7 +21,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import PLUGIN_ROOT, SUPPORT, run  # noqa: E402
+from loop_sandbox import PLUGIN_ROOT, SUPPORT, install_stub_git, read_json_lines, run  # noqa: E402
 from session_fixtures import Transcript  # noqa: E402
 from terminal import WaitingCommand, run_on_terminal  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
@@ -35,6 +35,7 @@ from test_loop_review_acceptance import NOTHING_TO_REVIEW, TWICE_FAILED, ManualR
 from timer_fixtures import turn_timer_on  # noqa: E402
 
 KILLED_STEP = SUPPORT / "killed_step"
+REFUSED_RENAME = SUPPORT / "refused_rename"
 MOST_STEPS = 30
 SECONDS_BEFORE_MIDNIGHT = 90
 GONE_APP = "gone-app"
@@ -571,6 +572,63 @@ class CleanupTests(OldItemsTestCase):
         self.assertIn("update-ref", steps)
         self.assertIn("state.json", steps[steps.index("update-ref"):])
 
+    def assertLoggedFailure(self, name, logged):
+        self.assertRegex(self.worker_log()[logged:], rf"(?i)clean|{re.escape(name)}")
+
+    def test_given_a_file_that_cleanup_cannot_replace_when_a_run_ends_then_its_result_and_note_are_as_without_it(self):
+        starts = [{"kind": "fix", "item": 9, "at": moment(30), "run_started": moment(30)}]
+        old_notes = [{"session": "0" * 8 + S2[8:], "verdict": "clean", "at": moment(age), "run_started": moment(age)}
+                     for age in (200, 100)]
+        for name in ("state.json", "notes.jsonl", "starts.jsonl"):
+            path = self.sandbox.state / name
+            refusing = {"PYTHONPATH": str(REFUSED_RENAME), "STUB_REFUSED_REPLACEMENT": str(path)}
+            with self.subTest(refused=name, run="nothing to review"):
+                # Given something old in each file
+                self.store(item(1, seen=40))
+                for other, lines in (("notes.jsonl", old_notes), ("starts.jsonl", starts)):
+                    (self.sandbox.state / other).write_text("".join(f"{json.dumps(line)}\n" for line in lines),
+                                                            encoding="utf-8")
+                before, logged = path.read_bytes(), len(self.worker_log())
+
+                # When
+                result = self.improve("review", **refusing)
+
+                # Then
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(NOTHING_TO_REVIEW, result.stdout)
+                self.assertNotIn("Traceback", result.stdout + result.stderr)
+                self.assertEqual(path.read_bytes(), before)
+                self.assertLoggedFailure(name, logged)
+            if name == "state.json":
+                continue  # The runs below can't store their own results without it.
+            with self.subTest(refused=name, run="a review of a session"):
+                # Given
+                session, logged = {"notes.jsonl": S1, "starts.jsonl": S2}[name], len(self.worker_log())
+
+                # When
+                result = self.review(session, self.noted(finding(target=str(self.repo))), **refusing)
+
+                # Then
+                self.assertNotIn("Traceback", result.stdout + result.stderr)
+                notes = [note for note in read_json_lines(self.sandbox.state / "notes.jsonl")
+                         if note["session"] == session]
+                self.assertEqual([(note["verdict"], len(note["findings"])) for note in notes], [("note-only", 1)])
+                made = self.item(max(self.numbers()))
+                self.assertItem(made, state="open")
+                self.assertSessions(made["id"], session)
+                self.assertLoggedFailure(name, logged)
+        with self.subTest(run="a fix run"):
+            # Given
+            self.store(item(1))
+            logged = len(self.worker_log())
+
+            # When the last file, starts.jsonl, can't be replaced, then the fix is kept.
+            self.prepare_fix(1, **refusing)
+
+            # Then
+            self.assertState(1, "waiting", "ready-to-ship")
+            self.assertLoggedFailure(name, logged)
+
     # After a cleanup
 
     def test_given_an_item_that_went_when_a_review_names_it_then_the_problem_is_a_new_item(self):
@@ -741,6 +799,31 @@ class RecordCleanupTests(ManualReviewTestCase):
         self.assertEqual(self.dry_run_result().stdout, before)
         self.clean_up()
         self.assertEqual(self.runs(), [])
+
+    def test_given_lines_that_do_not_parse_when_the_files_are_rewritten_then_they_stay_byte_for_byte(self):
+        # Given an old line that goes among lines that say nothing cleanup can read, the last one cut short.
+        transcript = self.session(self.api)
+        broken = (b'{"session": "cut sh', b"\xff\xfe not text \xe2\x80", b"  spaces   and\ttabs ", b'{"a": 1}}\r',
+                  "a line\u2028separator".encode())
+        ending = b'{"session": "the last line'
+        for name, old, kept in (
+                ("notes.jsonl", self.aged_note(transcript, 100), self.aged_note(transcript, 1)),
+                ("starts.jsonl", self.fix_start(8), self.fix_start(6))):
+            old, kept = json.dumps(old).encode(), json.dumps(kept).encode()
+            lines = [*broken[:2], old, *broken[2:], kept, ending]
+            (self.sandbox.state / name).write_bytes(b"\n".join(lines))
+
+        # When
+        self.clean_up()
+
+        # Then
+        for name, days in (("notes.jsonl", 100), ("starts.jsonl", 8)):
+            with self.subTest(file=name):
+                lines = (self.sandbox.state / name).read_bytes().split(b"\n")
+                stays = [line for line in lines if line]
+                self.assertEqual(stays[:5], list(broken))
+                self.assertEqual((len(stays), stays[-1]), (7, ending))
+                self.assertIn(self.ago(days=1 if days == 100 else 6).date().isoformat().encode(), stays[5])
 
     def test_given_a_follow_up_that_repeats_an_old_item_when_reviewed_then_the_item_is_seen_that_day(self):
         # Given an item that the session is counted on already.
@@ -1073,6 +1156,58 @@ class ClearTests(OldItemsTestCase):
         # Then
         self.assertEqual((self.items(), self.quarantined()), ({}, {}))
 
+    def test_given_git_stops_listing_refs_after_the_question_when_clearing_then_no_item_and_ref_are_parted(self):
+        """The listing that fails first is each one in turn that `clear` makes in one repo once the user is asked."""
+        other = self.add_other_plugin()
+        for argument, first in (("--all", 0), ("2", MOST_STEPS)):
+            for good in range(MOST_STEPS):
+                with self.subTest(argument=argument, listings_before=good):
+                    # Given no ref that an earlier case left when it failed
+                    for repo, refs in ((self.repo, self.quarantined()), (other, self.quarantined(OTHER_PLUGIN))):
+                        for ref in refs:
+                            fixtures.git(self.sandbox, repo, "update-ref", "-d", ref)
+                    items = [self.item_with_ref(1, branch=loop_branch(PLUGIN, first + good)),
+                             self.item_with_ref(2, repo=OTHER_PLUGIN, branch=loop_branch(OTHER_PLUGIN, first + good)),
+                             item(3)]
+                    self.store(*items)
+                    self.settle()
+                    before = self.items()
+                    waiting = self.start_and_wait(argument)
+                    count = self.sandbox.root / "listings"
+                    count.unlink(missing_ok=True)
+                    install_stub_git(self.sandbox.bin, self.sandbox.root, {
+                        "words": ["for-each-ref"], "folder": str(other), "after": good, "count": str(count),
+                        "fail": "fatal: this checkout can't be read"})
+
+                    # When
+                    result = waiting.answer("y\n")
+                    has_failed = count.exists() and count.stat().st_size > good
+                    install_stub_git(self.sandbox.bin, self.sandbox.root)
+
+                    # Then
+                    self.assertNotIn("Traceback", result.stdout + result.stderr)
+                    left = self.items()
+                    self.assertEqual("2" in left, bool(self.quarantined(OTHER_PLUGIN)))
+                    self.assertEqual("1" in left, bool(self.quarantined()))
+                    if "2" not in left:
+                        self.assertExit(result, 0)
+                    elif CHANGED_MEANWHILE in result.stderr:
+                        self.assertEqual(good, 0, "only the check that follows the answer may find the items changed")
+                        self.assertExit(result, 1)
+                        self.assertEqual(left, before)
+                    else:
+                        self.assertExit(result, 1)
+                        self.assertRegex(joined(result.stdout + result.stderr), r"#2 (wasn't cleared|can't be cleared)")
+                    if CHANGED_MEANWHILE not in result.stderr:
+                        self.assertEqual(set(left) - {"2"}, set() if argument == "--all" else {"1", "3"})
+                    self.assertNoItemComesBack(*map(int, left))
+                    for number in left:
+                        self.assertExit(self.clear(number), 0)
+                    self.assertEqual((self.quarantined(), self.quarantined(OTHER_PLUGIN)), ({}, {}))
+                if not has_failed:
+                    break
+            self.assertFalse(has_failed, "clear never got to its end")
+
     def test_given_published_json_does_not_parse_when_clearing_then_nothing_is_cleared(self):
         # Given
         self.store(item(1), self.item_with_ref(2))
@@ -1217,6 +1352,85 @@ class ClearTests(OldItemsTestCase):
         self.assertExit(result, 0)
         self.assertRegex(result.stdout, r"(?i)\b(nothing|no items)\b")
         self.assertNotAsked(result)
+
+    def store_expired(self, *items):
+        """Store these items and a count of 4 expired findings, which a listing shows."""
+        self.store(*items, expired=[{"date": day(1), "count": 4}])
+        self.settle()
+        self.assertExpiredCount(4)
+
+    def assertExpiredCount(self, count):
+        """state.json, status.json as it is on disk, and the next listing agree on the count."""
+        status = json.loads((self.sandbox.state / "status.json").read_text(encoding="utf-8"))
+        self.assertEqual((sum(entry["count"] for entry in self.stored_state()["expired"]), status["expired"]),
+                         (count, count))
+        self.assertEqual(f"{count} findings expired" in self.improve().stdout, count > 0)
+
+    def test_given_only_a_count_of_expired_findings_when_all_are_cleared_then_it_goes_without_a_question(self):
+        for label in ("no item", "only an item that stays"):
+            with self.subTest(label):
+                # Given
+                items = [] if label == "no item" else [self.item_with_ref(1, "shipping")]
+                self.store_expired(*items)
+                before = self.items()
+
+                # When
+                result = self.clear("--all", typed="")
+
+                # Then
+                self.assertExit(result, 0)
+                self.assertNotAsked(result)
+                self.assertRegex(result.stdout, r"(?i)\bexpired\b")
+                self.assertEqual(self.items(), before)
+                self.assertExpiredCount(0)
+                self.assertNotIn("expired", self.improve().stdout)
+
+                # And when nothing at all is left to clear
+                result = self.clear("--all", typed="")
+
+                # Then
+                self.assertExit(result, 0)
+                self.assertRegex(result.stdout, r"(?i)\bnothing\b")
+                self.assertNotIn("expired", result.stdout)
+
+    def test_given_only_a_count_of_expired_findings_when_clearing_is_refused_then_the_count_stays(self):
+        # Given
+        self.store_expired()
+        command = self.command("--all")
+        cases = {
+            "agent session": (2, lambda: self.clear("--all", CLAUDECODE="1")),
+            "input on a pipe": (2, lambda: run(command, self.sandbox.env(), self.sandbox.root, "y\n")),
+            "output on a pipe": (2, lambda: self.clear("--all", stdout_is_terminal=False)),
+            "a run in progress": (3, self.clear_during_a_review),
+        }
+        for label, (code, start) in cases.items():
+            with self.subTest(refused=label):
+                # When
+                result = start()
+
+                # Then
+                self.assertExit(result, code)
+                self.assertExpiredCount(4)
+
+    def clear_during_a_review(self):
+        with self.held_run_lock():
+            return self.clear("--all")
+
+    def test_given_git_refuses_every_item_when_all_are_cleared_then_the_count_goes_and_exit_is_1(self):
+        # Given
+        fix = self.item_with_ref(1)
+        self.store_expired(fix)
+        self.lock_ref(fix)
+
+        # When
+        result = self.clear("--all")
+
+        # Then
+        self.assertExit(result, 1)
+        self.asked(result, 1)
+        self.assertIn(NOT_DELETED.format(number=1), joined(result.stdout + result.stderr))
+        self.assertEqual((self.numbers(), set(self.quarantined())), ({1}, {self.ref_of(fix)}))
+        self.assertExpiredCount(0)
 
     def test_given_the_help_when_printed_then_it_tells_dismissing_from_clearing(self):
         # When
