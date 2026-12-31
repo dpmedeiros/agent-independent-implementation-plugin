@@ -1356,7 +1356,7 @@ class ReviewHelpTests(ImproveTestCase):
         """K38, K42 of Release 4.3."""
         text = " ".join(self.help.split())
         for entry in ("improve fix <id> Prepare a fix for an item: a model run that follows its brief. Nothing changes "
-                      "until you ship it. ",
+                      "until you ship it or apply it. ",
                       "improve show <id> --detail Also show the files tied to the problem and the rest of the review's "
                       "brief. "):
             with self.subTest(entry=entry):

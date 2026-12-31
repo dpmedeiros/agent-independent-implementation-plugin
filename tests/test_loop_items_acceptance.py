@@ -1994,7 +1994,8 @@ class BriefTests(ReviewTestCase):
         self.prepare_fix(1)
         self.assertEqual(self.input_of(fix_key(1))["item"], {
             "id": 1, "repo": PLUGIN, "source": self.OTHER_SOURCE, "files": [SOURCE, new, old], "cause": cause,
-            "count": 2, "sessions": [self.run_date(S1), self.run_date(S2)], "replies": [], "brief": item["brief"]})
+            "count": 2, "sessions": [self.run_date(S1), self.run_date(S2)], "replies": [], "brief": item["brief"],
+            "suggestions": []})
 
     def test_given_a_repeat_with_a_brief_and_no_source_when_reviewed_then_the_item_has_none_either(self):
         # Given

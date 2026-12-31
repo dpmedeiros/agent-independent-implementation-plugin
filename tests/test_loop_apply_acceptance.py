@@ -182,7 +182,7 @@ class ApplyTests(ApplyTestCase):
         self.assertNoTemporaryFile()
 
         # And the fix keeps its ref, which no load makes another item.
-        ref = fixtures.quarantine_ref(NOTES, loop_branch(NOTES))
+        ref = fixtures.quarantine_ref(NOTES, loop_branch(NOTES, 1))
         self.assertEqual(self.store_refs(prefix=LOOP_REFS),
                          {ref: self.head, f"{folders.BACKUP_REFS}/{self.backup.name}": self.head})
         self.status()
@@ -445,7 +445,7 @@ class ApplyTests(ApplyTestCase):
 
     def test_given_the_item_changes_while_it_asks_when_answered_yes_then_nothing_is_applied(self):
         def other_commit():
-            ref = fixtures.quarantine_ref(NOTES, loop_branch(NOTES))
+            ref = fixtures.quarantine_ref(NOTES, loop_branch(NOTES, 1))
             head = folders.commit_to_store(self.sandbox, self.store(), ref, {"notes.md": "Other.\n"}, self.snapshot())
             self.edit_item(1, change={**self.item(1)["change"], "head": head})
 
@@ -896,6 +896,8 @@ class AppliedByHandTests(ApplyTestCase):
         # Given
         text = private_terms()["jira key"] + "\n"
         self.ready({"notes.md": text, "docs/old.md": None}, BASE_FILES)
+        self.status()
+        self.assertState(1, "blocked", "privacy")
         folders.write_folder(self.repo, {"notes.md": text, "docs/old.md": None})
         self.status()
         self.assertState(1, *APPLIED)
@@ -906,7 +908,9 @@ class AppliedByHandTests(ApplyTestCase):
         self.assertExit(self.undo(), 0)
 
         # Then
-        self.assertEqual(self.contents(), folders.as_entries(BASE_FILES))
+        # Its backup has no copy of the file deleted by hand, so --undo makes that one for its owner only (K32).
+        self.assertEqual(self.contents(), folders.as_entries(
+            {**BASE_FILES, "docs/old.md": (0o600, BASE_FILES["docs/old.md"])}))
         self.assertState(1, "blocked", "privacy")
 
     def test_given_only_some_of_the_changes_when_loaded_then_the_fix_waits_and_apply_finishes_it(self):

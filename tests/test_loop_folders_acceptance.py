@@ -393,12 +393,13 @@ class FolderReviewTests(FolderTestCase):
         self.assertEqual(folders.entries_of(self.repo), before)
 
         # And ship leaves it.
-        kept = self.item(1)
+        kept, calls = self.item(1), self.sandbox.sandbox_calls()
         shipped = self.improve("ship")
         self.assertExit(shipped, 0)
         self.assertEqual((self.item(1), folders.entries_of(self.repo)), (kept, before))
         self.assertEqual(self.sandbox.gh_calls(), [])
-        self.assertEqual(self.sandbox.sandbox_calls()[1:], [], "ship ran a folder's tests")
+        ran = [call["command"] for call in self.sandbox.sandbox_calls()[len(calls):]]
+        self.assertEqual([command for command in ran if "unittest" in command], [], "ship ran a folder's tests")
 
     def test_given_a_repo_and_a_folder_when_reviewed_then_the_input_names_only_the_folder_as_one(self):
         # Given
@@ -887,7 +888,7 @@ class AddTests(FolderTestCase):
     def test_given_two_overlapping_paths_in_one_install_when_installed_then_nothing_is_written(self):
         # Given
         outer = self.new_folder("outer", {"inner/notes.txt": "Notes.\n"})
-        repo = fixtures.create_checkout(self.sandbox, "app", {"a.txt": "A\n"}, "outer")
+        repo = fixtures.create_checkout(self.sandbox, "app", {"a.txt": "A\n"}, "work/outer")
         for paths in ((outer, outer / "inner"), (outer / "inner", outer), (outer, repo), (repo, outer)):
             with self.subTest(paths=[path.name for path in paths]):
                 self.state_file("config.toml").unlink(missing_ok=True)
@@ -1099,6 +1100,8 @@ class AddTests(FolderTestCase):
             configured = str(self.repo) in self.config()["repos"]
             self.assertTrue(configured or not (self.store().exists() or self.items()), self.steps())
             finished = result.returncode == 0
+            if not finished:
+                self.assertExit(result, -signal.SIGKILL)
             if configured:
                 self.assertExit(self.remove(), 0)
             self.assertEqual((self.items(), self.config()["repos"], self.store().exists()), ({}, [], False))
@@ -1207,7 +1210,7 @@ class StoreTests(FolderTestCase):
             config.write('[core]\n\tautocrlf = input\n[filter "up"]\n\tclean = "tr a-z A-Z"\n\tsmudge = "tr a-z A-Z"\n'
                          "\trequired = true\n")
         self.seed(NOTES)
-        added = {name: "added\n" for name in ("a.bat", "mixed.bat", "b.id", "c.bin", "d.txt")}
+        added = {name: "added\n" for name in ("a.bat", "mixed.bat", "b.id", "c.bin", "d.txt", "e.u16")}
         path = os.pathsep.join([str(self.sandbox.bin), os.path.dirname(shutil.which("tr"))])
 
         # When the agent works in a linked worktree of its clone
@@ -1350,6 +1353,30 @@ class StoreTests(FolderTestCase):
         self.assertEqual(sorted(path.name for path in backups.iterdir()), [second.name])
         self.assertEqual(self.store_refs(prefix=folders.BACKUP_REFS), {f"{folders.BACKUP_REFS}/{second.name}": new})
         self.assertExit(self.on_terminal("apply", "2", "--undo"), 0)
+
+    def test_given_a_cleanup_killed_while_it_deletes_a_backup_when_undone_then_no_partial_backup_counts(self):
+        """K15: a backup goes by a rename first, so what a kill leaves of it is no backup."""
+        for step in ("backup:1", "backup:2", "backup:3"):
+            with self.subTest(killed_before=step):
+                # Given an applied fix whose 14 days are over.
+                self.setUp()
+                head = self.prepare({**NOTES_FIX, "docs/old.md": None})
+                self.assertExit(self.on_terminal("apply", "1"), 0)
+                applied = folders.entries_of(self.repo)
+                backup = self.sandbox.state / "backups" / f"1-{head[:12]}"
+                kept = folders.entries_of(backup)
+                self.age(backup, 15)
+
+                # When
+                self.clean_review(S1, code=-signal.SIGKILL, **self.killed_at(step))
+
+                # Then the backup is whole or gone.
+                self.assertEqual(self.steps().count("backup"), int(step[-1]), self.steps())
+                if backup.exists():
+                    self.assertEqual(folders.entries_of(backup), kept)
+                else:
+                    self.assertExit(self.on_terminal("apply", "1", "--undo"), 1)
+                    self.assertEqual(folders.entries_of(self.repo), applied)
 
     def test_given_an_old_backup_of_a_killed_apply_when_a_run_cleans_up_then_it_stays_while_the_item_waits(self):
         for ending in ("undone", "dismissed", "applied"):
@@ -1643,6 +1670,7 @@ class SafePathTests(FolderTestCase):
         cases = {
             "a credential's name": {".env": "A=1\n"}, "in capitals": {"config/ID_RSA": "x\n"},
             "a large file": {"large.txt": b"x" * (folders.MIB + 1)}, "a credential": {"new.yml": credential_line()},
+            "a file of 65 MiB": {"huge.bin": bytes(65 * folders.MIB)},
             "a credential that only the whole file shows": {"split.txt": f"{half}\n{value}"},
             "the temporary file": {f"docs/{folders.TEMPORARY}": "x\n"},
             "more files than the reader takes": {f"many/{number}": "" for number in range(1001 - len(base))},
@@ -1719,6 +1747,22 @@ class SafePathTests(FolderTestCase):
         self.assertIn("new.log", result.stdout + result.stderr)
         self.assertEqual(folders.entries_of(folder, git=True), before)
         self.assertNotEqual(self.item(1)["state"], "done")
+
+    def test_given_names_that_differ_only_in_letter_case_when_listed_then_the_fix_is_ready_and_applies(self):
+        """K33 compares names byte for byte."""
+        # Given
+        base = {**BASE_FILES, "docs/Guide.md": "Another guide.\n"}
+        folders.write_folder(self.repo, {"docs/Guide.md": "Another guide.\n"})
+        if len(list((self.repo / "docs").iterdir())) != 3:
+            self.skipTest("this file system ignores letter case")
+        self.take_snapshot(base)
+        self.prepare(NOTES_FIX, 1)
+        self.prepare({"docs/GUIDE.md": "A third guide.\n"}, 2)
+
+        # When / Then
+        self.assertEqual(self.states(), {1: READY, 2: READY})
+        self.assertExit(self.on_terminal("apply", "1"), 0)
+        self.assertEqual(folders.entries_of(self.repo), folders.as_entries({**base, **NOTES_FIX}))
 
     def test_given_ordinary_names_that_only_look_odd_when_listed_then_the_fix_is_ready_and_applies(self):
         # Given
