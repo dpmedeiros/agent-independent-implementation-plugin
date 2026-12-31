@@ -1,6 +1,6 @@
-"""The reading and dismissing commands: `improve`, `improve show`, `improve dismiss` and `improve review --dry-run`,
-the commands that list, add and remove repos (`improve repos`, `improve repos add` and `improve repos remove`) and the
-command that deletes items for good (`improve clear`).
+"""The reading and dismissing commands: `improve`, `improve show`, `improve dismiss`, `improve report` and
+`improve review --dry-run`, the commands that list, add and remove repos (`improve repos`, `improve repos add` and
+`improve repos remove`) and the command that deletes items for good (`improve clear`).
 
 Each one loads state through `loop.reconcile` or `loop.state`, which take the state lock only for local work. The
 commands raise the loading errors (a newer schema, a file that doesn't parse, a value the config can't keep) for
@@ -17,8 +17,8 @@ import time
 from typing import NamedTuple
 
 from loop import (
-    checks, cleanup, common, config as loop_config, folders, install, listing, reconcile, refs, runner, selection,
-    state as loop_state, suggestions, timer,
+    checks, cleanup, common, config as loop_config, costs, folders, install, listing, reconcile, refs, runner,
+    selection, state as loop_state, suggestions, timer,
 )
 
 NO_ITEM = "improve: no item {number}"
@@ -134,6 +134,13 @@ def print_text(text: str) -> None:
     the list."""
     encoding = sys.stdout.encoding or "utf-8"
     sys.stdout.write(text.encode(encoding, "replace").decode(encoding))
+
+
+def report(state: Path) -> int:
+    """`improve report` (U6): print what the model runs of the last 90 days cost and how many fixes shipped and came
+    back. It reads costs.jsonl and state.json, takes no lock, starts nothing and needs no network."""
+    print_text(costs.report(state))
+    return 0
 
 
 def dry_run(state: Path) -> int:

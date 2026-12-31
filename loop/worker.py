@@ -5,13 +5,14 @@ when the user asks for a fix, a fix run for an item (K39).
 module holds the steps. Each run goes in a fresh directory, <state>/runs/<session id>/ or <state>/runs/fix-<item id>/,
 under Claude Code's sandbox, which lets the agent write only there. The clones in <run>/clones/ are made from the refs
 of the user's checkouts, with no fetch (R3-11), and hold no branch of the agent's before it starts. A review's input
-names the issues file the worker writes (K41). After the agent exits, its process group is killed, its note is read,
-the clones' auto-improve/* branches are staged, and the note is applied through loop/review.py, which turns a review's
-findings into items and keeps no branch, and turns a fix run's branch into a quarantine ref. A review's note that can't
-be applied is still kept, with `unapplied`, so a session never runs twice because applying its note failed. A fix run's
-note is never kept in notes.jsonl: one that can't be applied fails the run. The log names each branch that wasn't kept.
-A run directory that can't be removed is logged and left, and the next run of that name takes another. A runs/ that is
-a link is used and never emptied, since its target may hold files the loop never made (R1-81).
+names the issues file the worker writes (K41). After the agent exits, its process group is killed, its cost is
+recorded (`loop/costs.py`), its note is read, the clones' auto-improve/* branches are staged, and the note is applied
+through loop/review.py, which turns a review's findings into items and keeps no branch, and turns a fix run's branch
+into a quarantine ref. A review's note that can't be applied is still kept, with `unapplied`, so a session never runs
+twice because applying its note failed. A fix run's note is never kept in notes.jsonl: one that can't be applied fails
+the run. The log names each branch that wasn't kept. A run directory that can't be removed is logged and left, and the
+next run of that name takes another. A runs/ that is a link is used and never emptied, since its target may hold files
+the loop never made (R1-81).
 """
 
 from datetime import datetime, timezone
@@ -34,7 +35,9 @@ sys.dont_write_bytecode = True
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN_ROOT))
 
-from loop import checks, common, config as loop_config, folders, review, state as loop_state, suggestions  # noqa: E402
+from loop import (  # noqa: E402
+    checks, common, config as loop_config, costs, folders, review, state as loop_state, suggestions,
+)
 from loop.config import Repo  # noqa: E402
 
 PROMPT_FILE = PLUGIN_ROOT / "loop" / "prompt.md"
@@ -537,7 +540,8 @@ def with_real_path(path: str) -> tuple[str, str]:
 
 def claude_arguments(prompt: str, run_dir: Path, model: str, claude_directory: Path, home: Path) -> list[str]:
     """Return the arguments after the claude command: the prompt, only managed settings, the model, the plugin the
-    prompt needs, no MCP server but the managed ones, dontAsk mode, the sandbox settings and the tools it may not use.
+    prompt needs, no MCP server but the managed ones, dontAsk mode, the sandbox settings, the JSON output that reports
+    the run's cost (U1) and the tools it may not use.
 
     `--setting-sources ""` keeps user, project and local settings out, so `--plugin-dir` loads the plugin the prompt
     needs: the copy that runs the loop (K7). The sandbox lets Bash write only in the cwd, the run directory, and the
@@ -564,7 +568,7 @@ def claude_arguments(prompt: str, run_dir: Path, model: str, claude_directory: P
     }
     return ["-p", prompt, "--setting-sources", "", "--model", model, "--plugin-dir", str(PLUGIN_ROOT),
             "--strict-mcp-config", "--permission-mode", "dontAsk", "--settings", json.dumps(settings),
-            "--disallowedTools", *DISALLOWED_TOOLS]
+            "--output-format", "json", "--disallowedTools", *DISALLOWED_TOOLS]
 
 
 def timeout_seconds() -> int:
@@ -584,8 +588,9 @@ def raise_stopped(number: int, _frame) -> None:
     raise Stopped(number)
 
 
-def run_claude(state: Path, arguments: list[str], run_dir: Path, log, lock) -> tuple[int | None, bool]:
-    """Run the headless agent in the run directory, unable to push or call gh, with its output in the open run log.
+def run_claude(state: Path, arguments: list[str], run_dir: Path, log, lock, who: dict) -> tuple[int | None, bool]:
+    """Run the headless agent in the run directory, unable to push or call gh, with its errors in the open run log and
+    its cost recorded as the run `who` names (`costs.Recording`).
 
     Return its exit code, or None when it can't start or outlives the timeout, and whether the timeout ran out.
     Session variables such as CLAUDECODE pass through unchanged. Raises Stopped on SIGINT, SIGHUP or SIGTERM, after
@@ -597,40 +602,47 @@ def run_claude(state: Path, arguments: list[str], run_dir: Path, log, lock) -> t
     handled = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
     previous = {number: signal.signal(number, raise_stopped) for number in handled}
     try:
-        return run_agent([*command, *arguments], run_dir, log, environment, lock)
+        return run_agent([*command, *arguments], run_dir, log, environment, lock, costs.Recording(state, who, log))
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
         common.remove_tree(Path(environment["GH_CONFIG_DIR"]))
 
 
-def run_agent(command: list[str], run_dir: Path, log, environment: dict, lock) -> tuple[int | None, bool]:
-    """Start the agent in its own session with output in the log, wait for it up to the timeout, then kill its
-    process group, so no process it started outlives the run.
+def run_agent(command: list[str], run_dir: Path, log, environment: dict, lock,
+              recording: costs.Recording) -> tuple[int | None, bool]:
+    """Start the agent in its own session with its output in the recording's private file and its errors in the log,
+    wait for it up to the timeout, then kill its process group, so no process it started outlives the run. Once the
+    group is dead the run is recorded, however it ended; a run that never started is no run and has no line.
 
     The agent inherits the worker.lock descriptor, so the lock stays held while it runs even if the loop dies,
     and worker.lock names its pid beside the loop's.
     """
     limit = timeout_seconds()
     agent = None
+    code = None
     try:
         try:
             agent = subprocess.Popen(
-                command, cwd=run_dir, env=environment, stdin=subprocess.DEVNULL, stdout=log,
-                stderr=subprocess.STDOUT, start_new_session=True, pass_fds=(lock.fileno(),),
+                command, cwd=run_dir, env=environment, stdin=subprocess.DEVNULL,
+                stdout=recording.output or subprocess.DEVNULL, stderr=log, start_new_session=True,
+                pass_fds=(lock.fileno(),),
             )
         except OSError as error:
             log.write(f"could not start {command!r}: {error}\n")
             return None, False
         common.set_agent_pid(lock, agent.pid)
         try:
-            return agent.wait(timeout=limit), False
+            code = agent.wait(timeout=limit)
+            return code, False
         except subprocess.TimeoutExpired:
             log.write(f"killed after {limit} seconds\n")
             return None, True
     finally:
         if agent is not None:
             common.kill_process_group(agent)
+            recording.finish(code)
+        recording.close()
 
 
 def bwrap_problem() -> str | None:

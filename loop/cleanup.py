@@ -17,10 +17,13 @@ import time
 import traceback
 from typing import NamedTuple
 
-from loop import common, config as loop_config, folders, reconcile, refs, selection, state as loop_state, transcripts
+from loop import (
+    common, config as loop_config, costs, folders, reconcile, refs, selection, state as loop_state, transcripts,
+)
 
 DONE_DAYS = 90
 NOTE_DAYS = 90
+COST_DAYS = 90
 START_DAYS = 7
 BACKUP_DAYS = 14
 DAY_SECONDS = 24 * 3600
@@ -94,9 +97,9 @@ def log_failure(state: Path, text: str) -> None:
 
 
 def clean_up(state: Path) -> None:
-    """Delete what is old (K18): items, notes and starts. The caller holds the run lock. Whatever goes wrong is logged
-    and goes no further, so it never changes the result of the run or loses its note."""
-    for step in (clean_backups, clean_items, clean_records, pack_stores):
+    """Delete what is old (K18): items, notes, starts and cost lines. The caller holds the run lock. Whatever goes wrong
+    is logged and goes no further, so it never changes the result of the run or loses its note."""
+    for step in (clean_backups, clean_items, clean_records, clean_costs, pack_stores):
         try:
             step(state)
         except Exception:  # noqa: BLE001 - the run's result and its note are not cleanup's to change.
@@ -344,6 +347,21 @@ def clean_records(state: Path) -> None:
         drop_lines(notes_path, note_lines, doomed_notes)
     if doomed_starts:
         drop_lines(starts_path, start_lines, doomed_starts)
+
+
+def clean_costs(state: Path) -> None:
+    """Drop the lines of costs.jsonl older than 90 days (U8), holding the run lock, which the appends hold too. A line
+    that doesn't parse, or has no time, stays byte for byte."""
+    now = time.time()
+    path = state / costs.FILE_NAME
+    lines = read_lines(path)
+    if lines is None:
+        return
+    entries = [parsed(line) for line in lines]
+    doomed = {number for number, entry in enumerate(entries) if isinstance(entry, dict)
+              and is_older(transcripts.parse_time(entry.get("at")), COST_DAYS, now)}
+    if doomed:
+        drop_lines(path, lines, doomed)
 
 
 # improve clear (K44)
