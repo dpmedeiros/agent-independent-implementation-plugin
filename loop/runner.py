@@ -259,6 +259,10 @@ def run_review(context: Context, row: selection.Row, log, run_dir: Path, tally: 
     workspace = worker.prepare_clones(context.config, state, run_dir, context.unreadable)
     data = review_input(context, work, run_dir, workspace)
     lines = input_notes(workspace, data)
+    try:
+        began = transcripts.began_of(work.path, data["since"], work.last_work)
+    except transcripts.Unreadable as problem:
+        return failed_result(state, work, f"couldn't read when the session began: {problem}", lines)
     prompt = worker.build_prompt(worker.write_input(run_dir, data))
     try:
         record_start(state, work)
@@ -273,7 +277,7 @@ def run_review(context: Context, row: selection.Row, log, run_dir: Path, tally: 
     if note["verdict"] == "failed":
         return failed_result(state, work, note["cause"], lines)
     lines = (*agent_notes(code, timed_out), *lines)
-    return apply_result(state, row, workspace, kept_note(note, work, data), lines)
+    return apply_result(state, row, workspace, kept_note(note, work, data), lines, began)
 
 
 def review_input(context: Context, work: selection.Work, run_dir: Path, workspace: worker.Workspace) -> dict:
@@ -359,8 +363,10 @@ def apply_note(
     touched.extend(worker.apply_review(state, note, workspace, session, secrets.token_hex(6)))
 
 
-def apply_result(state: Path, row: selection.Row, workspace: worker.Workspace, note: dict, lines: tuple) -> Result:
-    session = review.SessionInfo(row.work.session_id, row.project, review.utc_date(row.work.selected))
+def apply_result(state: Path, row: selection.Row, workspace: worker.Workspace, note: dict, lines: tuple,
+                 began: float | None) -> Result:
+    """Apply the note of a review whose work began at `began` (None when it has none to place by), and append it."""
+    session = review.SessionInfo(row.work.session_id, row.project, review.utc_date(row.work.selected), began)
     touched = []
     try:
         note = worker.finish_review(state, note, partial(apply_note, state, workspace, session, touched))

@@ -253,7 +253,16 @@ def new_change(branch: str, head: str, head_date: str | None, tests: object = No
 
 
 def set_state(item: dict, state: str, reason: str | None, detail: str | None = None) -> None:
+    """Change an item's state. The step that makes an item `done` with a reason of PUBLISHED_REASONS also dates its fix
+    in `shipped_at`, in the caller's hold of the state lock (W1); an item that was `done` already keeps its date."""
+    if state == "done" and reason in PUBLISHED_REASONS and item.get("state") != "done":
+        item["shipped_at"] = now_text()
     item.update(state=state, reason=reason, detail=detail)
+
+
+def is_shipped(item: dict) -> bool:
+    """Tell whether an item is a shipped item (W1): `done` with a `shipped_at` that is a time. A `gone` item isn't."""
+    return item.get("state") == "done" and transcripts.parse_time(item.get("shipped_at")) is not None
 
 
 def finish(item: dict, before: str) -> None:

@@ -461,6 +461,7 @@ def record(state: Path, number: int, undo: bool) -> None:
         if undo:
             check = loop_state.current_check(item)
             loop_state.set_state(item, "waiting", "ready-to-apply")
+            item.pop("shipped_at", None)  # The fix is no longer in the folder (W1).
             if check is not None:
                 loop_state.place_folder(item, check)
         else:

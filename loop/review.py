@@ -1,8 +1,9 @@
 """Apply a run's note: a review's note turns its findings into items, and a fix run's note changes its item and may move
 its branch into a quarantine ref.
 
-A review only diagnoses (K37): `apply_note` records its findings, counts repeats and keeps each finding's diagnosis (its
-cause, source, files and brief, K42 and K43), and keeps no branch. A fix run (K39) has an item: `apply_fix` keeps the
+A review only diagnoses (K37): `apply_note` records its findings, counts repeats, places a finding that names an item
+by the item's chain of fixes (`loop/repeats.py`) and keeps each finding's diagnosis (its cause, source, files and
+brief, K42 and K43), and keeps no branch. A fix run (K39) has an item: `apply_fix` keeps the
 branch its note names for that item, or records why it didn't (K40).
 
 The worker stages the run's branches under refs/improvement-loop/incoming/<run id>/<repo key>/, so that a commit a
@@ -21,7 +22,7 @@ import re
 from typing import NamedTuple
 
 from loop import (
-    checks, common, config as loop_config, folders, privacy, reconcile, refs, state as loop_state, suggestions,
+    checks, common, config as loop_config, folders, privacy, reconcile, refs, repeats, state as loop_state, suggestions,
 )
 from loop.config import Repo
 
@@ -58,17 +59,21 @@ NO_REASON = "the run gave no reason"
 
 
 class SessionInfo(NamedTuple):
+    """The session a note is applied for: its id, project, the date its review ran, and when the work this review read
+    began (W4), as seconds since the epoch, or None when it has no work line after the last review's."""
+
     id: str
     project: str
     date: str
+    began: float | None = None
 
     def entry(self) -> dict:
         return {"id": self.id, "project": self.project, "date": self.date}
 
 
 class Finding(NamedTuple):
-    """One finding of a note, with the text the agent gave. `files` and `brief` are as the note stored them,
-    unchecked."""
+    """One finding of a note, with the text the agent gave. `files` and `brief` are as the note stored them, unchecked.
+    `after_fix` is True or False when the agent said so, and None for any other value (W3)."""
 
     same_as: int | None
     target: str | None
@@ -79,6 +84,7 @@ class Finding(NamedTuple):
     files: list = []
     brief: dict | None = None
     suggestions: list = []
+    after_fix: bool | None = None
 
 
 class Diagnosis(NamedTuple):
@@ -91,11 +97,12 @@ class Diagnosis(NamedTuple):
 
 
 class Resolved(NamedTuple):
-    """What the rules of 6.5 decided about one finding: its repo, the item it joins and its checked diagnosis."""
+    """What the rules of 6.5 and W4 decided about one finding: its repo, its place (the item it joins, or what a new
+    item repeats) and its checked diagnosis."""
 
     finding: Finding
     repo: Repo | None
-    target: dict | None
+    place: repeats.Place
     diagnosis: Diagnosis
 
 
@@ -146,8 +153,9 @@ def stored_brief(value: object) -> dict | None:
 def stored_finding(entry: dict) -> dict:
     """Keep a finding's own fields, each of a type and length the item rules can use (R1-44)."""
     kept = {name: stored_text(entry.get(name)) for name in FINDING_TEXT_FIELDS}
-    same_as = entry.get("same_as")
+    same_as, after_fix = entry.get("same_as"), entry.get("after_fix")
     kept["same_as"] = same_as if loop_state.is_integer(same_as) else None
+    kept["after_fix"] = after_fix if isinstance(after_fix, bool) else None
     kept["files"], kept["brief"] = stored_files(entry.get("files")), stored_brief(entry.get("brief"))
     kept["suggestions"] = stored_suggestions(entry.get("suggestions"))
     return {name: value for name, value in kept.items() if value is not None}
@@ -175,14 +183,14 @@ def shown_field(value: object, limit: int, multiline: bool = True) -> str | None
 
 def finding_from(entry: dict) -> Finding:
     same_as, files, brief = entry.get("same_as"), entry.get("files"), entry.get("brief")
-    listed = entry.get("suggestions")
+    listed, after_fix = entry.get("suggestions"), entry.get("after_fix")
     return Finding(
         same_as if loop_state.is_integer(same_as) else None, text_field(entry.get("target"), 4096),
         shown_field(entry.get("source"), SOURCE_CHARACTERS, multiline=False),
         shown_field(entry.get("cause"), CAUSE_CHARACTERS) or NO_CAUSE,
         text_field(entry.get("branch"), 200), text_field(entry.get("question"), QUESTION_CHARACTERS),
         files if isinstance(files, list) else [], brief if isinstance(brief, dict) else None,
-        listed if isinstance(listed, list) else [],
+        listed if isinstance(listed, list) else [], after_fix if isinstance(after_fix, bool) else None,
     )
 
 
@@ -424,56 +432,62 @@ def repo_for(target: str | None, repos: list[Repo]) -> Repo | None:
         return None
 
 
-def item_named(document: dict, number: int | None) -> dict | None:
-    """Return the item `same_as` names when it exists and isn't `done`."""
-    item = loop_state.item_numbered(document, number) if number is not None else None
-    return None if item is None or item.get("state") == "done" else item
+def finding_repo(document: dict, finding: Finding, chain: list[dict], repos: list[Repo]) -> Repo | None:
+    """Return the repo a finding belongs to: the one its `target` names. A finding with no `target` takes the repo of
+    the item it names, or, when that item is deleted, of its chain's items, when that repo is configured (C6)."""
+    if finding.target is not None:
+        return repo_for(finding.target, repos)
+    named = loop_state.item_numbered(document, finding.same_as) if finding.same_as is not None else None
+    keys = {named.get("repo")} if named is not None else {item.get("repo") for item in chain}
+    return next((repo for repo in repos if keys == {repo.key}), None)
 
 
-def repo_and_item(document: dict, finding: Finding, repos: list[Repo]) -> tuple[Repo | None, dict | None]:
-    """Return the repo a finding belongs to and the item it joins, by rule 4 of 6.5: the item is in the finding's repo.
-    A finding with no `target` takes the repo of the item it names when that repo is configured (C6)."""
-    repo = repo_for(finding.target, repos)
-    item = item_named(document, finding.same_as)
-    if item is not None and finding.target is None:
-        repo = next((candidate for candidate in repos if candidate.key == item.get("repo")), None)
-    return repo, item if item is not None and repo is not None and item.get("repo") == repo.key else None
+def resolve(document: dict, finding: Finding, diagnosis: Diagnosis, repos: list[Repo], began: float | None) -> Resolved:
+    """Decide a finding's repo and place, by rule 4 of 6.5 and W4: only the items of the chain `same_as` names that are
+    in the finding's repo count. A finding that names none makes an item that repeats nothing. The caller holds the
+    state lock, and has applied the findings before this one, so each item is read as it is then."""
+    chain = repeats.chain_of(document, finding.same_as) if finding.same_as is not None else []
+    repo = finding_repo(document, finding, chain, repos)
+    members = [item for item in chain if repo is not None and item.get("repo") == repo.key]
+    place = repeats.place_of(members, began, finding.after_fix) if members else repeats.Place(link=repeats.Link())
+    return Resolved(finding, repo, place, diagnosis)
 
 
-def resolve(document: dict, findings: list[Finding], diagnoses: list[Diagnosis], repos: list[Repo]) -> list[Resolved]:
-    """Decide, for each finding, its repo and the item it joins. The caller holds the state lock, so each item is read
-    as it is then."""
-    return [Resolved(finding, *repo_and_item(document, finding, repos), diagnosis)
-            for finding, diagnosis in zip(findings, diagnoses)]
+def log_findings(state: Path, count: int, session: SessionInfo, why: str) -> None:
+    if count:
+        common.log_line(state, f"{count} {'finding' if count == 1 else 'findings'} of session {session.id[:8]} made no "
+                               f"item: {why}")
 
 
-def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session: SessionInfo) -> list[int]:
-    """Apply each finding. Return the ids of the items it created or joined, in order, each once. A finding that joins
-    no item makes one only while fewer than five items have this session as their first (K19); the log counts the
-    others, and a repeat still joins its item."""
-    touched, left_out, without_repo = [], 0, 0
+def apply_findings(loaded: loop_state.Loaded, findings: list[Finding], diagnoses: list[Diagnosis], repos: list[Repo],
+                   session: SessionInfo) -> list[int]:
+    """Place and apply each finding, one at a time, so a new item counts for the findings after it (W4). Return the ids
+    of the items it created or joined, in order, each once. A finding that joins no item makes one only while fewer
+    than five items have this session as their first (K19); the log counts the others, and a repeat still joins its
+    item."""
+    touched, left_out, without_repo, unplaced = [], 0, 0, 0
     firsts = (loop_state.first_session(item).get("id") for item in loop_state.all_items(loaded.document))
     own = sum(1 for first in firsts if first == session.id)
-    for entry in resolved:
-        if entry.target is None:
-            if entry.repo is None:
-                without_repo += 1  # No configured repo showed the problem: the note keeps it, no item does (K34).
-                continue
-            if own >= MAX_NEW_ITEMS:
-                left_out += 1
-                continue
+    for finding, diagnosis in zip(findings, diagnoses):
+        entry = resolve(loaded.document, finding, diagnosis, repos, session.began)
+        target = entry.place.join
+        if entry.repo is None:
+            without_repo += 1  # No configured repo showed the problem: the note keeps it, no item does (K34).
+        elif target is not None:
+            join_target(target, session)
+            if target.get("state") != "done":
+                take_diagnosis(target, entry, loaded.state)  # A shipped item keeps its record as it was.
+            touched.append(target["id"])
+        elif entry.place.link is None:
+            unplaced += 1  # Every fix of the problem is dated after the session began: the note keeps the finding.
+        elif own >= MAX_NEW_ITEMS:
+            left_out += 1
+        else:
             touched.append(add_item(loaded.document, entry, session, loaded.state)["id"])
             own += 1
-            continue
-        join_target(entry.target, session)
-        take_diagnosis(entry.target, entry, loaded.state)
-        touched.append(entry.target["id"])
-    if without_repo:
-        common.log_line(loaded.state, f"{without_repo} {'finding' if without_repo == 1 else 'findings'} of session "
-                                      f"{session.id[:8]} made no item: no configured repo shows the problem")
-    if left_out:
-        common.log_line(loaded.state, f"{left_out} {'finding' if left_out == 1 else 'findings'} made no item: the "
-                                      f"session already has {MAX_NEW_ITEMS} items of its own")
+    log_findings(loaded.state, without_repo, session, "no configured repo shows the problem")
+    log_findings(loaded.state, unplaced, session, "every fix of the problem it names is dated after the session began")
+    log_findings(loaded.state, left_out, session, f"the session already has {MAX_NEW_ITEMS} items of its own")
     return list(dict.fromkeys(touched))
 
 
@@ -522,10 +536,12 @@ def add_item(document: dict, entry: Resolved, session: SessionInfo, state: Path)
     question = None
     if finding.question:
         question = {"text": finding.question, "choices": None, "origin": "review", "answered": False}
+    link = entry.place.link
+    returned = {"repeat_of": link.repeat_of, "fixed_at": link.fixed_at, "after_fix": finding.after_fix or None}
     item = loop_state.new_item(
         document, repo=entry.repo.key if entry.repo else None, source=finding.source, summary=finding.cause,
         sessions=[session.entry()], question=question, files=entry.diagnosis.files, brief=entry.diagnosis.brief,
-        last_seen=loop_state.today_text())
+        last_seen=loop_state.today_text(), **(returned if link.repeat_of is not None else {}))
     log_dropped(state, suggestions.replace(item, entry.diagnosis.suggestions))
     return item
 
@@ -535,8 +551,8 @@ def apply_note(state_dir: Path, note: dict, session: SessionInfo, bases: dict[st
     review keeps no branch (K37). `bases` holds the commit each repo's clone had when the run began.
 
     Outside the state lock each finding's brief and files are checked. Inside one hold of it, state is loaded and
-    reconciled, each finding is resolved, and the items follow. Raises when it can't: the worker has recorded the note
-    by then, as `unapplied`.
+    reconciled, and each finding is placed (W4) and applied in turn. Raises when it can't: the worker has recorded the
+    note by then, as `unapplied`.
     """
     findings = findings_of(note)
     settings = loop_config.load(state_dir)
@@ -548,8 +564,7 @@ def apply_note(state_dir: Path, note: dict, session: SessionInfo, bases: dict[st
             return []
         if not published_readable:
             raise loop_state.StateFileError(f"{state_dir / 'published.json'} does not parse; fix or move it away")
-        resolved = resolve(loaded.document, findings, diagnoses, loop_config.repos(loaded.settings))
-        return apply_resolved(loaded, resolved, session)
+        return apply_findings(loaded, findings, diagnoses, loop_config.repos(loaded.settings), session)
 
 
 # Applying a fix run's note

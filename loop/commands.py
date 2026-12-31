@@ -74,7 +74,7 @@ def show_item(state: Path, number: int, as_json: bool, detail: bool = False) -> 
         print(json.dumps(item, indent=2))
         return 0
     repos = loop_config.repos(loaded.settings)
-    print(listing.show(item, listing.repo_path_of(item, repos), detail, repos), end="")
+    print(listing.show(item, listing.repo_path_of(item, repos), detail, repos, loaded.document), end="")
     return 0
 
 
