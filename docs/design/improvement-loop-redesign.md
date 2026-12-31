@@ -3156,11 +3156,11 @@ dry run, `review`, `review <session>` and `--auto`.
   - `refs.update_refs` writes only shas the checkout has, but deleting a ref rewrites a hand-written `packed-refs` and
     git then peels the refs it keeps, which in a partial clone fetched a missing object and ran the program that
     `remote.<name>.uploadpack` names. It runs with `common.BOUNDED_ENVIRONMENT` and no time limit, and `ship` reaches it
-    only through the sweep of dismissed items' refs before and after its branches (`reconcile.sweep`), so a sweep that
-    needs a missing object fails and leaves the refs for the next one. The staging fetch runs where no
-    promisor remote is configured, so it downloads nothing a partial checkout lacks, and it refuses a commit naming an
-    object neither side has (R3-11). The checks keep this environment for a quarantine ref that came another way, such
-    as one that 0.4's fetch, run in the partial checkout itself, accepted.
+    only through the sweep of dismissed items' refs before and after its branches (`reconcile.sweep`). A deletion there
+    still succeeds: git fetches nothing and writes no peeled line for a ref whose object it lacks. The staging fetch
+    runs where no promisor remote is configured, so it downloads nothing a partial checkout lacks, and it refuses a
+    commit naming an object neither side has (R3-11). The checks keep this environment for a quarantine ref that came
+    another way, such as one that 0.4's fetch, run in the partial checkout itself, accepted.
   - A limit raises `checks.TooLarge` with `git ran out of time after 30 seconds`, `the checks ran out of time after 60
     seconds`, `git printed more than 64 MiB`, `the checks read more than 128 MiB from git` or `git ran out of memory`
     (stderr holds `Out of memory`), each number from its constant.
@@ -3556,8 +3556,9 @@ delegation, through Release 3's reviews; the maintainer hasn't approved it line 
   refs outside the item list (R3-8) until Release 4.1, which keeps none.
 - R3-15 also removes a user's other `GIT_*` settings, such as `GIT_TRACE` or `GIT_SSL_NO_VERIFY`, from `ship`'s
   commands; the same settings in the user's git configuration still apply.
-- `ship`'s own git reads and `update-ref` have no time limit (R3-19), and `ship`'s own reads may download an object a
-  partial clone lacks, as its checks and its rebase do (R3-20); `update-ref` fetches nothing. The diff that `show` and
+- `ship`'s own git reads and `update-ref` have no time limit (R3-19). `ship`'s own reads, and the `update-ref -d` with
+  which it cleans up a branch, may download an object a partial clone lacks, as its checks and its rebase do (R3-20);
+  the transactions of `refs.update_refs` fetch nothing. The diff that `show` and
   `ship <id>` print is read as a configured checkout is (R3-19): within `IMPROVEMENT_LOOP_SCAN_TIMEOUT` seconds, 64 MiB
   of output and no fetch, and a diff that passes a limit or needs a missing object is reported as unreadable, because a
   cut diff would hide what the user approves. `install.py`'s reads are bounded the same way.
