@@ -479,14 +479,15 @@ def apply_findings(loaded: loop_state.Loaded, findings: list[Finding], diagnoses
                 take_diagnosis(target, entry, loaded.state)  # A shipped item keeps its record as it was.
             touched.append(target["id"])
         elif entry.place.link is None:
-            unplaced += 1  # Every fix of the problem is dated after the session began: the note keeps the finding.
+            unplaced += 1  # No fix of the problem can be placed: the note keeps the finding.
         elif own >= MAX_NEW_ITEMS:
             left_out += 1
         else:
             touched.append(add_item(loaded.document, entry, session, loaded.state)["id"])
             own += 1
     log_findings(loaded.state, without_repo, session, "no configured repo shows the problem")
-    log_findings(loaded.state, unplaced, session, "every fix of the problem it names is dated after the session began")
+    log_findings(loaded.state, unplaced, session, "no fix of the problem it names can be placed: each is dated "
+                 "after the session began, or the older copy it ran is a deleted item's")
     log_findings(loaded.state, left_out, session, f"the session already has {MAX_NEW_ITEMS} items of its own")
     return list(dict.fromkeys(touched))
 

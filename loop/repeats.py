@@ -71,17 +71,21 @@ def settled(item: dict) -> Place:
     return Place(link=Link(original, item.get("fixed_at") if original is not None else None))
 
 
-def stepped_back(item: dict, chain: list[dict]) -> dict:
-    """Return the item `item` repeats when it is in the chain, else `item`: one that repeats none stays."""
+def stepped_back(item: dict, chain: list[dict]) -> dict | None:
+    """Return the item `item` repeats, `item` itself when it repeats none, and None when what it repeats isn't in the
+    chain, such as a deleted item: the loop can't tell what the older copy was."""
     original = repeated(item)
-    return next((other for other in chain if other["id"] == original), item)
+    if original is None:
+        return item
+    return next((other for other in chain if other["id"] == original), None)
 
 
 def place_of(chain: list[dict], began: float | None, after_fix: bool | None) -> Place:
     """Return where a finding goes in the chain (W4): the counting item with the latest `fixed_at`, then the highest id,
     an item with none being the earliest. When that item is shipped and the session began after its `shipped_at`, a new
     item repeats it. `after_fix` false steps back one link: from the new item to the one it would repeat, and from
-    another item to the item it repeats. With no counting item the place is empty."""
+    another item to the item it repeats, and the place is empty when that one was deleted. With no counting item the
+    place is empty too."""
     counting = [item for item in chain if counts(item, began)]
     if not counting:
         return Place()
@@ -90,4 +94,5 @@ def place_of(chain: list[dict], began: float | None, after_fix: bool | None) -> 
     returned = shipped is not None and began is not None and began > shipped
     if returned and after_fix is not False:
         return Place(link=Link(last["id"], last["shipped_at"]))
-    return settled(last if returned or after_fix is not False else stepped_back(last, chain))
+    place = last if returned or after_fix is not False else stepped_back(last, chain)
+    return settled(place) if place is not None else Place()
