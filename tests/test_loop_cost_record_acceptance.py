@@ -103,6 +103,13 @@ def cost_lines(sandbox):
     return lines
 
 
+def fill_log(sandbox, name):
+    """Make every write to this run log fail as on a full disk."""
+    logs = sandbox.state / "logs"
+    logs.mkdir(mode=0o700, exist_ok=True)
+    (logs / f"{name}.log").symlink_to("/dev/full")
+
+
 def all_logs(sandbox):
     logs = sandbox.state / "logs"
     return "".join(path.read_text(encoding="utf-8", errors="replace") for path in sorted(logs.glob("*.log")))
@@ -596,6 +603,27 @@ class FailedRunTests(CostTestCase):
                 self.assertIn("costs.jsonl", all_logs(self.sandbox))
 
 
+    def test_given_run_logs_that_cannot_be_written_when_two_sessions_are_reviewed_then_both_notes_apply(self):
+        # Given
+        sessions = [self.session_with_work(), self.session_with_work(end=self.ago(hours=4))]
+        chosen = {}
+        for transcript, cause in zip(sessions, ("The guide repeats a step.", "The guide omits a step.")):
+            self.agent_writes(transcript, self.noted(self.finding(cause)))
+            chosen.update(json.loads(self.output(transcript.session_id, printed())["STUB_CLAUDE_STDOUT"]))
+            fill_log(self.sandbox, transcript.session_id)
+
+        # When
+        result = self.review(STUB_CLAUDE_STDOUT=json.dumps(chosen))
+
+        # Then
+        self.assertSucceeded(result)
+        self.assertEqual([(note["verdict"], "unapplied" in note) for note in self.notes()], [("note-only", False)] * 2)
+        self.assertEqual(len(self.stored_items()), 2)
+        self.assertIn("Reviewed 2 sessions.", result.stdout.splitlines())
+        self.assertCountEqual([line["session"] for line in cost_lines(self.sandbox)],
+                              [transcript.session_id for transcript in sessions])
+
+
 # U7: fix runs
 
 
@@ -672,6 +700,19 @@ class FixRunCostTests(Outputs, any_repo_tests.FixTestCase):
         # Then
         self.assertPrepared(result)
         self.assertIn("costs.jsonl", all_logs(self.sandbox))
+
+
+    def test_given_a_run_log_that_cannot_be_written_when_a_fix_runs_then_it_ends_as_it_would_otherwise(self):
+        # Given
+        fill_log(self.sandbox, "fix-1")
+
+        # When
+        result = self.fix_with_commit(**self.output("fix:1", printed()))
+
+        # Then
+        self.assertPrepared(result)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        self.assertKnownCost(self.only_line())
 
 
 # R4.5-A11: the report (U6)

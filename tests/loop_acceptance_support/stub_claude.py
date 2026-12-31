@@ -19,7 +19,7 @@ Each run appends one JSON line to STUB_CLAUDE_RECORD with:
 - `stdout`: what its standard output is: whether it is a `regular` file, its count of `links` (0 when no path names
   it), its permission `mode`, and whether it is `also_stderr`
 
-It prints a marker to stdout and to stderr. Optional behavior, all from the environment, where a fix run's session id
+It prints a marker to stdout and to stderr, and goes on when stderr can't be written, as on a full disk. Optional behavior, all from the environment, where a fix run's session id
 is `fix:<item id>`:
 - STUB_CLAUDE_EXIT_CODES: a JSON object mapping a session id to the exit code for that session.
 - STUB_CLAUDE_STDOUT: a JSON object mapping a session id to {"file": <path>} and optionally "size". Instead of the
@@ -186,6 +186,13 @@ def print_output(session):
         data = data[os.write(1, data):]
     if "size" in chosen:
         os.ftruncate(1, chosen["size"])
+
+
+def print_error_marker(session):
+    try:
+        os.write(2, f"stub-claude-stderr {session}\n".encode("utf-8"))
+    except OSError:
+        pass
 
 
 def record_run(argv, data, from_file):
@@ -409,7 +416,7 @@ review_input, is_file = read_input(prompt_argument(arguments))
 session_id = session_key(review_input)
 own_record = record_run(arguments, review_input, is_file)
 print_output(session_id)
-print(f"stub-claude-stderr {session_id}", file=sys.stderr)
+print_error_marker(session_id)
 write_note(review_input)
 write_unusual_note(review_input)
 commit_if_requested(review_input)
