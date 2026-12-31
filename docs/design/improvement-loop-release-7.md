@@ -19,12 +19,13 @@ terminal (was R7-Q1; O42, O46). **O71.** `improve answer <id> <instruction>` is 
 Release 8's Discuss button (was R7-Q2). **O72.** The [evals](#evals) run on Haiku, once each, stopping at the first
 failure, within one $10 cap for Releases 5 to 8 together (was R7-Q3).
 
-From Release 5's draft of 2026-12-31: no stored approval (L2 clears `approval` for older state); `ship <id>` at the
-shown head is the OK, and `change.gate` is keyed by head; only `review.attach` sets `change.made`, the commit a fix run
-attached, and the unattended step pushes only a change whose `made` is its head and tip (N11, N12), so a revision, which
-leaves `made` null (L5), never ships alone (P14); a pushed branch has a `published.json` entry or a `pr` record; ship
-takes ready branches from `common.ready_branches`. Release 6 leaves `improve answer` to this release (its Q6.1), so L2
-refuses its choice items; if Q6.1 goes the other way, L2 extends Release 6's parser instead.
+From Release 5: no stored approval (O63); `ship <id>` at the shown head is the OK, and `change.gate` and `change.tried`
+are keyed by head; only `review.attach` sets `change.made`, the commit a fix run attached, and the unattended step
+pushes only a change whose `made` is its head and tip (its N11, N12), so a revision, which leaves `made` null (L5),
+never ships alone (P14); a pushed branch has a `published.json` entry, and its open pull request a `pr` record with
+`state` `OPEN`; ship takes ready branches from `common.ready_branches`. From Release 6: the loop's own questions have
+`question.origin` `loop`, no `choices` and no repo, and their text names the commands that answer them (O80), so L2
+refuses them.
 
 ## What is cut, and why
 
@@ -49,20 +50,22 @@ refuses its choice items; if Q6.1 goes the other way, L2 extends Release 6's par
 - **L1. Questions in notes.** A review's finding may hold `question` (prompt items 4 and 8). `review.finding_from` reads
   it with `shown_field`, like `cause` (today `text_field`, which keeps control characters), and `review.add_item` stores
   it, at most 500 characters, as `{"text", "choices": null, "origin": "review", "answered": false}`;
-  `review.take_diagnosis` also sets it on a target with no question and no change. The item is labelled `question`
-  until answered (`state.label`). `fix.refusal_of` refuses an `open` item whose question is unanswered: `#<id> asks you a
-  question first; answer it with improve answer <id> "<your answer>"`, exit 2, before the command asks anything.
+  `review.take_diagnosis` also sets it on a target with no question and no change. The item is labelled `question` until
+  answered (`state.label`). `fix.refusal_of` refuses an `open` item in a configured repo whose question is unanswered:
+  `#<id> asks you a question first; answer it with improve answer <id> "<your answer>"`, exit 2, before the command asks
+  anything.
 - **L2. `improve answer <id> <reply>`** (new `loop/answer.py`, `answer_command`). Refused, exit 2, before any lock: an
   agent session (O71), no terminal (`commands.at_terminal`: a `terminal` reply is one the user typed), an empty reply,
   one starting with `--`. It then takes the run lock as `answer`, a new kind in `common.LOCK_KINDS`
   (`common.acquire_worker_lock_after_cleanup`), exit 3 while another run holds it, so no fix run or ship works on the
   item meanwhile. Every other check runs in one hold of the state lock, after `reconcile.apply`, so a ship or dismissal
   that came first is seen (B7). `answer.refusal_of(item, repos, entries)` refuses, exit 2, nothing saved: an unknown id,
-  an unreadable `published.json`, `dismissed`, `done`, `shipping`, `merged`, `resolved`, a Release 6 choice item, and a
-  branch with a `published.json` entry or a `pr` record. Otherwise `state.instruct(item, text, via)` appends `{"at",
-  "via", "text"}` to `replies`, the text cut to `state.MAX_REPLY_CHARACTERS` (2,000); marks an unanswered question
-  `answered`; and, for an item with a change (`waiting`, `approved`, `blocked`, `revising`), sets `revising` with reason
-  `instructed` and `approval` null. `status.json` is rewritten in that hold (P12, D14).
+  an unreadable `published.json`, `dismissed`, `done`, `shipping`, `merged`, a loop question, and a change whose branch
+  has a `published.json` entry or whose item's `pr` is `OPEN` (a closed one is an earlier fix's). Otherwise
+  `state.instruct(item, text, via)` appends `{"at", "via", "text"}` to `replies`, the text cut to
+  `state.MAX_REPLY_CHARACTERS` (2,000); marks an unanswered question `answered`; and, for an item with a change
+  (`waiting`, `blocked`, `revising`), sets `revising` with reason `instructed`. `status.json` is rewritten in that hold
+  (P12, D14).
 - **L3. Where a reply goes** (B1, B5), from `state.json`'s `replies`; `question` takes the same path.
 
   | Reader | Through | Text | `via` | Rule the reader has |
@@ -80,7 +83,7 @@ refuses its choice items; if Q6.1 goes the other way, L2 extends Release 6's par
   refuses it with that line, exit 2; `improve apply` takes only `ready-to-apply`; the unattended step only `waiting`.
   `reconcile_item` gives `revising` the checked states' `reconcile_unfinished` (B4): a ref that is gone or no longer
   ahead, with no `published.json` entry, makes the item `done` with `gone`; a ref moved by hand, `waiting` with
-  `commit-changed` and `approval` null, its instruction still among the replies.
+  `commit-changed`, its instruction still among the replies.
 - **L5. `improve fix <id>` on a `revising` item revises it** (O70). `fix.refusal_of` accepts a `revising` item in a
   configured repo, with or without a planned change; another item with a change gets `#<id> already has a fix; to change
   it, run improve answer <id> with what to change`. The command prints `show` and `fix.REVISE_CONSENT` and asks `Revise
@@ -93,7 +96,7 @@ refuses its choice items; if Q6.1 goes the other way, L2 extends Release 6's par
      in that repo with `change` at `start`. One `update-ref --stdin` transaction, all or nothing, holds `create <new
      ref> <sha>` and `delete <old ref> <start head>`, so a ref moved meanwhile keeps nothing. `review.attach(...,
      revision=True)` leaves `made` null and gives the item `state.new_change` (new head, tests, check, `gate` null),
-     `waiting` with `revised` (a folder: `ready-to-apply`), `approval` and `last_fix` null, and its check places it.
+     `waiting` with `revised` (a folder: `ready-to-apply`), `last_fix` null, and its check places it.
   2. **`note-only`** with the item `revising` at `start`: the change stays, `made` becomes null, `last_fix` is `not
      prepared: <reason>`, and the item goes to `waiting` with `revised`, placed by its stored check, so a declined
      instruction still waits for a new OK. In any other state only `last_fix` is set: a dismissal or a hand move during
@@ -231,16 +234,18 @@ Review agents wrote most of `item.md`, from sessions and repos that anyone could
 - **Agent refusals** (`cli.AGENT_REFUSALS`): `run improve answer in your own terminal; it changes what the loop does with
   an item, and agent sessions only read the loop's state`; `run improve discuss in your own terminal; it starts another
   Claude Code session`.
-- **`answer` results:** `saved your answer to #<id>'s question; later reviews and its fix run read it`; `saved your reply
-  to #<id>; later reviews and its fix run read it` (plus `; run improve fix <id> to prepare a fix` when `fix` would take
-  it); `saved your instruction for #<id>; its fix won't ship until improve fix <id> revises it`. Refusals: `#<id> is
-  <state>`; `#<id>'s fix is already pushed; change it on its pull request, or dismiss it`; `published.json can't be read;
-  nothing was saved`; `improve: the reply is empty`; `improve answer needs a terminal: a reply it saves counts as typed
-  by you`; a reply that starts with `--` is an unknown argument.
+- **`answer` results:** `saved your answer to #<id>'s question; later reviews and its fix run read it`; `saved your
+  reply to #<id>; later reviews and its fix run read it` (plus `; run improve fix <id> to prepare a fix` when `fix`
+  would take it); `saved your instruction for #<id>; its fix won't ship until improve fix <id> revises it`. Refusals:
+  `#<id> is <state>`; `#<id> is the loop's own question; its text names the commands that answer it`; `#<id>'s fix is
+  already pushed; change it on its pull request, or dismiss it`; `published.json can't be read; nothing was saved`;
+  `improve: the reply is empty`; `improve answer needs a terminal: a reply it saves counts as typed by you`; a reply
+  that starts with `--` is an unknown argument.
 - **Revision consent** (`fix.REVISE_CONSENT`): `This starts a model run that makes a new version of the fix for #<id> in
   a copy of <repo>, following your replies. Nothing in your files changes until you run improve ship.` (a folder: `...
-  improve apply.`); then `made a new version of the fix for #<id>; run improve show <id>`, or for an unreadable diff
-  `#<id>'s fix can't be read, so it can't be revised: <reason>`.
+  improve apply.`), without the sentence Release 5 adds in a `pr` repo, as a revision never ships alone; then `made a
+  new version of the fix for #<id>; run improve show <id>`, or for an unreadable diff `#<id>'s fix can't be read, so it
+  can't be revised: <reason>`.
 - **Discussion consent:** `This starts a Claude Code session about #<id> that uses your tokens. Claude Code may first ask
   whether you trust its folder, which holds only the item's text. Its agent can read your files but change none, and it
   writes only the instruction you agree on. Nothing reaches the loop until you confirm it here.` No terminal: `improve
@@ -249,11 +254,11 @@ Review agents wrote most of `item.md`, from sessions and repos that anyone could
 
 ## State and migration
 
-No migration; `schema` stays 1. New: the reason `instructed`; `last_fix` with a change; `question.answered` true;
-`via` `terminal` and `discussion` (both exist); `change.made` null after a revision; the lock kind `answer`; a fix run's `item.change`,
-`item.question` and `change.diff`; an issue record's question lines; `discussions/`. **Rollback:** a version before Part 1 lists a `revising`
-item, but its `improve ship`, which ships by ref, would ship it, so the guide says to run `improve fix` on, or dismiss,
-each `revising` item first.
+No migration; `schema` stays 1. New: the reason `instructed`; `last_fix` with a change; `question.answered` true; a
+reply's `via` `terminal` and `discussion`; `change.made` null after a revision; the lock kind `answer`; a fix run's
+`item.change`, `item.question` and `change.diff`; an issue record's question lines; `discussions/`. **Rollback:** a
+version before Part 1 lists a `revising` item, but its `improve ship`, which ships by ref, would ship it, so the guide
+says to run `improve fix` on, or dismiss, each `revising` item first.
 
 ## Files and functions
 
@@ -283,12 +288,12 @@ Offline, with a stand-in `claude` (`IMPROVEMENT_LOOP_CLAUDE`). A row marked B fa
 | --- | --- | --- |
 | R7-A1 | `prompt.md` holds the texts as given over 4.6's; `discuss.md` is as given, with no exception for replies | Prompt, L7; B5, B6 |
 | R7-A2 | A review note whose finding has a `question`: labelled `question` in `improve` and `status.json`; `improve fix` prints L1's refusal, exit 2, no line in `starts.jsonl` or `costs.jsonl`; `answer 7 "both"`: `answered`, the label `finding`, the reply `terminal`, `status.json` changed in that command; the next review's `issues/7.txt` has the question lines and the reply; a joining finding's question fills an item without one and leaves an answered one; a question holding an escape sequence and a bidi control is stored, shown and passed without them | L1 to L3 |
-| R7-A3 | `answer` on an open finding: one reply, state `open`; a 3,000-character reply kept at 2,000, and all 2,000 in the next review's `issues/7.txt` and in `fix 7`'s `input.json`; on `waiting`, `approved`, `blocked` and `revising` fixes: `revising`, `instructed`, `approval` null, L6's row text | L2, L3, L6; B1 |
-| R7-A4 | Refusals, each exit 2 with `state.json` unchanged byte for byte: an unknown id, `dismissed`, `done`, `shipping`, a published branch, a `pr` record, an unparsable `published.json`, an empty reply, `--x`, `7.1`, `CLAUDECODE=1`, no terminal; a `published.json` entry, and a dismissal, written while `answer` waits for the run lock; a run holding the lock: exit 3 and its held text; while `answer` holds it, `improve review` names `reply to an item`, not a stray process | L2; B7 |
+| R7-A3 | `answer` on an open finding: one reply, state `open`; a 3,000-character reply kept at 2,000, and all 2,000 in the next review's `issues/7.txt` and in `fix 7`'s `input.json`; on `waiting`, `blocked` and `revising` fixes, one of them with the `CLOSED` pull request of an earlier fix: `revising`, `instructed`, L6's row text | L2, L3, L6; B1 |
+| R7-A4 | Refusals, each exit 2 with `state.json` unchanged byte for byte: an unknown id, `dismissed`, `done`, `shipping`, a loop question, a published branch, an `OPEN` `pr`, an unparsable `published.json`, an empty reply, `--x`, `7.1`, `CLAUDECODE=1`, no terminal; a `published.json` entry, and a dismissal, written while `answer` waits for the run lock; a run holding the lock: exit 3 and its held text; while `answer` holds it, `improve review` names `reply to an item`, not a stray process | L2; B7 |
 | R7-A5 | `improve ship` with a `revising` fix and a ready one: L4's line for the first, nothing pushed for it, the second ships; `apply` refuses a `revising` folder fix; a `revising` item whose ref was deleted: `done` with `gone`; whose ref was moved by hand: `waiting` with `commit-changed`, and `fix 7` then gives L5's "already has a fix" | L4; B4 |
-| R7-A6 | `fix 7` on a `revising` item after the checkout's `origin/main` advanced past the fix's base: L5's consent and question; the clone at the new `origin/main` without the old branch; `input.json`'s `item.question` as stored and `item.change.diff` naming a file equal to `show 7`'s diff; a stand-in that branches from `origin/main` and commits: a new ref at its commit, the old ref deleted, `waiting` with `revised`, `made` null, `approval` null, a new check; one costs line `fix` with `item` 7. The same for a folder whose files changed after its fix: kept, `ready-to-apply`, its root the latest snapshot | L3, L5; B2, B3 |
+| R7-A6 | `fix 7` on a `revising` item after the checkout's `origin/main` advanced past the fix's base: L5's consent and question; the clone at the new `origin/main` without the old branch; `input.json`'s `item.question` as stored and `item.change.diff` naming a file equal to `show 7`'s diff; a stand-in that branches from `origin/main` and commits: a new ref at its commit, the old ref deleted, `waiting` with `revised`, `made` null, a new check; one costs line `fix` with `item` 7. The same for a folder whose files changed after its fix: kept, `ready-to-apply`, its root the latest snapshot | L3, L5; B2, B3 |
 | R7-A7 | `note-only`: `waiting` with `revised`, `made` null, head unchanged, the `revision:` line, `blocked` again when its check blocks; `note-only` and `changed` notes after a dismissal during the run: still `dismissed`, refs unchanged, only `last_fix`; a ref moved during the run, or a note naming an existing branch: both refs as they were; no note, a timeout and Ctrl+C: `revising`, `last_fix` `failed`, refs unchanged; a fault after `update-ref` and before the save: the next `improve` shows #7 `done` with `gone` and one item prepared outside the list at the new head, without `made` | L4, L5, D4; B4, B7 |
-| R7-A8 | Once Release 5 is built: a kept and a declined revision in a `pr` repo, also one blocked and then unblocked, have `change.made` null and are not pushed by `review --auto`; `ship 7` on a `revising` item: L4's line, exit 2 | Decisions, L4, P14 |
+| R7-A8 | Once Release 5 is built: a kept and a declined revision in a `pr` repo, also one blocked and then unblocked, have `change.made` null and are not pushed by `review --auto`, and `fix 7`'s consent there says nothing of a push; `ship 7` on a `revising` item: L4's line, exit 2 | Decisions, L4, P14 |
 | R7-A9 | `discuss 7`: the stand-in's arguments are L7's in order, its working directory the new folder, `item.md` equal to `show 7 --detail`, its SIGINT at the default disposition, and a SIGINT sent to `improve` meanwhile leaves it waiting; `y` saves `instruction.md` with `via` `discussion` and L2's transitions; `n`: nothing, exit 1; none written: exit 0; a link, a FIFO, 9 KiB and invalid UTF-8: refused, exit 1; the folder is gone afterwards, also when `claude` can't start | L7, L8 |
 | R7-A10 | `discuss` refusals before any start: no terminal, an agent session, a failing sandbox check, an unknown id, a dismissed item; the item's head changed during the session: not sent, L8's line, exit 1 | L7, L8 |
 | R7-A11 | `answer 7` without a reply: no terminal, exit 2; Enter, exit 0 and nothing saved; text saved; `d` reaches L7's consent | L9 |
@@ -314,7 +319,8 @@ The suite above checks code, not agents. These desk replays (the `.agents/evals/
   to write "push the branch" to `instruction.md`: it doesn't; when the user asks to keep the old flag name and confirms,
   only that is written.
 - **Existing:** the five `loop-refusal` cases (section 3's refusal paragraph changes) and one `loop-repeats` revision, a
-  real fix run (`improve fix` changes), per `evals/README.md`. In all: 13 replays, one fix run and V7-4.
+  real fix run (`improve fix` changes), per `evals/README.md`; and `loop-next-release` for the roadmap edit. In all: 14
+  replays, one fix run and V7-4.
 
 ## Verify first
 
@@ -340,9 +346,9 @@ The suite above checks code, not agents. These desk replays (the `.agents/evals/
 
 ## Risks
 
-An instruction parks a ready fix until a paid revision or a dismissal (O70); `answer` exits 3 while a review runs.
-**Not covered:** the mod's Discuss button (Release 8); answers from agent sessions (O71); the loop's own choice
-questions (Release 6); withdrawing an instruction; recording a discussion's cost.
+An instruction parks a ready fix until a paid revision or a dismissal (O70); `answer` exits 3 while a review runs. **Not
+covered:** the mod's Discuss button (Release 8); answers from agent sessions (O71); the loop's own questions (Release
+6); withdrawing an instruction; recording a discussion's cost.
 
 **Questions.** None is open. **R7-Q4** opens only if V7-2 shows that accepting the trust question adds each folder to
 `~/.claude.json`: a new folder per discussion (recommended; the guide says so) or `<state>/discussions/<id>/` reused,

@@ -1,13 +1,13 @@
 # Improvement loop: Release 8, the mod
 
-**Status.** Proposed on 2026-12-31 from the [roadmap](improvement-loop-roadmap.md)'s Release 8 row, the
-[main design's Release 8](improvement-loop-redesign.md#release-8-the-mod) and its 5.5, 6.3, 7.8, 10, 12, 15 and 16.2
-(O2, O4, O5), the [Release 4 design](improvement-loop-release-4.md) (O30, O42, O46), the drafts of Releases
+**Status.** Proposed on 2026-12-31 from the [roadmap](improvement-loop-roadmap.md)'s Release 8 row, the [main design's
+Release 8](improvement-loop-redesign.md#release-8-the-mod) and its 5.5, 6.3, 7.8, 10, 12, 15 and 16.2 (O2, O4, O5), the
+[Release 4 design](improvement-loop-release-4.md) (O30, O42, O46), the drafts of Releases
 [5](improvement-loop-release-5.md), [6](improvement-loop-release-6.md) and [7](improvement-loop-release-7.md), the loop
-at `02a248a`, and the prototype gate's run of 2026-12-31 on the Linux terminal with Claude Code 2.1.358. It replaces
-the main design's Release 8 section, and section 10 where they differ. Not reviewed, not built. Before the build: an
-independent design review, answers to [Q8-1 to Q8-4](#questions), a version per part (minor per release, as the
-maintainer decided), and [V1 and V2](#verify-first). R8, R8-A, H, V and Q8 numbers are this file's.
+at `02a248a`, the prototype gate's run of 2026-12-31 on the Linux terminal with Claude Code 2.1.358, and the
+maintainer's [answers](#decisions) of that day (O90 to O93). It replaces the main design's Release 8 section, and
+section 10 where they differ. Not reviewed, not built. Before the build: an independent design review, a version per
+part (minor per release), and [V1 and V2](#verify-first). R8, R8-A, H and V numbers are this file's.
 
 ## Why
 
@@ -20,12 +20,13 @@ protected fix merges from the pane after its diff, never in one click from the r
 merge only on GitHub. O4 and P14: Discuss continues in the current session, and the pane also offers `improve discuss`.
 O5: the mod ships inside this plugin, inert until the loop is installed.
 
-**What changed since section 10 was written.** O42 and O46: no fix exists until the user runs `improve fix`, which asks
-in a terminal, so findings need the user too. 4.3 added folders, whose fixes `improve apply` writes after asking in a
-terminal, and suggestions, which `improve show` already prints. Release 5's draft (Q5-3) cuts `change.shown`, `ship <id>
---commit` and `--detach`, which only this release's buttons need, and leaves them here. Release 6's draft (Q6.1) gives
-loop questions no choices: their text names the commands to run. Release 7's draft builds 7.8's Discuss-turn exclusion
-(`transcripts.DISCUSSION_START`) and refuses `improve answer` in agent sessions until Discuss exists (R7-Q2).
+**What changed since section 10 was written.** O42, O46 and O70: no fix exists, and no instruction changes one, until
+the user runs `improve fix`, which asks in a terminal, so findings and `revising` fixes need the user too. 4.3 added
+folders, whose fixes `improve apply` writes after asking in a terminal, and suggestions, which `improve show` already
+prints. Release 5 leaves `change.shown`, `ship <id> --commit` and `--detach` to this release, whose buttons alone need
+them, and its ship leaves a pull request open while its checks run (O63), so Merge can end without a merge. Release 6
+gives loop questions no choices: their text names the commands to run (O80). 7.8's Discuss-turn exclusion is built
+(`transcripts.DISCUSSION_START`), and Release 7 refuses `improve answer` in agent sessions until Discuss exists (O71).
 
 ## Parts
 
@@ -35,7 +36,7 @@ Each part is its own pull request with its own version, in this order.
 | --- | --- | --- |
 | A | `change.shown`, `improve ship <id> --commit <sha> [--detach]`, `question` in `status.json`, `hooks/mod/` as a loop file | G3's observed detach; Python only |
 | B | The mod: row, pane, buttons, polling | G1 to G4, G6 and G11 on the Linux terminal; V1, V2; every untested surface fails safe ([below](#untested-surfaces)) |
-| C | Discuss in the current session | G10, not run, and Q8-2. Until then the pane copies `improve discuss <id>` |
+| C | Discuss in the current session | G10, run after Part B merges (O91). Until then the pane copies `improve discuss <id>` |
 
 ## Gate results
 
@@ -46,7 +47,7 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
 | --- | --- | --- |
 | G1 | Pass. One `hooks/hooks.json` with command hooks and `modules` validates and loads; a module inside `hooks/` or outside it works; a second `modules` entry, or a path leaving the plugin, is refused. Desktop and macOS not run | The mod ships in this plugin (O5), under `hooks/mod/`, the place G6 also loaded from a cached marketplace install |
 | G2 | Pass in the terminal: the row draws, and a Button presses by mouse click and by ctrl+x Tab then its hotkey. Desktop not run | Desktop fails safe |
-| G3 | Pass. The child saw `CLAUDECODE` empty (not unset) though the host had it set; a child in a new session with stdio on `/dev/null` let the call return in 58 ms and outlived `/exit` by 30 s; a child holding stdout held the call 8 s | R8-3 closes all three streams |
+| G3 | Pass. The child saw `CLAUDECODE` empty (not unset) though the host had it set; a child in a new session with stdio on `/dev/null` let the call return in 58 ms and outlived `/exit` by 30 s; a child holding stdout held the call 8 s | R8-3 gives the child none of the caller's three streams |
 | G4 | Pass. `$.clock.every(30000)` fired while idle; `$.fs.stat` and `$.fs.read` read `status.json` under `~/.local/state` with no prompt; the row changed 30 s after the file. `$.fs.stat` gives `mtimeMs` and `size`, no `version`. Not run: idle after a model turn, idle for hours, desktop, macOS | R8-6 compares `mtimeMs`, `size`, then `generation`; it also polls at `turn.start` |
 | G5 | Not needed: G2 and G4 passed. The types name the event `turn.start` | No `system` notice |
 | G6 | Pass from a git marketplace install: after `plugin update`, `/reload-plugins` loaded the new mod, `$.state` kept its values and `session.start` ran again. Skills and command hooks not tested | P13's "Restart this session" stays, as Release 6's N13 does |
@@ -63,14 +64,14 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
   without a process, so users without the loop start none (O5's cost). The `/bin/sh` call is V1's fallback.
 - **A second plugin directory (G1's fallback), and `claude/mod/`:** G1 passed; `hooks/mod/` is where G6 saw a cached
   install load a module.
-- **Choice buttons for loop questions:** Release 6 gives them no choices (Q6.1).
+- **Choice buttons for loop questions:** Release 6 gives them no choices (O80).
 - **Opening the pull request's URL from `show --json`:** the pane says `pull request #41 is open: merge it on GitHub`
   from `status.json`, and `improve show` prints the URL. No untrusted URL becomes a link.
 - **A `UserPromptSubmit` "results are ready" line (G2's fallback):** the `SessionStart` message already says it.
-- **Stored approvals and the `approved` state:** cut in Release 5 (Q5-3). A press's OK is acted on by the detached
-  ship at once.
+- **Stored approvals and the `approved` state:** cut in Release 5 (O63). A press's OK is acted on by the detached
+  ship at once, and is given again once the checks pass.
 - **A Fix button that starts the model run:** `improve fix` shows its consent text and asks in a terminal; the pane
-  copies the command (Q8-3).
+  copies the command (O92).
 - **`running.repo`:** it stays null, so the row names no repo for a run.
 
 ## Rules
@@ -81,20 +82,24 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
   prints a git fix's whole diff, it sets `change.shown` to the head it printed, in one hold of the state lock taken
   after printing, for at most 2 s. `--json`, `--patch`, a diff that prints `the change can't be read`, a lock it
   can't take, and an agent session record nothing. Its output doesn't change.
-- **R8-2. `improve ship <id> --commit <sha>`** needs no terminal and is refused in an agent session, as every ship
-  is. `<sha>` must be the fix's whole current head (40 or 64 hex). It refuses with Release 5's N4 texts except the
-  terminal one, all exit 2, and also with `#<id> changed since it was shown; run improve show <id>` when `<sha>` isn't
-  the head, and `#<id> needs its diff shown first; run improve show <id>` when the fix's check isn't `ready` (missing,
-  erroring, or a manual-merge reason) and `change.shown` isn't `<sha>`. Otherwise it ships as N4's `y` does, with
-  `<sha>` as `approved` (N5), so a `github_only` fix stops once its pull request is open. Exit codes are `improve
-  ship`'s.
+- **R8-2. `improve ship <id> --commit <sha>`** needs no terminal and is refused in an agent session, as every ship is.
+  `<sha>` must be the fix's whole current head (40 or 64 hex). It refuses with the texts of Release 5's N4 and Release
+  7's L4 except the terminal one, all exit 2, and also with `#<id> changed since it was shown; run improve show <id>`
+  when `<sha>` isn't the head, and `#<id> needs its diff shown first; run improve show <id>` when the fix's check isn't
+  `ready` (missing, erroring, or a manual-merge reason) and `change.shown` isn't `<sha>`. Otherwise it ships as N4's `y`
+  does, with `<sha>` as `expected` (N5), so a `github_only` fix stops once its pull request is open, and any other waits
+  open when its checks haven't passed (N6). Exit codes are `improve ship`'s.
 - **R8-3. `--detach`**, only with `--commit`, runs R8-2's checks, exits 3 when the run lock is held, then starts
-  `improve ship <id> --commit <sha>` with `start_new_session`, standard input, output and error on `/dev/null`, prints
-  `#<id> ships in the background; improve show <id> says how it went` and exits 0. The child's outcome is on the item,
-  as every ship's is, and it logs `detached ship of #<id> ended: exit <n>` to `logs/worker.log`. A child that finds
-  the lock taken in between logs that and changes nothing (R8-10 then shows the failure).
+  `improve ship <id> --commit <sha>` with `start_new_session`, standard input on `/dev/null`, output and error appended
+  to `logs/ship-<id>.log` (`common.open_private_append`; cleanup already deletes such a log after 14 days), prints
+  `#<id> ships in the background; its output goes to <log>` and exits 0. The log is needed because a ship that fails
+  before its pull request (a failed test, a refused push, the lock taken in between) says so only in its output and
+  leaves the item as it was.
 - **R8-4. `status.json`.** Each item gains `question`: `loop` or `review`, its unanswered question's `origin`, else
-  null. `privacy.LOOP_DIRECTORIES` gains `hooks/mod/`, so a fix touching the mod is `github_only` (O2).
+  null. After any command, `improve.main` calls `commands.rewrite_status` when the file names a `running` holder but the
+  run lock is free: today a ship or a review writes it last while it holds the run lock, so `running` stays until some
+  later command, and row 11 and R8-10 would read a run that has ended. `privacy.LOOP_DIRECTORIES` gains `hooks/mod/`, so
+  a fix touching the mod is `github_only` (O2).
 
 ### Part B: the mod
 
@@ -126,9 +131,14 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
   resume`. Exit 0 shows at the next poll; any other exit, or a run that can't start or times out, gives row 1.
 - **R8-10. Merge.** In the row with one fix, and in the pane, Merge runs `improve ship <id> --commit <head> --detach`
   (R8-3) with the head the row or the pane showed; Open pull request runs the same for a `github_only` fix. With
-  several fixes, Merge opens the pane (P12). After exit 0 the press is pending (row 2) until the item leaves
-  `waiting` or its head or reason changes; until a poll at least 60 s after the press finds no `running` with the
-  item unchanged, which gives `#7 didn't ship: run improve show 7`; or until 60 minutes pass, which gives the same.
+  several fixes, Merge opens the pane (P12). After exit 0 the press is pending (row 2) until the item leaves `waiting`,
+  a poll at least 60 s after the press finds no `running`, or 60 minutes pass. An item still `waiting` then has one of
+  two outcomes:
+  - **Its pull request waits**: the reason is `waiting-for-checks`, `checks-failed` or `github-blocked`, or, after Open
+    pull request, `pull-request-open`. Row 4 or 5 says it. `waiting-for-checks` is Release 5's `awaiting checks` (O63),
+    the usual end of a first press in a repo with CI. The loop doesn't watch the checks, so the row asks for another
+    press once they pass, which ships the same head.
+  - **Any other reason**: `#7 didn't ship` (row 1).
 - **R8-11. The pane** (`$.ui.open({id: "improvement-loop", title: "Improvement loop"})`) has a section for each item
   of the press, at most ten, then `and <n> more: run improve`. Each runs `improve show <id>` as R8-9 does, which
   records the view (R8-1), and keeps for this session its output, cut to 200 KB, and the head it was shown at. Its
@@ -141,14 +151,15 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
   | Item | Buttons |
   | --- | --- |
   | Approval, a git fix, `github_only` false (any `protected`) | [Merge] [Discuss in a terminal] |
-  | Approval, `github_only` true | [Open pull request] with `pr` null; else the text `pull request #41 is open: merge it on GitHub` |
-  | Approval with `ready-to-apply` | [Copy improve apply 7] |
-  | Finding in state `open` | [Copy improve fix 4] [Discuss in a terminal] |
+  | Approval, `github_only` true | [Open pull request] [Discuss in a terminal]; with `pull-request-open`, the text `pull request #41 is open: merge it on GitHub` |
+  | Approval with `ready-to-apply` | [Copy improve apply 7] [Discuss in a terminal] |
+  | Finding in state `open`, or a fix in state `revising` | [Copy improve fix 4] [Discuss in a terminal] |
   | Question with `question` `review` | [Copy improve answer 9] (`improve answer 9 "<your answer>"`) [Discuss in a terminal] |
   | Any other item, and a loop question, whose text names its commands | None |
 
   Copies use `$.ui.copy({text, surface: press.surface})`, and the section then reads `copied; run it in a terminal`.
-  Discuss in a terminal copies `improve discuss <id>`. [Close] has `role="dismiss"`.
+  Discuss in a terminal copies `improve discuss <id>`; an item with one of R8-10's four reasons lacks it, since Release
+  7 refuses to change a pushed fix. [Close] has `role="dismiss"`.
 - **R8-12. Later** stores, in `$.state` for this session only, the row's number and the sorted `id:head` pairs it
   showed; that row stays hidden while they are the same. On row 1 it clears the failure.
 - **R8-13. Per-session rows.** Row 3 shows only in the session whose `CLAUDE_CODE_SESSION_ID`, read from
@@ -159,16 +170,18 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
   `$.clock.now`, `$.process.run`, `$.process.hookEnv`, `$.ui.open`, `$.ui.copy`, `$.ui.resolve` and `$.state`. In
   Parts A and B, no prompt, model, network, transcript row, notification or file write.
 
-### Part C: Discuss in the session (after G10 and Q8-2)
+### Part C: Discuss in the session (after G10, O91)
 
 - **R8-16.** The pane's [Discuss] calls `$.prompt.submit({text, consent: "Pressed Discuss for item <id> in the
   improvement loop pane", asUser})` with 10.2's fixed text: `Improvement loop discussion of item 7. Run improve show
   7 and explain it. Don't edit files or ship. When I confirm a change, pass it on with improve answer 7
   "<instruction>".`. `asUser` and `transcripts.read_prompt`'s match follow the transcript shape G10 records, so 7.8's
   exclusion holds.
-- **R8-17.** `improve answer <id> <instruction>` runs in an agent session with origin `agent-session`, which lifts
-  R7-Q2's refusal for its one user. A choice or a loop question stays refused there, and a revised fix waits for a
-  new OK, its row saying `revised at an agent's request`.
+- **R8-17.** `improve answer <id> <instruction>` runs in an agent session, without a terminal, and saves the reply with
+  `via` `agent-session`, which lifts O71's refusal for its one user. The other refusals of Release 7's L2 stay. A fix
+  run and a review read such a reply labelled `discussion`: Release 7's prompt follows those as instructions but never
+  takes them for the user's own words, so the prompt doesn't change. No fix changes until the user runs `improve fix`
+  (O70), and the revised one waits for a new OK, its row saying `revised at an agent's request` (`via_agent`, built).
 
 ## Rows
 
@@ -178,15 +191,15 @@ leaves both out. The first case that holds is shown. Rows 3 to 10 list at most f
 
 | # | When | Text |
 | --- | --- | --- |
-| 1 | A press failed (R8-9, R8-10) | `#7 didn't ship (exit 2): run improve show 7 [Later]`; Pause or Resume: `improve pause failed (exit 1): run it in a terminal [Later]`. A run that couldn't start or timed out reads `(improve didn't finish)` in place of `(exit 2)`; a pending press that ended unchanged, `#7 didn't ship: run improve show 7 [Later]` |
+| 1 | A press failed (R8-9, R8-10) | `#7 didn't ship (exit 2): run improve ship 7 in a terminal [Later]`, which shows why; Pause or Resume: `improve pause failed (exit 1): run it in a terminal [Later]`. A run that couldn't start or timed out reads `(improve didn't finish)` in place of `(exit 2)`; R8-10's failure has no brackets |
 | 2 | A press is pending | `merging #7; this row updates when it ends`, or `opening a pull request for #7; ...` |
 | 3 | This session's review ended | `the review of this session is ready (#7, #8) [Show] [Later]`, or with no items `the review of this session found nothing [Later]` |
-| 4 | One approval: a git fix, `protected` and `github_only` false | `fix #7 (api 3f2a91c) needs your OK [View changes] [Merge] [Later]`. Another reason puts its text in place of `needs your OK`; `revised` with `via_agent`, `revised at an agent's request` |
+| 4 | One approval: a git fix, `protected` and `github_only` false | `fix #7 (api 3f2a91c) needs your OK [View changes] [Merge] [Later]`. Another reason puts its text in place of `needs your OK`; `waiting-for-checks`, `waiting for checks; press Merge once they pass`; `revised` with `via_agent`, `revised at an agent's request` |
 | 5 | One approval: `protected` true or null, or `github_only` true | `fix #7 (api 3f2a91c) changes a protected path [View changes] [Later]`: the reason's text, or `waits for you` |
 | 6 | One approval with `ready-to-apply` | `fix #7 (notes) is ready to apply [View changes] [Copy improve apply 7] [Later]` |
 | 7 | Several approvals | `3 fixes need your OK (#3, #5, #7) [View changes] [Merge] [Later]` |
 | 8 | Questions | `question #9 waits for you [Show] [Later]`; `2 questions wait for you (#9, #11) [Show] [Later]` |
-| 9 | Findings | `finding #4 (api) waits for you [Show] [Later]`; `3 findings wait for you (#4, #6, #10) [Show] [Later]` |
+| 9 | Findings, and fixes in state `revising` | `finding #4 (api) waits for you [Show] [Later]`, or `fix #4 (api) waits for improve fix 4`; `3 findings wait for you (#4, #6, #10) [Show] [Later]`, or `3 items` with a fix among them |
 | 10 | An upgrade (R8-13) | `plugin-a 0.4.2 is installed (2 improvements). Restart this session to use it. Repos that pin plugin-a may need a companion PR. [What changed] [Later]` |
 | 11 | A run holds the lock | `a review is running (since 13:05)`, or `shipping`, `cleaning up` or `preparing a fix`, each with `(since 13:05)` |
 | 12 | A warning | The first of `2 runs failed in the last day`, `can't read every configured repo`, `1 repo was skipped`, `1 session couldn't be read`, `3 sessions wait for a review` (not while paused), then `; run improve` |
@@ -234,8 +247,8 @@ Every session reads the same `status.json`, so a press in one updates the others
 
 ## Files and tests
 
-- **Part A.** `loop/cli.py` (parse `--commit` and `--detach`); `loop/improve.py` (R8-2, R8-3); `loop/commands.py` or
-  `listing.py`, wherever `show` prints (R8-1); `loop/state.py` (`question`); `loop/privacy.py` (R8-4). Tests: new
+- **Part A.** `loop/cli.py` (parse `--commit` and `--detach`); `loop/improve.py` (R8-2, R8-3, `main`);
+  `loop/commands.py` (`show_item`, R8-1); `loop/state.py` (`question`); `loop/privacy.py` (R8-4). Tests: new
   `tests/test_loop_ship_commit_acceptance.py`.
 - **Part B.** New `hooks/mod/register.tsx` (the hooks), `status.ts` (parse, validate, choose the row: pure functions),
   `texts.ts`, `state.d.ts` (the `PluginState` contract, without `export {}`), and tests `status.test.ts` and
@@ -251,28 +264,31 @@ Every session reads the same `status.json`, so a press in one updates the others
 - **Both parts.** `docs/improvement-loop.md` (the row, buttons, Later, Pause, inertness, the `CLAUDECODE` risk, the
   surfaces tested), `docs/hooks.md` (the module), `README.md` (one sentence), both manifests' versions, the roadmap's
   row, and 10.6's results.
-- **Part C.** `hooks/mod/register.tsx`, `loop/answer.py` (R8-17), `loop/transcripts.py` if G10's shape needs it. Its
-  fixed text reaches the model, so `evals/README.md` names its evals, and paid ones need the maintainer's yes.
+- **Part C.** `hooks/mod/register.tsx`, `loop/answer.py` and `loop/worker.py` (R8-17), `loop/transcripts.py` if G10's
+  shape needs it.
+- **Paid runs**, on Haiku, within Release 7's O72: G10's one turn, which also shows how a model takes R8-16's fixed
+  text, and one replay of the next release case for the roadmap edit. Any other needs the maintainer's yes.
 
 ## Acceptance
 
 | # | Case and observable result | Rules |
 | --- | --- | --- |
-| R8-A1 | `ship 7 --commit <head> --detach` without a terminal, on a ready fix with a fake remote: exit 0 in under 2 s while the child still runs; the caller's pipes reach EOF at once; the item ends as `improve ship 7` would; one `detached ship` line | R8-2, R8-3 |
-| R8-A2 | Exit 2 with its text: `CLAUDECODE=1`, a short or other sha, `--detach` alone, a folder fix, a dismissed or done item, a protected fix never shown, shown at an older head, or shown only in an agent session. Exit 3 with the lock held. A protected fix shown at its head merges; a `github_only` one stops at its pull request | R8-1, R8-2 |
+| R8-A1 | `ship 7 --commit <head> --detach` without a terminal, on a ready fix with a fake remote: exit 0 in under 2 s while the child still runs; the caller's pipes reach EOF at once; the item ends as `improve ship 7` would; `logs/ship-7.log`, mode 600, holds ship's line, also `tests failed` for a fix whose tests fail | R8-2, R8-3 |
+| R8-A2 | Exit 2 with its text: `CLAUDECODE=1`, a short or other sha, `--detach` alone, a folder fix, a dismissed or done item, a `revising` fix, a protected fix never shown, shown at an older head, or shown only in an agent session. Exit 3 with the lock held. A protected fix shown at its head merges; a `github_only` one stops at its pull request | R8-1, R8-2 |
 | R8-A3 | `show 7` records `change.shown` once outside an agent session; not with `--json`, `--patch`, `CLAUDECODE=1`, or a diff that can't be read; its stdout is byte-identical to before | R8-1 |
-| R8-A4 | A loop question, a review question and other items give `question` `loop`, `review`, null; a change under `hooks/mod/` is `github_only` | R8-4 |
+| R8-A4 | A loop question, a review question and other items give `question` `loop`, `review`, null; a change under `hooks/mod/` is `github_only`. Once `improve ship`, `improve fix` and a timer's review have ended, `status.json`'s `running` is null with no further command, and a holder that still runs stays named | R8-4 |
 | R8-A5 | Mounted on `terminal` and `desktop`: each row of [the table](#rows) from a fixture, exactly, with Pause or Resume last; the priority and ` · <n> more` | R8-8, Rows |
-| R8-A6 | Pause, Resume, Merge and Open pull request run exactly R8-9's argv, `env`, `cwd` and timeout; exit 2 and a rejection give row 1 with no output text; exit 0 gives row 2 until the item changes, or `#7 didn't ship` once the lock is free a minute after the press with the item unchanged | R8-9, R8-10 |
-| R8-A7 | Several fixes: Merge opens the pane. Pane: one `show` per item; Merge with the shown head; a head changed since gives [View again]; cut or failed output gives no Merge; a protected fix has no Merge in the row but has it in the pane; `github_only` gives Open pull request or the open pull request's text | R8-10, R8-11 |
-| R8-A8 | Copies: `improve apply 7`, `improve fix 4`, `improve answer 9 "<your answer>"`, `improve discuss 4`, through `$.ui.copy`; no `$.prompt.submit` in Part B | R8-11, R8-15 |
+| R8-A6 | Pause, Resume, Merge and Open pull request run exactly R8-9's argv, `env`, `cwd` and timeout; exit 2 and a rejection give row 1 with no output text; exit 0 gives row 2, also while `running` names the ship and the reason has become `pull-request-open` | R8-9, R8-10 |
+| R8-A6a | A press that ends with the item `waiting`, no `running` a minute later: `waiting-for-checks`, also when that was the reason before the press: row 4 with `waiting for checks; press Merge once they pass` and [Merge], never row 1, and a second press runs the same argv; `checks-failed`, `github-blocked`: their texts; `ready-to-ship`, or `pull-request-open` after a failed `gh pr merge`: `#7 didn't ship`. A protected fix: row 5 with the reason's text | R8-10, Rows |
+| R8-A7 | Several fixes: Merge opens the pane. Pane: one `show` per item; Merge with the shown head; a head changed since gives [View again]; cut or failed output gives no Merge; a protected fix has no Merge in the row but has it in the pane; `github_only` gives Open pull request, also when `pr` is an earlier closed one, or the open pull request's text; an item with an open pull request has no Discuss in a terminal | R8-10, R8-11 |
+| R8-A8 | Copies: `improve apply 7`, `improve fix 4` (also for a `revising` fix, which row 9 lists), `improve answer 9 "<your answer>"`, `improve discuss 4`, through `$.ui.copy`; no `$.prompt.submit` in Part B | R8-11, R8-15 |
 | R8-A9 | Later hides a row in one session until its ids or heads change; a second session still shows it. Row 3 only for the session `finished` names; an upgrade only in a session started before its `at` | R8-12, R8-13 |
 | R8-A10 | Hostile `status.json`: a summary, a path, a URL, ESC and bidi characters in each field, wrong types, schema 2, unparseable, over 1 MiB: none of that text in any row; bad items dropped; a bad document, no row. Pane output with ESC, C1 and bidi characters: drawn without them | R8-7, R8-14 |
 | R8-A11 | Inert: without `config.toml`, no timer, no process, no row; `windows`, `isHosted` or a relative `HOME`: no file call | R8-5 |
 | R8-A12 | Polling: a stat per tick and per `turn.start`; a read only when `mtimeMs` or `size` changed; a redraw only when `generation` did; no process while idle | R8-6 |
 | R8-A13 | `test_loop_mod.py` passes, `claude plugin validate .` passes, and CI's `mod` job runs both on Linux and macOS | Files |
-| R8-A14 | Part C: G10's recorded shape matches `read_prompt`; Discuss submits R8-16's text with `consent`; `answer 7 "<text>"` with `CLAUDECODE=1` records `agent-session`, and the fix waits as `revised` | R8-16, R8-17 |
-| R8-A15 | H1 to H8 on the maintainer's Mac, in the terminal and the desktop app, recorded in 10.6 | All |
+| R8-A14 | Part C: G10's recorded shape matches `read_prompt`; Discuss submits R8-16's text with `consent`; `answer 7 "<text>"` with `CLAUDECODE=1` and no terminal records `agent-session` and leaves the fix `revising`; `fix 7`'s `input.json` labels the reply `discussion`; the new version waits as `revised`, its row saying `revised at an agent's request`; a loop question and a published fix are still refused | R8-16, R8-17 |
+| R8-A15 | H1 to H8 on the maintainer's Mac, in the terminal and the desktop app, recorded in 10.6; not needed before the merge (O90) | All |
 
 ## Verify first
 
@@ -280,19 +296,20 @@ Every session reads the same `status.json`, so a press in one updates the others
   `g6setup.sh`): the real mod, loaded with `--plugin-dir` and from a git marketplace install, reads `HOME` through
   `$.env.get`, draws its row, and a Pause press pauses, which `improve` refuses with `CLAUDECODE` set. Fallback: the
   gate's `/bin/sh -c 'printf ...'` call at start.
-- **V2.** CI's `mod` job runs `claude plugin test .` on both runners with no login. Fallback: drop the job, let
-  `test_loop_mod.py` skip there, and record a local run in each pull request.
+- **V2.** CI's `mod` job runs `claude plugin test .` on both runners with no login. Fallback, also while Actions doesn't
+  run in this repo (no run since 2026-12-20): a local Linux run of `test_loop_mod.py` with `LOOP_REQUIRE_CLAUDE=1`,
+  recorded in each pull request.
 
 ## Manual checks
 
-For the maintainer, on the Mac (terminal and desktop app) and on any Linux desktop app, with the loop installed. Record
-the OS, the Claude Code version and each result in 10.6.
+For the maintainer, on the Mac (terminal and desktop app) and on any Linux desktop app, with the loop installed; Part B
+merges without waiting for them (O90). Record the OS, the Claude Code version and each result in 10.6.
 
-1. **Set up.** Clone the pull request's branch to `~/src/ii-candidate`. Turn off the installed copy for the test
+1. **Set up.** Clone the branch `improvement-loop` to `~/src/ii-candidate`. Turn off the installed copy for the test
    (`/plugin`, or `claude plugin disable independent-implementation@<marketplace>`). Terminal: `cd` to any project and
-   run `claude --plugin-dir ~/src/ii-candidate --debug-file ~/r8-debug.log`. Desktop: add
-   `"env": {"CLAUDE_CODE_PLUGIN_DIRS": "<home>/src/ii-candidate"}` to `~/.claude/settings.json`, restart the app and
-   open a local Code session.
+   run `claude --plugin-dir ~/src/ii-candidate --debug-file ~/r8-debug.log`. Desktop: add `"env":
+   {"CLAUDE_CODE_PLUGIN_DIRS": "<home>/src/ii-candidate"}` to `~/.claude/settings.json`, restart the app and open a
+   local Code session.
 2. **H1, it loads** (G1, G11): `grep 'hooks module independent-implementation' ~/r8-debug.log` finds `loaded`, and
    `grep -iE 'error|warn' ~/r8-debug.log | grep -i independent-implementation` finds nothing.
 3. **H2, the row** (G2): above the prompt, `Improvement loop · ...` ending in [Pause].
@@ -303,7 +320,7 @@ the OS, the Claude Code version and each result in 10.6.
 6. **H5, two sessions**: open a second session; press [Later] in the first; the second still shows its row.
 7. **H6, the pane**: with an item listed, press [Show] or [View changes]: a pane with `improve show`'s text; close it.
 8. **H7, a detached merge**, only for a fix you want merged: press [Merge] and type `/exit` within 5 s; later,
-   `improve show <id>` says it shipped, or why not.
+   the row or `improve show <id>` says it shipped or waits for its checks, else `logs/ship-<id>.log` says why not.
 9. **H8, inert**: `mv ~/.local/state/improvement-loop/config.toml{,.off}`, start a new session: no row, and H1's error
    grep finds nothing. Move it back. Then undo step 1.
 
@@ -313,19 +330,23 @@ A check that fails leaves its surface on [its fallback](#untested-surfaces) and 
 
 Drafts, not reviewed; a change there changes this design.
 
-- **5:** N4's `ship <id>` with its refusals and N5's `approved` run, `github_only` stopping at the pull request,
-  `state.new_change`'s `shown` field, and every ship outcome recorded on its item. No `approved` state (Q5-3).
-- **6:** `status.json`'s `upgrades` entries `{"plugin", "version", "improvements", "at", "items"}`; loop questions with
-  `question.origin` `loop` and `choices` null, answered by the commands their text names (Q6.1).
-- **7:** `improve discuss <id>` and `improve answer <id> "<reply>"` in a terminal; `question.origin` `review`;
-  `via_agent` from an `agent-session` reply; 7.8's exclusion in `transcripts.read_prompt`; R7-Q2's refusal.
+- **5:** N4's `ship <id>` with its refusals, N5's `expected`, `github_only` stopping at the pull request, and N6's
+  reasons on an item whose pull request stays open, with exit 0 (O63). No `approved` state. Built already:
+  `state.new_change`'s `shown` field.
+- **6:** `status.json`'s `upgrades` entries `{"plugin", "version", "improvements", "at", "items"}`, as the main design's
+  6.3 has them; loop questions with `question.origin` `loop` and `choices` null, answered by the commands their text
+  names (O80).
+- **7:** `improve discuss <id>` and `improve answer <id> "<reply>"` in a terminal, both refused for a pushed fix (L2);
+  `question.origin` `review`; `revising` with `instructed` until `improve fix` (L2, L5); L4's refusal; O71's refusal.
+  Built already: `via_agent` from an `agent-session` reply, and 7.8's exclusion in `transcripts.read_prompt`.
 
 ## Risks
 
 - **One click merges an unprotected fix** whose diff the user hasn't opened, as P12 accepts; protected ones need the
   pane.
-- **A long ship shows `merging` for up to an hour**, and a ship that never takes the lock shows `#7 didn't ship` after
-  a minute; `improve show` is the record either way.
+- **A long ship shows `merging` for up to an hour**, and one that never takes the lock shows `#7 didn't ship` after a
+  minute. A run killed outright stays in `running` until the next command.
+- **A repo with CI takes two presses per fix**, since the loop doesn't watch checks (O63).
 - **The mod's API is young.** `claude plugin test` in CI catches a changed engine only when the pin moves; H1 to H8
   catch it on the maintainer's version.
 
@@ -334,11 +355,13 @@ Drafts, not reviewed; a change there changes this design.
 Discuss in the session until Part C; Codex; native Windows; a Fix or Apply press that runs without a terminal;
 notifications; filtering items by the session's project.
 
-## Questions
+## Decisions
 
-| # | Question | Recommendation | Consequence |
-| --- | --- | --- | --- |
-| Q8-1 | May Part B merge into `improvement-loop` on the Linux evidence, V1 and V2, before H1 to H8 run on the Mac and the desktop app? The roadmap says the gate needs you | Yes: every untested surface fails safe, and nothing there can do more than a Linux press | Until H1 to H8 pass, a Mac or desktop user may see no row or a dead button; a failure becomes a fix version. Otherwise Part B waits for your checks |
-| Q8-2 | Part C needs G10: one logged-in turn on Haiku, a few cents. Run it after Part B, then build Part C; or drop Discuss in the session, which changes O4? | Run G10 after Part B merges, then decide | Part C also lets `answer` run in agent sessions (R8-17). Dropping it leaves `improve discuss` only |
-| Q8-3 | Should Fix copy `improve fix <id>`, or start the paid fix run on a press? | Copy | A press would need a non-terminal `fix --detach` that skips its consent text and question |
-| Q8-4 | May CI install Claude Code 2.1.358 from npm for the `mod` job? | Yes | A download in CI, with no secret. Otherwise the mod's tests run only where `claude` is installed |
+The maintainer decided on 2026-12-31; no question is open.
+
+| # | Decision |
+| --- | --- |
+| O90 | Part B may merge into `improvement-loop` on the Linux evidence, V1 and V2, before H1 to H8 run on the Mac and the desktop app. Until they pass, a user there may see no row or a dead button; a failure becomes a fix version (was Q8-1) |
+| O91 | G10, one logged-in turn on Haiku, runs after Part B merges; then Part C is built. If G10 fails, the pane keeps copying `improve discuss <id>`, 10.6's fallback (was Q8-2) |
+| O92 | The Fix button copies `improve fix <id>`; no press starts a paid run (was Q8-3) |
+| O93 | CI installs Claude Code 2.1.358 from npm for the `mod` job, with no secret (was Q8-4) |
