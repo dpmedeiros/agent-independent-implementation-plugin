@@ -34,7 +34,7 @@ sys.dont_write_bytecode = True
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN_ROOT))
 
-from loop import checks, common, config as loop_config, folders, review, state as loop_state  # noqa: E402
+from loop import checks, common, config as loop_config, folders, review, state as loop_state, suggestions  # noqa: E402
 from loop.config import Repo  # noqa: E402
 
 PROMPT_FILE = PLUGIN_ROOT / "loop" / "prompt.md"
@@ -397,8 +397,9 @@ def issue_items(document: dict, keys: list[str]) -> list[dict]:
 
 def issue_fields(item: dict) -> dict[str, str]:
     """Return the labelled values an issue's record and its line share, each when it has one: its number, state, repo,
-    source, files and whole cause."""
+    source, files, which end with the sources of its suggestions (K43), and whole cause."""
     files = [entry for entry in item.get("files") or [] if isinstance(entry, str)]
+    files = list(dict.fromkeys([*files, *suggestions.sources_of(item)]))
     fields = {"issue": f"#{item['id']}", "state": "dismissed" if item["state"] == "dismissed" else "listed",
               "repo": item["repo"], "source": item.get("source"), "files": FILE_SEPARATOR.join(files),
               "cause": item.get("summary")}
@@ -414,15 +415,29 @@ def issue_line(item: dict) -> str:
     return "\t".join(plain(cell) for cell in cells)
 
 
+def suggestion_fields(item: dict) -> list[tuple[str, object]]:
+    """The labelled values of an item's suggestions (K34): for each, its source, change and `needed`, and, when the user
+    dismissed it, the reason they gave or `yes`."""
+    fields = []
+    for entry in suggestions.entries_of(item):
+        label = f"suggestion {suggestions.name_of(item, entry)}"
+        reason = str(entry.get("reason") or "")[:REPLY_CHARACTERS] or "yes"
+        fields += [(f"{label} source", entry["source"]), (f"{label} change", entry.get("change")),
+                   (f"{label} needed", suggestions.needed_of(entry))]
+        fields += [(f"{label} dismissed", reason)] if suggestions.is_dismissed(entry) else []
+    return fields
+
+
 def issue_record(item: dict) -> list[str]:
     """Return the lines of an issue's record in issues/<id>.txt: its fields, how many sessions showed it and when, its
-    brief, and every reply, latest first. Each value is on its own labelled line."""
+    brief, its suggestions and every reply, latest first. Each value is on its own labelled line."""
     brief = item.get("brief") if isinstance(item.get("brief"), dict) else {}
     lines = brief.get("lines")
     fields = [*issue_fields(item).items(), ("count", item.get("count")), ("sessions", ", ".join(session_dates(item))),
               ("place", brief.get("place")), ("evidence", brief.get("evidence")),
               ("lines", ", ".join(map(str, lines)) if isinstance(lines, list) else None),
               *((name, brief.get(name)) for name in ("change", "ruled_out", "verify")),
+              *suggestion_fields(item),
               *((f"reply ({reply.get('via')}, {reply.get('at')})", str(reply.get("text") or "")[:REPLY_CHARACTERS])
                 for reply in replies_of(item))]
     return [f"{plain(label)}: {plain(value)}" for label, value in fields if value not in (None, "")]

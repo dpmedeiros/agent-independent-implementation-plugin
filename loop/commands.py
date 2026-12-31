@@ -18,10 +18,11 @@ from typing import NamedTuple
 
 from loop import (
     checks, cleanup, common, config as loop_config, folders, install, listing, reconcile, refs, runner, selection,
-    state as loop_state, timer,
+    state as loop_state, suggestions, timer,
 )
 
 NO_ITEM = "improve: no item {number}"
+NO_SUGGESTION = "improve: no suggestion {number}.{suggestion}"
 EXIT_USAGE = 2
 EXIT_LOCK_HELD = 3
 REPOS_NO_TERMINAL = "repos add and repos remove ask you to confirm; run them in a terminal"
@@ -73,7 +74,7 @@ def show_item(state: Path, number: int, as_json: bool, detail: bool = False) -> 
         print(json.dumps(item, indent=2))
         return 0
     repos = loop_config.repos(loaded.settings)
-    print(listing.show(item, listing.repo_path_of(item, repos), detail), end="")
+    print(listing.show(item, listing.repo_path_of(item, repos), detail, repos), end="")
     return 0
 
 
@@ -96,6 +97,28 @@ def dismiss_item(state: Path, number: int, reason: str | None) -> int:
     print(loop_state.sanitize(message))
     if reconcile.has_dismissed_refs(state):
         sweep_if_dismissed(state)
+    return 0
+
+
+def dismiss_suggestion(state: Path, number: int, suggestion: int, reason: str | None) -> int:
+    """Mark one suggestion of an item dismissed (K34), keeping the reason on it. It starts no run and leaves the item as
+    it is. Return 2 when the item or the suggestion doesn't exist."""
+    reconcile.refresh(state)  # As a dismissal of an item is, it is made on a list whose due checks have run.
+    with loop_state.transaction(state) as loaded:
+        reconcile.apply(loaded)
+        item = loop_state.item_numbered(loaded.document, number)
+        if item is None:
+            warn_if_published_unreadable(loaded)
+            print(NO_ITEM.format(number=number), file=sys.stderr)
+            return EXIT_USAGE
+        entry = suggestions.entry_numbered(item, suggestion)
+        if entry is None:
+            print(NO_SUGGESTION.format(number=number, suggestion=suggestion), file=sys.stderr)
+            return EXIT_USAGE
+        before = loop_state.snapshot(item)
+        suggestions.dismiss(entry, reason)
+        loop_state.finish(item, before)
+    print(f"dismissed {number}.{suggestion}")
     return 0
 
 
@@ -565,6 +588,44 @@ def clear_items(state: Path, number: int | None) -> int:
         return clear_under_lock(state, number, plan)
     finally:
         common.release_worker_lock(lock)
+
+
+def clear_suggestion(state: Path, number: int, suggestion: int) -> int:
+    """`improve clear <id>.<n>`: delete one suggestion with its dismissal and reason, and keep no record of it (K44).
+    When the fix needs it, it first says so once. Return 0 when done, 1 when the user said no or the suggestion changed
+    while it asked, 2 for a refusal and 3 while a run holds the lock."""
+    if not at_terminal(CLEAR_NO_TERMINAL):
+        return EXIT_USAGE
+    require_configured(state)
+    item = loop_state.item_numbered(loop_state.read_document(state) or loop_state.new_document(), number)
+    if item is None:
+        print(NO_ITEM.format(number=number), file=sys.stderr)
+        return EXIT_USAGE
+    entry = suggestions.entry_numbered(item, suggestion)
+    if entry is None:
+        print(NO_SUGGESTION.format(number=number, suggestion=suggestion), file=sys.stderr)
+        return EXIT_USAGE
+    if suggestions.needed_of(entry) != "no":
+        say_lines([f"#{number}'s fix {suggestions.CLEAR_WARNINGS[suggestions.needed_of(entry)]} {number}.{suggestion}"])
+    if not confirmed("Clear 1 suggestion? Nothing about it is kept."):
+        print("Cancelled; nothing was changed.")
+        return 1
+    lock = common.acquire_worker_lock_after_cleanup(state, "cleanup", "user")
+    if lock is None:
+        print(listing.held_text(state), file=sys.stderr)
+        return EXIT_LOCK_HELD
+    try:
+        with loop_state.transaction(state) as loaded:
+            now = loop_state.item_numbered(loaded.document, number)
+            current = suggestions.entry_numbered(now, suggestion) if now is not None else None
+            if current is None or json.dumps(current, sort_keys=True) != json.dumps(entry, sort_keys=True):
+                print(CLEAR_CHANGED, file=sys.stderr)
+                return 1
+            suggestions.remove(now, current)
+    finally:
+        common.release_worker_lock(lock)
+    print(f"cleared {number}.{suggestion}")
+    return 0
 
 
 def clear_expired_count(state: Path) -> int:

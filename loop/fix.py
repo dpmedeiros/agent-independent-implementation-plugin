@@ -70,7 +70,7 @@ def fix_command(state: Path, number: int) -> int:
     if refusal:
         runner.say(refusal, sys.stderr)
         return EXIT_USAGE
-    print(listing.show(item, listing.repo_path_of(item, repos)), end="")
+    print(listing.show(item, listing.repo_path_of(item, repos), repos=repos), end="")
     is_folder = next((repo.folder for repo in repos if repo.key == item["repo"]), False)
     runner.say((FOLDER_CONSENT if is_folder else CONSENT).format(number=number, repo=item["repo"]))
     if not commands.confirmed(QUESTION.format(number=number)):

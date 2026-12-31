@@ -128,6 +128,11 @@ class Repo(NamedTuple):
         """Where git reads and writes this repo's refs: its checkout, or for a folder its store (K11)."""
         return store_path(self.path) if self.folder else self.path
 
+    @property
+    def names(self) -> set[str]:
+        """The names a file of this repo may be written with (K43): its key, and its directory's name."""
+        return {self.key, repo_name(self.path)}
+
 
 def store_path(path: str | Path) -> Path:
     """Return the store of a folder: a bare repository at <state>/folders/<name>.git, which stands in for a checkout."""

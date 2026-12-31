@@ -17,7 +17,9 @@ import secrets
 import stat
 import sys
 
-from loop import commands, common, config as loop_config, folders, listing, reconcile, runner, state as loop_state
+from loop import (
+    commands, common, config as loop_config, folders, listing, reconcile, runner, state as loop_state, suggestions,
+)
 
 NO_TERMINAL = "improve apply asks you to confirm; run it in a terminal"
 EXIT_FAILED, EXIT_USAGE, EXIT_LOCK_HELD = 1, 2, 3
@@ -434,6 +436,8 @@ def run(state: Path, number: int, undo: bool) -> int:
     inspect(state, target)
     if not undo:
         recheck_ignored(target)
+        for line in suggestions.dismissed_lines(item):
+            say(line)
     show_plan(target, undo)
     folder = repo.key
     question = f"Restore #{number} in {folder}?" if undo else f"Apply #{number} to {folder}?"

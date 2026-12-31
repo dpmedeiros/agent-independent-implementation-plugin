@@ -43,6 +43,7 @@ LINUX_ONLY = " Linux only for now."
 UNSUPPORTED_PLATFORM = ("improvement loop isn't supported on this platform; it supports macOS, Linux and Windows "
                         "through WSL2")
 ITEM_ID = re.compile(r"#?(\d+)")
+SUGGESTION_ID = re.compile(r"#?(\d+)\.(\d+)")
 HELP = """\
 improve - propose and ship fixes to your code
 
@@ -203,7 +204,8 @@ class Request(NamedTuple):
     """A parsed command line. `command` is help, ship-help, list, dry-run, review, auto, show, dismiss, ship, pause,
     resume, timer-on, timer-off, repos, repos-add, repos-remove, fix or clear. `session` is the argument of a `review`,
     as typed, `path` that of `repos add` or `repos remove`, `detail` whether `show` was given `--detail` and
-    `everything` whether `clear` was given `--all`."""
+    `everything` whether `clear` was given `--all`. `suggestion` is the `<n>` of the `<id>.<n>` that a `dismiss` or a
+    `clear` was given, with `number` the `<id>` (K34)."""
 
     command: str
     number: int | None = None
@@ -215,6 +217,7 @@ class Request(NamedTuple):
     everything: bool = False
     patch: bool = False
     undo: bool = False
+    suggestion: int | None = None
 
 
 def state_dir() -> Path:
@@ -228,17 +231,40 @@ def unknown(argument: str) -> UsageError:
     return UsageError(f"improve: unknown argument: {argument}; run `improve --help` for usage")
 
 
+def whole_number(text: str, argument: str) -> int:
+    try:
+        return int(text)
+    except ValueError:  # Python refuses to convert more than 4,300 digits.
+        raise UsageError(f"improve: not an item id: {argument[:40]}...") from None
+
+
+def refused_suggestion(command: str, argument: str) -> UsageError | None:
+    """Return the refusal of a suggestion's id `<id>.<n>` by a command that takes only an item's number (K34), or None
+    when the argument isn't one."""
+    match = SUGGESTION_ID.fullmatch(argument)
+    if match is None:
+        return None
+    return UsageError(f"improve: {argument.removeprefix('#')} is a suggestion of #{match.group(1)}; {command} takes "
+                      "the item's number")
+
+
 def item_number(command: str, arguments: list[str]) -> int:
-    """Return the item id that opens a `show` or `dismiss`'s arguments, as an integer."""
+    """Return the item id that opens a command's arguments, as an integer."""
     if not arguments:
         raise UsageError(f"improve: {command} needs an item id; run `improve --help` for usage")
     match = ITEM_ID.fullmatch(arguments[0])
     if match is None:
-        raise UsageError(f"improve: not an item id: {arguments[0]}")
-    try:
-        return int(match.group(1))
-    except ValueError:  # Python refuses to convert more than 4,300 digits.
-        raise UsageError(f"improve: not an item id: {arguments[0][:40]}...") from None
+        raise refused_suggestion(command, arguments[0]) or UsageError(f"improve: not an item id: {arguments[0]}")
+    return whole_number(match.group(1), arguments[0])
+
+
+def item_or_suggestion(command: str, arguments: list[str]) -> tuple[int, int | None]:
+    """Return the item id that opens the arguments of `dismiss` or `clear`, and the suggestion's number when it is
+    written `<id>.<n>`, with or without `#` (K34)."""
+    match = SUGGESTION_ID.fullmatch(arguments[0]) if arguments else None
+    if match is None:
+        return item_number(command, arguments), None
+    return whole_number(match.group(1), arguments[0]), whole_number(match.group(2), arguments[0])
 
 
 def parse_show(arguments: list[str]) -> Request:
@@ -279,13 +305,13 @@ def parse_fix(arguments: list[str]) -> Request:
 
 
 def parse_dismiss(arguments: list[str]) -> Request:
-    number = item_number("dismiss", arguments)
+    number, suggestion = item_or_suggestion("dismiss", arguments)
     if len(arguments) > 2:
         raise unknown(arguments[2])
     reason = arguments[1] if len(arguments) == 2 else None
     if reason is not None and reason.startswith("--"):
         raise unknown(reason)  # A mistyped option must never dismiss anything (R1-47).
-    return Request("dismiss", number, reason=reason)
+    return Request("dismiss", number, reason=reason, suggestion=suggestion)
 
 
 def parse_clear(arguments: list[str]) -> Request:
@@ -298,10 +324,10 @@ def parse_clear(arguments: list[str]) -> Request:
         return Request("clear", everything=True)
     if arguments[0].startswith("-"):
         raise unknown(arguments[0])
-    number = item_number("clear", arguments)
+    number, suggestion = item_or_suggestion("clear", arguments)
     if len(arguments) > 1:
         raise unknown(arguments[1])
-    return Request("clear", number)
+    return Request("clear", number, suggestion=suggestion)
 
 
 def parse_review(arguments: list[str]) -> Request:
@@ -384,6 +410,8 @@ def parse(arguments: list[str]) -> Request:
         return parse_plain(arguments[0], arguments[1:])
     if arguments == ["ship"]:
         return Request("ship")
+    if arguments[0] == "ship" and (refusal := refused_suggestion("ship", arguments[1])):
+        raise refusal
     unknown_at = 1 if arguments[0] in ("ship", "--json") else 0
     raise unknown(arguments[unknown_at])
 

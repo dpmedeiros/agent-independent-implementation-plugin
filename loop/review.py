@@ -20,7 +20,9 @@ from pathlib import Path
 import re
 from typing import NamedTuple
 
-from loop import checks, common, config as loop_config, folders, privacy, reconcile, refs, state as loop_state
+from loop import (
+    checks, common, config as loop_config, folders, privacy, reconcile, refs, state as loop_state, suggestions,
+)
 from loop.config import Repo
 
 MAX_FINDINGS = 5
@@ -44,6 +46,8 @@ BRIEF_LIMITS = {"place": 200, "evidence": 1000, "change": 1000, "ruled_out": 500
 BRIEF_LINES = 20
 # K43: the files a finding may name, the files an item keeps, and the most characters of one.
 FINDING_FILES, ITEM_FILES, FILE_CHARACTERS = 10, 20, 200
+# K34: the parts of a suggestion an agent gives.
+SUGGESTION_FIELDS = ("source", "change", "needed")
 # What a note keeps of a list or a number a finding gives, so a finding can't make the stored note large (R1-44).
 RAW_ENTRIES, RAW_NUMBER = 100, 10 ** 9
 # What `last_fix` says when a fix run's note didn't give the item a fix (K40).
@@ -74,14 +78,16 @@ class Finding(NamedTuple):
     question: str | None
     files: list = []
     brief: dict | None = None
+    suggestions: list = []
 
 
 class Diagnosis(NamedTuple):
-    """What a finding adds to an item besides its cause and source (K42, K43), after the checks: its brief, which is
-    None when it has none that is valid, and its files."""
+    """What a finding adds to an item besides its cause and source (K42, K43, K34), after the checks: its brief, which
+    is None when it has none that is valid, its files and its suggestions."""
 
     brief: dict | None
     files: list[str]
+    suggestions: suggestions.Listed = suggestions.Listed([], [])
 
 
 class Resolved(NamedTuple):
@@ -114,6 +120,17 @@ def stored_files(value: object) -> list | None:
     return [stored_text(entry) for entry in value[:RAW_ENTRIES]] if isinstance(value, list) else None
 
 
+def stored_suggestions(value: object) -> list | None:
+    """Keep the first entries of a list of suggestions, each an object whose `source`, `change` and `needed` are a text
+    (a part of another type is left out), or None for an entry that isn't an object, for `checked_suggestions` to
+    judge."""
+    if not isinstance(value, list):
+        return None
+    texts = [{name: stored_text(entry.get(name)) for name in SUGGESTION_FIELDS} if isinstance(entry, dict) else None
+             for entry in value[:RAW_ENTRIES]]
+    return [{name: text for name, text in entry.items() if text is not None} if entry else None for entry in texts]
+
+
 def stored_brief(value: object) -> dict | None:
     """Keep a finding's `brief` as an object whose parts are a text, or None for a part of another type, and whose
     `lines` are the first whole numbers of a list. `checked_brief` judges it."""
@@ -132,6 +149,7 @@ def stored_finding(entry: dict) -> dict:
     same_as = entry.get("same_as")
     kept["same_as"] = same_as if loop_state.is_integer(same_as) else None
     kept["files"], kept["brief"] = stored_files(entry.get("files")), stored_brief(entry.get("brief"))
+    kept["suggestions"] = stored_suggestions(entry.get("suggestions"))
     return {name: value for name, value in kept.items() if value is not None}
 
 
@@ -157,12 +175,14 @@ def shown_field(value: object, limit: int, multiline: bool = True) -> str | None
 
 def finding_from(entry: dict) -> Finding:
     same_as, files, brief = entry.get("same_as"), entry.get("files"), entry.get("brief")
+    listed = entry.get("suggestions")
     return Finding(
         same_as if loop_state.is_integer(same_as) else None, text_field(entry.get("target"), 4096),
         shown_field(entry.get("source"), SOURCE_CHARACTERS, multiline=False),
         shown_field(entry.get("cause"), CAUSE_CHARACTERS) or NO_CAUSE,
         text_field(entry.get("branch"), 200), text_field(entry.get("question"), QUESTION_CHARACTERS),
         files if isinstance(files, list) else [], brief if isinstance(brief, dict) else None,
+        listed if isinstance(listed, list) else [],
     )
 
 
@@ -186,7 +206,8 @@ def fix_note_from(note: object, number: int) -> dict | None:
     """Return a fix run's note as the loop uses it, or None when it is no valid note for item `number` (K39): an
     object whose `item` is that number, as a whole number and no other type, and whose `verdict` is `note-only` or
     `changed`. `reason` is one plain line cut to 300 characters, or None; `branch` and `tests` are text or None.
-    `findings` only says whether the note held any, since a fix note makes and joins no other item."""
+    `findings` only says whether the note held any, since a fix note makes and joins no other item. `suggestions` is
+    the note's list as `stored_suggestions` keeps it, for `checked_suggestions`."""
     if not isinstance(note, dict) or not loop_state.is_integer(note.get("item")) or note["item"] != number:
         return None
     if not isinstance(note.get("verdict"), str) or note["verdict"] not in FIX_VERDICTS:
@@ -194,7 +215,8 @@ def fix_note_from(note: object, number: int) -> dict | None:
     reason = note.get("reason")
     cleaned = loop_state.sanitize(reason).strip()[:REASON_CHARACTERS].strip() if isinstance(reason, str) else ""
     return {"verdict": note["verdict"], "branch": text_field(note.get("branch"), 200), "reason": cleaned or None,
-            "tests": text_field(note.get("tests"), TESTS_CHARACTERS), "findings": "findings" in note}
+            "tests": text_field(note.get("tests"), TESTS_CHARACTERS), "findings": "findings" in note,
+            "suggestions": stored_suggestions(note.get("suggestions")) or []}
 
 
 # The diagnosis of a finding
@@ -244,7 +266,7 @@ def is_valid_file(entry: object, names: set[str], terms: list[str]) -> bool:
 
 def repo_names(repo: Repo | None) -> set[str]:
     """The names a file of a repo may be written with: its key, and its directory's name."""
-    return {repo.key, loop_config.repo_name(repo.path)} if repo else set()
+    return repo.names if repo else set()
 
 
 def own_source(source: str | None, repo: Repo | None) -> set[str | None]:
@@ -268,12 +290,44 @@ def checked_files(state: Path, finding: Finding, repos: list[Repo], repo: Repo |
     return kept
 
 
+def checked_suggestion(entry: object, names: set[str], terms: list[str], repos: list[Repo]) -> dict | None:
+    """Return one suggestion as an item keeps it (K34), or None. Its `source` is written as a file in K43's forms and
+    outside every configured repo, since a file in one belongs to that repo's own finding. Its `change` is cut to 1,000
+    characters as `show` prints it, and a `needed` other than `yes` and `no` reads as `likely`, so a bad value only adds
+    a warning."""
+    if not isinstance(entry, dict):
+        return None
+    source, change = entry.get("source"), shown_field(entry.get("change"), suggestions.CHANGE_CHARACTERS)
+    if change is None or not is_valid_file(source, names, terms) or suggestions.holder_of(source, repos):
+        return None
+    needed = entry.get("needed")
+    return {"source": source, "change": change, "needed": needed if needed in ("yes", "no") else "likely"}
+
+
+def checked_suggestions(state: Path, listed: list, repos: list[Repo]) -> suggestions.Listed:
+    """Return the suggestions a finding or a fix note keeps (K34): the valid ones, a source once, cut to five. The log
+    counts every one it dropped, without the text."""
+    names = set().union(*(each.names for each in repos))
+    terms, entries = common.private_terms(), []
+    for entry in listed:
+        checked = checked_suggestion(entry, names, terms, repos)
+        if checked is not None and checked["source"] not in (each["source"] for each in entries):
+            entries.append(checked)
+    kept = suggestions.cut(entries)
+    dropped = len(listed) - len(kept.kept)
+    if dropped:
+        common.log_line(state, f"{dropped} {'suggestion' if dropped == 1 else 'suggestions'} named by a finding "
+                               f"{'was' if dropped == 1 else 'were'} dropped")
+    return kept
+
+
 def diagnosis_of(state: Path, finding: Finding, repos: list[Repo], session: str, bases: dict[str, str]) -> Diagnosis:
     """Check what a finding gives besides its cause and source, outside the state lock, since the privacy scan is part
     of it. `bases` holds the commit each repo's clone had when the run began."""
     repo = repo_for(finding.target, repos)
     brief = checked_brief(state, finding.brief, repo, session, bases.get(repo.key) if repo else None)
-    return Diagnosis(brief, checked_files(state, finding, repos, repo))
+    return Diagnosis(brief, checked_files(state, finding, repos, repo), checked_suggestions(state, finding.suggestions,
+                                                                                            repos))
 
 
 def merged_files(known: object, named: list[str], source: str | None, repo: Repo | None) -> list[str]:
@@ -397,7 +451,7 @@ def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session:
     own = sum(1 for first in firsts if first == session.id)
     for entry in resolved:
         if entry.target is None:
-            if entry.finding.target is None and entry.repo is None:
+            if entry.repo is None:
                 without_repo += 1  # No configured repo showed the problem: the note keeps it, no item does (K34).
                 continue
             if own >= MAX_NEW_ITEMS:
@@ -410,8 +464,8 @@ def apply_resolved(loaded: loop_state.Loaded, resolved: list[Resolved], session:
         take_diagnosis(entry.target, entry)
         touched.append(entry.target["id"])
     if without_repo:
-        common.log_line(loaded.state, f"{without_repo} {'finding' if without_repo == 1 else 'findings'} made no item: "
-                                      "no configured repo shows the problem")
+        common.log_line(loaded.state, f"{without_repo} {'finding' if without_repo == 1 else 'findings'} of session "
+                                      f"{session.id[:8]} made no item: no configured repo shows the problem")
     if left_out:
         common.log_line(loaded.state, f"{left_out} {'finding' if left_out == 1 else 'findings'} made no item: the "
                                       f"session already has {MAX_NEW_ITEMS} items of its own")
@@ -433,13 +487,14 @@ def join_target(target: dict, session: SessionInfo) -> None:
 
 def take_diagnosis(target: dict, entry: Resolved) -> None:
     """Add a repeat's files to the item, newest first (K43). When the repeat has a valid brief and the item has no
-    change, the repeat's cause, source and brief replace the item's as a unit, the source too when the repeat has none,
-    and the old source joins the files (K42); otherwise the item's diagnosis stays. A session already counted still
-    does both."""
+    change, the repeat's cause, source, brief and suggestions replace the item's as a unit, the source too when the
+    repeat has none, and the old source joins the files (K42, K34); otherwise the item's diagnosis stays. A session
+    already counted still does both."""
     finding, diagnosis, before = entry.finding, entry.diagnosis, loop_state.snapshot(target)
     old_source = target.get("source")
     if diagnosis.brief is not None and not target.get("change"):
         target.update(summary=finding.cause, brief=diagnosis.brief, source=finding.source)
+        suggestions.replace(target, diagnosis.suggestions)
     first = [old_source] if old_source and old_source != target.get("source") else []
     files = merged_files(target.get("files"), [*first, *diagnosis.files], target.get("source"), entry.repo)
     if files != (target.get("files") or []):
@@ -462,10 +517,12 @@ def add_item(document: dict, entry: Resolved, session: SessionInfo) -> dict:
     question = None
     if finding.question:
         question = {"text": finding.question, "choices": None, "origin": "review", "answered": False}
-    return loop_state.new_item(
+    item = loop_state.new_item(
         document, repo=entry.repo.key if entry.repo else None, source=finding.source, summary=finding.cause,
         sessions=[session.entry()], question=question, files=entry.diagnosis.files, brief=entry.diagnosis.brief,
         last_seen=loop_state.today_text())
+    suggestions.replace(item, entry.diagnosis.suggestions)
+    return item
 
 
 def apply_note(state_dir: Path, note: dict, session: SessionInfo, bases: dict[str, str]) -> list[int]:
@@ -599,13 +656,15 @@ def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict
     A `changed` note keeps the branch it names under 6.5's rule 5, as for a review that once did: the item is still
     `open` with no change, the branch was staged by this run, is named for the repo, has commits ahead of the default
     branch, has no quarantine ref and no published name, and no dismissed item holds its name. The ref and the item
-    change in one hold of the state lock. Raises when it can't: the worker records the run as `failed`.
+    change in one hold of the state lock, and with them the note's suggestions, which join the item's (K34). A note that
+    prepares nothing leaves them all. Raises when it can't: the worker records the run as `failed`.
     """
     changed = note["verdict"] == "changed"
     settings = loop_config.load(state_dir)
     repos = loop_config.repos(loop_config.with_defaults(settings or {}))
     candidates = candidate_branches([fix_finding(repo, note)], repos, staged) if changed else {}
     inspected = inspect_candidates(candidates, repos)
+    listed = checked_suggestions(state_dir, note["suggestions"], repos) if changed else suggestions.Listed([], [])
     with loop_state.transaction(state_dir) as loaded:
         published_readable = reconcile.apply(loaded)
         item = loop_state.item_numbered(loaded.document, number)
@@ -628,6 +687,7 @@ def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict
                                       f"{candidates[(repo.key, branch)]}"])}
         if repo.key not in run_transactions(state_dir, commands):
             return record_fix(item, NOT_KEPT_REFUSED)
+        suggestions.merge_fix_note(item, listed)
         attach(item, branch, inspected[(repo.key, branch)], tests_of(note), repo.folder)
         return None
 
