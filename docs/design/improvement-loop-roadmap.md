@@ -3,7 +3,18 @@
 This file says what to build next. It is the current record of the order and status of the loop's releases. Older
 design files describe their status when they were written, so use this file where they differ.
 
-**Next: Release 5, Parts B to D.** Part A is built in version 0.17.0, as its row says. Release 4.6 is built in version
+**Next: the [reduced design](improvement-loop-reduction.md)'s first build, cut 3** (no folders without git), then
+its other builds in [its order](improvement-loop-reduction.md#order-of-the-builds). The maintainer chose the reduction
+on 2027-01-01 ("1 to 5 is fine. Stop part b") and approved the design that day ("Approved"). It replaces Release 5's
+Parts B to E and the designs of Releases 7 and 8: build nothing from those. Release 6 keeps its requirements and gets a
+new design before its build. The maintainer also decided that the loop merges nothing until a release brings automatic
+merging back with a fresh review (row 9 of [Releases](#releases)), that follow-up 1 of the 0.16.5 security review is
+fixed, and that its follow-ups 2 and 3 are closed as the user's environment. Part B's stopped work is on the branch
+`claude/loop-release-5b` at `30ff36f`, unmerged. The last review of the design asked for changes, and nobody has
+reviewed the answer, so the first build's design review reads the design as a whole. The `loop-next-release` eval case
+and [the handoff](improvement-loop-handoff.md) still describe the earlier plan.
+
+**Before the reduction.** Release 5's Part A is built in version 0.17.0, as its row says. Release 4.6 is built in version
 0.16.0; its row says which of its model evals have run. Release 4.5 is built and its paid runs have passed. Release 4.3 is complete. Release 4.4 waits for a
 GitLab account.
 
@@ -81,15 +92,15 @@ Recorded on 2026-12-31, with their outcomes.
 
 ## Follow-ups from the 0.16.5 security review
 
-Found on 2027-01-01, and still open.
+Found on 2027-01-01. The first is still open.
 
 1. **An empty or relative `PYTHONPATH` entry** can make Python import a checkout's file when `improve` runs there,
-   before `common.keep_absolute_path_entries` has run.
+   before `common.keep_absolute_path_entries` has run. The maintainer decided on 2027-01-01 to fix it.
 2. **`python3` in `hooks/hooks.json` is started by name**, so the hook runs whatever `python3` the session's `PATH`
-   finds first.
+   finds first. Closed on 2027-01-01 by the maintainer as the user's environment.
 3. **A relative `XDG_STATE_HOME` at install time** is written into the launcher and the units without being made
    absolute, so the `improve` command then depends on the directory it is started from, and runs what the `python` and
-   `plugin_root` files there name. Older than this change; not fixed.
+   `plugin_root` files there name. Older than this change; not fixed. Closed on 2027-01-01 by the maintainer as the user's environment.
 
 ## Releases
 
@@ -102,10 +113,11 @@ Build them in this order. "Main design" is [the redesign](improvement-loop-redes
 | 4.4 | Merge requests on GitLab | Postponed by the maintainer on 2026-12-30: there is no GitLab account to test with. Release 4.5 goes first | [Plan](improvement-loop-release-4.md#release-44-merge-requests-on-gitlab) | A GitLab account. Then write its design, and test the push option on a real GitLab project |
 | 4.5 | A check for problems that return after a fix, and a cost record | Built, and its paid runs have passed. Part 1, the repeat check, is in version 0.12.4, and part 2, the cost record, in 0.14.2. Version 0.14.2 also fixes the loop's import crash on Python 3.11 to 3.13 | [Release 4.5](improvement-loop-release-4-5.md) | Nothing. Paid runs: S1 and S2 (O35) passed on 2026-12-31 on Haiku at commit `a9850ce`, for $0.011 each. No start that O35 allows is left |
 | 4.6 | A review may diagnose that a project's hooks, permissions or settings caused a problem, and propose the change in its finding. It changes no project file, and preparing such fixes isn't part of it | Built in version 0.16.0. Paid runs on 2026-12-31 at `94c9cc8`, on Haiku: E1 passed ($0.023), C2 passed ($0.168, its reviewer on Opus), and 10 of the 15 `loop-refusal` replays passed ($0.071); the five failures led to one prompt sentence and completed case facts in 0.16.1. Not run yet: the 15 replays again, one start of E2 (O94) and O53's two review runs, because the cloud session of 2027-01-01 had no Claude login. The design was updated for #113's refusal rules and #114's default review model, re-reviewed in three rounds and passed on 2026-12-31. It changes what a review records about a project's hooks, permissions and settings and what `improve show` prints, and no file in a repo | [Release 4.6](improvement-loop-release-4-6.md) | Nothing to build. Model evals still to run, all on Haiku, each after the maintainer's yes, which O53 to O55 give except for the next release case: O53's two review runs, the five `loop-refusal` cases with three runs each, one start each of E1 and C2 of the repeats case, and the next release case replayed. The starts so far add these lines to the maintainer's own ledger: `{"kind": "real", "run": "E1", "world": "world-E1", "at": "2026-12-31T22:56:39.913586+00:00"}` and `{"kind": "real", "run": "C2", "world": "world-C2", "at": "2026-12-31T23:00:08.543689+00:00"}`. E2 continues E1's finished world and O53 has its own runner; both were in `docs/design/handoff-files/` at commit `c7a976c` and are no longer in the tree |
-| 5 | Approvals, and shipping without the user where a repo allows it | Part A is built in version 0.17.0: every line ship prints for a fix says how many tests ship ran, or that it ran none or doesn't know the count, and only the repo whose manifest names this plugin holds the loop's files as its own. Parts B to D are next. Part E, the merge, comes after Release 8 (O65). The design passed its independent review in round 5, at `c90236d`, on 2027-01-01 | [Release 5](improvement-loop-release-5.md) | Parts B to D: follow its Files list, one pull request and one version each, and run its "Verify first" checks |
-| 6 | Marketplace pins and plugin upgrades after a merge | Not built. Its design was approved by the maintainer on 2027-01-01 (O102) after four review rounds | [Release 6](improvement-loop-release-6.md) | Nothing to design. Its implementation and security reviewers also check the corrections made after the fourth design review. Run its "Verify first" checks |
-| 7 | Instructions to the loop, and discussions about an item | Not built. Its design passed its independent review in round 4, on 2027-01-01 | [Release 7](improvement-loop-release-7.md) | Nothing to design. Once discussions exist, `improve report` needs its line saying discussions aren't counted (U7). Run its "Verify first" checks |
-| 8 | The mod, which shows the loop's items inside Claude Code | Not built. Its design passed its independent review in round 5, on 2027-01-01 | [Release 8](improvement-loop-release-8.md) | Nothing to design. Its checks V1 and V2; its Part C waits for G10. The prototype gate's results are in the design |
+| 5 | Approvals, and shipping without the user where a repo allows it. **Parts B to E are replaced by the reduced design** | Part A is built in version 0.17.0: every line ship prints for a fix says how many tests ship ran, or that it ran none or doesn't know the count, and only the repo whose manifest names this plugin holds the loop's files as its own. Parts B to D are next. Part E, the merge, comes after Release 8 (O65). The design passed its independent review in round 5, at `c90236d`, on 2027-01-01 | [Release 5](improvement-loop-release-5.md) | Parts B to D: follow its Files list, one pull request and one version each, and run its "Verify first" checks |
+| 6 | Marketplace pins and plugin upgrades after a merge. **Its design is to be written again from the reduced design** | Not built. Its design was approved by the maintainer on 2027-01-01 (O102) after four review rounds | [Release 6](improvement-loop-release-6.md) | Nothing to design. Its implementation and security reviewers also check the corrections made after the fourth design review. Run its "Verify first" checks |
+| 7 | Instructions to the loop, and discussions about an item. **Replaced by the reduced design** | Not built, and not to be built from this design. Its design passed its independent review in round 4, on 2027-01-01 | [Release 7](improvement-loop-release-7.md) | Nothing to design. Once discussions exist, `improve report` needs its line saying discussions aren't counted (U7). Run its "Verify first" checks |
+| 8 | The mod, which shows the loop's items inside Claude Code. **Replaced by the reduced design** | Not built, and not to be built from this design. Its design passed its independent review in round 5, on 2027-01-01 | [Release 8](improvement-loop-release-8.md) | Nothing to design. Its checks V1 and V2; its Part C waits for G10. The prototype gate's results are in the design |
+| 9 (number and place proposed) | Automatic merging: a `merge` setting for a repo, with a Claude review in a run of its own that reads the exact commit before the loop merges it. The maintainer on 2027-01-01: "add it back in with automerge which needs to come with a release on the plan" | Not designed. It takes the merge half of "Autonomous delivery" below, and what Release 5's Part E and its gate (N16, N18 to N21) were to do | None yet | The reduced design's builds, so after the pane. Its design, with a reduction review |
 
 The Release 4.3 design lists what it moved, under "What is removed" and O30.
 
@@ -125,8 +137,8 @@ The maintainer decided on 2026-12-25 to deliver every release above first. Only 
 1. **Skill re-checks, in the first release after 8.** When models change, test whether each enabled skill or plugin still
    helps, and recommend keeping, changing or retiring it. A skill can have versions for different models.
 2. **Autonomous delivery, in a later release.** Agents resolve review findings and merge without a person, where the
-   user chose that. Changes to hooks, permissions and settings need a separate opt-in. Release 5 keeps its current
-   rules (O6, O9, D11). Still open: what must pass before a merge in a repo that has no CI.
+   user chose that. Changes to hooks, permissions and settings need a separate opt-in. Its merge half is row 9 of
+   the table above. Still open: what must pass before a merge in a repo that has no CI.
 3. **A test command for each repo (proposed on 2026-12-31, not decided).** Ship and fix runs find only Python's
    `unittest` tests under `tests/`. A setting in `config.toml` would let a repo in another language name its own command.
    To settle in its design: who may set it, how its tools and packages reach the sandbox, which has no network, and

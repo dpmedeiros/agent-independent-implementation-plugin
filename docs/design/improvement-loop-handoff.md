@@ -1,5 +1,12 @@
 # Improvement loop: handoff to the next session
 
+**Superseded on 2027-01-01.** The maintainer reduced the loop and approved [the reduced
+design](improvement-loop-reduction.md). Start from [the roadmap](improvement-loop-roadmap.md) and that design's
+[order of the builds](improvement-loop-reduction.md#order-of-the-builds). Below, "What the maintainer decided" items 1
+to 5 and 8 to 11, "Practical notes" and "For the maintainer's own machine" still hold; the next steps, the notes for the
+builds of Releases 5, 7 and 8, and decisions 6, 7, 12 and 13 describe the plan before the reduction. Run the tests
+with `sh tools/run_tests.sh`.
+
 Written on 2026-12-31 (UTC) by the second coordinating session and brought up to date on 2027-01-01 by the third and
 the fourth. This is a working file: delete it before the last pull request of this work, after moving [the local-machine
 list](#for-the-maintainers-own-machine) into the roadmap.
