@@ -13,8 +13,6 @@ codex plugin marketplace add dpmedeiros/agent-plugin-marketplace --ref main
 codex plugin add independent-implementation@agent-plugin-marketplace
 ```
 
-Review and trust the [workflow reminder](docs/hooks.md) in `/hooks` or Settings > Hooks.
-
 ### Claude Code
 
 ```sh
