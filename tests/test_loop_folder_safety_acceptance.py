@@ -620,7 +620,7 @@ class FailedReadTests(apply_tests.ApplyTestCase):
         path.chmod(mode)
         self.addCleanup(lambda: path.exists() and path.chmod(0o755))
 
-    @unittest.skipIf(AS_ROOT, "root can read every folder")
+    @unittest.skipUnless(apply_tests.modes_bind(), apply_tests.NEEDS_MODES)
     def test_given_a_directory_that_cannot_be_read_in_a_repository_when_used_then_the_folder_is_unreadable(self):
         files = {"docs/a.md": "A\n", "new/b.md": "B\n", "notes.md": "Notes.\n"}
         for name in ("docs", "new"):

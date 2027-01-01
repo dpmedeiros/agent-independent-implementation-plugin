@@ -39,29 +39,28 @@ in the configured checkout without the bounded environment, so a partial clone f
 program on any git. It now reads the diff with `common.checkout_git`: a diff that needs a missing object, or that passes
 the limits of a bounded read, prints `the change can't be read: <reason>`.
 
+**Fixed in 0.16.1.** A read that fails while `apply` makes its backup, and a permission error under a directory git
+ignores, end in a refusal and no longer in a traceback. Such a refusal exits 1. A write that stops part way, at a link,
+a file, a changed path or an OS error, names the backup when the item has one. `common.no_push_environment` sets
+`GIT_SSH_COMMAND` to `/usr/bin/false` and not `false`, which git looked up on `PATH`, so an empty or `.` entry could run
+a checkout's own `false`.
+
 ## Follow-ups from 0.14.7 and 0.14.8
 
-Recorded on 2026-12-31 and not started. None has a design or a place in the release order. The maintainer decides which
-to take, and when.
+Recorded on 2026-12-31, with their outcomes.
 
-1. **Open defect: `improve ship` can run an agent-edited script.** It runs the filter programs and merge drivers that
-   your own git configuration names (`filter.<name>.clean`, `merge.<name>.driver` and the like, selected by
-   `.gitattributes`). When such a command is a script inside the repository, an agent's branch can edit it, and ship
-   runs it outside the sandbox. A configured clean filter running during ship was reproduced; the edited script was
-   not.
-2. **Unverified: a bundle URL may bypass the blocked transport.** A reviewer believes, from git's source, that a
-   promisor URL naming a local bundle file doesn't check `GIT_ALLOW_PROTOCOL`, so a git without `GIT_NO_LAZY_FETCH`
-   would read it and then run automatic gc with the repository's configuration. Try it first. If it runs a program,
-   `-c gc.auto=0 -c maintenance.auto=false` in `common.HARDENING` may close it.
-3. **macOS is untested** for `common.NO_TRANSPORT`, which relies on PATH_MAX.
-4. **Test gaps.** Nothing runs the old-git cases unless `LOOP_TEST_OLD_GIT` is set, and with a binary not named `git`
-   they can pass without testing it. No test takes `improve show` past a read limit. No test reaches the mid-write
-   refusal of `apply` for a folder that can't be read.
-5. **Refusals of `apply` and `--undo` that predate 0.14.7.** A read error while the backup is made, or a permission
-   error under a directory git ignores, can end in a traceback. A write that stops at a link, a file or an OS error
-   doesn't name the backup.
-6. **`GIT_SSH_COMMAND=false`** in `common.no_push_environment` is a bare program name, found on `PATH`. The agent and
-   ship's tests get it inside a sandbox.
+1. **`improve ship` can run an agent-edited script** through your own git configuration's filter programs and merge
+   drivers. The maintainer accepted this on 2026-12-31 as the user's own configuration, not a defect to fix. No design
+   guards against the user's own git configuration.
+2. **A bundle URL bypassing the blocked transport** was investigated and refuted: the transport was blocked on git
+   2.32.0 and 2.43.0.
+3. **macOS is untested** for `common.NO_TRANSPORT`, which relies on PATH_MAX, and for the `GIT_SSH_COMMAND` value
+   `/usr/bin/false`. It waits for the maintainer's machine.
+4. **Test gaps: closed.** The old-git tests now refuse a binary not named `git`, and are still skipped unless
+   `LOOP_TEST_OLD_GIT` is set. `improve show` past a read limit is tested. The mid-write refusal of `apply` for a folder
+   that can't be read is tested, and those cases skip as root.
+5. **Refusals of `apply` and `--undo` that predate 0.14.7:** fixed in 0.16.1.
+6. **`GIT_SSH_COMMAND=false`:** fixed in 0.16.1.
 
 ## Releases
 
@@ -73,11 +72,11 @@ Build them in this order. "Main design" is [the redesign](improvement-loop-redes
 | 4.3 | Any git repo with an `origin`; fixes only on request; folders without git or `origin`; an optional marketplace; cleanup and `improve clear` | Built. Part A, the rebuilt import and limits, in version 0.8.0; B, any git repo, in 0.10.0; E, fixes only on request with the issues file, briefs and associated files, in 0.12.1; D, cleanup and `improve clear`, in 0.12.2; C, folders without git or `origin`, `improve apply` and suggestions, in 0.12.3 | [Release 4.3](improvement-loop-release-4.md#release-43-any-repo) | Nothing. Paid runs: B's runs 1 and 3 passed (pull request #94). Part E's run E1 failed at commit `0366fb7` on 2026-12-30; after the matching rule changed (O52), E1 and E2 passed at `db0a6d4`. Part C's run 2 passed on 2026-12-30 on Haiku at commit `a0ef7c4`, with a subagent on Sonnet as the maintainer had accepted, for $0.07. No start that O31 allows is left |
 | 4.4 | Merge requests on GitLab | Postponed by the maintainer on 2026-12-30: there is no GitLab account to test with. Release 4.5 goes first | [Plan](improvement-loop-release-4.md#release-44-merge-requests-on-gitlab) | A GitLab account. Then write its design, and test the push option on a real GitLab project |
 | 4.5 | A check for problems that return after a fix, and a cost record | Built, and its paid runs have passed. Part 1, the repeat check, is in version 0.12.4, and part 2, the cost record, in 0.14.2. Version 0.14.2 also fixes the loop's import crash on Python 3.11 to 3.13 | [Release 4.5](improvement-loop-release-4-5.md) | Nothing. Paid runs: S1 and S2 (O35) passed on 2026-12-31 on Haiku at commit `a9850ce`, for $0.011 each. No start that O35 allows is left |
-| 4.6 | A review may diagnose that a project's hooks, permissions or settings caused a problem, and propose the change in its finding. It changes no project file, and preparing such fixes isn't part of it | Built in version 0.16.0; its model evals haven't run yet. The design was updated for #113's refusal rules and #114's default review model, re-reviewed in three rounds and passed on 2026-12-31. It changes what a review records about a project's hooks, permissions and settings and what `improve show` prints, and no file in a repo | [Release 4.6](improvement-loop-release-4-6.md) | Nothing to build. Model evals still to run, all on Haiku, each after the maintainer's yes, which O53 to O55 give except for the next release case: O53's two review runs, the five `loop-refusal` cases with three runs each, one start each of E1 and C2 of the repeats case, and the next release case replayed. Report the ledger lines the new starts add, for the maintainer to append to their own ledger |
+| 4.6 | A review may diagnose that a project's hooks, permissions or settings caused a problem, and propose the change in its finding. It changes no project file, and preparing such fixes isn't part of it | Built in version 0.16.0. Paid runs on 2026-12-31 at `94c9cc8`, on Haiku: E1 passed ($0.023), C2 passed ($0.168, its reviewer on Opus), and 10 of the 15 `loop-refusal` replays passed ($0.071); the five failures led to one prompt sentence and completed case facts in 0.16.1. Not run yet: the 15 replays again, one start of E2 (O94) and O53's two review runs, because the cloud session of 2027-01-01 had no Claude login. The design was updated for #113's refusal rules and #114's default review model, re-reviewed in three rounds and passed on 2026-12-31. It changes what a review records about a project's hooks, permissions and settings and what `improve show` prints, and no file in a repo | [Release 4.6](improvement-loop-release-4-6.md) | Nothing to build. Model evals still to run, all on Haiku, each after the maintainer's yes, which O53 to O55 give except for the next release case: O53's two review runs, the five `loop-refusal` cases with three runs each, one start each of E1 and C2 of the repeats case, and the next release case replayed. The starts so far add these lines to the maintainer's own ledger: `{"kind": "real", "run": "E1", "world": "world-E1", "at": "2026-12-31T22:56:39.913586+00:00"}` and `{"kind": "real", "run": "C2", "world": "world-C2", "at": "2026-12-31T23:00:08.543689+00:00"}`. E2 continues E1's finished world and O53 has its own runner; both were in `docs/design/handoff-files/` at commit `c7a976c` and are no longer in the tree |
 | 5 | Approvals, and shipping without the user where a repo allows it | Designed before 4.3 to 4.5 | [Main design](improvement-loop-redesign.md#release-5-approvals-and-automatic-shipping) | Per O46, no repo prepares a fix unasked: `pr` and `merge` push or merge only a fix the user asked for with `improve fix`. Update the design: add what 4.3 moved here (hold windows, `repos set`, `push_reason` and the `github_only` rewording) and the cost record for its gate run. Decide the proposal of 2026-12-31 on what ship says when no tests ran, at the start of this release's section. Before `push_reason` is written, settle whether the protected `scripts/` row matches at any depth. Run its "Verify first" checks |
-| 6 | Marketplace pins and plugin upgrades after a merge | Designed before 4.3 to 4.5 | [Main design](improvement-loop-redesign.md#release-6-marketplace-and-upgrades) | Update the design: add what 4.3 moved here (cloning repos for the user, delivery kinds). Run its "Verify first" checks |
-| 7 | Instructions to the loop, and discussions about an item | Designed before 4.3 to 4.5 | [Main design](improvement-loop-redesign.md#release-7-instructions-and-discussions) | Update the design: drop asking for an early fix through `answer`, which `improve fix` does (O42); add questions in notes, moved from 4.3, and the cost record for its model runs. Once discussions exist, `improve report` needs its line saying discussions aren't counted (U7). Run its "Verify first" checks |
-| 8 | The mod, which shows the loop's items inside Claude Code | Designed before 4.3 to 4.5 | [Main design](improvement-loop-redesign.md#release-8-the-mod) | Update the design. Pass the [prototype gate](improvement-loop-redesign.md#106-prototype-gate), which needs the maintainer |
+| 6 | Marketplace pins and plugin upgrades after a merge | Not built. Its design was approved by the maintainer on 2027-01-01 (O102) after four review rounds | [Release 6](improvement-loop-release-6.md) | Nothing to design. Its implementation and security reviewers also check the corrections made after the fourth design review. Run its "Verify first" checks |
+| 7 | Instructions to the loop, and discussions about an item | Not built. Its design passed its independent review in round 4, on 2027-01-01 | [Release 7](improvement-loop-release-7.md) | Nothing to design. Once discussions exist, `improve report` needs its line saying discussions aren't counted (U7). Run its "Verify first" checks |
+| 8 | The mod, which shows the loop's items inside Claude Code | Not built. Its design passed its independent review in round 5, on 2027-01-01 | [Release 8](improvement-loop-release-8.md) | Nothing to design. Its checks V1 and V2; its Part C waits for G10. The prototype gate's results are in the design |
 
 The Release 4.3 design lists what it moved, under "What is removed" and O30.
 

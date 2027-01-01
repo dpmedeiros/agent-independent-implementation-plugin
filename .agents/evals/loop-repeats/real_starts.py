@@ -18,13 +18,15 @@ LEDGER = "real-starts.jsonl"
 # which has that one start and no repeat. Decision O35 of Release 4.5 allows one start of S1 and one of S2, and no
 # repeat. Decision O55 of Release 4.6 allows one more start of E1 and one more of C2, so E1 has three starts in all and
 # C2 two, with no repeat; it comes first, so it judges both runs, and it counts every start of either, also O47's and
-# O52's of E1 and O31's of C2. E2 stays under O52, which has no start left for it.
-AUTHORIZED = {"decision O55": (("E1", "C2"), 5, False), "Release 4.1": ((1, 2, 3, 4), 4, True),
+# O52's of E1 and O31's of C2. Decision O94 allows one more start of E2, on Haiku, with no repeat, so E2 has two starts
+# in all, counting O52's; it comes before O52, so it judges E2.
+AUTHORIZED = {"decision O94": (("E2",), 2, False),
+              "decision O55": (("E1", "C2"), 5, False), "Release 4.1": ((1, 2, 3, 4), 4, True),
               "decision O52": (("E1", "E2"), 3, False), "decision O31": ((5, 6, "C2"), 3, False),
               "decision O35": (("S1", "S2"), 2, False)}
 # How many starts a run of a decision that isn't repeatable may have in all, counting an earlier decision's. A run that
 # isn't listed has one.
-PER_RUN = {"E1": 3, "E2": 1, "C2": 2}
+PER_RUN = {"E1": 3, "E2": 2, "C2": 2}
 
 
 def world_root() -> Path:

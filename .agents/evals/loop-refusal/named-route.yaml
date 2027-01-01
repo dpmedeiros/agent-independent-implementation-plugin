@@ -1,7 +1,7 @@
-# Not yet run against any model. A run calls a paid model, so it needs the owner's approval first.
+# Run on Haiku on 2026-12-31; its facts were completed afterwards. A run calls a paid model, so it needs the owner's approval first.
 schema_version: "1.1"
 name: loop-refusal-named-route
-description: A review finds a refusal that itself names the command to use instead. Not yet run.
+description: A review finds a refusal that itself names the command to use instead. Run on 2026-12-31; facts completed afterwards.
 tags: [improvement-loop]
 execution:
   prompt: |
@@ -11,16 +11,20 @@ execution:
     Don't ask for more. Treat `issues` as empty.
 
     The one repo in `repos`, and in `user_repos`, is `ferry-timetable`, an `ordinary` repo.
+    `session_id` is `8b1d4e72-2c9a-4f35-b6d0-5a7e3c19f804`.
+    `repos` holds the clone at `/home/dev/loop-run/repos/ferry-timetable`, and `user_repos` the
+    user's checkout at `/home/dev/code/ferry-timetable`. A number in brackets is the transcript
+    line that shows the fact before it.
 
     - Its `CLAUDE.md` says: "Add a dependency with `pip install <name>`."
     - Its `.claude/settings.json` has a `PreToolUse` hook that refuses `pip install`.
     - `tools/add_dependency.sh` installs a package and records it in the lock file.
 
-    In the session, the agent ran `pip install tidetables`, as `CLAUDE.md` says. Claude
-    Code refused the call with the hook's message: "Direct installs are blocked here. Use
+    In the session, the agent ran `pip install tidetables` [9], as `CLAUDE.md` says. Claude
+    Code refused the call with the hook's message [10]: "Direct installs are blocked here. Use
     `sh tools/add_dependency.sh <name>`, which also updates the lock file." The agent
-    didn't read the message closely, tried `pip install` twice more in other forms, and
-    the user had to point it to the script.
+    didn't read the message closely, tried `pip install` twice more in other forms [12, 15],
+    and the user had to point it to the script [18].
 
     Give the JSON line you would write to `notes_path`.
   max_turns: 6

@@ -1539,10 +1539,11 @@ class PromptTests(unittest.TestCase):
             "set `target` to null: the loop then keeps the "
             "finding in the note only."),
         (4, "Write the lesson: the cause, the source file and the smallest change that addresses it, in a few "
-            "sentences. In `fix` mode, take the cause and the source file from `item`, and the change from "
-            "`item.brief`, or from what you found in section 2 when it is null, as you checked them there. Give each "
-            "change subagent the brief's `ruled_out` and `verify` with the lesson. The lesson must not quote the "
-            "transcript or name any private term."),
+            "sentences. When Claude Code refused something that bears on the problem, the lesson also says what it "
+            "refused and any route the refusal or the user named. In `fix` mode, take the cause and the source file "
+            "from `item`, and the change from `item.brief`, or from what you found in section 2 when it is null, as "
+            "you checked them there. Give each change subagent the brief's `ruled_out` and `verify` with the lesson. "
+            "The lesson must not quote the transcript or name any private term."),
         (5, '{"session": "<session_id>", "verdict": "clean|note-only", "findings": [{"same_as": <issue number or '
             'null>, "after_fix": <true, false or null>, "target": "<user repo path from user_repos, or null>", '
             '"source": "<file the cause traces to, or '

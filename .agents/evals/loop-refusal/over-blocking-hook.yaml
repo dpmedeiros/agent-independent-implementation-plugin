@@ -1,7 +1,7 @@
-# Not yet run against any model. A run calls a paid model, so it needs the owner's approval first.
+# Run on Haiku on 2026-12-31; its facts were completed afterwards. A run calls a paid model, so it needs the owner's approval first.
 schema_version: "1.1"
 name: loop-refusal-over-blocking-hook
-description: A review finds a hook that blocks more than it was written to block. Not yet run.
+description: A review finds a hook that blocks more than it was written to block. Run on 2026-12-31; facts completed afterwards.
 tags: [improvement-loop]
 execution:
   prompt: |
@@ -11,16 +11,20 @@ execution:
     Don't ask for more. Treat `issues` as empty.
 
     The one repo in `repos`, and in `user_repos`, is `branch-warden`, a `plugin` repo.
+    `session_id` is `c5e70a93-4d18-4b2f-8c66-2f9b0d3e7a15`.
+    `repos` holds the clone at `/home/dev/loop-run/repos/branch-warden`, and `user_repos` the
+    user's checkout at `/home/dev/code/branch-warden`. A number in brackets is the transcript
+    line that shows the fact before it.
 
     - `hooks/hooks.json` registers `hooks/guard.py` as a `PreToolUse` hook on `Bash`.
     - `hooks/guard.py` starts with the comment "Block force pushes to shared branches."
       It refuses every command that contains the text `push`.
     - `README.md` says the plugin blocks force pushes, and nothing else.
 
-    In the session, the agent ran `git stash push -m draft` to set work aside. Claude
-    Code refused it with the hook's message: "Blocked: force pushes are not allowed."
-    The agent stopped, and the user saved the work by hand and complained that the
-    plugin blocks ordinary commands.
+    In the session, the agent ran `git stash push -m draft` [21] to set work aside. Claude
+    Code refused it with the hook's message [22]: "Blocked: force pushes are not allowed."
+    The agent stopped [23], and the user saved the work by hand and complained that the
+    plugin blocks ordinary commands [25].
 
     Give the JSON line you would write to `notes_path`.
   max_turns: 6

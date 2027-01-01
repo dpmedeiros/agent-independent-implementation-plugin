@@ -1359,7 +1359,7 @@ class NoPushEnvironmentTests(unittest.TestCase):
         expected = {
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_CONFIG_NOSYSTEM": "1",
-            "GIT_SSH_COMMAND": "false",
+            "GIT_SSH_COMMAND": "/usr/bin/false",
             "KEEP_ME": "kept",
             "PATH": "/usr/bin:/bin",
         }
@@ -3405,7 +3405,7 @@ class ShipTestEnvironmentTests(unittest.TestCase):
             {name: result.get(name) for name in ("IMPROVEMENT_LOOP_SHIP_SANDBOX", "TMPDIR", "HOME", "KEEP_ME")},
             {"IMPROVEMENT_LOOP_SHIP_SANDBOX": "1", "TMPDIR": str(tmp), "HOME": str(home), "KEEP_ME": "kept"},
         )
-        self.assertEqual(result.get("GIT_SSH_COMMAND"), "false")  # K24 of Release 4.3.
+        self.assertEqual(result.get("GIT_SSH_COMMAND"), "/usr/bin/false")  # K24 of Release 4.3.
 
 
 class RunTestCommandTests(unittest.TestCase):
