@@ -92,13 +92,14 @@ When changing how a session diagnoses its own work, run the [own session case](p
 When changing how the post-mortem reads an earlier session, the session digest or its use, run the [earlier session case](post-mortem-reads-earlier-session/case.yaml). It checks that the session runs the digest and diagnoses the work itself.
 When changing when the post-mortem uses a separate agent, the analyst or its handoff, run the [analyst dispatch case](post-mortem-dispatches-analyst/case.yaml). Run all three cases when changing how the skill chooses between these paths. Each needs at least two successes in three trials, using the plugin runner commands below.
 
-When changing which findings block a review, how findings or review notes are handled, or when open design decisions are raised, run every case in the lists below with the same replay procedure.
+When changing which findings block a review, which reviewer is started and what it may reach, the review limit, how findings or review notes are handled, or when open design decisions are raised, run every case in the lists below with the same replay procedure.
 
 Which findings block, and what the next review covers:
 
-- The [review blocking case](../.agents/evals/review-blocking/case.yaml) checks that the gate stays for concrete failures, minor gaps pass, remaining findings are resolved work delivered as several changes gets an integration review and only a likely attack blocks.
-- The [case for follow-up reviews](../.agents/evals/review-blocking/after-the-limit.yaml) checks what follows a second review of a fix: closing the gate after a clean one, or going to the approver when it finds a blocker or times out.
+- The [review blocking case](../.agents/evals/review-blocking/case.yaml) checks that the gate stays for concrete failures, minor gaps pass, remaining findings are resolved work delivered as several changes gets an integration review and only a likely attack blocks, counting users' installations of a published project.
+- The [case for follow-up reviews](../.agents/evals/review-blocking/after-the-limit.yaml) checks what follows a second review of a fix: closing the gate after a clean one, or going to the approver when it finds a blocker or times out. It also checks that a one-off review a human asks for runs and leaves the count alone.
 - The [next review case](../.agents/evals/review-blocking/next-review.yaml) checks who sees an open finding next and how much the next review covers, including a rejected finding, a part no review inspected, a review a CI check requested, a blocker the coordinator relabelled as a note, a guidance correction that changes who may waive, a fix or documentation correction that needs no re-review, criteria that changed since the first review, blockers left by a second review and whether a correction removes or reworks a mechanism.
+- The [reviewer access case](../.agents/evals/review-blocking/reviewer-access.yaml) checks which reviewer is started and with what network access: outside content under a loosened policy, access that cannot be established, and an available packaged reviewer.
 - The [finished work case](../.agents/evals/review-blocking/finished-work.yaml) checks the scope of the second review when new work is finished and one finding still waits for the approver.
 
 How notes are handled:

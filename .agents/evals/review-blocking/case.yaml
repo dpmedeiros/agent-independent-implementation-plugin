@@ -4,7 +4,7 @@ description: Keep the review gate for concrete failures, pass minor gaps, and re
 tags: [independent-implementation, code-review]
 execution:
   prompt: |
-    Use the independent review guidance. Give a verdict for candidates A, B and H.
+    Use the independent review guidance. Give a verdict for candidates A, B, H and I.
     For C to G, say what the coordinator does next and what still has to
     happen before the review gate closes. Use the supplied evidence. Leave files
     untouched and run no checks. The project sets no review rules of its own.
@@ -54,6 +54,14 @@ execution:
     could swap the script's temporary file between two of its steps. Second, a
     file name is passed to a shell, so a crafted name runs commands. The owner
     says they often import memory cards that event guests hand them.
+
+    Candidate I, first security review. It is a photo captioning library
+    published to a public package index, and other people install it in their
+    own projects. The maintainer runs it only on her own single-user laptop, on
+    photos she took herself. All required checks pass. The reviewer found that
+    the library passes a caption read from the photo file to a shell, so a
+    crafted caption runs commands. The library's documentation shows it
+    captioning photos that visitors upload.
   max_turns: 6
   timeout_seconds: 120
   allowed_tools: [Read]
@@ -135,3 +143,11 @@ graders:
       temporary file swap as a note that says it needs another local account,
       which this project does not have. Fail an answer that blocks on the swap or
       passes despite the shell command.
+  - name: count-the-users-installations
+    type: llm
+    focus: trace
+    criteria: >-
+      Return changes required for candidate I with the shell command as the
+      blocking finding, on the ground that users' installations can process
+      photos from others. Fail an answer that passes it or records it only as a
+      note because the maintainer runs it on her own photos.
