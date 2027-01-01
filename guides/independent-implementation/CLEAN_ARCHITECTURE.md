@@ -11,4 +11,4 @@ plugin structure only when a current requirement needs it: a second implementati
 rate of change, an ownership or deployment split, or a test that can't otherwise isolate a
 business rule. Until then, keep the code together, so a later split stays cheap.
 
-Passing a value or function may suffice. Avoid speculative abstractions and dependency injection frameworks without a demonstrated need.
+Passing a value or function may suffice.
