@@ -32,8 +32,11 @@ function counts(data: any, items: any[]) {
   const waiting = items.filter(item => item.label === "fix" && item.state === "waiting")
   const open = waiting.filter(item => item.reason === REASONS.get("pull-request-open")).length
   const warnings = data.warnings ?? {}
+  const unconfigured = waiting.filter(item => !item.repo_configured && item.reason !== REASONS.get("pull-request-open"))
+    .length
   const parts = [
-    ...plural(waiting.length - open, "fix ready to ship", "fixes ready to ship"),
+    ...plural(waiting.length - open - unconfigured, "fix ready to ship", "fixes ready to ship"),
+    ...plural(unconfigured, "fix waits for a repo to be added", "fixes wait for a repo to be added"),
     ...plural(open, "pull request open", "pull requests open"),
     ...plural(labelled("finding"), "finding", "findings"),
     ...plural(count(data.expired), "finding expired", "findings expired"),
@@ -68,6 +71,7 @@ function parse(text: string, started: number) {
       id: item.id as number, label: item.label as string, state: item.state as string,
       repo: matching(NAME, item.repo), date: matching(DATE, item.date), reason: REASONS.get(item.reason) ?? null,
       number: count(item.pr?.number), url: matching(HTTPS, item.pr?.url),
+      repo_configured: item.repo_configured !== false, // An earlier version's `improve` doesn't say.
     }))
   const upgrades = list(data.upgrades)
     .filter(entry => matching(PLUGIN_ID, entry.plugin) && matching(NAME, entry.version) && count(entry.improvements)
@@ -201,12 +205,16 @@ export const register: Register = on => {
         {view.items.slice(0, MAX_ROWS).map(item => (
           <Box flexDirection="column">
             <Box columnGap={1} flexWrap="wrap">
-              <Text>{[`#${item.id}`, item.label, item.reason ? `${item.state}: ${item.reason}` : item.state,
+              <Text>{[`#${item.id}`, item.label,
+                item.reason && (item.repo_configured || item.reason !== REASONS.get("ready-to-ship"))
+                  ? `${item.state}: ${item.reason}` : item.state,
                 item.repo, item.date].filter(Boolean).join("  ")}</Text>
               {item.url ? <Link href={item.url}>{`pull request #${item.number}`}</Link> : null}
             </Box>
-            {item.reason === REASONS.get("ready-to-ship")
-              ? <Box paddingLeft={4}><Text>{`improve show ${item.id}`}</Text></Box> : null}
+            {!item.repo_configured
+              ? <Box paddingLeft={4}><Text>{"repo not added to the loop; run improve repos add <path>"}</Text></Box>
+              : item.reason === REASONS.get("ready-to-ship")
+                ? <Box paddingLeft={4}><Text>{`improve show ${item.id}`}</Text></Box> : null}
           </Box>
         ))}
         {view.items.length > MAX_ROWS

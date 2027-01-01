@@ -150,7 +150,7 @@ def read_status(state: Path):
 
 
 def label_counts(status: dict) -> dict:
-    counts = {"ready": 0, "open": 0, "finding": 0, "expired": warning_count(status, "expired")}
+    counts = {"ready": 0, "repo": 0, "open": 0, "finding": 0, "expired": warning_count(status, "expired")}
     items = status.get("items")
     for item in items if isinstance(items, list) else []:
         label = item.get("label") if isinstance(item, dict) else None
@@ -158,7 +158,8 @@ def label_counts(status: dict) -> dict:
             counts["finding"] += 1
         # An earlier version labelled a waiting fix `approval`; a merged `fix` waits for nothing.
         elif label == "approval" or label == "fix" and item.get("state") == "waiting":
-            counts["open" if item.get("reason") == "pull-request-open" else "ready"] += 1
+            waits_for = "repo" if item.get("repo_configured") is False else "ready"
+            counts["open" if item.get("reason") == "pull-request-open" else waits_for] += 1
     return counts
 
 
@@ -169,6 +170,9 @@ def counts_message(counts: dict) -> str:
     if counts["ready"]:
         parts.append(f"{counts['ready']} fix ready to ship" if counts["ready"] == 1
                      else f"{counts['ready']} fixes ready to ship")
+    if counts["repo"]:
+        parts.append(f"{counts['repo']} fix waits for a repo to be added" if counts["repo"] == 1
+                     else f"{counts['repo']} fixes wait for a repo to be added")
     if counts["open"]:
         parts.append(f"{counts['open']} pull request" + ("" if counts["open"] == 1 else "s") + " open")
     if counts["finding"]:

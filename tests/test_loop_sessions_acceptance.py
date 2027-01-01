@@ -371,7 +371,7 @@ class QualificationTests(SessionsTestCase):
 
                 # Then
                 self.assertVerdicts(listing, {name: (session, verdict)})
-                self.assertEqual(self.details(listing, session), [commit_counts("docs (not configured)", user=1)])
+                self.assertEqual(self.details(listing, session), [commit_counts("docs (not added to the loop)", user=1)])
 
     def test_given_a_configured_repo_without_commits_when_listed_then_it_counts_only_after_a_review(self):
         """R2-8."""
@@ -405,7 +405,7 @@ class RepoTests(SessionsTestCase):
         listing = self.dry_run()
 
         # Then
-        expected = [commit_counts("service", user=1), commit_counts("docs (not configured)", user=1)]
+        expected = [commit_counts("service", user=1), commit_counts("docs (not added to the loop)", user=1)]
         self.assertCountEqual(self.details(listing, everywhere), expected)
         self.assertEqual(self.details(listing, only_linked), expected[:1])
 
@@ -1281,7 +1281,7 @@ class OutputTests(SessionsTestCase):
 
 0b6c2f1e  api  {self.end:%Y-%m-%d %H:%M}  would review
     api: 2 by the model, 1 by you, 0 by others
-    docs (not configured): 0 by the model, 1 by you, 3 by others
+    docs (not added to the loop): 0 by the model, 1 by you, 3 by others
     post-mortem: lines {ran[0]}, {ran[1]}
     left out: lines {asked}-{answered} (discussion of an item)
 77aa0d12  skein  {earlier:%Y-%m-%d %H:%M}  skipped: no commits by you or the model since it started

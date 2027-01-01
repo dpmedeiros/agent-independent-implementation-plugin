@@ -306,7 +306,7 @@ class ShipSettingTests(FixAndShipTestCase):
         self.set_ship("prepare")
         plain, *rest = self.improve("repos").stdout.splitlines()
         # Release 6, section 3: the marketplace's other entries follow the repos.
-        self.assertEqual(rest[:1], ["In the marketplace as last fetched, but not configured:"])
+        self.assertEqual(rest[:1], ["In the marketplace as last fetched, but not added to the loop:"])
         self.assertNotIn("ship", plain.replace(str(self.repo), ""))
         for value, ending in (("pr", "; ship = pr"), ("merge", "; ship = merge, which acts as prepare"),
                               ("sometimes", "; ship = sometimes, which acts as prepare")):

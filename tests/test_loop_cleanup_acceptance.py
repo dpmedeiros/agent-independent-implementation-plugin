@@ -258,9 +258,10 @@ class CleanupTests(OldItemsTestCase):
         # When
         self.clean_up()
 
-        # Then
+        # Then none is gone, and an item in a removed state (#2 and #4) waits, as loading it leaves it.
         self.assertEqual({number: stored["state"] for number, stored in self.items().items()},
-                         {str(stored["id"]): stored["state"] for stored in items})
+                         {str(stored["id"]): {"approved": "waiting", "shipping": "waiting"}.get(
+                             stored["state"], stored["state"]) for stored in items})
         self.assertEqual(self.quarantined(), refs)
 
     def test_given_items_the_loop_still_follows_or_cannot_read_when_cleaned_up_then_they_stay_until_it_can(self):

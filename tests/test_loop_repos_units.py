@@ -26,7 +26,7 @@ from test_loop_items_acceptance import OTHER_PLUGIN, ItemsTestCase  # noqa: E402
 from test_loop_units import commit_all, git, isolated_environment, load, make_temp_dir, write_manifests  # noqa: E402
 
 NOT_CONFIGURED = [  # Release 6, section 3: the world's other entries.
-    "In the marketplace as last fetched, but not configured:",
+    "In the marketplace as last fetched, but not added to the loop:",
     "  widget-plugin-extras  https://github.com/acme/widget-plugin-extras.git",
     "  other-plugin  https://github.com/acme/other-plugin.git",
     "To let the loop change one: git clone <address> <folder>, then improve repos add <folder>",

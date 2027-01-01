@@ -52,7 +52,7 @@ def reach_problem(item: dict, checkouts: Checkouts) -> str | None:
         return None
     repo = checkouts.repos.get(item.get("repo"))
     if repo is None:
-        return "its repo isn't configured, so its branch can't be deleted"
+        return "its repo is not added to the loop, so its branch can't be deleted"
     if checkouts.refs_of(repo) is None:
         return "its repo can't be read, so its branch can't be deleted"
     return None

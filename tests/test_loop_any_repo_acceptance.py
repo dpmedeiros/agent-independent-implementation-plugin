@@ -122,7 +122,7 @@ def joined(text):
 
 
 NOT_CONFIGURED = [  # Release 6, section 3: the configured widget-plugin's origin isn't on GitHub.
-    "In the marketplace as last fetched, but not configured:",
+    "In the marketplace as last fetched, but not added to the loop:",
     "  widget-plugin  https://GitHub.com/acme/Widget-Plugin",
     "  widget-plugin-extras  https://github.com/acme/widget-plugin-extras.git",
     "  other-plugin  https://github.com/acme/other-plugin.git",
@@ -1399,7 +1399,8 @@ class FixCommandTests(FixTestCase):
             "dismissed": (self.seed_brief(state="dismissed"), dismissed),
             "done": (self.seed_brief(state="done", reason="pushed"), "#{0} is done"),
             "without a repo": (self.seed_brief(repo=None), outside),
-            "of a repo that isn't configured": (self.seed_brief(repo="another-repo"), outside),
+            "of a repo that isn't configured": (self.seed_brief(repo="another-repo"),
+                                                f"{outside}; run improve repos add <path>"),
             "without a planned change": (self.seed_brief(**no_plan), "#{0} has " + NO_PLAN),
             "dismissed, without a planned change": (self.seed_brief(state="dismissed", **no_plan), dismissed),
             "without a repo or a planned change": (self.seed_brief(repo=None, **no_plan), outside),

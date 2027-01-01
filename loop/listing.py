@@ -153,6 +153,12 @@ def expired_line(count: object, days: int) -> list[str]:
             f"fixed {them}"]
 
 
+def as_shown(item: dict, known: bool) -> dict:
+    """Return the item as its state is printed: a fix of a repo that isn't added to the loop (`known` is False) can't
+    ship, so it doesn't say it is ready to."""
+    return item if known or item.get("reason") != "ready-to-ship" else {**item, "reason": None}
+
+
 def suggestion_list_lines(item: dict) -> list[str]:
     """Return the lines under an item's line in the list (K34): one for each suggestion, then each dismissed one whose
     fix needs it."""
@@ -165,8 +171,12 @@ def listing(loaded: loop_state.Loaded, status: dict) -> str:
     """Return the text of a bare `improve`: the items, what runs, and the warnings."""
     items = [item for item in loop_state.all_items(loaded.document) if loop_state.is_listed(item)]
     lines = expired_line(status.get("expired"), loop_config.findings_days(loaded.settings)[0])
-    for item, row in zip(items, table([item_columns(item) for item in items]) if items else []):
-        lines += [row, *suggestion_list_lines(item)]
+    keys = loop_state.configured_keys(loaded.settings)
+    added = [loop_state.repo_configured(item, keys) for item in items]
+    shown = [as_shown(item, known) for item, known in zip(items, added)]
+    for item, known, row in zip(items, added, table([item_columns(item) for item in shown]) if items else []):
+        lines += [row, *([] if known else [f"{INDENT}{not_added_line()}"]),
+                  *suggestion_list_lines(item)]
     lines += [] if items else ["No items."]
     lines += running_line(status["running"])
     lines += warning_lines(loaded.state, status["warnings"])
@@ -206,7 +216,11 @@ def repeat_lines(item: dict, document: dict) -> list[str]:
     return lines + ([f"came back: {', '.join(f'#{number}' for number in returns)}"] if returns else [])
 
 
-def head_lines(item: dict, detail: bool = False, document: dict | None = None) -> list[str]:
+def not_added_line() -> str:
+    return f"repo not added to the loop; run {loop_state.ADD_REPO}"
+
+
+def head_lines(item: dict, detail: bool = False, document: dict | None = None, known: bool = True) -> list[str]:
     lines = [f"#{item['id']} {loop_state.label(item)} - {clean(loop_state.state_text(item))}"]
     fields = [("detail", item.get("detail")), ("repo", item.get("repo")),
               ("source (reported by the review)", item.get("source"))]
@@ -217,7 +231,10 @@ def head_lines(item: dict, detail: bool = False, document: dict | None = None) -
     lines += [seen] if (seen := seen_text(item)) else []
     lines += repeat_lines(item, document) if document is not None else []
     lines += [f"session: {session_line(entry)}" for entry in sessions_of(item)]
-    lines += fix_lines(item)
+    if known:
+        lines += fix_lines(item)
+    elif not item.get("change"):  # A change says so where its diff would be.
+        lines.append(not_added_line())
     return lines
 
 
@@ -367,7 +384,7 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
     if not isinstance(change, dict) or not loop_state.SAFE_SHA.fullmatch(str(change.get("head"))):
         return []
     if repo_path is None:
-        return ["the change can't be read: its repo is not configured"]
+        return [f"the change can't be read: its repo is not added to the loop; run {loop_state.ADD_REPO}"]
     try:
         diff = diff_output(repo_path, change["head"])
     except common.CheckoutUnreadable as problem:
@@ -395,7 +412,8 @@ def show(item: dict, repo_path: Path | None, detail: bool = False, repos: list =
     change and its diff, the pull request, and the replies. `repos` are the configured ones, which tell whether a
     suggestion's file lies in one now. With `detail`, also the files and the rest of the brief; without it, a last line
     says so when there is more. The `document` holds the items a return's lines name."""
-    lines = head_lines(item, detail, document) + review_lines(item) + brief_lines(item, detail)
+    known = loop_state.repo_configured(item, {repo.key for repo in repos})
+    lines = head_lines(as_shown(item, known), detail, document, known) + review_lines(item) + brief_lines(item, detail)
     lines += suggestion_lines(item, repos) + change_lines(item)
     lines += pull_request_lines(item) + diff_of(item, repo_path) + reply_lines(item) + more_lines(item, detail)
     return "\n".join(lines) + "\n"

@@ -246,7 +246,7 @@ def status_items(**labels):
     states = {"approval": "waiting", "finding": "open", "question": "open", "fix": "merged"}
     names = [label for label, count in labels.items() for _ in range(count)]
     return [{"id": number, "label": label, "state": states[label], "reason": None, "repo": PLUGIN, "head": None,
-             "protected": None, "sessions": [], "project": PLUGIN,
+             "protected": None, "sessions": [], "project": PLUGIN, "repo_configured": True,
              "date": "2026-12-20", "pr": None} for number, label in enumerate(names, 1)]
 
 

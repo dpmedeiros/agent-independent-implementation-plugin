@@ -315,7 +315,7 @@ prepared a fix for #9; run improve show 9
 | `#<id> is done` | It shipped, or its fix is gone. |
 | `#<id> already has a fix; run improve show <id>` | It has a change, and you gave no instruction, or the fix is merged. Ship it or [discard it](#discarding-a-fix) first. |
 | `improve: #<id> has an open pull request; comment there, or close it and run improve ship, then improve fix <id> <instruction>` | You gave an instruction for a fix that has a pull request. |
-| `#<id> isn't in a repo you added` | It has no repo, or its repo is no longer in `config.toml`. |
+| `#<id> isn't in a repo you added` | It has no repo, or its repo is no longer in `config.toml`. For the second, the line ends `; run improve repos add <path>`. |
 | `#<id> has no planned change in your repos` | Its brief says no change in your repos would address the problem. |
 
 A number that no item has prints `improve: no item <n>` and exits 2, as in other commands.
@@ -511,7 +511,7 @@ Clear 3 items? Nothing about them is kept. [y/N]
 
 Only `y` goes on. Any other answer changes nothing and exits 1. After `y` the loop reads its state again, holding the run lock, and if anything the question named has changed since, it prints `the items changed; nothing was cleared` and exits 1. An item made while `--all` asked isn't named by the question and is never cleared. After `y`, `--all` also empties the count of [expired findings](#what-the-loop-deletes), even when git refuses every item. With no item to clear but a count to empty, `--all` asks nothing, says that only the count of expired findings went, and exits 0. It still takes the run lock (exit 3 while it is held).
 
-**What it won't clear.** An item the loop still follows: one with an open pull request (`it has an open pull request`) and one whose merged fix still waits for the marketplace (`the marketplace isn't updated for its merge yet`). And an item with a prepared change whose quarantine ref the loop can't delete now, because its repo isn't configured or can't be read: the ref would come back as a new item ready to ship. For one of these, `improve clear <id>` prints `#<id> can't be cleared now: <why>` and exits 2. `--all` keeps them, names them and clears the rest; with nothing else to clear and no count of expired findings, it says so and exits 0. An item with no change can be cleared even when its repo isn't configured.
+**What it won't clear.** An item the loop still follows: one with an open pull request (`it has an open pull request`) and one whose merged fix still waits for the marketplace (`the marketplace isn't updated for its merge yet`). And an item with a prepared change whose quarantine ref the loop can't delete now, because its repo is not added to the loop or can't be read: the ref would come back as a new item ready to ship. For one of these, `improve clear <id>` prints `#<id> can't be cleared now: <why>` and exits 2. `--all` keeps them, names them and clears the rest; with nothing else to clear and no count of expired findings, it says so and exits 0. An item with no change can be cleared even when its repo isn't added to the loop.
 
 **What goes.** The item, and its quarantine ref when the item still owns it: another item that holds the same branch name keeps it. Each ref goes first, and its item only once the ref is gone. If git refuses to delete a ref, that item stays with its ref, the command prints `#<id> wasn't cleared: git refused to delete its branch` and exits 1, and the other items go. The item's number is not used again.
 
@@ -525,7 +525,7 @@ The loop doesn't keep items, notes, starts or cost lines forever. At the end of 
 
 **Done items.** A `done` item goes 90 days after its last change, with its quarantine ref if it still owns one. An item that repeats it keeps its number and the date of the fix (see [when a fixed problem comes back](#when-a-fixed-problem-comes-back)).
 
-**What it never deletes.** An item with a change that isn't `done` or dismissed, such as a fix that waits for you. An item with an open pull request, or with a merge whose marketplace update failed. An item with a change whose repo isn't configured or can't be read, and one whose ref git refuses to delete (`logs/worker.log` names it). Items go with their quarantine refs, the ref first, and a ref goes only if the item still owns it. Numbers are not reused.
+**What it never deletes.** An item with a change that isn't `done` or dismissed, such as a fix that waits for you. An item with an open pull request, or with a merge whose marketplace update failed. An item with a change whose repo isn't added to the loop or can't be read, and one whose ref git refuses to delete (`logs/worker.log` names it). Items go with their quarantine refs, the ref first, and a ref goes only if the item still owns it. Numbers are not reused.
 
 **Notes and starts.** For each session, the loop drops notes older than 90 days, except its newest note that isn't `failed`, its newest follow-up and any note after that newest one, which later reviews read; a session whose notes are all `failed` keeps them. It drops starts older than 7 days, except a review's start that still counts as a failed try, so a session skipped after two failures stays skipped. It writes each file again as a new private file that replaces the old one, never through a link, and keeps every line it can't read as it was.
 
@@ -565,7 +565,7 @@ With a marketplace configured, the list also says where the two differ. It reads
 foo  plugin  /home/you/src/foo
 bar  plugin  /home/you/src/bar; no marketplace entry has its name or address
 baz  plugin  /home/you/src/baz; the marketplace has baz from github.com/new/baz, not from this repo
-In the marketplace as last fetched, but not configured:
+In the marketplace as last fetched, but not added to the loop:
   qux  https://github.com/acme/qux.git
 To let the loop change one: git clone <address> <folder>, then improve repos add <folder>
 ```
@@ -633,7 +633,7 @@ A folder with no `.git` of its own has no refs, so the question and the result c
 
 If the checkout is gone, sits under a folder that can't be read, or git can't list its refs, the question gives only the items: `Remove notes-app and delete the loop's 4 items for it? [y/N]`. The refs stay, and the command prints `removed notes-app; deleted 4 items; couldn't delete its branches in <path>`. If you add that checkout again later, its branches list as new items. A repo whose default branch can't be told still counts as readable here.
 
-The command exits 1 and keeps the path configured when git refuses to delete a ref. Fix that, then run it again. A path that isn't configured exits 2, as does a path that several configured paths match.
+The command exits 1 and keeps the path configured when git refuses to delete a ref. Fix that, then run it again. A path that isn't added to the loop exits 2, as does a path that several configured paths match.
 
 If you take a repo out of `repos` in `config.toml` by hand instead, its items stay on the list, and nothing reviews or ships them. Cleanup deletes its findings with no change after the findings window, but never an item with a prepared change, whose quarantine ref it can't reach. Dismiss those, or add the repo again and then remove it.
 
@@ -728,7 +728,7 @@ Dry run: nothing is reviewed. Run improve review to review these now.
 
 0b6c2f1e  api  2026-12-23 13:05  would review
     api: 2 by the model, 1 by you, 0 by others
-    docs (not configured): 0 by the model, 1 by you, 3 by others
+    docs (not added to the loop): 0 by the model, 1 by you, 3 by others
     post-mortem: lines 210, 455
     left out: lines 300-320 (discussion of an item)
     note: only the first 64 folders were read
@@ -744,7 +744,7 @@ Automatic reviews: 3 of today's 10 have started, and at most 2 start each time t
 
 Each session has one line: the first eight characters of its id, its project, when it was last active in your local time, and the verdict. The project is the key of its first repo if you configured it, else the name of the folder of the repo's main checkout, else the name of the session's first folder. Sessions come newest first. The lines under it say what the session did:
 
-- One line for each repo that has commits since the session started: how many were made by the model, by you and by others. A repo that isn't in your `repos` shows `(not configured)`. Linked worktrees of one repo count as one repo.
+- One line for each repo that has commits since the session started: how many were made by the model, by you and by others. A repo that isn't in your `repos` shows `(not added to the loop)`. Linked worktrees of one repo count as one repo.
 - `post-mortem: lines ...` names the lines where the session ran `implementation-post-mortem` or the `post-mortem-analyst` agent, by a `Skill` call, a typed command or an agent call. A line that only mentions one doesn't count, because Claude Code lists every installed skill in each session.
 - `left out: lines ...` names the lines of a discussion of an item: from `Improvement loop discussion of item <id>` to the `improve answer <id>` that ends it, or to the end of the session. A review would be told not to review them.
 - `note:` says what a [limit](#what-the-dry-run-limits) or a git problem left out.
@@ -765,7 +765,7 @@ The verdict is the first reason below that applies, in this order. The list foll
 | `skipped: nothing new since its review` | It was reviewed, has no new work and no follow-up is due. New work is a `user` or `assistant` line later than the last review read to (`reviewed_through`, or when that run started). Other lines that are written as a session closes don't count. |
 | `skipped: no git repo found in its folders` | None of the folders it worked in is in a git repo that git could read. |
 | `skipped: no commits by you or the model since it started` | It was never reviewed, and its repos have no commit by you or the model, on any branch, with an author date from the session's first line until now. |
-| `skipped: no configured repo involved` | None of its repos is configured, and no configured repo is a plugin or a skill, which has `plugin.json`, `.claude-plugin/plugin.json` or `SKILL.md` at its top. For a session never reviewed, only repos with commits by you or the model count. |
+| `skipped: no configured repo involved` | None of its repos is added to the loop, and no configured repo is a plugin or a skill, which has `plugin.json`, `.claude-plugin/plugin.json` or `SKILL.md` at its top. For a session never reviewed, only repos with commits by you or the model count. |
 | `would review` | None of the above, and the session was never reviewed or has new work. |
 | `would review: follow-up` | None of the above, the last review is less than seven days old, and since then somebody committed a change to a file that one of the session's model commits changed. Each session gets one follow-up. Since then means after the time the review read to (`reviewed_through`, or when that run started), and the session's model commits are the ones made up to that time. Only the seven days count from the review itself. |
 
@@ -907,7 +907,7 @@ Prints the loop's summary as JSON, the same document `status.json` holds in the 
 | `generation` | Increases each time the content changes. |
 | `paused` | `true` while automatic reviews are paused. |
 | `running` | `null`, or the run that holds the lock: `what` is `review`, `fix`, `ship` or `cleanup`, `started_by` is `timer`, `user` or `session-end` (a review from a 0.4.1 worker), `started_at` is its start, and `repo` is `null`. |
-| `items` | The listed items. `label` and `state` are the words above. `reason` is a code such as `ready-to-ship`, not its text. `head` is the fix's commit, or `null`. `protected` says the fix changes a protected path, and is `null` until checked. `sessions` are session ids, `project` and `date` those of the first one, and `pr` is `null` or `{"number": 41, "url": "https://github.com/you/repo/pull/41"}`; `url` is there only when the recorded address has that github.com form and ends with that number. |
+| `items` | The listed items. `label` and `state` are the words above. `reason` is a code such as `ready-to-ship`, not its text. `head` is the fix's commit, or `null`. `protected` says the fix changes a protected path, and is `null` until checked. `sessions` are session ids, `project` and `date` those of the first one, `repo_configured` is `false` when the item's repo isn't in `repos` (see [Repos not added to the loop](#repos-not-added-to-the-loop)), and `pr` is `null` or `{"number": 41, "url": "https://github.com/you/repo/pull/41"}`; `url` is there only when the recorded address has that github.com form and ends with that number. |
 | `upgrades` | The plugins `improve ship` has [updated](#the-plugin-upgrade), one for each plugin id, as `{"plugin", "version", "improvements", "at"}`: the id, the version installed, how many fixes it delivered and when. |
 | `finished` | The sessions whose review ended in the last 7 days, with the numbers of the items they made or touched. A `failed` review isn't counted. |
 | `expired` | How many open findings [cleanup](#what-the-loop-deletes) deleted within the findings window, a whole number, `0` for none. Only counts still inside the window are added up. |
@@ -1051,12 +1051,16 @@ Ship pushes nothing for a fix whose change the default branch already has, and f
 
 After a push on the push path, ship looks in the lines of git's output that start with `remote:`, the host's reply, for the first word that starts with `https://`, has no user part, is at most 1,000 characters long and holds the pushed branch's name once percent-decoded. It prints that word after its line, and nothing else of the reply. The name picks the link that opens a request from your branch, not one to a renamed repository or one in an administrator's message. The link is the host's own text, so its query stays, which GitLab's link needs. A host that sends no such link, or a push that changed nothing because the branch was there already, gets the plain line.
 
+#### Repos not added to the loop
+
+When you take a repo out of `repos` by editing `config.toml`, its items stay. `improve` prints `repo not added to the loop; run improve repos add <path>` under each, and a fix that was ready to ship is listed as `waiting` only. `<path>` is your checkout's folder, which the loop doesn't keep. `improve show` and `improve fix` give the same command. The `SessionStart` line and the pane count such fixes as `<n> fixes wait for a repo to be added`, not as ready to ship; an open pull request stays in the count of open pull requests. `improve ship` skips these fixes and pull requests, names them (`skipped #1, #2: repo <name> is not added to the loop; run improve repos add <path>`) and exits 1. Add the repo again with [`improve repos add`](#improve-repos-add-path).
+
 #### Ship's exit codes
 
 | Code | Meaning |
 | --- | --- |
-| 0 | No line says `failed`, and every default branch could be told. |
-| 1 | A fix failed or was blocked, a quarantine ref couldn't be deleted after a push, a repo's default branch can't be told, `published.json` holds entries, or the marketplace checkout can't take a pin. |
+| 0 | No line says `failed`, every default branch could be told, and nothing was skipped because its repo isn't added to the loop. |
+| 1 | A fix or an open pull request was skipped because its repo isn't added to the loop, a fix failed or was blocked, a quarantine ref couldn't be deleted after a push, a repo's default branch can't be told, `published.json` holds entries, or the marketplace checkout can't take a pin. |
 | 2 | `git` is missing, the test sandbox can't run the tests, or ship was run inside an agent session. Wrong arguments to `improve` also exit 2. |
 | 3 | A review, a fix run or another ship is running. Try again later. |
 
@@ -1172,7 +1176,7 @@ At the start of a session, the hook prints one line when something needs you. Th
 Improvement loop: 1 fix ready to ship, 2 findings - run `improve` to see them; 1 loop run(s) failed — see /home/you/.local/state/improvement-loop/logs; 1 repo(s) skipped — see /home/you/.local/state/improvement-loop/logs/worker.log; can't read every configured repo - run `improve`
 ```
 
-It counts the listed fixes that wait (as `<n> fixes ready to ship`, and `<n> pull requests open` for those with an open pull request) and findings, and adds `<n> findings expired` when [cleanup](#what-the-loop-deletes) deleted open findings within the window, then reports failed runs (from the last 24 hours), repos the last review skipped and repos it couldn't read. It adds `<n> sessions wait for a review - run improve` and `<n> sessions couldn't be read` from the last automatic run. After an upgrade from 0.4.1, while the loop has no `claude_dir` and the timer isn't on, it adds `automatic reviews need the timer - run improve timer on, or, to keep reviewing by hand, ask Claude in a new session to set up the improvement loop again` (on macOS, `automatic reviews aren't available on macOS yet - to keep reviewing by hand, ask Claude in a new session to set up the improvement loop again`). While you've paused, it adds `automatic reviews are paused - run improve resume to start them`. When the session's own Claude directory isn't the one the installer recorded, it adds `the loop reads sessions from another Claude Code directory than this one - to have this one's reviewed, ask Claude in a new session that uses this CLAUDE_CONFIG_DIR to set up the improvement loop again`, with or without `status.json`. It says nothing when there's nothing to report, and it doesn't count a fix that needs nothing from you.
+It counts the listed fixes that wait (as `<n> fixes ready to ship`, `<n> fixes wait for a repo to be added` for those whose [repo isn't added to the loop](#repos-not-added-to-the-loop), and `<n> pull requests open` for those with an open pull request) and findings, and adds `<n> findings expired` when [cleanup](#what-the-loop-deletes) deleted open findings within the window, then reports failed runs (from the last 24 hours), repos the last review skipped and repos it couldn't read. It adds `<n> sessions wait for a review - run improve` and `<n> sessions couldn't be read` from the last automatic run. After an upgrade from 0.4.1, while the loop has no `claude_dir` and the timer isn't on, it adds `automatic reviews need the timer - run improve timer on, or, to keep reviewing by hand, ask Claude in a new session to set up the improvement loop again` (on macOS, `automatic reviews aren't available on macOS yet - to keep reviewing by hand, ask Claude in a new session to set up the improvement loop again`). While you've paused, it adds `automatic reviews are paused - run improve resume to start them`. When the session's own Claude directory isn't the one the installer recorded, it adds `the loop reads sessions from another Claude Code directory than this one - to have this one's reviewed, ask Claude in a new session that uses this CLAUDE_CONFIG_DIR to set up the improvement loop again`, with or without `status.json`. It says nothing when there's nothing to report, and it doesn't count a fix that needs nothing from you.
 
 The hook doesn't run git or read a transcript. It reads `status.json`, which every `improve` command and every review updates, so its counts are as of the last update. When `config.toml` exists but `status.json` doesn't, for example just after an upgrade, the hook prints `run improve to see the loop's items`. Running `improve` once writes the file. If the `python3` that runs the hook is older than 3.11, the hook can't load the loop and warns you. Besides `plugin_root`, and replacing a leftover `queue` directory with an empty file, the hook writes one more file: the `improve` command. Installs made with 0.16.4 or earlier have a launcher that runs a `cat` found on your `PATH`, and those made with 0.17.3 or earlier one that leaves `PYTHONPATH` as it is. The current launcher, the hook's command and the setup skill's commands drop every `PYTHONPATH` entry that isn't an absolute path before Python starts, and `improve.py` and `install.py` drop them when started directly. On a start of `python3` that doesn't go through the launcher, the hook command or the setup skill's commands, Python's own startup modules are imported before the loop can clean anything. When `plugin_root` names the hook's own folder, the hook replaces that launcher, silently, with the current one, which also starts no program by name before Python. It does so only when `~/.local/bin/improve` is a regular file, not a link, that still holds exactly the earlier text; it keeps the file's mode, creates nothing and leaves any file you edited alone. Until the first session of an updated plugin starts, or where the file was edited, the earlier launcher stays; running the installer again replaces it.
 
@@ -1189,6 +1193,7 @@ A row above the prompt gives the counts the `SessionStart` hook prints, and a [L
 - the counts, and one line for each item: number, label, state, repo and date
 - a link on an item that has a pull request on github.com
 - `improve show <id>` on a fix that is ready to ship, to run in your own terminal
+- `repo not added to the loop; run improve repos add <path>` instead, on an item whose [repo isn't added to the loop](#repos-not-added-to-the-loop)
 - after [an upgrade](#the-plugin-upgrade) made since the session started, `<plugin> <version> is installed (<n> improvements). Restart this session to use it.`
 - Pause, or Resume while the loop is paused
 
@@ -1312,7 +1317,7 @@ A review ends with one of four verdicts, recorded in `notes.jsonl`:
 | `changed` | A fix run's verdict: a fix is ready on a branch. A fix run's note is never added to `notes.jsonl`. A review isn't asked for this verdict, but a note that has it, such as one from an earlier version, is kept, and its findings are recorded without a fix. | The fix run's result line, then a fix in `improve` and the `SessionStart` message. |
 | `failed` | The review couldn't run, didn't produce a valid note (`no valid note`) or hit an error while it ran (`couldn't run the review: <error>`). A review that was stopped or killed writes no note, but counts as one of the session's two tries. | The failed-run count in `improve` and the `SessionStart` message. |
 
-A finding has nothing to ship, so `improve show` is how you read it, `improve fix` how you ask for a fix, `improve dismiss` how you drop it and `improve clear` how you delete it. A review can add a finding to an item you already have, if it's the same problem; it counts the repeat on the item, also when you dismissed it, and it may replace the item's diagnosis (see [the brief](#the-brief)). It prepares no fix for any of them. `improve fix` refuses a finding whose source file is outside your configured repos. A fix run ends `not prepared` when the cause isn't one its repo's kind allows, the problem is gone from the current code, the fix needs a change to a CI or git configuration file, the skill-authoring guide wasn't available, or the reviewer subagent didn't pass the change. A finding whose repo isn't configured lists with `-` as its repo and can never have a fix.
+A finding has nothing to ship, so `improve show` is how you read it, `improve fix` how you ask for a fix, `improve dismiss` how you drop it and `improve clear` how you delete it. A review can add a finding to an item you already have, if it's the same problem; it counts the repeat on the item, also when you dismissed it, and it may replace the item's diagnosis (see [the brief](#the-brief)). It prepares no fix for any of them. `improve fix` refuses a finding whose source file is outside your configured repos. A fix run ends `not prepared` when the cause isn't one its repo's kind allows, the problem is gone from the current code, the fix needs a change to a CI or git configuration file, the skill-authoring guide wasn't available, or the reviewer subagent didn't pass the change. A finding with no recorded repo lists with `-` as its repo and can never have a fix.
 
 `notes.jsonl` holds the reviews of the last 90 days, `clean` and `failed` ones too, and each session's latest ones that later reviews read, however old (see [What the loop deletes](#what-the-loop-deletes)). A review can name up to five findings, one for each distinct problem, and each becomes an item or joins an item that is the same problem, one you dismissed included. A session makes at most five new items in all, over its reviews: a further finding stays in the note, `logs/worker.log` counts it, and a repeat of an existing item still joins that item. A note from 0.2.81 or from before the findings has none, and is read as one finding built from its own `cause`, `source`, `target` and `branch`. Read it with `jq`:
 

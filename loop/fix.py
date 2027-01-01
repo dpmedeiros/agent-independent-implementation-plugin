@@ -64,7 +64,8 @@ def refusal_of(item: dict, repos: list[loop_config.Repo], instructed: bool) -> s
     if not ready and (item.get("change") or item.get("state") != "open"):
         return f"#{number} already has a fix; run improve show {number}"
     if item.get("repo") not in {repo.key for repo in repos}:
-        return f"#{number} isn't in a repo you added"
+        add = f"; run {loop_state.ADD_REPO}" if item.get("repo") else ""
+        return f"#{number} isn't in a repo you added{add}"
     if not listing.plans_change(listing.brief_of(item)):
         return f"#{number} has no planned change in your repos; only the changes it strongly suggests can fix it"
     return None

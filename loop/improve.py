@@ -1292,6 +1292,20 @@ def report_repo_problem(repo: Path, problem: str) -> None:
     print(loop_state.sanitize(f"{repo.name}: {problem}"), flush=True)
 
 
+def report_unconfigured(document: dict, keys: set[str]) -> bool:
+    """Name, repo by repo, what ship would settle or ship but skips because the repo isn't configured: a fix that
+    waits, and an unsettled item, unless dismissed. Return whether there was any."""
+    skipped = {}
+    for item in loop_state.all_items(document):
+        waits = loop_state.label(item) == "fix" and item.get("state") == "waiting"
+        if not loop_state.repo_configured(item, keys) and item.get("state") != "dismissed" and (
+                waits or loop_state.unsettled(item)):
+            skipped.setdefault(loop_state.safe_name(item["repo"]) or "-", []).append(f"#{item['id']}")
+    for key, numbers in skipped.items():
+        print(f"skipped {', '.join(numbers)}: repo {key} is not added to the loop; run {loop_state.ADD_REPO}", flush=True)
+    return bool(skipped)
+
+
 def ship_all(config: dict) -> int:
     """With reviews locked out: settle every unsettled item and ship every ready fix, and check the marketplace first
     when an item may be pinned. Unsettled items go first, so an earlier merge is bumped before a newer one. A repo whose
@@ -1306,6 +1320,7 @@ def ship_all(config: dict) -> int:
             report_repo_problem(repo, problem)
     repos = [repo for repo in loop_config.repos(loop_config.with_defaults(config)) if not problems.get(repo.path)]
     document = loop_state.read_document(state) or {"items": {}}
+    skipped = report_unconfigured(document, loop_state.configured_keys(config))
     unsettled = [(repo.path, item) for repo in repos for item in loop_state.all_items(document)
                  if item.get("repo") == repo.key and loop_state.unsettled(item)]
     ready = []
@@ -1329,13 +1344,13 @@ def ship_all(config: dict) -> int:
     attempts = [(functools.partial(settle_unsettled, item["pr"]["url"]), repo, item["change"]["branch"])
                 for repo, item in unsettled]
     attempts += [(ship_ready, repo, branch) for repo, branch in ready]
-    if not attempts and not any(problems.values()):
+    if not attempts and not skipped and not any(problems.values()):
         print("no improvements ready")
     delivered = []
     results = [attempt(ship_one, repo, branch, marketplace, delivered) for ship_one, repo, branch in attempts]
     if delivered:
         upgrade.upgrade_all(delivered, marketplace, common.configured_repos(config))
-    return 0 if all(results) and not any(problems.values()) else 1
+    return 0 if all(results) and not skipped and not any(problems.values()) else 1
 
 
 def missing_for_ship() -> int | None:

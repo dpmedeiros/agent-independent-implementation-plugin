@@ -465,7 +465,7 @@ class FolderSessionTests(sessions_tests.SessionsTestCase):
                 # Then
                 self.assertVerdicts(listing, {"tools": (only, sessions_tests.NOT_CONFIGURED)})
                 note = (f"note: the configured repo tools can't be read: {reason}, so a repo of this session that isn't "
-                        "known to be configured may be it")
+                        "known to be added to the loop may be it")
                 self.assertIn(note, self.details(listing, only))
 
     def test_given_a_listed_checkout_with_an_empty_git_directory_when_listed_then_the_note_names_the_branch(self):
@@ -481,7 +481,7 @@ class FolderSessionTests(sessions_tests.SessionsTestCase):
 
         self.assertVerdicts(listing, {"elsewhere": (session, sessions_tests.NOT_CONFIGURED)})
         self.assertIn(f"note: the configured repo tools can't be read: {NO_DEFAULT}, so a repo of this session that "
-                      "isn't known to be configured may be it", self.details(listing, session))
+                      "isn't known to be added to the loop may be it", self.details(listing, session))
 
     def test_given_a_listed_plugin_without_an_origin_when_listed_then_it_makes_no_other_session_worth_a_review(self):
         plugin = self.new_repo("tools", {"plugin.json": "{}\n"})
