@@ -2,9 +2,11 @@
 
 **Status.** Proposed on 2026-12-31 from the [main design's Release
 5](improvement-loop-redesign.md#release-5-approvals-and-automatic-shipping), what Release 4.3 moved here and the code at
-`02a248a`; revised after review rounds 1 (ten blockers), 2 (six) and 3 (four) and the maintainer's decisions of
-2026-12-31 (O61 to O69, O73, O74, O95, O96). Round 3 read O95's "as today" as today's ship does it: `forbidden` merges
-only a pull request that the same ship has just opened. Not built. It replaces that section's files, acceptance and
+`02a248a`; revised after review rounds 1 (ten blockers), 2 (six), 3 (four) and 4 (one) and the maintainer's decisions
+of 2026-12-31 (O61 to O69, O73, O74, O95, O96). Round 3 read O95's "as today" as today's ship does it: `forbidden`
+merges only a pull request that the same ship has just opened. Round 4 removed the merge without `--match-head-commit`:
+no ship merges before `gh auth token --hostname github.com` passed, and every `gh` with that command has the flag
+(Verify first). Not built. It replaces that section's files, acceptance and
 "Verify first". Parts A to D are Release 5, each a pull request with a version the build asks for; [Part
 E](#part-e-merge-built-after-release-8) comes after Release 8. Unlinked section numbers are the main design's; K, H and
 C numbers [Release 4's](improvement-loop-release-4.md), U numbers [4.5's](improvement-loop-release-4-5.md). Sources:
@@ -100,33 +102,38 @@ has a safe outcome named in one line, and what works today without it goes on wo
   the loop; else `green`, or `none` without entries. While `not-started` or `UNKNOWN`, it reads again every 10 s for up
   to `wait` s. `opened_at` is the item's `pr.opened_at`, or now without one; `state.pull_request_record` dates a new URL
   afresh, as today it keeps the time of the item's earlier pull request. The user's ship passes 60 and 60, and merges on
-  `green` or `none` with `gh pr merge <url> --squash --match-head-commit <sha>`, never `--admin`. An older `gh` that
-  answers `unknown flag: --match-head-commit` is asked again without it, as today, only after ship has read
-  `pull_requests(repo, branch)` and found `<url>` there with `headRefOid` `sha`: another head, a missing one or no
-  `<url>` is `moved`, and a failed read ends as a failed `gh pr list` does today. Right before each `gh pr merge` call,
-  after the verdict and any such read, the user's ship asks `shiplog.is_dismissed`, a read of the local state. A
-  dismissed item's pull request stays open, exit 0: `dismissed while it shipped; the pull request stays open: <url>`
-  when this ship opened it, as today, else `dismissed; the pull request stays open: <url>`.
+  `green` or `none` with one call, `gh pr merge <url> --squash --match-head-commit <sha>`, never `--admin`. Every merge
+  runs after `signed_in_to_github` passed in the same ship (below), so its `gh` has the flag (Verify first); a `gh`
+  that refuses it anyway fails the merge, which ends as a failed merge does. Right before the `gh pr merge` call, after
+  the verdict and any Actions read, the user's ship asks `shiplog.is_dismissed`, a read of the local state. A dismissed
+  item's pull request stays open, exit 0: `dismissed while it shipped; the pull request stays open: <url>` when this
+  ship opened it, as today, else `dismissed; the pull request stays open: <url>`.
 
   **`forbidden`** (O95) merges only a pull request that this ship opened with its own `gh pr create`: at once, as today,
-  with no wait, no Actions read, and the same command and fallback but no head read before an older `gh`'s second call,
-  since today reads nothing between `gh pr create` and the merge. Its merged line adds `; GitHub didn't let gh's login
-  read the checks, so ship merged without them`. A pull request that was already open, in plain ship and in `ship <id>`,
-  merges nothing, as today: it and its entry stay, the item `pull-request-open`, and ship prints `awaiting manual merge:
-  <url>; reason: GitHub didn't let gh's login read its checks`, exit 0.
+  with no wait, no Actions read and no head read, since today reads nothing between `gh pr create` and the merge, and
+  with the same command, whose `--match-head-commit` asks GitHub to refuse another head. Its merged line adds `; GitHub
+  didn't let gh's login read the checks, so ship merged without them`. A pull request that was already open, in plain
+  ship and in `ship <id>`, merges nothing, as today: it and its entry stay, the item `pull-request-open`, and ship
+  prints `awaiting manual merge: <url>; reason: GitHub didn't let gh's login read its checks`, exit 0.
 
   The other verdicts leave the pull request and entry, which is no failure (exit 0), and the item waits: `moved` and
-  `blocked` with `github-blocked` (`its head on GitHub isn't <sha12>`, `GitHub reports the pull request as <state in
-  lower case>`, or `GitHub gives no merge state the loop knows`), `failed` with `checks-failed` (`<name> failed`), the
-  others with `waiting-for-checks` (`<name> is still running`, `no check has appeared on GitHub yet`). Ship prints
-  `awaiting checks: <url>; <detail>; run improve ship <id> once they pass`, or `awaiting manual merge: <url>; reason:
-  <detail>`. Any other read that fails, such as a network error or GitHub failing, or that isn't JSON, merges nothing
-  and prints `failed: GitHub's checks can't be read: <gh's message>; merge <url> on GitHub, or run improve ship again`.
-  A failed merge prints as now (`; branch kept`).
+  `blocked` with `github-blocked` (`its head on GitHub isn't <sha12>` only for `moved`, whose read gave that head;
+  `GitHub reports the pull request as <state in lower case>`, or `GitHub gives no merge state the loop knows`), `failed`
+  with `checks-failed` (`<name> failed`), the others with `waiting-for-checks` (`<name> is still running`, `no check has
+  appeared on GitHub yet`). Ship prints `awaiting checks: <url>; <detail>; run improve ship <id> once they pass`, or
+  `awaiting manual merge: <url>; reason: <detail>`. Any other read that fails, such as a network error or GitHub
+  failing, or that isn't JSON, merges nothing and prints `failed: GitHub's checks can't be read: <gh's message>; merge
+  <url> on GitHub, or run improve ship again`. A failed merge prints as now (`; branch kept`), also one GitHub refuses
+  because the head moved after the verdict's last read; the next ship's verdict is then `moved`.
 
-  **Without `gh`**, or without its login, ship never gets here, as today: `takes_github_path` is false, so it pushes,
-  prints `pushed to origin; no gh login, so open the pull request there` and merges nothing, and a pull request that an
-  earlier ship opened with `gh` ends `gh isn't signed in; run gh auth login, then improve ship`, its entry unchanged.
+  **Without `gh`**, or without its login, ship never gets here, as today. `gh pr merge` runs only in
+  `merge_pull_request`, from `merge_and_finish`, which `ship_ready` reaches after `takes_github_path`, and
+  `ship_published_without_pr` only from `ship_published`, after its own `signed_in_to_github`: so only after `gh auth
+  token --hostname github.com` exited 0 in that ship (`loop/improve.py` at `02a248a`). `ship <id>` and N7 keep those
+  paths, and N12's login skip is that check, so Part E's merge follows it too. Without a login `takes_github_path` is
+  false, so ship pushes, prints `pushed to origin; no gh login, so open the pull request there` and merges nothing, and
+  a pull request that an earlier ship opened with `gh` ends `gh isn't signed in; run gh auth login, then improve ship`,
+  its entry unchanged.
 
   **GitHub Actions** (O69). When the user's ship finds no entry from 60 s to an hour after `opened_at`,
   `improve.actions_state(repo)` asks `gh api --hostname github.com repos/<owner>/<name>/actions/permissions` once and,
@@ -196,12 +203,12 @@ has a safe outcome named in one line, and what works today without it goes on wo
   paused, with the timer off or at the day's start limit (R3-3), or when a tool, a sandbox or disk space that a review
   or ship's tests need is missing (`runner.tools_problem`, `runner.disk_problem`, `common.sandbox_works`), whose text
   goes to `last_run.ship`. A `pr` repo, in `repos` order, is skipped with a `last_run.ship` line when held, off
-  github.com, or without a login (`gh isn't installed or signed in where the timer runs`). It takes at most one
-  **candidate** per run, lowest id first: `waiting` with `ready-to-ship` or `outside-allowlist`, `made` equal to `head`
-  and the quarantine tip, a current check not `protected-path`, a ready branch, no `change.tried` for this head. Under
-  the state lock it sets `change.tried = {"head", "at", "outcome": null}` before anything runs, so a failed fix or
-  killed run is never tried alone again (blocker 10); N13's refusals 1 to 3 clear it, as does check 5's at the gate or
-  the push when `origin/<default>` moved.
+  github.com, or without a login by `signed_in_to_github` (`gh isn't installed or signed in where the timer runs`). It
+  takes at most one **candidate** per run, lowest id first: `waiting` with `ready-to-ship` or `outside-allowlist`,
+  `made` equal to `head` and the quarantine tip, a current check not `protected-path`, a ready branch, no `change.tried`
+  for this head. Under the state lock it sets `change.tried = {"head", "at", "outcome": null}` before anything runs, so
+  a failed fix or killed run is never tried alone again (blocker 10); N13's refusals 1 to 3 clear it, as does check 5's
+  at the gate or the push when `origin/<default>` moved.
 - **N13. Authorization before every outward act** (blockers 1, 2). `improve.authorized(state, act, item, sha)` is called
   just before the gate and each push, `gh pr create`, merge and remote deletion the loop makes alone, and raises
   `Refused` with the first failure's text, which `attempt` prints as it does `Dismissed`. It reads the commit first
@@ -219,9 +226,11 @@ has a safe outcome named in one line, and what works today without it goes on wo
   scans of `require_pushable` and `push_reason` (N15) on `base..sha`, and for a push or pull request with `change.gate`
   `pass` for `sha`. Texts: `the loop is paused`, `the timer is off`, `<name> is no longer in your repos`, `<name> is set
   to <mode>`, N9's, `#<id> changed or was dismissed since this run chose it`, `the separate review didn't pass <sha12>`,
-  `origin/<default> moved after ship rebased #<id>; a later run may try it again` when `sha` isn't on top of it;
-  `push_reason` gives `protected-path`, the scans their blocks. The user's ship calls it with `by="you"`, which makes
-  check (3) only, before each act and pin.
+  when `sha` isn't on top of it, `origin/<default> moved after ship rebased #<id>; a later run may try it again` at the
+  gate or the push, whose check 5 clears `tried` (N12), and at `gh pr create`, where `tried` stays and the pushed entry
+  waits for the user's ship (N7), `origin/<default> moved after the loop pushed #<id>; run improve ship to open its pull
+  request`; `push_reason` gives `protected-path`, the scans their blocks. The user's ship calls it with `by="you"`,
+  which makes check (3) only, before each act and pin.
 - **N14. An unattended ship** of the candidate, each stop recorded in `change.tried.outcome` and `last_run.ship`:
   `prepare_commit(..., expected=made)` as today, with `origin` and the user's git setup (O68) and
   `GIT_TERMINAL_PROMPT=0`; N13, then the gate (N16) on the prepared sha, where `changes-required` leaves
@@ -277,11 +286,15 @@ The build may only rewrap these texts.
   ask for in the repo without you, and the times when it starts no push or merge there. pr asks first.`; options:
   `--hold <window>  With repos set: start no push or merge in the repo during this window, such as "Mon-Fri 09:00-18:00
   Europe/Berlin". Repeat it for more windows.` and `--no-hold  With repos set: remove the repo's hold windows.`
-- **`ship <id>`'s question.** GitHub path: `Ship #<id> at <sha12>? Ship tests it in a sandbox, pushes it, opens its pull
-  request and merges it if its checks have passed, and may also merge it when no check appears. A pull request it opens
-  now merges at once if GitHub doesn't let gh's login read its checks. [y/N] `. `github_only`: `#<id> changes the
-  improvement loop's own files, which merge only on GitHub. Ship #<id> at <sha12>? Ship tests it in a sandbox, pushes it
-  and opens its pull request. [y/N] `. Push path: `Ship #<id> at <sha12>? Ship tests it in a sandbox and pushes it to
+- **`ship <id>`'s question.** GitHub path: `Ship #<id> at <sha12>? Ship tests it in a sandbox, pushes it unless origin
+  has it, opens its pull request and merges it if its checks have passed, and may also merge it when no check appears.
+  A pull request it opens now merges at once if GitHub doesn't let gh's login read its checks. [y/N] `. `github_only`:
+  `#<id> changes the improvement loop's own files, which merge only on GitHub. Ship #<id> at <sha12>? Ship tests it in
+  a sandbox, pushes it unless origin has it, and opens its pull request. [y/N] `. An item whose `pr` record is `OPEN`
+  gets instead `Ship #<id> at <sha12>? Its pull request is <url>. If it is still open, ship merges it if its checks
+  have passed, and may also merge it when no check appears. [y/N] `, or, `github_only`, `#<id> changes the improvement
+  loop's own files, which merge only on GitHub. Ship #<id> at <sha12>? Its pull request is <url>; ship leaves it for
+  you to merge there. [y/N] `. Push path: `Ship #<id> at <sha12>? Ship tests it in a sandbox and pushes it to
   origin. [y/N] `
 - **Consent of `repos set --ship pr`**: `The loop will push the fixes you ask for with improve fix in <name> to GitHub
   without you, using your git setup and gh login, after a separate review by Claude that uses your tokens. It opens a
@@ -434,7 +447,8 @@ without N6.
   on` and `loop/install.py` print through `timer.consent_text`), `claude/skills/improvement-loop-setup/SKILL.md` (what
   `pr` means, the command, the timer's text in step 2), that text's copies in `docs/improvement-loop.md`, and the tests
   that pin it: `tests/test_loop_timer_acceptance.py`, `tests/test_loop_claude_directory_acceptance.py`,
-  `tests/test_loop_acceptance.py`.
+  `tests/test_loop_acceptance.py`; `evals/given-pasted-discovery-output-*/case.yaml`, whose expected outcome and grader
+  4 (lines 52 and 99) say nothing is pushed until the user runs `improve ship`.
 - **Every part.** `docs/improvement-loop.md`, `README.md`, both manifests, the roadmap (its row; O66's item under
   "After Release 8"; follow-up 1 accepted, O68), the tests.
 
@@ -447,11 +461,10 @@ exact sha, counted only from a clean exit (N16); holds (N9); a fixed pull reques
 close or command on GitHub. Accepted: test code and its imports run in CI after the gate (12); an act whose checks had
 passed when the user stops the loop still finishes (N13); a diff can steer the gate; the user's git configuration runs
 as configured (O68); pushes use the user's credentials unattended, and one needing an SSH agent or a prompt fails (G9);
-a pseudo-terminal can answer `ship <id>`, as every confirmation (12); a gate run per `pr` fix, bounded by the day's
-limit; where GitHub doesn't let gh's login read the checks, the user's ship merges a pull request it has just opened
-without them, as today, also a fix they merge with `ship <id>`, so a failing check can go unnoticed (O95); an older `gh`
-merges without `--match-head-commit`, right after a head read, or with none for a pull request it has just opened and
-whose checks it can't read, as today.
+a pseudo-terminal can answer `ship <id>`, as every confirmation (12); a `pr` fix gets one gate run, and one more each
+time `origin/<default>` moves between its gate and its push (N12, R5-D9), all within the day's start limit; where
+GitHub doesn't let gh's login read the checks, the user's ship merges a pull request it has just opened without them,
+as today, also a fix they merge with `ship <id>`, so a failing check can go unnoticed (O95).
 
 ## Acceptance
 
@@ -465,16 +478,15 @@ Offline with git, fake `gh` and `claude` on `PATH`, unless marked. A "Blocker n"
 | R5-B1 | `ship 7` without a terminal and in an agent session exits 2 and calls no `gh`; each N4 refusal prints its text, exit 2, before the question. A change whose diff can't be read (a missing object, git exiting 1, output past the limits): `#7: the change can't be read: <why>`, exit 2, no question, no push, no merge | N4 |
 | R5-B2 | A `scripts/x.sh` fix: `ship 7` prints diff and question; `n`: nothing, exit 1; `y` with all checks `SUCCESS`: push, pull request, `gh pr merge <url> --squash --match-head-commit <pushed>`; `done`, `shipped` | N4 to N6 |
 | R5-B3 | The quarantine ref moves after the question: N4's line, exit 1, no push. A `github_only` fix: its question, a pull request, no merge; the same when the stored check says `false` but the commit being shipped changes a loop file, or can't be read | N4, N5 |
-| R5-B4 | An open pull request from an earlier ship, checks green: `ship 7` merges at `pushed_sha`; `imported_sha` other than the head: N5's refusal, exit 1 | N5, N6 |
+| R5-B4 | An open pull request from an earlier ship, checks green: `ship 7` asks the open pull request's question, with no `tests it` or `pushes it`, and merges at `pushed_sha`; `imported_sha` other than the head: N5's refusal, exit 1 | N5, N6 |
 | R5-B5 | O63, for plain ship and `ship 7`: a `CheckRun` `FAILURE`, `CANCELLED`, `TIMED_OUT` or `ACTION_REQUIRED`, a `StatusContext` `ERROR`: no merge call, `checks-failed`, the line names it, pull request open; `IN_PROGRESS`, `QUEUED`, `PENDING`, an unknown `__typename`: `waiting-for-checks` with the name, exit 0. Then all green at that sha: `ship 7` merges. `UNSTABLE` with a failed check doesn't merge | N6 |
 | R5-B6 | Clock faked, no workflow listed: an empty or null rollup for 50 s, then `SUCCESS`: merges, no `gh api` call; empty for 60 s: merges with `; the repo has no active GitHub Actions workflows`; the same for an item whose earlier pull request opened a day ago: no merge before 60 s; `BLOCKED`, `BEHIND`, `DIRTY`, `DRAFT`, `UNKNOWN` past a minute, `NEW_STATE`, null, a missing field, a moved head: `github-blocked`, also with every check green. `CLEAN`, `HAS_HOOKS`, `UNSTABLE` with them green merge. No call has `--admin` | N6 |
-| R5-B6a | O69, a rollup empty for 60 s. `enabled` `false`: merges with `; GitHub Actions is turned off for this repo` and doesn't read the list, which names an `active` workflow; no merge at 59 s. `enabled` `true`, `"false"`, `null` or missing, and that read exiting 1 (a 403), hanging or printing `[]`: the list decides, and nothing of the failure is printed. The list: one `active` workflow among disabled ones; a read that exits 1, hangs or prints `[]`; 100 disabled ones with `total_count` 101: no merge, `waiting-for-checks`, that row's detail, exit 0; the next ship merges at 61 minutes, not at 59, with `; no check appeared on GitHub`. Only `disabled_manually` ones: merges at 60 s | N6 |
-| R5-B6b | `gh` missing from `PATH`, and `gh` without a login: plain ship and `ship 7` (its push path question) push, print today's `pushed to origin; no gh login, so open the pull request there` with N2's count, exit 0; an entry whose pull request `gh` opened earlier: `gh isn't signed in; run gh auth login, then improve ship`, exit 1, entry and item unchanged. `gh` removed during the 60 s wait: no merge, no traceback, exit 1. `gh pr view` exiting 1 with `error connecting to api.github.com`, `HTTP 502` or `GraphQL: Something went wrong`, or printing `x`: N6's `can't be read` line, no merge, pull request open. A `gh` that refuses `--match-head-commit`: a `gh pr list` that gives the pushed head, then a second merge call without it, merged | N6 |
-| R5-B6c | O95, `gh pr view` exiting 1 with `GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup)`, and with `GraphQL: Resource not accessible by integration`. With all else allowing a merge, a pull request this ship opens, for a ready fix, for an entry pushed without one, and `ship 7`'s for a `scripts/x.sh` fix: each calls `gh pr merge <url> --squash --match-head-commit <pushed>` right after the refused read, with no wait on the faked clock and no `gh api` call; the merged line ends with N6's sentence, then N2's count, exit 0. A `gh` that refuses the flag merges on its second call, with no `gh pr list` before it. One already open when plain ship or `ship 7` starts: no `gh pr merge` call, pull request open, item `pull-request-open`, `awaiting manual merge: <url>; reason: GitHub didn't let gh's login read its checks`, exit 0. The loop's own merge: R5-E2 | N6, N7 |
+| R5-B6a | O69, a rollup empty for 60 s. `enabled` `false`: merges with `; GitHub Actions is turned off for this repo` and doesn't read the list, which names an `active` workflow; no merge at 59 s. `enabled` `true`, `"false"`, `null` or missing, and that read exiting 1 (a 403), hanging or printing `[]`: the list decides, and nothing of the failure is printed. The list: one `active` workflow among disabled ones; a read that exits 1, hangs or prints `[]`; 100 disabled ones with `total_count` 101: no merge, `waiting-for-checks`, that row's detail, exit 0; the next ship merges at 61 minutes, not at 59, with `; no check appeared on GitHub`. Only `disabled_manually` ones: merges at 60 s. `enabled` `false`, where the fake `actions/permissions` read first moves the pull request's head, and the fake `gh pr merge` refuses a `--match-head-commit` other than its head but merges a call without the flag: one merge call, with `--match-head-commit <pushed>`, refused; `; branch kept`, exit 1, pull request and entry kept; the next ship: `awaiting manual merge: <url>; reason: its head on GitHub isn't <sha12>`, `github-blocked`, no merge call, exit 0 | N6 |
+| R5-B6b | `gh` missing from `PATH`, and `gh` without a login: plain ship and `ship 7` (its push path question) push, print today's `pushed to origin; no gh login, so open the pull request there` with N2's count, exit 0; an entry whose pull request `gh` opened earlier: `gh isn't signed in; run gh auth login, then improve ship`, exit 1, entry and item unchanged. `gh` removed during the 60 s wait: no merge, no traceback, exit 1. `gh pr view` exiting 1 with `error connecting to api.github.com`, `HTTP 502` or `GraphQL: Something went wrong`, or printing `x`: N6's `can't be read` line, no merge, pull request open. A `gh pr merge` that exits 1 with `unknown flag: --match-head-commit`: one merge call, `; branch kept`, exit 1, pull request and entry kept | N6 |
+| R5-B6c | O95, `gh pr view` exiting 1 with `GraphQL: Resource not accessible by personal access token (repository.pullRequest.statusCheckRollup)`, and with `GraphQL: Resource not accessible by integration`. With all else allowing a merge, a pull request this ship opens, for a ready fix, for an entry pushed without one, and `ship 7`'s for a `scripts/x.sh` fix: each calls `gh pr merge <url> --squash --match-head-commit <pushed>` right after the refused read, with no wait on the faked clock and no `gh api` call; the merged line ends with N6's sentence, then N2's count, exit 0. One already open when plain ship or `ship 7` starts: no `gh pr merge` call, pull request open, item `pull-request-open`, `awaiting manual merge: <url>; reason: GitHub didn't let gh's login read its checks`, exit 0. The loop's own merge: R5-E2 | N6, N7 |
 | R5-B7 | O74, plain ship: its own open entry left `waiting-for-checks`, now green: merges; an `unattended` entry: N7's line, no merge; a ready fix whose gate asked for changes: N7's skip, no push. An open entry, all green, whose `pushed_sha` changes `scripts/x.sh`, is missing from the repo, isn't recorded, or whose read fails: no merge, whatever the pull request's head is | N7 |
 | R5-B8 | Dismissed before a later green ship: plain ship leaves #7's new pull request `waiting-for-checks` with `ci` `IN_PROGRESS`, exit 0; `improve dismiss 7`; `ci` turns `SUCCESS` and the state `CLEAN`; the next `improve ship` reads the checks, calls no `gh pr merge`, prints `dismissed; the pull request stays open: <url>`, keeps the entry and exits 0; `ship 7` refuses with `#7 is dismissed`, exit 2 | N4, N6, N7 |
-| R5-B9 | Dismissed during the wait: plain ship opens #7's pull request with an empty rollup; the fake `gh pr view` runs `improve dismiss 7` on its second read and gives `ci` `SUCCESS` from its third: no `gh pr merge` call, `dismissed while it shipped; the pull request stays open: <url>`, exit 0. No merge call either when the dismissal comes from the fake `actions/permissions` read, which answers `enabled` `false`; from a wait in `ship 7` after `y`; from the refused `gh pr view` of R5-B6c's login; and, for a `gh` that refuses `--match-head-commit`, from the `gh pr list` read between its two merge calls, which leaves out the second | N6 |
-| R5-B10 | A `gh` that refuses `--match-head-commit`, a rollup empty for 60 s; the fake `actions/permissions` read moves the pull request's head to another commit, then answers `enabled` `false`; the first merge call is refused; `gh pr list` gives the other head: no second merge call, `awaiting manual merge: <url>; reason: its head on GitHub isn't <sha12>`, `github-blocked`, exit 0. The same when `gh pr list` gives no `headRefOid` or no pull request at `<url>`; one that exits 1: its failure, no merge, exit 1 | N6 |
+| R5-B9 | Dismissed during the wait: plain ship opens #7's pull request with an empty rollup; the fake `gh pr view` runs `improve dismiss 7` on its second read and gives `ci` `SUCCESS` from its third: no `gh pr merge` call, `dismissed while it shipped; the pull request stays open: <url>`, exit 0. No merge call either when the dismissal comes from the fake `actions/permissions` read, which answers `enabled` `false`; from a wait in `ship 7` after `y`; and from the refused `gh pr view` of R5-B6c's login | N6 |
 | R5-B11 | O95, a merge GitHub refuses: plain ship opens #7's pull request, `gh pr view` is refused as in R5-B6c, and `gh pr merge` exits 1 with `GraphQL: Base branch policy prohibits the merge`: `; branch kept`, exit 1, as today. The next `improve ship`, a third, and `ship 7` each call `gh pr view` once and no `gh pr merge`, and print `awaiting manual merge: <url>; reason: GitHub didn't let gh's login read its checks` with N2's count, exit 0 | N6, N7 |
 | R5-C1 | `repos set` writes and replaces `hold`, `--no-hold` empties it, `improve repos` shows both; `18:00-09:00`, `Funday`, `25:00`, a missing or unknown zone, `--hold` with `--no-hold`, `--ship merge`: exit 2, nothing written; an agent session, and no terminal, for each option: exit 2 | N8 |
 | R5-C2 | `held_until`: start held, end not; `Fri-Mon` wraps; local hours kept across a daylight saving change; an unloadable stored zone holds with no end. Without time zone data (`PYTHONTZPATH` empty, no `tzdata`): `UTC` works, `Europe/Berlin` prints N8's line that names the missing data | N8 |
@@ -487,7 +499,7 @@ Offline with git, fake `gh` and `claude` on `PATH`, unless marked. A "Blocker n"
 | R5-D6 | Fake gate: `pass`: push, pull request, `unattended` entry, also for a plugin repo's `docs/` fix whose `version` ship raised; `changes-required`: `gate-changes-requested`, `show` prints findings without control characters, no gate again for that head; no file, bad JSON, 65 KiB, timeout, and (blocker 7) `pass` written then exit 1: N16's text in `tried`, `ready-to-ship` and no `change.gate`, no push, and the user's `improve ship` ships it; a 2 MiB diff: the same without a run | N14, N16 |
 | R5-D7 | The gate's `input.json` has no checkout, transcript path, session id, notes or issues; its arguments are a review's. It adds `gate` lines to `costs.jsonl` and `starts.jsonl` that no session's failures count; `improve report` prints `Gate reviews: 1, ...`; with 10 starts today no gate runs and `tried` stays unset | N12, N16, N17 |
 | R5-D8 | Blocker 9: a fix whose commit body holds `@someone`, `Fixes #1` and `/merge`: `gh pr create`'s body is exactly N14's text, the title sanitized | N14 |
-| R5-D9 | Blocker 10: two candidates, the first's tests fail: run 1 tries it, run 2 ships the second, run 3 tries neither; a run killed after the gate leaves `tried`, and the next run starts no gate for it. A `git fetch` in the user's repo during the gate that brings a new `origin/main` commit: N13's `moved after ship rebased` line, no push, `tried` cleared; the next run rebases it and runs the gate again | N12 |
+| R5-D9 | Blocker 10: two candidates, the first's tests fail: run 1 tries it, run 2 ships the second, run 3 tries neither; a run killed after the gate leaves `tried`, and the next run starts no gate for it. A `git fetch` in the user's repo during the gate that brings a new `origin/main` commit: N13's `moved after ship rebased` line, no push, `tried` cleared; the next run rebases it and runs the gate again. A new `origin/main` commit between the push and `gh pr create`: no `gh pr create`, `origin/main moved after the loop pushed #7; run improve ship to open its pull request`, `tried` and the entry kept; the next run tries nothing for it, and plain ship opens the pull request and merges nothing (N7) | N12, N13 |
 | R5-D10 | Blocker 5, O73: `--auto` with a pending entry without a pull request, a pushed one without, an open one and a merged one, `unattended` or not: no push, `gh pr create`, merge or deletion; the user's `improve ship` settles each. A run killed between the push and `gh pr create`, all checks green and an allowed kind: plain ship opens the pull request, prints N7's line and merges nothing, now and at the next ship; the entry keeps `unattended` and has `tests`. A push that fails leaves no entry and the item `ready-to-ship` | N7, N12, N14 |
 | R5-D11 | Skips, each with its `last_run.ship` line that `improve` prints: paused and timer off (nothing at all), held (no gate, O64), origin off GitHub, `gh` missing or signed out, `claude` or a sandbox tool missing, too little disk: no gate, `tried` unset, and the next run with it there runs the gate | N12, N17 |
 | R5-D12 | `improve timer on`, and the installer's screen with the timer, with a repo set to `pr` and with none: the timer's consent is Exact text's, and no sentence reads `Nothing is pushed until you run improve ship.`; on macOS, faked, today's text; the setup skill's step 2 holds the new text | N10, Exact text |
@@ -500,7 +512,7 @@ Offline with git, fake `gh` and `claude` on `PATH`, unless marked. A "Blocker n"
 | Fact | Where | Fail-safe until verified |
 | --- | --- | --- |
 | unittest prints `Ran N test(s) in` on stderr; exit 0 for none on 3.11, 5 from 3.12; `zoneinfo` with and without `tzdata` | Seen here on 3.11, 3.12 and 3.13: skipped tests count; without time zone data even `ZoneInfo("UTC")` fails | A missing line makes the count unknown; an unloadable stored zone holds |
-| `gh pr merge --match-head-commit`; N6's `gh pr view --json` fields | Checked in `gh`'s source: 2.4.0 has the fields and not the flag, 2.14.0 has both. Its refusal's text: container, `gh` 2.4.0 | Another text or a rejected field merges nothing |
+| `gh pr merge --match-head-commit` in every `gh` that passes `signed_in_to_github`; N6's `gh pr view --json` fields | Checked in cli/cli's source at the tags on 2027-01-01: `gh auth token` with `--hostname` first in v2.17.0 (`pkg/cmd/auth/token/token.go` is absent at v2.16.0), the flag first in v2.13.0 (absent from `pkg/cmd/pr/merge/merge.go` at v2.12.0). Earlier, in the source: 2.4.0 has the fields. That GitHub refuses a merge whose head isn't the named sha: maintainer, the scratch repo below | A `gh` that passes and still refuses the flag fails the merge, `; branch kept`; a rejected field merges nothing. Until GitHub's refusal is seen, a head that moves after the verdict's last read may merge, as today |
 | G9: from the systemd user service, the user's `git push origin` and `gh pr create` work | Maintainer, timer on, a `pr` repo | The push or `gh` fails, `tried` records it, the user ships by hand |
 | Rollup shapes of check runs and statuses; `mergeStateStatus` with a required check missing | Maintainer, a scratch repo with branch protection | Unread is `running`; an unlisted state is `blocked`; a failed read merges nothing |
 | O95: what `gh pr view` with N6's fields gives a login that may merge but that GitHub doesn't let read the checks | Read here in `gh`'s source (trunk, 2026-12-31): `pr view` stops at any GraphQL error, exits non-zero and prints `GraphQL: <GitHub's message> (<path>)`. GitHub's message for such a login, and whether GitHub instead leaves the checks out without an error: maintainer, the same scratch repo, with a token set up so, on `gh` 2.89.0 and 2.4.0 | Another message is a failed read and merges nothing; checks left out without an error read as none, so O69's 60 s and hour apply |
@@ -521,9 +533,11 @@ Offline with git, fake `gh` and `claude` on `PATH`, unless marked. A "Blocker n"
   stalled push would block every `improve` command (round 2). A `repos set` without a terminal for the narrowing
   options.
 - For O95: a second `gh pr view` without the rollup, for the head and merge state of a pull request whose checks GitHub
-  refuses, and a head read before an older `gh`'s second call there: today's ship merges that pull request right after
-  `gh pr create`, with no read, and `--match-head-commit`, where `gh` has it, and GitHub's refusal of a blocked merge
-  guard it. Merging a pull request already open without its checks: today's ship merges none (O95's reading).
+  refuses: today's ship merges that pull request right after `gh pr create`, with no read, and `--match-head-commit`
+  and GitHub's refusal of a blocked merge guard it. Merging a pull request already open without its checks: today's
+  ship merges none (O95's reading).
+- A merge without `--match-head-commit`, for a `gh` before 2.13.0 (round 4): no ship merges before
+  `signed_in_to_github` passed, and the `gh auth token` it runs is in 2.17.0 and later.
 - For O69: check suites, where an app's suite stays `queued` here on commits with no check; the default branch's checks,
   which miss CI that runs only on pull requests. Refusing without a check: a repo whose workflows skip a fix could then
   never merge one from ship.
@@ -543,13 +557,15 @@ Built last, before the maintainer's walkthrough (O65), on what Releases 6 to 8 l
   `instruction-text`): in a plugin repo no path outside `docs/` and `tests/` but a manifest whose only change is
   `version`, in a skill repo none; N6 with `start` 3600 and `wait` 0 giving `green` or `none`, never `forbidden`, which
   ends as a read that fails (O95 is the user's ship only), `reviewDecision`, which its read adds, empty or `APPROVED`,
-  `mergeStateStatus` `CLEAN`; N21. Then N6's merge, which a `gh` that refuses `--match-head-commit` ends (`gh here is
-  too old to merge without you`), with `--subject "<title> (#<number>)" --body <N14's body>`, so no commit body reaches
-  the squash commit; then N13 for the remote deletion, and Release 6's delivery. A fix the user shipped, or a
-  `github_only` one, is never merged by the loop.
+  `mergeStateStatus` `CLEAN`; N21. Then N6's merge, with `--subject "<title> (#<number>)" --body <N14's body>`, so no
+  commit body reaches the squash commit; then N13 for the remote deletion, and Release 6's delivery. A fix the user
+  shipped, or a `github_only` one, is never merged by the loop.
 - **N21. The test signal** (O61 c): a rollup entry concluded `SUCCESS`, or the entry's `tests` above 0 with no path from
   the base to the pushed commit under `tests/`; a fix's own new or changed test never counts. Else `no-tests-ran`
   (N2's text).
+- **Open for this part's review.** N13's check 5 wants the pushed sha on top of `origin/<default>`, and the loop never
+  rebases a pushed branch, so once the default branch moves after the push, check 5 refuses every later merge of that
+  fix by the loop. That review settles whether the merge keeps check 5 so.
 - **Consent of `--ship merge`**: N10's, with the second sentence `It opens a pull request for each and merges it once
   every check on it has passed, GitHub allows the merge, and at least one check passed or the repo's tests, unchanged by
   the fix, ran in the loop's sandbox and none failed, but only the kinds the guide lists merge without you (see improve
