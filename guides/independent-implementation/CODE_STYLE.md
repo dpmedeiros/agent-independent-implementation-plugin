@@ -10,7 +10,14 @@ Read the applicable references when writing or reviewing changes.
 
 ## Write less code
 
-Less code is better. Find the least code that meets the request, including its required tests and failure handling. When deleting or reusing code can meet the request, do that instead of adding. Don't write what wasn't asked for, such as extra options, abstractions or handling for cases that can't occur.
+Less code is better. Be lazy and find the least code that fully meets the request. Don't write what wasn't asked for, such as extra options, abstractions or code for later. Take the first of these that works:
+
+1. Delete code.
+2. Use code already in the repository, the way the surrounding code uses it.
+3. Use the standard library, the platform or a dependency the project already has. Don't add a dependency just to write less code.
+4. Write the least new code that a reader can follow easily.
+
+Be lazy about the solution, not the work. Update every caller and test the change affects. Keep the validation, error handling, security and accessibility the code needs.
 
 ## Make behavior visible
 
