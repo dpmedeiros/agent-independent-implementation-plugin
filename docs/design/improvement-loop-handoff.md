@@ -28,7 +28,7 @@ complete." Everything is built before that walkthrough, Release 5's `merge` mode
 | Eval repairs | One prompt sentence, five completed `loop-refusal` cases, decision O94's limit for E2, and their tests. Committed. **One known failure:** `FIXES_ON_REQUEST` in `tests/test_loop_review_units.py` (about line 1541) pins the old lesson paragraph, so a test writer must add the new sentence there. **Not reviewed** |
 | Release 5 | Corrected after design review round 2 (six blockers). Needs a focused round 3 |
 | Release 6 | Corrected after round 2 (three blockers). Needs a focused round 3 |
-| Release 7 | Corrected after round 2 (four blockers). Needs a focused round 3 |
+| Release 7 | **Passed** its design review in round 4, at `c20a946`. Don't edit it before its build; see [notes for the builds](#notes-for-the-builds) |
 | Release 8 | Never reviewed. Its first review comes once 5 to 7 pass |
 
 The corrections were checked only by the designers who wrote them.
@@ -146,6 +146,18 @@ None are open. The maintainer answered these on 2026-12-31, in the third session
   `no-tests-ran` text.
 - **For the third reviews to judge:** Release 5 now authorizes under a short lock and releases it before each push, with
   no time limit on the push itself; and it merges without `--match-head-commit` where `gh` is too old to have it.
+
+## Notes for the builds
+
+Optional notes from passing reviews. They go in the build's brief, so the passed design stays as it was reviewed.
+
+**Release 7** (round 4):
+1. L8's comparison with the start runs inside L2's state-lock hold on every attempt, retries included. Test it: the
+   lock's holder changes the head, then `y` gives the "changed" line, exit 1, nothing saved.
+2. L2's refusal of a reply that starts with `--` applies only to the command-line argument, not to L8's or L9's text.
+3. Ctrl+C and end of input at L8's questions save nothing and delete the folder (a `finally`). Test both.
+4. Input that can't be decoded at a yes-or-no question counts as no.
+5. `listing.read_diff` with `text=False` gets its errors as bytes too: decode them before the "can't be read" line.
 
 ## Next steps
 
