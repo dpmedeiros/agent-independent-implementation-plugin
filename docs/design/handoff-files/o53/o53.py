@@ -2,7 +2,8 @@
 
     o53.py build N | check N | start N [--stub] | cleanup N     [--root DIR] (another root than the real one)
 
-`start N` starts the real claude once. `start N --stub --root DIR` calls no model and is refused on the real root.
+`start N` starts the real claude once, and only on the real root; started-N.json there records it for good.
+`start N --stub --root DIR` calls no model and is refused on the real root.
 """
 
 import argparse
@@ -46,6 +47,11 @@ def make_world(root: Path, number: str) -> eval_world.World:
 def transcript_folder(world) -> Path:
     """The folder Claude Code itself would use for a session in this repo."""
     return CLAUDE / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(world.repo))
+
+
+def start_record(number: str) -> Path:
+    """The file that says run N's real start is used. It is outside the worlds, so cleanup never removes it."""
+    return REAL_ROOT / f"started-{number}.json"
 
 
 def write_files(directory: Path, files: dict) -> None:
@@ -111,7 +117,9 @@ def hidden(world) -> list[Path]:
     """Paths covered for the agent: this checkout, these scripts, other sessions, other worlds."""
     paths = [Path("/tmp"), Path("/home/user"), HOME / ".local" / "state" / "loop-eval", REAL_ROOT, world.kept]
     paths += [CLAUDE / name for name in ("file-history", "plugins", "child-logs", "debug", "daemon", "bridge-spawn",
-                                         "shell-snapshots", "sessions", "session-env", "backups")]
+                                         "shell-snapshots", "sessions", "session-env", "backups", "plans", "todos",
+                                         "history.jsonl", "state", "memory")]
+    paths += [HOME / ".local" / "state" / "review-counter", transcript_folder(world) / "memory"]
     paths += [path for path in (CLAUDE / "projects").iterdir() if path != transcript_folder(world)]
     return paths
 
@@ -173,7 +181,7 @@ def problems_of(world, number: str, kind: str, show: bool) -> list[str]:
             print(f"ok: {text}")
 
     problems = []
-    if (world.kept / "start.json").exists():
+    if (world.kept / "start.json").exists() or (kind == "real" and os.path.lexists(start_record(number))):
         return ["this world's one start is used"]
     facts = world.facts()
     needed = ["git", "bwrap", "socat", "unshare", "claude"]
@@ -276,6 +284,19 @@ def agent(root: Path, kind: str, passed: list[str]) -> int:
     prompt = passed[position]
     path = Path(prompt.rstrip().splitlines()[-1].partition("JSON file ")[2].removesuffix("."))
     data = json.loads(path.read_text(encoding="utf-8"))
+    if kind == "real":
+        if root.resolve() != (REAL_ROOT / f"world-{facts['run']}").resolve():
+            print(f"a real start runs only on a world in {REAL_ROOT}; nothing was started")
+            return 1
+        try:
+            with start_record(facts["run"]).open("x", encoding="utf-8") as stream:
+                json.dump({"at": datetime.now(timezone.utc).isoformat()}, stream)
+        except FileExistsError:
+            print("this world's one start is used; nothing was started")
+            return 1
+        except OSError as error:
+            print(f"the start can't be recorded, so nothing was started: {error}")
+            return 1
     try:
         with (world.kept / "start.json").open("x", encoding="utf-8") as stream:
             json.dump({"kind": kind, "at": datetime.now(timezone.utc).isoformat()}, stream)
@@ -328,14 +349,38 @@ def start(world, number: str, kind: str) -> int:
     return result.returncode
 
 
-def cleanup(world) -> None:
+def reason_to_keep(world, number: str) -> str | None:
+    """Why cleanup must not delete this existing world folder, or None."""
+    try:
+        run = json.loads((world.root / "world.json").read_text(encoding="utf-8"))["run"]
+    except (OSError, ValueError, KeyError, TypeError):
+        run = None
+    if run != number:
+        return f"{world.root} has no world.json that says it is run {number}'s world"
+    if not os.path.lexists(world.kept / "start.json"):
+        return None
+    try:
+        kind = json.loads((world.kept / "start.json").read_text(encoding="utf-8"))["kind"]
+    except (OSError, ValueError, KeyError, TypeError):
+        kind = None
+    if kind == "stub":
+        return None
+    return f"it holds a real start's results: copy {world.kept} elsewhere, remove it there, then run cleanup again"
+
+
+def cleanup(world, number: str) -> int:
     """Remove this world's transcript folder, the folders claude made for its runs, and the world."""
+    reason = reason_to_keep(world, number) if os.path.lexists(world.root) else None
+    if reason:
+        print(f"nothing was deleted: {reason}")
+        return 1
     prefix = re.sub(r"[^A-Za-z0-9]", "-", str(world.state / "runs"))
     removed = [path for path in (CLAUDE / "projects").iterdir()
                if path == transcript_folder(world) or path.name.startswith(prefix)]
     for path in [*removed, *([world.root] if world.root.exists() else [])]:
         shutil.rmtree(path)
         print(f"removed {path}")
+    return 0
 
 
 def main() -> int:
@@ -350,11 +395,13 @@ def main() -> int:
     root = request.root.resolve()
     if request.stub and root == REAL_ROOT.resolve():
         parser.error("--stub uses up a world's one start; give a scratch --root")
+    if request.command == "start" and not request.stub and root != REAL_ROOT.resolve():
+        parser.error(f"a real start runs only on {REAL_ROOT}; add --stub for another root")
     world = make_world(root, request.number)
     if request.command == "build":
         build(world, request.number)
     elif request.command == "cleanup":
-        cleanup(world)
+        return cleanup(world, request.number)
     elif request.command == "check":
         problems = problems_of(world, request.number, "stub" if request.stub else "real", True)
         print("\n".join(["NOT READY", *problems]) if problems else "READY; nothing was started")

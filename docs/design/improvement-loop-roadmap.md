@@ -40,10 +40,10 @@ program on any git. It now reads the diff with `common.checkout_git`: a diff tha
 the limits of a bounded read, prints `the change can't be read: <reason>`.
 
 **Fixed in 0.16.1.** A read that fails while `apply` makes its backup, and a permission error under a directory git
-ignores, end in a refusal and no longer in a traceback. A refusal before anything is written exits 2 when a permission
-stops the read, and 1 for other read failures. A write that stops part way, at a link, a file, a changed path or an OS
-error, names the backup when the item has one. `common.no_push_environment` sets `GIT_SSH_COMMAND` to `/usr/bin/false`
-and not `false`, which git looked up on `PATH`, so an empty or `.` entry could run a checkout's own `false`.
+ignores, end in a refusal and no longer in a traceback. Such a refusal exits 1. A write that stops part way, at a link,
+a file, a changed path or an OS error, names the backup when the item has one. `common.no_push_environment` sets
+`GIT_SSH_COMMAND` to `/usr/bin/false` and not `false`, which git looked up on `PATH`, so an empty or `.` entry could run
+a checkout's own `false`.
 
 ## Follow-ups from 0.14.7 and 0.14.8
 

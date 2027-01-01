@@ -51,12 +51,6 @@ class FolderUnread(Hinted):
     """A Stop because the folder can't be read."""
 
 
-def refused(text: str, problem: folders.Unreadable) -> FolderUnread:
-    """The Stop for a folder that can't be read before anything is written: exit 2 when a permission stops the read, as
-    the user can give it back, else exit 1."""
-    return FolderUnread(text, EXIT_USAGE if isinstance(problem, folders.Denied) else EXIT_FAILED)
-
-
 def say(text: str, stream=None) -> None:
     print(loop_state.sanitize(text), file=stream or sys.stdout)
 
@@ -107,7 +101,7 @@ def explain_unchecked(repo: loop_config.Repo) -> None:
         try:
             folders.listed_paths(repo.path)
         except folders.Unreadable as problem:
-            raise refused(f"the folder can't be read: {problem}", problem) from None
+            raise FolderUnread(f"the folder can't be read: {problem}") from None
 
 
 def load_target(repo: loop_config.Repo, item: dict) -> Target:
@@ -152,13 +146,13 @@ def inspect(state: Path, target: Target, hint: bool = True) -> None:
     try:
         top = folders.open_top(repo.path)
     except folders.Unreadable as problem:
-        raise refused(f"{repo.path} can't be read: {problem}", problem) from None
+        raise FolderUnread(f"{repo.path} can't be read: {problem}") from None
     try:
         listed = set(folders.listed_paths(repo.path)) if folders.has_git(repo.path) else None
         taken = folders.read_folder(repo.path, folders.MATCH_LIMITS, top)
         standing = folders.stands(top, target.fix, target.before, listed, taken)
     except folders.Unreadable as problem:
-        raise refused(f"the folder can't be read: {problem}", problem) from None
+        raise FolderUnread(f"the folder can't be read: {problem}") from None
     finally:
         os.close(top)
     if target.fix.odd:
@@ -176,7 +170,7 @@ def recheck_ignored(target: Target) -> None:
         problem = folders.ignored_reason(target.repo.path,
                                          [change.path for change in target.fix.changes if change.target is not None])
     except folders.Unreadable as unread:
-        raise refused(f"nothing was written: git couldn't say which paths it ignores: {unread}", unread) from None
+        raise FolderUnread(f"nothing was written: git couldn't say which paths it ignores: {unread}") from None
     if problem:
         raise Stop(f"nothing was written: {problem}")
 
@@ -423,7 +417,7 @@ def make_backup(state: Path, target: Target) -> Path:
     try:
         top = folders.open_top(target.repo.path)
     except folders.Unreadable as problem:
-        raise refused(f"{target.repo.path} can't be read: {problem}", problem) from None
+        raise FolderUnread(f"{target.repo.path} can't be read: {problem}") from None
     try:
         os.mkdir(temporary, 0o700)
         for change in target.fix.changes:
@@ -440,7 +434,7 @@ def make_backup(state: Path, target: Target) -> Path:
                    "made") from None
     except folders.Unreadable as problem:
         discard(temporary)
-        raise refused(f"improve: nothing was applied: {problem}", problem) from None
+        raise FolderUnread(f"improve: nothing was applied: {problem}") from None
     except (Stop, OSError):
         discard(temporary)
         raise

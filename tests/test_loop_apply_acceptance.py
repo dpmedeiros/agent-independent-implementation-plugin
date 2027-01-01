@@ -1063,7 +1063,7 @@ class LostPermissionTests(ApplyTestCase):
         return starts, result
 
     def assertRefusedBeforeBackup(self, starts, result):
-        self.assertExit(result, 2)
+        self.assertExit(result, 1)
         lines = result.stderr.strip().splitlines()
         self.assertEqual(len(lines), 1, result.stderr)
         self.assertTrue(lines[0].startswith("improve: "), lines[0])
@@ -1111,7 +1111,7 @@ class LostPermissionTests(ApplyTestCase):
 
                 # Then
                 restore()
-                self.assertExit(result, 2)
+                self.assertExit(result, 1)
                 self.assertSays(result, self.backup)
                 self.assertEqual((self.contents(), self.in_backups(), self.backup_refs()), (before, backup, refs))
                 self.assertState(1, *APPLIED)

@@ -56,10 +56,6 @@ class Unreadable(Exception):
     """The folder, or its store, can't be read this time. The text says why."""
 
 
-class Denied(Unreadable):
-    """The operating system refused a read: a permission the user can give back."""
-
-
 class OverLimit(Unreadable):
     """A read of the store passed one of R3-20's limits: time, output or memory."""
 
@@ -111,8 +107,7 @@ def is_writable_path(path: bytes) -> bool:
 
 def unreadable(path: bytes | str, error: OSError) -> Unreadable:
     shown = path if isinstance(path, str) else text_of(path)
-    return (Denied if isinstance(error, PermissionError) else Unreadable)(
-        f"{shown} can't be read: {error.strerror or error}")
+    return Unreadable(f"{shown} can't be read: {error.strerror or error}")
 
 
 def read_file(directory: int, name: bytes, path: bytes) -> File | None | int:
@@ -874,8 +869,8 @@ def stand(directory: int, name: bytes, path: bytes, listed: set | None = None):
 
 def open_parent(top: int, parts: list, make: bool = False) -> int | None:
     """Return an open directory at the path `parts` below `top`, made as needed when `make` says, or None when a part
-    is missing. Raises Blocked when a part is a link or isn't a folder, and Unreadable when one can't be opened. The
-    caller closes it."""
+    is missing. Raises Blocked when a part is a link or isn't a folder, and Unreadable when a permission keeps a part
+    from being opened. The caller closes it."""
     current_fd = os.dup(top)
     for number, part in enumerate(parts):
         making = False
