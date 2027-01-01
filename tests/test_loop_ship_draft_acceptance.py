@@ -13,7 +13,9 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import install_git_call_logger, read_json_lines, write_executable  # noqa: E402
+from loop_sandbox import (  # noqa: E402
+    REAL_GIT, install_git_call_logger, install_stub_git, read_json_lines, write_executable,
+)
 from test_loop_acceptance import (  # noqa: E402
     BRANCH, IMPROVE, PLUGIN, PLUGIN_ROOT, calls_named, jira_style_key, manifests_with, without_repo_flag,
 )
@@ -246,6 +248,40 @@ class PreparedCommitTests(DraftShipTestCase):
                           "Changes a protected path."])
         self.assertNotIn("guard.py", body)
 
+    def test_given_a_body_read_past_the_output_limit_when_shipped_then_nothing_is_published(self):
+        # Given a git whose read of the commit message prints more than a command may, 64 MiB.
+        sha, _ = self.prepare()
+        log = install_stub_git(self.sandbox.bin, self.sandbox.root,
+                               {"words": ["--format=%B%x00"], "stderr_bytes": 64 * 1024 * 1024 + 1})
+
+        # When
+        result = self.ship()
+
+        # Then
+        self.assertLineStarts(result, "failed: ")
+        self.assertEqual([call["argv"] for call in read_json_lines(log) if "push" in call["argv"]], [])
+        self.assertEqual(self.branches(), ["main"])
+        self.assertNotIn("pr create", self.commands())
+        self.assertEqual(self.quarantine(), sha)
+
+    def test_given_a_long_message_of_backticks_when_shipped_then_the_body_fits_and_its_fence_holds(self):
+        # Given
+        self.prepare(message="`" * 60_000)
+
+        # When
+        result = self.ship()
+
+        # Then the body is under GitHub's limit, and no run of backticks inside the block can end it.
+        self.assertLine(result, f"draft pull request opened: {URL}{ONE_TEST}")
+        body = value_of(self.gh()[-1], "--body")
+        self.assertLess(len(body), 65_536)
+        lines = body.split("\n")
+        fence = lines[0]
+        self.assertRegex(fence, r"\A`{3,}\Z")
+        inside = "\n".join(lines[1:lines.index(fence, 1)])
+        self.assertTrue(inside, "the block holds none of the message")
+        self.assertGreater(len(fence), max(map(len, re.findall("`+", inside)), default=0))
+
     def test_given_commit_signing_when_shipped_then_the_pushed_commit_is_signed_or_nothing_is_pushed(self):
         _, name = self.prepare()
         program = self.sandbox.root / "signing-program"
@@ -439,6 +475,22 @@ class PushPathTests(DraftShipTestCase):
         self.assertEqual(self.standing()[:2], ("done", "pushed"))
         self.assertIsNone(self.quarantine())
         self.assertFalse((self.sandbox.state / "published.json").exists())
+
+    def test_given_a_ref_that_moved_during_the_push_when_shipped_then_it_is_kept_and_the_line_says_failed(self):
+        # Given a fix whose ref gets another commit just after the push arrives.
+        sha, name = self.prepare()
+        later = fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, {"docs/notes.md": "# About notes\nMore.\n"})
+        fixtures.set_quarantine_ref(self.sandbox, PLUGIN, BRANCH, sha)
+        self.assertEqual(self.only_listed_item()["reason"], "ready-to-ship")
+        self.run_after_push([REAL_GIT, "-C", str(self.repo), "update-ref", self.ref(BRANCH), later])
+
+        # When
+        result = self.ship(STUB_GH_LOGIN="none")
+
+        # Then
+        self.assertLineStarts(result, "failed")
+        self.assertIsNotNone(self.origin(name))
+        self.assertEqual(self.quarantine(), later)
 
     def test_given_no_gh_login_when_shipped_then_the_line_names_the_branch(self):
         _, name = self.prepare()

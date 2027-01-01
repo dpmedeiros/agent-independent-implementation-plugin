@@ -102,6 +102,7 @@ COMMIT_FAILED = "could not make the commit to push"
 LINK_LIMIT = 1000
 # One argument holds 128 KiB on Linux, at up to four bytes a character, and GitHub takes 65,536 characters.
 BODY_LIMIT = 32_000
+FENCED_LIMIT = 65_000  # The message and its two fences, which keeps a body under GitHub's 65,536 characters.
 EXIT_MISSING_TOOLS = 2
 EXIT_USAGE = 2
 SHIP_TEST_PROFILE = PLUGIN_ROOT / "loop" / "ship-tests.sb"
@@ -831,13 +832,16 @@ def tests_line(tests: int | None) -> str:
     return f"Tests: ship ran {tests} in the improvement loop's sandbox, and none failed."
 
 
-def pull_request_body(repo: Path, fix: str, prepared: str, tests: int | None) -> str:
-    """Return the body: the whole message of the fix's first commit, which is the model's text, cut at BODY_LIMIT, in a
-    code block it can't end; the `Tests:` line; and a line when the prepared commit changes a protected path."""
-    messages = run_inspection(repo, "log", "--reverse", "--topo-order", "--format=%B%x00", f"{base_of(repo)}..{fix}",
+def pull_request_body(repo: Path, base: str, fix: str, prepared: str, tests: int | None) -> str:
+    """Return the body: the whole message of the fix's first commit, which is the model's text, cut at BODY_LIMIT (half
+    that when its fences would pass FENCED_LIMIT), in a code block it can't end; the `Tests:` line; and a line when the prepared commit changes a protected path."""
+    messages = run_inspection(repo, "log", "--reverse", "--topo-order", "--format=%B%x00", f"{base}..{fix}",
                               failure="could not read the commit message")
-    message = messages.split("\0")[0][:BODY_LIMIT].rstrip()
-    fence = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", message))])
+    for limit in (BODY_LIMIT, BODY_LIMIT // 2):
+        message = messages.split("\0")[0][:limit].rstrip()
+        fence = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", message))])
+        if len(message) + 2 * len(fence) <= FENCED_LIMIT:
+            break
     lines = [fence, message, fence, "", tests_line(tests)]
     parent = f"{prepared}^"
     if protected_reason(repo, parent, prepared, changed_files(repo, parent, prepared)):
@@ -845,12 +849,11 @@ def pull_request_body(repo: Path, fix: str, prepared: str, tests: int | None) ->
     return "\n".join(lines)
 
 
-def open_pull_request(repo: Path, name: str, title: str, body: str) -> tuple[str, str]:
+def open_pull_request(repo: Path, base: str, name: str, title: str, body: str) -> tuple[str, str]:
     """Open a draft pull request of the branch, or a ready one where GitHub refuses a draft. Return its address and what
     the line about it adds. `--base=<name>` names the base in one argument, so a name that starts
     with a dash is no option of gh's."""
-    base = base_of(repo).removeprefix(common.ORIGIN_REFS)
-    arguments = ("--title", title, "--body", body, f"--base={base}", "--head", name)
+    arguments = ("--title", title, "--body", body, f"--base={base.removeprefix(common.ORIGIN_REFS)}", "--head", name)
     try:
         url = run_gh(repo, "pr", "create", "--draft", *arguments, failure="gh pr create failed")
     except ShipFailure as failure:
@@ -1079,7 +1082,9 @@ def finish_pushed(repo: Path, branch: str, name: str, sha: str, reply: str) -> O
     shiplog.pushed(repo, branch)
     line = pushed_message(repo, name, reply)
     problem = delete_quarantine_ref(repo, branch, sha)
-    return Outcome(problem is None, f"{line}; {problem}" if problem else line)
+    if problem:
+        raise ShipFailure(f"{line}; {problem}")
+    return Outcome(True, line)
 
 
 def pushed_message(repo: Path, name: str, reply: str) -> str:
@@ -1163,12 +1168,15 @@ def ship_ready(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
     shiplog.stop_if_dismissed(repo, branch)
     title = f"Improvement loop: fix for item {number}"
     prepared, tests = prepare_branch(repo, branch, sha, title)
+    if on_github:  # Read before the push, so a read that fails or passes a limit publishes nothing.
+        base = base_of(repo)
+        body = pull_request_body(repo, base, sha, prepared, tests)
     require_pushable(repo, branch, prepared)
     reply = push_fix(repo, name, prepared)
     if not on_github:
         return finish_pushed(repo, branch, name, sha, reply)
     try:
-        url, refused = open_pull_request(repo, name, title, pull_request_body(repo, sha, prepared, tests))
+        url, refused = open_pull_request(repo, base, name, title, body)
     except ShipFailure as failure:
         raise ShipFailure(f"pushed to origin as {name}, but {failure}") from failure
     shiplog.pull_request_opened(repo, branch, url)

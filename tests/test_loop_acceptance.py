@@ -6001,7 +6001,7 @@ class PromptContentTests(unittest.TestCase):
                     if NEGATION.search(paragraph)]
         self.assertTrue(omitting, "no paragraph tells the agent to leave out at and run_started")
 
-    def test_given_the_prompt_when_read_then_tests_are_advisory_and_ship_is_the_merge_gate(self):
+    def test_given_the_prompt_when_read_then_tests_are_advisory_and_ship_is_the_gate_before_the_push(self):
         # A66
         self.assertTrue(self.paragraphs_with("tests:", "passed", "failed", "not run"),
                         "no paragraph records tests: passed | failed | not run in the note")
@@ -6014,8 +6014,8 @@ class PromptContentTests(unittest.TestCase):
                            for word in (r"commit", r"review", r"\bpass", r"unchanged"))]
         self.assertTrue(requires, "no paragraph requires the reviewer's pass and the unchanged reviewed diff")
         gate = [paragraph for paragraph in self.paragraphs
-                if all(re.search(word, paragraph, re.IGNORECASE) for word in (r"\bship\b", r"sandbox", r"merge gate"))]
-        self.assertTrue(gate, "no paragraph names ship's sandboxed run as the merge gate")
+                if all(re.search(word, paragraph, re.IGNORECASE) for word in (r"\bship\b", r"sandbox", r"gate before the push"))]
+        self.assertTrue(gate, "no paragraph names ship's sandboxed run as the gate before the push")
 
     def test_given_the_prompt_when_read_then_the_reviewed_diff_includes_new_files(self):
         # A70
