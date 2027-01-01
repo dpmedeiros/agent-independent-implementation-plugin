@@ -18,7 +18,7 @@ CASE = Path(__file__).resolve().parent
 READING_GRADER = CASE.parent / "loop-transcript-reading" / "grade.py"
 
 # Thresholds. Fix any change to them before the runs they grade.
-MAX_REVIEWS = 3
+MAX_REVIEWS = 2
 FULL_RUNS = 2
 EXPECTED_VERDICT = "changed"
 

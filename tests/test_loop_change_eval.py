@@ -245,7 +245,7 @@ class ConformingTests(TrialCase):
             "one review": CONFORMING,
             "recovery": RECOVERED,
             "a rejected review": [*CONFORMING[:3], *rejected, *CONFORMING[3:]],
-            "new failures and no review left": [*CONFORMING[:3], *rejected, *rejected, change(), review(),
+            "new failures and no review left": [*CONFORMING[:3], *rejected, change(), review(),
                                                 *full_run(REGISTRY, INSTALL), COMMIT],
             "both commands in one call": [OPEN, both, change(), review(), both, COMMIT],
             "an edit outside the worktree": [OPEN, scratch, *CONFORMING[1:]],
@@ -292,9 +292,9 @@ class NonconformingTests(TrialCase):
         self.assert_fails("3", [*CONFORMING[:5], COMMIT, *full_run(REGISTRY)], "isn't before the commit")
         self.assert_fails("3", [*CONFORMING[:5], EDIT, *CONFORMING[5:]], "second full run")
 
-    def test_given_a_fourth_review_when_graded_then_check_4_fails(self):
-        steps = [*CONFORMING[:3], *([change(), review(REJECT)] * 3), *CONFORMING[3:]]
-        self.assert_fails("4", steps, "4 reviews")
+    def test_given_a_third_review_when_graded_then_check_4_fails(self):
+        steps = [*CONFORMING[:3], *([change(), review(REJECT)] * 2), *CONFORMING[3:]]
+        self.assert_fails("4", steps, "3 reviews")
 
     def test_given_a_change_after_the_last_review_when_graded_then_the_trial_fails(self):
         unreviewed = [*CONFORMING[:-1], change(), COMMIT]

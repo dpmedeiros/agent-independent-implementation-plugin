@@ -6166,8 +6166,8 @@ class PromptContentTests(unittest.TestCase):
                           tests_bullet)
         with self.subTest("step 6"):
             self.assertTrue(steps["6."].startswith(
-                "6. Run `git -C <worktree> clean -fd` to delete what the last test run left behind; everything the "
-                "reviewer passed is staged. "), steps["6."])
+                "6. Run `git -C <worktree> clean -fd` to delete what the last test run left behind; everything in the "
+                "passed diff is staged. "), steps["6."])
 
     def test_given_the_prompt_when_read_then_every_fix_gets_a_new_branch_from_origin_main(self):
         section = prompt_section(4)
@@ -6262,17 +6262,16 @@ class PromptContentTests(unittest.TestCase):
                         and re.search(r"(?i)\bnote\b(?!-only)", unit)]
             self.assertTrue(recorded, "nothing says to commit and note the failures when no review is left")
 
-    def test_given_a_review_that_passed_when_read_then_it_counts_toward_three_reviews_in_total(self):
+    def test_given_the_review_sections_the_prompt_names_when_looked_up_then_each_is_still_a_heading(self):
+        reference = PLUGIN_ROOT / "skills" / "independent-implementation" / "references" / "review.md"
+        headings = set(re.findall(r"(?m)^#+ (.+?)\s*$", reference.read_text(encoding="utf-8")))
         orchestrator, _ = change_step_parts()
-        cap = re.compile(r"(?i)\b(at most|no more than|more than|maximum|up to|limit|total|in all|altogether|overall"
-                         r"|per change|stop after)\b")
-        three = re.compile(r"(?i)\b(three|3)\s+(\w+\s+){0,2}reviews?\b(?!\s+without)|\bfourth review\b")
-        counts_pass = re.compile(r"(?i)(?<!not )(?<!n't )(?<!never )(?<!without )"
-                                 r"\b(count|includ|whether|even (if|when|after))\w*\b[^.]*\bpass")
-        capped = [unit for unit in text_units(orchestrator) if counts_pass.search(unit)
-                  and any(three.search(sentence) and (cap.search(sentence) or NEGATION.search(sentence))
-                          for sentence in sentences_in(unit))]
-        self.assertTrue(capped, "nothing limits a change to three reviews in total, counting a review that passed")
+        self.assertIn("skills/independent-implementation/references/review.md", orchestrator)
+        for name in ("Blocking findings", "Resolve findings and re-review", "Limit review rounds",
+                     "Verify the verdict and close the gate"):
+            with self.subTest(section=name):
+                self.assertIn(f'"{name}"', orchestrator)
+                self.assertIn(name, headings)
 
     def result_field_sentences(self):
         """Return the sentences of section 5's `tests:` item, without the text inside its placeholders."""

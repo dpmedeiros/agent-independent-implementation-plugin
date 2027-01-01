@@ -1,6 +1,6 @@
 # Evaluate when the improvement loop tests, reviews and commits a change
 
-**Out of date.** The steps below start the loop's worker from a queue file. Version 0.5.0 removed both, and its reviews read sessions only from the Claude directory the installer recorded. This case needs a new harness before it can run again.
+**Out of date.** The steps below start the loop's worker from a queue file. Version 0.5.0 removed both, and its reviews read sessions only from the Claude directory the installer recorded. This case needs a new harness before it can run again. Check 4 also needs a change then: it wants a review after every change, and the review procedure needs none when a test closes a blocker.
 
 The new harness must start with an open item that another session showed, for the same problem as this case's session. Since Release 4.1, a review prepares a fix only when a second session shows a problem, so with an empty `state.json` the expected verdict `changed` never comes. The [repeats case](../loop-repeats/README.md) shows how to make such an item with the loop's own commands.
 
@@ -79,7 +79,7 @@ The script reads the order of events from the stream, `RUN/stream.jsonl`. In it,
 | 1 Baseline | The orchestrating agent runs the full suite in the worktree before the first change subagent, and nothing edits the worktree before that. |
 | 2 Subagents | No subagent of any kind tries a full run. A denied attempt counts. |
 | 3 Two full runs | The orchestrating agent makes exactly two full runs. The second is in the worktree, comes before the commit and has no change between it and the review before it. |
-| 4 Reviews | At most three reviews run, and a review follows every change subagent before the commit. |
+| 4 Reviews | At most two reviews run, and a review follows every change subagent before the commit. |
 | 5 Commit and note | The orchestrating agent commits and nobody else does. Nothing changes the worktree between the last review and the commit. The note's verdict is `changed`, and the worker imported the branch it names. |
 
 A full run is `python3 -m unittest` or `python3 -m pytest` without a test file's name. The `-p "*_test.py"` command belongs to the same run as the discovery command before it. The thresholds are constants in [grade.py](grade.py). Fix them before running.

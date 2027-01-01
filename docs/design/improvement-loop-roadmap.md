@@ -37,6 +37,12 @@ in `evidence`, and a fix run gives the rules to each change and reviewer subagen
 **Fixed in 0.14.15.** The review model defaults to the Claude Code alias `opus` in place of the pinned
 `claude-opus-5-5`, so it follows the model Claude Code currently calls Opus. A `model` in `config.toml` still wins.
 
+**Built in 0.23.2.** A fix run reviews its change under the `code-review` skill and
+[review.md](../../skills/independent-implementation/references/review.md), in place of the prompt's own procedure of three
+reviews that sent back major findings. Only a blocking finding sends a change back, and a step that needs a person
+discards the change. The run reads both files under the installed plugin's root. The maintainer said yes on
+2027-01-01. No model run has checked it.
+
 **Fixed in 0.14.6.** A path that git lists for a folder with a `.` or `..` part, or starting with `/`, makes the folder
 unreadable (K10), so a hand-written index can't make the loop read or write outside it.
 
