@@ -73,6 +73,8 @@ Commands:
                                 The same, following your instruction too (in quotes); it
                                 may replace a ready fix. In a repo with ship = pr in
                                 config.toml, improve fix also ships the fix.
+  improve fix <id> --rebase     Rebase a ready fix onto the newest default branch. No
+                                model run, unless it conflicts: then it asks before one.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it and
                                 open a draft pull request; after you merge one, update the
                                 marketplace, if you configured one. For the steps, run
@@ -193,7 +195,7 @@ class Request(NamedTuple):
     resume, timer-on, timer-off, repos, repos-add, repos-remove, fix, clear or report. `session` is the argument of a
     `review`, as typed, `path` that of `repos add` or `repos remove`, `detail` whether `show` was given `--detail` and
     `everything` whether `clear` was given `--all`. `suggestion` is the `<n>` of the `<id>.<n>` that a `dismiss` or a
-    `clear` was given, with `number` the `<id>` (K34)."""
+    `clear` was given, with `number` the `<id>` (K34). `rebase` is whether `fix` was given `--rebase`."""
 
     command: str
     number: int | None = None
@@ -205,6 +207,7 @@ class Request(NamedTuple):
     everything: bool = False
     suggestion: int | None = None
     instruction: str | None = None
+    rebase: bool = False
 
 
 def state_dir() -> Path:
@@ -270,11 +273,13 @@ def parse_show(arguments: list[str]) -> Request:
 
 
 def parse_fix(arguments: list[str]) -> Request:
-    """Parse the arguments after `fix`: one item id, and an instruction of one argument or none."""
+    """Parse the arguments after `fix`: one item id, and `--rebase`, an instruction of one argument or nothing."""
     number = item_number("fix", arguments)
     if len(arguments) > 2:
         raise unknown(arguments[2])
     instruction = arguments[1] if len(arguments) == 2 else None
+    if instruction == "--rebase":
+        return Request("fix", number, rebase=True)
     if instruction is not None and instruction.startswith("--"):
         raise unknown(instruction)  # A mistyped option is never an instruction.
     if instruction is not None and not instruction.strip():

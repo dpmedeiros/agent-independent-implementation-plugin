@@ -283,6 +283,7 @@ Prints one item in full. It works inside an agent session. It prints, whatever t
 - its [suggestions](#suggestions-outside-your-repos), each with its number, its source, its change and whether the fix needs it, then `and <n> more needed changes outside your repos that the loop didn't keep` when the cut left some out, then a line for each dismissed suggestion the fix needs;
 - the change: its branch, its head commit, and the result of its checks and of the run's own test run. The test result is the run's own claim, not something the loop ran, so its line reads `tests (reported by the review): ...`. A result is printed only when it belongs to the commit shown: when the fix's commit moves, the test result is dropped, and the check is printed again once it has been made for the new commit;
 - the pull request's address and state, when ship opened one;
+- for a ready fix (`waiting` or `blocked`, with a change, and no open pull request or marketplace update left), a [`base:` line](#the-base-line) that says how far it is behind the default branch;
 - the change's whole diff against where it branched from your repo's default branch (`git diff origin/main...<head>`, with the branch `origin/HEAD` names in place of `origin/main`), with a file git would call binary printed as text, so you never approve a part you didn't see. The loop reads it with its own git options, so your git settings and the checkout's `.gitattributes` and `.gitmodules` can't change or hide part of it. It reads it as it reads your checkout in a review: within `IMPROVEMENT_LOOP_SCAN_TIMEOUT` seconds (20 by default), at most 64 MiB of output, and with no fetch. A diff that passes a limit is not shown in part: `show` prints `the change can't be read:` and the reason. So does a diff in a partial clone that needs an object the checkout lacks, since git doesn't fetch it. A control character is shown in a visible form and never sent to your terminal: `^M` for a carriage return, `^[` for escape, `^?` for delete, and `<U+XXXX>` for a C1 or bidirectional control, a lone surrogate or any character that displays nothing (the soft hyphen, the zero-width characters, the byte order mark, the tag characters and the like, which can hide text). A `^M` you see is a real carriage return unless the file itself holds a caret and an M;
 - any replies, with how they arrived and when. A reason you gave to `improve dismiss` is one, and an instruction you gave to `improve fix` another;
 - the last line, `more: improve show <id> --detail`, only when the item has something more to show with `--detail`.
@@ -293,9 +294,21 @@ If git can't read the change, for example because the commit is gone from the ch
 
 `improve show 7 --json` prints the stored item as JSON instead, brief, files and suggestions included. `--detail` with `--json` is a usage error, exit 2.
 
+#### The `base:` line
+
+The line stands just before the diff. `improve fix` prints the item before it asks, so it shows the line too.
+
+| What git says | The line |
+| --- | --- |
+| The default branch has no commit that the fix lacks | `base: up to date with origin/main, as last fetched` |
+| It has some | `base: 3 commits behind origin/main, as last fetched; improve fix 7 --rebase rebases the fix now, and improve ship does before it pushes` |
+| The count can't be read | `base: can't be compared with origin/main: <reason>` |
+
+`show` fetches nothing: it counts against your checkout's `origin/main` as your last fetch, pull or push left it. The line doesn't say whether a rebase will conflict. There is no line when the default branch can't be told or the repo is no longer added, and none in the list, the pane or `--json`.
+
 ### `improve fix <id>`
 
-`improve fix <id> [<instruction>]`
+`improve fix <id> [<instruction>]`, or [`improve fix <id> --rebase`](#--rebase)
 
 Prepares a fix for one item, when you ask. It starts one model run, a **fix run**, that follows the item's [brief](#the-brief) in a copy of the item's repo, and the run uses your tokens. Nothing in your files changes until you run `improve ship`, except in a repo on [`ship = "pr"`](#the-ship-setting). Run it in your own terminal: without a terminal, or inside an agent session, it exits 2 and changes nothing. It takes the run lock, so it exits 3 while a review, a ship or another command holds it (with [the lock text](#improve-review)).
 
@@ -330,6 +343,27 @@ A number that no item has prints `improve: no item <n>` and exits 2, as in other
 - A fix with an open pull request takes no instruction: comment on the pull request, or close it, run `improve ship` and then `improve fix` with your instruction. The run then starts without the earlier diff. The loop never replaces a branch it pushed and doesn't read the pull request's comments.
 - The instruction is saved with the item's replies when the run starts, however it ends, cut at 2,000 characters. A later review reads it in the [issues file](#the-issues-file), and `improve show` prints it. A run can repeat it in a commit message, which the [privacy scan](#the-privacy-scan) reads before a push.
 
+#### `--rebase`
+
+`improve fix 7 --rebase` brings a ready fix onto the newest commit of the default branch. It asks nothing, uses no tokens, pushes nothing and runs no tests, which `improve ship` runs before it pushes. It needs no terminal, but it refuses inside an agent session and exits 3 while another run holds the run lock. It takes no instruction and, for now, no branch: any argument after `--rebase` is an unknown argument.
+
+It stops on a fix that changes [CI and git configuration](#ci-and-git-configuration) before it checks anything out, fetches the default branch from `origin`, squashes the fix's change (the diff `improve show` prints) to one commit with the message of the fix's first commit and the fix's time, and rebases that commit onto the branch in a temporary worktree. In a plugin repo, conflicts in the manifests alone are resolved as `improve ship` resolves them. The fix's quarantine ref and item then point at the new commit, which is checked again at the next listing; the result of the run's own tests is dropped. `logs/worker.log` names the old commit, which stays in your checkout until git prunes it.
+
+| What happened | The line | Exit |
+| --- | --- | --- |
+| Rebased | `rebased the fix for #7 onto origin/main; run improve show 7` | 0 |
+| The fix already holds the newest commit | `the fix for #7 is up to date with origin/main` | 0 |
+| The default branch holds the change already | `#7: no change is left on top of origin/main; to drop it, run improve dismiss 7` | 1 |
+| The fetch fails | `#7: could not fetch main from origin: <git's text>` | 1 |
+| Another step fails, or the fix changed meanwhile | `#7: <reason>` | 1 |
+| A conflict | `the fix for #7 conflicts with origin/main in a.py, b.py`, then the question below | The run's |
+
+Except after a rebase and a conflict, the fix stays as it was.
+
+**A conflict** goes on as `improve fix 7 <instruction>` does: it prints the item, asks `Prepare a fix for #7? [y/N]` (on `ship = pr`, the question that also ships) and starts one fix run from the new default branch with the earlier diff. The instruction is fixed, `Redo this fix on the current code, and keep what it does.`, and isn't saved as a reply. A fix the run keeps replaces the old one. After an `n`, a failed run or a run that keeps nothing, the old fix stays. Without a terminal it prints `improve: improve fix asks you to confirm; run it in a terminal` and exits 2.
+
+**Refusals,** on standard error with exit 2, before any fetch: `improve: no item 7`; `#7 isn't in a repo you added`, as for `improve fix`; `improve: #7 has an open pull request; close it and run improve ship, then improve fix 7 and improve fix 7 --rebase`, since the close deletes the fix, which has to be prepared again; and `improve: #7 has no fix to rebase; run improve show 7` for any other item without a ready fix.
+
 #### The `ship` setting
 
 `ship` in a repo's table of [`config.toml`](#configtoml) says what happens after `improve fix`. You set it by editing the file.
@@ -353,7 +387,7 @@ On `pr`, before it asks, the command checks what `improve ship` checks first: `g
 
 **The timer's limits.** The limits on starts, 2 each time the timer runs and 10 a day, hold back only `improve review --auto`, as `improve pause` and the pause after two failed reviews do. None of them holds back a fix you ask for. The fix run's start still counts toward the day's 10, as a review you start by hand does, so a day of fixes leaves the timer fewer reviews. The start is recorded in `starts.jsonl` with the item and no session, so a fix run never counts as a session's failed try, never changes which sessions a review selects, and never adds to the failed runs `improve` prints.
 
-**Help.** `improve --help` lists it as `improve fix <id>  Prepare a fix for an item: a model run that follows its brief. Nothing changes until you ship it.`, then `improve fix <id> <instruction>`, which also says what `ship = pr` does.
+**Help.** `improve --help` lists it as `improve fix <id>  Prepare a fix for an item: a model run that follows its brief. Nothing changes until you ship it.`, then `improve fix <id> <instruction>`, which also says what `ship = pr` does, and `improve fix <id> --rebase`.
 
 #### What a fix run leaves
 
@@ -1453,7 +1487,7 @@ Every git command that the loop runs has repo hooks and fsmonitor turned off; fs
 | `cannot run branch tests in a sandbox: ...`, exit 2 | The sandbox can't run the interpreter or `git`. Install them where the sandbox can see them; on Linux, not in your home. |
 | `cannot ship: the marketplace checkout ... is not on branch main`, `has uncommitted changes`, `has unpushed commits`, or `is not the root of a git checkout` | Put the marketplace checkout on a clean `main` with no unpushed commits; being behind the origin is fine; if it is behind and holds commits of your own, run `git pull --rebase` and push them before the next ship, because `git pull --ff-only` fails there and ship refuses to run while `main` has unpushed commits. For the last, set `marketplace` to the checkout's root. |
 | `failed: ... tests failed ...` | The branch's tests fail in the sandbox. Fix the branch, or [discard it](#discarding-a-fix). |
-| `failed: ... rebase onto origin/<default branch> failed ...` | The branch conflicts with the default branch in more than the manifests. Ship aborted the rebase. [Discard the fix](#discarding-a-fix): delete its quarantine ref to let the problem start over, or dismiss it to end fixes for the problem. |
+| `failed: ... rebase onto origin/<default branch> failed ...` | The branch conflicts with the default branch in more than the manifests. Ship aborted the rebase. When git lists the conflicted files, the line ends `; run improve fix <id> --rebase`, which offers a [fix run on the current code](#--rebase). To give the fix up instead, [discard it](#discarding-a-fix): delete its quarantine ref to let the problem start over, or dismiss it to end fixes for the problem. |
 | `failed: ... git push failed` | The origin refused the push. When it has the branch at another commit, the line says to delete that branch there; otherwise check your push access and the server's rules, then run `improve ship` again. |
 | `failed: gh isn't signed in; ...` or `failed: gh isn't installed; ...` | A pull request needs settling. Install `gh`, run `gh auth login`, then `improve ship`. |
 | `failed: origin is not a GitHub repository` | An item has a pull request, but the origin is no longer a github.com address. Set the origin back. If you can't, [`improve repos remove`](#improve-repos-remove-path) deletes the item along with all of the repo's others. Dismissing the item doesn't help, because ship still settles it, and `improve clear` keeps it. |

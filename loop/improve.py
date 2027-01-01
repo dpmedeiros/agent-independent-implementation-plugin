@@ -64,12 +64,12 @@ from typing import Collection, Mapping, NamedTuple  # noqa: E402
 from urllib.parse import unquote, urlsplit  # noqa: E402
 
 from loop import (  # noqa: E402
-    catalog, commands, common, config as loop_config, fix, listing, reconcile, runner, shiplog, state as loop_state,
-    suggestions, timer, upgrade,
+    catalog, commands, common, config as loop_config, fix, listing, reconcile, refs, runner, shiplog,
+    state as loop_state, suggestions, timer, upgrade,
 )
 from loop.checks import (  # noqa: E402
-    DIRECTORY_MODE, PLUGIN, REGULAR_FILE_MODES, SKILL, ShipFailure, TooLarge, base_of, budget, changed_files, inspect_step,
-    problem_text, protected_reason, repo_kind, require_no_ci_changes, require_private_text_free,
+    DIRECTORY_MODE, PLUGIN, REGULAR_FILE_MODES, SKILL, Conflict, ShipFailure, TooLarge, base_of, budget, changed_files,
+    inspect_step, problem_text, protected_reason, repo_kind, require_no_ci_changes, require_private_text_free,
     require_regular_manifests, run_inspection, run_step,
 )
 from loop.catalog import entry_repo  # noqa: E402
@@ -481,16 +481,17 @@ def default_branch(base: str) -> str:
     return base.removeprefix("refs/remotes/")
 
 
-def rebase_onto_base(checkout: Path, base: str, plugin: bool) -> None:
-    """Rebase the checked-out branch onto the base. In a `plugin` repo, conflicts that touch only the manifests are
-    resolved.
+def rebase_onto_base(checkout: Path, base: str, plugin: bool, *upstream: str) -> None:
+    """Rebase the checked-out branch onto the base, or as the `upstream` arguments of `git rebase` say. In a `plugin`
+    repo, conflicts that touch only the manifests are resolved.
 
     A manifest conflict means the default branch released a version meanwhile, so the branch takes its manifest at the
     next patch version. Any other failure aborts the rebase and raises ShipFailure with git's message.
     """
     # The checked-out branch is one commit, so the rebase stops once at most. No other branch moves, whatever
     # rebase.updateRefs says: a fix built on the user's own branch would otherwise take that branch along (R1-65).
-    result = common.git(checkout, *REBASE_OPTIONS, "rebase", "--quiet", "--no-rebase-merges", base)
+    result = common.git(checkout, *REBASE_OPTIONS, "rebase", "--quiet", "--no-rebase-merges",
+                        *(upstream or (base,)))
     if result.returncode == 0:
         return
     try:
@@ -514,7 +515,10 @@ def resolve_manifest_conflicts(
     if not plugin or not conflicted or not set(conflicted) <= set(MANIFESTS):
         listing = f" (conflicts: {', '.join(conflicted)})" if conflicted else ""
         message = problem_text(stopped)
-        raise ShipFailure(f"rebase onto {default_branch(base)} failed{listing}; rebase aborted: {message}")
+        failure = f"rebase onto {default_branch(base)} failed{listing}; rebase aborted: {message}"
+        if conflicted:
+            raise Conflict(failure, default_branch(base), conflicted)
+        raise ShipFailure(failure)
 
     version = next_patch_over_base(checkout, base)
     for path in conflicted:
@@ -708,20 +712,15 @@ def prepare_branch(repo: Path, branch: str, sha: str, message: str) -> tuple[str
     if missing:
         raise ShipFailure(f"{COMMIT_FAILED}: {' and '.join(missing)} not set in the repo")
     fork = inspect_step(repo, "merge-base", base, sha, failure="could not find the merge base")
-    committed = run_inspection(repo, "log", "-1", "--no-show-signature", "--format=%cI", sha,
-                               failure="could not read the fix's time")
-    dates = {"GIT_AUTHOR_DATE": committed, "GIT_COMMITTER_DATE": committed}
-    squashed = commit_fix(repo, f"{sha}^{{tree}}", fork, message, dates)
+    squashed, dates = squash_fix(repo, sha, fork, message)
     with ship_worktree(repo, squashed) as run:
         rebase_onto_base(run.worktree, base, plugin)
-        if not change_is_left(run.worktree, base, sha):
+        if not change_is_left(run.worktree, base, fork, sha):
             raise ShipFailure(no_change_left(repo, branch, base))
         if plugin:
             require_regular_manifests(run.worktree, "HEAD")
             raise_version_if_needed(run.worktree, base)
-        tree = run_step(run.worktree, "write-tree", failure="could not write the prepared tree")
-        parent = run_step(run.worktree, "rev-parse", "HEAD^", failure="could not read the prepared commit")
-        prepared = commit_fix(repo, tree, parent, message, dates, *signing_options(repo, COMMIT_FAILED))
+        prepared = commit_head(repo, run.worktree, message, dates, *signing_options(repo, COMMIT_FAILED))
         run_step(run.worktree, "update-ref", "--no-deref", "HEAD", prepared,
                  failure="could not check out the prepared commit")
         if plugin:
@@ -732,6 +731,65 @@ def prepare_branch(repo: Path, branch: str, sha: str, message: str) -> tuple[str
     return prepared, tests
 
 
+def squash_fix(repo: Path, sha: str, fork: str, message: str) -> tuple[str, dict]:
+    """Commit the net change of the fix at `sha` on its merge base `fork`, with the committer time of `sha`. Return the
+    commit and the dates that keep that time."""
+    committed = run_inspection(repo, "log", "-1", "--no-show-signature", "--format=%cI", sha,
+                               failure="could not read the fix's time")
+    dates = {"GIT_AUTHOR_DATE": committed, "GIT_COMMITTER_DATE": committed}
+    return commit_fix(repo, f"{sha}^{{tree}}", fork, message, dates), dates
+
+
+def commit_head(repo: Path, worktree: Path, message: str, dates: dict, *options: str) -> str:
+    """Commit what the rebased worktree holds again, on the same parent."""
+    tree = run_step(worktree, "write-tree", failure="could not write the prepared tree")
+    parent = run_step(worktree, "rev-parse", "HEAD^", failure="could not read the prepared commit")
+    return commit_fix(repo, tree, parent, message, dates, *options)
+
+
+def rebase_fix(repo: Path, number: int, branch: str, sha: str) -> str:
+    """Bring the ready fix at `sha` onto the newest commit of the default branch, as one commit, and return the line to
+    print. It pushes nothing, runs no test and changes only the fix's quarantine ref and item. The fix's change is
+    measured before the fetch, and one that changes CI or git configuration stops before any checkout. Raise
+    ShipFailure, Conflict among them, or TooLarge, each of which leaves the fix as it was."""
+    with budget(fetch_missing=True):
+        base = base_of(repo)
+        fork = inspect_step(repo, "merge-base", base, sha, failure="could not find the merge base")
+        require_no_ci_changes(repo, sha)
+        name = base.removeprefix(common.ORIGIN_REFS)
+        run_step(repo, "fetch", "--quiet", "--no-recurse-submodules", "origin", f"+refs/heads/{name}:{base}",
+                 failure=f"could not fetch {name} from origin")
+        if inspect_step(repo, "rev-list", "--count", f"{sha}..{base}",
+                        failure="could not compare the fix with its base") == "0":
+            return f"the fix for #{number} is up to date with {default_branch(base)}"
+        plugin = repo_kind(repo, base) == PLUGIN
+        message = first_message(repo, fork, sha)[:BODY_LIMIT].rstrip()
+        squashed, dates = squash_fix(repo, sha, fork, message)
+        with ship_worktree(repo, squashed) as run:
+            # --onto HEAD^ moves the squashed commit and nothing else, whatever became of the branch's history.
+            rebase_onto_base(run.worktree, base, plugin, "--onto", base, "HEAD^")
+            if not change_is_left(run.worktree, base, fork, sha):
+                raise ShipFailure(no_change_left(repo, branch, base))
+            moved = commit_head(repo, run.worktree, message, dates)
+        replace_fix(repo, number, branch, sha, moved)
+    return f"rebased the fix for #{number} onto {default_branch(base)}; run improve show {number}"
+
+
+def replace_fix(repo: Path, number: int, branch: str, old: str, new: str) -> None:
+    """Move the fix's quarantine ref from `old` to `new` and point its item there, in one hold of the state lock. Raise
+    ShipFailure, and change neither, when the item or the ref is no longer at `old`."""
+    state = common.state_dir()
+    with loop_state.transaction(state) as loaded:
+        item = loop_state.item_numbered(loaded.document, number)
+        if item is not None and loop_state.ready_fix(item) and item["change"].get("head") == old:
+            # Named before the ref moves, so the old commit can be found until git prunes it.
+            common.log_line(state, f"rebasing {branch} of {item['repo']}; it was commit {old}")
+            if refs.update_refs(repo, [f"update {common.quarantine_ref(repo, branch)} {new} {old}"]):
+                reconcile.reconcile_item(item, {branch: refs.QuarantinedRef(new, True)})
+                return
+    raise ShipFailure("the fix changed or its ref couldn't be updated; it was left as it is")
+
+
 def commit_fix(repo: Path, tree: str, parent: str, message: str, dates: dict, *options: str) -> str:
     """Commit a tree on a parent in the user repo, without moving any ref, and return the commit."""
     result = common.git(repo, "commit-tree", *options, "-p", parent, "-m", message, tree, env=dates)
@@ -740,9 +798,10 @@ def commit_fix(repo: Path, tree: str, parent: str, message: str, dates: dict, *o
     return result.stdout.strip()
 
 
-def change_is_left(checkout: Path, base: str, imported: str) -> bool:
+def change_is_left(checkout: Path, base: str, fork: str, imported: str) -> bool:
     """Tell whether the rebased branch still holds a change that is more than the manifests' `version` values, unless
-    the imported fix is itself only that: a fix that only bumps the version is an allowed kind (O8). None is left when
+    the imported fix, from its merge base `fork`, is itself only that: a fix that only bumps the version is an allowed
+    kind (O8). None is left when
     the branch has the same files as the base, however many commits it holds, as when the fix was cherry-picked onto
     the default branch (H5). A base without a manifest has none to differ in its `version`, so in another kind of repo
     any difference from the base is a change (K8). Nothing is committed here."""
@@ -751,7 +810,6 @@ def change_is_left(checkout: Path, base: str, imported: str) -> bool:
         return False
     if not only_versions_differ(checkout, base, "HEAD"):
         return True
-    fork = inspect_step(checkout, "merge-base", base, imported, failure="could not find the merge base")
     return only_versions_differ(checkout, fork, imported)
 
 
@@ -826,13 +884,19 @@ def tests_line(tests: int | None) -> str:
     return f"Tests: ship ran {tests} in the improvement loop's sandbox, and none failed."
 
 
+def first_message(repo: Path, base: str, fix: str) -> str:
+    """Return the whole message of the first commit of `base..fix`."""
+    messages = run_inspection(repo, "log", "--reverse", "--topo-order", "--format=%B%x00", f"{base}..{fix}",
+                              failure="could not read the commit message")
+    return messages.split("\0")[0]
+
+
 def pull_request_body(repo: Path, base: str, fix: str, prepared: str, tests: int | None) -> str:
     """Return the body: the whole message of the fix's first commit, which is the model's text, cut at BODY_LIMIT (half
     that when its fences would pass FENCED_LIMIT), in a code block it can't end; the `Tests:` line; and a line when the prepared commit changes a protected path."""
-    messages = run_inspection(repo, "log", "--reverse", "--topo-order", "--format=%B%x00", f"{base}..{fix}",
-                              failure="could not read the commit message")
+    first = first_message(repo, base, fix)
     for limit in (BODY_LIMIT, BODY_LIMIT // 2):
-        message = messages.split("\0")[0][:limit].rstrip()
+        message = first[:limit].rstrip()
         fence = "`" * max([3, *(len(run) + 1 for run in re.findall("`+", message))])
         if len(message) + 2 * len(fence) <= FENCED_LIMIT:
             break
@@ -1211,7 +1275,10 @@ def ship_ready(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
 
     shiplog.stop_if_dismissed(repo, branch)
     title = f"Improvement loop: fix for item {number}"
-    prepared, tests = prepare_branch(repo, branch, sha, title)
+    try:
+        prepared, tests = prepare_branch(repo, branch, sha, title)
+    except Conflict as conflict:
+        raise ShipFailure(f"{conflict}; run improve fix {number} --rebase") from conflict
     if on_github:  # Read before the push, so a read that fails or passes a limit publishes nothing.
         base = base_of(repo)
         body = pull_request_body(repo, base, sha, prepared, tests)
@@ -1458,6 +1525,8 @@ def dispatch(request: cli.Request) -> int:
     if request.command == "show":
         return commands.show_item(state, request.number, request.as_json, request.detail)
     if request.command == "fix":
+        if request.rebase:
+            return fix.rebase_command(state, request.number, rebase_fix, ship_checks, ship_fix)
         return fix.fix_command(state, request.number, request.instruction, ship_checks, ship_fix)
     if request.command == "dismiss" and request.suggestion is not None:
         return commands.dismiss_suggestion(state, request.number, request.suggestion, request.reason)

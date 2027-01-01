@@ -1,4 +1,5 @@
-"""`improve fix <id> [<instruction>]`: a model run that prepares a fix for one item, on the user's request (K38 to K40).
+"""`improve fix <id> [<instruction>]` and `improve fix <id> --rebase`: a model run that prepares a fix for one item, on
+the user's request (K38 to K40).
 
 Reviews only diagnose (K37), so this is the one way a fix is prepared. The command checks what the item allows, shows
 the plan the run will follow and asks. After a `y` it takes the run lock, reads the item again and, like `improve
@@ -12,6 +13,9 @@ An instruction is the user's own text, typed with the command. It is kept among 
 starts, and with it the run may replace a ready fix: it gets that fix's diff, and a fix it keeps takes the place of the
 item's. In a repo whose `ship` setting is `pr`, ship's checks run before the question, and a kept fix is shipped by the
 same command.
+
+`--rebase` brings a ready fix onto the newest default branch without a model (`improve.rebase_fix`). Only when that
+stops on conflicts does a run as above follow, with a fixed instruction that isn't kept as a reply.
 
 Everything the model wrote reaches the terminal through `runner.say`, which removes control characters, and none of it
 reaches a log.
@@ -27,6 +31,7 @@ from pathlib import Path
 
 from loop import cleanup, commands, common, listing, reconcile, review, runner, state as loop_state, worker
 from loop import config as loop_config
+from loop.checks import Conflict, ShipFailure, TooLarge
 
 NO_TERMINAL = "improve fix asks you to confirm; run it in a terminal"
 CONSENT = ("This starts a model run that prepares a fix for #{number} in a copy of {repo}. Nothing in your files "
@@ -45,6 +50,12 @@ PREPARED = "prepared a fix for #{number}; run improve show {number}"
 CHANGED = "#{number} changed; no run was started"
 NOT_COPIED = "no fix run: {repo} couldn't be copied: {problem}"
 STOPPED = "stopped; the fix run for #{number} was not completed"
+REBASE_OPEN_PULL_REQUEST = ("improve: #{number} has an open pull request; close it and run improve ship, then "
+                            "improve fix {number} and improve fix {number} --rebase")
+NO_FIX_TO_REBASE = "improve: #{number} has no fix to rebase; run improve show {number}"
+NOT_ADDED = "#{number} isn't in a repo you added{add}"
+CONFLICTS = "the fix for #{number} conflicts with {target} in {paths}"
+REDO = "Redo this fix on the current code, and keep what it does."
 EXIT_DONE = 0
 EXIT_FAILED, EXIT_USAGE, EXIT_LOCK_HELD = runner.EXIT_FAILED, runner.EXIT_USAGE, runner.EXIT_LOCK_HELD
 
@@ -56,26 +67,105 @@ def refusal_of(item: dict, repos: list[loop_config.Repo], instructed: bool) -> s
     number = item["id"]
     if item.get("state") in ("dismissed", "done"):
         return f"#{number} is {item['state']}"
-    pull_request = item.get("pr")
-    if instructed and isinstance(pull_request, dict) and pull_request.get("state") == "OPEN":
+    if instructed and has_open_pull_request(item):
         return OPEN_PULL_REQUEST.format(number=number)
-    ready = (instructed and item.get("state") in ("waiting", "blocked") and item.get("change")
-             and not loop_state.unsettled(item))
+    ready = instructed and loop_state.ready_fix(item)
     if not ready and (item.get("change") or item.get("state") != "open"):
         return f"#{number} already has a fix; run improve show {number}"
-    if item.get("repo") not in {repo.key for repo in repos}:
-        add = f"; run {loop_state.ADD_REPO}" if item.get("repo") else ""
-        return f"#{number} isn't in a repo you added{add}"
+    if refusal := repo_refusal(item, repos):
+        return refusal
     if not listing.plans_change(listing.brief_of(item)):
         return f"#{number} has no planned change in your repos; only the changes it strongly suggests can fix it"
     return None
 
 
+def has_open_pull_request(item: dict) -> bool:
+    pull_request = item.get("pr")
+    return isinstance(pull_request, dict) and pull_request.get("state") == "OPEN"
+
+
+def repo_refusal(item: dict, repos: list[loop_config.Repo]) -> str | None:
+    """Return the refusal of an item whose repo isn't added to the loop, or None."""
+    if item.get("repo") in {repo.key for repo in repos}:
+        return None
+    add = f"; run {loop_state.ADD_REPO}" if item.get("repo") else ""
+    return NOT_ADDED.format(number=item["id"], add=add)
+
+
+def rebase_refusal(item: dict, repos: list[loop_config.Repo]) -> str | None:
+    """Return why an item's fix can't be rebased, or None: it has no ready fix, or its repo isn't added."""
+    if item.get("state") not in ("dismissed", "done") and has_open_pull_request(item):
+        return REBASE_OPEN_PULL_REQUEST.format(number=item["id"])
+    if not loop_state.ready_fix(item):
+        return NO_FIX_TO_REBASE.format(number=item["id"])
+    return repo_refusal(item, repos)
+
+
+def rebase_command(state: Path, number: int, rebase: Callable[[Path, int, str, str], str],
+                   ship_checks: Callable[[Path], int | None], ship_fix: Callable[[int], int]) -> int:
+    """`improve fix <id> --rebase`. Run `rebase(repo_path, number, branch, sha)` under the run lock; it asks nothing.
+    On a conflict, let the lock go and go on as `fix_command` with the instruction REDO, whose code is then the
+    command's. Return 0 when the fix is rebased or already up to date, 1 when a step failed, 2 for a refusal and 3 while
+    another run holds the lock."""
+    commands.require_configured(state)
+    loaded = reconcile.refresh(state)
+    item = loop_state.item_numbered(loaded.document, number)
+    if item is None:
+        runner.say(commands.NO_ITEM.format(number=number), sys.stderr)
+        return EXIT_USAGE
+    repos = loop_config.repos(loaded.settings)
+    refusal = rebase_refusal(item, repos)
+    if refusal:
+        runner.say(refusal, sys.stderr)
+        return EXIT_USAGE
+    lock, code = run_lock(state)
+    if lock is None:
+        return code
+    conflicted = False
+    try:
+        runner.say(rebase(listing.repo_path_of(item, repos), number, item["change"]["branch"], item["change"]["head"]))
+    except Conflict as conflict:
+        runner.say(CONFLICTS.format(number=number, target=conflict.target, paths=", ".join(conflict.paths)))
+        conflicted = True
+    except (ShipFailure, TooLarge) as failure:
+        runner.say(f"#{number}: {failure}")
+        return EXIT_FAILED
+    finally:
+        common.release_worker_lock(lock)
+        sweep_dismissed(state)
+    if conflicted:
+        return fix_command(state, number, REDO, ship_checks, ship_fix, keep=False)
+    return EXIT_DONE
+
+
+def run_lock(state: Path) -> tuple[object, int]:
+    """Take the run lock for a fix. Return (lock, 0), or (None, the exit code) after saying why it can't be had."""
+    try:
+        lock = common.acquire_worker_lock_after_cleanup(state, "fix", "user")
+    except OSError as error:
+        runner.say(f"improve: can't open {state / 'worker.lock'}: {error}", sys.stderr)
+        return None, EXIT_FAILED
+    if lock is None:
+        runner.say(listing.held_text(state), sys.stderr)
+        return None, EXIT_LOCK_HELD
+    return lock, EXIT_DONE
+
+
+def sweep_dismissed(state: Path) -> None:
+    """Sweep the refs of items dismissed while the lock was held, once it is let go (R1-33)."""
+    try:
+        if reconcile.has_dismissed_refs(state):
+            reconcile.sweep_if_free(state, "user")
+    except OSError:
+        worker.log_error(state)
+
+
 def fix_command(state: Path, number: int, instruction: str | None,
-                ship_checks: Callable[[Path], int | None], ship_fix: Callable[[int], int]) -> int:
+                ship_checks: Callable[[Path], int | None], ship_fix: Callable[[int], int], keep: bool = True) -> int:
     """`improve fix <id> [<instruction>]`. In a repo on `ship = pr`, `ship_checks(repo_path)` runs before the question
     and ends the command with the code it returns, and `ship_fix(number)` ships a kept fix under the same lock; its code
-    is then the command's. Return 0 when the fix is prepared, 1 when the user said no, the item changed while it asked,
+    is then the command's. With `keep` false the instruction isn't the user's and isn't kept among the replies.
+    Return 0 when the fix is prepared, 1 when the user said no, the item changed while it asked,
     or the run didn't prepare one, 2 for a refusal or a missing tool, and 3 while another run holds the lock. Raises
     the errors of a state or configuration that can't be used, for `improve.main` to print. Once the run has an
     outcome (`run_fix`), Ctrl+C is ignored until this returns, and the handler it found is put back there."""
@@ -102,18 +192,13 @@ def fix_command(state: Path, number: int, instruction: str | None,
     runner.say((SHIP_CONSENT if ships else CONSENT).format(number=number, repo=item["repo"]))
     if not commands.confirmed((SHIP_QUESTION if ships else QUESTION).format(number=number)):
         return EXIT_FAILED
-    try:
-        lock = common.acquire_worker_lock_after_cleanup(state, "fix", "user")
-    except OSError as error:
-        runner.say(f"improve: can't open {state / 'worker.lock'}: {error}", sys.stderr)
-        return EXIT_FAILED
+    lock, code = run_lock(state)
     if lock is None:
-        runner.say(listing.held_text(state), sys.stderr)
-        return EXIT_LOCK_HELD
+        return code
     handler = signal.getsignal(signal.SIGINT)
     try:
         try:
-            code = run_under_lock(state, lock, number, item, instruction)
+            code = run_under_lock(state, lock, number, item, instruction, keep)
         except KeyboardInterrupt:
             runner.say(STOPPED.format(number=number))
             code = EXIT_FAILED
@@ -127,16 +212,13 @@ def fix_command(state: Path, number: int, instruction: str | None,
     finally:
         common.release_worker_lock(lock)
     try:
-        if reconcile.has_dismissed_refs(state):
-            reconcile.sweep_if_free(state, "user")
-    except OSError:
-        worker.log_error(state)
+        sweep_dismissed(state)
     finally:
         signal.signal(signal.SIGINT, handler)
     return code
 
 
-def run_under_lock(state: Path, lock, number: int, seen: dict, instruction: str | None) -> int:
+def run_under_lock(state: Path, lock, number: int, seen: dict, instruction: str | None, keep: bool) -> int:
     """Everything after the `y`, holding the run lock: prepare state, read the item again and stop for what it needs
     (K38), run, then end the run (`end_run`). `seen` is the item as the user saw it."""
     runner.prepare_state(state)
@@ -156,7 +238,7 @@ def run_under_lock(state: Path, lock, number: int, seen: dict, instruction: str 
             runner.say(problem, sys.stderr)
             return code
     try:
-        return run_in_directory(state, lock, config, number, repo, instruction)
+        return run_in_directory(state, lock, config, number, repo, instruction, keep)
     finally:
         end_run(state, number)
 
@@ -187,7 +269,7 @@ def repo_of_unchanged_item(state: Path, config: dict, number: int, seen: dict) -
 
 
 def run_in_directory(state: Path, lock, config: dict, number: int, repo: loop_config.Repo,
-                     instruction: str | None) -> int:
+                     instruction: str | None, keep: bool) -> int:
     """Open the run's log, make its directory and run in it, then remove the directory. A directory that can't be
     removed is logged and never changes the run's result."""
     log_path = state / "logs" / f"fix-{number}.log"
@@ -201,7 +283,7 @@ def run_in_directory(state: Path, lock, config: dict, number: int, repo: loop_co
             run_dir = worker.make_run_directory(state, f"fix-{number}")
             try:
                 context = runner.Context(state, config, lock, False, {})
-                return run_fix(context, number, repo, run_dir, log, instruction)
+                return run_fix(context, number, repo, run_dir, log, instruction, keep)
             finally:
                 try:
                     worker.remove_run_directory(state, run_dir)
@@ -213,7 +295,7 @@ def run_in_directory(state: Path, lock, config: dict, number: int, repo: loop_co
 
 
 def run_fix(context: runner.Context, number: int, repo: loop_config.Repo, run_dir: Path, log,
-            instruction: str | None) -> int:
+            instruction: str | None, keep: bool) -> int:
     """Make the clones, record the start and run the agent. Print how the run ended and return the exit code. Without
     a clone of the item's own repo nothing starts and no start is recorded (K38). However the run ends, by itself, by
     an error or by Ctrl+C, the start gets its ending, and from then on Ctrl+C is ignored until `fix_command` returns,
@@ -242,7 +324,7 @@ def run_fix(context: runner.Context, number: int, repo: loop_config.Repo, run_di
         path.write_bytes(diff)
         fixed["earlier_diff"] = str(path)
     prompt = worker.build_prompt(worker.write_input(run_dir, worker.build_input(fixed, [], [])))
-    if instruction is not None:
+    if instruction is not None and keep:
         keep_instruction(state, number, instruction)
     try:
         record_start(state, number)

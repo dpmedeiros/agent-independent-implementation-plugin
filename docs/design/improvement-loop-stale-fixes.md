@@ -4,8 +4,9 @@
 roadmap](improvement-loop-roadmap.md#releases). An earlier text, built on `improve ship <id> --onto <branch>`, had two
 independent reviews that day, and the second passed it. The maintainer then chose `improve fix <id> --rebase`
 ([decided](#decisions-for-the-maintainer)). This is the rewrite for that choice. A third review that day asked for one
-change, made here: where ship reads the pull request's text from. That correction has had no review of its own, and
-nothing here is built. It builds on [the reduced design](improvement-loop-reduction.md), whose rules stand: the loop
+change, made here: where ship reads the pull request's text from. That correction has had no review of its own. The
+maintainer approved the design that day ("Approve, build both parts"). Its first build, section 1 and the rebase onto
+the default branch, is in version 0.22.0; the named branch and the stored target are not built. It builds on [the reduced design](improvement-loop-reduction.md), whose rules stand: the loop
 merges nothing, never replaces a branch it pushed, and trusts the repos the user added and the user's git configuration.
 
 ## Why

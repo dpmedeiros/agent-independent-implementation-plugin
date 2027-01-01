@@ -59,6 +59,14 @@ class ShipFailure(Exception):
     """A step failed, so the branch is kept and `improve ship` exits 1."""
 
 
+class Conflict(ShipFailure):
+    """A rebase stopped on conflicts: `target` is the branch as it is shown, and `paths` the conflicted files."""
+
+    def __init__(self, message: str, target: str, paths: list[str]) -> None:
+        super().__init__(message)
+        self.target, self.paths = target, paths
+
+
 class TooLarge(Exception):
     """A check reached a limit (R3-20). The text says which, and is what the item's `detail` shows."""
 
