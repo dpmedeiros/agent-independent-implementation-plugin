@@ -1883,8 +1883,9 @@ enable-linger`) is on, which the loop doesn't turn on.
 On WSL, set [boot] systemd=true in /etc/wsl.conf and restart WSL, or run improve review yourself.` and exits 2. WSL
 also stops when no terminal is open, which stops the timer; the guide says so (G8).
 
-**Plugin updates.** The units call the shim, whose path never changes. The shim is 0.2.81's and no release changes
-it: it runs `<plugin_root>/loop/improve.py` with the recorded interpreter. From Release 1, the `SessionStart` hook
+**Plugin updates.** The units call the shim, whose path never changes. The shim was 0.2.81's until 0.16.2, which
+changed its text (the hook replaces the earlier one silently): it runs `<plugin_root>/loop/improve.py` with the
+recorded interpreter. From Release 1, the `SessionStart` hook
 rewrites `plugin_root` only when the file is missing, when its directory is gone, or when the plugin version there
 (`.claude-plugin/plugin.json`) is lower than the hook's own, and only with a root under `<claude dir>/plugins/`, so
 neither a session started before an upgrade nor a `--plugin-dir` checkout can point the timer at other code;

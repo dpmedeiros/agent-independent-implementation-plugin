@@ -35,6 +35,7 @@ if sys.version_info < (3, 11):
     sys.exit(1)
 
 from loop import common, config as loop_config, folders, privacy, state as loop_state, timer  # noqa: E402
+from loop.launcher import shell_double_quoted, shim_text  # noqa: E402,F401 - shell_double_quoted stays importable from here.
 
 REQUIRED_TOOLS = ("git", "jq", "claude")
 REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
@@ -420,31 +421,6 @@ def all_repos(existing: dict, repos: list[Path]) -> list[Path]:
     """Return every repo the loop will be able to change: the configured ones first, then the new ones."""
     configured = [Path(path) for path in loop_config.repo_paths(existing)]
     return [*configured, *(repo for repo in repos if repo not in configured)]
-
-
-def shell_double_quoted(text: str) -> str:
-    """Escape text for use inside double quotes in sh."""
-    return "".join("\\" + character if character in '\\"$`' else character for character in text)
-
-
-# The shim starts `cat` by name before Python runs, so it drops the PATH entries that aren't absolute itself, as
-# common.keep_absolute_path_entries does: an empty entry or `.` would run a `cat` from the working directory, which can
-# be a checkout. A PATH left with no entry becomes /dev/null, as there; an unset PATH stays unset.
-SHIM_PATH_LINES = """if [ "${PATH+set}" ]; then
-  kept=; set -f; IFS=:
-  for entry in $PATH; do case $entry in /*) kept="${kept:+$kept:}$entry";; esac; done
-  unset IFS; PATH="${kept:-/dev/null}"
-fi
-"""
-
-
-def shim_text(state: Path) -> str:
-    """Return the `improve` shim, which drops the PATH entries that aren't absolute, then runs improve.py with the
-    interpreter that ran the installer."""
-    python_file = shell_double_quoted(str(state / "python"))
-    plugin_root_file = shell_double_quoted(str(state / "plugin_root"))
-    return (f"#!/bin/sh\n{SHIM_PATH_LINES}"
-            f'exec "$(cat "{python_file}")" "$(cat "{plugin_root_file}")/loop/improve.py" "$@"\n')
 
 
 def write_if_changed(path: Path, content: str, mode: int | None = None) -> bool:

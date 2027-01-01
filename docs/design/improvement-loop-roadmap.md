@@ -49,7 +49,12 @@ a checkout's own `false`.
 checkout or an agent's worktree, so an empty or relative `PATH` entry (`.`, `tools`) ahead of the real folder could
 run a file of that name from the branch or the checkout, outside the sandbox. `improve` and the installer now call
 `common.keep_absolute_path_entries` first, which drops every entry that isn't an absolute path; a `PATH` left with none
-becomes `/dev/null`, and an unset one stays unset. The `improve` shim does the same before it runs `cat`.
+becomes `/dev/null`, and an unset one stays unset. The installed launcher (`loop/launcher.py`) no longer starts `cat`
+or any program by name: it reads `python` and `plugin_root` with the shell's own `read` and runs Python, whose
+`improve.py` cleans `PATH` itself. Existing installs get the new launcher at the next Claude Code session start after
+the update: the hook of the recorded copy of the plugin replaces the earlier launcher, silently, when it is a regular
+file whose bytes are the earlier text. Until then, and wherever the file was edited or is a link, the old launcher
+stays and still runs a `cat` found on `PATH`; running the installer again replaces it.
 
 ## Follow-ups from 0.14.7 and 0.14.8
 
@@ -67,6 +72,15 @@ Recorded on 2026-12-31, with their outcomes.
    that can't be read is tested, and those cases skip as root.
 5. **Refusals of `apply` and `--undo` that predate 0.14.7:** fixed in 0.16.1.
 6. **`GIT_SSH_COMMAND=false`:** fixed in 0.16.1.
+
+## Follow-ups from the 0.16.2 security review
+
+Found on 2027-01-01, and still open.
+
+1. **An empty or relative `PYTHONPATH` entry** can make Python import a checkout's file when `improve` runs there,
+   before `common.keep_absolute_path_entries` has run.
+2. **`python3` in `hooks/hooks.json` is started by name**, so the hook runs whatever `python3` the session's `PATH`
+   finds first.
 
 ## Releases
 

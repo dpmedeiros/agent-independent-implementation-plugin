@@ -1857,11 +1857,20 @@ class InstallTests(InstallTestCase):
         plugin_root = (self.sandbox.state / "plugin_root").read_text(encoding="utf-8").strip()
         self.assertEqual(Path(plugin_root).resolve(), PLUGIN_ROOT)
         self.assertEqual(self.shim.stat().st_mode & 0o777, 0o755)
-        lines = self.shim.read_text(encoding="utf-8").splitlines()
-        self.assertEqual(lines[0], "#!/bin/sh")
+        text = self.shim.read_text(encoding="utf-8")
+        self.assertEqual(text.splitlines()[0], "#!/bin/sh")
         state = self.sandbox.state
-        self.assertIn(f'exec "$(cat "{state}/python")" "$(cat "{state}/plugin_root")/loop/improve.py" "$@"', lines)
+        self.assertIn(f"{state}/python", text)
+        self.assertIn(f"{state}/plugin_root", text)
         self.assertEqual(Path((state / "python").read_text(encoding="utf-8").strip()), Path(sys.executable))
+        # The launcher runs the improve.py of the folder plugin_root names, with the arguments as given.
+        named = self.sandbox.root / "named plugin"
+        (named / "loop").mkdir(parents=True)
+        (named / "loop" / "improve.py").write_text("import json, sys\nprint(json.dumps(sys.argv))\n", encoding="utf-8")
+        (state / "plugin_root").write_text(f"{named}\n", encoding="utf-8")
+        launched = run([str(self.shim), "show", "two words"], env=self.sandbox.env(), cwd=self.sandbox.root)
+        self.assertSucceeded(launched)
+        self.assertEqual(json.loads(launched.stdout), [f"{named}/loop/improve.py", "show", "two words"])
 
     def test_given_a_private_git_identity_in_a_repo_when_installing_then_nothing_is_written_or_echoed(self):
         # Given
@@ -2027,7 +2036,7 @@ class InstallTests(InstallTestCase):
         self.assertSucceeded(result)
         home_state = self.sandbox.home / ".local" / "state" / "improvement-loop"
         self.assertTrue((home_state / "config.toml").is_file())
-        self.assertIn(f'"$(cat "{home_state}/plugin_root")', self.shim.read_text(encoding="utf-8"))
+        self.assertIn(f"{home_state}/plugin_root", self.shim.read_text(encoding="utf-8"))
         self.assertFalse(self.sandbox.state.exists())
 
 
