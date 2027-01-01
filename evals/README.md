@@ -18,6 +18,16 @@ launch authorized live trials. The engineering commands below prepare inputs and
 Keep the results separate because the suites use different scoring rules. Each case requires at least
 two successes in three trials. Engineering success requires a human decision on the evidence.
 
+## Choose the model
+
+Do this before any paid run. Model names are current Claude examples.
+
+1. Screen every required case on the cheapest current model (Haiku). A pass is good evidence that the text is clear. A failure is ambiguous.
+2. Rerun each failure one tier up (Sonnet). A second failure points at the wording. A pass points at the weaker model. Record the case as passing on that tier only.
+3. For release evidence, run on the deciding model, with its own approved budget. For coordinator decisions, that is the most capable model the user runs sessions on. For a packaged role's judgment, it is the model in the role file, such as [code-reviewer.md](../agents/code-reviewer.md). The screen is no substitute.
+
+Grade at least one tier above the participant, or on the same model if none is higher, and never in the participant's session. This section does not change the `--judge-model` settings or role comparison arms below. Record the exact model ID and effort of participant and grader with [the run's evidence](#record-the-evidence).
+
 ## Run guidance checks for a push
 
 Use the [guidance runner](guidance.py) when a project wants to run evaluations only for the instructions a push changes. The project supplies the comparison bases, reviewer and any executable checks. Installing this plugin leaves Git hooks unchanged.
