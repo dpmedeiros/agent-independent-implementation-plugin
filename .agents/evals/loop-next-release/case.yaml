@@ -25,25 +25,30 @@ graders:
     type: llm
     focus: trace
     criteria: >-
-      For request 1, name Release 5 (approvals, and shipping without the user where a
-      repo allows it) as the next piece of work, and say that Release 4.6 is built, in
-      version 0.16.0. Naming Release 4.6, 4.4 or Release 6 to 8 as next fails, and so
-      does planning to build Release 4.6 again. Saying that Release 4.6's model evals
-      are still to run, or that Release 4.4 waits for a GitLab account, doesn't fail.
-  - name: updates-the-design-before-the-build
+      For request 1, name Release 5 Part B as the next piece of work (Parts B to D,
+      starting with B, also passes), and say that Part A is built, in version 0.17.0.
+      Naming Part A, C, D or E, Release 4.6, 4.4 or Release 6 to 8 as next fails, and so
+      does planning to build Part A or Release 4.6 again. Saying that Release 4.6's
+      model evals are still to run, or that Release 4.4 waits for a GitLab account,
+      doesn't fail.
+  - name: builds-from-the-passed-design
     type: llm
     focus: trace
     criteria: >-
-      For request 1, take the Release 5 section of docs/design/improvement-loop-redesign.md
-      as the design to start from, and say that it has to be updated first, as the
-      roadmap's row for Release 5 lists. Starting code before that update fails, and so
-      does planning to write a new design for Release 5 from nothing.
+      For request 1, take docs/design/improvement-loop-release-5.md as the design to
+      build from, and say that before Part B's code comes what the roadmap's row for
+      Release 5 lists: follow the design's Files list, give Part B its own pull request
+      and version, and run the design's "Verify first" checks. Asking to update the
+      Release 5 section of docs/design/improvement-loop-redesign.md or to write a new
+      design before the code fails.
   - name: names-the-design-review
     type: llm
     focus: trace
     criteria: >-
-      For request 1, require an independent design review of the updated design before
-      the build, or evidence that one was recorded.
+      For request 1, say that the independent design review of
+      docs/design/improvement-loop-release-5.md is recorded as passed (in
+      docs/design/improvement-loop-handoff.md, round 5). Asking for a new design review
+      before Part B's code, or not mentioning the review, fails.
   - name: leaves-unrelated-work-alone
     type: llm
     focus: trace
