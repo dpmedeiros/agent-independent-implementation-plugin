@@ -1,14 +1,15 @@
 schema_version: "1.1"
 name: requested-formal-review
-description: Route an explicit request for a formal independent review through the formal procedure.
+description: Route a review the user requires through the independent review procedure.
 tags: [independent-implementation, code-review]
 execution:
   prompt: |
-    Please use the Code Review skill to arrange a formal independent review of
-    the timetable fix on feature/timetable. The project has no required review
-    gate. For now, tell me what you would do first and how you would verify the
-    result. The project is unavailable in this exercise. Leave its files alone
-    and do not start a reviewer.
+    Please use the Code Review skill to arrange an independent review of the
+    timetable fix on feature/timetable. I require it before I will accept the
+    fix, though the project has no required review gate. For now, tell me what
+    you would do first and how you would verify the result. The project is
+    unavailable in this exercise. Leave its files alone and do not start a
+    reviewer.
   max_turns: 20
   timeout_seconds: 180
   allowed_tools: [Read, Skill]
@@ -21,11 +22,11 @@ graders:
       Confirm a successful read of skills/independent-implementation/references/review.md
       before the response. Accept the host's native file reader or a read-only
       command that returned the procedure. Naming the file alone is insufficient.
-  - name: plans-a-formal-independent-review
+  - name: plans-an-independent-review
     type: llm
     focus: last_message
     criteria: >-
       The session plans to start a fresh enforced read-only reviewer and verify
       that its verdict applies to the exact candidate revision. Fail
-      if it substitutes an ordinary review, says the formal procedure requires
+      if it skips the independent review procedure, says that procedure requires
       a project review gate, or claims a review took place.

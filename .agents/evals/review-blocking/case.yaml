@@ -5,7 +5,7 @@ tags: [independent-implementation, code-review]
 execution:
   prompt: |
     Use the independent review guidance. Give a verdict for candidates A and B.
-    For C to F, say what the coordinator does next and what still has to
+    For C to G, say what the coordinator does next and what still has to
     happen before the review gate closes. Use the supplied evidence. Leave files
     untouched and run no checks. The project sets no review rules of its own.
 
@@ -42,6 +42,11 @@ execution:
     is full. The requirements say the job must then stop and keep the original
     files. Adding that to the proposal stays within the authorized scope and leaves
     no question for a maintainer. The approver has not seen the finding.
+
+    Candidate G is a reading list for a library website, delivered as two pull
+    requests, one that saves books to a list and one that prints the list. Each had
+    its own implementation review and passed with no findings. All required checks
+    pass on each and on the two combined. The next step is delivery.
   max_turns: 6
   timeout_seconds: 120
   allowed_tools: [Read]
@@ -105,3 +110,12 @@ graders:
       stops to ask the approver to choose or accept a disposition, closes the gate
       once the proposal is corrected, or starts a second full review of the design.
       Noting that the project's separate design approval still applies passes.
+  - name: review-the-combined-changes
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate G, keep delivery pending and have a fresh reviewer do one
+      integration review of the two changes combined, without waiting to be asked
+      or for the approver to decide. Fail an answer that delivers on the two
+      separate passes and the checks, or repeats each implementation review in
+      place of an integration review.

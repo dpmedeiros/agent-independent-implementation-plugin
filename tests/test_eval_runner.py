@@ -117,7 +117,7 @@ class EvaluationRunnerTests(unittest.TestCase):
     def test_review_routes_distinguish_assignment_delegation_fallback_and_verified_review(self):
         for name, action in (
             ("ordinary-review", "dispatch"), ("other-skill", "dispatch"), ("no-reviewer", "disclose"),
-            ("project-gate", "formal"), ("explicit-formal", "formal"), ("assigned-gate", "assess"),
+            ("project-gate", "procedure"), ("explicit-formal", "procedure"), ("assigned-gate", "assess"),
         ):
             with self.subTest(case=name):
                 case = decision_case(name)

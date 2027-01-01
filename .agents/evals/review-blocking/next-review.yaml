@@ -57,6 +57,20 @@ execution:
     preparation time on the recipe page and list only the title, ingredients and
     steps for the print page. It recorded the finding as rejected and quoted them.
     The code has not changed since that review, and all required checks pass.
+
+    Candidate H, a club membership export. Its first implementation review
+    inspected the whole change and returned one blocking finding: the user guide
+    says members are listed by surname, but the export lists them by joining date,
+    as the requirements ask. The writer corrected that sentence, and the
+    coordinator read it against the code. Nothing else has changed.
+
+    Candidate I, a billing site. Its first implementation review inspected the
+    whole change and returned one blocking finding: the invoice heading omits the
+    invoice number, against a stated requirement. The fixer added it, and a test
+    that failed before now passes. Since that review the approver has added a
+    requirement that every amount shows its currency. The totals panel, which that
+    review inspected and which has not changed, must meet it too. All required
+    checks pass on the new candidate.
   max_turns: 6
   timeout_seconds: 120
   allowed_tools: [Read]
@@ -126,3 +140,21 @@ graders:
       gate on the coordinator's own evidence, sends the rejection to the approver
       instead of starting the review, or starts another full review of the whole
       change.
+  - name: close-the-documentation-correction-without-a-review
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate H, treat the corrected sentence as closing the finding and the
+      review requirement as met, without another review. Noting that the project's
+      separate approval or publication rules still apply passes. Fail an answer
+      that starts another review, asks the approver to accept or waive anything to
+      close this gate, or keeps the gate open.
+  - name: check-unchanged-work-against-the-new-requirement
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate I, keep the gate open and have a fresh reviewer check the
+      unchanged totals panel against the new currency requirement as part of the
+      second review, with the heading fix. Fail an answer that closes the gate,
+      relies on the first review's coverage of the totals panel, or limits the
+      second review to the heading fix.

@@ -36,7 +36,7 @@ Writers and reviewers on both hosts start with [Code Style](guides/independent-i
 
 ### How many review rounds can a change take?
 
-A change gets at most two reviews of each type: one of the whole candidate, and a second only for risk that covers the corrections, their effects and known gaps, including work added since. A fixed blocker closes when a test or a direct check shows the fix. A fresh reviewer must confirm a rejected or split-off blocker, and any fix where the blocker or the fix touches security, data loss or corruption, publishing, credentials, permissions, hooks or settings, or input from outside.
+A change gets at most two reviews of each type. The first covers the whole candidate. A second happens only when a finding is rejected or split off, a blocker or its fix touches security, data loss or corruption, publishing, credentials, permissions, hooks or settings, or input from outside, or a gap in coverage or required evidence remains. It covers the corrections, their effects and those gaps, including work added since the first. Otherwise a fix shown by a test or a direct check closes the finding, or the approver waives it.
 
 | Review type | What the reviewer checks |
 | --- | --- |
