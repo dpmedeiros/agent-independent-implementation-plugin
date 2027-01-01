@@ -369,20 +369,24 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
     if repo_path is None:
         return ["the change can't be read: its repo is not configured"]
     try:
-        base = common.base_ref(repo_path)
-        if base is None:
-            return [f"the change can't be read: {common.no_base_reason(repo_path)}"]
+        diff = diff_output(repo_path, change["head"])
     except common.CheckoutUnreadable as problem:
         return [loop_state.sanitize(f"the change can't be read: {problem}")]
-    revisions = f"{base}...{change['head']}"
-    try:
-        result = common.checkout_git(repo_path, *common.inspection_options("diff", "--no-color", "--text", revisions))
-    except common.CheckoutUnreadable as problem:
-        return [loop_state.sanitize(f"the change can't be read: {problem}")]
+    return ["diff:", loop_state.visible(diff).rstrip()]
+
+
+def diff_output(repo_path: Path, revision: str, text: bool = True) -> str | bytes:
+    """Return the diff of a commit or ref from its merge base with the default branch, as bytes with text=False. Raises
+    common.CheckoutUnreadable when it can't be read, so a failed read never passes for an empty diff."""
+    base = common.base_ref(repo_path)
+    if base is None:
+        raise common.CheckoutUnreadable(common.no_base_reason(repo_path))
+    options = common.inspection_options("diff", "--no-color", "--text", f"{base}...{revision}")
+    result = common.checkout_git(repo_path, *options, text=text)
     if result.returncode != 0:
-        problem = common.failure_text(result.stderr) or "git diff failed"
-        return [loop_state.sanitize(f"the change can't be read: {problem}")]
-    return ["diff:", loop_state.visible(result.stdout).rstrip()]
+        stderr = result.stderr if text else common.as_text(result).stderr
+        raise common.CheckoutUnreadable(common.failure_text(stderr) or "git diff failed")
+    return result.stdout
 
 
 def show(item: dict, repo_path: Path | None, detail: bool = False, repos: list = (),

@@ -651,15 +651,16 @@ def record_fix(item: dict, result: str) -> str:
     return result
 
 
-def record_failed_fix(state_dir: Path, number: int, may_hold_change: bool) -> bool:
+def record_failed_fix(state_dir: Path, number: int, head: str | None, staged: set[str]) -> bool:
     """Record that a fix run for an item failed (K40): the run left no valid note, ran out of time or was killed, or
     its note couldn't be applied, or it was stopped. Return True, and record nothing, when the item already holds the
-    run's fix: `may_hold_change` says the item was `open` with no change when the run started, and the run lock keeps
-    every other writer of a change away, so a change now is the run's. That hold writes nothing, since a state that
-    couldn't be written is why the run may have ended here."""
+    run's fix: a change at a commit the run `staged` other than `head`, the commit of the change the item had when the
+    run started, or None. That hold writes nothing, since a state that couldn't be written is why the run may have ended
+    here."""
     with loop_state.transaction(state_dir) as loaded:
         item = loop_state.item_numbered(loaded.document, number)
-        if may_hold_change and item is not None and item.get("change"):
+        change = item.get("change") if item is not None else None
+        if change and change.get("head") != head and change.get("head") in staged:
             loaded.defer_save = True
             return True
         reconcile.apply(loaded)
@@ -669,13 +670,16 @@ def record_failed_fix(state_dir: Path, number: int, may_hold_change: bool) -> bo
         return False
 
 
-def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict[str, dict[str, str]]) -> str | None:
+def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict[str, dict[str, str]],
+              replaced: dict | None = None) -> str | None:
     """Apply a fix run's note (see `fix_note_from`) to its item `number`, which is in `repo`, and nothing else (K40).
     Return None when the fix is kept, and otherwise the result `last_fix` now holds.
 
     A `changed` note keeps the branch it names under 6.5's rule 5, as for a review that once did: the item is still
     `open` with no change, the branch was staged by this run, is named for the repo, has commits ahead of the default
-    branch, has no quarantine ref, and no dismissed or unsettled item holds its name. The ref and the item
+    branch, has no quarantine ref, and no dismissed or unsettled item holds its name. `replaced` is the ready fix an
+    instructed run started from: the item must still be `waiting` or `blocked` with that commit, the branch may be that
+    fix's own, and the new fix's ref takes the old one's place in the same ref transaction. The ref and the item
     change in one hold of the state lock, and with them the note's suggestions, which join the item's (K34). A note that
     prepares nothing leaves them all. Raises when it can't: the worker records the run as `failed`.
     """
@@ -692,16 +696,26 @@ def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict
             return NOT_KEPT_CHANGED
         if not changed:
             return record_fix(item, fix_note_result(note))
-        if item.get("state") != "open" or item.get("change") or item.get("repo") != repo.key:
+        if replaced is None:
+            same = item.get("state") == "open" and not item.get("change")
+        else:
+            head = (item.get("change") or {}).get("head")
+            same = item.get("state") in ("waiting", "blocked") and head == replaced["head"]
+        if not same or loop_state.unsettled(item) or item.get("repo") != repo.key:
             return record_fix(item, NOT_KEPT_CHANGED)
         branch = note["branch"]
+        own = replaced is not None and branch == replaced["branch"]
         accepted = accepted_branches(loop_config.repos(loaded.settings), candidates)
-        if (repo.key, branch) not in accepted or name_is_held(loaded.document, repo, branch):
+        if ((repo.key, branch) not in candidates or (repo.key, branch) not in accepted and not own
+                or name_is_held(loaded.document, repo, branch)):
             named = branch if BRANCH_SHAPE.fullmatch(branch or "") else "(not a plain branch name)"
             common.log_line(state_dir, f"the branch of the fix for #{number} was refused: {named}")
             return record_fix(item, NOT_KEPT_REFUSED)
-        commands = {repo.key: (repo, [f"create {common.quarantine_ref(repo.path, branch)} "
-                                      f"{candidates[(repo.key, branch)]}"])}
+        ref, sha = common.quarantine_ref(repo.path, branch), candidates[(repo.key, branch)]
+        lines = [f"update {ref} {sha} {replaced['head']}" if own else f"create {ref} {sha}"]
+        if replaced is not None and not own:
+            lines.append(f"delete {common.quarantine_ref(repo.path, replaced['branch'])} {replaced['head']}")
+        commands = {repo.key: (repo, lines)}
         if repo.key not in run_transactions(state_dir, commands):
             return record_fix(item, NOT_KEPT_REFUSED)
         log_dropped(state_dir, suggestions.merge_fix_note(item, listed))

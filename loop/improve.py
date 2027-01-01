@@ -1232,20 +1232,30 @@ def published_problem(state: Path) -> str | None:
     return None
 
 
+def refused_by_published(state: Path) -> bool:
+    """Print why published.json stops ship, and tell whether it does."""
+    problem = published_problem(state)
+    if problem:
+        print(f"cannot ship: {loop_state.sanitize(problem)}", file=sys.stderr)
+    return problem is not None
+
+
+def report_default_branch(repo: Path, problem: str) -> None:
+    print(loop_state.sanitize(f"{repo.name}: {problem}"), flush=True)
+
+
 def ship_all(config: dict) -> int:
     """With reviews locked out: settle every unsettled item and ship every ready fix, and check the marketplace first
     when an item may be pinned. Unsettled items go first, so an earlier merge is bumped before a newer one. A repo whose
     default branch can't be told ships nothing and fails the run (H6)."""
     state = common.state_dir()
-    problem = published_problem(state)
-    if problem:
-        print(f"cannot ship: {loop_state.sanitize(problem)}", file=sys.stderr)
+    if refused_by_published(state):
         return 1
     signed_in_to_github.cache_clear()
     problems = {repo: default_branch_problem(repo) for repo in common.configured_repos(config)}
     for repo, problem in problems.items():
         if problem:
-            print(loop_state.sanitize(f"{repo.name}: {problem}"), flush=True)
+            report_default_branch(repo, problem)
     repos = [repo for repo in loop_config.repos(loop_config.with_defaults(config)) if not problems.get(repo.path)]
     document = loop_state.read_document(state) or {"items": {}}
     unsettled = [(repo.path, item) for repo in repos for item in loop_state.all_items(document)
@@ -1270,14 +1280,8 @@ def ship_all(config: dict) -> int:
     return 0 if all(results) and not any(problems.values()) else 1
 
 
-def ship(config: dict) -> int:
-    """Ship every ready fix. Return 0 when no line failed and every default branch could be told, else non-zero.
-
-    A review imports into the user repos' quarantine refs, so ship refuses while a review holds the run lock,
-    saying who holds it (R3-4), and holds the lock itself until it is done. A `cleanup` holding it is waited for
-    up to five seconds. Ship sweeps the refs of dismissed items first and last, and once more after it lets go of the
-    lock, in case a dismissal came in between (R1-33).
-    """
+def missing_for_ship() -> int | None:
+    """Print which tool or sandbox ship can't do without, and return the exit code, or None when it has them."""
     missing = [tool for tool in SHIP_TOOLS if shutil.which(tool) is None]
     if missing:
         print(f"missing required tools: {', '.join(missing)}", file=sys.stderr)
@@ -1286,6 +1290,48 @@ def ship(config: dict) -> int:
     if problem:
         print(f"cannot run branch tests in a sandbox: {loop_state.sanitize(problem)}", file=sys.stderr)
         return EXIT_MISSING_TOOLS
+    return None
+
+
+def ship_checks(repo: Path) -> int | None:
+    """Run ship's own checks for a repo before `improve fix` asks in a repo on `ship = pr`: print ship's line and return
+    its exit code when one fails, else None. The marketplace isn't checked: opening a pull request pins nothing."""
+    code = missing_for_ship()
+    if code is not None:
+        return code
+    if refused_by_published(common.state_dir()):
+        return 1
+    problem = default_branch_problem(repo)
+    if problem:
+        report_default_branch(repo, problem)
+        return 1
+    return None
+
+
+def ship_fix(number: int) -> int:
+    """Ship the one ready fix of an item, as `improve ship` ships each, for `improve fix` in a repo on `ship = pr`. The
+    caller holds the run lock. Return 0 when the line says it ended as intended, else 1."""
+    state = common.state_dir()
+    config = loop_config.load(state)
+    item = loop_state.item_numbered(loop_state.read_document(state), number)
+    repo = next(repo.path for repo in loop_config.repos(loop_config.with_defaults(config))
+                if repo.key == item["repo"])
+    marketplace = Path(config["marketplace"]) if config.get("marketplace") else None
+    signed_in_to_github.cache_clear()
+    return 0 if attempt(ship_ready, repo, item["change"]["branch"], marketplace) else 1
+
+
+def ship(config: dict) -> int:
+    """Ship every ready fix. Return 0 when no line failed and every default branch could be told, else non-zero.
+
+    A review imports into the user repos' quarantine refs, so ship refuses while a review holds the run lock,
+    saying who holds it (R3-4), and holds the lock itself until it is done. A `cleanup` holding it is waited for
+    up to five seconds. Ship sweeps the refs of dismissed items first and last, and once more after it lets go of the
+    lock, in case a dismissal came in between (R1-33).
+    """
+    code = missing_for_ship()
+    if code is not None:
+        return code
 
     state = common.state_dir()
     lock = common.acquire_worker_lock_after_cleanup(state, "ship", "user")
@@ -1339,7 +1385,7 @@ def dispatch(request: cli.Request) -> int:
     if request.command == "show":
         return commands.show_item(state, request.number, request.as_json, request.detail)
     if request.command == "fix":
-        return fix.fix_command(state, request.number)
+        return fix.fix_command(state, request.number, request.instruction, ship_checks, ship_fix)
     if request.command == "dismiss" and request.suggestion is not None:
         return commands.dismiss_suggestion(state, request.number, request.suggestion, request.reason)
     if request.command == "dismiss":

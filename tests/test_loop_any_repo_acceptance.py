@@ -1418,7 +1418,7 @@ class FixCommandTests(FixTestCase):
         unknown = self.fix(number=9)
         self.assertExit(unknown, 2)
         self.assertIn("improve: no item 9", unknown.stderr)
-        for arguments in ((), ("1", "2"), ("one",)):
+        for arguments in ((), ("one",)):
             with self.subTest(arguments=arguments):
                 result = self.on_terminal("fix", *arguments, **self.agent())
                 self.assertExit(result, 2)

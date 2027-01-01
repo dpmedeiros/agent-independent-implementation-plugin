@@ -351,8 +351,13 @@ def dismiss(item: dict, reason: str | None) -> None:
     set_state(item, "dismissed", None)
     item["approval"] = None
     if reason:
-        item["replies"].append({"at": now_text(), "via": "dismiss", "text": reason[:MAX_REPLY_CHARACTERS]})
+        add_reply(item, "dismiss", reason)
     finish(item, before)
+
+
+def add_reply(item: dict, via: str, text: str) -> None:
+    """Keep what the user typed with a command among the item's replies, cut at MAX_REPLY_CHARACTERS."""
+    item["replies"].append({"at": now_text(), "via": via, "text": text[:MAX_REPLY_CHARACTERS]})
 
 
 def pr_number(url: object) -> int | None:

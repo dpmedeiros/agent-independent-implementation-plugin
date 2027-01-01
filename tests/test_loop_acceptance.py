@@ -2065,7 +2065,7 @@ CONSENT_SENTENCES = (
     "If you install the timer, every 15 minutes it starts a background Claude session to review each Claude Code "
     "session you have left for two hours whose repos got commits, at most 2 each time and 10 a day. Without the "
     "timer, reviews run only when you run improve review. Reviews use your tokens. Nothing is pushed until you run "
-    "improve ship."
+    "improve ship, unless you set a repo to ship = \"pr\"."
 )
 
 
@@ -5335,6 +5335,10 @@ Commands:
                                 the review's brief.
   improve fix <id>              Prepare a fix for an item: a model run that follows its
                                 brief. Nothing changes until you ship it.
+  improve fix <id> <instruction>
+                                The same, following your instruction too (in quotes); it
+                                may replace a ready fix. In a repo with ship = pr in
+                                config.toml, improve fix also ships the fix.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
                                 and merge its pull request, and update the marketplace. For
                                 the steps, run `improve ship --help`.

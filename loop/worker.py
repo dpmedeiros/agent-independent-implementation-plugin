@@ -677,17 +677,17 @@ def apply_review(state: Path, note: dict, workspace: Workspace, session: review.
         review.delete_staging(workspace.user_repos, run_id)
 
 
-def apply_fix(state: Path, number: int, repo: Repo, note: dict, workspace: Workspace, run_id: str) -> str | None:
+def apply_fix(state: Path, number: int, repo: Repo, note: dict, workspace: Workspace, run_id: str,
+              replaced: dict | None, staged: dict[str, dict[str, str]]) -> str | None:
     """Stage the branch a fix run's note names, apply the note to its item, and return None when the fix was kept, else
     the result the item now holds (K40). A note's `findings` change nothing, and the log says so without their text.
     However this ends, it logs each branch that wasn't kept and then deletes the staging refs."""
     pairs = list(zip(workspace.user_repos, workspace.clones))
-    staged: dict[str, dict[str, str]] = {}
     if note["findings"]:
         log_line(state, f"the fix note for #{number} held findings, which change nothing")
     try:
         review.stage_branches(state, pairs, run_id, [review.fix_finding(repo, note)], staged)
-        return review.apply_fix(state, number, repo, note, staged)
+        return review.apply_fix(state, number, repo, note, staged, replaced)
     finally:
         log_unkept_branches(state, workspace.user_repos, staged)
         review.delete_staging(workspace.user_repos, run_id)

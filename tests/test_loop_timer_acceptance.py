@@ -37,7 +37,7 @@ QUESTION = "Install the timer? [y/N] "
 CONSENT = ("If you install the timer, every 15 minutes it starts a background Claude session to review each Claude "
            "Code session you have left for two hours whose repos got commits, at most 2 each time and 10 a day. "
            "Without the timer, reviews run only when you run improve review. Reviews use your tokens. Nothing is "
-           "pushed until you run improve ship.")
+           "pushed until you run improve ship, unless you set a repo to ship = \"pr\".")
 TIMER_ON = "Timer on. The first check runs in 15 minutes; improve timer off removes it."
 TIMER_OFF = "Timer off. Reviews now run only when you run improve review."
 NO_TIMER = "No timer is installed."
@@ -660,7 +660,7 @@ class NoTimerOnMacTests(TimerCommandTestCase):
     HOOK = ("automatic reviews aren't available on macOS yet - to keep reviewing by hand, ask Claude in a new session "
             "to set up the improvement loop again")
     CONSENT = ("Reviews run only when you run improve review; the timer isn't available on macOS yet. Reviews use your "
-               "tokens. Nothing is pushed until you run improve ship.")
+               "tokens. Nothing is pushed until you run improve ship, unless you set a repo to ship = \"pr\".")
 
     def environment(self, systemctl=None, **env):
         return super().environment(systemctl, PYTHONPATH=str(PLATFORM_FAKE), FAKE_PLATFORM="darwin", **env)
