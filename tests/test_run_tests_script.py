@@ -57,13 +57,13 @@ class RunTestsScriptTest(unittest.TestCase):
         path.chmod(0o755)
         return str(path)
 
-    def run_script(self, *files, path=None, **extra):
+    def run_script(self, *files, path=None, timeout=60, shell=SH, **extra):
         environment = {key: value for key, value in os.environ.items() if key not in ("XDG_RUNTIME_DIR", "JOBS")}
         # The stub rm leaves the script's work directory behind; TMPDIR keeps it inside this test's folder.
         environment.update(PATH=os.pathsep.join(path or self.path), TMPDIR=str(self.folder), **extra)
         return subprocess.run(
-            [SH, self.folder / "tools/run_tests.sh", *files], env=environment,
-            capture_output=True, text=True, timeout=60,
+            [shell, self.folder / "tools/run_tests.sh", *files], env=environment,
+            capture_output=True, text=True, timeout=timeout,
         )
 
     def ran(self):
@@ -105,7 +105,7 @@ class RunTestsScriptTest(unittest.TestCase):
     def test_given_a_git_guard_when_run_then_only_its_directory_leaves_path(self):
         self.add_test_file("test_a.py")
         guard = self.program(".claude/guard", "git")
-        other = self.program("other", "rm")
+        other = self.program(".claude/other", "rm")
         real = self.program("real", "git")
         path = [str(Path(entry).parent) for entry in (guard, other, real)] + self.path
         result = self.run_script(path=path)
@@ -121,6 +121,17 @@ class RunTestsScriptTest(unittest.TestCase):
         for name in ("sh", "dirname", "mktemp", "rm", "sed", "sort", "xargs"):
             (self.folder / "tools-only" / name).symlink_to(shutil.which(name, path=os.pathsep.join(self.system)))
         result = self.run_script(path=[str(guard), str(self.folder / "tools-only"), str(self.folder / "python")])
+        self.assertNotEqual(0, result.returncode, result.stdout)
+        self.assertEqual(f"no git on PATH besides the guard in {guard}: tests not run\n", result.stderr)
+        self.assertEqual("", result.stdout)
+        self.assertEqual([], self.ran())
+
+    # bash drops the slash from what `command -v` prints, so the entry never matches; dash keeps it.
+    @unittest.skipUnless(shutil.which("bash"), "needs bash")
+    def test_given_a_guard_entry_with_a_trailing_slash_when_run_then_it_stops_instead_of_hanging(self):
+        self.add_test_file("test_a.py")
+        guard = str(Path(self.program(".claude/guard", "git")).parent) + os.sep
+        result = self.run_script(path=[guard, *self.path], timeout=20, shell=shutil.which("bash"))
         self.assertNotEqual(0, result.returncode, result.stdout)
         self.assertEqual(1, len((result.stdout + result.stderr).strip().splitlines()), result.stderr)
         self.assertEqual([], self.ran())
