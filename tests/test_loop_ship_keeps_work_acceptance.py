@@ -1363,7 +1363,8 @@ class PullRequestTextTests(KeepsWorkTestCase):
         self.assertNotIn("--fill", creates[0])
         self.assertEqual(option(creates[0], "--title"), title)
         self.assertIn("--body", creates[0])
-        self.assertEqual(option(creates[0], "--body").rstrip("\n"), body)
+        tests = "Tests: ship ran 1 in the improvement loop's sandbox, and none failed."
+        self.assertEqual(option(creates[0], "--body").strip(), f"{body}\n\n{tests}".strip())
         self.assertEqual((option(creates[0], "--base"), option(creates[0], "--head")), ("main", BRANCH))
 
         # And those are the commits the pull request holds, newest first.

@@ -399,9 +399,12 @@ class PrepareByKindTests(unittest.TestCase):
         """Prepare the checkout's HEAD as ship does, and return the commit, or the reason ship gives."""
         head = self.read(repo, "rev-parse", "HEAD")
         try:
-            return load("improve").prepare_branch(repo, self.BRANCH, head)
+            prepared, tests = load("improve").prepare_branch(repo, self.BRANCH, head)
         except load("checks").ShipFailure as refused:
             return f"refused: {refused}"
+        # These repos have no tests/ folder, which N1 of Release 5 counts as zero.
+        self.assertEqual(tests, 0)
+        return prepared
 
     def test_given_a_repo_without_a_manifest_when_prepared_then_the_fix_is_pushed_as_it_is(self):
         fixes = {"an edit": {"README.md": "Fixed.\n"}, "a new manifest without a version": {"plugin.json": "{}\n"},

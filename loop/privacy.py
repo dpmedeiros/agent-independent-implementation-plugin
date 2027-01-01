@@ -269,7 +269,7 @@ def parse_name_status_z(output: str) -> list[tuple[str, str]]:
 
 def manual_merge_reason(
     changed: list[tuple[str, str]], diff_text: str, protected_paths: Iterable[str] = (),
-    deny_regressions: Iterable[str] = (), case_twins: Iterable[tuple[str, str]] = (),
+    deny_regressions: Iterable[str] = (), case_twins: Iterable[tuple[str, str]] = (), loop_repo: bool = True,
 ) -> str | None:
     """Return why a change must be merged by hand, or None when it may merge automatically.
 
@@ -277,11 +277,13 @@ def manual_merge_reason(
     are the paths the base manifests register under hooks, mcpServers or lspServers; one ending in "/" protects
     everything under it. `deny_regressions` are the changed JSON files where a deny value was lost, and `case_twins` the
     (changed path, other path) pairs that differ only in letter case, which the caller computes from the trees. The
-    caller also reads the manifests' own changes, which need parsing and so aren't judged here.
+    caller also reads the manifests' own changes, which need parsing and so aren't judged here. `loop_repo` says whether
+    the repo is the one that holds this plugin's own loop files (`checks.is_loop_repo`); the default is the stricter
+    answer, and the checks always pass the answer they found.
     """
     protected = [path.removeprefix("./") for path in protected_paths if path.removeprefix("./")]
     for status, path in changed:
-        reason = path_reason(status, path) or protected_path_reason(path, protected)
+        reason = path_reason(status, path, loop_repo) or protected_path_reason(path, protected)
         if reason:
             return reason
     twin = next(iter(case_twins), None)
@@ -323,12 +325,19 @@ def is_registration(path: str) -> bool:
     return is_at(path, HOOKS_DIRECTORY) or folded(path).rsplit("/", 1)[-1] in REGISTRATION_FILES
 
 
-def path_reason(status: str, path: str) -> str | None:
+def path_reason(status: str, path: str, loop_repo: bool = True) -> str | None:
     """Return why a change to one path needs a manual merge, or None. This and is_loop_file are the only places that
-    decide whether a path is protected, so a path is protected in every rule list or in none."""
-    if is_guard_hook(path):
-        return f"changes guard hook {path}"
+    decide whether a path is protected, so a path is protected in every rule list or in none.
+
+    A guard hook or a loop file is this plugin's own only in the repo that holds the loop (`loop_repo`, N3 of Release
+    5); in any other repo the same paths are protected as paths, with no claim about whose they are. No caller of the
+    loop leaves `loop_repo` out: the default is the stricter answer.
+    """
     if is_loop_file(path):
+        if not loop_repo:
+            return f"changes protected path {path}"
+        if is_guard_hook(path):
+            return f"changes guard hook {path}"
         return f"changes the improvement loop's own file {path}"
     if is_registration(path):
         return f"changes a hook, MCP or LSP registration {path}"

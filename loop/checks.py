@@ -17,6 +17,9 @@ from typing import NamedTuple
 from loop import common, folders, privacy, sessiongit
 
 MANIFESTS = privacy.MANIFEST_FILES
+# The manifest that names the repo that holds the loop's own files, and its name (N3 of Release 5), the first found.
+LOOP_MANIFESTS = (".claude-plugin/plugin.json", "plugin.json")
+LOOP_PLUGIN_NAME = "independent-implementation"
 SKILL_FILE = "SKILL.md"
 # Manifest keys whose string values name files Claude Code runs or loads.
 EXTENSION_KEYS = ("hooks", "mcpServers", "lspServers", "agents")
@@ -358,9 +361,25 @@ def protected_reason(checkout: Path, base: str, head: str, changed: list[tuple[s
             changed, diff_text, protected_paths(checkout, base, changed),
             deny_regressions(checkout, base, head, changed),
             letter_case_twins(checkout, base, head, changed),
+            is_loop_repo(checkout, base),
         ) or manifest_reason(checkout, base, head)
     except RecursionError:
         return "a JSON file in the change is nested too deeply to check"
+
+
+# The repo that holds this plugin's own loop files
+
+
+def is_loop_repo(checkout: Path, base: str) -> bool:
+    """Tell whether the repo at base is the one that holds this plugin's loop files (N3 of Release 5): its manifest, the
+    `.claude-plugin/plugin.json` or, when that is missing, the `plugin.json`, is an object named
+    `independent-implementation`. Only the base is read, so a fix can't make its repo the loop's by naming it, and a
+    manifest that is missing, unreadable or of another shape makes it not the loop's."""
+    for manifest in LOOP_MANIFESTS:
+        document = json_at(checkout, base, manifest)
+        if document is not MISSING:
+            return isinstance(document, dict) and document.get("name") == LOOP_PLUGIN_NAME
+    return False
 
 
 # Letter-case twins
@@ -1122,7 +1141,7 @@ def evaluate_within(repo: Path, branch: str, head: str, folder_base: str | None 
     if path:
         return Check(head, "ci-config", path, None)
     status, reason = merge_status(repo, base, head, changed)
-    return Check(head, status, reason, privacy.touches_loop_files(changed))
+    return Check(head, status, reason, privacy.touches_loop_files(changed) and is_loop_repo(repo, base))
 
 
 def merge_status(repo: Path, base: str, head: str, changed: list[tuple[str, str]]) -> tuple[str, str | None]:
