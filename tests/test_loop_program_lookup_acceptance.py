@@ -171,7 +171,7 @@ class ShimLookupTests(acceptance.InstallTestCase):
                                  (clean.returncode, clean.stdout, clean.stderr))
 
 
-# The launcher 0.2.77 to 0.16.3 installed; `python` and `root` are the two state files' paths, escaped for sh.
+# The launcher 0.2.77 to 0.16.4 installed; `python` and `root` are the two state files' paths, escaped for sh.
 OLD_LAUNCHER = '#!/bin/sh\nexec "$(cat "{python}")" "$(cat "{root}")/loop/improve.py" "$@"\n'
 ARGUMENTS = ["show", "two words", "", "$HOME *"]
 # Stands in for the recorded copy's improve.py: it says which file ran, and with what.
@@ -221,7 +221,7 @@ class LauncherTestCase(acceptance.InstallTestCase):
         self.shim = self.sandbox.home / ".local" / "bin" / "improve"
         self.install_world()
 
-    def plugin_copy(self, directory, version="0.16.4"):
+    def plugin_copy(self, directory, version="0.16.5"):
         for part in ("hooks", "loop"):
             shutil.copytree(acceptance.PLUGIN_ROOT / part, directory / part,
                             ignore=shutil.ignore_patterns("__pycache__"))

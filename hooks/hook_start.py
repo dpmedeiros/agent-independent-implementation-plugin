@@ -2,7 +2,7 @@
 
 It reads status.json, which the loop writes, and prints a fixed-format line from its counts and warnings. It runs no
 git or other program, reads no transcript and writes nothing but plugin_root, the empty file `queue` that replaces
-0.4.1's directory and, in its own copy of the plugin, the `improve` launcher that 0.2.77 to 0.16.3 installed. It always exits 0. Without config.toml, or in a session a review started, it prints and writes
+0.4.1's directory and, in its own copy of the plugin, the `improve` launcher that 0.2.77 to 0.16.4 installed. It always exits 0. Without config.toml, or in a session a review started, it prints and writes
 nothing. With a config but a Python older than 3.11, it says so instead of failing silently.
 
 Claude Code runs this hook for everyone who installs the plugin, under whatever `python3` is on PATH. So this file
@@ -122,7 +122,7 @@ def record_plugin_root(state: Path, common) -> None:
 
 
 def replace_earlier_launcher(state: Path, common) -> None:
-    """Replace the launcher that 0.2.77 to 0.16.3 installed with the new text, silently, when plugin_root names this
+    """Replace the launcher that 0.2.77 to 0.16.4 installed with the new text, silently, when plugin_root names this
     hook's own folder (N14: the copy that is recorded acts). Takes no state lock: the rename is atomic. Creates nothing,
     and leaves any other file or link alone."""
     from loop import launcher
