@@ -1,30 +1,11 @@
-"""Suggest a trusted procedure before work begins. Never decide tool permissions."""
+"""Suggest the review procedure for typed review commands. Never decide tool permissions."""
 import json
 from pathlib import Path
-import re
 import sys
 
 SKILLS = Path(__file__).resolve().parents[1] / "skills"
 REVIEW_COMMANDS = {"review", "code-review", "independent-implementation:code-review"}
 MAX_CONTEXT = 768
-
-# Keep discovery conservative. An ambiguous follow-up belongs to the model that has the conversation.
-# Each newline starts a fresh match. Stop indentation there to avoid rescanning the remaining blank lines.
-CHANGE = re.compile(
-    r"(?:^|[.!?;\n][^\S\n]*)(?:please\s+)?"
-    r"(?:add|change|edit|fix|implement|modify|patch|refactor|remove|replace|update)\s+"
-    r"(?:(?:a |the |this |my )?hooks?\b|[^.!?;\n]{0,160}?"
-    r"(?:\b(?:plugins?|pre-commit hooks?|UserPromptSubmit hooks?|tests?|scripts?)\b|\.(?:py|js|ts|rs|go|java|sh)\b))",
-    re.I,
-)
-BEHAVIOR = re.compile(
-    r"^(?:when |if )?(?:the |this )?(?:hook|plugin)\b[^.!?;\n]{0,120}\b(?:must|should|needs to)\b", re.I
-)
-OTHER_TASK = re.compile(
-    r"\bread[- ]only\b|\b(?:do not|don['’]t) (?:make|apply) (?:any )?(?:changes|edits)\b|"
-    r"\b(?:readme|documentation)\b|\.(?:md|mdx|rst)\b|"
-    r"\bto (?:(?:my|the|our|your|codex|claude code) ){0,2}(?:profile|settings)\b", re.I
-)
 
 
 def route(event):
@@ -35,17 +16,6 @@ def route(event):
                 "Use an independent reviewer by default. If already assigned, return your own assessment. "
                 "Keep the requested format and leave formal verification pending without required evidence."
             )
-    if name == "UserPromptSubmit":
-        prompt = event.get("prompt")
-        if isinstance(prompt, str):
-            prompt = prompt.strip()
-            if prompt.endswith("?") or OTHER_TASK.search(prompt):
-                return None
-            if CHANGE.search(prompt) or BEHAVIOR.match(prompt):
-                return "independent-implementation", (
-                    "For authorized coding work, follow your assigned role. If unassigned, act as coordinator and "
-                    "delegate tests and production edits separately unless explicitly asked to edit personally."
-                )
     return None
 
 

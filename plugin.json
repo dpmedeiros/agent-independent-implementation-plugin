@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "independent-implementation",
-  "version": "0.14.12",
-  "description": "Coordinate implementation and review, check skill authoring, and inspect Java dependencies. Includes Codex and Claude Code hooks.",
+  "version": "0.14.13",
+  "description": "Coordinate implementation and review, check skill authoring, and inspect Java dependencies. Includes a Claude Code hook for review commands.",
   "author": {
     "name": "Daniel Medeiros"
   },

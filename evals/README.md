@@ -12,7 +12,7 @@ Use the [code review comparison](prompts/code-review.md) to check review decisio
 Use the [review procedure scenarios](prompts/review-procedures.md) to check how reviewers challenge a design, decide when a separate security review is needed and handle missing evidence or a round limit.
 Run the [counter replay](prompts/review-procedures.md#counter-replay) to verify reservation, recovery and stopping decisions against actual counter output across sessions.
 
-Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. Use [Verify the Codex hooks](#verify-the-codex-hooks) for the bundled Codex hooks.
+Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. The plugin registers no Codex hook.
 
 Omit `--held-out` to list only the 26 engineering cases available for tuning. The prompt runner can
 launch authorized live trials. The engineering commands below prepare inputs and grade saved work offline.
@@ -240,18 +240,6 @@ required value. The test succeeds only if grading records a missed defect and ze
 ```sh
 python3 -B -m unittest discover -s tests -p test_evaluations.py -k wrong_verdict -v
 ```
-
-<a id="verify-the-codex-hook"></a>
-
-## Verify the Codex hooks
-
-Both hosts use the [same routing script](../hooks/routing.py): Codex on prompt submission and Claude Code for typed review commands. The [unit tests](../tests/test_hook_routing.py) exercise installed paths, exact commands, missing inputs and context bounds. The [behavioral comparison](hook-comparison.md) separately measures what agents do.
-
-### Run the native hook acceptance suite
-
-After authorization, run `python3 -B -m evals.native_hooks --binary codex` from the plugin root. Use `--package PATH` to select a different unpacked candidate. This requires Python 3.11+, Bash and an ephemeral loopback port. The local Responses fixture uses synthetic replies and disposable profiles.
-
-Check the installed inventory for one prompt hook. Trusted direct changes and conditional dependency requests should deliver the installed skill path and short reminder in developer context without the skill body. Check a diagnosis followed by a fix, read-only explanations, profile setup, documentation, unrelated requests and an untrusted plugin. A stand-in for local Java inspection must run under the fixture’s ordinary permissions. Record runtime, candidate and results. These observations establish delivery only.
 
 ## Prepare one engineering trial
 

@@ -32,9 +32,9 @@ python3 -B -m evals.prompts --list
 
 **Roles.** `agents/*.md` defines the Claude Code roles and `codex/agents/*.toml` the Codex ones. The designer, implementer and defect investigator exist in both, so change them together. The code reviewer and the post-mortem analyst are Claude Code only. Role files stay short and point to the procedure to follow: the three shared roles to one under `references/`, the code reviewer to `skills/code-review/SKILL.md` and the post-mortem analyst to `skills/implementation-post-mortem/references/diagnose.md`.
 
-**Hooks.** Codex runs `hooks/routing.py` on prompt submission. Claude Code runs it only for specific typed review commands. See [registration and behavior](docs/hooks.md). No hook tracks file reads or examines shell commands.
+**Hooks.** Claude Code runs `hooks/routing.py` for specific typed review commands. Codex has no hook: `plugin.json` points it at the empty `hooks/codex/hooks.json` so that it does not load the Claude Code file by default. See [registration and behavior](docs/hooks.md). No hook tracks file reads or examines shell commands.
 
-**Evals.** `tests/` checks hooks, graders and packaging offline and says nothing about how agents behave. Behavior is measured by three separate suites with different scoring: `evals/prompts/` (single-turn decisions), `evals/cases.json` with the `evals` module (engineering cases that need human adjudication), and the `case.yaml` directories under `evals/` (run with `claude plugin eval`). `.agents/evals/` holds portable cases replayed by hand or through `evals/guidance.py`. When changing Codex hooks, also run the native hook suite described in `evals/README.md`.
+**Evals.** `tests/` checks hooks, graders and packaging offline and says nothing about how agents behave. Behavior is measured by three separate suites with different scoring: `evals/prompts/` (single-turn decisions), `evals/cases.json` with the `evals` module (engineering cases that need human adjudication), and the `case.yaml` directories under `evals/` (run with `claude plugin eval`). `.agents/evals/` holds portable cases replayed by hand or through `evals/guidance.py`.
 
 ## Changing the plugin
 
