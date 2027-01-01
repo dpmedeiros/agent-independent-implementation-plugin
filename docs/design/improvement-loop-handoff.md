@@ -26,8 +26,8 @@ complete." Everything is built before that walkthrough, Release 5's `merge` mode
 | Release 4.6 | Merged as `147793f` (#116), 0.16.0. Paid runs: E1 and C2 passed; 5 of 15 refusal replays failed; the two O53 reviews haven't started. See [the paid runs](#release-46s-paid-runs) |
 | Follow-ups, 0.16.1 | Built and committed (`ed1323d`). The changed test files pass. **The full suite and both reviews haven't run** |
 | Eval repairs | One prompt sentence, five completed `loop-refusal` cases, decision O94's limit for E2, and their tests. Committed. **One known failure:** `FIXES_ON_REQUEST` in `tests/test_loop_review_units.py` (about line 1541) pins the old lesson paragraph, so a test writer must add the new sentence there. **Not reviewed** |
-| Release 5 | Corrected after design review round 2 (six blockers). Needs a focused round 3 |
-| Release 6 | Corrected after round 2 (three blockers). Needs a focused round 3 |
+| Release 5 | **Passed** its design review in round 5, at `c90236d`; the maintainer allowed that fifth round. Don't edit it before its build |
+| Release 6 | Round 4 found three medium blockers, being corrected. All four rounds are used, so a fifth needs the maintainer's yes |
 | Release 7 | **Passed** its design review in round 4, at `c20a946`. Don't edit it before its build; see [notes for the builds](#notes-for-the-builds) |
 | Release 8 | Never reviewed. Its first review comes once 5 to 7 pass |
 
@@ -144,12 +144,19 @@ None are open. The maintainer answered these on 2026-12-31, in the third session
 - **Release 8:** apply decisions 9 and 10. R8-7's name pattern drops capitals and names over 64 characters: use
   `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$`. R8-2 inherits N4's refusal when a diff can't be read, and R8-7 copies the new
   `no-tests-ran` text.
-- **For the third reviews to judge:** Release 5 now authorizes under a short lock and releases it before each push, with
-  no time limit on the push itself; and it merges without `--match-head-commit` where `gh` is too old to have it.
 
 ## Notes for the builds
 
 Optional notes from passing reviews. They go in the build's brief, so the passed design stays as it was reviewed.
+
+**Release 5** (round 5):
+1. Security's gate count: a fix gets one more gate run each time N13 stops it between its gate and its push for a reason
+   that clears `tried`, not only when `origin/<default>` moved. The day's start limit still bounds it.
+2. N6's "the next ship's verdict is then `moved`" holds unless that read is refused, which gives `forbidden`.
+3. Add a case to R5-B6c: an empty rollup first, then a refusal on the second read: one merge call, with the flag.
+4. For Part E's own review: N13's checks 4 and 5 as written would refuse both its merge and its remote deletion. Check 4
+   doesn't allow `pull-request-open`, and after a squash merge the pushed commit isn't on top of `origin/<default>`.
+5. "Verify first", the O95 row: try `gh` 2.17.0 or later. 2.4.0 can't pass ship's login check.
 
 **Release 7** (round 4):
 1. L8's comparison with the start runs inside L2's state-lock hold on every attempt, retries included. Test it: the
@@ -158,6 +165,15 @@ Optional notes from passing reviews. They go in the build's brief, so the passed
 3. Ctrl+C and end of input at L8's questions save nothing and delete the folder (a `finally`). Test both.
 4. Input that can't be decoded at a yes-or-no question counts as no.
 5. `listing.read_diff` with `text=False` gets its errors as bytes too: decode them before the "can't be read" line.
+
+## Found on the way
+
+**A branch can supply ship's sandbox program** (security review of 0.16.1, 2027-01-01; confirmed by reading, not
+reproduced). `common.sandboxed_command` names `bwrap` and `sandbox-exec` without a path, and `improve.run_test_command`
+starts it with the branch's worktree as its folder. With an empty or `.` entry on `PATH` ahead of the real program, a
+file of that name in the branch runs as the user, outside the sandbox. `run_gh` starts `gh` the same way in the user's
+checkout. It predates 0.16.1. Fix it as 0.16.2, before Release 5: find the program once, before entering the folder,
+and refuse a relative result.
 
 ## Next steps
 
