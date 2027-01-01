@@ -8,6 +8,10 @@ Read the applicable references when writing or reviewing changes.
 - For JavaScript or TypeScript, read [JavaScript](code-style/javascript.md).
 - For tests or new scripts, including hooks, read [Testing](code-style/testing.md).
 
+## Write less code
+
+Less code is better. Find the least code that meets the request, including its required tests and failure handling. When deleting or reusing code can meet the request, do that instead of adding. Don't write what wasn't asked for, such as extra options, abstractions or handling for cases that can't occur.
+
 ## Make behavior visible
 
 Give each unit a clear purpose. Choose names that tell callers what operation runs and what it returns. Make success, absence and failure consistent across paths. Document surprising preconditions, ordering requirements and side effects. Keep changes to shared state, files and external services easy to locate. Avoid hiding writes inside queries.
