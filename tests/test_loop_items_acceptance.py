@@ -44,7 +44,7 @@ NEWER_SCHEMA_MESSAGE = (
 )
 STATUS_KEYS = {"schema", "generation", "paused", "running", "items", "upgrades", "finished", "warnings", "expired"}
 STATUS_ITEM_KEYS = {
-    "id", "label", "state", "reason", "repo", "head", "protected", "github_only", "via_agent", "sessions", "project",
+    "id", "label", "state", "reason", "repo", "head", "protected", "sessions", "project",
     "date", "pr",
 }
 # C4 of Release 4.1: what logs/worker.log says about each staged branch that no quarantine ref holds.
@@ -421,8 +421,7 @@ class MigrationTests(ItemsTestCase):
         self.assertEqual({item["head"] for item in listed.values()}, {first, second})
         for item in listed.values():
             self.assertItem(item, label="approval", state="waiting", reason="ready-to-ship", repo=PLUGIN, sessions=[],
-                            project=PLUGIN, date="2026-03-04", pr=None, protected=False, github_only=False,
-                            via_agent=False)
+                            project=PLUGIN, date="2026-03-04", pr=None, protected=False)
         self.assertEqual((self.stored_state()["schema"], self.stored_state()["next_id"]), (1, 3))
 
     def test_given_a_migrated_state_when_loaded_again_then_no_byte_of_the_state_changes(self):
@@ -490,7 +489,7 @@ class MigrationTests(ItemsTestCase):
 
         # When / Then
         self.assertItem(self.only_listed_item(), label="approval", state="waiting", reason="ready-to-ship",
-                        protected=True, github_only=False)
+                        protected=True)
         self.assertIn("agents/helper.md", self.improve("show", "1").stdout)
 
     def test_given_a_branch_with_a_private_term_when_migrated_then_it_is_blocked_for_privacy(self):
@@ -498,16 +497,14 @@ class MigrationTests(ItemsTestCase):
         self.prepared_branch(files={"docs/note.md": f"See {jira_style_key()}.\n"})
 
         # When / Then
-        self.assertItem(self.only_listed_item(), label="finding", state="blocked", reason="privacy", protected=None,
-                        github_only=None)
+        self.assertItem(self.only_listed_item(), label="finding", state="blocked", reason="privacy", protected=None)
 
     def test_given_a_branch_that_changes_github_files_when_migrated_then_it_is_blocked_for_ci(self):
         # Given
         self.prepared_branch(files=CI_CHANGE)
 
         # When / Then
-        self.assertItem(self.only_listed_item(), label="finding", state="blocked", reason="ci-config", protected=None,
-                        github_only=None)
+        self.assertItem(self.only_listed_item(), label="finding", state="blocked", reason="ci-config", protected=None)
 
     def test_given_old_notes_and_a_merged_ref_when_migrated_then_neither_makes_an_item(self):
         # Given
@@ -533,28 +530,6 @@ class MigrationTests(ItemsTestCase):
         # Then
         self.assertEqual(self.item(1)["summary"], "Shorten the example")
         self.assertEqual(self.item(2)["summary"], FOUND_OUTSIDE)
-
-    def test_given_loop_files_beside_another_protected_file_when_checked_then_github_only_is_set(self):
-        """R1-5: github_only covers every changed path, not only the first one that matches a rule."""
-        # Given the repo that holds the loop (N3 of Release 5).
-        self.name_the_repo_the_loops()
-        self.prepared_branch(files={**AGENT_CHANGE, "loop/extra.py": "VALUE = 1\n"})
-
-        # When / Then
-        self.assertItem(self.only_listed_item(), reason="ready-to-ship", protected=True, github_only=True)
-        self.assertIs(self.item(1)["change"]["check"]["github_only"], True)
-
-    def test_given_a_loop_file_renamed_away_when_checked_then_github_only_is_set(self):
-        # Given the repo that holds the loop (N3 of Release 5).
-        self.name_the_repo_the_loops()
-        moved = "".join(f"STEP_{index} = {index}\n" for index in range(20))
-        fixtures.push_upstream_commit(self.sandbox, PLUGIN, {"loop/steps.py": moved})
-        for checkout in (self.repo, self.clone):
-            fixtures.git(self.sandbox, checkout, "fetch", "-q", "origin")
-        self.prepared_branch(files={"loop/steps.py": None, "tools/steps.py": moved})
-
-        # When / Then
-        self.assertItem(self.only_listed_item(), protected=True, github_only=True)
 
     def test_given_an_unreadable_repo_when_migrated_then_its_items_come_with_the_first_load_that_reads_it(self):
         # Given
@@ -587,26 +562,6 @@ class ReconciliationTests(ItemsTestCase):
         self.assertItem(self.only_listed_item(), id=1, head=new, label="approval", state="waiting",
                         reason="ready-to-ship", protected=True)
         self.assertItem(self.item(1)["change"]["check"], sha=new)
-
-    def test_given_approvals_when_one_ref_moved_then_only_that_approval_is_cleared(self):
-        # Given
-        moved, kept = loop_branch(PLUGIN, 0), loop_branch(PLUGIN, 1)
-        self.prepared_branch(moved)
-        self.prepared_branch(kept, {"docs/second.md": "Second.\n"})
-        self.status()
-        numbers = {item["change"]["branch"]: number for number, item in self.items().items()}
-        for number, item in self.items().items():
-            self.edit_item(number, state="approved", reason="held", approval={
-                "sha": item["change"]["head"], "at": "2026-12-20T00:00:00+00:00", "via": "terminal", "scope": "merge"})
-        approval = self.item(numbers[kept])["approval"]
-        fixtures.add_branch_commit(self.sandbox, self.clone, moved, {"docs/more.md": "More.\n"})
-
-        # When
-        self.status()
-
-        # Then
-        self.assertItem(self.item(numbers[moved]), state="waiting", reason="ready-to-ship", approval=None)
-        self.assertItem(self.item(numbers[kept]), state="approved", reason="held", approval=approval)
 
     def test_given_a_blocked_change_when_its_ref_moves_to_a_clean_commit_then_it_waits_ready_to_ship(self):
         # Given a clean commit in place of the blocked one, not on top of it: the check reads every commit of the fix
@@ -653,7 +608,6 @@ class ReconciliationTests(ItemsTestCase):
 
         # When / Then
         for state, reason, pr in (("merged", "marketplace-not-updated", None),
-                                         ("shipping", "waiting-for-checks", None),
                                          ("waiting", "pull-request-open",
                                    {"url": "https://github.com/example/pull/1", "state": "OPEN"})):
             with self.subTest(state=state):
@@ -884,9 +838,8 @@ class ImportTests(ReviewTestCase):
         self.assertItem(item, kind="finding", state="waiting", reason="ready-to-ship", repo=PLUGIN, count=1,
                         source=SOURCE, sessions=[session_entry(EARLIER_SESSION)])
         self.assertIn("The guide repeats a step.", item["summary"])
-        self.assertRegex(item["token"], r"^[0-9a-f]{8}$")
         self.assertItem(item["change"], branch=BRANCH, head=head, tests={"ran": None, "result": "42 passed"})
-        self.assertItem(item["change"]["check"], sha=head, github_only=False)
+        self.assertItem(item["change"]["check"], sha=head)
         self.assertNoStagingRefs()
         self.assertItem(self.only_listed_item(), id=1, label="approval", sessions=[EARLIER_SESSION])
 
@@ -1100,14 +1053,6 @@ class NoteItemTests(ReviewTestCase):
         for index in range(5):
             self.assertIn(f"Cause number {index}.", items[str(index + 1)]["summary"])
 
-    def test_given_a_long_question_when_reviewed_then_it_is_cut_and_labels_the_item(self):
-        # When
-        self.review(S1, self.noted(finding(target=str(self.repo), question="q" * 600)))
-
-        # Then
-        self.assertItem(self.item(1)["question"], text="q" * 500, choices=None, origin="review", answered=False)
-        self.assertItem(self.only_listed_item(), label="question", state="open")
-
     def test_given_clean_and_failed_notes_when_reviewed_then_neither_makes_an_item(self):
         # When
         self.review(S1, {"verdict": "clean", "findings": [finding(target=str(self.repo))]})
@@ -1195,7 +1140,7 @@ class SameAsTests(ReviewTestCase):
 
         # Then
         self.assertEqual(set(self.items()), {"1"})
-        self.assertItem(self.item(1), count=2, **{key: before[key] for key in ("state", "reason", "change", "token")})
+        self.assertItem(self.item(1), count=2, **{key: before[key] for key in ("state", "reason", "change")})
 
     def assertNewItemBeside(self, done):
         """The done item is as it was, and the finding is a separate item at one session that names no other."""
@@ -1471,8 +1416,7 @@ exec {shlex.quote(REAL_GIT)} "$@"
         self.prepare_fix(1)
 
         # Then
-        self.assertItem(self.item(1), state="waiting", reason="ready-to-ship", summary=found["summary"],
-                        token=found["token"])
+        self.assertItem(self.item(1), state="waiting", reason="ready-to-ship", summary=found["summary"])
         self.assertItem(self.item(1)["change"], branch=BRANCH, head=self.committed(BRANCH))
         self.assertSessions(1, S1, S2)
         self.assertEqual(set(self.items()), {"1"})
@@ -1519,6 +1463,30 @@ exec {shlex.quote(REAL_GIT)} "$@"
         self.assertItem(self.item(1), state="waiting", reason="ready-to-ship")
         self.assertItem(self.item(1)["change"], branch=third, head=self.committed(third))
         self.assertEqual(set(self.items()), {"1"})
+        # The closed pull request isn't shown as this fix's.
+        self.assertItem(self.only_listed_item(), id=1, pr=None)
+        self.assertIsNone(self.item(1)["pr"])
+
+    def test_given_a_corrupt_quarantine_ref_when_its_pull_request_closed_then_the_item_stays_unsettled(self):
+        # Given a protected fix whose pull request closed, and whose ref file git can't read.
+        self.review(S1, self.noted(finding(target=str(self.repo))))
+        branch = loop_branch(PLUGIN, 0)
+        self.prepare_fix(1, branch, AGENT_CHANGE)
+        self.assertSucceeded(self.improve("ship"))
+        self.set_pull_request_state("CLOSED")
+        ref = self.repo / ".git" / fixtures.quarantine_ref(PLUGIN, branch)
+        ref.write_text("garbage\n", encoding="utf-8")
+
+        # When
+        result = self.improve("ship")
+        self.status()
+
+        # Then
+        self.assertIn(f"failed: could not read {fixtures.quarantine_ref(PLUGIN, branch)}", result.stdout)
+        self.assertTrue(ref.exists())
+        self.assertEqual(set(self.items()), {"1"})
+        self.assertItem(self.item(1)["pr"], state="OPEN")
+        self.assertItem(self.item(1)["change"], branch=branch)
 
     def test_given_items_in_every_state_when_one_note_names_each_with_a_branch_then_each_is_only_counted(self):
         """K37, C4: not even the open one that another session showed gets its branch."""
@@ -2525,8 +2493,8 @@ class ShipOutcomeTests(ItemsTestCase):
 
         # Then
         self.assertItem(self.only_listed_item(), label="approval", state="waiting", reason="pull-request-open",
-                        protected=True, pr={"number": 1, "by_loop": True})
-        self.assertItem(self.item(1)["pr"], number=1, url=self.pull_request()["url"], state="OPEN", by_loop=True)
+                        protected=True, pr={"number": 1})
+        self.assertItem(self.item(1)["pr"], number=1, url=self.pull_request()["url"], state="OPEN")
 
     def test_given_the_pull_request_merged_on_github_when_shipped_again_then_the_item_is_done(self):
         # Given
@@ -2556,6 +2524,84 @@ class ShipOutcomeTests(ItemsTestCase):
         self.assertCleanedUp()
         self.assertItem(self.only_listed_item(), id=1, label="finding", state="open", head=None)
         self.assertItem(self.item(1), state="open", change=None)
+
+    def git_failing_on(self, words):
+        """Make the sandbox's git exit 128 for a command line that holds these words, in this order, while the returned
+        file exists."""
+        failing = self.sandbox.root / "git-fails"
+        failing.touch()
+        write_executable(self.sandbox.bin / "git", f"""#!/bin/sh
+case " $* " in
+    *{shlex.quote(words)}*)
+        if [ -e {shlex.quote(str(failing))} ]; then echo "fatal: refused for the test" >&2; exit 128; fi ;;
+esac
+exec {shlex.quote(REAL_GIT)} "$@"
+""")
+        return failing
+
+    def test_given_a_closed_pull_request_and_an_unreadable_quarantine_ref_when_shipped_then_nothing_is_reopened(self):
+        # Given
+        head = self.prepared_branch(files=AGENT_CHANGE)
+        self.assertSucceeded(self.improve("ship"))
+        self.set_pull_request_state("CLOSED")
+        failing = self.git_failing_on("rev-parse --verify --quiet refs/improvement-loop/quarantine/")
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("could not read refs/improvement-loop/quarantine/", result.stdout + result.stderr)
+        self.assertItem(self.item(1), state="waiting", reason="pull-request-open")
+        self.assertEqual(self.item(1)["change"]["head"], head)
+
+        # And when git reads the ref again
+        failing.unlink()
+        self.assertSucceeded(self.improve("ship"))
+        self.assertSucceeded(self.improve("ship"))
+
+        # Then
+        self.assertEqual(len(self.sandbox.prs()), 1)
+        self.assertItem(self.item(1), state="open", change=None)
+        self.assertEqual(self.quarantined(), {})
+
+    def test_given_a_repo_whose_ready_fixes_cannot_be_read_when_shipped_then_it_is_named_and_ship_fails(self):
+        self.prepared_branch()
+        self.status()
+        for words in ("for-each-ref --format=%(refname) refs/improvement-loop/quarantine/", "rev-list --count"):
+            with self.subTest(command=words.split()[0]):
+                # Given
+                self.git_failing_on(words)
+
+                # When
+                result = self.improve("ship")
+
+                # Then
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertRegex(result.stdout, rf"(?m)^{self.repo.name}: git {words.split()[0]} failed: ")
+                self.assertNotIn("no improvements ready", result.stdout)
+
+    def test_given_a_marketplace_inside_another_repo_when_ship_finds_a_merged_pull_request_then_nothing_is_pinned(self):
+        # Given a ready fix whose pull request an earlier ship opened without recording it, merged since.
+        self.prepared_branch(files=AGENT_CHANGE)
+        self.assertSucceeded(self.improve("ship"))
+        self.edit_item(1, state="waiting", reason="ready-to-ship", pr=None)
+        self.merge_on_github()
+        inside = self.marketplace / "sub"
+        inside.mkdir()
+        self.sandbox.write_config([self.repo], inside)
+        heads = lambda: (fixtures.git(self.sandbox, self.marketplace, "rev-parse", "main"),
+                         fixtures.origin_ref(self.sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main"))
+        before = heads()
+
+        # When
+        result = self.improve("ship")
+
+        # Then
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"the marketplace checkout {inside} is not the root of a git checkout",
+                      result.stdout + result.stderr)
+        self.assertEqual(heads(), before)
 
     def test_given_a_dismissal_before_the_push_when_shipping_then_nothing_is_published(self):
         """R1-10."""
@@ -2789,8 +2835,8 @@ class StatusContentTests(ReviewTestCase):
         """P6: the mod shows status.json inside a session, so it holds no text a review wrote."""
         # Given a finding, whose texts its item keeps, and then a fix for it with the same texts.
         markers = {name: f"MARKER{name.upper()}TEXT" for name in
-                   ("cause", "source", "question", "summary", "tests", "note")}
-        fields = {name: f"{markers[name]} words" for name in ("source", "question", "summary")}
+                   ("cause", "source", "summary", "tests", "note")}
+        fields = {name: f"{markers[name]} words" for name in ("source", "summary")}
         found = finding(markers["cause"], target=str(self.repo), **fields)
         note = {"tests": markers["tests"], "cause": markers["note"], "source": markers["note"]}
         self.review(S1, {**self.noted(found), **note})
@@ -2802,10 +2848,10 @@ class StatusContentTests(ReviewTestCase):
         # Then
         self.assertSucceeded(printed)
         stored = self.state_file("state.json").read_text(encoding="utf-8")
-        for name in ("cause", "source", "question", "tests"):
+        for name in ("cause", "source", "tests"):
             self.assertIn(markers[name], stored, "the item lost the review's text")
         item = self.item(1)
-        self.assertEqual((item["source"], item["question"]["text"]), (fields["source"], fields["question"]))
+        self.assertEqual((item["source"], item["question"]), (fields["source"], None))
         self.assertIn(markers["cause"], item["summary"])
         self.assertItem(item["change"], branch=BRANCH, tests={"ran": None, "result": markers["tests"]})
         status = self.state_file("status.json").read_text(encoding="utf-8")

@@ -113,7 +113,7 @@ class PaneDataTests(ItemCommandTestCase):
             self.assertNotIn(fragment, text)
 
     def test_given_each_label_when_the_hook_counts_them_then_the_json_gives_the_same_counts(self):
-        # Given two approvals, one finding, one question and expired findings
+        # Given two approvals, two findings, one with an old item's question, and expired findings
         self.write_items(open_pull_request_item(1, PULL_REQUEST_URL), open_pull_request_item(2, PULL_REQUEST_URL),
                          item_document(3), item_document(4, question=review_question()))
         self.add_to_state(expired=[{"date": datetime.now(timezone.utc).date().isoformat(), "count": 3}])
@@ -124,9 +124,9 @@ class PaneDataTests(ItemCommandTestCase):
 
         # Then
         labels = [row["label"] for row in data["items"]]
-        self.assertEqual([labels.count(name) for name in ("approval", "finding", "question")], [2, 1, 1])
+        self.assertEqual([labels.count(name) for name in ("approval", "finding")], [2, 2])
         self.assertEqual(data["expired"], 3)
-        self.assertIn("2 fixes need your OK, 1 finding, 1 question, 3 findings expired",
+        self.assertIn("2 fixes need your OK, 2 findings, 3 findings expired",
                       json.loads(hook.stdout)["systemMessage"])
 
     def test_given_pause_and_resume_as_the_pane_runs_them_when_listed_then_paused_follows(self):

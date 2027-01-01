@@ -45,11 +45,10 @@ if sys.version_info < (3, 11):
     sys.exit(1)
 
 from loop import catalog, common, config as loop_config, privacy, state as loop_state, timer  # noqa: E402
-from loop.launcher import shell_double_quoted, shim_text  # noqa: E402,F401 - shell_double_quoted stays importable from here.
+from loop.launcher import shim_text  # noqa: E402
 
 REQUIRED_TOOLS = ("git", "jq", "claude")
 REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
-MARKETPLACE_FILE = Path(".claude-plugin") / "marketplace.json"
 SHIM_MODE = 0o755
 IDENTITY_FIELDS = ("user.name", "user.email")
 STATE_PURPOSE = "state directory: notes, logs and review runs"
@@ -176,7 +175,10 @@ def is_address(value: str) -> bool:
 
 def clone_target(address: str, directory: str) -> Path:
     """Return the folder an address is cloned into: `directory` and the address's last part without `.git`."""
-    name = re.split("[/:]", address.rstrip("/"))[-1].removesuffix(".git")
+    # No part of a password or token may become the printed folder name. A password may hold `?`, `#` or `/`, so the
+    # user part goes first, as in common.host_and_path, and then the query and fragment.
+    rest = address.rpartition("@")[2] if "://" in address else address
+    name = re.split("[/:]", re.split("[?#]", rest)[0].rstrip("/"))[-1].removesuffix(".git")
     target = Path(directory).resolve() / name
     if REPO_NAME.fullmatch(name) is None:
         raise InstallError(f"{common.failure_text(address)}: the folder name can't be used in git refs; rename the "
@@ -186,7 +188,7 @@ def clone_target(address: str, directory: str) -> Path:
 
 def marketplace_repos(marketplace: Path) -> set[str]:
     try:
-        document = json.loads((marketplace / MARKETPLACE_FILE).read_text(encoding="utf-8"))
+        document = json.loads((marketplace / catalog.FILE).read_text(encoding="utf-8"))
     except (OSError, *common.JSON_ERRORS):
         return set()
     plugins = document.get("plugins") if isinstance(document, dict) else None
@@ -214,7 +216,7 @@ def checkouts_in(search: Path) -> list[Path]:
 def discover(search: Path) -> dict:
     """Find the marketplace and the plugin checkouts it lists, in search and its immediate subdirectories."""
     checkouts = checkouts_in(search)
-    marketplace = next((path for path in checkouts if os.path.isfile(path / MARKETPLACE_FILE)), None)
+    marketplace = next((path for path in checkouts if os.path.isfile(path / catalog.FILE)), None)
     listed = marketplace_repos(marketplace) if marketplace else set()
     repos = [path for path in checkouts if path != marketplace and listed_origin(path) in listed]
     return {"marketplace": str(marketplace) if marketplace else None, "repos": [str(path) for path in repos]}
@@ -335,8 +337,8 @@ def validate(repos: list[Path], marketplace: Path | None, configured: list[Path]
     if marketplace is not None:
         if not origin_url(marketplace):
             raise InstallError(f"not a git checkout with an origin: {marketplace}")
-        if not (marketplace / MARKETPLACE_FILE).is_file():
-            raise InstallError(f"{marketplace} has no {MARKETPLACE_FILE}")
+        if not (marketplace / catalog.FILE).is_file():
+            raise InstallError(f"{marketplace} has no {catalog.FILE}")
     checkouts = [repo for repo in repos if repo not in uncloned]
     problem = identity_refusal([*checkouts, *([marketplace] if marketplace is not None else [])])
     if problem:

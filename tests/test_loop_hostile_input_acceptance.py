@@ -97,12 +97,12 @@ class HostileInputTestCase(RecoveryTestCase):
             self.prepare_change(make, branches[name])
         return branches
 
-    def assertAllProtected(self, branches, **expected):
+    def assertAllProtected(self, branches):
         """Every branch, by the name of its case, lists as ready to ship and as a protected change."""
         listed = self.listed_by_branch()
         for name, branch in branches.items():
             with self.subTest(change=name):
-                self.assertItem(listed[branch], state="waiting", reason="ready-to-ship", protected=True, **expected)
+                self.assertItem(listed[branch], state="waiting", reason="ready-to-ship", protected=True)
 
 
 class LinkedManifestTests(HostileInputTestCase):
@@ -498,13 +498,13 @@ class ProtectedNameTests(ManualMergeTestCase):
         "LSP file in capitals": add_files({".Lsp.json": "{}\n"}),
     }
 
-    def test_given_a_loop_path_written_another_way_when_listed_then_it_needs_a_manual_merge_on_github(self):
+    def test_given_a_loop_path_written_another_way_when_listed_then_it_is_a_protected_change(self):
         # Given the repo that holds the loop (N3 of Release 5).
         self.add_to_main(fixtures.manifests("independent-implementation", "1.2.3"))
         branches = self.prepare_cases(self.LOOP_CASES)
 
         # When / Then
-        self.assertAllProtected(branches, github_only=True)
+        self.assertAllProtected(branches)
 
     def test_given_another_protected_path_written_another_way_when_listed_then_it_needs_a_manual_merge(self):
         # Given

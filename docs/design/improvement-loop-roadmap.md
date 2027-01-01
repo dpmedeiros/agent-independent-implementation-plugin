@@ -3,6 +3,8 @@
 This file says what to build next. It is the current record of the order and status of the loop's releases. Older
 design files describe their status when they were written, so use this file where they differ.
 
+The whole-loop review's first round found no path that publishes without a person; 0.21.1 fixed the failed reads and other faults it found and removed the code it found unused.
+
 **Next: one full suite run and the final review rounds.** Automatic merging (row 9 of [Releases](#releases)) has no
 design. Version 0.21.0 built [the pane](improvement-loop-reduction.md#5-release-8-a-pane-that-lists), build 5 of [the
 order of the builds](improvement-loop-reduction.md#order-of-the-builds). `claude plugin validate` passed on it; it
@@ -66,8 +68,8 @@ a checkout's own `false`.
 `improve ship` ends every line about a fix with `; ship ran <n> tests`, `; ship ran no tests` or `; test count not
 known`, and its pull request body with a `Tests:` line; nothing it says claims that no check or test ran, since an agent
 or a git hook may have run some. `checks.is_loop_repo` reads the base manifest: only a repo named
-`independent-implementation` has `github_only` changes, and elsewhere the same paths are protected as `changes protected
-path <path>`. `common.CHECK_RULES` is 5.
+`independent-implementation` had `github_only` changes then (a rule since removed), and elsewhere the same paths were
+protected as `changes protected path <path>`. `common.CHECK_RULES` is 5.
 
 **Fixed in 0.16.5.** The loop started `bwrap`, `sandbox-exec`, `gh`, `git`, `claude` and `socat` by name, often in a
 checkout or an agent's worktree, so an empty or relative `PATH` entry (`.`, `tools`) ahead of the real folder could

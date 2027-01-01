@@ -2,7 +2,7 @@
 
 Ship holds the run lock for its whole run and takes the state lock only here, for one local change at a time, so a
 dismissal made meanwhile gets through. A branch with no item records nothing. A failure to record is reported on
-stderr and never stops the ship: the branch has already left the machine, and 0.2.81's cleanup must still run.
+stderr and never stops the ship: the branch has already left the machine.
 A failure to ask is the opposite: a state that can't be read stops the ship before the next step that publishes.
 """
 

@@ -87,15 +87,13 @@ def reconcile_item(item: dict, reads: dict[str, QuarantinedRef]) -> None:
 
 
 def reconcile_unfinished(item: dict, ref: QuarantinedRef | None) -> None:
-    """Apply the design's 6.6 rules to an item in `waiting`, `approved` or `blocked`."""
+    """Apply the design's 6.6 rules to an item in `waiting` or `blocked`."""
     if ref is None or not ref.ahead:
         loop_state.set_state(item, "done", "gone")
-        item["approval"] = None
     elif ref.sha != item["change"].get("head"):
         loop_state.move_head(item["change"], ref.sha)
         item["change"]["head_date"] = None
         loop_state.set_state(item, "waiting", "ready-to-ship")
-        item["approval"] = None
 
 
 def add_new_items(loaded: loop_state.Loaded, repo: Repo, reads: dict[str, QuarantinedRef]) -> None:

@@ -246,7 +246,7 @@ def status_items(**labels):
     states = {"approval": "waiting", "finding": "open", "question": "open", "fix": "merged"}
     names = [label for label, count in labels.items() for _ in range(count)]
     return [{"id": number, "label": label, "state": states[label], "reason": None, "repo": PLUGIN, "head": None,
-             "protected": None, "github_only": None, "via_agent": False, "sessions": [], "project": PLUGIN,
+             "protected": None, "sessions": [], "project": PLUGIN,
              "date": "2026-12-20", "pr": None} for number, label in enumerate(names, 1)]
 
 
@@ -636,10 +636,7 @@ class HookStartTests(LoopCommandTestCase):
             "approvals": ({"approval": 2}, "2 fixes need your OK"),
             "one finding": ({"finding": 1}, "1 finding"),
             "findings": ({"finding": 3}, "3 findings"),
-            "one question": ({"question": 1}, "1 question"),
-            "questions": ({"question": 2}, "2 questions"),
-            "all labels": ({"question": 1, "fix": 4, "finding": 2, "approval": 1},
-                           "1 fix needs your OK, 2 findings, 1 question"),
+            "all labels": ({"fix": 4, "finding": 2, "approval": 1}, "1 fix needs your OK, 2 findings"),
         }
         self.enable_loop()
         for label, (counts, expected) in cases.items():
@@ -2656,7 +2653,7 @@ class ImproveItemListingTests(ItemCommandTestCase):
         seen = "seen in 1 session"
         source = [PLUGIN, "api 2026-12-20", seen]
         self.assertEqual(rows, {
-            1: ["fix", "merged: merged; marketplace not updated", *source], 2: ["question", "open", *source],
+            1: ["fix", "merged: merged; marketplace not updated", *source], 2: ["finding", "open", *source],
             3: ["finding", "open", *source], 10: ["finding", "open", *source],
             11: ["finding", "open", "-", "api 2026-12-20", seen],
         })
@@ -2704,15 +2701,15 @@ class ImproveItemListingTests(ItemCommandTestCase):
         self.assertEqual(document["warnings"], {"unreadable_sessions": 0, "failed_runs": 1, "skipped_repos": 0,
                                                 "sessions_not_read": 0, "waiting_sessions": 0,
                                                 "waiting_reason": None, "messages": []})
-        shared = {"repo": PLUGIN, "via_agent": False, "project": "api", "date": "2026-12-20"}
+        shared = {"repo": PLUGIN, "project": "api", "date": "2026-12-20"}
         listed = {item["id"]: item for item in document["items"]}
         self.assertEqual(set(listed), {1, 2})
         self.assertEqual(set(listed[1]), set(status_items(finding=1)[0]))
-        self.assertLessEqual({**shared, "label": "question", "state": "open", "reason": None, "head": None, "pr": None,
+        self.assertLessEqual({**shared, "label": "finding", "state": "open", "reason": None, "head": None, "pr": None,
                               "sessions": ["session-1"]}.items(), listed[1].items())
         self.assertLessEqual({**shared, "label": "fix", "state": "merged", "reason": "marketplace-not-updated",
                               "head": head,
-                              "pr": {"number": 41, "by_loop": True,
+                              "pr": {"number": 41,
                                      "url": "https://github.com/acme/widget-plugin/pull/41"}}.items(),
                              listed[2].items())
 
@@ -2922,7 +2919,7 @@ class ImproveShowTests(ItemCommandTestCase):
 
         # Then
         self.assertSucceeded(result)
-        self.assertRegex(result.stdout.splitlines()[0], r"^#7 question - open(?!:)")
+        self.assertRegex(result.stdout.splitlines()[0], r"^#7 finding - open(?!:)")
         self.assertIn(review_question()["text"], result.stdout)
 
     def test_given_an_unlisted_item_when_shown_then_it_is_printed(self):
@@ -5325,7 +5322,6 @@ Everything that needs you is one numbered list of items:
   finding    a problem a review found, with no change ready to ship
   fix        a prepared change that needs nothing from you right now
   approval   a fix that waits for your OK
-  question   something only you can answer
 
 Commands:
   improve                       List the items, what is running, and any warnings.
@@ -6419,7 +6415,7 @@ class GuideItemTests(unittest.TestCase):
 
     def test_given_the_guide_when_read_then_each_state_is_named_with_its_label(self):
         lines = self.guide.splitlines()
-        for state, label in (("open", "finding"), ("open", "question"), ("blocked", "finding"),
+        for state, label in (("open", "finding"), ("blocked", "finding"),
                              ("waiting", "approval"), ("merged", "fix")):
             with self.subTest(state=state):
                 self.assertTrue([line for line in lines if re.search(rf"`{state}\b", line)

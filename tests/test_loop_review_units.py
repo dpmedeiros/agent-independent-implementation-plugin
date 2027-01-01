@@ -1082,7 +1082,7 @@ class CheckLimitTests(unittest.TestCase):
                 check = self.evaluate()
                 self.assertIsNotNone(check, "the check stays unset, so every listing runs it again")
                 self.assertEqual(check._asdict(), {"sha": self.head, "status": "too-large", "detail": text,
-                                                   "github_only": None, "rules": 6})
+                                                   "rules": 6})
 
     def test_given_any_check_when_it_runs_git_then_no_transport_or_lazy_fetch_is_allowed_and_no_variable_moves_it(self):
         """The selector's environment, so a missing object is a failed read (R3-20)."""
@@ -1541,12 +1541,12 @@ class PromptTests(unittest.TestCase):
         (5, '{"session": "<session_id>", "verdict": "clean|note-only", "findings": [{"same_as": <issue number or '
             'null>, "after_fix": <true, false or null>, "target": "<user repo path from user_repos, or null>", '
             '"source": "<file the cause traces to, or '
-            'null>", "files": ["<other file tied to the problem>"], "cause": "<generic description>", "branch": '
-            '"<branch name, or null>", "brief": {"place": "<where in the source file, or null>", "evidence": "<what '
+            'null>", "files": ["<other file tied to the problem>"], "cause": "<generic description>", '
+            '"brief": {"place": "<where in the source file, or null>", "evidence": "<what '
             'the session shows>", "lines": [<transcript line number>], "change": "<smallest change that addresses it, '
             'or null>", "ruled_out": "<what you rejected, and why>", "verify": "<how to check the fix>"}, '
             '"suggestions": [{"source": "<file outside repos>", "change": "<what to change there>", "needed": '
-            '"yes|likely|no"}]}], "tests": "<test result, or null>"}'),
+            '"yes|likely|no"}]}]}'),
         (5, "- `same_as` is the `#` number, without the `#`, of an issue in `issues` when the finding is the same "
             "problem as that issue, in the same repo, and null otherwise."),
         (5, "- `files` lists up to 10 other files tied to the problem, besides `source`: a file where it showed in "

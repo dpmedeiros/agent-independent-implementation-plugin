@@ -31,7 +31,6 @@ MAX_FINDINGS = 5
 # K19: the most items a session may make as the first to show a problem.
 MAX_NEW_ITEMS = 5
 CAUSE_CHARACTERS = 500
-QUESTION_CHARACTERS = 500
 SOURCE_CHARACTERS = 300
 TESTS_CHARACTERS = 500
 REASON_CHARACTERS = 300
@@ -40,7 +39,7 @@ NOTE_VERDICTS_WITH_ITEMS = ("note-only", "changed")
 FIX_VERDICTS = ("note-only", "changed")
 # What an agent's note may hold besides `session`, `verdict` and `findings`, and what one of its findings may hold.
 NOTE_TEXT_FIELDS = ("cause", "source", "target", "branch", "tests")
-FINDING_TEXT_FIELDS = ("target", "source", "cause", "branch", "question")
+FINDING_TEXT_FIELDS = ("target", "source", "cause", "branch")
 STORED_TEXT_CHARACTERS = 4096
 NO_CAUSE = "(the review gave no cause)"
 # K42: the parts of a brief that are text, with the most characters of each, and the most transcript lines.
@@ -81,7 +80,6 @@ class Finding(NamedTuple):
     source: str | None
     cause: str
     branch: str | None
-    question: str | None
     files: list = []
     brief: dict | None = None
     suggestions: list = []
@@ -189,7 +187,7 @@ def finding_from(entry: dict) -> Finding:
         same_as if loop_state.is_integer(same_as) else None, text_field(entry.get("target"), 4096),
         shown_field(entry.get("source"), SOURCE_CHARACTERS, multiline=False),
         shown_field(entry.get("cause"), CAUSE_CHARACTERS) or NO_CAUSE,
-        text_field(entry.get("branch"), 200), text_field(entry.get("question"), QUESTION_CHARACTERS),
+        text_field(entry.get("branch"), 200),
         files if isinstance(files, list) else [], brief if isinstance(brief, dict) else None,
         listed if isinstance(listed, list) else [], after_fix if isinstance(after_fix, bool) else None,
     )
@@ -532,6 +530,7 @@ def attach(target: dict, branch: str, found: Inspected, tests: dict | None) -> N
     """Give an item the branch a fix run made for it."""
     before = loop_state.snapshot(target)
     target["change"] = loop_state.new_change(branch, found.sha, found.date, tests)
+    target["pr"] = None  # A pull request recorded before this fix was for an earlier one.
     loop_state.set_state(target, "waiting", "ready-to-ship")
     if found.check is not None:
         loop_state.apply_check(target, found.check)
@@ -540,14 +539,11 @@ def attach(target: dict, branch: str, found: Inspected, tests: dict | None) -> N
 
 def add_item(document: dict, entry: Resolved, session: SessionInfo, state: Path) -> dict:
     finding = entry.finding
-    question = None
-    if finding.question:
-        question = {"text": finding.question, "choices": None, "origin": "review", "answered": False}
     link = entry.place.link
     returned = {"repeat_of": link.repeat_of, "fixed_at": link.fixed_at, "after_fix": finding.after_fix or None}
     item = loop_state.new_item(
         document, repo=entry.repo.key if entry.repo else None, source=finding.source, summary=finding.cause,
-        sessions=[session.entry()], question=question, files=entry.diagnosis.files, brief=entry.diagnosis.brief,
+        sessions=[session.entry()], files=entry.diagnosis.files, brief=entry.diagnosis.brief,
         last_seen=loop_state.today_text(), **(returned if link.repeat_of is not None else {}))
     log_dropped(state, suggestions.replace(item, entry.diagnosis.suggestions))
     return item
