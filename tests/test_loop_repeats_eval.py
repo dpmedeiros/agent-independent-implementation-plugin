@@ -24,6 +24,7 @@ sys.path.insert(0, str(CASE))
 try:
     import grade as grader
     import loop_repeats_world as builder
+    import real_starts
     import run as runner
     import start_claude as starter
 finally:
@@ -86,6 +87,8 @@ O47_E1 = '{"kind": "real", "run": "E1", "world": "world-E1", "at": "2026-12-30T2
 # more start of E1 and one of C2.
 STARTS_MADE = "".join(f'{{"run": {json.dumps(run)}}}\n' for run in (1, 2, 3, 4, 5, 6)) + O47_E1 + "".join(
     f'{{"run": "{run}"}}\n' for run in ("E1", "E2", "C2", "S1", "S2"))
+# The same after O55's starts of E1 and C2: three of E1, two of C2 and one of E2. Decision O94 allows one more of E2.
+STARTS_MADE_BEFORE_O94 = STARTS_MADE + '{"run": "E1"}\n{"run": "C2"}\n'
 
 
 class GraderTests(unittest.TestCase):
@@ -432,12 +435,31 @@ class RealStartLimitTests(WorldCase):
                     with self.subTest(made=made, repeat_authorized=repeat_authorized):
                         for number in made:
                             self.assertIn("O55", "\n".join(self.limits(number, repeat_authorized)))
-                        self.assertNotEqual(self.limits("E2", repeat_authorized), [])
+                        # O94: a start of E1 or C2 leaves E2's one more start.
+                        self.assertEqual(self.limits("E2", repeat_authorized), [])
 
     def test_given_the_starts_made_when_e2_is_checked_then_it_is_refused_also_with_a_new_ok(self):
-        self.ledger.write_text(STARTS_MADE)
+        self.ledger.write_text(STARTS_MADE + '{"run": "E2"}\n')
         for repeat_authorized in (False, True):
-            self.assertIn("O52", "\n".join(self.limits("E2", repeat_authorized)))
+            self.assertIn("O94", "\n".join(self.limits("E2", repeat_authorized)))
+
+    def test_given_the_starts_made_when_o94_is_checked_then_it_allows_one_e2_and_no_other_run(self):
+        self.assertIn("E2", real_starts.AUTHORIZED.get("decision O94", ((),))[0])
+        self.assertEqual(real_starts.PER_RUN["E2"], 2)
+        self.ledger.write_text(STARTS_MADE_BEFORE_O94)
+        self.assertEqual(self.limits("E2"), [])
+        for number in ("E1", "C2", "S1", "S2"):
+            for repeat_authorized in (False, True):
+                with self.subTest(run=number, repeat_authorized=repeat_authorized):
+                    self.assertNotEqual(self.limits(number, repeat_authorized), [])
+        with self.ledger.open("a") as stream:
+            stream.write('{"run": "E2"}\n')
+        for number in ("E2", "E1", "C2", "S1", "S2"):
+            for repeat_authorized in (False, True):
+                with self.subTest(after_e2=number, repeat_authorized=repeat_authorized):
+                    self.assertNotEqual(self.limits(number, repeat_authorized), [])
+        for repeat_authorized in (False, True):
+            self.assertIn("O94", "\n".join(self.limits("E2", repeat_authorized)))
 
 
 class RepeatAmongManyTests(WorldCase):

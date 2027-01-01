@@ -31,6 +31,19 @@ OLD_GIT_VARIABLE = "LOOP_TEST_OLD_GIT"
 OLD_GIT = os.environ.get(OLD_GIT_VARIABLE)
 
 
+def old_git_problem():
+    """Say why the named binary can't be the `git` these cases run, or None. The loop finds `git` on PATH, so a binary
+    that is missing or has another name would leave the cases passing on another git."""
+    if not OLD_GIT:
+        return f"{OLD_GIT_VARIABLE} is not set"
+    if os.path.basename(OLD_GIT) != "git" or not os.path.isfile(OLD_GIT) or not os.access(OLD_GIT, os.X_OK):
+        return f"{OLD_GIT_VARIABLE} must name an executable file called git, not {OLD_GIT}"
+    return None
+
+
+OLD_GIT_PROBLEM = old_git_problem()
+
+
 class CheckoutTestCase(unittest.TestCase):
     """A hostile checkout, and a marker file that its programs write when they run."""
 
@@ -410,22 +423,67 @@ class OldGit:
 NEEDS_OLD_GIT = f"set {OLD_GIT_VARIABLE} to a git without the CVE-2024-32465 fix (2.32.0 or 2.45.0, say)"
 
 
-@unittest.skipUnless(OLD_GIT, NEEDS_OLD_GIT)
+@unittest.skipIf(OLD_GIT_PROBLEM, f"{OLD_GIT_PROBLEM}; {NEEDS_OLD_GIT}")
 class OldGitCloneTests(OldGit, CloneTests):
     pass
 
 
-@unittest.skipUnless(OLD_GIT, NEEDS_OLD_GIT)
+@unittest.skipIf(OLD_GIT_PROBLEM, f"{OLD_GIT_PROBLEM}; {NEEDS_OLD_GIT}")
 class OldGitTransportTests(OldGit, TransportTests):
     pass
 
 
-@unittest.skipUnless(OLD_GIT, NEEDS_OLD_GIT)
+@unittest.skipIf(OLD_GIT_PROBLEM, f"{OLD_GIT_PROBLEM}; {NEEDS_OLD_GIT}")
 class OldGitShowTests(OldGit, ShowTests):
     pass
 
 
-@unittest.skipUnless(OLD_GIT, f"set {OLD_GIT_VARIABLE} to a git before 2.36, which runs core.fsmonitor as a program")
+class SshTests(CheckoutTestCase):
+    """common.no_push_environment turns ssh off without naming a program that PATH or the checkout can supply."""
+
+    COMMANDS = (("fetch", "origin"), ("ls-remote", "origin"))
+
+    def checkout(self):
+        checkout = self.root / "checkout"
+        self.git(self.root, "init", "-q", "-b", "main", str(checkout))
+        self.git(checkout, "remote", "add", "origin", "git@host.invalid:acme/widget.git")
+        self.marker_program(checkout / "false")
+        return checkout
+
+    def environment(self):
+        environment = {**load("common").no_push_environment(os.environ), "GIT_CONFIG_GLOBAL": "/dev/null"}
+        self.addCleanup(shutil.rmtree, environment["GH_CONFIG_DIR"], ignore_errors=True)
+        return environment
+
+    def run_git(self, checkout, environment, command):
+        return subprocess.run([REAL_GIT, "-C", str(checkout), *command], env=environment, capture_output=True,
+                              text=True, timeout=30, check=False)
+
+    def test_given_a_false_in_the_checkout_and_a_relative_path_entry_when_ssh_is_used_then_it_fails_and_never_runs(
+            self):
+        checkout = self.checkout()
+        for entry in ("", "."):
+            self.set_path(entry)
+            environment = self.environment()
+            for command in self.COMMANDS:
+                with self.subTest(path_entry=entry, command=command[0]):
+                    # Given: the fixture can fire, since git looks a bare `false` up on this PATH.
+                    self.marker.unlink(missing_ok=True)
+                    self.run_git(checkout, {**environment, "GIT_SSH_COMMAND": "false"}, command)
+                    self.assertTrue(self.marker.exists(), "a bare `false` didn't run the checkout's program")
+                    self.marker.unlink()
+
+                    # When
+                    result = self.run_git(checkout, environment, command)
+
+                    # Then
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertFalse(self.marker.exists(), "the checkout's `false` ran")
+
+
+@unittest.skipIf(OLD_GIT_PROBLEM,
+                 f"{OLD_GIT_PROBLEM}; set {OLD_GIT_VARIABLE} to a git before 2.36, "
+                 "which runs core.fsmonitor as a program")
 class OldGitFsmonitorTests(CheckoutTestCase):
     """The loop's reads and clone, on a git before 2.36."""
 

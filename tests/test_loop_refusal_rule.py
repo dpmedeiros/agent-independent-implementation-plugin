@@ -20,6 +20,8 @@ RULES = {
 }
 HANDOFF = ("Give each change subagent and each reviewer subagent, word for word, section 3's rules about refusals, "
            "and tell the reviewer that a change which breaks them is a blocking finding.")
+LESSON = ("When Claude Code refused something that bears on the problem, the lesson also says what it refused and "
+          "any route the refusal or the user named.")
 SUPERSEDED = ("unless the refusal itself names that route.",
               "section 3's rule about another route past a refusal")
 
@@ -62,6 +64,13 @@ class PromptRefusalRuleTests(unittest.TestCase):
     def test_given_a_fix_run_when_it_starts_subagents_then_section_4_hands_each_the_refusal_rules(self):
         self.assertTrue(holds_sentence(orchestrator_steps(self.text), HANDOFF),
                         f"the orchestrating agent's steps in section 4 don't hold this sentence: {HANDOFF}")
+
+    def test_given_a_refusal_when_a_fix_run_writes_the_lesson_then_the_lesson_step_says_to_name_it(self):
+        paragraphs = [each for each in re.split(r"\n\s*\n", orchestrator_steps(self.text))
+                      if each.startswith("Write the lesson")]
+        self.assertEqual(len(paragraphs), 1, "section 4 has no one paragraph that begins 'Write the lesson'")
+        self.assertTrue(holds_sentence(paragraphs[0], LESSON),
+                        f"section 4's lesson paragraph doesn't hold this sentence: {LESSON}")
 
     def test_given_the_prompt_when_read_then_no_earlier_narrower_refusal_wording_remains(self):
         words = " ".join(self.text.split())

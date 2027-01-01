@@ -43,8 +43,12 @@ class Stop(Exception):
         self.text, self.code = text, code
 
 
-class FolderUnread(Stop):
-    """A Stop because the folder can't be read. `run` adds where the item's backup is, when there is one (K32)."""
+class Hinted(Stop):
+    """A Stop that `run` ends with where the item's backup is, when there is one at that moment (K32)."""
+
+
+class FolderUnread(Hinted):
+    """A Stop because the folder can't be read."""
 
 
 def say(text: str, stream=None) -> None:
@@ -315,12 +319,12 @@ def write_paths(repo: loop_config.Repo, fix: folders.Fix, undo: bool, backup: Pa
             want, other = (change.start, change.target) if undo else (change.target, change.start)
             write_path(top, change, want, other, undo, backup)
     except folders.Blocked as blocked:
-        raise Stop(f"stopped: {blocked.path.decode('utf-8', 'replace')} can't be written through a link or a file; "
-                   "what was written stays") from None
+        raise Hinted(f"stopped: {blocked.path.decode('utf-8', 'replace')} can't be written through a link or a file; "
+                     "what was written stays") from None
     except folders.Unreadable as problem:
         raise FolderUnread(f"stopped: {problem}; what was written stays") from None
     except OSError as error:
-        raise Stop(f"stopped: {error.strerror or error}; what was written stays") from None
+        raise Hinted(f"stopped: {error.strerror or error}; what was written stays") from None
     finally:
         os.close(top)
 
@@ -331,9 +335,9 @@ def write_path(top: int, change: folders.Change, want: folders.File | None, othe
     directory = folders.open_parent(top, parts[:-1], make=want is not None)
     if directory is None:
         return  # Nothing above it, so there is nothing to remove.
-    def changed() -> Stop:
-        return Stop(f"stopped: {folders.text_of(change.path)} changed while it ran, and keeps the change; what was "
-                    "written stays" + (f"; the backup is in {backup}" if backup else ""))
+    def changed() -> Hinted:
+        return Hinted(f"stopped: {folders.text_of(change.path)} changed while it ran, and keeps the change; what was "
+                      "written stays")
 
     def still_expected() -> None:
         """Read the path again once the new content is staged: it must still hold what it held (K32)."""
@@ -428,6 +432,9 @@ def make_backup(state: Path, target: Target) -> Path:
         discard(temporary)
         raise Stop(f"nothing was applied: {blocked.path.decode('utf-8', 'replace')} changed before its backup was "
                    "made") from None
+    except folders.Unreadable as problem:
+        discard(temporary)
+        raise FolderUnread(f"improve: nothing was applied: {problem}") from None
     except (Stop, OSError):
         discard(temporary)
         raise
@@ -515,8 +522,8 @@ def run(state: Path, number: int, undo: bool) -> int:
     check_item(item, repo, number, undo)
     try:
         return ask_and_write(state, number, undo, item, repo)
-    except FolderUnread as unread:
-        raise Stop(unread.text + backup_hint(state, item), unread.code) from None
+    except Hinted as stopped:
+        raise Stop(stopped.text + backup_hint(state, item), stopped.code) from None
 
 
 def ask_and_write(state: Path, number: int, undo: bool, item: dict, repo: loop_config.Repo) -> int:

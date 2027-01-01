@@ -15,8 +15,10 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
@@ -1015,6 +1017,209 @@ class UnreadableFolderTests(ApplyTestCase):
             self.lose_the_ignore_object()
             self.assertClaimsNoBackup(self.apply(), ".gitignore")
             self.assertEqual(self.in_backups(), {})
+
+
+def modes_bind():
+    """Tell whether a file's mode can keep this process from reading it, which it can't with root's capabilities."""
+    with tempfile.NamedTemporaryFile() as file:
+        os.chmod(file.name, 0)
+        try:
+            open(file.name, "rb").close()
+        except PermissionError:
+            return True
+        return False
+
+
+NEEDS_MODES = "modes don't bind this process; run under setpriv without CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH"
+
+
+class LostPermissionTests(ApplyTestCase):
+    """A file or folder that stops being readable is refused as unreadable, with nothing written."""
+
+    def setUp(self):
+        if not modes_bind():
+            self.skipTest(NEEDS_MODES)
+        super().setUp()
+
+    def restore_later(self, path):
+        """Note a path's mode, and give it back after the case. Return the call that gives it back now."""
+        mode = stat.S_IMODE(path.stat().st_mode)
+
+        def restore():
+            if path.exists():
+                path.chmod(mode)
+
+        self.addCleanup(restore)
+        return restore
+
+    def lose_during_backup(self, path, mode):
+        starts, _ = self.ready(SMALL, BASE_FILES)
+        restore = self.restore_later(self.repo / path)
+
+        result = self.apply(**self.at("backup:1", f"os.chmod(os.path.join(FOLDER, {path!r}), {mode})\n"))
+
+        self.assertStepReached()
+        restore()
+        return starts, result
+
+    def assertRefusedBeforeBackup(self, starts, result):
+        self.assertExit(result, 1)
+        lines = result.stderr.strip().splitlines()
+        self.assertEqual(len(lines), 1, result.stderr)
+        self.assertTrue(lines[0].startswith("improve: "), lines[0])
+        self.assertEqual(self.contents(), starts)
+        self.assertEqual(sorted(entry.name for entry in self.backups.iterdir()), [])
+        self.assertState(1, *READY)
+
+    def test_given_a_file_unreadable_when_the_backup_is_made_then_one_line_names_it(self):
+        starts, result = self.lose_during_backup("notes.md", 0)
+
+        self.assertRefusedBeforeBackup(starts, result)
+        self.assertIn("notes.md", result.stderr)
+
+    def test_given_a_folder_unreadable_when_the_backup_is_made_then_it_says_it_cannot_be_read(self):
+        for label, mode in (("unsearchable", 0o600), ("no permission at all", 0)):
+            with self.subTest(label):
+                self.setUp()
+                starts, result = self.lose_during_backup("docs", mode)
+
+                self.assertRefusedBeforeBackup(starts, result)
+                self.assertIn("docs", result.stderr)
+                self.assertIn("can't be read", result.stderr)
+                for wrong in ("[Errno", "b'docs", "changed before its backup"):
+                    self.assertNotIn(wrong, result.stderr)
+
+    def test_given_an_ignored_folder_that_cannot_be_read_when_undone_then_the_backup_is_named_and_nothing_written(
+            self):
+        for label, mode in (("unsearchable", 0o600), ("no permission at all", 0)):
+            with self.subTest(label):
+                # Given an applied fix that wrote into a folder git has since come to ignore.
+                self.setUp()
+                self.refill(BASE_FILES)
+                self.git(self.repo, "init", "-q", "-b", "main")
+                fixtures.commit_all(self.sandbox, self.repo, "Start")
+                self.head = self.prepare({"notes.md": "Better.\n", "cache/page.md": "New.\n"}, files=BASE_FILES)
+                self.assertExit(self.apply(), 0)
+                (self.repo / ".git" / "info").mkdir(exist_ok=True)
+                (self.repo / ".git" / "info" / "exclude").write_text("cache/\n", encoding="utf-8")
+                before, backup, refs = self.contents(), self.in_backups(), self.backup_refs()
+                restore = self.restore_later(self.repo / "cache")
+                (self.repo / "cache").chmod(mode)
+
+                # When
+                result = self.undo()
+
+                # Then
+                restore()
+                self.assertExit(result, 1)
+                self.assertSays(result, self.backup)
+                self.assertEqual((self.contents(), self.in_backups(), self.backup_refs()), (before, backup, refs))
+                self.assertState(1, *APPLIED)
+
+    def test_given_a_file_unreadable_after_the_first_write_when_applying_then_it_stops_and_names_the_backup(self):
+        _, targets = self.ready(SMALL, BASE_FILES)
+        restore = self.restore_later(self.repo / "notes.md")
+
+        result = self.apply(**self.at("write:1", "os.chmod(os.path.join(FOLDER, 'notes.md'), 0)\n"))
+
+        self.assertStepReached()
+        restore()
+        self.assertExit(result, 1)
+        self.assertSays(result, "notes.md can't be read", "what was written stays", f"the backup is in {self.backup}")
+        self.assertNotIn("docs/old.md", self.contents())
+        self.assertEqual(self.contents()["notes.md"], folders.as_entries(BASE_FILES)["notes.md"])
+        self.assertState(1, *READY)
+
+    def test_given_a_folder_unreadable_after_the_first_write_when_applying_then_it_stops_and_names_the_backup(self):
+        _, targets = self.ready(SMALL, BASE_FILES)
+        folder = self.repo / "new"
+        self.addCleanup(lambda: folder.exists() and folder.chmod(0o700))
+
+        # A folder on the fix's path, not yet reached, appears with no permissions.
+        result = self.apply(**self.at("write:1", "os.mkdir(os.path.join(FOLDER, 'new'), 0)\n"))
+
+        self.assertStepReached()
+        folder.chmod(0o700)
+        self.assertExit(result, 1)
+        self.assertSays(result, "can't be read", "what was written stays", f"the backup is in {self.backup}")
+        self.assertNotIn("docs/old.md", self.contents())
+        self.assertEqual(self.contents()["notes.md"], folders.as_entries(BASE_FILES)["notes.md"])
+        self.assertNotIn("new/page.md", self.contents())
+        self.assertState(1, *READY)
+
+
+NO_SPACE = "raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))\n"
+IN_PLACE_OF_NEW = "import shutil\nshutil.rmtree(os.path.join(FOLDER, 'new'), ignore_errors=True)\n"
+# What stops the write: the step of `apply` and of `--undo` it happens before, and what happens there.
+STOPS = {
+    "a file that changed": (
+        "write:1", "write:1", "open(os.path.join(FOLDER, 'notes.md'), 'w').write('Mine.\\n')\n"),
+    "a link in place of a file": (
+        "write:1", "write:1",
+        "os.unlink(os.path.join(FOLDER, 'notes.md'))\nos.symlink('/nonexistent', os.path.join(FOLDER, 'notes.md'))\n"),
+    "a file in place of a folder": (
+        "write:1", "write:1", IN_PLACE_OF_NEW + "open(os.path.join(FOLDER, 'new'), 'w').close()\n"),
+    "a link in place of a folder": (
+        "write:1", "write:1", IN_PLACE_OF_NEW + "os.symlink('/nonexistent', os.path.join(FOLDER, 'new'))\n"),
+    "a file gone before its removal (ENOENT)": ("write:1", "write:3", "os.unlink(path)\n"),
+    "a full disk (ENOSPC)": ("write:2", "write:2", NO_SPACE),
+}
+
+
+class StoppedWriteTests(ApplyTestCase):
+    """A write that stops part way says what was written stays, and names the backup only while there is one."""
+
+    def stop(self, undo, label, lose_backup=False):
+        self.setUp()
+        self.ready(SMALL, BASE_FILES)
+        if undo:
+            self.assertExit(self.apply(), 0)
+        apply_step, undo_step, text = STOPS[label]
+        lose = f"import shutil\nshutil.rmtree({str(self.backups)!r})\n" if lose_backup else ""
+
+        result = (self.undo if undo else self.apply)(
+            **self.at(undo_step if undo else apply_step, lose + text))
+
+        self.assertStepReached()
+        self.assertExit(result, 1)
+        self.assertSays(result, "what was written stays")
+        return result
+
+    def test_given_a_backup_when_a_write_stops_part_way_then_it_is_named(self):
+        for undo in (False, True):
+            for label in STOPS:
+                with self.subTest(label, undo=undo):
+                    result = self.stop(undo, label)
+
+                    self.assertTrue(self.backup.is_dir())
+                    self.assertSays(result, f"the backup is in {self.backup}")
+
+    def test_given_the_backup_gone_when_a_write_stops_part_way_then_none_is_named(self):
+        for undo in (False, True):
+            for label in STOPS:
+                with self.subTest(label, undo=undo):
+                    result = self.stop(undo, label, lose_backup=True)
+
+                    self.assertFalse(self.backup.exists())
+                    self.assertNotIn(str(self.backups), result.stdout + result.stderr)
+                    self.assertNotIn("the backup is in", joined(result.stdout + result.stderr))
+
+
+class ShowLimitTests(ApplyTestCase):
+    """R1-36: a diff that passes the bounded read's limit is reported as unreadable, never shown in part."""
+
+    def test_given_a_diff_past_the_output_limit_when_shown_then_the_reason_is_given_and_no_part_of_it(self):
+        self.ready(SMALL, BASE_FILES)
+        write_executable(self.sandbox.bin / "git",
+                         "#!/bin/sh\ncase \" $* \" in *' diff '*' --text '*..*) "
+                         f'{shlex.quote(shutil.which("head"))} -c 70000000 /dev/zero; exit;; '
+                         f'esac\nexec {shlex.quote(REAL_GIT)} "$@"\n')
+
+        result = self.run_command("loop/improve.py", ["show", "1"])
+
+        self.assertExit(result, 0)
+        self.assertIn("the change can't be read: git diff printed more than 64 MiB", result.stdout)
+        self.assertNotIn("diff:", result.stdout)
 
 
 class UndoTests(ApplyTestCase):

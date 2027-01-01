@@ -1575,8 +1575,9 @@ def no_push_environment(base: Mapping[str, str]) -> dict[str, str]:
 
     Used for the headless agent, the worker's clone, and the repo tests `improve ship` runs. Credential
     variables and any GIT_CONFIG_* pairs in base are removed, NO_PUSH_CONFIG is set through GIT_CONFIG_COUNT, and ssh is
-    off (GIT_SSH_COMMAND=false): reviews and ship's tests need none. This removes ambient credentials for pushing; it is
-    not a sandbox. GH_CONFIG_DIR is a new empty directory that the caller removes when the process ends.
+    off (GIT_SSH_COMMAND=/usr/bin/false, absolute so no `false` found on PATH runs): reviews and ship's tests need none.
+    This removes ambient credentials for pushing; it is not a sandbox. GH_CONFIG_DIR is a new empty directory that the
+    caller removes when the process ends.
     """
     environment = {
         name: value for name, value in base.items()
@@ -1587,7 +1588,7 @@ def no_push_environment(base: Mapping[str, str]) -> dict[str, str]:
         GIT_TERMINAL_PROMPT="0",
         GIT_CONFIG_NOSYSTEM="1",
         GIT_CONFIG_COUNT=str(len(NO_PUSH_CONFIG)),
-        GIT_SSH_COMMAND="false",
+        GIT_SSH_COMMAND="/usr/bin/false",
     )
     for index, (key, value) in enumerate(NO_PUSH_CONFIG):
         environment[f"GIT_CONFIG_KEY_{index}"] = key

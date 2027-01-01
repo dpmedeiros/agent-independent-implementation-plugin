@@ -514,7 +514,7 @@ class LoopCommandTestCase(unittest.TestCase):
         stray = [name for name in env if re.fullmatch(r"GIT_CONFIG_(KEY|VALUE)_\d+", name)
                  and int(name.rsplit("_", 1)[1]) >= int(env.get("GIT_CONFIG_COUNT", "0"))]
         self.assertEqual(stray, [])
-        self.assertEqual(env.get("GIT_SSH_COMMAND"), "false")  # K24 of Release 4.3.
+        self.assertEqual(env.get("GIT_SSH_COMMAND"), "/usr/bin/false")  # K24 of Release 4.3.
         self.assertNotEqual(env.get("GH_CONFIG_DIR"), str(own_gh_config))
         self.assertEqual(gh_config_entries, [])
 
