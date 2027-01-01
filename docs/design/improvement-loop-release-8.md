@@ -8,9 +8,11 @@ Release 8](improvement-loop-redesign.md#release-8-the-mod) and its 5.5, 6.3, 7.8
 maintainer, O102, at `caafebf`) and [7](improvement-loop-release-7.md) (passed, at `c20a946`), `loop/` at `6a57e5d`,
 the prototype gate's run of 2026-12-31 on the Linux terminal with Claude Code 2.1.358
 ([probes](improvement-loop-probes.md)), and the maintainer's [answers and rules](#decisions). It replaces the main
-design's Release 8 section, and section 10 where they differ. Not reviewed, not built. Before the build: an independent
-design review, a version per part (minor per release), and [V1 and V2](#verify-first). R8, R8-A, H, Q8 and V numbers
-are this file's.
+design's Release 8 section, and its 5.2, 8.7 and 10 where they differ. Its first independent review, of `6e89a73` on
+2027-01-01, asked for changes: one click could merge a protected change nobody had seen (R8-2), the mod guessed how its
+ship ended (R8-3a, R8-10), and the pane could pass the engine's limits (R8-11). They are corrected here. Not reviewed
+again, not built. Before the build: that second review, a version per part (minor per release), and [V1 and
+V2](#verify-first). R8, R8-A, H, Q8 and V numbers are this file's.
 
 ## Why
 
@@ -44,7 +46,7 @@ Each part is its own pull request with its own version, in this order.
 
 | Part | Adds | Rests on |
 | --- | --- | --- |
-| A | `change.shown`, `improve ship <id> --commit <sha> [--detach]`, `question` in `status.json`, `hooks/mod/` as a loop file | G3's observed detach; Python only |
+| A | `change.shown`, `improve ship <id> --commit <sha> [--seen] [--detach]`, the record of how such a ship ended, `question` and `ships` in `status.json`, `hooks/mod/` as a loop file | G3's observed detach; Python only |
 | B | The mod: row, pane, buttons, polling | G1 to G4, G6 and G11 on the Linux terminal; V1 and V2; every untested surface fails safe ([below](#untested-surfaces)) |
 | C | Discuss in the current session | G10, run after Part B merges (O91). Until then the pane copies `improve discuss <id>` |
 
@@ -89,6 +91,12 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
 - **A Fix button that starts the model run:** `improve fix` shows its consent text and asks in a terminal; the pane
   copies the command (O92).
 - **`running.repo`:** it stays null, so the row names no repo for a run.
+- **Guessing how a ship ended** from the item's reason, from `running` or from a minute without one: each hid or misread
+  a normal ending. The ship records it (R8-3a).
+- **Refusing a protected fix before the ship starts**, by its stored check: that check can be out of date, and R8-2's
+  stop on the commit being shipped covers what it covered.
+- **Several items in one pane, ten at most, and a cut at 200 KB:** one item at a time needs neither (R8-11).
+- **A time limit on saving the view:** `improve show` already waits for the state lock when it loads the items (R8-1).
 - **Extras removed from earlier drafts**, none traced to a requirement or a probe: the stop on `$.session.info()`'s
   platform and hosted flags (R8-5's checks already cover them), the `generation` comparison (`state.write_status`
   writes only changed content), yielding to `hasSurvey`, `cwd` and `$.clock.now` (not in the probed types),
@@ -99,33 +107,62 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
 
 ### Part A: the loop
 
-- **R8-1. `improve show <id>` records the view.** Outside an agent session (`CLAUDECODE` empty or unset), when it
-  prints a git fix's whole diff, it sets `change.shown` to the head it printed, in one hold of the state lock taken
-  after printing, for at most 2 s. `--json`, `--patch`, a diff that prints `the change can't be read` (also when git
-  is missing), a lock it can't take, and an agent session record nothing. Its output doesn't change.
-- **R8-2. `improve ship <id> --commit <sha>`** needs no terminal and is refused in an agent session, as every ship is.
-  `<sha>` must be the fix's whole current head (40 or 64 hex). It refuses, exit 2, with the texts of Release 5's N4 and
-  Release 7's L4 except N4's terminal one. Among them is N4's refusal of a change whose diff can't be shown whole
-  (`#<id>: ` and the line `listing.diff_of` gives), which holds here too, also for a `ready` fix this rule lets ship
-  unseen. It adds `#<id> changed since it was shown; run improve show <id>` when `<sha>` isn't the head, and `#<id>
-  needs its diff shown first; run improve show <id>` when the fix's check isn't `ready` (missing, erroring, or a
-  manual-merge reason) and `change.shown` isn't `<sha>`. Otherwise it ships as N4's `y` does, with `<sha>` as
-  `expected` (N5), so a `github_only` fix stops once its pull request is open, and any other waits open when its checks
-  haven't passed (N6). Without `gh` or its login it pushes and opens no pull request, as N6 says. Exit codes are
-  `improve ship`'s.
-- **R8-3. `--detach`**, only with `--commit`, runs R8-2's checks, exits 3 when the run lock is held, then starts
-  `improve ship <id> --commit <sha>` with `start_new_session`, standard input on `/dev/null`, output and error appended
-  to `logs/ship-<id>.log` (`common.open_private_append`; cleanup deletes such a log 14 days after its last change, since
-  `common.is_own_run_log` takes its name), prints `#<id>'s ship started in the background; its output goes to <log>`
-  and exits 0. A log that can't be opened, or a child that can't start, prints `#<id>'s ship didn't start: <error>`,
-  exit 1. Detaching is needed because a ship's tests may run for 30 minutes (`improve.TEST_TIMEOUT_SECONDS`) and
-  `$.process.run` kills its child after at most ten (5.5). The log is needed because a ship that fails before its pull
-  request (a failed test, a refused push, the lock taken in between) says so only in its output and leaves the item as
-  it was.
+- **R8-1. `improve show <id>` records the view.** Outside an agent session (`CLAUDECODE` empty or unset), once it has
+  printed a git fix's whole diff, it sets `change.shown` to the head it printed, in one `state.transaction`, which waits
+  for the state lock as `show`'s own load does. `--json`, `--patch`, a diff that prints `the change can't be read` (also
+  when git is missing) and an agent session record nothing. An error that stops the recording is said on stderr.
+  Standard output and the exit code don't change.
+- **R8-2. `improve ship <id> --commit <sha> [--seen]`** needs no terminal and is refused in an agent session, as every
+  ship is. It refuses, exit 2, with the texts of Release 5's N4 and Release 7's L4 except N4's terminal one. Among them
+  is N4's refusal of a change whose diff can't be shown whole (`#<id>: ` and the line `listing.diff_of` gives). It adds
+  `#<id> changed since it was shown; run improve show <id>` when `<sha>` isn't the fix's whole current head (40 or 64
+  hex). Otherwise it ships as N4's `y` does, with `<sha>` as `expected` (N5), so a `github_only` fix stops once its pull
+  request is open, and any other waits open when its checks haven't passed (N6). Without `gh` or its login it pushes and
+  opens no pull request, as N6 says. Exit codes are `improve ship`'s.
+
+  **`--seen`** says that the user had that commit's whole diff drawn above the button. Only the pane's Merge passes it
+  (R8-11), and it counts only when `change.shown`, read with the item under the run lock, is `<sha>`. Without it, ship
+  makes two of plain `improve ship`'s stops, whatever the stored check says:
+  - **A manual-merge reason** on the commit being shipped, the prepared one or the entry's `pushed_sha`, worked out as
+    N5 does. Ship opens the pull request, or finds it open, and leaves it unmerged, with plain ship's line (`awaiting
+    manual merge: <url>; reason: <reason>`), exit 0.
+  - **A `change.gate` that asked for changes** at the fix's head: N7's `skipped:` line, no push and no merge, exit 0.
+
+  So when the default branch gains a manifest that makes the fix's file a protected one, a press from the row stops
+  where plain ship does, though the stored check, which no move of the base makes due (`state.check_is_due`), still
+  says `ready`.
+- **R8-3. `--detach`**, only with `--commit`, runs R8-2's checks, exits 3 when the run lock is held, then starts the
+  same command without `--detach`, with `start_new_session`, standard input on `/dev/null`, output and error appended to
+  `logs/ship-<id>.log` (`common.open_private_append`; cleanup deletes such a log 14 days after its last change, since
+  `common.is_own_run_log` takes its name), prints `#<id>'s ship started in the background; its output goes to <log>` and
+  exits 0. A log that can't be opened, or a child that can't start, prints `#<id>'s ship didn't start: <error>`, exit 1.
+  Detaching is needed because a ship's tests may run for 30 minutes (`improve.TEST_TIMEOUT_SECONDS`) and `$.process.run`
+  kills its child after at most ten (5.5). The log is needed because R8-3a records only codes, and the reason of a
+  failed test or a refused push is in ship's output alone.
+- **R8-3a. A `--commit` ship records how it ended.** The ship that runs, never the parent of `--detach`, whose exit code
+  its caller gets, sets its item's `ship` to `{"sha", "at", "exit", "outcome"}`: the `<sha>` it was given, the time
+  (UTC, to the millisecond), its exit code and the first of these that holds:
+
+  | `outcome` | What this ship saw |
+  | --- | --- |
+  | `merged` | GitHub reported the merge, whatever came after it |
+  | `pushed` | The push path ended with the branch on origin and no pull request (`finish_pushed`) |
+  | `view-first` | One of R8-2's two stops for want of a view, on a fix that isn't `github_only` |
+  | `failed` | Any other ending with an exit code but 0, a refusal included |
+  | `not-merged` | Any other ending with exit 0: checks still wait, the pull request is for GitHub, or the item was dismissed |
+
+  It does so in a `finally`, after it let go of the run lock, in one transaction that also reconciles and writes
+  `status.json`, as `commands.rewrite_status` does, and the item may be `done` by then. `status.json`'s `ships` lists
+  `{"id", "sha", "at", "exit", "outcome"}` for each item, listed or not, whose record is at most a day old. The item's
+  next such ship replaces the record, and it goes with the item. A refusal in an agent session or for an unknown item
+  records nothing. When the record can't be saved, or the item is gone, ship says so in its output and keeps its exit
+  code; a ship that is killed records nothing. R8-10 says what the mod shows then.
 - **R8-4. `status.json`.** Each item gains `question`: `loop` or `review`, its unanswered question's `origin`, else
-  null. After any command, `improve.main` calls `commands.rewrite_status` when the file names a `running` holder but the
-  run lock is free: a run writes `status.json` at the end of its last state transaction, while it still holds the run
-  lock, so `running` stays until some later command, and row 11 and R8-10 would read a run that has ended.
+  null; the document gains `ships` (R8-3a). When the command took the run lock (`common.acquire_worker_lock` notes it),
+  `improve.main` in a `finally`, so also after Ctrl+C, calls `commands.rewrite_status` if the file names a `running`
+  holder but the lock is free: a run writes `status.json` at the end of its last state transaction, while it still holds
+  the run lock, so `running` would stay until some later command, and row 11 would name a run that has ended. A command
+  that takes no run lock, such as `review --dry-run` or `report`, writes nothing more than today.
   `privacy.LOOP_DIRECTORIES` gains `hooks/mod/`, so a fix touching the mod is `github_only` (O2).
 
 ### Part B: the mod
@@ -151,45 +188,65 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
   `^[0-9a-f]{40}([0-9a-f]{24})?$` or null, the flags boolean or null, `pr` null or an integer `number`, `question` per
   R8-4. `running` counts only with `what` one of `common.LOCK_KINDS`, to which Release 7's L2 adds `answer`. A
   `finished` entry counts only with `session` a string and `items` ids. An upgrade counts only with `plugin`
-  `<name>@<marketplace>`, each name `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$` (Release 6's N1), `version`
-  `^\d+(\.\d+){0,3}$`, an integer `improvements`, `at` a time `Date.parse` reads, and `items` ids. Counts are integers
-  from 0 to 9999, and `warnings.messages` counts only its known code, `repo-unreadable`. Anything else is dropped. Row
-  and pane headers are built only from these values and fixed texts in `hooks/mod/texts.ts`, whose reason texts equal
-  `loop/state.py`'s `ALL_REASON_TEXTS`, with `{id}` filled in. After Release 5 that table reads `no-tests-ran` as `no
-  check passed on GitHub, and ship ran no tests that count for this fix` (its N2); after Release 7, `instructed` as
-  `your instruction waits for improve fix {id}` (its L6).
+  `<name>@<marketplace>`, each name `^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$` (Release 6's N1), `version` `^\d+(\.\d+){0,3}$`,
+  an integer `improvements`, `at` a time `Date.parse` reads, and `items` ids. Counts are integers from 0 to 9999, and
+  `warnings.messages` counts only its known code, `repo-unreadable`. A `ships` entry counts only with `id` an id, `sha`
+  a whole head, `at` a time `Date.parse` reads, `exit` an integer from 0 to 255 and `outcome` one of R8-3a's. Anything
+  else is dropped. Row and pane headers are built only from these values and fixed texts in `hooks/mod/texts.ts`, whose
+  reason texts equal `loop/state.py`'s `ALL_REASON_TEXTS`, with `{id}` filled in. After Release 5 that table reads
+  `no-tests-ran` as `no check passed on GitHub, and ship ran no tests that count for this fix` (its N2); after Release
+  7, `instructed` as `your instruction waits for improve fix {id}` (its L6).
 - **R8-8. One row** in `AbovePrompt`, from [the table](#rows). Buttons have hotkeys, so a terminal without mouse input
   can press them (G2: ctrl+x Tab, then the key): `v` View changes, `m` Merge, `s` Show, `w` What changed, `c` a copy,
-  `l` Later, `p` Pause or Resume.
+  `l` Later, `p` Pause or Resume, and in the pane `n` Next.
 - **R8-9. Presses run `improve`** as `$.process.run([<home>/.local/bin/improve, ...], {env: {CLAUDECODE: ""},
   timeoutMs: 60000})`, `<home>` being R8-5's first line, from an `onPress` only (5.5), never by name from `PATH`; that
   is where `install.py` puts the shim (`common.shim_path`). Arguments are fixed words, a validated id and a whole
   validated head; nothing from `improve`'s output. Pause runs `improve pause`, Resume `improve resume`. Exit 0 shows at
   the next poll; any other exit, or a run that gives no exit code (no shim there, a start that fails, the timeout),
   gives row 1.
-- **R8-10. Merge.** In the row with one fix, and in the pane, Merge runs `improve ship <id> --commit <head> --detach`
-  (R8-3) with the head the row or the pane showed; Open pull request runs the same for a `github_only` fix. With
-  several fixes, Merge opens the pane (P12). After exit 0 the press is pending (row 2) until the item leaves `waiting`,
-  a poll at least 60 s after the press finds no `running`, or 60 minutes pass. An item that left `waiting` shows what
-  its new state gives in [the table](#rows), or nothing once it leaves the list. An item still `waiting` has one of two
-  outcomes:
-  - **Its pull request waits**: the reason is `waiting-for-checks`, `checks-failed` or `github-blocked`, or, after Open
-    pull request, `pull-request-open`, and row 4 or 5 shows its text. `waiting-for-checks` is the usual end of a first
-    press in a repo with CI (O63). The loop doesn't watch the checks; a later press ships the same head.
-  - **Any other reason**: `#7 still waits after Merge` (row 1). Without `gh` or its login this is where a push with no
-    pull request ends; `improve show <id>` and the log say so (N6).
-- **R8-11. The pane** (`$.ui.open({id: "improvement-loop", title: "Improvement loop"})`) has a section for each item
-  of the press, at most ten, then `and <n> more: run improve`. Each runs `improve show <id>` as R8-9 does, which
-  records the view (R8-1), and keeps for this session its output, cut to 200 KB, and the head it was shown at. Its
-  header is `#7 · api · 3f2a91c · <reason text>` from `status.json`; its body is that output, drawn as `Text` lines,
-  never as Markdown or a link. When the output was cut, or `improve show` gave another exit (`improve show 7 gave exit
-  2: run it in a terminal`) or none, the section offers no Merge. When `status.json`'s head differs from the shown
-  one, it says `#7 changed since this view` and offers [View again] in place of Merge. Buttons, by the item's status:
+- **R8-10. Merge.** In the row with one fix, Merge runs `improve ship <id> --commit <head> --detach` (R8-3) with the
+  head the row showed; in the pane it runs the same with the head shown there and `--seen` (R8-2). Open pull request,
+  for a `github_only` fix, runs it there without `--seen`. With several fixes, the row's Merge opens the pane (P12). The
+  press is pending from the moment it is made (row 2), and until it ends the session offers no other Merge or Open pull
+  request, so two presses in one session follow each other. It ends in one of three ways, and never by what `running` or
+  the item's reason says:
+  - **The command gives another exit than 0**, or none: row 1 says so (R8-9).
+  - **A poll finds its record** in `ships`: its id, its head, and an `at` no earlier than the press. Row 1 shows the
+    outcome until [Later]. Only `not-merged` shows nothing of its own, since the item's own row then gives the reason
+    this ship left: `waiting for checks` is the usual end of a first press in a repo with CI (O63). The loop doesn't
+    watch the checks; a later press ships the same head.
+  - **60 minutes pass without a record**, because the ship still runs, was killed or couldn't save one: row 1 says
+    `no result from #7's ship after 60 minutes`.
+
+  A press in another session is refused with exit 3 while the first ship runs, and has a record of its own once it
+  runs. The press is kept in `$.state`, so a session that ended shows no result; the item's row and `improve show <id>`
+  still give its state.
+- **R8-11. The pane** (`$.ui.open({id: "improvement-loop", title: "Improvement loop"})`) shows one item at a time. It
+  opens on the first of the press's items by id; with several, its header adds `1 of 3`, and [Next] draws the next one,
+  the first again after the last. To draw an item the mod runs `improve show <id>` as R8-9 does, which records the view
+  (R8-1), and keeps in `$.state` only that output, its id, and the head `status.json` gave before the run. The header is
+  `#7 · api · 3f2a91c · <reason text>` from `status.json`, or `#7` alone, with no buttons but [Next] and [Close], for
+  an item it doesn't list, such as an upgrade's. The body is the output, drawn as `Text` lines, never as Markdown or a
+  link. Until the run ends the body is `running improve show 7`, with the same two buttons, and an output that comes
+  after [Next] was pressed is dropped.
+
+  **The bound.** 2.1.358's types give every tree 20,000 nodes, 32 levels and 100,000 characters serialized; what the
+  engine draws for a larger one wasn't tried. So the mod measures the tree it is about to draw, buttons included, and
+  draws the output only whole, when that tree's JSON text is at most 80,000 bytes of UTF-8. Those are never fewer than
+  its characters, and leave room for under 4,000 nodes, since a line's element and its text take over 40 bytes.
+  Otherwise the body is the fixed line `run improve show 7 in a terminal`, and the output isn't kept.
+
+  **No Merge without a whole drawing.** The pane offers neither Merge nor Open pull request when it drew that line, or
+  when `improve show` gave another exit (`improve show 7 gave exit 2: run it in a terminal`) or none. `change.shown` is
+  set all the same when `improve show` printed the diff, but merges nothing by itself: the row's Merge passes no
+  `--seen` (R8-2). When `status.json`'s head differs from the shown one, the pane says `#7 changed since this view` and
+  offers [View again] in place of Merge. Buttons, by the item's status:
 
   | Item | Buttons |
   | --- | --- |
   | Approval, a git fix, `github_only` false (any `protected`) | [Merge] [Discuss in a terminal] |
-  | Approval, `github_only` true | [Open pull request] [Discuss in a terminal]; with `pull-request-open`, the text `merge pull request #41 on GitHub` in place of the button |
+  | Approval, a git fix, `github_only` true | [Open pull request] [Discuss in a terminal]; with `pull-request-open`, the text `merge pull request #41 on GitHub` in place of the button |
   | Approval with `ready-to-apply` | [Copy improve apply 7] [Discuss in a terminal] |
   | Finding in state `open`, or a fix in state `revising` | [Copy improve fix 4] [Discuss in a terminal] |
   | Question with `question` `review` | [Copy improve answer 9] [Discuss in a terminal] |
@@ -201,7 +258,7 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
   refuses or a computer without `claude` or a working sandbox (L7). `improve answer 9` asks for the reply (L9).
   [Close] has `role="dismiss"`.
 - **R8-12. Later** stores, in `$.state` for this session only, the row's number and the sorted `id:head` pairs it
-  showed; that row stays hidden while they are the same. On row 1 it clears the failure.
+  showed; that row stays hidden while they are the same. On row 1 it clears the result.
 - **R8-13. Per-session rows.** Row 3 shows only in the session whose `CLAUDE_CODE_SESSION_ID`, read from
   `$.process.hookEnv()` when `finished` changes, a `finished` entry names; without that variable no session shows row
   3, and the next session's `SessionStart` message still counts the items. An upgrade shows only in sessions whose
@@ -216,7 +273,7 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
   improvement loop pane", asUser})` with 10.2's fixed text: `Improvement loop discussion of item 7. Run improve show
   7 and explain it. Don't edit files or ship. When I confirm a change, pass it on with improve answer 7
   "<instruction>".`. `asUser` and `transcripts.read_prompt`'s match follow the transcript shape G10 records, so 7.8's
-  exclusion holds. When `$.prompt.submit` is missing or rejects, the section copies `improve discuss <id>` as before.
+  exclusion holds. When `$.prompt.submit` is missing or rejects, the pane copies `improve discuss <id>` as before.
 - **R8-16.** `improve answer <id> <instruction>` then runs in an agent session, without a terminal, and saves the reply
   with `via` `agent-session`, as O71 foresaw; the other refusals of Release 7's L2 stay. A fix run and a review read
   such a reply labelled `discussion`: Release 7's prompt follows those as instructions but never takes them for the
@@ -228,15 +285,16 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
 
 Every row starts with `Improvement loop · ` and ends with `[Pause]`, or `[Resume]` while `paused` is true; the table
 leaves both out. The first case that holds is shown. Rows 3 to 10 list at most five ids, then `+<n>`, and add
-` · <n> more` before their buttons when the other cases among 3 to 10 hold n items.
+` · <n> more` before their buttons when the other cases among 3 to 10 hold n items. An approval with the reason
+`ready-to-apply` is a folder's fix; any other is a git fix.
 
 | # | When | Text |
 | --- | --- | --- |
-| 1 | A press failed (R8-9, R8-10) | `Merge of #7 gave exit 2: run improve ship 7 in a terminal [Later]`; Pause or Resume: `improve pause gave exit 1: run it in a terminal [Later]`. A run with no exit code reads `gave no exit code`; R8-10's case reads `#7 still waits after Merge: run improve ship 7 in a terminal [Later]` |
-| 2 | A press is pending | `#7's ship started in the background` |
+| 1 | The last press has a result to show (R8-9, R8-10); a newer one replaces it | Any exit but 0: `#7's ship gave exit 2: run improve ship 7 in a terminal [Later]`, or `improve pause gave exit 1: run it in a terminal [Later]`; no exit code: `gave no exit code` in place of `gave exit 2`. `merged`: `#7 merged [Later]`. `pushed`: `#7 pushed to origin; merge it there [Later]`. Either with an exit but 0: `#7 merged, and its ship gave exit 1: run improve show 7 in a terminal [Later]`. `view-first`: `#7 isn't merged: view its changes first [View changes] [Later]`. No record: `no result from #7's ship after 60 minutes: run improve show 7 in a terminal [Later]` |
+| 2 | A press of Merge or Open pull request is pending | `starting #7's ship` until the command gives exit 0, then `#7's ship started in the background` |
 | 3 | This session's review ended | `the review of this session is ready (#7, #8) [Show] [Later]`, or with no items `the review of this session ended with no items [Later]` |
-| 4 | One approval: a git fix, `protected` and `github_only` false | `fix #7 (api 3f2a91c) needs your OK [View changes] [Merge] [Later]`. Another reason reads `fix #7 (api 3f2a91c): <its text>`, such as `waiting for checks`; `revised` with `via_agent`, `revised after a reply from an agent session; needs your OK` |
-| 5 | One approval: `protected` true or null, or `github_only` true | `fix #7 (api 3f2a91c): changes a protected path [View changes] [Later]`, with the reason's text, or `fix #7 (api 3f2a91c) waits for you` without one |
+| 4 | One approval: a git fix, `protected` and `github_only` false, and a reason other than `gate-changes-requested` | `fix #7 (api 3f2a91c) needs your OK [View changes] [Merge] [Later]`. Another reason reads `fix #7 (api 3f2a91c): <its text>`, such as `waiting for checks`; `revised` with `via_agent`, `revised after a reply from an agent session; needs your OK` |
+| 5 | One approval: any other git fix | `fix #7 (api 3f2a91c): changes a protected path [View changes] [Later]`, with the reason's text, or `fix #7 (api 3f2a91c) waits for you` without one |
 | 6 | One approval with `ready-to-apply` | `fix #7 (notes) is ready to apply [View changes] [Copy improve apply 7] [Later]` |
 | 7 | Several approvals | `3 fixes need your OK (#3, #5, #7) [View changes] [Merge] [Later]` |
 | 8 | Questions | `question #9 waits for you [Show] [Later]`; `2 questions wait for you (#9, #11) [Show] [Later]` |
@@ -255,7 +313,7 @@ Show, View changes and What changed open the pane for that row's items, or an up
 | --- | --- |
 | Loop not installed | At start: one `/bin/sh` process (O5's cost), one `$.fs.stat`. Then nothing |
 | Installed, idle | One `$.fs.stat` every 30 s and per turn; one read, at most 1 MiB, per change of `status.json`. No process, git, network or tokens |
-| A press | One `improve` process; View changes one per item, at most ten; Merge one that returns in under 2 s, plus the same ship `improve ship <id>` does |
+| A press | One `improve` process. View changes and Show: one for the item drawn and one for each [Next] or [View again], and one drawing of at most 80,000 bytes (R8-11). Merge: one that returns in under 2 s, plus the same ship `improve ship <id>` does |
 | Discuss (Part C) | One turn of the user's own session |
 
 Every session reads the same `status.json`, so a press in one updates the others within 30 s (P12).
@@ -267,11 +325,11 @@ Every session reads the same `status.json`, so a press in one updates the others
   plain text, never becomes an argument, a link, a prompt or a copied command, and is held only in this session's
   `$.state`.
 - **Rows** hold only R8-7's validated values and fixed texts (P6). A `status.json` the user's own agent rewrote can
-  change which id and head a row offers, never its text's kind. `ship --commit` rechecks the head and computes
-  protection itself (R8-2), and reruns every ship check (5.5).
+  change which id, head and ship result a row shows, never its text's kind. `ship --commit` rechecks the head, works
+  out protection on the commit it ships (R8-2), and reruns every ship check (5.5).
 - **Clearing `CLAUDECODE`** happens only in `onPress`. As 5.5 and section 12 accept, the model could run
-  `CLAUDECODE= improve show 7` and then `CLAUDECODE= improve ship 7 --commit <sha>` through Bash; the user's permission
-  settings decide. R8-1 makes that a pair of commands, as O2 accepted.
+  `CLAUDECODE= improve show 7` and then `CLAUDECODE= improve ship 7 --commit <sha> --seen` through Bash; the user's
+  permission settings decide. R8-1 makes that a pair of commands, as O2 accepted.
 - **The mod is a loop file** (R8-4): a fix to it merges only on GitHub. R8-14's allowed calls are checked by a test.
 - **Part C** sends fixed text, and the session's agent then reads untrusted item text with the user's permissions;
   "can't edit or merge" holds by instruction only (O4).
@@ -291,16 +349,17 @@ Every session reads the same `status.json`, so a press in one updates the others
 
 ## Files and tests
 
-- **Part A.** `loop/cli.py` (parse `--commit` and `--detach`); `loop/improve.py` (R8-2, R8-3, `main`);
-  `loop/commands.py` (`show_item`, R8-1); `loop/state.py` (`question`); `loop/privacy.py` (R8-4). Tests: new
+- **Part A.** `loop/cli.py` (parse `--commit`, `--seen` and `--detach`); `loop/improve.py` (R8-2, R8-3, the outcomes of
+  R8-3a, `main`); `loop/shiplog.py` (the record); `loop/commands.py` (`show_item`, R8-1); `loop/state.py` (`question`,
+  `ships`); `loop/common.py` (whether this process took the run lock) and `loop/privacy.py` (R8-4). Tests: new
   `tests/test_loop_ship_commit_acceptance.py`.
-- **Part B.** New `hooks/mod/register.tsx` (the hooks), `status.ts` (parse, validate, choose the row: pure functions),
-  `texts.ts`, `state.d.ts` (the `PluginState` contract, without `export {}`), and tests `status.test.ts` and
-  `mod.test.tsx`, with fixtures in `fixtures.ts`. `hooks/hooks.json` (`modules`); `.claude-plugin/plugin.json`
-  (`"types": "./hooks/mod/state.d.ts"`). New `tests/test_loop_mod.py`: the `modules` entry and the other hooks
-  unchanged; `texts.ts`'s reason table equals `ALL_REASON_TEXTS`; R8-14's calls, read from the source; and, with
-  `LOOP_REQUIRE_CLAUDE=1`, `claude plugin validate .` and `claude plugin test .`, each exit 0. Without that variable
-  those two skip and say how to run them, since a `claude` on `PATH` may be older than `plugin test`.
+- **Part B.** New `hooks/mod/register.tsx` (the hooks), `status.ts` (parse, validate, choose the row, measure a tree:
+  pure functions), `texts.ts`, `state.d.ts` (the `PluginState` contract, without `export {}`), and tests
+  `status.test.ts` and `mod.test.tsx`, with fixtures in `fixtures.ts`. `hooks/hooks.json` (`modules`);
+  `.claude-plugin/plugin.json` (`"types": "./hooks/mod/state.d.ts"`). New `tests/test_loop_mod.py`: the `modules` entry
+  and the other hooks unchanged; `texts.ts`'s reason table equals `ALL_REASON_TEXTS`; R8-14's calls, read from the
+  source; and, with `LOOP_REQUIRE_CLAUDE=1`, `claude plugin validate .` and `claude plugin test .`, each exit 0. Without
+  that variable those two skip and say how to run them, since a `claude` on `PATH` may be older than `plugin test`.
 - **CI.** `.github/workflows/offline.yml` gains a `mod` job on `ubuntu-24.04` and `macos-latest`: checkout and
   `setup-node` pinned by SHA, `npm install --global @anthropic-ai/claude-code@2.1.358` (npm listed that version, for
   Node 18 or later, on 2027-01-01), then `python3 -B -m unittest discover -s tests -p test_loop_mod.py -v` with
@@ -327,16 +386,19 @@ Every session reads the same `status.json`, so a press in one updates the others
 | # | Case and observable result | Rules |
 | --- | --- | --- |
 | R8-A1 | `ship 7 --commit <head> --detach` without a terminal, on a ready fix with a fake remote: exit 0 in under 2 s while the child still runs; the caller's pipes reach EOF at once; the item ends as `improve ship 7` would; `logs/ship-7.log`, mode 600, holds ship's line, also `tests failed` for a fix whose tests fail. A log path that can't be opened: exit 1, no child | R8-2, R8-3 |
-| R8-A2 | Exit 2 with its text: `CLAUDECODE=1`, a short or other sha, `--detach` alone, a folder fix, a dismissed or done item, a `revising` fix, a protected fix never shown, shown at an older head, or shown only in an agent session; a diff that can't be read, for a protected fix and for a `ready` one never shown, with N4's line. Exit 3 with the lock held. A protected fix shown at its head merges; a `github_only` one stops at its pull request | R8-1, R8-2 |
-| R8-A3 | `show 7` records `change.shown` once outside an agent session; not with `--json`, `--patch`, `CLAUDECODE=1`, or a diff that can't be read; its stdout is byte-identical to before | R8-1 |
-| R8-A4 | A loop question, a review question and other items give `question` `loop`, `review`, null; a change under `hooks/mod/` is `github_only`. Once `improve ship`, `improve fix` and a timer's review have ended, `status.json`'s `running` is null with no further command, and a holder that still runs stays named | R8-4 |
-| R8-A5 | Mounted on `terminal` and `desktop`: each row of [the table](#rows) from a fixture, exactly, with Pause or Resume last; the priority and ` · <n> more`; a `merged` fix alone gives row 13's count, never `no items` | R8-8, Rows |
-| R8-A6 | Pause, Resume, Merge and Open pull request run exactly R8-9's argv, `env` and timeout; exit 2, a rejection and a missing shim give row 1 with no output text; exit 0 gives row 2, also while `running` names the ship and the reason has become `pull-request-open` | R8-9, R8-10 |
-| R8-A6a | A press that ends with the item `waiting`, no `running` a minute later: `waiting-for-checks`, also when that was the reason before the press: row 4 with `waiting for checks` and [Merge], never row 1, and a second press runs the same argv; `checks-failed`, `github-blocked`: their texts; `ready-to-ship`, or `pull-request-open` after a failed `gh pr merge`: `#7 still waits after Merge`. A protected fix: row 5 with the reason's text. The item leaving the list: no row for it | R8-10, Rows |
-| R8-A7 | Several fixes: Merge opens the pane. Pane: one `show` per item; Merge with the shown head; a head changed since gives [View again]; cut output, another exit or none gives no Merge; a protected fix has no Merge in the row but has it in the pane; `github_only` gives Open pull request, also when `pr` is an earlier closed one, or `merge pull request #41 on GitHub` | R8-10, R8-11 |
+| R8-A1a | The record, each in `ships` with the sha, the exit code and an `at` after the start: a merge, `merged`, 0, the item `done`; a merge whose marketplace step gives exit 1, `merged`, 1; no `gh` login, and an origin off GitHub, `pushed`, 0, the item `done`; checks still running, a `github_only` fix, and an item dismissed meanwhile, `not-merged`, 0; on an item already `waiting-for-checks`, a login GitHub rejects, a checks read that fails and a run lock taken after the parent looked, `failed`, 1, 1 and 3, its reason unchanged; failed tests, `failed`. `running` is null in the same file. A second ship replaces the record; one over a day old isn't listed. A state file that can't be written: the line in the log, ship's own exit code. `CLAUDECODE=1`, an unknown id and the parent of `--detach`: no record | R8-3a |
+| R8-A2 | Exit 2 with its text: `CLAUDECODE=1`, a short or other sha, `--detach` or `--seen` without `--commit`, a folder fix, a dismissed or done item, a `revising` fix, and a diff that can't be read, protected or `ready`, with N4's line. Exit 3 with the lock held. A protected fix with `--seen`, shown at its head, merges; a `github_only` one stops at its pull request | R8-1, R8-2 |
+| R8-A2a | Blocker 1: a fix with the stored check `ready`; then `origin/<default>` gains a manifest that registers the file the fix edits, and, apart, a letter-case twin of it. `ship 7 --commit <head>`: the pull request open, no `gh pr merge` call, exit 0, `view-first`; the same on a second run, its pull request open and its checks green; the same when `show 7` recorded the view but `--seen` is missing, and when `--seen` is there but nothing was recorded, an older head was, or `show` ran in an agent session. After `show 7`, with `--seen`: it merges. A `ready` fix whose gate asked for changes: without a view nothing is pushed, N7's line, `view-first`; with one it ships. A `ready` fix on an unmoved base merges without a view | R8-2 |
+| R8-A3 | `show 7` records `change.shown` once outside an agent session; not with `--json`, `--patch`, `CLAUDECODE=1`, or a diff that can't be read; its stdout is byte-identical to before, also when the record can't be saved, with exit 0 and a line on stderr | R8-1 |
+| R8-A4 | A loop question, a review question and other items give `question` `loop`, `review`, null; a change under `hooks/mod/` is `github_only`. Once `improve ship`, `improve fix` and a timer's review have ended, and after Ctrl+C in `improve ship`, `status.json`'s `running` is null with no further command, and a holder that still runs stays named. `review --dry-run` and `report` leave `status.json` as it was, also with an out-of-date `running` in it | R8-4 |
+| R8-A5 | Mounted on `terminal` and `desktop`: each row of [the table](#rows) from a fixture, exactly, with Pause or Resume last; the priority and ` · <n> more`; a folder's fix whose check is `protected` gives row 6, a git fix with `gate-changes-requested` row 5 without [Merge]; a `merged` fix alone gives row 13's count, never `no items` | R8-8, Rows |
+| R8-A6 | Pause, Resume, Merge and Open pull request run exactly R8-9's argv, `env` and timeout, with `--seen` only from the pane's Merge; exit 2, a rejection and a missing shim give row 1 with no output text. Merge gives row 2 at once and no Merge or Open pull request anywhere in that session until the press ends, whatever `running` and the item's reason say meanwhile, another run in `running` included | R8-9, R8-10 |
+| R8-A6a | The next poll with the press's record: `merged`, `pushed` with the item gone from the list, `view-first`, `failed` on an item still `waiting-for-checks`, and `merged` with exit 1 each give row 1's text, also while `running` names another run; `not-merged` gives row 4 with `waiting for checks` and [Merge], or row 5 for a protected fix, and a second press runs the same argv. A record with another id or head, or an `at` before the press, changes nothing; two presses one after the other each show their own result. No record: row 2 at 59 minutes, row 1's text at 60 | R8-10, Rows |
+| R8-A7 | Several fixes: Merge opens the pane. Pane: one item and one `show` at a time; [Next] goes through the items in order and around, and drops the output of the item it left; an item `status.json` doesn't list, such as an upgrade's, is drawn under `#7` with [Next] and [Close] only. Merge with the shown head; a head changed since gives [View again]; another exit or none gives no Merge; a protected fix has no Merge in the row but has it in the pane; `github_only` gives Open pull request, also when `pr` is an earlier closed one, or `merge pull request #41 on GitHub` | R8-10, R8-11 |
+| R8-A7a | The bound: an output whose tree takes exactly 80,000 bytes is drawn whole with Merge; one byte more gives the fixed line, without Merge or Open pull request, and the row's Merge still passes no `--seen`. Text of `"`, `\` and three-byte characters is measured as serialized. Three fixes whose trees take 70,000 bytes each: each drawn whole in its turn. On `terminal` and `desktop`, the mounted tree of each case is drawn and within the bound | R8-11 |
 | R8-A8 | Copies: `improve apply 7`, `improve fix 4` (also for a `revising` fix, which row 9 lists), `improve answer 9`, `improve discuss 4`, each shown beside its button and passed to `$.ui.copy`; a `$.ui.copy` that throws changes nothing shown; no `$.prompt.submit` in Part B | R8-11, R8-14 |
 | R8-A9 | Later hides a row in one session until its ids or heads change; a second session still shows it. Row 3 only for the session `finished` names, none without `CLAUDE_CODE_SESSION_ID`; an upgrade only in a session first started before its `at`, also after a reload | R8-12, R8-13 |
-| R8-A10 | Hostile `status.json`: a summary, a path, a URL, ESC and bidi characters in each field, wrong types, an unknown `state`, `running.what` or message code, a plugin name with 101 characters, schema 2, unparseable, over 1 MiB: none of that text in any row; bad items dropped; a bad document, no row. A capitalized plugin name of 100 characters counts. Pane output holding a Markdown link: drawn as text, not a link | R8-7, R8-11 |
+| R8-A10 | Hostile `status.json`: a summary, a path, a URL, ESC and bidi characters in each field, wrong types, an unknown `state`, `running.what`, message code or `ships` outcome, an `exit` of 256 or a text, a plugin name with 101 characters, schema 2, unparseable, over 1 MiB: none of that text in any row; bad items dropped; a bad document, no row. A capitalized plugin name of 100 characters counts. Pane output holding a Markdown link: drawn as text, not a link | R8-7, R8-11 |
 | R8-A11 | Inert: without `config.toml`, no timer, no further process, no row; a `/bin/sh` call that exits non-zero, gives one line, or a line not starting with `/`: no file call; a `$.process.run` that throws at start: no row and the other hooks' `next(e)` still runs | R8-5 |
 | R8-A12 | Polling: a stat per tick and per `turn.start`; a read only when `mtimeMs` or `size` changed; no process while idle | R8-6 |
 | R8-A13 | `test_loop_mod.py` passes, skipping the two `claude` checks without `LOOP_REQUIRE_CLAUDE=1`; `claude plugin validate .` passes; CI's `mod` job runs both on Linux and macOS | Files |
@@ -350,10 +412,13 @@ Every session reads the same `status.json`, so a press in one updates the others
   `g6setup.sh`): the real mod and manifest, loaded with `--plugin-dir` and from a git marketplace install, pass
   `claude plugin validate .`; the session's debug log shows the `SessionStart` command hook finishing with status 0 and
   no error line naming the plugin; the mod's `/bin/sh` call gives the home, it draws its row, a Pause press pauses,
-  which `improve` refuses with `CLAUDECODE` set, and a Copy press throws nothing. Record the Claude Code version.
+  which `improve` refuses with `CLAUDECODE` set, a Copy press throws nothing, and the pane draws an item whose tree is
+  just under R8-11's bound, a number taken from the types. Record the Claude Code version.
 - **V2.** CI's `mod` job runs `claude plugin test .` on both runners with no login. Fallback, also while Actions doesn't
   run in this repo (no run since 2026-12-20): a local Linux run of `test_loop_mod.py` with `LOOP_REQUIRE_CLAUDE=1`,
-  recorded in each pull request.
+  recorded in each pull request. It needs a computer that lets hooks modules run: in the cloud session of 2027-01-01
+  `claude plugin test` stopped with `hooks modules are turned off here (disableAllHooks, allowManagedHooksOnly or a
+  policy)`.
 
 ## Manual checks
 
@@ -375,10 +440,12 @@ merges without waiting for them (O90). Record the OS, the Claude Code version an
 5. **H4, idle** (G4): ask the session anything, wait two minutes, then run `improve pause` in a terminal without
    touching the session: the row changes within 60 s. Run `improve resume`.
 6. **H5, two sessions**: open a second session; press [Later] in the first; the second still shows its row.
-7. **H6, the pane**: with an item listed, press [Show] or [View changes]: a pane with `improve show`'s text; press a
-   Copy button if one shows, and note whether the clipboard got the command; close it.
+7. **H6, the pane**: with an item listed, press [Show] or [View changes]: a pane with `improve show`'s text; with
+   several, [Next] draws the next one; press a Copy button if one shows, and note whether the clipboard got the command;
+   close it.
 8. **H7, a detached merge**, only for a fix you want merged: press [Merge] and type `/exit` within 5 s; later,
-   the row or `improve show <id>` says it shipped or waits for its checks, else `logs/ship-<id>.log` says why not.
+   `improve show <id>` says it shipped or waits for its checks, else `logs/ship-<id>.log` says why not. For another such
+   fix, stay in the session: the row says how the ship ended within 30 s of its end.
 9. **H8, inert**: `mv ~/.local/state/improvement-loop/config.toml{,.off}`, start a new session: no row, and H1's error
    grep finds nothing. Move it back. Then undo step 1.
 
@@ -390,10 +457,11 @@ Their designs are final (5 and 7 passed, 6 approved, at the commits in [Status](
 a change in a build changes this design.
 
 - **5:** N4's `ship <id>` with its refusals, the unreadable diff's among them, and its re-read of the item under the run
-  lock; N5's `expected`; `github_only` stopping at the pull request; N6's reasons on an item whose pull request stays
-  open, with exit 0 (O63), and its push without a pull request when `gh` or its login is missing. No `approved` state.
-  N2's text of `no-tests-ran` in `state.REASON_TEXTS`, which R8-7 copies. Built already: `state.new_change`'s `shown`
-  field.
+  lock; N5's `expected` and its manual-merge reason, found on the commit being shipped; `github_only` stopping at the
+  pull request; N6's reasons on an item whose pull request stays open, with exit 0 (O63), and its push without a pull
+  request when `gh` or its login is missing; N7's skip of a fix whose `change.gate` asked for changes. No `approved`
+  state. N2's text of `no-tests-ran` in `state.REASON_TEXTS`, which R8-7 copies. Built already: `state.new_change`'s
+  `shown` field.
 - **6:** `status.json`'s `upgrades` entries `{"plugin": "<name>@<marketplace>", "version", "improvements", "at",
   "items"}`, at most 7 days old (N17), names and versions by N1's patterns; loop questions with `question.origin`
   `loop` and no choices, answered by the commands their text names (O80).
@@ -404,10 +472,18 @@ a change in a build changes this design.
 
 ## Risks
 
-- **One click merges an unprotected fix** whose diff the user hasn't opened, as P12 accepts; protected ones need the
-  pane.
-- **A long ship shows row 2 for up to an hour**, and one that never takes the lock shows `#7 still waits after Merge`
-  after a minute. A run killed outright stays in `running` until the next command.
+- **One click merges an unprotected fix** whose diff the user hasn't opened, as P12 accepts; one that is protected on
+  the commit being shipped needs the pane.
+- **A ship that is killed or can't save its record keeps row 2 up for an hour**, which hides the other rows and offers
+  that session no other Merge; the mod can't tell it from a long one. A ship that ends after the hour shows no result in
+  the row. A run killed outright stays in `running` until the next command that loads the items.
+- **Two sessions that press Merge for the same commit** before the first ship has taken the run lock share one record,
+  so the first can show the second's exit 3.
+- **A pull request that is already open is judged as it was pushed.** `checks.merge_reason` reads the rules where the
+  pushed commit left the default branch, so a manifest that branch gained after the push stops neither a press nor plain
+  `improve ship` (N5, N7).
+- **A fix that takes more than 80,000 bytes to draw**, which a diff of many short lines reaches early, has no Merge in
+  the pane. A protected one then merges only from `improve ship <id>` in a terminal.
 - **A repo with CI takes two presses per fix**, since the loop doesn't watch checks (O63).
 - **The mod's API is young.** `claude plugin test` in CI catches a changed engine only when the pin moves; H1 to H8
   catch it on the maintainer's version. No Claude Code older than 2.1.358 was tried (O101).
