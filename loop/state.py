@@ -283,11 +283,15 @@ def unsettled(item: dict) -> str | None:
     return None
 
 
+def ready_fix(item: dict) -> bool:
+    """Tell whether an item has a fix that may be ready: `waiting` or `blocked`, with a change, and not unsettled."""
+    return item.get("state") in CHECKED_STATES and isinstance(item.get("change"), dict) and not unsettled(item)
+
+
 def ready_names(document: dict, repo_key: str) -> set[str]:
     """Return the branch names of the repo's items whose fix may be ready: `waiting` or `blocked`, and not unsettled."""
     return {item["change"].get("branch") for item in all_items(document)
-            if item.get("repo") == repo_key and isinstance(item.get("change"), dict)
-            and item.get("state") in ("waiting", "blocked") and not unsettled(item)}
+            if item.get("repo") == repo_key and ready_fix(item)}
 
 
 def apply_check(item: dict, check: dict) -> None:

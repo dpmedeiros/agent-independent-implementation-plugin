@@ -392,6 +392,34 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
     return ["diff:", loop_state.visible(diff).rstrip()]
 
 
+def base_lines(item: dict, repo_path: Path | None) -> list[str]:
+    """Return the line that says how far a ready fix is behind the default branch as last fetched, or no line when the
+    item has no ready fix, its repo isn't added or the default branch can't be told. Nothing is fetched."""
+    if repo_path is None or not loop_state.ready_fix(item):
+        return []
+    head = str(item["change"].get("head"))
+    try:
+        base = common.base_ref(repo_path)
+    except common.CheckoutUnreadable:
+        return []
+    if base is None or not loop_state.SAFE_SHA.fullmatch(head):
+        return []
+    name = base.removeprefix("refs/remotes/")
+    try:
+        result = common.checkout_git(repo_path, "rev-list", "--count", f"{head}..{base}")
+        problem = None if result.returncode == 0 else common.failure_text(result.stderr) or "git rev-list failed"
+    except common.CheckoutUnreadable as unreadable:
+        problem = str(unreadable)
+    if problem:
+        return [clean(f"base: can't be compared with {name}: {problem}")]
+    count = int(result.stdout.strip())
+    if not count:
+        return [clean(f"base: up to date with {name}, as last fetched")]
+    commits = "1 commit" if count == 1 else f"{count} commits"
+    return [clean(f"base: {commits} behind {name}, as last fetched; improve fix {item['id']} --rebase rebases the fix "
+                  "now, and improve ship does before it pushes")]
+
+
 def diff_output(repo_path: Path, revision: str, text: bool = True) -> str | bytes:
     """Return the diff of a commit or ref from its merge base with the default branch, as bytes with text=False. Raises
     common.CheckoutUnreadable when it can't be read, so a failed read never passes for an empty diff."""
@@ -415,7 +443,8 @@ def show(item: dict, repo_path: Path | None, detail: bool = False, repos: list =
     known = loop_state.repo_configured(item, {repo.key for repo in repos})
     lines = head_lines(as_shown(item, known), detail, document, known) + review_lines(item) + brief_lines(item, detail)
     lines += suggestion_lines(item, repos) + change_lines(item)
-    lines += pull_request_lines(item) + diff_of(item, repo_path) + reply_lines(item) + more_lines(item, detail)
+    lines += pull_request_lines(item) + base_lines(item, repo_path) + diff_of(item, repo_path)
+    lines += reply_lines(item) + more_lines(item, detail)
     return "\n".join(lines) + "\n"
 
 
