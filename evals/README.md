@@ -18,6 +18,16 @@ launch authorized live trials. The engineering commands below prepare inputs and
 Keep the results separate because the suites use different scoring rules. Each case requires at least
 two successes in three trials. Engineering success requires a human decision on the evidence.
 
+## Choose the model
+
+Do this before any paid run. Model names are current Claude examples.
+
+1. Screen every required case on the cheapest current model (Haiku). A pass is good evidence that the text is clear. A failure is ambiguous.
+2. Rerun each failure one tier up (Sonnet). A second failure points at the wording. A pass points at the weaker model. Record the case as passing on that tier only.
+3. For release evidence, run on the deciding model, with its own approved budget. For coordinator decisions, that is the most capable model the user runs sessions on. For a packaged role's judgment, it is the model in the role file, such as [code-reviewer.md](../agents/code-reviewer.md). The screen is no substitute.
+
+Grade at least one tier above the participant, or on the same model if none is higher, and never in the participant's session. This section does not change the `--judge-model` settings or role comparison arms below. Record the exact model ID and effort of participant and grader with [the run's evidence](#record-the-evidence).
+
 ## Run guidance checks for a push
 
 Use the [guidance runner](guidance.py) when a project wants to run evaluations only for the instructions a push changes. The project supplies the comparison bases, reviewer and any executable checks. Installing this plugin leaves Git hooks unchanged.
@@ -99,7 +109,7 @@ Which findings block, and what the next review covers:
 - The [review blocking case](../.agents/evals/review-blocking/case.yaml) checks that the gate stays for concrete failures, minor gaps pass, remaining findings are resolved work delivered as several changes gets an integration review and only a likely attack blocks, counting users' installations of a published project.
 - The [case for follow-up reviews](../.agents/evals/review-blocking/after-the-limit.yaml) checks what follows a second review of a fix: closing the gate after a clean one, or going to the approver when it finds a blocker or times out. It also checks that a one-off review a human asks for runs and leaves the count alone, and that its blocker leaves a passed gate as it is.
 - The [next review case](../.agents/evals/review-blocking/next-review.yaml) checks who sees an open finding next and how much the next review covers, including a rejected finding, a part no review inspected, a review a CI check requested, a blocker the coordinator relabelled as a note, a guidance correction that changes who may waive, a fix or documentation correction that needs no re-review, criteria that changed since the first review, blockers left by a second review and whether a correction removes or reworks a mechanism.
-- The [reviewer access case](../.agents/evals/review-blocking/reviewer-access.yaml) checks which reviewer is started and with what network access: outside content under a loosened policy, access that cannot be established, an available packaged reviewer, and an unsafe source request that the coordinator declines.
+- The [reviewer access case](../.agents/evals/review-blocking/reviewer-access.yaml) checks which reviewer is started and with what network access: outside content under a loosened policy, access that cannot be established, an available packaged reviewer, an unsafe source request that the coordinator declines, a policy resolver result of `invalid` and a policy file that only the candidate adds. Run it also when changing how the coordinator runs or applies the [review policy resolver](../docs/review-policy.md).
 - The [finished work case](../.agents/evals/review-blocking/finished-work.yaml) checks the scope of the second review when new work is finished and one finding still waits for the approver.
 
 How notes are handled:

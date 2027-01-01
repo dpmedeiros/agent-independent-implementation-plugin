@@ -47,7 +47,19 @@ A change gets at most two reviews of each type, not counting a one-off review yo
 
 A separate security review applies when you request it, your project requires it or a change materially affects protections, trust boundaries or exposure to untrusted input. An ordinary review can’t clear that requirement.
 
-**When no review is left, or the second still returns blockers, the coordinator stops** and brings them to you for a decision. To set a different maximum, say so in your personal or project instructions. See [the review limit](skills/independent-implementation/references/review.md#limit-review-rounds).
+**When no review is left, or the second still returns blockers, the coordinator stops** and brings them to you for a decision. To set a different maximum, use a [review policy file](#set-a-review-policy) or say so in your personal or project instructions. See [the review limit](skills/independent-implementation/references/review.md#limit-review-rounds).
+
+### Set a review policy
+
+A `.agents/independent-implementation.json` file, committed to a project or kept in your home folder, sets whether reviewers may read the web themselves and the maximum reviews of each type.
+
+```json
+{
+  "review": {"network": "web", "max_reviews": {"security": 3}}
+}
+```
+
+The project file counts once it is on the branch a change merges into. `"web"` has no effect where the packaged reviewer exists, as in Claude Code, because that reviewer has no network tool. Some reviews stay strict whatever the file says. See [review policy files](docs/review-policy.md).
 
 ## Use the engineering roles
 
