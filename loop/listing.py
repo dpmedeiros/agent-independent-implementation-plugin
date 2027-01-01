@@ -386,20 +386,21 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
     if repo_path is None:
         return [f"the change can't be read: its repo is not added to the loop; run {loop_state.ADD_REPO}"]
     try:
-        diff = diff_output(repo_path, change["head"])
+        diff = diff_output(repo_path, change["head"], base=(loop_state.target_of(item) or {}).get("base"))
     except common.CheckoutUnreadable as problem:
         return [loop_state.sanitize(f"the change can't be read: {problem}")]
     return ["diff:", loop_state.visible(diff).rstrip()]
 
 
 def base_lines(item: dict, repo_path: Path | None) -> list[str]:
-    """Return the line that says how far a ready fix is behind the default branch as last fetched, or no line when the
-    item has no ready fix, its repo isn't added or the default branch can't be told. Nothing is fetched."""
+    """Return the line that says how far a ready fix is behind its target as last fetched, or no line when the item has
+    no ready fix, its repo isn't added or the default branch can't be told. Nothing is fetched."""
     if repo_path is None or not loop_state.ready_fix(item):
         return []
     head = str(item["change"].get("head"))
+    target = loop_state.target_of(item)
     try:
-        base = common.base_ref(repo_path)
+        base = common.ORIGIN_REFS + target["branch"] if target else common.base_ref(repo_path)
     except common.CheckoutUnreadable:
         return []
     if base is None or not loop_state.SAFE_SHA.fullmatch(head):
@@ -420,10 +421,11 @@ def base_lines(item: dict, repo_path: Path | None) -> list[str]:
                   "now, and improve ship does before it pushes")]
 
 
-def diff_output(repo_path: Path, revision: str, text: bool = True) -> str | bytes:
-    """Return the diff of a commit or ref from its merge base with the default branch, as bytes with text=False. Raises
+def diff_output(repo_path: Path, revision: str, text: bool = True, base: str | None = None) -> str | bytes:
+    """Return the diff of a commit or ref from its merge base with `base`, or the default branch, as bytes with
+    text=False. Raises
     common.CheckoutUnreadable when it can't be read, so a failed read never passes for an empty diff."""
-    base = common.base_ref(repo_path)
+    base = base or common.base_ref(repo_path)
     if base is None:
         raise common.CheckoutUnreadable(common.no_base_reason(repo_path))
     options = common.inspection_options("diff", "--no-color", "--text", f"{base}...{revision}")

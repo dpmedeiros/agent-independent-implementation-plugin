@@ -526,10 +526,13 @@ def take_diagnosis(target: dict, entry: Resolved, state: Path) -> None:
     loop_state.finish(target, before)
 
 
-def attach(target: dict, branch: str, found: Inspected, tests: dict | None) -> None:
-    """Give an item the branch a fix run made for it."""
+def attach(target: dict, branch: str, found: Inspected, tests: dict | None, onto: dict | None = None) -> None:
+    """Give an item the branch a fix run made for it, with `onto`, the target the run started from (see
+    loop.state.target_of)."""
     before = loop_state.snapshot(target)
     target["change"] = loop_state.new_change(branch, found.sha, found.date, tests)
+    if onto:
+        target["change"]["target"] = onto
     target["pr"] = None  # A pull request recorded before this fix was for an earlier one.
     loop_state.set_state(target, "waiting", "ready-to-ship")
     if found.check is not None:
@@ -571,9 +574,11 @@ def apply_note(state_dir: Path, note: dict, session: SessionInfo, bases: dict[st
 # Applying a fix run's note
 
 
-def candidate_branches(findings: list[Finding], repos: list[Repo], staged: dict[str, dict[str, str]]) -> dict:
+def candidate_branches(findings: list[Finding], repos: list[Repo], staged: dict[str, dict[str, str]],
+                       base: str | None = None) -> dict:
     """Return {(repo key, branch): sha} for the branches that pass every rule that needs no state: named by one
-    finding whose target is the repo, `auto-improve/<repo key>-` named, staged by this run, and ahead of the base."""
+    finding whose target is the repo, `auto-improve/<repo key>-` named, staged by this run, and ahead of `base`, or else
+    the default branch."""
     names = [finding.branch for finding in findings if finding.branch]
     unique = {name for name in names if names.count(name) == 1}
     found = {}
@@ -583,18 +588,20 @@ def candidate_branches(findings: list[Finding], repos: list[Repo], staged: dict[
         if repo is None or branch not in unique or not plain_branch(branch, repo):
             continue
         sha = staged.get(repo.key, {}).get(branch.removeprefix(common.LOOP_BRANCH_PREFIX))
-        if sha is not None and refs.commits_ahead(repo.path, sha):
+        if sha is not None and (refs.commits_over(repo.path, base, sha) if base
+                                else refs.commits_ahead(repo.path, sha)):
             found[(repo.key, branch)] = sha
     return found
 
 
-def inspect_candidates(candidates: dict, repos: list[Repo]) -> dict[tuple[str, str], Inspected]:
+def inspect_candidates(candidates: dict, repos: list[Repo],
+                       base: str | None = None) -> dict[tuple[str, str], Inspected]:
     """Run the listing checks on each candidate's staged commit and read its date, outside the lock."""
     by_key = {repo.key: repo for repo in repos}
     inspected = {}
     for (key, branch), sha in candidates.items():
         repo = by_key[key]
-        check = checks.evaluate(repo.path, branch, sha)
+        check = checks.evaluate(repo.path, branch, sha, base)
         inspected[(key, branch)] = Inspected(sha, check._asdict() if check is not None else None,
                                              refs.commit_date(repo.path, sha))
     return inspected
@@ -667,23 +674,24 @@ def record_failed_fix(state_dir: Path, number: int, head: str | None, staged: se
 
 
 def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict[str, dict[str, str]],
-              replaced: dict | None = None) -> str | None:
+              replaced: dict | None = None, target: dict | None = None) -> str | None:
     """Apply a fix run's note (see `fix_note_from`) to its item `number`, which is in `repo`, and nothing else (K40).
     Return None when the fix is kept, and otherwise the result `last_fix` now holds.
 
     A `changed` note keeps the branch it names under 6.5's rule 5, as for a review that once did: the item is still
     `open` with no change, the branch was staged by this run, is named for the repo, has commits ahead of the default
-    branch, has no quarantine ref, and no dismissed or unsettled item holds its name. `replaced` is the ready fix an
-    instructed run started from: the item must still be `waiting` or `blocked` with that commit, the branch may be that
-    fix's own, and the new fix's ref takes the old one's place in the same ref transaction. The ref and the item
-    change in one hold of the state lock, and with them the note's suggestions, which join the item's (K34). A note that
-    prepares nothing leaves them all. Raises when it can't: the worker records the run as `failed`.
-    """
+    branch, or of the `target` the run started from, which the kept fix stores, has no quarantine ref, and no dismissed
+    or unsettled item holds its name. `replaced` is the ready fix an instructed run started from: the item must still be
+    `waiting` or `blocked` with that commit, the branch may be that fix's own, and the new fix's ref takes the old one's
+    place in the same ref transaction. The ref and the item change in one hold of the state lock, and with them the
+    note's suggestions, which join the item's (K34). A note that prepares nothing leaves them all. Raises when it can't:
+    the worker records the run as `failed`. """
     changed = note["verdict"] == "changed"
     settings = loop_config.load(state_dir)
     repos = loop_config.repos(loop_config.with_defaults(settings or {}))
-    candidates = candidate_branches([fix_finding(repo, note)], repos, staged) if changed else {}
-    inspected = inspect_candidates(candidates, repos)
+    base = target["base"] if target else None
+    candidates = candidate_branches([fix_finding(repo, note)], repos, staged, base) if changed else {}
+    inspected = inspect_candidates(candidates, repos, base)
     listed = checked_suggestions(state_dir, note["suggestions"], repos) if changed else suggestions.Listed([], [])
     with loop_state.transaction(state_dir) as loaded:
         reconcile.apply(loaded)
@@ -715,7 +723,7 @@ def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict
         if repo.key not in run_transactions(state_dir, commands):
             return record_fix(item, NOT_KEPT_REFUSED)
         log_dropped(state_dir, suggestions.merge_fix_note(item, listed))
-        attach(item, branch, inspected[(repo.key, branch)], tests_of(note))
+        attach(item, branch, inspected[(repo.key, branch)], tests_of(note), target)
         return None
 
 

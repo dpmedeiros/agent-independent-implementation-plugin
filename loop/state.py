@@ -445,7 +445,31 @@ def has_item_shape(key: str, item: object) -> bool:
 
 
 def change_has_shape(change: object) -> bool:
-    return change is None or (isinstance(change.get("branch"), str) and isinstance(change.get("head"), str))
+    if change is None:
+        return True
+    target = change.get("target")
+    if target is not None and not (isinstance(target, dict) and isinstance(target.get("branch"), str)
+                                   and SAFE_SHA.fullmatch(str(target.get("base")))):
+        return False
+    return isinstance(change.get("branch"), str) and isinstance(change.get("head"), str)
+
+
+def target_of(item: dict) -> dict | None:
+    """Return `{"branch", "base"}` of the branch the item's fix targets, or None when that is the default branch.
+    `base` is the commit of that branch the fix was last put on, and `<base>..<head>` are the fix's own commits."""
+    change = item.get("change")
+    return change.get("target") if isinstance(change, dict) else None
+
+
+def set_target(change: dict, target: dict | None) -> None:
+    """Store a change's target, or remove it for the default branch. A check made from another base is dropped."""
+    if target == change.get("target"):
+        return
+    change["check"] = None
+    if target is None:
+        del change["target"]
+    else:
+        change["target"] = target
 
 
 class Loaded:

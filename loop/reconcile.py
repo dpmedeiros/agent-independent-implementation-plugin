@@ -23,6 +23,7 @@ class DueCheck(NamedTuple):
     repo: Repo
     branch: str
     head: str
+    base: str | None  # The stored base of a fix with a target.
 
 
 # Reconciliation
@@ -135,7 +136,8 @@ def due_checks(loaded: loop_state.Loaded) -> list[DueCheck]:
     for item in loop_state.all_items(loaded.document):
         repo = repos.get(item.get("repo"))
         if repo is not None and loop_state.check_is_due(item):
-            due.append(DueCheck(item["id"], repo, item["change"]["branch"], item["change"]["head"]))
+            base = (loop_state.target_of(item) or {}).get("base")
+            due.append(DueCheck(item["id"], repo, item["change"]["branch"], item["change"]["head"], base))
     return due
 
 
@@ -145,7 +147,7 @@ def run_checks(state_dir, due: list[DueCheck]) -> list[tuple[DueCheck, dict]]:
     results = []
     for change in due:
         try:
-            check = checks.evaluate(change.repo.path, change.branch, change.head)
+            check = checks.evaluate(change.repo.path, change.branch, change.head, change.base)
         except Exception:  # noqa: BLE001 - the error is logged; the other changes are still checked.
             common.log_line(state_dir, f"could not check {change.branch} in {change.repo.key}\n"
                             f"{traceback.format_exc()}")

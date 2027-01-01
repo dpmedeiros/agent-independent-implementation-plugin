@@ -5356,8 +5356,12 @@ Commands:
                                 The same, following your instruction too (in quotes); it
                                 may replace a ready fix. In a repo with ship = pr in
                                 config.toml, improve fix also ships the fix.
-  improve fix <id> --rebase     Rebase a ready fix onto the newest default branch. No
-                                model run, unless it conflicts: then it asks before one.
+  improve fix <id> --rebase [<branch>]
+                                Rebase a ready fix onto the newest commit of its target,
+                                the default branch unless you named another. With
+                                <branch>, a branch of the origin, that becomes the target
+                                and is kept with the fix. No model run, unless it
+                                conflicts: then it asks before one.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
                                 and merge its pull request, and update the marketplace. For
                                 the steps, run `improve ship --help`.
