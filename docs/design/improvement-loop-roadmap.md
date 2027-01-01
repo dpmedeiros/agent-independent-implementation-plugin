@@ -45,6 +45,12 @@ a file, a changed path or an OS error, names the backup when the item has one. `
 `GIT_SSH_COMMAND` to `/usr/bin/false` and not `false`, which git looked up on `PATH`, so an empty or `.` entry could run
 a checkout's own `false`.
 
+**Fixed in 0.16.2.** The loop started `bwrap`, `sandbox-exec`, `gh`, `git`, `claude` and `socat` by name, often in a
+checkout or an agent's worktree, so an empty or relative `PATH` entry (`.`, `tools`) ahead of the real folder could
+run a file of that name from the branch or the checkout, outside the sandbox. `improve` and the installer now call
+`common.keep_absolute_path_entries` first, which drops every entry that isn't an absolute path; a `PATH` left with none
+becomes `/dev/null`, and an unset one stays unset. The `improve` shim does the same before it runs `cat`.
+
 ## Follow-ups from 0.14.7 and 0.14.8
 
 Recorded on 2026-12-31, with their outcomes.

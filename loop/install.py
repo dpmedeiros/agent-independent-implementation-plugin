@@ -427,11 +427,24 @@ def shell_double_quoted(text: str) -> str:
     return "".join("\\" + character if character in '\\"$`' else character for character in text)
 
 
+# The shim starts `cat` by name before Python runs, so it drops the PATH entries that aren't absolute itself, as
+# common.keep_absolute_path_entries does: an empty entry or `.` would run a `cat` from the working directory, which can
+# be a checkout. A PATH left with no entry becomes /dev/null, as there; an unset PATH stays unset.
+SHIM_PATH_LINES = """if [ "${PATH+set}" ]; then
+  kept=; set -f; IFS=:
+  for entry in $PATH; do case $entry in /*) kept="${kept:+$kept:}$entry";; esac; done
+  unset IFS; PATH="${kept:-/dev/null}"
+fi
+"""
+
+
 def shim_text(state: Path) -> str:
-    """Return the `improve` shim, which runs improve.py with the interpreter that ran the installer."""
+    """Return the `improve` shim, which drops the PATH entries that aren't absolute, then runs improve.py with the
+    interpreter that ran the installer."""
     python_file = shell_double_quoted(str(state / "python"))
     plugin_root_file = shell_double_quoted(str(state / "plugin_root"))
-    return f'#!/bin/sh\nexec "$(cat "{python_file}")" "$(cat "{plugin_root_file}")/loop/improve.py" "$@"\n'
+    return (f"#!/bin/sh\n{SHIM_PATH_LINES}"
+            f'exec "$(cat "{python_file}")" "$(cat "{plugin_root_file}")/loop/improve.py" "$@"\n')
 
 
 def write_if_changed(path: Path, content: str, mode: int | None = None) -> bool:
@@ -624,6 +637,7 @@ def uninstall(purge: bool) -> int:
 
 def main(arguments: list[str]) -> int:
     options = parse_arguments(arguments)
+    common.keep_absolute_path_entries()
     common.drop_git_variables()
     if options.uninstall:
         return uninstall(options.purge)
