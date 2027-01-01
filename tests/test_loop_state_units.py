@@ -383,6 +383,42 @@ class RemovedStateTests(unittest.TestCase):
                     self.assertTrue(state.is_listed(item))
 
 
+    def test_given_a_waiting_item_with_a_removed_reason_when_loaded_then_it_is_ready_to_ship(self):
+        state = load("state")
+        open_pull_request = {"pr": {"state": "OPEN"}}
+        for removed in ("protected-path", "outside-allowlist", "instruction-text", "gate-changes-requested", "revised",
+                        "commit-changed", "rebase-conflict", "checks-failed", "no-tests-ran", "github-blocked",
+                        "push-failed", "marketplace-moved", "waiting-for-checks", "held", "no-github-repo",
+                        "marketplace-protected", "upgrade-failed", "owner-must-pin"):
+            for parts, expected in (({}, "ready-to-ship"), (open_pull_request, "pull-request-open")):
+                with self.subTest(removed, expected=expected):
+                    document = state.new_document()
+                    change = state.new_change("auto-improve/a-1", "a" * 40, None)
+                    item = state.new_item(document, state="waiting", reason=removed, change=change, **parts)
+
+                    state.drop_old_details(document)
+
+                    self.assertEqual((item["state"], item["reason"]), ("waiting", expected))
+                    self.assertEqual(state.status_item(item)["reason"], expected)
+                    self.assertEqual(state.state_text(item), f"waiting: {state.REASON_TEXTS[expected]}")
+
+    def test_given_an_item_the_load_leaves_alone_when_loaded_then_it_is_untouched(self):
+        state = load("state")
+        change = state.new_change("auto-improve/a-1", "a" * 40, None)
+        cases = {"blocked": {"state": "blocked", "reason": "outside-allowlist", "change": change},
+                 "kept reason": {"state": "waiting", "reason": "ready-to-ship", "change": change},
+                 "no change": {"state": "waiting", "reason": None}}
+        for name, parts in cases.items():
+            with self.subTest(name):
+                document = state.new_document()
+                item = state.new_item(document, detail="earlier", **parts)
+                before = state.snapshot(item)
+
+                state.drop_old_details(document)
+
+                self.assertEqual(state.snapshot(item), before)
+
+
 class ReconcileContainmentTests(unittest.TestCase):
     """R1-35: an error part way through one repo undoes that repo's changes and touches no other."""
 

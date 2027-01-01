@@ -507,7 +507,8 @@ def drop_old_details(document: dict) -> None:
     item: a result names its matches by kind and place, and a result under earlier rules is checked again (K21).
 
     A fix of a folder without git, which no command applies any more, makes its item an open finding again. An item in
-    a removed state returns to `waiting` when it has a change, else to `open`, so that it is listed."""
+    a removed state returns to `waiting` when it has a change, else to `open`, so that it is listed. A `waiting` item
+    with a removed reason is `pull request open` or `ready to ship`, even where no check can run or move it."""
     for item in all_items(document):
         if item.get("state") in ("revising", "approved", "shipping"):
             if item.get("change"):
@@ -518,6 +519,9 @@ def drop_old_details(document: dict) -> None:
             set_state(item, "open", None)
             item.update(change=None, last_seen=today_text())
             item.pop("approval", None)  # Earlier versions stored one.
+        if item.get("state") == "waiting" and item.get("change") and item.get("reason") not in REASON_TEXTS:
+            pull_request_open = (item.get("pr") or {}).get("state") == "OPEN"
+            set_state(item, "waiting", "pull-request-open" if pull_request_open else "ready-to-ship")
         check = item["change"].get("check") if isinstance(item.get("change"), dict) else None
         if isinstance(check, dict) and not (is_integer(check.get("rules")) and check["rules"] >= FIRST_SHORT_RULES):
             check["detail"] = item["detail"] = None

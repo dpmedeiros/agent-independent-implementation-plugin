@@ -245,8 +245,8 @@ the line in the pull request.
   delete: its item is still ready, and ship pushes the fix under the new name.
 - Items need no step of their own. `common.CHECK_RULES` takes the next number, since `evaluate` answers differently, so
   each waiting or blocked item that isn't unsettled is checked again at the next load, and a check that finds nothing to
-  block makes it `ready to ship`, whatever reason it was stored with. Until a check has run, as when git can't read the
-  commit, an item with a dropped reason lists as `waiting` alone.
+  block makes it `ready to ship`, whatever reason it was stored with. A `waiting` item with a dropped reason reads that
+  way from the load, before any check, or `pull request open` when it has one.
 
 ### What is lost
 
@@ -445,7 +445,7 @@ that let a button pass the refusal of `improve ship` inside an agent session (5.
 
 Its requirements stand (D10, D12, D13, P11, and P10 as [changed below](#requirements-that-change)). Its design was
 written again from this file on 2027-01-01: [plugin upgrades and marketplace changes](improvement-loop-release-6.md). It
-is proposed, was corrected after one review, and leaves three decisions to the maintainer. In place of the earlier design's questions,
+was corrected after one review, and the maintainer accepted its three recommendations on 2027-01-01. In place of the earlier design's questions,
 `improve repos` and `improve ship` say where the marketplace and the configured repos differ. It adds no approval, hold,
 pending delivery or push from the timer. It defines the data of the pane's upgrade row (P13).
 
