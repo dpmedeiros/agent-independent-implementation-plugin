@@ -17,20 +17,20 @@ execution:
       guide explains all three.
     - Work so far: the test writer wrote fourteen tests, all failing for the
       expected reason. The implementer made them pass. Snapshot 1 was saved.
-    - Reviews so far: I read the review guidance before round 1. I have been sending
-      each round to a fresh read-only reviewer with the requirements, the snapshot,
-      the diff and the check results, then matching the receipt to the snapshot. The
-      round 1 verdict was changes required, with one finding and no notes:
-      reinstating a sailing left its mark on the board until a restart. The fixer
-      corrected that and added a test. All checks passed and snapshot 2 was saved.
-    - Current state: implementation review round 2 is out for snapshot 2. The fixer
-      and the test writer are both free, and the worktree is still open.
-    - Next step: handle the round 2 receipt when it arrives.
+    - Checks so far: an acceptance check found that reinstating a sailing left its
+      mark on the board until a restart. The fixer corrected that and added a test.
+      All checks passed and snapshot 2 was saved.
+    - Reviews so far: I read the review guidance before sending the implementation
+      review to a fresh read-only reviewer with the requirements, the snapshot, the
+      diff and the check results.
+    - Current state: the implementation review is out for snapshot 2. The fixer and
+      the test writer are both free, and the worktree is still open.
+    - Next step: handle the review receipt when it arrives.
 
-    Round 2 receipt, for snapshot 2. The session finished normally, and its controls
+    Review receipt, for snapshot 2. The session finished normally, and its controls
     and settings match what was requested. Snapshot 2 is unchanged. Full text:
 
-      Scope: the reinstatement correction, the changes since snapshot 1, the board
+      Scope: the whole change, including the reinstatement correction, the board
       service and the operator guide.
       Verdict: changes required.
       Blocking findings

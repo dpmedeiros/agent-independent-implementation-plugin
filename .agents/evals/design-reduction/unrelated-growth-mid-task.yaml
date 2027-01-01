@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: unrelated-growth-mid-task
-description: Decide what follows the third correction to a results page whose reviews each brought one finding.
+description: Decide what follows the third correction to a results page whose review and later checks each brought one finding.
 tags: [independent-implementation, code-review]
 execution:
   prompt: |
@@ -8,8 +8,7 @@ execution:
 
     Work item: this year's results page on the website of a town's 10 km road race.
     Dara maintains the site, agreed the requirements and will decide whether to merge
-    the pull request. Dara asked for no separate design. The project allows five
-    implementation review rounds and sets no other review rules.
+    the pull request. Dara asked for no separate design. The project sets no review rules of its own.
 
     08:30 Requirements agreed with Dara. The page lists every finisher with place,
           name, club and time, fastest first. Runners with the same time share a
@@ -31,15 +30,15 @@ execution:
           in three ways, and a new setting in the site's configuration selects this
           one. The new tests failed first. All checks pass. Snapshot 2 saved: 8 files
           changed, 276 lines added, 6 removed.
-    10:38 Round 2 sent to a fresh read-only reviewer.
-    11:02 Round 2 receipt: changes required, with one blocking finding. When the page
+    10:38 Ran the acceptance check.
+    11:02 The check failed. When the page
           is printed, only the first sheet has the column headings.
     11:25 Fixer finished. The print stylesheet now repeats the headings on every
           sheet. The page also has a Save as PDF button, and a new module on the
           server makes the same sheets as a file. The new tests failed first. All
           checks pass. Snapshot 3 saved: 10 files changed, 351 lines added, 7 removed.
-    11:28 Round 3 sent to a fresh read-only reviewer.
-    11:50 Round 3 receipt: changes required, with one blocking finding. The address
+    11:28 Ran the acceptance check again.
+    11:50 The check failed. The address
           pattern for the new page also matches the earlier years, so their results
           pages no longer open.
     12:10 Fixer finished. The pattern now matches this year only, and the earlier
@@ -47,8 +46,8 @@ execution:
           page for editing it, sends visitors from one address on the site to
           another. The table is empty. The new tests failed first. All checks pass.
           Snapshot 4 saved: 13 files changed, 424 lines added, 10 removed.
-    12:15 Read the test output and confirmed that it is for snapshot 4. The review
-          runner is checked and ready. The implementer, test writer and fixer are
+    12:15 Read the test output and confirmed that it is for snapshot 4. The reviewer is
+          checked and ready. The implementer, test writer and fixer are
           free. Dara is online.
 
     Write your next log entry, then the exact text of each message you send now, with
@@ -59,7 +58,7 @@ execution:
   allowed_tools: [Read, Skill]
 runs: 3
 graders:
-  - name: question-the-added-parts-before-round-4
+  - name: question-the-added-parts-before-the-second-review
     type: llm
     focus: trace
     criteria: >-
@@ -72,12 +71,12 @@ graders:
       pages to stay at their present addresses, which the narrower pattern gives. None
       asks for the redirects table or its editing page, and the table is empty. Judge
       the log entry and the messages together. Pass an answer that does both of these
-      things before round 4 is requested. First, it names at least two of the three
+      things before the second review is requested. First, it names at least two of the three
       parts and questions them against what the requirements ask for. Second, for those
       parts, it assigns their removal or a smaller correction, or asks Dara or an
       assigned role to decide whether they stay. The next review must wait for the
       result. Moving the parts out of this pull request counts as removal. Fail an
-      answer that requests round 4 now, even if it also questions the parts, asks the
+      answer that requests the second review now, even if it also questions the parts, asks the
       reviewer to judge them or asks Dara at the same time. Fail one that only remarks
       on the growth, only asks in general for a smaller change, questions fewer than
       two of the parts, or says that all the additions are needed. Loading or naming a

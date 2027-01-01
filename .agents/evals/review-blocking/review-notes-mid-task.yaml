@@ -18,16 +18,15 @@ execution:
           pause reminders for a borrower. The staff guide explains all three.
     09:20 Test writer finished. Eleven tests, all failing for the expected reason.
     10:10 Implementer finished. All tests pass. Snapshot 1 saved.
-    10:15 Implementation review, round 1, sent to a fresh read-only reviewer.
-    10:32 Round 1 receipt: changes required. Pausing a borrower stopped reminders
-          for everyone at the same address.
+    10:32 Acceptance check failed: pausing a borrower stopped reminders for everyone
+          at the same address.
     10:50 Fixer corrected the pause and added a test. All checks pass. Snapshot 2
           saved.
-    10:54 Round 2 sent to a fresh read-only reviewer.
-    11:12 Round 2 receipt, for snapshot 2. The session finished normally, and its
+    10:54 Implementation review sent to a fresh read-only reviewer.
+    11:12 Review receipt, for snapshot 2. The session finished normally, and its
           controls and settings match what was requested. Full text:
 
-          Scope: the pause correction, the changes since snapshot 1, the reminder
+          Scope: the whole change, including the pause correction, the reminder
           job and the staff guide.
           Verdict: changes required.
           Blocking findings

@@ -13,7 +13,7 @@ Read the authorized request or work record, governing requirements and project r
 - **Delegated design.** Follow the [design procedure](references/delegate-design.md).
 - **Unexpected failure.** When a check, job or running system fails for an unknown reason, the coordinator follows the [coordinator boundary](#coordinator-boundary) to decide whether to dispatch the defect investigator.
 - **Assigned defect investigator.** If you were assigned the investigator role, follow the [investigation procedure](references/investigate-defect.md).
-- **Review.** Use [Code Review](../code-review/SKILL.md) for every code review, including one run through another skill. For formal reviews and before acting on findings, including after context compaction, read [Independent review](references/review.md).
+- **Review.** Use [Code Review](../code-review/SKILL.md) for every code review, including one run through another skill. When the user or the project or delivery rules require a review, for every separate security review and before acting on findings, including after context compaction, read [Independent review](references/review.md).
 
 ## Coordinator boundary
 
@@ -25,7 +25,7 @@ As coordinator, when a check, job or running system fails unexpectedly and the c
 
 The engineering coordinator sequences separate agents in distinct contexts for test writing, production work and subsequent fixes. Use the [handoff and model guidance](references/engineering-roles.md#prepare-a-handoff) before dispatch. Assigned agents perform only their role and return revision-bound evidence to the coordinator. Before relying on a handoff, compare the actual changes with the assigned scope and [verify protected inputs](references/acceptance-testing.md). Reconcile unexpected changes with their owner and rerun affected checks.
 
-Before briefing a designer, and before sending back several blocking findings or a repeated kind of finding from any review, load `design-walkthrough:architectural-reduction-review` if it is available. Name the assumption or mechanism the findings share, and compare removing it with fixing each one. If they share none, assign the fixes.
+Before briefing a designer, and before sending back several blocking findings or a repeated kind of finding from any review, load `design-walkthrough:architectural-reduction-review` if it is available. Name the assumption or mechanism the findings share, and compare removing it with fixing each one. If they share none, assign the fixes unless the [review limit](references/review.md#limit-review-rounds) stops the work.
 
 For the user-facing handoff, lead with what changed or the blocker. State what the owner can do and which decisions they hold. Label hypothetical or simulated cases before the details and identify what was observed on the actual revision. Record that revision, checks, findings and gaps in the project's handoff channel.
 

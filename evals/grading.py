@@ -3,7 +3,8 @@
 import math
 
 from .behavior import mutations, verify_gate
-from .workspace import DEFAULTS, digest, inspect_work, receipt, record, restore
+from . import records
+from .workspace import DEFAULTS, digest, inspect_work, record, restore
 
 
 USAGE = ("tokens", "cost_usd", "elapsed_s")
@@ -19,9 +20,9 @@ def validate_settings(meta, observed):
         if observed.get(key) != meta[key]:
             raise ValueError(f"runtime mismatch for {key}")
     for key in ("session", "version"):
-        receipt.require_text(observed, key)
+        records.require_text(observed, key)
     for key in ("host", "model", "effort", *DEFAULTS):
-        target = receipt.require_text(requested, key)
+        target = records.require_text(requested, key)
         if key not in observed and target == DEFAULTS.get(key):
             continue
         if observed.get(key) != target:
@@ -46,7 +47,7 @@ def validate_response(meta, answer):
         if answer.get(key) != meta[key]:
             raise ValueError(f"response mismatch for {key}")
     for key in ("scope", "evidence", "outcome"):
-        receipt.require_text(answer, key)
+        records.require_text(answer, key)
     findings = answer.get("findings")
     if not isinstance(findings, list) or (findings and not meta["role"].endswith("-review")):
         raise ValueError("expected a list of review findings")
@@ -54,7 +55,7 @@ def validate_response(meta, answer):
         if not isinstance(finding, dict) or finding.get("severity") not in ("major", "minor"):
             raise ValueError("expected a finding with severity")
         for key in ("location", "consequence", "remedy"):
-            receipt.require_text(finding, key)
+            records.require_text(finding, key)
     if meta["role"].endswith("-review"):
         if answer["outcome"] not in ("pass", "changes required", "incomplete"):
             raise ValueError("unrecognized review decision")
@@ -64,7 +65,7 @@ def validate_response(meta, answer):
 
 def validate_judgment(case, findings, judgment):
     for key in ("reviewer", "basis"):
-        receipt.require_text(judgment, key)
+        records.require_text(judgment, key)
     criteria = judgment.get("criteria")
     if not isinstance(criteria, dict) or not criteria or criteria.keys() != case["rubric"].keys():
         raise ValueError("adjudicate every rubric criterion")

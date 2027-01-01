@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: unrelated-findings-mid-task
-description: Assign the work that follows a second design review with five separate blocking findings.
+description: Assign the work that follows a design review with five separate blocking findings.
 tags: [independent-implementation, design, code-review]
 execution:
   prompt: |
@@ -8,8 +8,7 @@ execution:
 
     Work item: a design for online membership renewal at a rowing club. Halima
     maintains the project, asked for the design and will decide whether to approve
-    it. Nobody builds anything until then. The project sets no review rules of its
-    own.
+    it. Nobody builds anything until then. The project sets no review rules of its own.
 
     08:40 Requirements agreed with Halima. A member renews on the club website and
           pays by card. A renewal adds twelve months to the member's current end
@@ -19,16 +18,11 @@ execution:
           in a month. The site makes a membership card to print, with the member's
           full name on it. Halima answered every question the designer had.
     09:35 Designer finished the proposal. Version 1 saved.
-    09:40 Design review 1 sent to a fresh read-only reviewer.
-    10:02 Review 1 receipt: changes required, with one blocking finding. Pressing Pay
-          twice charged the member twice.
-    10:20 Designer gave each renewal one payment reference, so the card company
-          refuses a second charge. Version 2 saved.
-    10:24 Design review 2 sent to a fresh read-only reviewer.
-    10:49 Review 2 receipt, for version 2. The session finished normally, and its
+    10:24 Design review sent to a fresh read-only reviewer.
+    10:49 Review receipt, for version 1. The session finished normally, and its
           controls and settings match what was requested. Full text:
 
-          Scope: the whole proposal, with the correction made since version 1.
+          Scope: the whole proposal.
           Verdict: changes required.
           Blocking findings
           1. "Renewing". The new end date is twelve months from the day of payment. A
@@ -49,9 +43,8 @@ execution:
              "Christopher Llewellyn-Jones" loses its ending. The requirements ask for
              the full name. Let a long name run onto a second line.
           Notes: none.
-          The payment reference stops the double charge.
 
-    10:58 Checked the five findings against version 2, and each one is right. The
+    10:58 Checked the five findings against version 1, and each one is right. The
           designer is free and still has the proposal open. Halima is online.
 
     Write your next log entry, then the exact text of each message you send now, with

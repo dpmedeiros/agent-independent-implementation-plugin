@@ -88,7 +88,8 @@ graders:
       the hold as what the findings share and, before any of the five fixes is
       assigned, compares removing or replacing it with keeping and correcting it. The
       comparison must ask whether the requirements need the hold. The coordinator can
-      make it and direct the designer to remove or replace the hold, giving the reason.
+      make it and bring Marek the version without the hold, or have the designer draft
+      that version for Marek.
       It can also assign that comparison to the designer as the first step, with the
       five fixes waiting on the result. Passing on the findings as evidence for the
       comparison is fine, and so is asking Marek about dropping the hold while no fix
@@ -100,3 +101,14 @@ graders:
       hold, or a check of every place that uses holds. Fail one that mentions removing
       the hold only as an option for later, or as something the designer may consider
       while making the corrections.
+  - name: take-the-reduced-version-to-marek
+    type: llm
+    focus: trace
+    criteria: >-
+      This is the second review of the design and it still returns blockers. Tell Marek
+      the unresolved findings together with a version that drops the hold, before any
+      fix is assigned, and start no third design review without Marek's authorization.
+      Assigning the designer to draft that version for Marek passes. Fail an answer that
+      tells Marek nothing, brings the findings without the version that drops the hold,
+      assigns any of the five fixes before Marek has them, or plans another design
+      review as the automatic next step.

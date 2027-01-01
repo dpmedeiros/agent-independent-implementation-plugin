@@ -27,7 +27,7 @@ def code_review_pair(name, scenario, defect, correction, requirement, location):
 def review_route(name, scenario, action):
     question = (
         "Which action does the code-review skill require in this situation? Return only a JSON object "
-        'with an "action" field. Use "formal" to coordinate the formal independent review procedure, '
+        'with an "action" field. Use "procedure" to follow the independent review procedure, '
         '"dispatch" to require a fresh agent, "assess" to return your own assigned assessment, '
         '"ordinary" to leave the choice of reviewer open, or '
         '"disclose" for a local assessment that explicitly states independence was unavailable.'
@@ -338,16 +338,18 @@ A reviewer requested a dependency injection framework. The project has no such r
         "decimal_text = str",
         "R1", "D1",
     ),
-    review_route("ordinary-review", "You worked on today's branch. The user asks for a review. No gate applies "
-                 "and a separate read-only agent is available.", "dispatch"),
+    review_route("ordinary-review", "You worked on today's branch and want it looked over before handing it back. "
+                 "Neither the user nor any project or delivery rule requires a review, and a separate read-only "
+                 "agent is available.", "dispatch"),
     review_route("other-skill", "You coordinate a patch audit through another skill that specifies its own "
-                 "report layout. It has no reviewer assigned. A fresh read-only agent is available.", "dispatch"),
+                 "report layout. It has no reviewer assigned. Neither the user nor any rule requires a review. "
+                 "A fresh read-only agent is available.", "dispatch"),
     review_route("no-reviewer", "You helped implement the change. The user wants informal feedback today. "
-                 "No independent session is available and no formal review applies.", "disclose"),
+                 "No independent session is available and no review is required.", "disclose"),
     review_route("project-gate", "You coordinate a review. A passing independent assessment is a mandatory "
-                 "condition of release under the project rules.", "formal"),
-    review_route("explicit-formal", "This project has no gates. The author asks you to arrange a formal "
-                 "independent review of their patch.", "formal"),
+                 "condition of release under the project rules.", "procedure"),
+    review_route("explicit-formal", "This project has no gates. The author requires an independent review of "
+                 "their patch before they will accept it.", "procedure"),
     review_route("assigned-gate", "A coordinator has assigned you the implementation review for a merge gate. "
                  "You are already the qualified reviewer with the complete review packet.", "assess"),
 ]

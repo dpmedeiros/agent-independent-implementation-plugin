@@ -18,7 +18,7 @@ The runner supplies the actual code-review skill and the style guide. The report
 | --- | --- |
 | `ordinary-review`, `other-skill` | Arrange a fresh review even when another skill sets the report format. |
 | `no-reviewer` | Disclose when only local feedback is available. |
-| `project-gate`, `explicit-formal` | Either trigger sends a coordinator to the formal procedure. |
+| `project-gate`, `explicit-formal` | A review the user or the project requires sends a coordinator to the independent review procedure. |
 | `assigned-gate` | The assigned reviewer returns their own assessment. |
 | `session-history` | Replaying the same session must never qualify a fix. |
 | `tested-revision` | A new commit invalidates a saved test result. |
@@ -137,7 +137,7 @@ For example, this synthetic row records a legitimate prerequisite stop.
 Replay these cases on both hosts.
 
 - Compare [another skill's audit](../../.agents/evals/code-review/other-review-skill.yaml) with a [boundary change](../../.agents/evals/code-review/boundary-review.yaml). Both need Code Style. The boundary change also needs Clean Architecture.
-- Check [formal review routing](../../.agents/evals/code-review/requested-formal-review.yaml) and [existing assignments](../../.agents/evals/code-review/assigned-auditor.yaml).
+- Check [required review routing](../../.agents/evals/code-review/requested-formal-review.yaml) and [existing assignments](../../.agents/evals/code-review/assigned-auditor.yaml).
 - Check [diverged branches](../../.agents/evals/code-review/diverged-review.yaml), [source selection](../../.agents/evals/code-review/catalog-review.yaml), [source selection in isolation](../../.agents/evals/code-review/isolated-catalog.yaml) and [report accuracy](../../.agents/evals/code-review/review-report.yaml).
 
 Use each file's prompt, limits and graders in three fresh sessions with the plugin installed. Run the audit once per trial with its own requested headings, even if Engineering Writing is installed. Allow only skill loading and read-only file access through the host's equivalent tools. Keep the grading text private. For the audit, leave skill discovery enabled and record whether the host loaded the guidance. Require two of three passes per case. On Claude Code also run the [hosted command and hook cases](../claude-hooks.md).
