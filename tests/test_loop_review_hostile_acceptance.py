@@ -270,7 +270,7 @@ class SessionShareTests(HungRepoTestCase):
         # And the second has the two repos read, which the first never asked, and the hung folder isn't asked again.
         self.assertEqual(listing.sessions[second.short_id].verdict, WOULD_REVIEW)
         self.assertCountEqual(self.details(listing, second), [
-            commit_counts("api", user=1), commit_counts("other (not configured)", user=1),
+            commit_counts("api", user=1), commit_counts("other (not added to the loop)", user=1),
             self.ELSEWHERE.format(hung.name)])
         self.assertEqual(len(self.asked_in(log, [hung])), 1)
 

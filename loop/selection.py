@@ -454,7 +454,7 @@ class Selector:
 
     def label_of(self, repo: Repo) -> str:
         key = self.key_of(repo)
-        return key if key is not None else f"{repo.name} (not configured)"
+        return key if key is not None else f"{repo.name} (not added to the loop)"
 
     def project_of(self, session: Session) -> str:
         if session.repos:
@@ -464,9 +464,9 @@ class Selector:
         return name[:MAX_PROJECT_CHARACTERS]
 
     def unidentified_note(self, key: str, found: Hung | Failed | str) -> str:
-        """Say that a configured repo wasn't identified, so a repo shown as not configured may be one of its checkouts
-        (R2-22)."""
-        tail = ", so a repo of this session that isn't known to be configured may be it"
+        """Say that a configured repo wasn't identified, so a repo shown as not added to the loop may be one of its
+        checkouts (R2-22)."""
+        tail = ", so a repo of this session that isn't known to be added to the loop may be it"
         if isinstance(found, str):
             return f"the configured repo {key} can't be read: {found}{tail}"
         if isinstance(found, Hung) and found.late:

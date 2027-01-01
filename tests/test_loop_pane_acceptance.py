@@ -200,9 +200,27 @@ class PaneFilesTests(unittest.TestCase):
         self.assertNowhere([
             r"""["'`](ship|review|dismiss|apply|clear|repos|timer|report|install|--commit|--detach|--seen)["'`]""",
             r"""\.process\.(run|spawn)\([^;]*["'`]fix["'`]""",
-            r"\bimprove (?!(show|pause|resume|--json)\b)(ship|fix|review|dismiss|apply|clear|repos|timer|report)\b",
+            r"\bimprove (?!(show|pause|resume|--json|repos add)\b)(ship|fix|review|dismiss|apply|clear|repos|timer|report)\b",
             r"\bchild_process\b", r"\bBun\.", r"\bDeno\.", r"""from\s+["']node:""",
         ])
+
+    def test_given_an_item_of_a_repo_that_is_not_configured_when_drawn_then_a_fixed_sentence_says_how_to_add_it(self):
+        code = self.code()
+
+        # The mod reads the field, and no row without it may lose its show command.
+        self.assertRegex(code, r"\brepo_configured\b")
+        self.assertIn("improve show ", code)
+        # The sentence names the command, and takes nothing from the JSON but the item's number.
+        sentences = re.findall(r"""(["'`])((?:(?!\1)[^\n])*improve repos add(?:(?!\1)[^\n])*)\1""", code)
+        self.assertTrue(sentences, "no fixed sentence names improve repos add")
+        for _, sentence in sentences:
+            self.assertLessEqual(set(re.findall(r"\$\{([^}]*)\}", sentence)), {"item.id"}, sentence)
+
+    def test_given_a_fix_of_a_repo_that_is_not_configured_when_counted_then_the_counts_set_it_apart(self):
+        counting = re.search(r"function counts\(.*?\n}\n", self.code(), flags=re.DOTALL)
+
+        self.assertIsNotNone(counting, "the mod has no counts function")
+        self.assertRegex(counting.group(0), r"(?i)repo_?configured|unconfigured")
 
     def test_given_the_mod_when_read_then_it_makes_no_network_call_and_starts_no_session(self):
         self.assertNowhere([

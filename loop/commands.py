@@ -245,10 +245,10 @@ def list_repos(state: Path) -> int:
         words = catalog.difference(entries, repo.path) if compared else ""
         print(loop_state.sanitize(repo_line(repo) + ship_ending(loop_config.ship_setting(settings, repo.path)) + words))
     if not repos:
-        print("No repos are configured; run improve repos add <path>.")
+        print("No repos are added to the loop; run improve repos add <path>.")
     added = catalog.unconfigured(entries, [repo.path for repo in repos], skip_moved=True)
     if added:
-        print("In the marketplace as last fetched, but not configured:")
+        print("In the marketplace as last fetched, but not added to the loop:")
         for name, address in added:
             print(loop_state.sanitize(f"  {name}  {address}"))
         print("To let the loop change one: git clone <address> <folder>, then improve repos add <folder>")
@@ -328,6 +328,7 @@ def add_repo(state: Path, text: str) -> int:
             return EXIT_USAGE
         common.write_atomically(state / "config.toml",
                                 loop_config.dump(loop_config.with_install(document, [str(path)], None)))
+    rewrite_status(state)  # Its items are no longer marked as not added to the loop, for the hook and the pane.
     print(loop_state.sanitize(f"added {loop_config.repo_name(path)}"))
     return 0
 
@@ -438,7 +439,7 @@ def remove_repo(state: Path, text: str) -> int:
     asked = Path(os.path.abspath(text))
     matches = configured_matches(require_configured(state), asked)
     if not matches:
-        print(loop_state.sanitize(f"improve: {asked} isn't a configured repo; run improve repos to list them"),
+        print(loop_state.sanitize(f"improve: {asked} isn't added to the loop; run improve repos to list them"),
               file=sys.stderr)
         return EXIT_USAGE
     if len(matches) > 1:
@@ -447,7 +448,7 @@ def remove_repo(state: Path, text: str) -> int:
         return EXIT_USAGE
     plan = plan_removal(state, matches[0])
     if plan is None:
-        print(loop_state.sanitize(f"improve: {asked} isn't a configured repo; run improve repos to list them"),
+        print(loop_state.sanitize(f"improve: {asked} isn't added to the loop; run improve repos to list them"),
               file=sys.stderr)
         return EXIT_USAGE
     what = counted(len(plan.items), "item", "items") + (

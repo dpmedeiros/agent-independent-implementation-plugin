@@ -44,7 +44,7 @@ NEWER_SCHEMA_MESSAGE = (
 )
 STATUS_KEYS = {"schema", "generation", "paused", "running", "items", "upgrades", "finished", "warnings", "expired"}
 STATUS_ITEM_KEYS = {
-    "id", "label", "state", "reason", "repo", "head", "protected", "sessions", "project",
+    "repo_configured", "id", "label", "state", "reason", "repo", "head", "protected", "sessions", "project",
     "date", "pr",
 }
 # C4 of Release 4.1: what logs/worker.log says about each staged branch that no quarantine ref holds.

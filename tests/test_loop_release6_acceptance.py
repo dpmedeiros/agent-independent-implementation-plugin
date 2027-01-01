@@ -734,7 +734,7 @@ class ReposListingTests(ImproveTestCase):
         self.assertEqual((result.returncode, result.stdout.splitlines()), (0, lines), result.stdout + result.stderr)
 
     FOOTER = "To let the loop change one: git clone <address> <folder>, then improve repos add <folder>"
-    HEADING = "In the marketplace as last fetched, but not configured:"
+    HEADING = "In the marketplace as last fetched, but not added to the loop:"
 
     def test_given_the_designs_example_when_listed_then_it_is_printed_without_a_fetch_or_a_change(self):
         repos = [self.plugin(name) for name in ("foo", "bar", "baz")]

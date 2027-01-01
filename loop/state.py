@@ -36,6 +36,8 @@ FIRST_SHORT_RULES = 4
 FINISHED_DAYS = 7
 FAILED_RUN_SECONDS = 24 * 3600
 MAX_REPLY_CHARACTERS = 2000
+# What an item of a repo that isn't configured says to run. No item keeps its checkout's path.
+ADD_REPO = "improve repos add <path>"
 SAFE_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
 SAFE_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 SAFE_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -180,6 +182,15 @@ def all_items(document: dict) -> list[dict]:
     """Return every item of a document in id order."""
     items = [item for item in document["items"].values() if isinstance(item, dict) and is_integer(item.get("id"))]
     return sorted(items, key=lambda item: item["id"])
+
+
+def configured_keys(settings: dict) -> set[str]:
+    return {repo.key for repo in loop_config.repos(settings)}
+
+
+def repo_configured(item: dict, keys: set[str]) -> bool:
+    """Tell whether an item's repo is one of `keys`, the configured ones. An item with no repo waits for none."""
+    return not item.get("repo") or item["repo"] in keys
 
 
 def repo_item_names(document: dict, key: str) -> list[str]:
@@ -626,9 +637,11 @@ def moment_of(text: object) -> datetime | None:
 def status_document(loaded: Loaded) -> dict:
     state, document = loaded.state, loaded.document
     messages = ["repo-unreadable"] if loaded.unreadable else []
+    keys = configured_keys(loaded.settings)
     return {
         "schema": 1, "generation": 0, "paused": common.is_paused(state), "running": running_status(state),
-        "items": [status_item(item) for item in all_items(document) if is_listed(item)],
+        "items": [{**status_item(item), "repo_configured": repo_configured(item, keys)}
+                  for item in all_items(document) if is_listed(item)],
         "upgrades": [{"plugin": plugin, **record} for plugin, record in sorted(document.get("upgrades", {}).items())],
         "finished": finished_sessions(state, document), "warnings": warnings_of(state, document, messages),
         "expired": expired_total(document, loop_config.findings_days(loaded.settings)[0]),
