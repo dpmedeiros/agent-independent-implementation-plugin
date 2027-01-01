@@ -2491,6 +2491,17 @@ class ImproveTestCase(LoopCommandTestCase):
         sandbox = sandbox or self.sandbox
         return self.run_command(IMPROVE, arguments, sandbox=sandbox, env=sandbox.env(**env), timeout=180)
 
+    def ship_to_merge(self, sandbox=None, **env):
+        """Ship, merge each open pull request on the host as the user does, and ship again. Return the last result."""
+        sandbox = sandbox or self.sandbox
+        result = self.improve("ship", sandbox=sandbox, **env)
+        urls = [pr["url"] for pr in sandbox.prs() if pr["state"] == "OPEN"]
+        if not urls:
+            return result
+        for url in urls:
+            fixtures.merge_on_host(sandbox, PLUGIN, url)
+        return self.improve("ship", sandbox=sandbox, **env)
+
     def marketplace_document(self, sandbox=None):
         sandbox = sandbox or self.sandbox
         text = fixtures.origin_file(sandbox, fixtures.MARKETPLACE_NAME, ".claude-plugin/marketplace.json")
@@ -2518,22 +2529,16 @@ class ImproveListingTests(ImproveTestCase):
     def test_given_ready_blocked_and_protected_fixes_when_listed_then_each_shows_its_state_and_no_ref_changes(self):
         # Given
         sandbox, repo, clone = self.sandbox, self.repo, self.clone
-        privacy, guard, stale, published, pruned, user_only = (loop_branch(PLUGIN, n) for n in (1, 2, 3, 4, 5, 6))
+        privacy, guard, stale, user_only = (loop_branch(PLUGIN, n) for n in (1, 2, 3, 4))
         fixtures.create_branch(sandbox, clone, BRANCH, {fixtures.GUIDE_PATH: "Clearer\n"}, "Clarify the first step")
         fixtures.create_branch(sandbox, clone, privacy, {"NOTES.md": jira_style_key() + "\n"})
         fixtures.create_branch(sandbox, clone, guard, {"hooks/shell_guard.py": "print('x')\n"})
         fixtures.git(sandbox, clone, "branch", stale, "origin/main")
         fixtures.import_quarantine(sandbox, PLUGIN)
-        fixtures.create_branch(sandbox, clone, published, {fixtures.GUIDE_PATH: "Published\n"})
-        published_sha = fixtures.publish_branch(sandbox, repo, published)
-        fixtures.create_branch(sandbox, clone, pruned, {fixtures.GUIDE_PATH: "Pruned\n"})
-        fixtures.publish_branch(sandbox, repo, pruned)
-        prune_tracking_refs(sandbox, repo, clone, pruned)
         fixtures.create_branch(sandbox, repo, user_only, {"README.md": "Only in the user repo\n"})
         refs = (fixtures.local_refs(sandbox, repo), fixtures.local_refs(sandbox, self.marketplace),
                 fixtures.local_refs(sandbox, clone))
         worktrees = fixtures.worktree_paths(sandbox, repo)
-        published_before = fixtures.read_published(sandbox)
         origin_main = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
 
         # When
@@ -2543,8 +2548,7 @@ class ImproveListingTests(ImproveTestCase):
         self.assertSucceeded(result)
         expected = {
             BRANCH: ("approval", "waiting: ready to ship"), privacy: ("finding", "blocked: contains private text"),
-            guard: ("approval", "waiting: changes a protected path"),
-            published: ("approval", "waiting: pull request open"), pruned: ("approval", "waiting: pull request open"),
+            guard: ("approval", "waiting: ready to ship"),
         }
         items = self.stored_items().values()
         self.assertEqual({item["change"]["branch"] for item in items}, set(expected))
@@ -2556,10 +2560,8 @@ class ImproveListingTests(ImproveTestCase):
         self.assertEqual((fixtures.local_refs(sandbox, repo), fixtures.local_refs(sandbox, self.marketplace),
                           fixtures.local_refs(sandbox, clone)), refs)
         self.assertEqual(fixtures.worktree_paths(sandbox, repo), worktrees)
-        self.assertEqual(fixtures.read_published(sandbox), published_before)
         self.assertEqual(fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main"), origin_main)
         self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
-        self.assertEqual(fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{published}"), published_sha)
         read_only = (["pr", "view"], ["pr", "list"])
         self.assertEqual([call["argv"][:2] for call in sandbox.gh_calls() if call["argv"][:2] not in read_only], [])
 
@@ -2867,7 +2869,7 @@ class ImproveShowTests(ItemCommandTestCase):
         # Then
         self.assertSucceeded(result)
         output = result.stdout
-        self.assertTrue(output.startswith("#1 approval - waiting: changes a protected path"), output)
+        self.assertTrue(output.startswith("#1 approval - waiting: ready to ship"), output)
         before_diff, _, diff = output.partition("diff --git")
         self.assertIn("seen in 2 sessions", before_diff.splitlines())
         for expected in (self.HOOK, PLUGIN, "skills/x/SKILL.md", "api", "2026-12-20", "web", "2026-12-21",
@@ -3120,7 +3122,7 @@ class ImproveShowTests(ItemCommandTestCase):
     def test_given_a_due_check_when_shown_then_only_the_check_is_stored_and_showing_again_writes_nothing(self):
         # Given a checked fix whose check result is then missing, as after a check that failed to run.
         checked = self.list_fix({**manifests_and_guide("1.2.4"), self.HOOK: "ALLOWED = ['rm']\n"})
-        self.assertEqual(checked["reason"], "protected-path")
+        self.assertEqual(checked["reason"], "ready-to-ship")
         self.edit_item(checked["id"], reason="ready-to-ship", detail=None, change={**checked["change"], "check": None})
         refs = fixtures.local_refs(self.sandbox, self.repo)
 
@@ -3131,7 +3133,7 @@ class ImproveShowTests(ItemCommandTestCase):
 
         # Then
         self.assertSucceeded(first)
-        self.assertTrue(first.stdout.startswith("#1 approval - waiting: changes a protected path"), first.stdout)
+        self.assertTrue(first.stdout.startswith("#1 approval - waiting: ready to ship"), first.stdout)
         stored = self.stored_items()[1]
         self.assertEqual({**stored, "updated": None}, {**checked, "updated": None})
         self.assertSucceeded(second)
@@ -3515,6 +3517,9 @@ class ImproveOutputSafetyTests(ItemCommandTestCase):
         self.build_world(self.sandbox, entries=[fixtures.marketplace_entry(f"widget{HOSTILE}", url, sha=BASE)])
         fixtures.create_branch(self.sandbox, clone_of(self.sandbox), BRANCH, manifests_and_guide("1.2.4"))
 
+        self.assertSucceeded(self.improve("ship"))
+        fixtures.merge_on_host(self.sandbox, PLUGIN)
+
         # When / Then
         self.assertSafeOutput(("ship",), "merged ", "widget")
 
@@ -3534,34 +3539,18 @@ class ImproveShipHappyPathTests(ImproveTestCase):
         fixtures.record_pushes(sandbox, fixtures.MARKETPLACE_NAME, pushes)
 
         # When
-        result = self.improve("ship")
+        result = self.ship_to_merge()
 
-        # Then the branch was pushed before the PR, then merged without gh deleting the branch.
+        # Then
         self.assertSucceeded(result)
-        calls = sandbox.gh_calls()
-        create = calls_named(calls, "pr create")
-        self.assertEqual(len(create), 1)
-        arguments = without_repo_flag(create[0]["argv"])
-        self.assertEqual(arguments[:2], ["pr", "create"])
-        self.assertNotIn("--fill", arguments)
-        self.assertEqual(arguments.count("--base=main"), 1, arguments)
-        arguments.remove("--base=main")
-        self.assertEqual(
-            sorted((flag, value.strip()) for flag, value in zip(arguments[2::2], arguments[3::2], strict=True)),
-            [("--body", "Tests: ship ran 1 in the improvement loop's sandbox, and none failed."), ("--head", BRANCH), ("--title", "Improve the guidance")],
-        )
-        self.assertTrue(create[0]["head_on_origin"], "the branch was not pushed before the PR was created")
-        merge = calls_named(calls, "pr merge")
-        pr_url = next(pr["url"] for pr in sandbox.prs() if pr["head"] == BRANCH)
-        self.assertEqual([sorted(without_repo_flag(call["argv"])) for call in merge],
-                         [sorted(["pr", "merge", pr_url, "--squash"])])
-        self.assertLess(first_index(calls, "pr create"), first_index(calls, "pr merge"))
+        (pull_request,) = sandbox.prs()
+        name = pull_request["head"]
 
         # And the origin branch was deleted with git, after the marketplace bump was pushed.
-        self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+        self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{name}"))
         updates = pushes.read_text(encoding="utf-8").splitlines()
         bump = updates.index(next(line for line in updates if line.startswith(f"{fixtures.MARKETPLACE_NAME} ")))
-        deletion = updates.index(f"{PLUGIN} refs/heads/{BRANCH} {'0' * 40}")
+        deletion = updates.index(f"{PLUGIN} refs/heads/{name} {'0' * 40}")
         self.assertLess(bump, deletion)
 
         # And the shipped tree was rebased onto the new origin/main.
@@ -3598,7 +3587,7 @@ class ImproveShipHappyPathTests(ImproveTestCase):
         fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.2.4"))
 
         # When
-        result = self.improve("ship", sandbox=sandbox)
+        result = self.ship_to_merge(sandbox)
 
         # Then the two URL matches change, and entries without a usable source.url are skipped.
         self.assertSucceeded(result)
@@ -3616,11 +3605,11 @@ class ImproveShipHappyPathTests(ImproveTestCase):
         marketplace_main = fixtures.origin_ref(sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main")
 
         # When
-        result = self.improve("ship", sandbox=sandbox)
+        result = self.ship_to_merge(sandbox)
 
         # Then
         self.assertSucceeded(result)
-        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual([pr["state"] for pr in sandbox.prs()], ["MERGED"])
         self.assertEqual(fixtures.origin_ref(sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main"), marketplace_main)
 
     def test_given_a_minor_version_that_rises_past_nine_when_shipped_then_semver_ordering_accepts_it(self):
@@ -3630,11 +3619,11 @@ class ImproveShipHappyPathTests(ImproveTestCase):
         fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.10.0"))
 
         # When
-        result = self.improve("ship", sandbox=sandbox)
+        result = self.ship_to_merge(sandbox)
 
         # Then
         self.assertSucceeded(result)
-        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual([pr["state"] for pr in sandbox.prs()], ["MERGED"])
 
     def test_given_only_the_nested_manifest_exists_when_shipped_then_its_base_version_is_compared(self):
         # Given a repo whose only manifest is .claude-plugin/plugin.json, at 1.2.3 on origin/main.
@@ -3644,42 +3633,24 @@ class ImproveShipHappyPathTests(ImproveTestCase):
         fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, nested)
 
         # When
-        result = self.improve("ship", sandbox=sandbox)
+        result = self.ship_to_merge(sandbox)
 
         # Then
         self.assertSucceeded(result)
-        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual([pr["state"] for pr in sandbox.prs()], ["MERGED"])
 
 
 class ImproveShipLifecycleTests(ImproveTestCase):
     """Re-ships pick up where an earlier ship stopped, using the PR state that gh reports."""
 
-    def published_and_merged(self):
-        """Publish the branch and squash it onto origin main by hand, as an earlier ship would have."""
-        head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-        tree = fixtures.git(self.sandbox, self.repo, "rev-parse", f"{head}^{{tree}}")
-        bare = str(fixtures.bare_path(self.sandbox, PLUGIN))
-        commit = fixtures.git(self.sandbox, self.sandbox.root, "--git-dir", bare, "commit-tree", tree, "-p", "main",
-                              "-m", "Squash")
-        fixtures.git(self.sandbox, self.sandbox.root, "--git-dir", bare, "update-ref", "refs/heads/main", commit)
-        return head, commit
-
     def marketplace_shas(self):
         return [entry["source"]["sha"] for entry in self.marketplace_document()["plugins"]]
-
-    def marketplace_main(self):
-        return fixtures.origin_ref(self.sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main")
-
-    def assertNothingPushedOrCreated(self, branch_on_origin=None):
-        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr create"), [])
-        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr merge"), [])
-        self.assertEqual(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"), branch_on_origin)
 
     def test_given_two_change_sets_when_shipped_one_after_another_then_each_gets_its_own_pr_and_bump(self):
         # Given the first branch has shipped.
         sandbox, repo = self.sandbox, self.repo
         fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.2.4"))
-        self.assertSucceeded(self.improve("ship"))
+        self.assertSucceeded(self.ship_to_merge())
         first_merge = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
         second = loop_branch(PLUGIN, 30)
         fixtures.git(sandbox, clone_of(sandbox), "fetch", "-q", "origin")
@@ -3687,166 +3658,18 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         fixtures.create_branch(sandbox, clone_of(sandbox), second, second_files, "Improve the guidance again")
 
         # When
-        result = self.improve("ship")
+        result = self.ship_to_merge()
 
         # Then
         self.assertSucceeded(result)
         creates = calls_named(sandbox.gh_calls(), "pr create")
         heads = [call["argv"][call["argv"].index("--head") + 1] for call in creates]
-        self.assertEqual(heads, [BRANCH, second])
+        self.assertEqual([head[:len("auto-improve/1-")] for head in heads], ["auto-improve/1-", "auto-improve/2-"])
         second_merge = fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main")
         self.assertNotEqual(second_merge, first_merge)
         self.assertEqual(self.marketplace_shas()[0], second_merge)
         self.assertIn("improved again", fixtures.origin_file(sandbox, PLUGIN, fixtures.GUIDE_PATH))
         self.assertCleanedUp(branch=second)
-
-    def test_given_a_published_branch_with_an_open_pr_and_a_new_local_commit_when_shipped_then_nothing_is_pushed(self):
-        # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-        self.sandbox.seed_pr(BRANCH, "OPEN", head_oid=head)
-        fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, {"NOTES.md": "later\n"})
-        marketplace_main = self.marketplace_main()
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertSucceeded(result)
-        output = result.stdout + result.stderr
-        self.assertIn("awaiting manual merge", output)
-        self.assertIn("; reason: merge failed earlier", output)
-        self.assertIn("1 local commit(s) not pushed", output)
-        self.assertNothingPushedOrCreated(branch_on_origin=head)
-        self.assertEqual(self.marketplace_main(), marketplace_main)
-
-    def test_given_a_published_branch_whose_pr_merged_when_shipped_then_it_is_bumped_and_cleaned_up_unpushed(self):
-        # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        head, merge_commit = self.published_and_merged()
-        self.sandbox.seed_pr(BRANCH, "MERGED", merge_commit, head_oid=head)
-        pushes = self.sandbox.root / "pushes.log"
-        fixtures.record_pushes(self.sandbox, PLUGIN, pushes)
-
-        # When
-        result = self.improve("ship")
-
-        # Then the only plugin-origin update is the branch deletion.
-        self.assertSucceeded(result)
-        self.assertEqual(pushes.read_text(encoding="utf-8").splitlines(), [f"{PLUGIN} refs/heads/{BRANCH} {'0' * 40}"])
-        self.assertNothingPushedOrCreated()
-        self.assertEqual(self.marketplace_shas()[0], merge_commit)
-        self.assertCleanedUp()
-
-    def test_given_local_commits_after_the_merged_pr_when_shipped_then_the_branch_is_kept_and_exit_is_1(self):
-        # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        head, merge_commit = self.published_and_merged()
-        self.sandbox.seed_pr(BRANCH, "MERGED", merge_commit, head_oid=head)
-        later = fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, {"NOTES.md": "later\n"})
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("kept: local commits after the merged PR", result.stdout + result.stderr)
-        self.assertEqual(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH), later)
-        self.assertEqual(self.marketplace_shas()[0], merge_commit)
-
-    def test_given_a_published_branch_whose_pr_closed_when_shipped_then_the_quarantine_ref_goes_and_origin_stays(self):
-        # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-        self.sandbox.seed_pr(BRANCH, "CLOSED", head_oid=head)
-        marketplace_main = self.marketplace_main()
-
-        # When
-        result = self.improve("ship")
-
-        # Then (A58) the quarantine ref is deleted; the origin branch is left alone.
-        self.assertSucceeded(result)
-        self.assertIn("closed without merge; deleted its quarantine ref; the origin branch is kept",
-                      result.stdout + result.stderr)
-        self.assertNothingPushedOrCreated(branch_on_origin=head)
-        self.assertCleanedUp()
-        self.assertEqual(self.marketplace_main(), marketplace_main)
-
-    def test_given_local_branches_that_an_older_ship_made_when_their_prs_ended_then_only_those_branches_stay(self):
-        # Given 0.5.3 left a local branch for each fix it pushed; one's PR merged and the other's closed.
-        sandbox, closed = self.sandbox, loop_branch(PLUGIN, 30)
-        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        fixtures.create_branch(sandbox, self.clone, closed, {"docs/notes.md": "# Notes\n\nClearer.\n"})
-        merged_head, merge_commit = self.published_and_merged()
-        closed_head = fixtures.publish_branch(sandbox, self.repo, closed)
-        sandbox.seed_pr(BRANCH, "MERGED", merge_commit, head_oid=merged_head)
-        sandbox.seed_pr(closed, "CLOSED", head_oid=closed_head)
-        heads = {BRANCH: merged_head, closed: closed_head}
-        for branch, head in heads.items():
-            fixtures.git(sandbox, self.repo, "update-ref", f"refs/heads/{branch}", head)
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual({branch: fixtures.branch_sha(sandbox, self.repo, branch) for branch in heads}, heads)
-        self.assertEqual({branch: fixtures.quarantine_sha(sandbox, PLUGIN, branch) for branch in heads},
-                         {BRANCH: None, closed: None})
-        self.assertEqual(fixtures.read_published(sandbox), {})
-        self.assertEqual({branch: fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{branch}") for branch in heads},
-                         {BRANCH: None, closed: closed_head})
-        self.assertEqual(self.marketplace_shas()[0], merge_commit)
-
-    def test_given_a_pushed_branch_without_a_pr_when_shipped_then_its_pr_is_created_and_merged(self):
-        # Given an earlier ship pushed and recorded the branch, then stopped before `gh pr create`.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertSucceeded(result)
-        creates = calls_named(self.sandbox.gh_calls(), "pr create")
-        self.assertEqual(len(creates), 1)
-        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
-        self.assertIn("First line, improved.", fixtures.origin_file(self.sandbox, PLUGIN, fixtures.GUIDE_PATH))
-        self.assertEqual(self.marketplace_shas()[0], fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"))
-        self.assertNotEqual(self.marketplace_shas()[0], head)
-        self.assertCleanedUp()
-
-    def test_given_a_published_branch_without_a_pr_whose_origin_moved_when_shipped_then_exit_is_1(self):
-        # Given the recorded pushed_sha no longer matches the origin branch.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-        entries = fixtures.read_published(self.sandbox)
-        entries[f"{PLUGIN}/{BRANCH}"]["pushed_sha"] = "3" * 40
-        fixtures.published_file(self.sandbox).write_text(json.dumps(entries), encoding="utf-8")
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("published branch has no PR", result.stdout + result.stderr)
-        self.assertNothingPushedOrCreated(branch_on_origin=head)
-
-    def test_given_a_published_branch_whose_tracking_ref_was_pruned_when_shipped_then_it_is_not_treated_as_ready(self):
-        # Given the PR merged and every refs/remotes/origin/<branch> is gone.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        head, merge_commit = self.published_and_merged()
-        self.sandbox.seed_pr(BRANCH, "MERGED", merge_commit, head_oid=head)
-        prune_tracking_refs(self.sandbox, self.repo, self.clone, BRANCH)
-
-        # When
-        result = self.improve("ship")
-
-        # Then the MERGED path runs, not the ready path's "unexpected existing PR".
-        self.assertSucceeded(result)
-        self.assertNotIn("unexpected existing PR", result.stdout + result.stderr)
-        self.assertEqual(self.marketplace_shas()[0], merge_commit)
-        self.assertCleanedUp()
 
     def test_given_the_pr_lookup_fails_when_shipped_then_the_branch_fails_and_nothing_is_pushed(self):
         # Given
@@ -3860,62 +3683,24 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         self.assertTrue(calls_named(self.sandbox.gh_calls(), "pr list"), "the PR was never looked up with pr list")
         self.assertNotShipped(sha=sha)
 
-    def test_given_an_unpublished_branch_with_an_existing_pr_when_shipped_then_it_fails_and_nothing_is_pushed(self):
-        # Given
-        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        self.sandbox.seed_pr(BRANCH, "OPEN", head_oid="2" * 40)
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("unexpected existing PR", result.stdout + result.stderr)
-        self.assertNotShipped(sha=sha)
-
     def test_given_a_same_named_branch_already_on_the_origin_when_shipped_then_the_plain_push_is_refused(self):
         # Given another commit already sits on the origin under the branch's name, unknown to this checkout.
         sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
         clone = self.sandbox.root / "other-clone"
         fixtures.git(self.sandbox, self.sandbox.root, "clone", "-q", fixtures.ssh_url(PLUGIN), str(clone))
         foreign = fixtures.create_branch(self.sandbox, clone, BRANCH, {"OTHER.md": "other\n"})
-        fixtures.git(self.sandbox, clone, "push", "-q", "origin", BRANCH)
+        name = f"auto-improve/1-{sha[:12]}"
+        fixtures.git(self.sandbox, clone, "push", "-q", "origin", f"{BRANCH}:refs/heads/{name}")
 
         # When
         result = self.improve("ship")
 
         # Then
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"), foreign)
+        self.assertEqual(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{name}"), foreign)
         self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr create"), [])
         self.assertIsNotNone(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH))
         self.assertNotEqual(sha, foreign)
-
-    def test_given_pr_merge_exits_nonzero_after_merging_when_shipped_then_the_ship_completes(self):
-        # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-
-        # When
-        result = self.improve("ship", STUB_GH_MERGE_EXIT="1")
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(self.marketplace_shas()[0], fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"))
-        self.assertCleanedUp()
-
-    def test_given_pr_merge_fails_and_the_pr_stays_open_when_shipped_then_the_branch_is_kept_and_exit_is_1(self):
-        # Given
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        marketplace_main = fixtures.origin_ref(self.sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main")
-
-        # When
-        result = self.improve("ship", STUB_GH_FAIL_ON="pr merge")
-
-        # Then
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIsNotNone(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH))
-        self.assertEqual(fixtures.origin_ref(self.sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main"),
-                         marketplace_main)
 
     def test_given_the_marketplace_push_fails_after_a_merge_when_shipped_then_the_branch_is_kept_for_a_retry(self):
         # Given
@@ -3925,26 +3710,25 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         fixtures.reject_pushes_while(self.sandbox, fixtures.MARKETPLACE_NAME, refuse)
 
         # When
+        self.assertSucceeded(self.improve("ship"))
+        fixtures.merge_on_host(self.sandbox, PLUGIN)
         result = self.improve("ship")
 
         # Then the merge stands, and the branch is kept locally and on the origin for the retry.
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("marketplace bump failed", result.stdout + result.stderr)
         self.assertIsNotNone(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH))
-        self.assertIsNotNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+        self.assertIsNotNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{self.sandbox.prs()[0]['head']}"))
 
-    def merged_published_branch(self, branch, files):
-        """A branch an earlier ship published, whose PR merged later as a new commit on origin main."""
-        fixtures.git(self.sandbox, self.clone, "fetch", "-q", "origin")
+    def opened_and_merged(self, branch, files):
+        """A branch whose pull request ship opened and the user merged, which no later ship has settled yet."""
         fixtures.create_branch(self.sandbox, self.clone, branch, files)
-        head = fixtures.publish_branch(self.sandbox, self.repo, branch)
-        merge_commit = fixtures.push_upstream_commit(self.sandbox, PLUGIN, {f"merged-{branch[-2:]}.md": "merged\n"})
-        self.sandbox.seed_pr(branch, "MERGED", merge_commit, head_oid=head)
-        return merge_commit
+        self.assertSucceeded(self.improve("ship"))
+        return fixtures.merge_on_host(self.sandbox, PLUGIN)
 
     def test_given_an_entry_already_past_the_merge_when_shipped_then_it_reports_already_includes_and_cleans_up(self):
         # Given origin main A -> B -> C, a published branch whose PR merged as B, and the entry already at C.
-        merge_commit = self.merged_published_branch(BRANCH, manifests_and_guide("1.2.4"))
+        merge_commit = self.opened_and_merged(BRANCH, manifests_and_guide("1.2.4"))
         newer = fixtures.push_upstream_commit(self.sandbox, PLUGIN, {"LATER.md": "later\n"})
         self.set_upstream_entry_sha(newer)
 
@@ -3965,7 +3749,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         fixtures.git(sandbox, sandbox.root, "clone", "-q", fixtures.ssh_url(PLUGIN), str(side_clone))
         unrelated = fixtures.create_branch(sandbox, side_clone, "side", {"SIDE.md": "side\n"})
         fixtures.git(sandbox, side_clone, "push", "-q", "origin", "side")
-        self.merged_published_branch(BRANCH, manifests_and_guide("1.2.4"))
+        self.opened_and_merged(BRANCH, manifests_and_guide("1.2.4"))
         self.set_upstream_entry_sha(unrelated)
 
         # When
@@ -3977,11 +3761,15 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         self.assertEqual(self.marketplace_shas()[0], unrelated)
         self.assertIsNotNone(fixtures.quarantine_sha(sandbox, PLUGIN, BRANCH))
 
-    def test_given_two_manual_merges_settled_in_reverse_order_when_shipped_then_both_finish_in_one_run(self):
+    def test_given_two_merges_settled_in_reverse_order_when_shipped_then_both_finish_in_one_run(self):
         # Given X sorts first but merged last; Y merged first, so Y's merge commit is an ancestor of X's.
         first_name, second_name = loop_branch(PLUGIN, 10), loop_branch(PLUGIN, 20)
-        merge_second = self.merged_published_branch(second_name, manifests_and_guide("1.2.4"))
-        merge_first = self.merged_published_branch(first_name, manifests_with("1.2.5"))
+        fixtures.create_branch(self.sandbox, self.clone, first_name, manifests_with("1.2.5"))
+        fixtures.create_branch(self.sandbox, self.clone, second_name, manifests_and_guide("1.2.4"))
+        self.assertSucceeded(self.improve("ship"))
+        urls = [pr["url"] for pr in self.sandbox.prs()]
+        merge_second = fixtures.merge_on_host(self.sandbox, PLUGIN, urls[1])
+        merge_first = fixtures.merge_on_host(self.sandbox, PLUGIN, urls[0])
 
         # When
         result = self.improve("ship")
@@ -4000,6 +3788,8 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         refuse = sandbox.root / "refuse-marketplace-pushes"
         refuse.touch()
         fixtures.reject_pushes_while(sandbox, fixtures.MARKETPLACE_NAME, refuse)
+        self.assertSucceeded(self.improve("ship"))
+        fixtures.merge_on_host(sandbox, PLUGIN)
         self.assertEqual(self.improve("ship").returncode, 1)
         refuse.unlink()
         later = loop_branch(PLUGIN, 40)
@@ -4008,7 +3798,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         fixtures.create_branch(sandbox, self.clone, later, later_files, "Improve the guidance again")
 
         # When
-        result = self.improve("ship")
+        result = self.ship_to_merge()
 
         # Then
         self.assertSucceeded(result)
@@ -4016,50 +3806,6 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         self.assertCleanedUp(branch=BRANCH)
         self.assertCleanedUp(branch=later)
         self.assertEqual(fixtures.read_published(sandbox), {})
-
-    def test_given_a_ready_branch_when_pushed_then_a_pending_entry_was_recorded_before_the_push(self):
-        # Given an origin hook that copies published.json when the branch arrives.
-        sandbox = self.sandbox
-        fixtures.create_branch(sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        snapshot, pushed = sandbox.root / "published-at-push.json", sandbox.root / "pushed-sha"
-        published = fixtures.published_file(sandbox)
-        hook = fixtures.bare_path(sandbox, PLUGIN) / "hooks" / "pre-receive"
-        hook.write_text(
-            "#!/bin/sh\nwhile read old new ref; do\n"
-            f'  if [ "$ref" = "refs/heads/{BRANCH}" ] && [ ! -e "{snapshot}" ]; then\n'
-            f'    if [ -e "{published}" ]; then cat "{published}" > "{snapshot}";'
-            f' else echo "{{}}" > "{snapshot}"; fi\n'
-            f'    echo "$new" > "{pushed}"\n'
-            "  fi\ndone\n", encoding="utf-8")
-        hook.chmod(0o755)
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertTrue(snapshot.is_file(), "the branch never reached the origin")
-        entry = json.loads(snapshot.read_text(encoding="utf-8")).get(f"{PLUGIN}/{BRANCH}")
-        self.assertIsNotNone(entry, "published.json had no entry for the branch when it was pushed")
-        self.assertIs(entry.get("pending"), True)
-        self.assertEqual(entry.get("pushed_sha"), pushed.read_text(encoding="utf-8").strip())
-        self.assertEqual(entry.get("branch"), BRANCH)
-        self.assertCleanedUp()
-
-    def test_given_a_pending_entry_and_no_origin_branch_when_shipped_then_the_branch_ships_as_ready(self):
-        # Given an earlier ship that recorded the pending entry and then crashed before pushing.
-        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        fixtures.write_published_entry(self.sandbox, self.repo, BRANCH, sha, pending=True)
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
-        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
-        self.assertIn("First line, improved.", fixtures.origin_file(self.sandbox, PLUGIN, fixtures.GUIDE_PATH))
-        self.assertCleanedUp()
 
     def test_given_a_push_that_failed_when_shipped_again_then_the_branch_ships_as_ready(self):
         # Given a ship whose branch push the origin refused.
@@ -4071,29 +3817,14 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         refuse.unlink()
 
         # When
-        result = self.improve("ship")
+        result = self.ship_to_merge()
 
         # Then
         self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
         self.assertSucceeded(result)
         self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
-        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual([pr["state"] for pr in self.sandbox.prs()], ["MERGED"])
         self.assertCleanedUp()
-
-    def test_given_a_pending_entry_whose_branch_reached_the_origin_when_shipped_then_it_continues_as_a35(self):
-        # Given an earlier ship that pushed the branch but crashed before clearing pending.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        fixtures.publish_branch(self.sandbox, self.repo, BRANCH, pending=True)
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
-        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
-        self.assertCleanedUp()
-
 
     def files_holding(self, text):
         """Every file under HOME, the state home and the user's checkouts that holds the text."""
@@ -4115,7 +3846,7 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         asked = calls_named(self.sandbox.gh_calls(), "auth token")
         self.assertEqual([call["argv"] for call in asked], [["auth", "token", "--hostname", "github.com"]])
         self.assertTrue(asked[0]["stdout_discarded"], "ship could read the token that gh printed")
-        self.assertEqual([pr["state"] for pr in self.sandbox.prs()], ["MERGED", "MERGED"])
+        self.assertEqual([pr["state"] for pr in self.sandbox.prs()], ["OPEN", "OPEN"])
         self.assertNotIn(token, result.stdout + result.stderr)
         self.assertEqual(self.files_holding(token), [])
 
@@ -4136,16 +3867,16 @@ class ImproveShipLifecycleTests(ImproveTestCase):
 
         # And once signed in again, the next ship ships it.
         self.assertSucceeded(self.improve("ship"))
-        self.assertEqual([pr["state"] for pr in self.sandbox.prs()], ["MERGED"])
-        self.assertCleanedUp()
+        self.assertEqual([pr["state"] for pr in self.sandbox.prs()], ["OPEN"])
+        self.assertEqual(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH), sha)
 
 
 class ImproveShipPreflightTests(ImproveTestCase):
-    def assertPreflightStopped(self, result, sandbox, repo):
+    def assertPreflightStopped(self, result, sandbox, before):
+        """A ship with an open pull request to read stops before it asks gh for anything but a login."""
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        # The marketplace is checked once a branch is known to take the GitHub path, which asks gh for a login first.
-        self.assertEqual([call["argv"] for call in sandbox.gh_calls() if call["argv"][:2] != ["auth", "token"]], [])
-        self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+        self.assertEqual([call["argv"] for call in sandbox.gh_calls()[before:] if call["argv"][:2] != ["auth", "token"]],
+                         [])
         self.assertIsNotNone(fixtures.quarantine_sha(sandbox, PLUGIN, BRANCH))
 
     def break_marketplace(self, sandbox, repo, marketplace, problem):
@@ -4174,13 +3905,15 @@ class ImproveShipPreflightTests(ImproveTestCase):
                 sandbox = self.new_sandbox()
                 repo, marketplace = self.build_world(sandbox)
                 fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide("1.2.4"))
+                self.assertSucceeded(self.improve("ship", sandbox=sandbox))
+                before = len(sandbox.gh_calls())
                 self.break_marketplace(sandbox, repo, marketplace, problem)
 
                 # When
                 result = self.improve("ship", sandbox=sandbox)
 
                 # Then
-                self.assertPreflightStopped(result, sandbox, repo)
+                self.assertPreflightStopped(result, sandbox, before)
 
     def test_given_neither_git_nor_gh_when_shipping_then_only_git_is_named_and_exit_is_2(self):
         # Given
@@ -4217,7 +3950,7 @@ class ImproveShipUpstreamVersionTests(ImproveTestCase):
                 fixtures.push_upstream_commit(sandbox, PLUGIN, self.upstream_manifests(upstream))
 
                 # When
-                result = self.improve("ship", sandbox=sandbox)
+                result = self.ship_to_merge(sandbox)
 
                 # Then
                 self.assertSucceeded(result)
@@ -4235,7 +3968,7 @@ class ImproveShipUpstreamVersionTests(ImproveTestCase):
                 fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, manifests_and_guide(version))
 
                 # When
-                result = self.improve("ship", sandbox=sandbox)
+                result = self.ship_to_merge(sandbox)
 
                 # Then
                 self.assertSucceeded(result)
@@ -4252,7 +3985,7 @@ class ImproveShipUpstreamVersionTests(ImproveTestCase):
         fixtures.push_upstream_commit(sandbox, PLUGIN, upstream)
 
         # When
-        result = self.improve("ship", sandbox=sandbox)
+        result = self.ship_to_merge(sandbox)
 
         # Then every byte except the first version value matches origin/main's manifest.
         self.assertSucceeded(result)
@@ -4335,8 +4068,9 @@ class ImproveShipHardeningTests(ImproveTestCase):
         # Then
         self.assertSucceeded(result)
         (pull_request,) = self.sandbox.prs()
-        refspec = f"{pull_request['headRefOid']}:refs/heads/{BRANCH}"
-        pushes = [call["argv"] for call in git_calls_naming(log, "push") if BRANCH in " ".join(call["argv"])]
+        name = pull_request["head"]
+        refspec = f"{pull_request['headRefOid']}:refs/heads/{name}"
+        pushes = [call["argv"] for call in git_calls_naming(log, "push") if name in " ".join(call["argv"])]
         self.assertTrue(pushes, "no git push named the branch")
         deletions = [argv for argv in pushes
                      if "--delete" in argv or "-d" in argv or any(item.startswith(":") for item in argv)]
@@ -4368,11 +4102,11 @@ class ImproveShipHardeningTests(ImproveTestCase):
             fixtures.git(sandbox, self.repo, "config", key, str(value))
 
         # When
-        result = self.improve("ship")
+        result = self.ship_to_merge()
 
         # Then
         self.assertSucceeded(result)
-        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual([pr["state"] for pr in sandbox.prs()], ["MERGED"])
         self.assertEqual(sorted(path.name for path in markers.iterdir()), [])
 
     def test_given_a_ready_branch_when_shipped_then_every_gh_call_names_the_origin_repo(self):
@@ -4380,27 +4114,30 @@ class ImproveShipHardeningTests(ImproveTestCase):
         fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
 
         # When
-        result = self.improve("ship")
+        result = self.ship_to_merge()
 
         # Then
         self.assertSucceeded(result)
         calls = [call["argv"] for call in self.sandbox.gh_calls() if call["argv"][:1] != ["auth"]]
-        self.assertTrue(calls_named(self.sandbox.gh_calls(), "pr merge"), "nothing was merged")
+        self.assertTrue(calls_named(self.sandbox.gh_calls(), "pr view"), "no pull request was read")
         self.assertEqual([argv for argv in calls if repo_flag(argv) != f"{fixtures.OWNER}/{PLUGIN}"], [])
 
     def test_given_a_closed_pr_from_a_fork_on_the_same_head_when_shipped_then_it_is_ignored(self):
         # Given a fork once opened a PR from a branch with the same name.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        self.sandbox.seed_pr(BRANCH, "CLOSED", head_oid="4" * 40, cross_repository=True)
+        sha = fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
+        self.sandbox.seed_pr(f"auto-improve/1-{sha[:12]}", "CLOSED", head_oid="4" * 40, cross_repository=True)
 
         # When
+        result = self.improve("ship")
+        self.assertSucceeded(result)
+        self.assertNotIn("closed without merge", result.stdout + result.stderr)
+        fixtures.merge_on_host(self.sandbox, PLUGIN, "https://github.com/example/pull/2")
         result = self.improve("ship")
 
         # Then the branch ships as ready, not as closed without merge.
         self.assertSucceeded(result)
         self.assertNotIn("closed without merge", result.stdout + result.stderr)
         self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
-        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
         self.assertCleanedUp()
 
     def test_given_an_annotated_tag_on_the_branch_and_push_follow_tags_when_shipped_then_the_tag_stays_local(self):
@@ -4412,11 +4149,11 @@ class ImproveShipHardeningTests(ImproveTestCase):
         fixtures.git(sandbox, repo, "config", "push.followTags", "true")
 
         # When
-        result = self.improve("ship")
+        result = self.ship_to_merge()
 
         # Then
         self.assertSucceeded(result)
-        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual([pr["state"] for pr in sandbox.prs()], ["MERGED"])
         self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, "refs/tags/loop-tag"))
 
 
@@ -4562,7 +4299,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
         self.assertEqual(Path(defines["REAL_HOME"]), self.sandbox.home)
         self.assertShipLayout(runs[0], Path(defines["WORKTREE"]), Path(defines["PRIVATE_TMP"]),
                               Path(defines["PRIVATE_HOME"]))
-        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
 
     def bwrap_options(self, argv):
         """Split a bwrap argv into (option, values...) tuples, in order, up to the wrapped command."""
@@ -4747,7 +4484,7 @@ class ImproveShipSandboxTests(ImproveTestCase):
 
                 # Then
                 self.assertSucceeded(result)
-                self.assertIn("merged", result.stdout)
+                self.assertIn("draft pull request opened", result.stdout)
 
     @staticmethod
     def write_set_arguments(argv):
@@ -4868,19 +4605,6 @@ class ImproveShipSandboxTests(ImproveTestCase):
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn(tool, result.stdout + result.stderr)
                 self.assertNotShipped(sandbox)
-
-    def test_given_a_published_branch_without_a_pr_when_shipped_then_its_test_rerun_is_sandboxed(self):
-        # Given (A35) a pushed and recorded branch with no PR yet.
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, manifests_and_guide("1.2.4"))
-        fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-
-        # When
-        result = self.ship_on("darwin")
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertTrue(self.sandboxed_test_runs("sandbox-exec"), "the A35 test rerun did not go through sandbox-exec")
-        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
 
     @real_macos_sandbox
     def test_given_a_branch_test_that_reaches_outside_when_shipped_in_the_real_sandbox_then_it_fails_harmlessly(self):
@@ -5257,7 +4981,7 @@ class ImproveShipRealSandboxTests(ImproveTestCase):
 
         # Then
         self.assertSucceeded(result)
-        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
 
     @real_bwrap
     def test_given_linux_and_a_home_without_aws_when_shipped_in_real_bwrap_then_the_branch_merges(self):
@@ -5270,7 +4994,7 @@ class ImproveShipRealSandboxTests(ImproveTestCase):
 
         # Then
         self.assertSucceeded(result)
-        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
 
 
 class ShipSandboxProfileTests(unittest.TestCase):
@@ -5391,16 +5115,16 @@ class ImproveCiConfigurationTests(CiConfigurationTestCase):
                 self.assertSucceeded(result)
                 self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr create")), 1)
 
-    def test_given_a_file_named_after_github_outside_the_directory_when_shipped_then_it_merges(self):
+    def test_given_a_file_named_after_github_outside_the_directory_when_shipped_then_it_goes_out_and_merges(self):
         # Given a path that only looks like CI configuration.
         sandbox, _, _ = self.ci_world({"docs/github.md": "Notes about GitHub.\n"}, {"docs/github.md": "Notes.\n"})
 
         # When
-        result = self.improve("ship", sandbox=sandbox)
+        result = self.ship_to_merge(sandbox)
 
         # Then
         self.assertSucceeded(result)
-        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual([pr["state"] for pr in sandbox.prs()], ["MERGED"])
 
 
 class CiInEachCommitTests(CiConfigurationTestCase):
@@ -5660,7 +5384,6 @@ Exit codes:
 State: {state}
 Guide: {guide}
 """
-SHIP_HELP_MANUAL_MERGES = re.compile(r"(?ms)^Changes you merge yourself:\n.*?\n\n")
 # The parts of `improve ship --help` that Release 4.2 leaves as they were, word for word. It changes the others: the
 # steps (H3, H6 and H8), what is checked before the first one (H9), and the exit codes that name gh or a merge (H3 and
 # H11).
@@ -5772,7 +5495,7 @@ class ImproveHelpTests(ImproveTestCase):
 
     def test_given_the_ship_help_when_read_then_it_says_which_steps_are_for_plugins_and_marketplaces(self):
         # When
-        text = self.help_text("ship", "--help").partition("Changes you merge yourself:")[0]
+        text = self.help_text("ship", "--help")
         units = [" ".join(unit.split()) for unit in text_units(text)]
 
         # Then
@@ -5814,16 +5537,6 @@ class ImproveHelpTests(ImproveTestCase):
                 with self.subTest(arguments=arguments, part=part):
                     # Then a part with line breaks keeps them; a sentence may wrap elsewhere.
                     self.assertIn(part, text if "\n" in part else joined)
-
-    def test_given_the_ship_help_when_read_then_it_says_only_allowed_kinds_merge_and_points_to_the_guide(self):
-        # When
-        section = " ".join(SHIP_HELP_MANUAL_MERGES.search(self.help_text("ship", "--help")).group().split())
-
-        # Then
-        self.assertRegex(section, r"(?i)\bonly\b[^.]*\bmerges? by (itself|themselves)\b"
-                                  r"|\bmerges? only\b|\bmerges? by (itself|themselves) only\b")
-        self.assertRegex(section, r"(?i)\bguide\b|improvement-loop\.md")
-        self.assertRegex(section, r"(?i)\bopens (the|its|a) pull request\b")
 
     def test_given_the_help_when_read_then_it_names_the_form_for_one_suggestion(self):
         # When
@@ -5914,12 +5627,8 @@ class ImproveShipGateTests(ImproveTestCase):
         self.assertIn("privacy", (result.stdout + result.stderr).lower())
         self.assertIsNone(fixtures.origin_ref(sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
         self.assertEqual(fixtures.quarantine_sha(sandbox, PLUGIN, BRANCH), blocked_sha)
-        merged = [call["argv"] for call in calls_named(sandbox.gh_calls(), "pr merge")]
-        self.assertEqual(len(merged), 1)
-        clean_url = next(pr["url"] for pr in sandbox.prs() if pr["head"] == clean_branch)
-        self.assertIn(clean_url, merged[0])
-        mutating = calls_named(sandbox.gh_calls(), "pr create") + calls_named(sandbox.gh_calls(), "pr merge")
-        self.assertNotIn(BRANCH, [item for call in mutating for item in call["argv"]])
+        (pull_request,) = sandbox.prs()
+        self.assertIsNotNone(fixtures.origin_ref(sandbox, "clean-plugin", f"refs/heads/{pull_request['head']}"))
 
     def test_given_each_kind_of_private_text_when_shipped_then_the_branch_is_blocked(self):
         for label, term in private_terms().items():
@@ -5990,7 +5699,7 @@ class ImproveShipGateTests(ImproveTestCase):
 
         # Then
         self.assertSucceeded(result)
-        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
 
     def test_given_a_vaultdev_directory_name_when_shipped_then_only_whole_word_uses_block(self):
         cases = {
@@ -6012,7 +5721,7 @@ class ImproveShipGateTests(ImproveTestCase):
 
                 # Then
                 self.assertEqual(result.returncode, 0 if ships else 1, result.stdout + result.stderr)
-                self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1 if ships else 0)
+                self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr create")), 1 if ships else 0)
 
     def test_given_a_manifest_problem_when_shipped_then_the_branch_is_skipped(self):
         cases = {
@@ -6077,141 +5786,6 @@ class ImproveShipGateTests(ImproveTestCase):
 
         # Then
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr merge"), [])
-
-
-class ImproveShipManualMergeTests(ImproveTestCase):
-    def manual_merge_cases(self):
-        guard = {"hooks/shell_guard.py": "ALLOWED = []\n", "tests/test_old.py": fixtures.PASSING_TEST}
-        guide = "# Widget\n\nFirst line.\nSecond line.\nAlways deny unsafe writes.\n"
-        shouting = guide.replace("deny", "DENY")
-        trimmed = "# Widget\n\nFirst line.\nSecond line.\n"
-        hooks_pointer = {**manifests_with("1.2.3", hooks="./config/h.json"), "config/h.json": '{"hooks": {}}\n'}
-        return {
-            "protected hook": (guard, {"hooks/shell_guard.py": "ALLOWED = ['rm']\n"}),
-            "protected hook in a subdirectory": ({}, {"plugins/extra/hooks/read_gate.py": "RULES = []\n"}),
-            "loop file": ({}, {"loop/helper.py": "VALUE = 1\n"}),
-            "loop hook registration": ({}, {"hooks/hooks.json": "{}\n"}),
-            "deleted test": (guard, {"tests/test_old.py": None}),
-            "removed deny line": ({fixtures.GUIDE_PATH: guide}, {fixtures.GUIDE_PATH: trimmed}),
-            "removed upper-case deny line": ({fixtures.GUIDE_PATH: shouting}, {fixtures.GUIDE_PATH: trimmed}),
-            "protected hook renamed away": (
-                guard, {"hooks/shell_guard.py": None, "hooks/old_guard.py": "ALLOWED = []\n"}
-            ),
-            "loop file renamed away": (
-                {"loop/worker.py": LOOP_WORKER_STAND_IN},
-                {"loop/worker.py": None, "scripts/worker.py": LOOP_WORKER_STAND_IN},
-            ),
-            "new file under hooks": ({}, {"hooks/extra.json": "{}\n"}),
-            "changed .mcp.json": ({".mcp.json": "{}\n"}, {".mcp.json": '{"servers": {}}\n'}),
-            "manifest adds mcpServers": ({}, manifests_with(mcpServers={"tool": {"command": "tool"}})),
-            "new .lsp.json": ({}, {"plugins/extra/.lsp.json": "{}\n"}),
-            "file the base manifest names under hooks": (
-                hooks_pointer,
-                {**manifests_with("1.2.4", hooks="./config/h.json"), "config/h.json": '{"hooks": {"Stop": []}}\n'},
-            ),
-            "deny entry removed from a json array": (
-                {"config/settings.json": deny_settings(["Bash(rm:*)", "Bash(curl:*)"])},
-                {"config/settings.json": deny_settings(["Bash(rm:*)"])},
-            ),
-            "deny entry lost in a rename": (
-                {"config/settings.json": deny_settings(["Bash(rm:*)", "Bash(curl:*)"], filler=True)},
-                {"config/settings.json": None,
-                 "config/renamed.json": deny_settings(["Bash(rm:*)"], filler=True)},
-            ),
-        }
-
-    def test_given_a_manual_merge_rule_applies_when_shipped_then_the_pr_is_opened_but_not_merged(self):
-        for label, (base_files, branch_files) in self.manual_merge_cases().items():
-            with self.subTest(rule=label):
-                # Given
-                sandbox = self.new_sandbox()
-                repo, _ = self.build_world(sandbox, extra_files=base_files)
-                marketplace_main = fixtures.origin_ref(sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main")
-                files = {**fixtures.manifests(PLUGIN, "1.2.4"), **branch_files}
-                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
-
-                # When
-                result = self.improve("ship", sandbox=sandbox)
-
-                # Then
-                self.assertSucceeded(result)
-                self.assertIn("manual merge", (result.stdout + result.stderr).lower())
-                self.assertRegex(result.stdout + result.stderr, r"awaiting manual merge[^\n]*; reason: \S")
-                create = calls_named(sandbox.gh_calls(), "pr create")
-                self.assertEqual(len(create), 1)
-                self.assertTrue(create[0]["head_on_origin"])
-                self.assertEqual(calls_named(sandbox.gh_calls(), "pr merge"), [])
-                self.assertEqual(fixtures.origin_ref(sandbox, fixtures.MARKETPLACE_NAME, "refs/heads/main"),
-                                 marketplace_main)
-                self.assertIsNotNone(fixtures.quarantine_sha(sandbox, PLUGIN, BRANCH))
-
-    def test_given_changes_no_manual_merge_rule_covers_when_shipped_then_the_branch_merges(self):
-        guide = "# Widget\n\nFirst line.\nSecond line.\nAlways deny unsafe writes.\n"
-        cases = {
-            "added deny line": ({}, {fixtures.GUIDE_PATH: guide}),
-            "loop directory below the root": ({"docs/loop/notes.md": "Notes\n"}, {"docs/loop/notes.md": "More\n"}),
-        }
-        for label, (base_files, branch_files) in cases.items():
-            with self.subTest(case=label):
-                # Given
-                sandbox = self.new_sandbox()
-                repo, _ = self.build_world(sandbox, extra_files=base_files)
-                files = {**fixtures.manifests(PLUGIN, "1.2.4"), **branch_files}
-                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
-
-                # When
-                result = self.improve("ship", sandbox=sandbox)
-
-                # Then
-                self.assertSucceeded(result)
-                self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
-
-    def test_given_changes_only_the_allowed_kinds_leave_out_when_shipped_then_the_pr_is_opened_but_not_merged(self):
-        """0.3.0 merged these by itself: no older rule names them, and none is of an allowed kind (O8, O10)."""
-        cases = {
-            "manifest description only": (
-                {}, manifests_with(description="Clearer description"),
-                "changes description in .claude-plugin/plugin.json, which doesn't merge by itself"),
-            "deny entry added to a json array": (
-                {"config/settings.json": deny_settings(["Bash(rm:*)"])},
-                {"config/settings.json": deny_settings(["Bash(rm:*)", "Bash(curl:*)"])},
-                "changes config/settings.json, which doesn't merge by itself"),
-            "renamed test file": (
-                {"tests/test_old.py": fixtures.PASSING_TEST},
-                {"tests/test_old.py": None, "tests/test_renamed.py": fixtures.PASSING_TEST},
-                "deletes tests/test_old.py, which doesn't merge by itself"),
-        }
-        for label, (base_files, branch_files, detail) in cases.items():
-            with self.subTest(case=label):
-                # Given
-                sandbox = self.new_sandbox()
-                self.build_world(sandbox, extra_files=base_files)
-                files = {**fixtures.manifests(PLUGIN, "1.2.4"), **branch_files}
-                fixtures.create_branch(sandbox, clone_of(sandbox), BRANCH, files)
-
-                # When
-                result = self.improve("ship", sandbox=sandbox)
-
-                # Then
-                self.assertSucceeded(result)
-                self.assertRegex(result.stdout, r"awaiting manual merge: \S+; reason: " + re.escape(detail))
-                self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr create")), 1)
-                self.assertEqual(calls_named(sandbox.gh_calls(), "pr merge"), [])
-
-    def test_given_diff_noprefix_in_the_user_repo_when_a_manifest_hooks_line_changes_then_it_awaits_manual_merge(self):
-        # Given the user's repo config drops a/ and b/ from diff output.
-        fixtures.git(self.sandbox, self.repo, "config", "diff.noprefix", "true")
-        files = {**manifests_with("1.2.4", hooks="./config/h.json"), "config/h.json": '{"hooks": {}}\n'}
-        fixtures.create_branch(self.sandbox, self.clone, BRANCH, files)
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertIn("manual merge", (result.stdout + result.stderr).lower())
-        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
         self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr merge"), [])
 
 
@@ -6287,9 +5861,9 @@ class ImproveTrustBoundaryTests(ImproveTestCase):
         started = self.run_command(HOOK_START, stdin=start, env=self.hook_env(**logging))
         self.assertSucceeded(started)
         self.assertEqual(sorted(path.name for path in markers.iterdir()), [], "after hook_start")
-        shipped = self.improve("ship", **logging)
+        shipped = self.ship_to_merge(**logging)
         self.assertSucceeded(shipped)
-        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual([pr["state"] for pr in sandbox.prs()], ["MERGED"])
         self.assertEqual(sorted(path.name for path in markers.iterdir()), [], "after ship")
 
         # And no git call ran in, or pointed -C at, the run directory.
@@ -6427,7 +6001,7 @@ class PromptContentTests(unittest.TestCase):
                     if NEGATION.search(paragraph)]
         self.assertTrue(omitting, "no paragraph tells the agent to leave out at and run_started")
 
-    def test_given_the_prompt_when_read_then_tests_are_advisory_and_ship_is_the_merge_gate(self):
+    def test_given_the_prompt_when_read_then_tests_are_advisory_and_ship_is_the_gate_before_the_push(self):
         # A66
         self.assertTrue(self.paragraphs_with("tests:", "passed", "failed", "not run"),
                         "no paragraph records tests: passed | failed | not run in the note")
@@ -6440,8 +6014,8 @@ class PromptContentTests(unittest.TestCase):
                            for word in (r"commit", r"review", r"\bpass", r"unchanged"))]
         self.assertTrue(requires, "no paragraph requires the reviewer's pass and the unchanged reviewed diff")
         gate = [paragraph for paragraph in self.paragraphs
-                if all(re.search(word, paragraph, re.IGNORECASE) for word in (r"\bship\b", r"sandbox", r"merge gate"))]
-        self.assertTrue(gate, "no paragraph names ship's sandboxed run as the merge gate")
+                if all(re.search(word, paragraph, re.IGNORECASE) for word in (r"\bship\b", r"sandbox", r"gate before the push"))]
+        self.assertTrue(gate, "no paragraph names ship's sandboxed run as the gate before the push")
 
     def test_given_the_prompt_when_read_then_the_reviewed_diff_includes_new_files(self):
         # A70
@@ -6865,9 +6439,6 @@ class GuideItemTests(unittest.TestCase):
 
     def test_given_the_guide_when_read_then_it_says_comments_in_the_config_are_not_kept(self):
         self.assertExplained(r"config\.toml", r"(?i)\bcomments?\b", r"(?i)\b(not|n't|lost|lose|drop|remov)")
-
-    def test_given_the_guide_when_read_then_it_says_how_a_fix_outside_the_allowed_kinds_lists(self):
-        self.assertIn("waiting: changes files you merge yourself", " ".join(self.guide.split()))
 
     def test_given_the_guide_when_read_then_it_writes_out_no_command_that_runs_on_load(self):
         # Written out, either form would make every later edit of the guide wait (O12).

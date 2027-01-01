@@ -70,9 +70,10 @@ Commands:
                                 the review's brief.
   improve fix <id>              Prepare a fix for an item: a model run that follows its
                                 brief. Nothing changes until you ship it.
-  improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
-                                and merge its pull request, and update the marketplace, if
-                                you configured one. For the steps, run `improve ship --help`.
+  improve ship                  Ship every prepared fix: test it in a sandbox, push it and
+                                open a draft pull request; after you merge one, update the
+                                marketplace, if you configured one. For the steps, run
+                                `improve ship --help`.
   improve dismiss <id> [<reason>]
                                 Take an item off the list and keep that decision: a repeat
                                 within the window is only counted. Its prepared change is
@@ -139,50 +140,36 @@ Usage:
   improve ship
   improve ship -h | --help
 
-Run it in your own terminal. It pushes branches, and on GitHub merges pull
-requests, so it refuses to run inside an agent session.
+Run it in your own terminal. It pushes branches and opens pull requests, so it
+refuses to run inside an agent session. It merges nothing, and runs no repo
+hooks.
 
-For each ready branch, in this order:
-  1. Scan the branch for private text and for changes to the files that
-     configure CI or git: each host's CI folders and files, such as .github/,
-     .gitlab-ci.yml and Jenkinsfile, .lfsconfig and .gitattributes. A branch
-     that fails is blocked, and nothing is checked out or pushed.
-  2. Rebase it onto the default branch that origin/HEAD names. In a plugin
-     repo, raise the version if needed and check the plugin manifests. A fix
-     the default branch already has stops here, and you drop it with improve
-     dismiss.
+For each ready fix, in this order:
+  1. Scan it for private text and for changes to the files that configure CI or
+     git: each host's CI folders and files, such as .github/, .gitlab-ci.yml
+     and Jenkinsfile, .lfsconfig and .gitattributes. A fix that fails is
+     blocked, and nothing is checked out or pushed.
+  2. Squash it to one commit with a fixed message and rebase that onto the
+     default branch that origin/HEAD names. In a plugin repo, raise the version
+     if needed and check the plugin manifests. A fix the default branch already
+     has stops here, and you drop it with improve dismiss.
   3. Run the repo's tests in an OS sandbox, if it has a tests/ folder.
-  4. Push the branch to origin.
+  4. Push the commit to auto-improve/<id>-<commit> on origin.
   Without a gh login, or when origin is not on github.com, ship ends at the
-  push. The item is done once the branch is pushed, and you open or merge the
-  request on the host. Ship prints the link the host gives for it.
+  push: the item is done, and you open or merge the request on the host.
   With a gh login and an origin on github.com, it goes on:
-  5. Open a pull request, based on the default branch.
-  6. Merge the pull request with a squash merge.
-  7. If you configured a marketplace, point its entry at the merge commit and
-     push it. Delete the branch on origin.
+  5. Open a draft pull request, which you read and merge on GitHub.
 
-If you configured a marketplace, ship checks, before it settles or ships a
-branch on the GitHub path, that its checkout is on main with nothing
-uncommitted or unpushed. It first settles branches an earlier ship published,
-each on the path it was pushed on.
-
-Changes you merge yourself:
-  On GitHub with gh signed in, ship opens the pull request. Only a fix of
-  the allowed kinds merges by itself: edited text under a few folders, a
-  version bump and new tests. For any other fix, ship prints the pull
-  request's URL and leaves the merge to you. A fix of the allowed kinds
-  still waits when it edits the loop's setup skill or a text file that the
-  plugin manifest registers for hooks, MCP or LSP or as an agent, edits a
-  file that has a letter-case twin, or removes a deny line. The guide's
-  "Changes you merge yourself" section has the table of allowed kinds.
-  After you merge a fix, run `improve ship` again to update the marketplace,
-  if you configured one, and clean up. Without gh or off GitHub, ship merges
-  nothing: it pushes the branch and you merge it.
+Before that, ship reads each pull request it has open. Run `improve ship` again
+after you merge or close one: after a merge it points your marketplace at it, if
+you configured one, and deletes the branch on origin; after a close the item is
+open again. With a marketplace configured, ship first checks, when there is a
+pull request to read, that its checkout is on main with nothing uncommitted or
+unpushed.
 
 Exit codes:
-  0  Each branch was pushed, merged or left for you to merge, or none was ready.
-  1  A branch failed or was blocked, a default branch can't be told, or the
+  0  No line says failed and every default branch could be told.
+  1  A fix failed or was blocked, a default branch can't be told, or the
      marketplace can't take a bump.
   2  Not run in your own terminal, git is missing, the test sandbox doesn't
      work, or the arguments are wrong.

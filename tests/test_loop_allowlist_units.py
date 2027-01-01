@@ -928,37 +928,30 @@ class LayerTests(AllowlistTestCase):
         self.change({**self.PLUGIN, **base}, {**self.PLUGIN, **head})
         return load("checks").evaluate(self.repo, "auto-improve/sample", "HEAD")
 
-    def test_given_each_layer_when_a_change_is_evaluated_then_the_status_tells_them_apart(self):
+    def test_given_each_layer_when_a_change_is_evaluated_then_only_a_protected_one_says_why(self):
         cases = {
-            **{name: (base, head, "protected-path", reason, own)
+            **{name: (base, head, "ready", reason, own)
                for name, (base, head, reason, own) in self.PROTECTED.items()},
-            **{name: (base, head, "outside-allowlist", reason, False)
-               for name, (base, head, reason) in self.OUTSIDE.items()},
+            **{name: (base, head, "ready", None, False) for name, (base, head, _reason) in self.OUTSIDE.items()},
             **{name: (base, head, "ready", None, False) for name, (base, head) in self.ALLOWED.items()},
-            "both layers": ({}, {"README.md": PLAIN, "loop/worker.py": PLAIN}, "protected-path",
+            "both layers": ({}, {"README.md": PLAIN, "loop/worker.py": PLAIN}, "ready",
                             "changes the improvement loop's own file loop/worker.py", True),
             "loop file behind another protected file": (
-                {}, {"agents/a.md": PLAIN, "loop/worker.py": PLAIN}, "protected-path",
+                {}, {"agents/a.md": PLAIN, "loop/worker.py": PLAIN}, "ready",
                 "changes an agent definition agents/a.md", True),
-            "nothing changed": ({}, {}, "outside-allowlist", waits("changes no file"), False),
+            "nothing changed": ({}, {}, "ready", None, False),
         }
         for name, (base, head, status, detail, github_only) in cases.items():
             with self.subTest(case=name):
                 self.assertEqual(self.evaluate(base, head)._asdict(), {
-                    "sha": "HEAD", "status": status, "detail": detail, "github_only": github_only, "rules": 5})
+                    "sha": "HEAD", "status": status, "detail": detail, "github_only": github_only, "rules": 6})
 
     def test_given_a_change_that_is_blocked_when_evaluated_then_the_check_still_names_its_rules(self):
         cases = {"ci-config": {".github/workflows/ci.yml": PLAIN}, "privacy": {"docs/x.md": b"password: sample\n"}}
         for status, head in cases.items():
             with self.subTest(status=status):
                 check = self.evaluate({}, head)
-                self.assertEqual((check.status, check.github_only, check.rules), (status, None, 5))
-
-    def test_given_a_read_of_the_allowed_kinds_that_fails_when_evaluated_then_the_check_stays_unset(self):
-        path = "docs/x.md"
-        for name, matches in (("listing", is_listing), ("text", reads_blob("HEAD", path))):
-            with self.subTest(read=name), git_raw_answering(matches, 128):
-                self.assertIsNone(self.evaluate({path: PLAIN}, {path: EDITED}))
+                self.assertEqual((check.status, check.github_only, check.rules), (status, None, 6))
 
     def test_given_a_failed_read_when_ship_asks_for_the_reason_then_it_raises(self):
         self.change({"docs/x.md": PLAIN}, {"docs/x.md": EDITED})
@@ -1030,7 +1023,7 @@ class CiPathTests(AllowlistTestCase):
         for path in self.NEAR_MISSES:
             with self.subTest(path=path):
                 check = self.check({}, {path: PLAIN})
-                self.assertEqual((check.status, check.detail), ("outside-allowlist", waits(f"adds {path}")))
+                self.assertEqual((check.status, check.detail), ("ready", None))
 
     def merge_newer_main(self, extra=None):
         """Leave a fix of docs/x.md merged with a newer default branch whose CI changed, and check it. The merge commit
@@ -1141,7 +1134,7 @@ class LargeFileMemoryTests(LimitedTestCase):
 
     def test_given_a_new_file_of_55_mebibytes_of_dots_and_letters_when_checked_then_it_takes_under_a_gibibyte(self):
         self.change({"docs/x.md": PLAIN}, {"docs/x.md": PLAIN, "docs/y.txt": b"a.." * (55 * 2 ** 20 // 3)})
-        self.assertEqual(self.limited("evaluate", str(self.repo), memory=1024), "outside-allowlist")
+        self.assertEqual(self.limited("evaluate", str(self.repo), memory=1024), "ready")
 
 
 class PathBudgetTests(LimitedTestCase):
@@ -1276,8 +1269,7 @@ class PathBudgetTests(LimitedTestCase):
         """R4-A88, K29."""
         name = "a" * 4000
         cases = {"ci-config": (f".github/{name}", f".github/{name}"),
-                 "protected-path": (f"loop/{name}", f"changes protected path loop/{name}"),
-                 "outside-allowlist": (f"{name}.txt", waits(f"adds {name}.txt"))}
+                 "ready": (f"loop/{name}", f"changes protected path loop/{name}")}
         for status, (path, reason) in cases.items():
             with self.subTest(status=status):
                 check = self.evaluate_change_of(path, None, PLAIN)
@@ -1287,9 +1279,9 @@ class PathBudgetTests(LimitedTestCase):
 
 class CheckRulesTests(unittest.TestCase):
     def test_given_a_check_made_under_earlier_rules_when_read_then_it_runs_again(self):
-        """R4-A25 and R4-A88: a stored result counts only under the rules in force, 5 since N3."""
+        """R4-A25 and R4-A88: a stored result counts only under the rules in force, 6 since 0.18.0."""
         state, head = load("state"), "a" * 40
-        for rules, due in ((2, True), (3, True), (4, True), (5, False)):
+        for rules, due in ((2, True), (3, True), (4, True), (5, True), (6, False)):
             with self.subTest(rules=rules):
                 check = {"sha": head, "status": "ready", "detail": None, "github_only": False, "rules": rules}
                 item = {"state": "waiting", "change": {"branch": "auto-improve/x", "head": head, "check": check}}
@@ -1298,24 +1290,12 @@ class CheckRulesTests(unittest.TestCase):
 
     def test_given_a_check_without_rules_when_made_then_it_gets_the_current_ones(self):
         checks, common = load("checks"), load("common")
-        self.assertEqual(common.CHECK_RULES, 5)
+        self.assertEqual(common.CHECK_RULES, 6)
         self.assertEqual(checks.Check("a" * 40, "ready", None, False).rules, common.CHECK_RULES)
         self.assertEqual(checks.Check._fields, ("sha", "status", "detail", "github_only", "rules"))
 
 
 class ShipHelpTests(unittest.TestCase):
-    def test_given_the_ship_help_when_read_then_it_says_only_allowed_kinds_merge_and_points_to_the_guide(self):
-        # Given
-        text = load("cli").SHIP_HELP
-        section = text.partition("Changes you merge yourself:")[2].partition("Exit codes:")[0]
-        words = " ".join(section.split()).lower()
-
-        # Then
-        self.assertRegex(words, r"\bonly\b")
-        self.assertRegex(words, r"\bkinds?\b")
-        self.assertIn("guide", words)
-        self.assertNotIn("100644", words, "the guide's table is repeated")
-
     def sentences(self):
         """The help's sentences and list entries, in lowercase and each on one line."""
         text = " ".join(load("cli").SHIP_HELP.split()).lower()

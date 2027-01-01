@@ -104,7 +104,7 @@ def repo_tables(document: dict) -> dict:
 
 def repo_name(path: str | Path) -> str:
     """Return a configured repo's name: the last part of the path as it is configured, never the name of what a link
-    there leads to. Its refs, its `published.json` entries, its clone and its default key are found by this name."""
+    there leads to. Its refs, its clone and its default key are found by this name."""
     return Path(path).name
 
 

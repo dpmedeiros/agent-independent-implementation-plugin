@@ -31,13 +31,9 @@ OTHER_HOST_URL = f"{OTHER_HOST}/{fixtures.OWNER}/{PLUGIN}.git"
 UNPARSEABLE_URL = "https://[x/y"
 PUSHED = "pushed to origin; merge it there"
 PUSHED_TO_GITHUB = "pushed to origin; no gh login, so open the pull request there"
-NOT_SIGNED_IN = "failed: gh isn't signed in; run gh auth login, then improve ship"
-MAY_BE_ON_ORIGIN = "skipped: its branch may be on origin"
-KEPT = "kept: commits after the pushed one"
 NO_CHANGE_LEFT = "failed: no change is left on top of "
 # N2 of Release 5: how each line about a fix ends.
 RAN_ONE = "; ship ran 1 test"
-COUNT_UNKNOWN = "; test count not known"
 LINK_SITE = "https://git.example.invalid/acme/widget-plugin"
 LINK_LIMIT = 1000
 # What may stand between ship's words and the link, which the design leaves open.
@@ -86,7 +82,23 @@ class AnyRemoteTestCase(KeepsWorkTestCase):
         for url in urls:
             fixtures.git(self.sandbox, self.repo, "remote", "set-url", "--add", "--push", "origin", url)
 
+    def ship_name(self):
+        """The name ship gives item 1's branch on the origin: from its ref, or once that is gone from the origin."""
+        sha = fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH)
+        if sha:
+            return f"auto-improve/1-{sha[:12]}"
+        names = fixtures.git(self.sandbox, fixtures.bare_path(self.sandbox, PLUGIN), "for-each-ref",
+                             "--format=%(refname:short)", "refs/heads/auto-improve/1-*").split()
+        return names[0] if names else "auto-improve/1-nothing"
+
+    def named(self, text):
+        """A text that stands BRANCH for the branch on the origin, with ship's name in its place."""
+        name = self.ship_name()
+        return text.replace(BRANCH, name).replace(BRANCH.replace("/", "%2F"), name.replace("/", "%2F"))
+
     def on_origin(self, branch=BRANCH, name=PLUGIN):
+        if branch == BRANCH:
+            branch = self.ship_name()
         return fixtures.origin_ref(self.sandbox, name, f"refs/heads/{branch}")
 
     # The fix
@@ -102,29 +114,6 @@ class AnyRemoteTestCase(KeepsWorkTestCase):
         fixtures.import_if_agent_clone(self.sandbox, self.clone, BRANCH)
         return amended
 
-    def commit_on_fix(self, fix):
-        """Make the commit that ship would push for a fix: another commit on top of it, which no ref names."""
-        return fixtures.git(self.sandbox, self.repo, "commit-tree", f"{fix}^{{tree}}", "-p", fix, "-m", "Bump")
-
-    def record_push(self, fix, pushed, pending=True):
-        """Write the published.json entry that a ship on the push path leaves when it stops (H3)."""
-        entry = {"repo": str(self.repo), "branch": BRANCH, "pushed_sha": pushed, "imported_sha": fix,
-                 "push_only": True, **({"pending": True} if pending else {})}
-        fixtures.published_file(self.sandbox).write_text(json.dumps({f"{PLUGIN}/{BRANCH}": entry}), encoding="utf-8")
-
-    def interrupted_push(self, pending=True, arrived=False):
-        """A fix whose ship stopped with this entry, once a listing had numbered it. Return the fix and the commit."""
-        fix = self.prepared_branch()
-        self.assertEqual(set(self.listed()), {1})
-        pushed = self.commit_on_fix(fix)
-        if arrived:
-            fixtures.git(self.sandbox, self.repo, "push", "-q", "origin", f"{pushed}:refs/heads/{BRANCH}")
-        self.record_push(fix, pushed, pending)
-        return fix, pushed
-
-    def entry(self):
-        return fixtures.read_published(self.sandbox).get(f"{PLUGIN}/{BRANCH}")
-
     # What ship did
 
     def ship_logged(self, **env):
@@ -137,6 +126,8 @@ class AnyRemoteTestCase(KeepsWorkTestCase):
     def assertReported(self, result, line, link=None, branch=BRANCH, count=RAN_ONE):
         """Ship printed this line for the branch, with the link when there is one, and nothing else."""
         self.assertEqual(result.stderr, "")
+        line = line.replace("pushed to origin;", f"pushed to origin as {self.ship_name()};")
+        link = None if link is None else self.named(link)
         start = f"{PLUGIN} {branch}: {line}"
         if link is None:
             self.assertEqual(result.stdout, f"{start}{count}\n")
@@ -170,12 +161,6 @@ class AnyRemoteTestCase(KeepsWorkTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(message, result.stdout)
         self.assertNotIn("Traceback", result.stdout + result.stderr)
-
-    def assertSkipped(self, result, count=RAN_ONE):
-        self.assertSucceeded(result)
-        self.assertReported(result, MAY_BE_ON_ORIGIN, count=count)
-        self.assertEqual(fixtures.read_published(self.sandbox), {})
-
 
 class PushPathTests(AnyRemoteTestCase):
     """R4-A18, R4-A19, R4-A31 and R4-A32: where ship has no pull request to open, it pushes the branch and is done."""
@@ -237,22 +222,6 @@ class PushPathTests(AnyRemoteTestCase):
         # When / Then
         self.assertPushed(self.improve("ship"))
 
-    def test_given_the_push_path_when_the_branch_arrives_then_a_pending_push_only_entry_is_there_already(self):
-        # Given an origin that copies published.json when the branch arrives.
-        fix = self.prepared_branch()
-        copy = self.sandbox.root / "published-at-push.json"
-        published = shlex.quote(str(fixtures.published_file(self.sandbox)))
-        self.origin_hook("pre-receive", f"#!/bin/sh\ncat {published} > {shlex.quote(str(copy))}\n")
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertPushed(result)
-        entry = json.loads(copy.read_text(encoding="utf-8"))[f"{PLUGIN}/{BRANCH}"]
-        self.assertItem(entry, pending=True, push_only=True, branch=BRANCH, pushed_sha=self.on_origin(),
-                        imported_sha=fix)
-
     def test_given_one_repo_on_github_and_one_elsewhere_when_shipped_then_each_takes_its_own_path(self):
         # Given
         self.install_gh()
@@ -265,27 +234,14 @@ class PushPathTests(AnyRemoteTestCase):
 
         # Then
         self.assertSucceeded(result)
-        self.assertIn(f"{PLUGIN} {BRANCH}: {PUSHED}{RAN_ONE}\n", result.stdout)
-        self.assertEqual([(pr["head"], pr["state"]) for pr in self.sandbox.prs()], [(on_github, "MERGED")])
+        where = PUSHED.replace("pushed to origin;", f"pushed to origin as {self.ship_name()};")
+        self.assertIn(f"{PLUGIN} {BRANCH}: {where}{RAN_ONE}\n", result.stdout)
+        ((head, state),) = [(pr["head"], pr["state"]) for pr in self.sandbox.prs()]
+        self.assertEqual(state, "OPEN")
         self.assertIsNotNone(self.on_origin())
-        self.assertIsNone(self.on_origin(on_github, OTHER_PLUGIN))
+        self.assertIsNotNone(self.on_origin(head, OTHER_PLUGIN))
         self.assertEqual({(item["repo"], item["state"], item["reason"]) for item in self.items().values()},
-                         {(PLUGIN, "done", "pushed"), (OTHER_PLUGIN, "done", "shipped")})
-
-    def test_given_a_dismissal_during_the_push_when_only_pushing_then_ship_says_it_was_pushed(self):
-        # Given
-        self.prepared_branch()
-        self.assertEqual(set(self.listed()), {1})
-        self.run_after_push(self.improve_command("dismiss", "1"))
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertReported(result, PUSHED)
-        self.assertIsNotNone(self.on_origin())
-        self.assertCleanedUp()
+                         {(PLUGIN, "done", "pushed"), (OTHER_PLUGIN, "waiting", "pull-request-open")})
 
     def test_given_a_dismissal_while_its_tests_run_when_only_pushing_then_nothing_is_pushed(self):
         # Given
@@ -302,37 +258,6 @@ class PushPathTests(AnyRemoteTestCase):
         self.assertEqual(self.item(1)["state"], "dismissed")
         self.assertIsNone(self.on_origin())
         self.assertEqual(fixtures.read_published(self.sandbox), {})
-
-    def test_given_a_dismissal_during_a_second_push_when_shipped_then_ship_says_the_branch_may_be_on_origin(self):
-        """R4-A90, H4: an earlier push may have arrived, so ship can't say that nothing was published."""
-        for arrived in (False, True):
-            with self.subTest(first_push_arrived=arrived):
-                # Given a user who dismisses the item once ship, after its fetch, has turned to the recorded commit.
-                self.setUp()
-                _, pushed = self.interrupted_push(arrived=arrived)
-                fetched, acted = (shlex.quote(str(self.sandbox.root / name)) for name in ("fetched", "dismissed"))
-                dismiss = shlex.join(self.user_command(shlex.join(self.improve_command("dismiss", "1"))))
-                write_executable(self.sandbox.bin / "git", f"""#!/bin/sh
-case " $* " in
-    *" fetch "*) : > {fetched} ;;
-    *{pushed}*)
-        if [ -e {fetched} ] && [ ! -e {acted} ]; then
-            : > {acted}
-            {dismiss} < /dev/null > /dev/null || exit 1
-        fi ;;
-esac
-exec {shlex.quote(REAL_GIT)} "$@"
-""")
-
-                # When
-                result = self.improve("ship")
-
-                # Then
-                self.assertSucceeded(result)
-                self.assertEqual(self.item(1)["state"], "dismissed")
-                self.assertReported(result, "skipped: dismissed while it shipped; its branch may be on origin",
-                                    count=COUNT_UNKNOWN)
-                self.assertEqual(self.on_origin(), pushed if arrived else None)
 
     # github.com without a login
 
@@ -365,8 +290,8 @@ exec {shlex.quote(REAL_GIT)} "$@"
         # Given
         self.use_github()
         second = loop_branch(PLUGIN, 1)
-        self.prepared_branch()
-        self.prepared_branch(second, GUIDE_FIX)
+        names = {BRANCH: f"auto-improve/1-{self.prepared_branch()[:12]}"}
+        names[second] = f"auto-improve/2-{self.prepared_branch(second, GUIDE_FIX)[:12]}"
 
         # When
         result = self.improve("ship", **NO_LOGIN)
@@ -374,59 +299,19 @@ exec {shlex.quote(REAL_GIT)} "$@"
         # Then
         self.assertSucceeded(result)
         self.assertEqual(sorted(result.stdout.splitlines()),
-                         sorted(f"{PLUGIN} {branch}: {PUSHED_TO_GITHUB}{RAN_ONE}" for branch in (BRANCH, second)))
+                         sorted(
+            f"{PLUGIN} {branch}: {PUSHED_TO_GITHUB.replace('origin;', f'origin as {names[branch]};')}{RAN_ONE}"
+            for branch in (BRANCH, second)))
         self.assertEqual([call["argv"] for call in self.sandbox.gh_calls()],
                          [["auth", "token", "--hostname", "github.com"]])
         self.assertTrue(self.sandbox.gh_calls()[0]["stdout_discarded"], "ship could read what gh printed")
-
-    # A ref that moved
-
-    def ship_while_the_ref_moves(self):
-        """Ship while the fix's ref gets another commit, just after the push arrived. Return the result and commit."""
-        fix = self.prepared_branch()
-        later = fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, {"docs/notes.md": "# Notes\n\nLater.\n"})
-        fixtures.set_quarantine_ref(self.sandbox, PLUGIN, BRANCH, fix)
-        self.assertEqual(set(self.listed()), {1})
-        self.run_after_push([REAL_GIT, "-C", str(self.repo), "update-ref", self.ref(BRANCH), later])
-        return self.improve("ship"), later
-
-    def assertKeptAt(self, result, later):
-        """The pushed line and what was kept were reported, and the item waits at the later commit."""
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn(f"{PLUGIN} {BRANCH}: ", result.stdout)
-        for words in (PUSHED, KEPT):
-            self.assertIn(words, result.stdout)
-        self.assertEqual(self.quarantined(), {self.ref(BRANCH): later})
-        self.assertItem(self.entry(), push_only=True, branch=BRANCH)
-        self.assertFalse(self.entry().get("pending"))
-        self.assertState(1, "waiting", "commit-changed")
-        self.assertEqual(self.item(1)["change"]["head"], later)
-
-    def test_given_a_ref_that_moved_during_the_push_when_shipped_then_it_is_kept_until_it_is_deleted(self):
-        # When
-        result, later = self.ship_while_the_ref_moves()
-
-        # Then
-        self.assertKeptAt(result, later)
-        pushed = self.on_origin()
-        self.assertNotEqual(pushed, later)
-
-        # And another ship says the same, and pushes nothing.
-        again, calls = self.ship_logged()
-        self.assertKeptAt(again, later)
-        self.assertEqual([argv for argv in calls if "push" in argv], [])
-
-        # And once the user deleted the ref, the next ship finishes.
-        fixtures.delete_quarantine_ref(self.sandbox, PLUGIN, BRANCH)
-        self.assertPushed(self.improve("ship"))
-        self.assertEqual(self.on_origin(), pushed)
 
     # The host's link
 
     def host_replies(self, text):
         """Make the origin answer an accepted push with this text, which git prints as `remote:` lines."""
         reply = self.sandbox.root / "reply.txt"
-        reply.write_text(text, encoding="utf-8")
+        reply.write_text(self.named(text), encoding="utf-8")
         self.origin_hook("post-receive", f"#!/bin/sh\ncat > /dev/null\ncat {shlex.quote(str(reply))} >&2\n")
 
     def ship_with_reply(self, text):
@@ -489,7 +374,7 @@ sys.exit(result.returncode)
 
     def link_of_length(self, length):
         start = f"{LINK_SITE}/new?source={BRANCH}&pad="
-        return start + "x" * (length - len(start))
+        return start + "x" * (length - len(start) + len(BRANCH) - len("auto-improve/1-") - 12)
 
     def test_given_a_link_of_the_longest_length_when_pushed_then_it_is_printed(self):
         link = self.link_of_length(LINK_LIMIT)
@@ -529,41 +414,28 @@ sys.exit(result.returncode)
         self.assertNotIn("Traceback", result.stderr)
         self.assertFinished()
 
-    def test_given_a_branch_that_was_there_already_when_pushed_again_then_the_plain_line_is_printed(self):
-        # Given a host that would answer a push that changes something.
-        _, pushed = self.interrupted_push(arrived=True)
-        self.host_replies(f"{LINK_SITE}/new/{BRANCH}\n")
-
-        # When / Then
-        self.assertPushed(self.improve("ship"), count=COUNT_UNKNOWN)
-        self.assertEqual(self.on_origin(), pushed)
-
-
 class ShipPathTests(AnyRemoteTestCase):
     """R4-A20 and R4-A21: which path a branch takes, where its push goes, and entries that keep their path."""
 
     def test_given_push_urls_when_shipped_then_each_gets_the_branch(self):
-        for settled in (False, True):
-            for also_origin in (False, True):
-                with self.subTest(second_push=settled, push_urls=1 + also_origin):
-                    # Given
-                    self.setUp()
-                    self.push_to(*([OTHER_HOST_URL] if also_origin else []), self.add_mirror())
-                    if settled:
-                        self.interrupted_push()
-                    else:
-                        self.prepared_branch()
+        for also_origin in (False, True):
+            with self.subTest(push_urls=1 + also_origin):
+                # Given
+                self.setUp()
+                self.push_to(*([OTHER_HOST_URL] if also_origin else []), self.add_mirror())
+                self.prepared_branch()
+                name = self.ship_name()
 
-                    # When
-                    result = self.improve("ship")
+                # When
+                result = self.improve("ship")
 
-                    # Then
-                    self.assertSucceeded(result)
-                    self.assertReported(result, PUSHED, count=COUNT_UNKNOWN if settled else RAN_ONE)
-                    self.assertFinished()
-                    mirrored = self.on_origin(name="widget-mirror")
-                    self.assertIsNotNone(mirrored)
-                    self.assertEqual(self.on_origin(), mirrored if also_origin else None)
+                # Then
+                self.assertSucceeded(result)
+                self.assertReported(result, PUSHED.replace("pushed to origin;", f"pushed to origin as {name};"), count=RAN_ONE)
+                self.assertFinished()
+                mirrored = self.on_origin(name, "widget-mirror")
+                self.assertIsNotNone(mirrored)
+                self.assertEqual(self.on_origin(name), mirrored if also_origin else None)
 
     def test_given_an_origin_that_is_no_url_when_shipped_then_it_fails_without_a_traceback_and_keeps_the_fix(self):
         for signed_in in (False, True):
@@ -584,223 +456,12 @@ class ShipPathTests(AnyRemoteTestCase):
                 self.assertNotShipped(sha=fix)
                 self.assertState(1, "waiting", "ready-to-ship")
 
-    # An entry of the GitHub path
-
-    def fix_with_pull_request(self):
-        """A fix that an earlier ship pushed to github.com, with its pull request open."""
-        self.use_origin(fixtures.ssh_url(PLUGIN))
-        self.prepared_branch()
-        head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-        self.sandbox.seed_pr(BRANCH, "OPEN", head_oid=head)
-        self.assertEqual(set(self.listed()), {1})
-        return head
-
-    def observed(self):
-        return (self.item(1), fixtures.read_published(self.sandbox), self.quarantined(), self.on_origin(),
-                self.origin_main_of(PLUGIN), self.origin_main_of(MARKETPLACE), self.sandbox.prs())
-
-    def test_given_an_open_pull_request_when_shipped_without_a_login_then_nothing_changes_until_there_is_one(self):
-        for gh in ("missing", "without a login"):
-            with self.subTest(gh=gh):
-                # Given
-                self.setUp()
-                self.fix_with_pull_request()
-                if gh != "missing":
-                    self.install_gh()
-                before = self.observed()
-
-                # When
-                result = self.improve("ship", **NO_LOGIN)
-
-                # Then
-                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertReported(result, NOT_SIGNED_IN, count=COUNT_UNKNOWN)
-                self.assertEqual(self.observed(), before)
-                self.assertLessEqual({tuple(call["argv"][:2]) for call in self.sandbox.gh_calls()},
-                                     {("auth", "token")})
-
-                # And after a login, the pull request the user merged is settled.
-                self.install_gh()
-                merged = run([str(self.sandbox.bin / "gh"), "pr", "merge", self.sandbox.prs()[0]["url"], "--squash",
-                              "--repo", f"{fixtures.OWNER}/{PLUGIN}"], env=self.sandbox.env(), cwd=self.repo)
-                self.assertSucceeded(merged)
-                self.assertSucceeded(self.improve("ship"))
-                self.assertState(1, "done", "shipped")
-                self.assertCleanedUp()
-                self.assertEqual(self.pinned_sha(), self.origin_main_of(PLUGIN))
-
-    def test_given_a_github_entry_without_a_login_when_shipped_then_the_marketplace_is_not_checked(self):
-        # Given a marketplace checkout that can't take a pin.
-        self.fix_with_pull_request()
-        (self.marketplace / "scratch.txt").write_text("draft\n", encoding="utf-8")
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertReported(result, NOT_SIGNED_IN, count=COUNT_UNKNOWN)
-
     # An entry of the push path
-
-    def test_given_a_pushed_entry_when_shipped_after_a_login_then_it_is_finished_without_a_pull_request(self):
-        for pending in (False, True):
-            with self.subTest(pending=pending):
-                # Given
-                self.setUp()
-                _, pushed = self.interrupted_push(pending=pending, arrived=True)
-                self.use_github()
-
-                # When
-                result = self.improve("ship")
-
-                # Then: the design doesn't say which of its two lines a login that came later gives.
-                self.assertSucceeded(result)
-                self.assertIn(result.stdout, [f"{PLUGIN} {BRANCH}: {line}{COUNT_UNKNOWN}\n"
-                                              for line in (PUSHED, PUSHED_TO_GITHUB)])
-                self.assertFinished()
-                self.assertOnlyAskedForALogin()
-                self.assertEqual(self.on_origin(), pushed)
-
-    def test_given_a_moved_ref_that_now_takes_the_github_path_when_shipped_then_the_marketplace_is_checked(self):
-        # Given
-        self.interrupted_push()
-        amended = self.amend_fix({fixtures.SKILL_PATH: fixtures.SKILL_FRONTMATTER + "Prefer the short form.\n"})
-        self.use_github()
-        (self.marketplace / "scratch.txt").write_text("draft\n", encoding="utf-8")
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn("cannot ship: ", result.stderr)
-        self.assertEqual(self.quarantined(), {self.ref(BRANCH): amended})
-        self.assertIsNone(self.on_origin())
-        self.assertEqual(self.sandbox.prs(), [])
-
 
 class PushRecoveryTests(AnyRemoteTestCase):
     """R4-A22: a push that was interrupted, unanswered or refused."""
 
     AMENDED = {fixtures.SKILL_PATH: fixtures.SKILL_FRONTMATTER + "Prefer the short form.\n"}
-
-    # Ways a ship stops with its entry pending. Each leaves an origin that takes the next push.
-
-    def killed_before_the_push_arrives(self):
-        hook = self.origin_hook("pre-receive", self.kill_ship_script())
-        self.assertKilled(self.killable_ship())
-        hook.unlink()
-        self.assertIsNone(self.on_origin())
-
-    def killed_after_the_push_arrived(self):
-        hook = self.origin_hook("post-receive", self.kill_ship_script())
-        self.assertKilled(self.killable_ship())
-        hook.unlink()
-        self.assertIsNotNone(self.on_origin())
-
-    def reply_lost(self):
-        """The origin's receiving program dies once it has the branch, before it answers."""
-        hook = self.origin_hook("reference-transaction",
-                                '#!/bin/sh\nif [ "$1" = committed ]; then kill -9 "$PPID"; fi\nexit 0\n')
-        self.assertFailedWith(self.improve("ship"), f"{PLUGIN} {BRANCH}: failed: ")
-        hook.unlink()
-        self.assertIsNotNone(self.on_origin())
-
-    def one_of_two_urls_failed(self):
-        self.push_to(OTHER_HOST_URL, self.add_mirror())
-        flag = self.refuse_pushes("widget-mirror")
-        self.assertFailedWith(self.improve("ship"), f"{PLUGIN} {BRANCH}: failed: ")
-        flag.unlink()
-        self.assertIsNotNone(self.on_origin())
-        self.assertIsNone(self.on_origin(name="widget-mirror"))
-
-    def assertPushedAgain(self, calls, sha):
-        """Ship ran one push, of this commit to the branch, as its first push does and without force."""
-        pushes = [argv for argv in calls if "push" in argv]
-        self.assertEqual(len(pushes), 1, pushes)
-        self.assertIn(f"{sha}:refs/heads/{BRANCH}", pushes[0])
-        self.assertEqual([word for word in pushes[0] if word.startswith(("--force", "+")) or word == "-f"], [])
-        self.assertLessEqual({"--no-follow-tags", "--recurse-submodules=no"}, set(pushes[0]))
-
-    def test_given_a_ship_that_stopped_around_its_push_when_shipped_again_then_the_same_commit_is_pushed_once_more(
-            self):
-        for stop in (self.killed_before_the_push_arrives, self.killed_after_the_push_arrived, self.reply_lost,
-                     self.one_of_two_urls_failed):
-            with self.subTest(stop=stop.__name__):
-                # Given
-                self.setUp()
-                fix = self.prepared_branch()
-                stop()
-                entry = self.entry()
-                self.assertItem(entry, pending=True, push_only=True, imported_sha=fix)
-                sha = entry["pushed_sha"]
-                self.assertIn(self.on_origin(), (None, sha))
-
-                # And a listing in between adds no item and doesn't speak of a pull request.
-                listed = self.listed()
-                self.assertEqual(set(listed), {1})
-                self.assertItem(listed[1], state="waiting", reason="ready-to-ship", head=fix)
-
-                # When
-                result, calls = self.ship_logged()
-
-                # Then
-                self.assertPushed(result)
-                self.assertPushedAgain(calls, sha)
-                self.assertEqual(self.on_origin(), sha)
-                if stop == self.one_of_two_urls_failed:
-                    self.assertEqual(self.on_origin(name="widget-mirror"), sha)
-                self.assertEqual(set(self.items()), {"1"})
-
-    # Ways a ship stops after it cleared the flag. Each returns what a listing then shows.
-
-    def stopped_after_the_flag(self):
-        self.interrupted_push(pending=False, arrived=True)
-        return {1: "ready-to-ship"}
-
-    def kill_at_the_refs_deletion(self, deleted):
-        """Ship until git is asked to delete the fix's ref, and die just before or just after that."""
-        self.prepared_branch()
-        delete = f'{shlex.quote(REAL_GIT)} "$@"' if deleted else ":"
-        write_executable(self.sandbox.bin / "git", f"""#!/bin/sh
-case " $* " in
-    *" update-ref "*) {delete}; read -r pid < {shlex.quote(str(self.ship_pid))}; kill -9 "$pid"; exit 1 ;;
-esac
-exec {shlex.quote(REAL_GIT)} "$@"
-""")
-        self.assertKilled(self.killable_ship())
-        self.sandbox.install_tools(("git",))
-        self.assertEqual(self.quarantined() == {}, deleted)
-        self.assertState(1, "done", "pushed")
-        return {}
-
-    def killed_before_the_ref_is_deleted(self):
-        return self.kill_at_the_refs_deletion(deleted=False)
-
-    def killed_after_the_ref_is_deleted(self):
-        return self.kill_at_the_refs_deletion(deleted=True)
-
-    def test_given_a_ship_that_stopped_after_its_push_was_recorded_when_shipped_again_then_it_only_finishes(self):
-        for stop in (self.stopped_after_the_flag, self.killed_before_the_ref_is_deleted,
-                     self.killed_after_the_ref_is_deleted):
-            with self.subTest(stop=stop.__name__):
-                # Given
-                self.setUp()
-                expected = stop()
-                self.assertItem(self.entry(), push_only=True, pushed_sha=self.on_origin())
-                self.assertFalse(self.entry().get("pending"))
-
-                # And a listing in between adds no item.
-                self.assertEqual({number: item["reason"] for number, item in self.listed().items()}, expected)
-                self.assertEqual(set(self.items()), {"1"})
-
-                # When
-                result, calls = self.ship_logged()
-
-                # Then
-                self.assertPushed(result, count=COUNT_UNKNOWN if stop == self.stopped_after_the_flag else RAN_ONE)
-                self.assertEqual([argv for argv in calls if {"push", "ls-remote"} & set(argv)], [])
 
     def test_given_a_finished_fix_when_its_ref_comes_back_at_the_same_commit_then_no_item_is_made(self):
         # Given
@@ -812,59 +473,10 @@ exec {shlex.quote(REAL_GIT)} "$@"
         self.assertEqual(self.listed(), {})
         self.assertState(1, "done", "pushed")
 
-    def test_given_a_pending_push_and_no_state_when_listed_then_the_new_item_is_ready_to_ship(self):
-        # Given
-        self.interrupted_push()
-        (self.sandbox.state / "state.json").unlink()
-
-        # When
-        item = self.only_listed_item()
-
-        # Then
-        self.assertItem(item, state="waiting", reason="ready-to-ship")
-
-    def test_given_text_that_became_private_when_shipped_again_then_the_recorded_commit_is_not_pushed(self):
-        # Given a push that never arrived, and a private word that the fix holds.
-        self.prepared_branch(files={"docs/notes.md": "# Notes\n\nUses zorblax for storage.\n"})
-        self.killed_before_the_push_arrives()
-        (self.sandbox.home / "vaultdev" / "zorblax").mkdir(parents=True)
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertFailedWith(result, "blocked: privacy (private term in docs/notes.md)")  # K21 of Release 4.3.
-        self.assertIsNone(self.on_origin())
-
-    def test_given_a_default_branch_rewritten_without_a_ci_file_when_shipped_again_then_the_commit_is_not_pushed(self):
-        """H4 checks the recorded commit against H8 again before the second push."""
-        # Given a refused push of a fix on top of a default branch that had a CI file.
-        before = self.origin_main_of(PLUGIN)
-        fixtures.push_upstream_commit(self.sandbox, PLUGIN, {".circleci/config.yml": "x: 1\n"})
-        fixtures.git(self.sandbox, self.repo, "fetch", "-q", "origin")
-        fixtures.git(self.sandbox, self.clone, "fetch", "-q", fixtures.ssh_url(PLUGIN),
-                     "+refs/heads/main:refs/remotes/origin/main")
-        self.prepared_branch()
-        flag = self.refuse_pushes(PLUGIN)
-        self.assertFailedWith(self.improve("ship"), f"{PLUGIN} {BRANCH}: failed: ")
-        self.assertItem(self.entry(), pending=True, push_only=True)
-
-        # And an origin that takes pushes again, whose default branch no longer has that commit.
-        flag.unlink()
-        fixtures.git(self.sandbox, fixtures.bare_path(self.sandbox, PLUGIN), "update-ref", "refs/heads/main", before)
-
-        # When
-        result, calls = self.ship_logged()
-
-        # Then
-        self.assertFailedWith(result, "changes CI or git configuration")
-        self.assertEqual([argv for argv in calls if "push" in argv], [])
-        self.assertIsNone(self.on_origin())
-
     # A push that is refused for good
 
     def refuse_the_fix(self):
-        """Give the origin a rule that refuses the fix, but not an amended one, and ship twice."""
+        """Give the origin a rule that refuses the fix, but not an amended one, and ship twice. Each push fails and keeps the fix."""
         fix = self.prepared_branch()
         self.origin_hook("pre-receive", f"""#!/bin/sh
 while read -r old new ref; do
@@ -873,15 +485,11 @@ while read -r old new ref; do
     esac
 done
 """)
-        recorded = []
         for _ in range(2):
             self.assertFailedWith(self.improve("ship"), "the rule refuses this")
-            self.assertItem(self.entry(), pending=True, push_only=True, imported_sha=fix)
-            recorded.append(self.entry()["pushed_sha"])
             self.assertState(1, "waiting", "ready-to-ship")
-        self.assertEqual(recorded[0], recorded[1])
+            self.assertEqual(self.quarantined(), {self.ref(BRANCH): fix})
         self.assertIsNone(self.on_origin())
-        return recorded[0]
 
     def assertNothingLeftToShip(self):
         later = self.improve("ship")
@@ -889,42 +497,9 @@ done
         self.assertEqual(later.stdout, "no improvements ready\n")
         self.assertIsNone(self.on_origin())
 
-    def test_given_a_push_a_rule_refuses_when_the_item_is_dismissed_then_the_entry_goes(self):
-        # Given
-        self.refuse_the_fix()
-        self.dismiss(1)
-
-        # When / Then
-        self.assertSkipped(self.improve("ship"))
-        self.assertEqual(self.item(1)["state"], "dismissed")
-        self.assertNothingLeftToShip()
-
-    def test_given_a_dismissed_fix_whose_ref_git_will_not_delete_when_shipped_then_it_is_not_pushed(self):
-        # Given an origin that would take the push now.
-        self.interrupted_push()
-        lock = self.lock_ref(BRANCH)
-        self.dismiss(1)
-        self.assertNotEqual(self.quarantined(), {}, "the ref was to stay")
-
-        # When / Then
-        self.assertSkipped(self.improve("ship"), count=COUNT_UNKNOWN)
-        self.assertIsNone(self.on_origin())
-        lock.unlink()
-
-    def test_given_a_push_a_rule_refuses_when_the_ref_is_deleted_then_the_entry_goes_and_the_problem_starts_over(self):
-        # Given
-        self.refuse_the_fix()
-        fixtures.delete_quarantine_ref(self.sandbox, PLUGIN, BRANCH)
-
-        # When / Then
-        self.assertSkipped(self.improve("ship"))
-        self.assertEqual(self.listed(), {})
-        self.assertState(1, "done", "gone")
-        self.assertNothingLeftToShip()
-
     def test_given_a_push_a_rule_refuses_when_the_fix_is_amended_then_the_amended_one_ships(self):
         # Given
-        refused = self.refuse_the_fix()
+        self.refuse_the_fix()
         amended = self.amend_fix(self.AMENDED)
 
         # When
@@ -932,96 +507,10 @@ done
 
         # Then
         self.assertPushed(result)
-        self.assertNotEqual(self.on_origin(), refused)
-        self.assertEqual(fixtures.origin_blob(self.sandbox, PLUGIN, fixtures.SKILL_PATH, BRANCH),
+        self.assertEqual(fixtures.origin_blob(self.sandbox, PLUGIN, fixtures.SKILL_PATH, self.ship_name()),
                          self.AMENDED[fixtures.SKILL_PATH])
         self.assertEqual(self.item(1)["change"]["head"], amended)
         self.assertEqual(set(self.items()), {"1"})
-
-    # Another commit on the origin's branch
-
-    def meet_another_commit(self):
-        """A pending push whose branch holds someone else's commit. Ship fails, also once the fix is amended. Return
-        that commit."""
-        self.interrupted_push()
-        other = fixtures.git(self.sandbox, self.repo, "commit-tree", "refs/remotes/origin/main^{tree}", "-p",
-                             "refs/remotes/origin/main", "-m", "Someone else's")
-        fixtures.git(self.sandbox, self.repo, "push", "-q", "origin", f"{other}:refs/heads/{BRANCH}")
-        for amend in (False, False, True, False):
-            if amend:
-                self.amend_fix(self.AMENDED)
-            self.assertFailedWith(self.improve("ship"), f"{PLUGIN} {BRANCH}: failed: ")
-            self.assertEqual(self.on_origin(), other)
-            self.assertItem(self.entry(), pending=True, push_only=True)
-            self.assertNotEqual(self.quarantined(), {})
-        return other
-
-    def test_given_another_commit_on_the_branch_when_it_is_deleted_there_then_the_amended_fix_ships(self):
-        # Given
-        self.meet_another_commit()
-        fixtures.git(self.sandbox, fixtures.bare_path(self.sandbox, PLUGIN), "update-ref", "-d",
-                     f"refs/heads/{BRANCH}")
-
-        # When / Then
-        self.assertPushed(self.improve("ship"))
-        self.assertEqual(fixtures.origin_blob(self.sandbox, PLUGIN, fixtures.SKILL_PATH, BRANCH),
-                         self.AMENDED[fixtures.SKILL_PATH])
-
-    def test_given_another_commit_on_the_branch_when_the_item_is_dismissed_then_that_commit_stays(self):
-        # Given
-        other = self.meet_another_commit()
-        self.dismiss(1)
-
-        # When / Then
-        self.assertSkipped(self.improve("ship"))
-        self.assertEqual(self.on_origin(), other)
-
-    def test_given_a_recorded_commit_that_only_the_origin_has_when_shipped_then_that_commit_is_pushed(self):
-        """H4 settles an entry after a fetch, which brings the commit."""
-        # Given
-        fix = self.prepared_branch()
-        self.assertEqual(set(self.listed()), {1})
-        bare = fixtures.bare_path(self.sandbox, PLUGIN)
-        fixtures.git(self.sandbox, bare, "fetch", "-q", str(self.repo), f"{self.ref(BRANCH)}:refs/tests/fix")
-        pushed = fixtures.git(self.sandbox, bare, "commit-tree", f"{fix}^{{tree}}", "-p", fix, "-m", "Bump")
-        fixtures.git(self.sandbox, bare, "update-ref", f"refs/heads/{BRANCH}", pushed)
-        self.record_push(fix, pushed)
-        with self.assertRaises(RuntimeError, msg="the checkout has the commit"):
-            fixtures.git(self.sandbox, self.repo, "cat-file", "-e", pushed)
-
-        # When
-        result, calls = self.ship_logged()
-
-        # Then
-        self.assertPushed(result, count=COUNT_UNKNOWN)
-        self.assertPushedAgain(calls, pushed)
-        self.assertEqual(self.on_origin(), pushed)
-
-    # A recorded commit that is gone
-
-    def test_given_a_recorded_commit_that_is_gone_when_shipped_then_the_refs_tip_ships_on_todays_path(self):
-        for signed_in_to_github in (False, True):
-            with self.subTest(signed_in_to_github=signed_in_to_github):
-                # Given
-                self.setUp()
-                fix = self.prepared_branch()
-                self.assertEqual(set(self.listed()), {1})
-                self.record_push(fix, "3" * 40)
-                if signed_in_to_github:
-                    self.use_github()
-
-                # When
-                result = self.improve("ship")
-
-                # Then
-                if signed_in_to_github:
-                    self.assertShipped(result)
-                    self.assertState(1, "done", "shipped")
-                else:
-                    self.assertPushed(result)
-                    self.assertIn("Prefer the shorter form.", fixtures.origin_file(
-                        self.sandbox, PLUGIN, fixtures.SKILL_PATH, BRANCH))
-
 
 class RefusedPushTextTests(AnyRemoteTestCase):
     """H10: how much of a failed command's text ship prints, and what of a URL in it."""
@@ -1171,6 +660,8 @@ class AlreadyOnDefaultTests(AnyRemoteTestCase):
 
         # When / Then
         self.assertSucceeded(self.improve("ship"))
+        self.assertTrue(self.merge_open())
+        self.assertSucceeded(self.improve("ship"))
         self.assertStates("MERGED")
         self.assertState(1, "done", "shipped")
 
@@ -1180,7 +671,7 @@ class AlreadyOnDefaultTests(AnyRemoteTestCase):
 
         # When / Then
         self.assertPushed(self.improve("ship"))
-        manifest = json.loads(fixtures.origin_file(self.sandbox, PLUGIN, "plugin.json", BRANCH))
+        manifest = json.loads(fixtures.origin_file(self.sandbox, PLUGIN, "plugin.json", self.ship_name()))
         self.assertEqual(manifest["description"], "A clearer description")
 
     def test_given_a_fix_that_changes_a_description_when_shipped_to_github_then_its_pull_request_opens(self):
@@ -1280,7 +771,7 @@ class DefaultBranchTests(AnyRemoteTestCase):
 
         newer = self.commit_upstream({"NEWER.md": "newer\n"}, f"refs/heads/{name}")
         self.assertPushed(self.improve("ship"))
-        self.assertEqual(self.bare_git("merge-base", newer, BRANCH), newer)
+        self.assertEqual(self.bare_git("merge-base", newer, self.ship_name()), newer)
         self.assertEqual(self.bare_git("rev-parse", f"refs/heads/{name}"), newer)
 
     def test_given_a_default_branch_of_any_name_when_reviewed_and_shipped_then_it_is_the_base(self):
@@ -1322,6 +813,8 @@ class DefaultBranchTests(AnyRemoteTestCase):
 
                 # Then
                 self.assertSucceeded(result)
+                self.assertTrue(self.merge_open())
+                self.assertSucceeded(self.improve("ship"))
                 creates = calls_named(self.sandbox.gh_calls(), "pr create")
                 self.assertEqual(len(creates), 1, result.stdout)
                 self.assertIn(f"--base={name}", creates[0]["argv"])

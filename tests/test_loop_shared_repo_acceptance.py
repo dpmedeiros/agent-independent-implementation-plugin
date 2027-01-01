@@ -44,7 +44,8 @@ class ReviewedSessionsTestCase(SessionsTestCase):
         for repo in repos:
             fixtures.create_origin(self.sandbox, repo.name)
             fixtures.serve_github_from(self.sandbox, repo)
-            self.git(repo, "remote", "add", "origin", fixtures.ssh_url(repo.name))
+            self.git(repo, "config", "remote.origin.url", fixtures.ssh_url(repo.name))
+            self.git(repo, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
             self.git(repo, "push", "-q", "-u", "origin", "main")
 
     def review_environment(self, *transcripts, **env):

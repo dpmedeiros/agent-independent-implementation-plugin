@@ -353,7 +353,7 @@ class TrailingNewlineTests(unittest.TestCase):
 
 
 class MovedHeadTests(unittest.TestCase):
-    def test_given_a_tested_change_when_ship_records_a_new_head_then_the_old_test_result_is_dropped(self):
+    def test_given_a_tested_change_when_its_head_moves_then_the_old_test_result_is_dropped(self):
         """R1-46: a test result belongs to one commit."""
         # Given
         state = load("state")
@@ -361,7 +361,7 @@ class MovedHeadTests(unittest.TestCase):
         item["change"] = state.new_change("auto-improve/a-1", "a" * 40, None, {"ran": None, "result": "42 passed"})
 
         # When
-        state.record_outcome(item, state="waiting", reason="commit-changed", head="b" * 40)
+        state.move_head(item["change"], "b" * 40)
 
         # Then
         self.assertEqual(item["change"]["head"], "b" * 40)
@@ -436,7 +436,7 @@ class ReconcileContainmentTests(unittest.TestCase):
         self.assertEqual(unreadable, [])
         self.assertEqual({number: item["repo"] for number, item in after["items"].items()},
                          {"1": "one", "2": "two", "3": "two", "4": "one", "5": "one"})
-        self.assertEqual(after["items"]["1"]["reason"], "commit-changed")
+        self.assertEqual(after["items"]["1"]["reason"], "ready-to-ship")
 
 
 class SanitizeTests(unittest.TestCase):
@@ -524,12 +524,9 @@ class ReasonTextTests(unittest.TestCase):
     EXPECTED = {
         "ready-to-ship": "ready to ship",
         "pull-request-open": "pull request open",
-        "protected-path": "changes a protected path",
-        "outside-allowlist": "changes files you merge yourself",
         "instruction-text": "changes a plugin's or skill's instructions",
         "gate-changes-requested": "the separate review asked for changes",
         "revised": "revised; needs your OK",
-        "commit-changed": "changed since your OK",
         "rebase-conflict": "conflicts with the default branch",
         "checks-failed": "checks failed",
         "no-tests-ran": "no check passed on GitHub, and ship ran no tests that count for this fix",
@@ -583,70 +580,57 @@ def loop_question(answered=False):
 
 
 HEAD = "a" * 40
-MERGE_CODES = ("protected-path", "outside-allowlist")
-CHECK_DETAILS = {"ready": None, "protected-path": "changes guard hook hooks/read_gate.py",
-                 "outside-allowlist": "changes src/app.py, which doesn't merge by itself",
-                 "privacy": "credential in docs/x.txt", "ci-config": ".github/workflows/ci.yml",
+CHECK_DETAILS = {"ready": None, "privacy": "credential in docs/x.txt", "ci-config": ".github/workflows/ci.yml",
                  "too-large": "git printed more than 64 MiB"}
+BLOCKING = ("privacy", "ci-config", "too-large")
+OPEN_PULL_REQUEST = {"url": "https://github.com/example/pull/1", "state": "OPEN"}
 
 
 def make_check(status, **changes):
     """A stored check of the item's head, made with the current rules. A None in `changes` leaves its field out."""
-    check = {"sha": HEAD, "status": status, "detail": CHECK_DETAILS[status], "github_only": False, "rules": 5,
+    check = {"sha": HEAD, "status": status, "detail": CHECK_DETAILS[status], "github_only": False, "rules": 6,
              **changes}
     return {name: value for name, value in check.items() if name not in changes or value is not None}
 
 
 class ApplyCheckTests(unittest.TestCase):
-    """The transitions of the design's 8.7 (R1-4), through state.apply_check(item, check, published)."""
+    """The transitions of the design's 8.7 (R1-4), through state.apply_check(item, check)."""
 
-    def after(self, state, reason, status, published=False, detail="earlier"):
+    def after(self, state, reason, status, detail="earlier", **parts):
         """Apply a check to an item and return its state, reason and detail."""
-        item = {**make_item(state, change=True), "reason": reason, "detail": detail}
+        item = {**make_item(state, change=True), "reason": reason, "detail": detail, **parts}
         check = make_check(status)
-        load("state").apply_check(item, check, published)
+        load("state").apply_check(item, check)
         self.assertEqual(item["change"]["check"], check)
         return item["state"], item["reason"], item["detail"]
 
-    def test_given_an_item_ready_or_held_back_when_a_check_is_applied_then_the_check_decides_its_reason(self):
-        for state in ("waiting", "approved"):
-            for reason in ("ready-to-ship", *MERGE_CODES):
-                for status in ("ready", *MERGE_CODES):
-                    with self.subTest(state=state, before=reason, check=status):
-                        earlier = None if reason == "ready-to-ship" else "earlier"
-                        expected = "ready-to-ship" if status == "ready" else status
-                        self.assertEqual(self.after(state, reason, status, detail=earlier),
-                                         (state, expected, CHECK_DETAILS[status]))
+    def test_given_a_waiting_or_blocked_item_when_a_check_finds_nothing_to_block_then_it_is_ready_to_ship(self):
+        """Whatever reason it was stored with, one that an earlier version gave included."""
+        cases = [("waiting", reason) for reason in ("ready-to-ship", "protected-path", "outside-allowlist",
+                                                    "commit-changed", "pull-request-open", "checks-failed")]
+        for state, reason in [*cases, *(("blocked", reason) for reason in BLOCKING)]:
+            with self.subTest(state=state, before=reason):
+                self.assertEqual(self.after(state, reason, "ready"), ("waiting", "ready-to-ship", None))
 
-    def test_given_a_blocked_item_when_a_check_no_longer_blocks_then_it_waits_for_what_the_check_says(self):
-        for reason in ("privacy", "ci-config", "too-large"):
-            for status in ("ready", *MERGE_CODES):
-                with self.subTest(before=reason, check=status):
-                    expected = "ready-to-ship" if status == "ready" else status
-                    self.assertEqual(self.after("blocked", reason, status),
-                                     ("waiting", expected, CHECK_DETAILS[status]))
-
-    def test_given_an_item_with_another_reason_when_a_check_is_applied_then_the_reason_stays(self):
-        for reason in ("pull-request-open", "commit-changed", "instruction-text", "gate-changes-requested",
-                       "checks-failed", "revised"):
-            for status in ("ready", *MERGE_CODES):
-                with self.subTest(before=reason, check=status):
-                    self.assertEqual(self.after("waiting", reason, status), ("waiting", reason, "earlier"))
+    def test_given_an_unsettled_item_when_a_check_is_applied_then_only_the_check_is_stored(self):
+        unsettled = {"pr": {"pr": OPEN_PULL_REQUEST}, "pin": {"delivery": {"pinned": False}}}
+        for name, parts in unsettled.items():
+            for status in ("ready", *BLOCKING):
+                with self.subTest(unsettled=name, check=status):
+                    self.assertEqual(self.after("waiting", "pull-request-open", status, **parts),
+                                     ("waiting", "pull-request-open", "earlier"))
 
     def test_given_an_item_no_check_moves_when_a_check_is_applied_then_only_the_check_is_stored(self):
         for state in ("open", "revising", "shipping", "merged", "done", "dismissed"):
-            for status in ("ready", *MERGE_CODES):
+            for status in ("ready", *BLOCKING):
                 with self.subTest(state=state, check=status):
                     self.assertEqual(self.after(state, None, status), (state, None, "earlier"))
 
-    def test_given_an_item_held_back_when_a_check_blocks_it_then_only_an_unpublished_one_is_blocked(self):
-        for reason in MERGE_CODES:
-            for status in ("privacy", "ci-config", "too-large"):
-                with self.subTest(before=reason, check=status):
-                    self.assertEqual(self.after("waiting", reason, status),
-                                     ("blocked", status, CHECK_DETAILS[status]))
-                    self.assertEqual(self.after("waiting", reason, status, published=True),
-                                     ("waiting", reason, "earlier"))
+    def test_given_a_waiting_item_when_a_check_blocks_it_then_it_is_blocked(self):
+        for status in BLOCKING:
+            with self.subTest(check=status):
+                self.assertEqual(self.after("waiting", "ready-to-ship", status),
+                                 ("blocked", status, CHECK_DETAILS[status]))
 
 
 class CurrentCheckTests(unittest.TestCase):
@@ -658,7 +642,7 @@ class CurrentCheckTests(unittest.TestCase):
         return item
 
     def test_given_a_check_of_this_head_and_these_rules_when_read_then_it_is_current_and_not_due(self):
-        for status in ("ready", *MERGE_CODES):
+        for status in ("ready", "privacy"):
             with self.subTest(status=status):
                 state, check = load("state"), make_check(status)
                 self.assertEqual(state.current_check(self.item(check)), check)
@@ -670,9 +654,9 @@ class CurrentCheckTests(unittest.TestCase):
             "no rules": make_check("ready", rules=None),
             "null rules": {**make_check("ready"), "rules": None},
             "much older rules": make_check("ready", rules=1),
-            "older rules": make_check("ready", rules=3),
-            "later rules": make_check("ready", rules=6),
-            "rules as text": make_check("ready", rules="5"),
+            "older rules": make_check("ready", rules=5),
+            "later rules": make_check("ready", rules=7),
+            "rules as text": make_check("ready", rules="6"),
             "another head": make_check("ready", sha="b" * 40),
         }
         for name, check in cases.items():
@@ -684,10 +668,10 @@ class CurrentCheckTests(unittest.TestCase):
 
     def test_given_the_rules_change_when_a_stored_check_is_read_then_it_is_due_again(self):
         state, item = load("state"), self.item(make_check("ready"))
-        with mock.patch.object(load("common"), "CHECK_RULES", 6, create=True):
+        with mock.patch.object(load("common"), "CHECK_RULES", 7, create=True):
             self.assertIsNone(state.current_check(item))
             self.assertIs(state.check_is_due(item), True)
-            self.assertIsNotNone(state.current_check(self.item(make_check("ready", rules=6))))
+            self.assertIsNotNone(state.current_check(self.item(make_check("ready", rules=7))))
 
     def reloaded(self, item):
         """Store the item, open and close a transaction as every command does, and return what is stored then."""
@@ -734,27 +718,26 @@ class CurrentCheckTests(unittest.TestCase):
                 self.assertIs(load("state").check_is_due(self.item(make_check("ready", rules=None), item_state)), False)
 
     def test_given_each_check_when_the_status_is_written_then_protected_follows_a_current_check_only(self):
+        protected = {"detail": "changes guard hook hooks/read_gate.py", "github_only": True}
         cases = {
             "ready": (make_check("ready"), False, False),
-            "protected": (make_check("protected-path", github_only=True), True, True),
-            "outside the allowed kinds": (make_check("outside-allowlist"), True, False),
-            "made with older rules": (make_check("protected-path", rules=None, github_only=True), None, None),
+            "protected": (make_check("ready", **protected), True, True),
+            "made with older rules": (make_check("ready", rules=None, **protected), None, None),
             "privacy": ({**make_check("privacy"), "github_only": None}, None, None),
             "none": (None, None, None),
         }
         for name, (check, protected, github_only) in cases.items():
             with self.subTest(check=name):
-                item = {**self.item(check), "reason": "outside-allowlist"}
-                shown = load("state").status_item(item)
+                shown = load("state").status_item({**self.item(check), "reason": "ready-to-ship"})
                 self.assertEqual((shown["reason"], shown["protected"], shown["github_only"]),
-                                 ("outside-allowlist", protected, github_only))
+                                 ("ready-to-ship", protected, github_only))
 
-    def test_given_each_check_status_when_flagged_then_both_merge_codes_are_protected(self):
-        expected = {"ready": False, "protected-path": True, "outside-allowlist": True, "privacy": None,
-                    "ci-config": None, "too-large": None}
-        for status, flag in expected.items():
+    def test_given_each_check_status_when_flagged_then_only_a_ready_one_that_says_why_is_protected(self):
+        flags = {"ready": False, "privacy": None, "ci-config": None, "too-large": None}
+        for status, flag in flags.items():
             with self.subTest(status=status):
                 self.assertIs(load("state").protected_flag(make_check(status)), flag)
+        self.assertIs(load("state").protected_flag(make_check("ready", detail="changes an agent definition")), True)
         self.assertIsNone(load("state").protected_flag(None))
 
 

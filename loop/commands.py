@@ -27,7 +27,6 @@ EXIT_USAGE = 2
 EXIT_LOCK_HELD = 3
 REPOS_NO_TERMINAL = "repos add and repos remove ask you to confirm; run them in a terminal"
 CLEAR_NO_TERMINAL = "clearing asks you to confirm; run it in a terminal"
-CLEAR_PUBLISHED_UNREADABLE = "published.json can't be read; nothing was cleared"
 CLEAR_CHANGED = "the items changed; nothing was cleared"
 PAUSED_TEXT = "Paused: automatic reviews stop on this computer until improve resume. A review that is running finishes."
 RESUMED_TEXT = "Resumed: the next timer run reviews again."
@@ -45,17 +44,8 @@ def status_of(loaded: loop_state.Loaded) -> dict:
     return loaded.status if loaded.status is not None else loop_state.status_document(loaded)
 
 
-def warn_if_published_unreadable(loaded: loop_state.Loaded) -> None:
-    """Name published.json on stderr when it doesn't parse: nothing was reconciled, so the list may lack a prepared
-    fix, and a first load shows "No items." (R1-39)."""
-    if loaded.published_unreadable:
-        print(loop_state.sanitize(f"improve: {loaded.state / 'published.json'} does not parse, so the list may be "
-                                  "missing fixes; fix or move it away"), file=sys.stderr)
-
-
 def list_items(state: Path, as_json: bool) -> int:
     loaded = reconcile.refresh(state)
-    warn_if_published_unreadable(loaded)
     if loaded.dismissed_refs:
         sweep_if_dismissed(state)
     status = status_of(loaded)
@@ -65,7 +55,6 @@ def list_items(state: Path, as_json: bool) -> int:
 
 def show_item(state: Path, number: int, as_json: bool, detail: bool = False) -> int:
     loaded = reconcile.refresh(state)
-    warn_if_published_unreadable(loaded)
     item = loop_state.item_numbered(loaded.document, number)
     if item is None:
         print(NO_ITEM.format(number=number), file=sys.stderr)
@@ -86,7 +75,6 @@ def dismiss_item(state: Path, number: int, reason: str | None) -> int:
         reconcile.apply(loaded)
         item = loop_state.item_numbered(loaded.document, number)
         if item is None:
-            warn_if_published_unreadable(loaded)
             print(NO_ITEM.format(number=number), file=sys.stderr)
             return EXIT_USAGE
         loop_state.dismiss(item, reason)
@@ -108,7 +96,6 @@ def dismiss_suggestion(state: Path, number: int, suggestion: int, reason: str | 
         reconcile.apply(loaded)
         item = loop_state.item_numbered(loaded.document, number)
         if item is None:
-            warn_if_published_unreadable(loaded)
             print(NO_ITEM.format(number=number), file=sys.stderr)
             return EXIT_USAGE
         entry = suggestions.entry_numbered(item, suggestion)
@@ -392,25 +379,15 @@ def plan_removal(state: Path, entry: str) -> Removal | None:
 
 
 def delete_repo_data(state: Path, plan: Removal) -> int:
-    """Delete a repo's data in K5's order, holding the run lock: its refs and published.json entries, its items, and
-    last its entry in config.toml. Whatever a stop leaves, a second run finishes."""
+    """Delete a repo's data in K5's order, holding the run lock: its refs, its items, and last its entry in config.toml.
+    Whatever a stop leaves, a second run finishes."""
     path, key = Path(plan.entry), plan.key
-    published = common.published_state(state)
-    if published is None:
-        print(loop_state.sanitize(f"improve: {state / 'published.json'} does not parse; fix or move it away"),
-              file=sys.stderr)
-        return 1
     found = plan.refs
     if found and (found[0] or found[1]) and not plan.shared:
         doomed = [f"delete {common.quarantine_prefix(path)}{suffix}" for suffix in found[0]]
         if not refs.update_refs(path, [*doomed, *(f"delete {name}" for name in found[1])]):
             return refused_deletion(path)
     if not plan.shared:
-        kept = {name: entry for name, entry in published.items()
-                if not name.startswith(common.published_prefix(path))}
-        with loop_state.state_lock(state):
-            if kept != published:
-                common.write_published(state, kept)
         if os.path.lexists(loop_config.store_path(path)):
             common.remove_tree(loop_config.store_path(path))
         with loop_state.transaction(state) as loaded:
@@ -509,7 +486,7 @@ def say_lines(lines: list[str], stream=None) -> None:
 def clear_items(state: Path, number: int | None) -> int:
     """`improve clear <id>` (`number`) and `improve clear --all` (None): delete items and their quarantine refs with no
     record kept (K44), after the user says `y`. Return 0 when done or when `--all` has nothing it may clear, 1 when the
-    user said no, the items changed while it asked, published.json can't be read or git refused a ref, 2 for a refusal
+    user said no, the items changed while it asked or git refused a ref, 2 for a refusal
     and 3 while a run holds the lock. Once the user says yes, everything is worked out again under both locks, and only
     the items the question named, each exactly as it was, are deleted."""
     if not at_terminal(CLEAR_NO_TERMINAL):
@@ -517,14 +494,10 @@ def clear_items(state: Path, number: int | None) -> int:
     settings = loop_config.with_defaults(require_configured(state))
     document = loop_state.read_document(state) or loop_state.new_document()
     loop_state.drop_old_details(document)
-    entries = common.published_state(state)
-    if entries is None:
-        print(CLEAR_PUBLISHED_UNREADABLE, file=sys.stderr)
-        return 1
     if number is not None and loop_state.item_numbered(document, number) is None:
         print(NO_ITEM.format(number=number), file=sys.stderr)
         return EXIT_USAGE
-    plan = cleanup.plan_clear(document, settings, entries, number)
+    plan = cleanup.plan_clear(document, settings, number)
     if number is not None and number in plan.kept:
         print(loop_state.sanitize(f"improve: #{number} can't be cleared now: {plan.kept[number]}"), file=sys.stderr)
         return EXIT_USAGE
@@ -589,16 +562,13 @@ def clear_suggestion(state: Path, number: int, suggestion: int) -> int:
 
 def clear_expired_count(state: Path) -> int:
     """Empty the count of expired findings when `clear --all` has no item to clear, without a question: the count is no
-    item, and nothing else changes. Return 3 while a run holds the lock and 1 when published.json can't be read."""
+    item, and nothing else changes. Return 3 while a run holds the lock."""
     lock = common.acquire_worker_lock_after_cleanup(state, "cleanup", "user")
     if lock is None:
         print(listing.held_text(state), file=sys.stderr)
         return EXIT_LOCK_HELD
     try:
         with loop_state.transaction(state) as loaded:
-            if common.published_state(state) is None:
-                print(CLEAR_PUBLISHED_UNREADABLE, file=sys.stderr)
-                return 1
             loaded.document["expired"] = []
     finally:
         common.release_worker_lock(lock)
@@ -611,11 +581,7 @@ def clear_under_lock(state: Path, number: int | None, asked: cleanup.ClearPlan) 
     didn't name stays, whenever it was made. Nothing is logged but how many items went; the log is written after the
     state, so it can't stop it."""
     with loop_state.transaction(state) as loaded:
-        entries = common.published_state(state)
-        if entries is None:
-            print(CLEAR_PUBLISHED_UNREADABLE, file=sys.stderr)
-            return 1
-        planned = cleanup.plan_clear(loaded.document, loaded.settings, entries, number)
+        planned = cleanup.plan_clear(loaded.document, loaded.settings, number)
         now = {item["id"]: item for item in planned.items}
         if any(item["id"] not in now or loop_state.snapshot(now[item["id"]]) != loop_state.snapshot(item)
                for item in asked.items):

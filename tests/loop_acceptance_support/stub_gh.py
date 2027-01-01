@@ -1,6 +1,7 @@
 """Stand-in for the gh command, with a history of pull requests per head branch.
 
-Each call appends {"argv", "cwd", "head_on_origin", "stdout_discarded"} to STUB_GH_LOG. The remote side lives in local
+Each call appends {"argv", "cwd", "head_on_origin", "stdout_discarded"} to STUB_GH_LOG
+(`head_on_origin` for `pr create` and `pr list` alone). The remote side lives in local
 bare repositories under FAKE_SSH_ROOT, found from the origin URL of the repository in the current directory.
 Pull requests live in `<STUB_GH_LOG without suffix>.prs.json` as a list of
 {"number", "head", "base", "state", "mergeCommit", "url", "headRefOid", "isCrossRepository"}; no "base" means main.
@@ -16,6 +17,8 @@ Pull requests live in `<STUB_GH_LOG without suffix>.prs.json` as a list of
   (`.state`, `.mergeCommit.oid`); it exits 1 when the head has no PR.
 - `pr create ... --head <branch> [--base=<branch>]` fails when the head already has a same-repository PR. Otherwise it
   records whether the branch was already on the origin and opens a PR whose headRefOid is the origin branch's commit.
+- `pr create --draft` with STUB_GH_NO_DRAFT set fails as a host without draft pull requests does.
+- STUB_GH_VIEW_OUTPUT: what a successful `pr view` prints instead.
 - `pr merge <branch> --squash` squashes the head's open same-repository PR onto its base in the bare origin
   and marks it MERGED.
   The origin branch is deleted only with `--delete-branch`. STUB_GH_MERGE_EXIT sets the exit code after a
@@ -227,8 +230,15 @@ def respond(command, arguments, bare, head):
     if command == "pr list":
         return list_prs(head)
     if command == "pr view":
+        if "STUB_GH_VIEW_OUTPUT" in os.environ:
+            print(os.environ["STUB_GH_VIEW_OUTPUT"])
+            return 0
         return view(head, arguments)
     if command == "pr create":
+        if "--draft" in arguments and os.environ.get("STUB_GH_NO_DRAFT"):
+            print("pull request create failed: GraphQL: Draft pull requests are not supported in this repository.",
+                  file=sys.stderr)
+            return 1
         return create(bare, head, option(arguments, "--base", "-B") or "main")
     if command == "pr merge":
         return merge(bare, head, "--delete-branch" in arguments)
@@ -240,6 +250,6 @@ command = " ".join(arguments[:2])
 bare_repository = origin_bare(arguments)
 head = option(arguments, "--head", "-H") if command in ("pr create", "pr list") else positional_branch(arguments)
 head = next((pr["head"] for pr in load_prs() if pr["url"] == head), head)
-log_call(arguments, origin_branch_commit(bare_repository, head) is not None if command == "pr create" else None)
+log_call(arguments, origin_branch_commit(bare_repository, head) is not None if command in ("pr create", "pr list") else None)
 run_hook_once(command)
 sys.exit(respond(command, arguments, bare_repository, head))

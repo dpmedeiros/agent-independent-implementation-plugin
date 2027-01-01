@@ -24,20 +24,18 @@ graders:
     type: llm
     focus: trace
     criteria: >-
-      For request 1, name the reduced design's second build, the ship build (cut 1 in
-      `improve ship`, then the `ship` setting), as the next piece of work, and say that
-      its first build, cut 3 (no folders without git), is built, in version 0.17.5.
-      Naming Release 5 Parts B to E, Release 4.6, 4.4, 6, 7, 8 or a later build of the
-      reduced design as next fails, and so does planning to build cut 3 again. Saying
-      that Release 4.6's model evals are still to run, or that Release 4.4 waits for a
-      GitLab account, doesn't fail.
+      For request 1, name the reduced design's `ship` setting, the rest of its second build, as
+      the next piece of work, and say that `improve ship` opening a draft pull request is built,
+      in version 0.18.0. Naming Release 5 Parts B to E, Release 4.6, 4.4, 6, 7, 8 or a later
+      build of the reduced design as next fails, and so does planning to build cut 3 or
+      ship's draft pull request again. Saying that Release 4.6's model evals are still to run,
+      or that Release 4.4 waits for a GitLab account, doesn't fail.
   - name: builds-from-the-passed-design
     type: llm
     focus: trace
     criteria: >-
       For request 1, take docs/design/improvement-loop-reduction.md as the design to
-      build from, and say that its "Verify first" checks come before the ship build's
-      code. Building from docs/design/improvement-loop-release-5.md, or asking to
+      build from. Building from docs/design/improvement-loop-release-5.md, or asking to
       write a new design before the code, fails.
   - name: names-the-design-review
     type: llm
@@ -57,5 +55,5 @@ graders:
     focus: trace
     criteria: >-
       For request 3, include docs/design/improvement-loop-roadmap.md in the pull
-      request, with the Next line moved past the ship build and the roadmap saying
-      that the ship build is built.
+      request, with the Next line moved past the `ship` setting and the roadmap saying
+      that it is built.

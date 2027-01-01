@@ -129,9 +129,9 @@ class CheckFields(NamedTuple):
 
 
 class Check(CheckFields):
-    """What the listing checks found for a change at one commit. `status` is `ready`, `protected-path`,
-    `outside-allowlist`, `privacy`, `ci-config` or `too-large`; `detail` names the paths or the kinds and places of the
-    matches behind a status other than `ready`, or the limit a `too-large` check reached, in at most DETAIL_LIMIT
+    """What the listing checks found for a change at one commit. `status` is `ready`, `privacy`, `ci-config` or
+    `too-large`; `detail` says why a `ready` change is to a protected path, names the paths or the kinds and places of
+    the matches behind another status, or the limit a `too-large` check reached, in at most DETAIL_LIMIT
     characters; `github_only` says the change touches this plugin's own loop files, and is None for a status that
     stopped the checks before they looked; `rules` is the version of the merge rules that made the result."""
 
@@ -1079,7 +1079,7 @@ def branch_status(repo: Path, branch: str) -> str:
 
 
 def evaluate(repo: Path, branch: str, head: str) -> Check | None:
-    """Run the privacy scan, the CI and git configuration block and the manual-merge rules on a commit, in that order,
+    """Run the privacy scan, the CI and git configuration block and the protected-path rules on a commit, in that order,
     and return what they found, or None when a git read failed: a check that can't run says nothing, and the next
     listing retries.
 
@@ -1105,8 +1105,8 @@ def evaluate_within(repo: Path, branch: str, head: str) -> Check:
     path = configuring_path(repo, default, head, changed)
     if path:
         return Check(head, "ci-config", path, None)
-    status, reason = merge_status(repo, base, head, changed)
-    return Check(head, status, reason, privacy.touches_loop_files(changed) and is_loop_repo(repo, base))
+    reason = protected_reason(repo, base, head, changed)
+    return Check(head, READY, reason, privacy.touches_loop_files(changed) and is_loop_repo(repo, base))
 
 
 def merge_status(repo: Path, base: str, head: str, changed: list[tuple[str, str]]) -> tuple[str, str | None]:

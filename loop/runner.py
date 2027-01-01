@@ -36,8 +36,6 @@ SESSION_ARGUMENT = re.compile(
     r"[0-9a-f]{8}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
 STATE_ERRORS = (loop_state.NewerStateError, loop_state.StateFileError, loop_config.ConfigError)
 EXIT_FAILED, EXIT_USAGE, EXIT_LOCK_HELD = 1, 2, 3
-PUBLISHED_UNREADABLE = ("published.json does not parse, so the loop can't tell which fixes were published; fix or "
-                        "move it away (R1-39)")
 AUTO_PREFIX = "improve review --auto: "
 TIME_FORMAT = "%Y-%m-%d %H:%M"
 # What the user is told when automatic reviews wait for something they can act on (R3-25).
@@ -208,12 +206,11 @@ def current_config(state: Path) -> dict:
     return config
 
 
-def load_state(state: Path) -> bool:
-    """Load and reconcile state, as every session's start does. Return False when published.json doesn't parse. Raises
-    what a state that can't be used raises: a newer plugin version wrote it, or state.json or config.toml doesn't
-    parse."""
+def load_state(state: Path) -> None:
+    """Load and reconcile state, as every session's start does. Raises what a state that can't be used raises: a newer
+    plugin version wrote it, or state.json or config.toml doesn't parse."""
     with loop_state.transaction(state) as loaded:
-        return reconcile.apply(loaded)
+        reconcile.apply(loaded)
 
 
 # One review
@@ -505,9 +502,7 @@ def without_git(context: Context) -> Done:
 def locked_run(context: Context, argument: str | None) -> Done:
     state = context.state
     delete_stale_staging(state)
-    if not load_state(state):
-        refuse(context, f"improve: {state / 'published.json'} does not parse; fix or move it away")
-        return Done(EXIT_FAILED if context.auto else EXIT_USAGE)
+    load_state(state)
     reconcile.sweep(state)
     context = context._replace(config=current_config(state))
     try:
@@ -664,14 +659,12 @@ def report_result(context: Context, row: selection.Row, result: Result, tally: T
 def state_is_usable(context: Context, tally: Tally) -> bool:
     """Load state again, which writes status.json. Say so and end the run when it can't be used."""
     try:
-        usable = load_state(context.state)
-        problem = None if usable else PUBLISHED_UNREADABLE
+        load_state(context.state)
     except STATE_ERRORS as error:
-        problem = str(error)
-    if problem:
-        refuse(context, f"improve: {problem}")
+        refuse(context, f"improve: {error}")
         tally.code = EXIT_FAILED
-    return problem is None
+        return False
+    return True
 
 
 def preview_line(state: Path, now: float) -> str:

@@ -194,6 +194,14 @@ class Sandbox:
                     "isCrossRepository": cross_repository})
         prs_file.write_text(json.dumps(prs))
 
+    def settle_pr(self, url, state, merge_commit=None):
+        """Give the gh stub's pull request at `url` this state, as the host would after the user acts on it."""
+        prs = self.prs()
+        for pr in prs:
+            if pr["url"] == url:
+                pr.update(state=state, mergeCommit=merge_commit)
+        self.gh_log.with_suffix(".prs.json").write_text(json.dumps(prs))
+
     def prs(self):
         """The pull requests the gh stub knows about, oldest first."""
         prs_file = self.gh_log.with_suffix(".prs.json")

@@ -13,13 +13,6 @@ import sys
 from loop import common, config as loop_config, state as loop_state
 from loop.checks import ShipFailure
 
-# What ship says had been published when a dismissal, or a state it couldn't read, stopped it.
-NOTHING_PUBLISHED = "nothing was published"
-MAY_BE_ON_ORIGIN = "its branch may be on origin"
-PUSHED = "its branch is pushed to origin and no pull request was opened"
-PULL_REQUEST_OPEN = "its pull request is open and stays unmerged"
-
-
 class Dismissed(Exception):
     """The user dismissed the item while it shipped, so the steps that publish stop here."""
 
@@ -38,20 +31,20 @@ def holder(loaded: loop_state.Loaded, repo: Path, branch: str) -> dict | None:
     return loop_state.owner_of(loaded.document, key, branch)
 
 
-def is_dismissed(repo: Path, branch: str, published: str) -> bool:
+def is_dismissed(repo: Path, branch: str) -> bool:
     """Tell whether any item that holds the branch's name is dismissed, whichever other item holds it too (R1-48). A
-    state that can't be read stops the ship with a ShipFailure that says what had been published."""
+    state that can't be read stops the ship with a ShipFailure."""
     try:
         with items() as loaded:
             key = loop_config.repo_key(loaded.settings, str(repo))
             return any(item["state"] == "dismissed" for item in loop_state.holders_of(loaded.document, key, branch))
     except Exception as error:  # noqa: BLE001 - whatever stopped the read, the next step must not publish.
-        raise ShipFailure(f"could not read the items ({error}); {published}") from error
+        raise ShipFailure(f"could not read the items ({error}); nothing was published") from error
 
 
-def stop_if_dismissed(repo: Path, branch: str, published: str = NOTHING_PUBLISHED) -> None:
-    if is_dismissed(repo, branch, published):
-        raise Dismissed(f"dismissed while it shipped; {published}")
+def stop_if_dismissed(repo: Path, branch: str) -> None:
+    if is_dismissed(repo, branch):
+        raise Dismissed("dismissed while it shipped; nothing was published")
 
 
 def record(repo: Path, branch: str, **outcome) -> None:
@@ -86,25 +79,16 @@ def merged(repo: Path, branch: str, merge_commit: str, url: str | None) -> None:
            delivery={"merge_commit": merge_commit, "pinned": False, "upgraded": None})
 
 
-def pinned(repo: Path, branch: str, kept_head: str | None) -> None:
-    """The marketplace points at the merge commit. The item is done, unless commits came after the merged pull
-    request: those haven't shipped, so the item waits again at the branch's new head (R1-11)."""
-    if kept_head is None:
-        record(repo, branch, state="done", reason="shipped", delivery={"pinned": True})
-    else:
-        record(repo, branch, state="waiting", reason="commit-changed", delivery={"pinned": True}, head=kept_head)
+def pinned(repo: Path, branch: str) -> None:
+    """The marketplace points at the merge commit, so the item is done."""
+    record(repo, branch, state="done", reason="shipped", delivery={"pinned": True})
 
 
-def pushed(repo: Path, branch: str, kept_head: str | None) -> None:
-    """The branch is on origin and ship opens no pull request for it (H3). The item is done, unless commits came after
-    the pushed one: those haven't been pushed, so the item waits again at the branch's new head (R1-11)."""
-    if kept_head is None:
-        record(repo, branch, state="done", reason="pushed")
-    else:
-        record(repo, branch, state="waiting", reason="commit-changed", head=kept_head)
+def pushed(repo: Path, branch: str) -> None:
+    """The fix is on origin and ship opens no pull request for it (H3), so the item is done."""
+    record(repo, branch, state="done", reason="pushed")
 
 
-def closed_unmerged(repo: Path, branch: str, url: str | None) -> None:
-    """The pull request closed without a merge: the item is an open finding again, with its change left in place
-    until the next load finds the ref gone (R1-2)."""
-    record(repo, branch, state="open", reason=None, pr_state="CLOSED", url=url)
+def closed_unmerged(repo: Path, branch: str) -> None:
+    """The pull request closed without a merge: the item is an open finding again, without its change (R1-2)."""
+    record(repo, branch, state="open", reason=None, pr_state="CLOSED")

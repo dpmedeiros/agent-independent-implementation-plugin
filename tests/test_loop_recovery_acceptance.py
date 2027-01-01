@@ -244,19 +244,6 @@ class FailedApplicationTests(RecoveryTestCase):
         self.assertEqual(self.item(2)["summary"], FOUND_OUTSIDE)
         self.assertNotKept()
 
-    def test_given_published_json_that_breaks_during_a_run_when_it_ends_then_it_fails_once_and_later_runs_work(self):
-        """R1-34."""
-        # Given
-        published = fixtures.published_file(self.sandbox)
-        breaking = lambda: published.write_text("{broken", encoding="utf-8"), published.unlink
-
-        # When
-        self.review_while_broken(self.note_with_a_branch(), [commit(BRANCH)], *breaking)
-
-        # Then
-        self.assertFailedOnceAndNextIsCounted()
-        self.assertFixFailsWhileBroken(*breaking)
-
     def test_given_a_checkout_that_goes_away_after_the_branch_was_staged_when_applied_then_the_log_names_the_commit(self):
         """C4: the user finds the commit there once the checkout is back."""
         # Given a review that staged its branch and can't apply its note before it gets the state lock.
@@ -343,26 +330,6 @@ class FailedApplicationTests(RecoveryTestCase):
         self.assertItem(self.only_listed_item(), id=1, label="finding", state="open", head=None)
         self.assertSessions(1, EARLIER_SESSION, S1)
         self.assertNotKept((BRANCH, PLUGIN, self.committed(BRANCH)))
-
-    def test_given_published_json_that_does_not_parse_when_first_loaded_then_no_review_starts(self):
-        """R1-34: a first load would number items without knowing which fixes were published."""
-        # Given
-        for name in ("state.json", "status.json"):
-            self.state_file(name).unlink()
-        published = fixtures.published_file(self.sandbox)
-        published.write_text("{broken", encoding="utf-8")
-        self.add_session(S1, self.repo)
-
-        # When
-        result = self.review_command(S1)
-
-        # Then
-        self.assertReviewRefused(result, "published.json does not parse; fix or move it away")
-        published.unlink()
-        self.review(S1, self.noted(finding("The cause to keep.", target=str(self.repo))))
-        self.assertEqual(self.sessions_run(), [S1])
-        self.assertIn("The cause to keep.", self.item(1)["summary"])
-
 
 class DismissedFixTests(RecoveryTestCase):
     """R1-30, R4-A3: a dismissed fix is never published, and whatever a later review says about the same problem is only
@@ -455,14 +422,13 @@ class DismissedFixTests(RecoveryTestCase):
         self.assertEqual(fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"), main)
         self.assertEqual(self.pinned_sha(), pin)
 
-    def test_given_a_fix_dismissed_during_its_push_when_the_problem_recurs_then_the_fix_never_ships(self):
-        """R1-38: published.json still holds the branch, so its old work isn't gone."""
+    def test_given_a_fix_dismissed_during_its_push_when_the_problem_recurs_then_nothing_more_is_published(self):
+        """R1-38: the pull request ship went on to open is only read after that, and nothing merges."""
         # Given
         main, pin = fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"), self.pinned_sha()
         self.run_after_push(self.improve_command("dismiss", "1", "wrong fix"))
         self.improve("ship")
         (fixtures.bare_path(self.sandbox, PLUGIN) / "hooks" / "post-receive").unlink()
-        self.assertIsNotNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
         self.assertEqual(self.quarantined(), {})
 
         # When
@@ -472,33 +438,14 @@ class DismissedFixTests(RecoveryTestCase):
         first, second = self.improve("ship"), self.improve("ship")
 
         # Then
-        self.assertNeverPublished(main, pin)
+        self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1)
+        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr merge"), [])
+        self.assertEqual(fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"), main)
+        self.assertEqual(self.pinned_sha(), pin)
         self.assertItem(self.item(1), state="dismissed", count=2)
         self.assertEqual(set(self.items()), {"1"})
         for result in (first, second):
             self.assertNotIn("Traceback", result.stderr)
-
-    def test_given_a_published_fix_that_was_dismissed_when_a_new_fix_comes_then_neither_ships(self):
-        """R1-38."""
-        # Given
-        main, pin = fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"), self.pinned_sha()
-        new = loop_branch(PLUGIN, 1)
-        fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-        self.dismiss_fix()
-        self.assertEqual(self.quarantined(), {})
-
-        # When
-        self.review(S1, self.changed(self.repeat(1, new)), [commit(new, {"docs/new.md": "New.\n"})])
-        self.assertOnlyCountedOnTheDismissedFix()
-        self.improve("ship")
-
-        # Then
-        self.assertNeverPublished(main, pin)
-        self.assertEqual(self.quarantined(), {})
-        self.assertNotKept((new, PLUGIN, self.committed(new)))
-        self.assertItem(self.item(1), state="dismissed", count=2)
-        self.assertItem(self.item(1)["change"], branch=BRANCH, head=self.head)
-        self.assertEqual(set(self.items()), {"1"})
 
     def test_given_a_checkout_that_is_away_when_the_problem_recurs_then_the_dismissed_fix_never_ships(self):
         """R1-38: a ref that can't be read isn't a ref that is gone."""
@@ -540,41 +487,6 @@ class UnparseablePublishedTests(RecoveryTestCase):
     def assertBrokenFileKept(self):
         self.assertEqual(self.published.read_text(encoding="utf-8"), self.BROKEN)
 
-    def test_given_items_and_a_broken_file_when_reviewed_then_no_review_starts_until_it_is_repaired(self):
-        # Given
-        self.prepared_branch()
-        self.status()
-        items = self.items()
-        self.add_session(S1, self.repo)
-        self.break_published()
-
-        # When
-        result = self.review_command(S1)
-
-        # Then
-        self.assertReviewRefused(result, "published.json does not parse; fix or move it away")
-        self.assertEqual(self.items(), items)
-        self.assertBrokenFileKept()
-        self.published.unlink()
-        self.assertSucceeded(self.review_command(S1))
-
-    def test_given_a_file_that_breaks_during_a_review_when_it_ends_then_no_other_review_starts(self):
-        # Given
-        self.status()
-        review, release = self.start_gated_review(S1, self.noted(finding(target=str(self.repo))))
-        self.add_session(S2, self.repo)
-
-        # When
-        self.break_published()
-        release()
-        first = self.finish(review)
-        second = self.review_command(S2)
-
-        # Then
-        self.assertEqual(first.returncode, 1, first.stdout + first.stderr)
-        self.assertReviewRefused(second, "published.json does not parse; fix or move it away", ran=[S1])
-        self.assertBrokenFileKept()
-
     def assertCannotShip(self, result):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("cannot ship", result.stderr)
@@ -600,101 +512,6 @@ class UnparseablePublishedTests(RecoveryTestCase):
         self.assertCannotShip(result)
         self.assertNothingPublished(head)
 
-    def test_given_no_state_and_a_broken_file_when_listed_then_the_file_is_named(self):
-        """Without it, "No items." would hide a prepared fix."""
-        # Given
-        self.prepared_branch()
-        self.break_published()
-
-        # When
-        result = self.improve()
-
-        # Then
-        self.assertIn("published.json", result.stderr)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertBrokenFileKept()
-
-    def test_given_no_state_and_a_broken_file_when_dismissing_then_the_file_is_named_too(self):
-        # Given
-        self.prepared_branch()
-        self.break_published()
-
-        # When
-        result = self.improve("dismiss", "1")
-
-        # Then
-        self.assertRefusedWith(result, "no item 1")
-        self.assertIn("published.json", result.stderr)
-        self.assertBrokenFileKept()
-
-    def test_given_no_state_and_a_broken_file_when_shipped_then_no_first_state_is_written(self):
-        # Given
-        head = self.prepared_branch()
-        self.break_published()
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertFalse((self.sandbox.state / "state.json").exists(), "ship wrote a first state.json")
-        self.assertCannotShip(result)
-        self.assertNothingPublished(head)
-
-    def test_given_a_file_that_breaks_during_a_ship_when_it_would_be_recorded_then_it_is_not_replaced(self):
-        # Given
-        head = self.prepared_branch()
-        self.status()
-        code = f"import sys; open(sys.argv[2], 'w').write({self.BROKEN!r})"
-
-        # When
-        result = self.ship_with_hook("pr list", [*self.python_command(code), str(self.published)])
-
-        # Then
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertNotIn("Traceback", result.stderr)
-        self.assertNothingPublished(head)
-
-
-class DismissedPublishedFixTests(RecoveryTestCase):
-    """R1-40: a dismissed fix's code isn't run, not even in the test sandbox."""
-
-    def test_given_a_pushed_fix_that_was_dismissed_when_shipped_then_its_tests_do_not_run(self):
-        # Given
-        self.prepared_branch()
-        fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-        self.status()
-        self.dismiss(1, "wrong fix")
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        calls = [call["command"] for call in self.sandbox.sandbox_calls()]
-        self.assertTrue(calls, "the stub recorded no sandboxed command, not even ship's own checks")
-        self.assertEqual([command for command in calls if "unittest" in command], [])
-        self.assertIn(f"{PLUGIN} {BRANCH}: ", result.stdout)
-        self.assertEqual(self.sandbox.prs(), [])
-        self.assertEqual(self.item(1)["state"], "dismissed")
-
-    def test_given_a_dismissed_fix_whose_push_never_arrived_when_shipped_then_it_is_skipped(self):
-        """R1-30: the dismissal is the outcome, not a failed read of the ref it deleted."""
-        # Given what a ship that was stopped before its push left.
-        head = self.prepared_branch()
-        self.status()
-        fixtures.write_published_entry(self.sandbox, self.repo, BRANCH, head, pending=True)
-        self.dismiss(1, "wrong fix")
-        self.assertEqual(self.quarantined(), {})
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertSucceeded(result)
-        self.assertRegex(result.stdout, rf"(?m)^{PLUGIN} {BRANCH}: .*dismissed")
-        self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
-        self.assertEqual(self.sandbox.prs(), [])
-
-
 class ReusedBranchNameTests(RecoveryTestCase):
     """R1-48: a branch name that was pushed is never used again, so a dismissed commit can't ship under a new item."""
 
@@ -710,15 +527,16 @@ class ReusedBranchNameTests(RecoveryTestCase):
         (fixtures.bare_path(self.sandbox, PLUGIN) / "hooks" / "post-receive").unlink()
         self.assertEqual(self.item(1)["state"], "dismissed")
         self.assertEqual(self.quarantined(), {})
-        self.pushed = fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}")
+        self.name = self.pull_request_heads()[0]
+        self.pushed = fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{self.name}")
         self.assertIsNotNone(self.pushed)
 
     def assertDismissedFixNeverShips(self):
         for _ in range(2):
             self.assertNotIn("Traceback", self.improve("ship").stderr)
-        self.assertEqual(self.sandbox.prs(), [])
+        self.assertEqual(self.pull_request_heads(), [self.name])
         self.assertEqual((fixtures.origin_ref(self.sandbox, PLUGIN, "refs/heads/main"), self.pinned_sha()), self.before)
-        self.assertEqual(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"), self.pushed)
+        self.assertEqual(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{self.name}"), self.pushed)
         self.assertEqual(self.item(1)["state"], "dismissed")
 
     def test_given_a_fix_note_that_names_a_pushed_branch_when_applied_then_the_fix_is_refused(self):
@@ -825,7 +643,7 @@ class DismissedNameTests(RecoveryTestCase):
 
         # When
         self.dismiss(1, "about the old one")
-        result = self.improve("ship")
+        result = self.ship_to_merge()
 
         # Then
         self.assertSucceeded(result)
@@ -1174,7 +992,7 @@ class RestoredRefTests(RecoveryTestCase):
     def test_given_a_shipped_fix_when_its_ref_comes_back_at_the_same_commit_then_no_item_is_made(self):
         # Given
         head = self.prepared_branch()
-        self.assertSucceeded(self.improve("ship"))
+        self.assertSucceeded(self.ship_to_merge())
         fixtures.set_quarantine_ref(self.sandbox, PLUGIN, BRANCH, head)
 
         # When / Then
@@ -1196,30 +1014,6 @@ class DismissalDuringShipTests(RecoveryTestCase):
         self.assertNotIn("nothing was published", result.stdout)
         self.assertRegex(result.stdout, rf"(?m)^{PLUGIN} {BRANCH}: .*(pushed|origin)")
 
-    def test_given_a_dismissal_during_the_push_when_shipping_then_no_pull_request_is_opened(self):
-        # Given
-        self.status()
-        self.run_after_push(self.improve_command("dismiss", "1"))
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertStoppedAfterThePush(result)
-        self.improve("ship")
-        self.assertEqual(self.sandbox.prs(), [])
-
-    def test_given_a_fix_pushed_earlier_when_dismissed_before_its_pull_request_then_ship_says_it_was_pushed(self):
-        # Given
-        fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-        self.status()
-
-        # When
-        result = self.ship_with_hook("pr list", self.improve_command("dismiss", "1"))
-
-        # Then
-        self.assertStoppedAfterThePush(result)
-
     def test_given_state_that_breaks_before_the_push_when_shipping_then_nothing_is_published(self):
         # Given
         self.status()
@@ -1230,46 +1024,6 @@ class DismissalDuringShipTests(RecoveryTestCase):
         # Then
         self.assertNotShipped()
         self.assertNotIn("Traceback", result.stderr)
-
-    def test_given_state_that_breaks_during_the_push_when_shipping_then_no_pull_request_is_opened(self):
-        # Given
-        self.status()
-        self.run_after_push(self.python_command(BREAK_FILE))
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertEqual(self.sandbox.prs(), [])
-        self.assertNotIn("nothing was published", result.stdout)
-        self.assertNotIn("Traceback", result.stderr)
-
-    def test_given_state_that_breaks_before_the_merge_when_shipping_then_the_pull_request_stays_open(self):
-        # Given
-        self.status()
-
-        # When
-        result = self.ship_with_hook("pr create", self.python_command(BREAK_FILE))
-
-        # Then
-        self.assertEqual([pull_request["state"] for pull_request in self.sandbox.prs()], ["OPEN"])
-        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr merge"), [])
-        self.assertNotIn("Traceback", result.stderr)
-
-    def test_given_an_item_that_breaks_during_the_merge_when_shipping_then_the_merge_is_still_pinned(self):
-        """R1-10: a merged fix without its pin would fail again on every later ship."""
-        # Given
-        self.status()
-
-        # When
-        result = self.ship_with_hook("pr merge", self.python_command(DROP_ITEM_STATE))
-
-        # Then
-        (pull_request,) = self.sandbox.prs()
-        self.assertEqual(pull_request["state"], "MERGED")
-        self.assertEqual(self.pinned_sha(), pull_request["mergeCommit"])
-        self.assertNotIn("Traceback", result.stderr)
-
 
 class RunLockTests(RecoveryTestCase):
     """R1-33."""
@@ -1337,7 +1091,7 @@ class UnreachableRepoTests(RecoveryTestCase):
         status = self.status(**self.unreachable)
         listing = self.improve(**self.unreachable)
         shown = self.improve("show", str(self.numbers[PLUGIN]), **self.unreachable)
-        shipped = self.improve("ship", **self.unreachable)
+        shipped = self.ship_to_merge(**self.unreachable)
 
         # Then
         self.assertIn("repo-unreadable", status["warnings"]["messages"])
@@ -1445,9 +1199,9 @@ class UnusualRefTests(RecoveryTestCase):
         self.improve("ship")
 
         # Then
-        self.assertIn(BRANCH, self.pull_request_heads())
         shipped = next(item for item in self.items().values() if (item["change"] or {}).get("branch") == BRANCH)
-        self.assertItem(shipped, state="done", reason="shipped")
+        self.assertIn(f"auto-improve/{shipped['id']}-{shipped['change']['head'][:12]}", self.pull_request_heads())
+        self.assertItem(shipped, state="waiting", reason="pull-request-open")
         self.assertTrue([item for item in self.items().values() if "A later cause." in item["summary"]])
 
 
@@ -1482,7 +1236,7 @@ class PrintedTextTests(RecoveryTestCase):
     def test_given_control_characters_in_a_fetch_error_when_ship_cannot_start_then_they_are_not_printed(self):
         # Given a fix for GitHub, without which ship doesn't read the marketplace (H9 of Release 4.2).
         self.prepared_branch()
-        self.status()
+        self.assertSucceeded(self.improve("ship"))
         write_executable(self.sandbox.bin / "git", f"""#!/bin/sh
 if [ "$2" = {shlex.quote(str(self.marketplace))} ]; then
     case " $* " in
@@ -1567,6 +1321,7 @@ exec {shlex.quote(REAL_GIT)} "$@"
             with self.in_token_world(form) as (token, path, url):
                 # Given
                 self.refuse(self.marketplace, "fetch", url)
+                self.assertSucceeded(self.improve("ship"))
 
                 # When
                 result = self.improve("ship")
@@ -1590,7 +1345,7 @@ exec {shlex.quote(REAL_GIT)} "$@"
                 self.refuse(self.repo, "nothing", url)
 
                 # When
-                result = self.improve("ship")
+                result = self.ship_to_merge()
 
                 # Then
                 self.assertEqual([entry["state"] for entry in self.sandbox.prs()], ["MERGED"], result.stdout)

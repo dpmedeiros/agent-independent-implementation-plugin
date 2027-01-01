@@ -100,7 +100,7 @@ LOG_FLAGS = ("--no-mailmap",)
 # The version of the merge rules a stored check was made under. A check made under another version is run again. It
 # rises with any later released change to the rules in checks.py or privacy.py that decide which changes merge or ship
 # without a person.
-CHECK_RULES = 5
+CHECK_RULES = 6
 # Claude Code's sandbox needs these on Linux; macOS needs nothing extra.
 LINUX_SANDBOX_TOOLS = ("bwrap", "socat")
 SANDBOX_CHECK_SECONDS = 30
@@ -653,15 +653,6 @@ def git_output(repo: Path, *arguments: str) -> str | None:
     return result.stdout.strip() if result.returncode == 0 else None
 
 
-def published_prefix(repo: Path) -> str:
-    """Return what every `published.json` key of a repo starts with."""
-    return f"{repo_name(repo)}/"
-
-
-def published_key(repo: Path, branch: str) -> str:
-    return f"{published_prefix(repo)}{branch}"
-
-
 def quarantine_prefix(repo: Path) -> str:
     """Return what every quarantine ref of a repo starts with."""
     return f"{QUARANTINE}/{repo_name(repo)}/"
@@ -672,24 +663,9 @@ def quarantine_ref(repo: Path, branch: str) -> str:
     return f"{quarantine_prefix(repo)}{branch.removeprefix(LOOP_BRANCH_PREFIX)}"
 
 
-def read_published(state: Path) -> dict[str, dict]:
-    """Return published.json: the branches `improve ship` pushed or is pushing, keyed by
-    "<repo directory name>/<branch>". A missing or unreadable file counts as no published branches."""
-    try:
-        entries = json.loads((state / "published.json").read_text(encoding="utf-8"))
-    except (OSError, *JSON_ERRORS):
-        return {}
-    if not isinstance(entries, dict):
-        return {}
-    return {key: entry for key, entry in entries.items() if isinstance(entry, dict)}
-
-
 def published_state(state: Path) -> dict[str, dict] | None:
-    """Return published.json's entries, {} when the file doesn't exist, or None when it exists and doesn't parse.
-
-    read_published can't tell those two apart, and a reconciliation must not read an unreadable file as "nothing
-    was published".
-    """
+    """Return the entries of published.json, which versions before 0.18.0 wrote and `improve ship` refuses to leave
+    unfinished: {} when the file doesn't exist, or None when it exists and doesn't parse."""
     try:
         text = (state / "published.json").read_text(encoding="utf-8")
     except FileNotFoundError:
@@ -705,14 +681,9 @@ def published_state(state: Path) -> dict[str, dict] | None:
     return {key: entry for key, entry in entries.items() if isinstance(entry, dict)}
 
 
-def write_published(state: Path, entries: dict[str, dict]) -> None:
-    write_atomically(state / "published.json", json.dumps(entries, indent=2, sort_keys=True) + "\n")
-
-
-def ready_branches(repo: Path, state: Path) -> list[str]:
-    """Return auto-improve/<suffix> for each quarantine ref in the user repo that is ahead of its default branch and has
-    no published.json entry, pending or not. A missing repo, or one whose default branch can't be told or read, has no
-    ready branches."""
+def ready_branches(repo: Path, names: set[str]) -> list[str]:
+    """Return the branches among `names` (loop.state.ready_names) whose quarantine ref in the user repo is ahead of its
+    default branch. A missing repo, or one whose default branch can't be told or read, has no ready branches."""
     try:
         base = base_ref(repo) if is_directory(repo) else None
     except CheckoutUnreadable:
@@ -721,23 +692,11 @@ def ready_branches(repo: Path, state: Path) -> list[str]:
         return []
     prefix = quarantine_prefix(repo)
     listing = git(repo, "for-each-ref", "--format=%(refname)", prefix)
-    published = read_published(state)
     # Git ends each name with a newline and allows other line separators inside one, so only newlines split.
-    names = listing.stdout.split("\n") if listing.returncode == 0 else []
-    branches = [LOOP_BRANCH_PREFIX + ref.removeprefix(prefix) for ref in names if ref]
-    return [
-        branch for branch in branches
-        if published_key(repo, branch) not in published and has_commits_ahead(repo, base, quarantine_ref(repo, branch))
-    ]
-
-
-def published_branches(repo: Path, state: Path) -> list[str]:
-    """Return the branches published.json records for the repo, sorted: shipped, awaiting their PR's outcome."""
-    entries = read_published(state)
-    return sorted(
-        entry["branch"] for key, entry in entries.items()
-        if isinstance(entry.get("branch"), str) and key == published_key(repo, entry["branch"])
-    )
+    refs = listing.stdout.split("\n") if listing.returncode == 0 else []
+    branches = [LOOP_BRANCH_PREFIX + ref.removeprefix(prefix) for ref in refs if ref]
+    return [branch for branch in branches
+            if branch in names and has_commits_ahead(repo, base, quarantine_ref(repo, branch))]
 
 
 def has_commits_ahead(repo: Path, base: str, ref: str) -> bool:

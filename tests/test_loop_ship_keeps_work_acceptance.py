@@ -2,7 +2,7 @@
 
 Ship works in two repositories the user may be working in at the same time: the plugin's and the marketplace's. Each
 test runs the real command against scratch repositories and then looks at what the user would find there. What the user
-does during a ship happens at a known point of it: in the fix's own tests, in the gh stand-in's `pr merge`, which runs
+does during a ship happens at a known point of it: in the fix's own tests, in the gh stand-in's `pr view`, which runs
 before the marketplace is changed, just before one of ship's git calls, or in a program that git starts.
 
 S-n names a rule of release 0.5.4 in docs/design/improvement-loop-redesign.md.
@@ -32,9 +32,8 @@ MARKETPLACE_FILE = ".claude-plugin/marketplace.json"
 README = "README.md"
 KEPT_NAMES = SUPPORT / "kept_names"
 CATALOG_FOLDER, CATALOG_NAME = MARKETPLACE_FILE.split("/")
-TITLE_LIMIT = 256
 BODY_LIMIT = 32_000
-GH_READS = {("auth", "status"), ("auth", "token"), ("pr", "list"), ("pr", "view")}
+GH_READS = {("auth", "status"), ("auth", "token"), ("pr", "list"), ("pr", "view"), ("pr", "create")}
 SECOND_BRANCH = loop_branch(PLUGIN, 1)
 SECOND_CHANGE = {fixtures.GUIDE_PATH: "# Widget\n\nFirst line, improved.\nSecond line.\n"}
 # What a checkout's user can see change, apart from the contents of files git doesn't track: where HEAD is, every local
@@ -120,9 +119,23 @@ class KeepsWorkTestCase(RecoveryTestCase):
         record = "; ".join(self.state_lines(self.marketplace))
         return self.user_command(*lines, f"{{ {record}; }} > {shlex.quote(str(self.state_the_user_left()))}")
 
+    def merge_open(self):
+        """Merge every open pull request as the user does on the host. Return whether there was one."""
+        urls = [pr["url"] for pr in self.sandbox.prs() if pr["state"] == "OPEN"]
+        for url in urls:
+            fixtures.merge_on_host(self.sandbox, PLUGIN, url)
+        return bool(urls)
+
+    def open_and_merge(self):
+        """Ship the ready fix to its pull request and merge that, so the next ship pins it."""
+        self.assertSucceeded(self.improve("ship"))
+        self.assertTrue(self.merge_open(), "ship opened no pull request")
+
     def ship_while_user(self, *lines):
-        """Ship while the user does this in the marketplace checkout just before the fix is merged."""
-        return self.ship_with_hook("pr merge", self.act_in_marketplace(*lines))
+        """Merge the fix's pull request, then ship while the user does this in the marketplace checkout before the
+        pin."""
+        self.open_and_merge()
+        return self.ship_with_hook("pr view", self.act_in_marketplace(*lines))
 
     def commit_on_branch(self, branch=BRANCH):
         """Commit work of the user's on a new local branch and leave main checked out. Return the commit."""
@@ -149,7 +162,7 @@ class KeepsWorkTestCase(RecoveryTestCase):
     # The fix and the ship
 
     def fix_whose_tests(self, *lines):
-        """Prepare a fix that merges by itself and whose own tests run these lines of Python once in each ship."""
+        """Prepare a fix whose own tests run these lines of Python once in each ship."""
         body = "".join(f"        {line}\n" for line in lines)
         return self.prepared_branch(files={**SKILL_CHANGE, "tests/test_acts.py": (
             "import os\nimport signal\nimport subprocess\nimport unittest\n\n\nclass Acts(unittest.TestCase):\n"
@@ -206,7 +219,9 @@ class KeepsWorkTestCase(RecoveryTestCase):
         return f"if [ ! -e {acted} ] && [ ! -e {late} ]; then if {unmoved}; then {act}; else : > {late}; fi; fi"
 
     def ship_acting_before_call(self, number, *lines):
-        """Ship while the user does this just before one of ship's git calls, by its number since the merge began."""
+        """Merge the fix's pull request, then ship while the user does this just before one of ship's git calls, by its
+        number since the pull request was read."""
+        self.open_and_merge()
         merging, count = self.sandbox.root / "merging", self.sandbox.root / "git-calls"
         count.write_text("0\n", encoding="utf-8")
         write_executable(self.sandbox.bin / "git", f"""#!/bin/sh
@@ -218,7 +233,7 @@ if [ -e {shlex.quote(str(merging))} ]; then
 fi
 exec {shlex.quote(REAL_GIT)} "$@"
 """)
-        return self.ship_with_hook("pr merge", ["/bin/sh", "-c", f": > {shlex.quote(str(merging))}"])
+        return self.ship_with_hook("pr view", ["/bin/sh", "-c", f": > {shlex.quote(str(merging))}"])
 
     def ships_acting_at_every_point(self, prepare):
         """Ship once in a new world for each git call from the merge until the pin is on the marketplace's origin, while
@@ -262,9 +277,14 @@ exec {shlex.quote(REAL_GIT)} "$@"
         self.assertEqual([entry["state"] for entry in self.sandbox.prs()], list(states))
 
     def assertShipped(self, result):
+        """The ship succeeded. A pull request it left open is merged on the host and settled by one more ship."""
         self.assertSucceeded(result)
         self.assertNotIn(str(self.marketplace), result.stdout)  # There is nothing to say about the checkout.
-        self.assertStates("MERGED")
+        if self.merge_open():
+            result = self.improve("ship")
+            self.assertSucceeded(result)
+            self.assertNotIn(str(self.marketplace), result.stdout)
+        self.assertEqual({entry["state"] for entry in self.sandbox.prs()}, {"MERGED"})
         self.assertIn("Prefer the shorter form.", fixtures.origin_file(self.sandbox, PLUGIN, fixtures.SKILL_PATH))
         self.assertIsNone(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH))
         self.assertEqual(fixtures.read_published(self.sandbox), {})
@@ -284,7 +304,7 @@ exec {shlex.quote(REAL_GIT)} "$@"
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertStates("MERGED")
         self.assertIn(f"merged; marketplace bump failed (sha {self.origin_main_of(PLUGIN)}): {reason}", result.stdout)
-        self.assertIn(f"{PLUGIN}/{BRANCH}", fixtures.read_published(self.sandbox))
+        self.assertIs(self.stored_item_of(BRANCH)["delivery"]["pinned"], False)
 
     def pin_commit(self):
         """The commit on the marketplace's main as git stores it."""
@@ -377,7 +397,7 @@ class RunDirectoryTests(KeepsWorkTestCase):
                 # Then
                 directory = self.assertNoGitOnExistingRunDirectory()
                 self.assertEqual(directory.exists(), way == "kept")
-                self.assertStates("MERGED")
+                self.assertStates("OPEN")
 
     def test_given_a_run_directory_that_cannot_be_removed_when_shipped_then_it_is_renamed_and_its_entry_goes(self):
         # Given
@@ -407,7 +427,7 @@ class RunDirectoryTests(KeepsWorkTestCase):
         # And a later fix isn't held up by it.
         fixtures.git(self.sandbox, self.clone, "fetch", "-q", "origin")
         fixtures.create_branch(self.sandbox, self.clone, SECOND_BRANCH, SECOND_CHANGE)
-        self.assertSucceeded(self.improve("ship"))
+        self.assertShipped(self.improve("ship"))
         self.assertStates("MERGED", "MERGED")
 
     def test_given_tests_that_put_a_link_to_the_users_worktree_in_place_when_shipped_then_that_worktree_stays(self):
@@ -493,6 +513,7 @@ class MarketplaceEditTests(KeepsWorkTestCase):
 
     def test_given_a_ship_killed_while_it_commits_the_pin_when_shipped_again_then_the_next_one_pins(self):
         # Given
+        self.open_and_merge()
         before = self.state_of(self.marketplace)
         stop_signing = self.sign_marketplace_commits_with(self.kill_ship_script())
         self.assertKilled(self.killable_ship())
@@ -508,8 +529,10 @@ class MarketplaceEditTests(KeepsWorkTestCase):
         # Given an origin that goes away during the ship.
         bare, away = fixtures.bare_path(self.sandbox, MARKETPLACE), self.sandbox.root / "away.git"
 
+        self.open_and_merge()
+
         # When
-        result = self.ship_with_hook("pr merge", [sys.executable, "-c", "import os, sys; os.rename(*sys.argv[1:])",
+        result = self.ship_with_hook("pr view", [sys.executable, "-c", "import os, sys; os.rename(*sys.argv[1:])",
                                                   str(bare), str(away)])
         away.rename(bare)
 
@@ -611,6 +634,7 @@ class MarketplaceBranchTests(KeepsWorkTestCase):
     def test_given_a_signing_program_that_leaves_main_when_shipped_then_nothing_is_pinned_until_main_is_back(self):
         # Given
         self.prepared_branch()
+        self.open_and_merge()
         self.sign_after(git_line(self.marketplace, "switch", "-q", "-C", "my-work"))
 
         # When / Then
@@ -628,6 +652,7 @@ class MarketplaceBranchTests(KeepsWorkTestCase):
                 # Given a checkout that still has the origin/main of before.
                 self.setUp()
                 self.prepared_branch()
+                self.open_and_merge()
                 self.on_origin(remove)
                 bare = fixtures.bare_path(self.sandbox, MARKETPLACE)
                 refs = fixtures.local_refs(self.sandbox, bare)
@@ -681,7 +706,7 @@ class MarketplaceBranchTests(KeepsWorkTestCase):
         result = self.improve("ship")
 
         # Then
-        self.assertSucceeded(result)
+        self.assertShipped(result)
         self.assertStates("MERGED", "MERGED")
         self.assertPinAlone(first, self.document)
 
@@ -776,6 +801,7 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
         upstream = fixtures.push_upstream_change(
             self.sandbox, MARKETPLACE, lambda clone: (clone / MARKETPLACE_FILE).write_bytes(changed))
         self.prepared_branch()
+        self.open_and_merge()
 
         # When
         result = self.improve("ship")
@@ -898,6 +924,7 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
         self.prepared_branch()
         address, requests = self.serve_bundle()
         fixtures.git(self.sandbox, self.marketplace, "config", "fetch.bundleURI", address)
+        self.open_and_merge()
 
         # When
         result = self.improve("ship")
@@ -908,12 +935,14 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
         self.assertShipped(result)
         self.assertPinAlone(upstream, self.document)
 
-    def test_given_a_marketplace_in_a_subdirectory_when_shipped_then_ship_stops_before_it_publishes_anything(self):
+    def test_given_a_marketplace_in_a_subdirectory_when_shipped_then_ship_stops_before_it_settles_anything(self):
         # Given a repository with a catalog at its root and another in the configured subdirectory.
         nested = self.marketplace / "nested"
         self.add_to_marketplace({f"nested/{MARKETPLACE_FILE}": self.catalog.decode("utf-8")})
+        self.sandbox.write_config([self.repo], self.marketplace)
+        self.prepared_branch()
+        self.open_and_merge()
         self.sandbox.write_config([self.repo], nested)
-        fix = self.prepared_branch()
         before = self.origin_main_of(PLUGIN), self.origin_main_of(MARKETPLACE)
 
         # When
@@ -923,7 +952,6 @@ class MarketplaceCatalogTests(KeepsWorkTestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(f"cannot ship: the marketplace checkout {nested} is not the root of a git checkout",
                       result.stderr)
-        self.assertNotShipped(sha=fix)
         self.assertLessEqual({tuple(call["argv"][:2]) for call in self.sandbox.gh_calls()}, GH_READS)
         self.assertEqual((self.origin_main_of(PLUGIN), self.origin_main_of(MARKETPLACE)), before)
 
@@ -1014,6 +1042,7 @@ class MarketplaceSettingsTests(KeepsWorkTestCase):
 
     def test_given_a_signing_setting_that_is_neither_on_nor_off_when_shipped_then_no_unsigned_pin_goes_out(self):
         # Given
+        self.open_and_merge()
         fixtures.git(self.sandbox, self.marketplace, "config", "commit.gpgSign", "maybe")
 
         # When / Then
@@ -1056,7 +1085,9 @@ class MarketplaceRaceTests(KeepsWorkTestCase):
             with self.subTest(fetched_into_the_checkout=fetched):
                 # Given
                 self.setUp()
-                race = self.once_before_the_pin(*self.prepare_race(fetched))
+                lines = self.prepare_race(fetched)
+                self.open_and_merge()
+                race = self.once_before_the_pin(*lines)
                 self.sign_marketplace_commits_with(f"#!/bin/sh\n{race}\n{SIGN}")
 
                 # When
@@ -1161,15 +1192,15 @@ class LocalBranchTests(KeepsWorkTestCase):
         self.assertSucceeded(result)
         self.assertStates("OPEN")
         self.assertEqual(self.state_of(self.repo), before)
-        pushed = fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}")
-        self.assertEqual(fixtures.read_published(self.sandbox)[f"{PLUGIN}/{BRANCH}"]["pushed_sha"], pushed)
+        name, pushed = self.sandbox.prs()[0]["head"], self.sandbox.prs()[0]["headRefOid"]
+        self.assertEqual(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{name}"), pushed)
 
         # And the branch is one command away.
         fixtures.git(self.sandbox, self.repo, "fetch", "-q", "origin")
-        fixtures.git(self.sandbox, self.repo, "switch", "-q", BRANCH)
-        self.assertEqual(fixtures.branch_sha(self.sandbox, self.repo, BRANCH), pushed)
-        self.assertEqual(fixtures.git(self.sandbox, self.repo, "rev-parse", "--abbrev-ref", f"{BRANCH}@{{upstream}}"),
-                         f"origin/{BRANCH}")
+        fixtures.git(self.sandbox, self.repo, "switch", "-q", name)
+        self.assertEqual(fixtures.branch_sha(self.sandbox, self.repo, name), pushed)
+        self.assertEqual(fixtures.git(self.sandbox, self.repo, "rev-parse", "--abbrev-ref", f"{name}@{{upstream}}"),
+                         f"origin/{name}")
 
 
 class InterruptedShipTests(KeepsWorkTestCase):
@@ -1222,137 +1253,19 @@ class InterruptedShipTests(KeepsWorkTestCase):
         write_executable(hook, self.kill_ship_script())
         self.assertKilled(self.killable_ship())
         hook.unlink()
-        self.assertIs(fixtures.read_published(self.sandbox)[f"{PLUGIN}/{BRANCH}"].get("pending"), True)
         self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
 
         # When / Then
         self.assertShipped(self.improve("ship"))
 
-    def test_given_a_push_that_never_arrived_and_a_local_branch_when_shipped_again_then_the_branch_stays(self):
-        # Given
-        fix = self.prepared_branch()
-        fixtures.write_published_entry(self.sandbox, self.repo, BRANCH, fix, pending=True)
-        mine = self.commit_on_branch()
-
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertEqual(fixtures.branch_sha(self.sandbox, self.repo, BRANCH), mine)
-        self.assertShipped(result)
-
-
-class CommitsAfterThePushTests(KeepsWorkTestCase):
-    """S-6: commits the user adds to a published fix stay on their local branch once its pull request is settled."""
-
-    def setUp(self):
-        super().setUp()
-        self.prepared_branch(files=AGENT_CHANGE)
-        self.assertSucceeded(self.improve("ship"))
-        self.assertStates("OPEN")
-        fixtures.git(self.sandbox, self.repo, "fetch", "-q", "origin")
-        self.worktree = self.add_worktree("fix-review", BRANCH)
-        fixtures.write_files(self.worktree, {"docs/mine.md": "My own work.\n"})
-        self.mine = fixtures.commit_all(self.sandbox, self.worktree, "My own work")
-        self.left = self.state_of(self.worktree)
-
-    def change_pull_request(self, **fields):
-        """Change the pull request as someone on GitHub would."""
-        entry = {**self.sandbox.prs()[0], **fields}
-        self.sandbox.gh_log.with_suffix(".prs.json").write_text(json.dumps([entry]), encoding="utf-8")
-
-    def push_commits(self):
-        fixtures.git(self.sandbox, self.worktree, "push", "-q", "origin", BRANCH)
-        self.change_pull_request(headRefOid=self.mine)
-
-    def merge_pull_request(self):
-        merged = run([str(self.sandbox.bin / "gh"), "pr", "merge", self.sandbox.prs()[0]["url"], "--squash", "--repo",
-                      f"{fixtures.OWNER}/{PLUGIN}"], env=self.sandbox.env(), cwd=self.repo)
-        self.assertSucceeded(merged)
-        self.assertStates("MERGED")
-
-    def assertSettled(self, origin_branch):
-        """Ship settles the pull request, and only the user's branch and worktree stay as they were."""
-        # When
-        result = self.improve("ship")
-
-        # Then
-        self.assertEqual(self.state_of(self.worktree), self.left)
-        self.assertEqual((self.worktree / "settings.local").read_text(encoding="utf-8"), "mine\n")
-        self.assertSucceeded(result)
-        self.assertEqual(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"), origin_branch)
-        self.assertIsNone(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH))
-        self.assertEqual(fixtures.read_published(self.sandbox), {})
-        return result
-
-    def test_given_commits_after_the_push_when_the_pull_request_closed_then_both_branches_stay(self):
-        # Given
-        self.push_commits()
-        self.change_pull_request(state="CLOSED")
-
-        # When / Then
-        result = self.assertSettled(origin_branch=self.mine)
-        self.assertIn("closed without merge; deleted its quarantine ref; the origin branch is kept", result.stdout)
-
-    def test_given_commits_the_pull_request_lacks_when_it_merged_then_only_the_origin_branch_goes(self):
-        # Given
-        self.merge_pull_request()
-
-        # When / Then
-        self.assertSettled(origin_branch=None)
-        self.assertNotIn("docs/mine.md", self.files_on_origin())
-        self.assertEqual(self.pinned_sha(), self.origin_main_of(PLUGIN))
-
-    def test_given_commits_the_pull_request_got_when_it_merged_then_only_the_origin_branch_goes(self):
-        # Given
-        self.push_commits()
-        self.merge_pull_request()
-
-        # When / Then
-        self.assertSettled(origin_branch=None)
-        self.assertIn("docs/mine.md", self.files_on_origin())
-        self.assertEqual(self.pinned_sha(), self.origin_main_of(PLUGIN))
-
-
-class OpenPullRequestTests(KeepsWorkTestCase):
-    """The outcome of an open pull request gives the reason its newest known commit has for a manual merge."""
-
-    def assertAwaitsManualMerge(self, reason):
-        result = self.improve("ship")
-        self.assertSucceeded(result)
-        self.assertStates("OPEN")
-        self.assertRegex(result.stdout, rf"awaiting manual merge: {re.escape(self.sandbox.prs()[0]['url'])}; "
-                                        rf"reason: [^;\n]*{re.escape(reason)}")
-
-    def test_given_a_commit_added_to_a_pull_request_when_shipped_then_the_reason_is_of_the_newest_commit_there(self):
-        # Given a commit that someone added elsewhere, which leaves the pull request with another reason.
-        self.prepared_branch(files=AGENT_CHANGE)
-        self.assertAwaitsManualMerge("agents/helper.md")
-        fixtures.git(self.sandbox, self.clone, "fetch", "-q", "origin", BRANCH)
-        fixtures.git(self.sandbox, self.clone, "switch", "-q", "--detach", "FETCH_HEAD")
-        fixtures.write_files(self.clone, {"agents/helper.md": None, "loop/helper.py": "VALUE = 1\n"})
-        head = fixtures.commit_all(self.sandbox, self.clone, "Add a helper")
-        fixtures.git(self.sandbox, self.clone, "push", "-q", "origin", f"HEAD:refs/heads/{BRANCH}")
-        entry = {**self.sandbox.prs()[0], "headRefOid": head}
-        self.sandbox.gh_log.with_suffix(".prs.json").write_text(json.dumps([entry]), encoding="utf-8")
-
-        # When / Then the user's clone doesn't have it, so the reason is that of the commit ship pushed.
-        self.assertAwaitsManualMerge("agents/helper.md")
-        self.assertFalse(fixtures.has_commit(self.sandbox, self.repo, head))
-
-        # And once the clone has it, the reason is that commit's.
-        fixtures.git(self.sandbox, self.repo, "fetch", "-q", "origin", BRANCH)
-        self.assertAwaitsManualMerge("loop/helper.py")
-
-
 class PullRequestTextTests(KeepsWorkTestCase):
-    """S-2: the pull request's title and body are those of the fix's first commit."""
+    """S-2: the pull request's body quotes the whole message of the fix's first commit, under a fixed title."""
 
     SUBJECT = "Prefer the shorter form"
     BODY = "The longer form repeats the rule.\n\n- One example stays.\n- The other goes."
     RAISED = fixtures.manifests(PLUGIN, "1.2.4")
 
-    def assertPullRequestText(self, title, body, pushed_subjects):
+    def assertPullRequestText(self, message, parent="Initial commit"):
         # When
         result = self.improve("ship")
 
@@ -1361,61 +1274,56 @@ class PullRequestTextTests(KeepsWorkTestCase):
         creates = [call["argv"] for call in calls_named(self.sandbox.gh_calls(), "pr create")]
         self.assertEqual(len(creates), 1)
         self.assertNotIn("--fill", creates[0])
-        self.assertEqual(option(creates[0], "--title"), title)
-        self.assertIn("--body", creates[0])
+        self.assertEqual(option(creates[0], "--title"), "Improvement loop: fix for item 1")
         tests = "Tests: ship ran 1 in the improvement loop's sandbox, and none failed."
-        self.assertEqual(option(creates[0], "--body").strip(), f"{body}\n\n{tests}".strip())
-        self.assertEqual((option(creates[0], "--base"), option(creates[0], "--head")), ("main", BRANCH))
+        fence, quoted = option(creates[0], "--body").split("\n", 1)
+        self.assertEqual(fence, "```")
+        quoted, rest = quoted.split("\n```", 1)
+        self.assertEqual((quoted.rstrip("\n"), rest.strip()), (message.rstrip("\n"), tests))
+        self.assertEqual(option(creates[0], "--base"), "main")
 
-        # And those are the commits the pull request holds, newest first.
+        # And the pull request holds one commit.
         head = self.sandbox.prs()[0]["headRefOid"]
         bare = fixtures.bare_path(self.sandbox, PLUGIN)
         subjects = fixtures.git(self.sandbox, bare, "log", "-2", "--format=%s", head).splitlines()
-        self.assertEqual(subjects, pushed_subjects)
+        self.assertEqual(subjects, ["Improvement loop: fix for item 1", parent])
 
-    def test_given_a_fix_of_one_commit_when_shipped_then_the_pull_request_has_its_subject_and_body(self):
-        self.prepared_branch(files={**SKILL_CHANGE, **self.RAISED}, message=f"{self.SUBJECT}\n\n{self.BODY}")
-        self.assertPullRequestText(self.SUBJECT, self.BODY, [self.SUBJECT, "Initial commit"])
+    def test_given_a_fix_of_one_commit_when_shipped_then_the_pull_request_quotes_its_message(self):
+        message = f"{self.SUBJECT}\n\n{self.BODY}"
+        self.prepared_branch(files={**SKILL_CHANGE, **self.RAISED}, message=message)
+        self.assertPullRequestText(message)
 
-    def test_given_a_version_commit_on_top_when_shipped_then_the_pull_request_has_the_fixs_subject_and_body(self):
-        self.prepared_branch(message=f"{self.SUBJECT}\n\n{self.BODY}")
-        self.assertPullRequestText(self.SUBJECT, self.BODY, ["Bump version to 1.2.4", self.SUBJECT])
+    def test_given_a_fix_that_ship_raises_the_version_of_when_shipped_then_it_quotes_the_fixs_message(self):
+        message = f"{self.SUBJECT}\n\n{self.BODY}"
+        self.prepared_branch(message=message)
+        self.assertPullRequestText(message)
 
-    def test_given_a_fix_of_two_commits_when_shipped_then_the_pull_request_has_the_first_ones_text(self):
-        # Given a main that moved on, so ship makes both commits anew.
-        self.prepared_branch(files={**SKILL_CHANGE, **self.RAISED}, message=f"{self.SUBJECT}\n\n{self.BODY}")
+    def test_given_a_fix_of_two_commits_when_shipped_then_the_pull_request_quotes_the_first_one(self):
+        # Given a main that moved on.
+        message = f"{self.SUBJECT}\n\n{self.BODY}"
+        self.prepared_branch(files={**SKILL_CHANGE, **self.RAISED}, message=message)
         fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, SECOND_CHANGE, "Reword the guide\n\nAnother body.")
         fixtures.push_upstream_commit(self.sandbox, PLUGIN, {"docs/notes.md": "# News\n"})
 
         # When / Then
-        self.assertPullRequestText(self.SUBJECT, self.BODY, ["Reword the guide", self.SUBJECT])
+        self.assertPullRequestText(message, parent="Upstream change")
 
-    def test_given_a_subject_of_the_longest_length_and_no_body_when_shipped_then_the_title_is_whole(self):
-        subject = "s" * TITLE_LIMIT
-        self.prepared_branch(files={**SKILL_CHANGE, **self.RAISED}, message=subject)
-        self.assertPullRequestText(subject, "", [subject, "Initial commit"])
-
-    def test_given_a_subject_one_character_too_long_when_shipped_then_the_title_is_cut(self):
-        subject = "é" * TITLE_LIMIT + "x"
-        self.prepared_branch(files={**SKILL_CHANGE, **self.RAISED}, message=f"{subject}\n\n{self.BODY}")
-        self.assertPullRequestText("é" * TITLE_LIMIT, self.BODY, [subject, "Initial commit"])
-
-    def prepare_fix_with_body(self, body):
+    def prepare_fix_with_message(self, message):
         """Prepare a fix with a message that is too long for a command's argument."""
         self.prepared_branch()
-        message = self.sandbox.root / "message.txt"
-        message.write_text(f"{self.SUBJECT}\n\n{body}\n", encoding="utf-8")
+        path = self.sandbox.root / "message.txt"
+        path.write_text(f"{message}\n", encoding="utf-8")
         fixtures.git(self.sandbox, self.clone, "switch", "-q", BRANCH)
-        fixtures.git(self.sandbox, self.clone, "commit", "-q", "--amend", "-F", str(message))
+        fixtures.git(self.sandbox, self.clone, "commit", "-q", "--amend", "-F", str(path))
         fixtures.import_quarantine(self.sandbox, PLUGIN)
 
-    def test_given_a_body_of_40000_four_byte_characters_when_shipped_then_it_is_cut_and_the_fix_ships(self):
-        body = "".join(chr(0x1F600 + index % 64) for index in range(40_000))
-        self.prepare_fix_with_body(body)
-        self.assertPullRequestText(self.SUBJECT, body[:BODY_LIMIT], ["Bump version to 1.2.4", self.SUBJECT])
-        self.assertStates("MERGED")
+    def test_given_a_message_of_40000_four_byte_characters_when_shipped_then_it_is_cut_and_the_fix_ships(self):
+        message = f"{self.SUBJECT}\n\n" + "".join(chr(0x1F600 + index % 64) for index in range(40_000))
+        self.prepare_fix_with_message(message)
+        self.assertPullRequestText(message[:BODY_LIMIT])
 
-    def test_given_a_body_of_the_longest_length_when_shipped_then_it_is_whole(self):
-        body = "é" * (BODY_LIMIT - 1) + "x"
-        self.prepare_fix_with_body(body)
-        self.assertPullRequestText(self.SUBJECT, body, ["Bump version to 1.2.4", self.SUBJECT])
+    def test_given_a_message_of_the_longest_length_when_shipped_then_it_is_whole(self):
+        head = f"{self.SUBJECT}\n\n"
+        message = head + "é" * (BODY_LIMIT - len(head) - 1) + "x"
+        self.prepare_fix_with_message(message)
+        self.assertPullRequestText(message)

@@ -313,8 +313,7 @@ class HookScriptTests(OrdinaryRepo):
         main = fixtures.origin_ref(self.sandbox, APP, "refs/heads/main")
         self.prepare_app_fix(files={HOOK_SCRIPT: "#!/bin/sh\nexit 0\n"})
         self.status()
-        self.assertItem(self.item(1), state="waiting", reason="outside-allowlist",
-                        detail=f"changes {HOOK_SCRIPT}, which doesn't merge by itself")
+        self.assertItem(self.item(1), state="waiting", reason="ready-to-ship")
         shipped = self.improve("ship")
         self.assertSucceeded(shipped)
         self.assertEqual([entry["state"] for entry in self.sandbox.prs()], ["OPEN"], shipped.stdout)
