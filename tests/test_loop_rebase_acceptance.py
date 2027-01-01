@@ -201,6 +201,20 @@ class PlainRebaseTests(RebaseTestCase):
         self.assertIn("refused for the test", result.stdout + result.stderr)
         self.assertEqual((result.returncode, self.quarantine(), self.item(1)["change"]["head"]), (1, sha, sha))
 
+    def test_given_a_comparison_that_cannot_be_read_when_rebased_then_it_fails_and_the_fix_stays(self):
+        sha = self.fix_of()
+        before = self.items()
+        base = "refs/remotes/origin/main"
+        install_stub_git(self.sandbox.bin, self.sandbox.root, *(
+            {"words": words, "fail": "fatal: refused for the test"}
+            for words in (["merge-base", "--is-ancestor", base, sha], ["rev-list", "--count", f"{sha}..{base}"])))
+
+        result = self.rebase()
+
+        self.assertRegex(result.stdout + result.stderr, r"(?m)^#1: ")
+        self.assertNotIn("rebased", result.stdout)
+        self.assertEqual((result.returncode, self.quarantine(), self.items()), (1, sha, before))
+
     def test_given_a_ref_that_moves_during_the_fetch_when_rebased_then_the_new_commit_is_left_alone(self):
         sha = self.fix_of()
         self.move_main()

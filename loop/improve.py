@@ -759,7 +759,8 @@ def rebase_fix(repo: Path, number: int, branch: str, sha: str) -> str:
         name = base.removeprefix(common.ORIGIN_REFS)
         run_step(repo, "fetch", "--quiet", "--no-recurse-submodules", "origin", f"+refs/heads/{name}:{base}",
                  failure=f"could not fetch {name} from origin")
-        if is_ancestor(repo, base, sha):
+        if inspect_step(repo, "rev-list", "--count", f"{sha}..{base}",
+                        failure="could not compare the fix with its base") == "0":
             return f"the fix for #{number} is up to date with {default_branch(base)}"
         plugin = repo_kind(repo, base) == PLUGIN
         message = first_message(repo, fork, sha)[:BODY_LIMIT].rstrip()
@@ -786,7 +787,7 @@ def replace_fix(repo: Path, number: int, branch: str, old: str, new: str) -> Non
             if refs.update_refs(repo, [f"update {common.quarantine_ref(repo, branch)} {new} {old}"]):
                 reconcile.reconcile_item(item, {branch: refs.QuarantinedRef(new, True)})
                 return
-    raise ShipFailure("the fix changed while it was rebased; it was left as it is")
+    raise ShipFailure("the fix changed or its ref couldn't be updated; it was left as it is")
 
 
 def commit_fix(repo: Path, tree: str, parent: str, message: str, dates: dict, *options: str) -> str:
