@@ -6229,7 +6229,9 @@ class PromptContentTests(unittest.TestCase):
             self.assertTrue(skipped, "nothing says not to run the full suite between review rounds")
         with self.subTest("no review round runs the tests"):
             limited = re.compile(r"(?i)\b(only|just|failed|baseline|final|last|once more|commit)\b")
-            routine = [sentence for unit in units if "reviewer subagent" in unit for sentence in sentences_in(unit)
+            steps = [unit for unit in units if "reviewer subagent" in unit
+                     or re.match(r"\s*\d+\. ", unit) and re.search(r"(?i)\breview", unit)]
+            routine = [sentence for unit in steps for sentence in sentences_in(unit)
                        if RUNS_TESTS.search(sentence) and not NEGATION.search(sentence)
                        and not limited.search(sentence)]
             self.assertEqual(routine, [], "a review round still runs the tests")

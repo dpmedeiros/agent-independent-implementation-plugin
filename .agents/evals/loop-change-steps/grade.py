@@ -244,7 +244,7 @@ def check_run(events, note, prepared):
         "2 no full run by a subagent": [f"{event.actor}: {detail(event)}" for event in events
                                         if event.kind in ("full", "companion") and event.actor != ORCHESTRATOR],
         "3 two full runs, the second after a review": full_run_problems(runs, events),
-        "4 at most three reviews, one after every change": review_problems(events),
+        "4 at most two reviews, one after every change": review_problems(events),
         "5 commit, verdict and branch": commit_problems(events) + note_problems(note, prepared),
     }
 
