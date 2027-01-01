@@ -27,10 +27,20 @@ Every git command runs with repo hooks, fsmonitor and bundle downloads disabled 
 use no external diff.
 """
 
+import os
 import sys
-from pathlib import Path
 
 sys.dont_write_bytecode = True
+# Before any other import: a relative PYTHONPATH entry would let a file in the working directory stand in for a module.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from loop import pythonpath  # noqa: E402
+
+del sys.path[0]
+if __name__ == "__main__":
+    pythonpath.keep_absolute_entries()
+
+from pathlib import Path  # noqa: E402
+
 PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN_ROOT))
 
