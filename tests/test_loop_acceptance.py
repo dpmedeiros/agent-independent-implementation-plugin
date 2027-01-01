@@ -3551,8 +3551,9 @@ class ImproveShipHappyPathTests(ImproveTestCase):
         self.assertTrue(create[0]["head_on_origin"], "the branch was not pushed before the PR was created")
         merge = calls_named(calls, "pr merge")
         pr_url = next(pr["url"] for pr in sandbox.prs() if pr["head"] == BRANCH)
+        pushed = next(pr["headRefOid"] for pr in sandbox.prs() if pr["head"] == BRANCH)
         self.assertEqual([sorted(without_repo_flag(call["argv"])) for call in merge],
-                         [sorted(["pr", "merge", pr_url, "--squash"])])
+                         [sorted(["pr", "merge", pr_url, "--squash", "--match-head-commit", pushed])])
         self.assertLess(first_index(calls, "pr create"), first_index(calls, "pr merge"))
 
         # And the origin branch was deleted with git, after the marketplace bump was pushed.
@@ -3709,14 +3710,18 @@ class ImproveShipLifecycleTests(ImproveTestCase):
         # When
         result = self.improve("ship")
 
-        # Then
-        self.assertSucceeded(result)
-        output = result.stdout + result.stderr
-        self.assertIn("awaiting manual merge", output)
-        self.assertIn("; reason: merge failed earlier", output)
-        self.assertIn("1 local commit(s) not pushed", output)
-        self.assertNothingPushedOrCreated(branch_on_origin=head)
-        self.assertEqual(self.marketplace_main(), marketplace_main)
+        # Then the pull request's commit passes N7 and N6 and merges; the later commit stays here, unpushed.
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        url = self.sandbox.prs()[0]["url"]
+        self.assertIn(f"merged {url}; ", result.stdout)
+        self.assertIn("kept: local commits after the merged PR", result.stdout)
+        self.assertEqual(calls_named(self.sandbox.gh_calls(), "pr create"), [])
+        self.assertEqual([sorted(without_repo_flag(call["argv"]))
+                          for call in calls_named(self.sandbox.gh_calls(), "pr merge")],
+                         [sorted(["pr", "merge", url, "--squash", "--match-head-commit", head])])
+        self.assertIsNone(fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}"))
+        self.assertNotEqual(fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH), head)
+        self.assertNotEqual(self.marketplace_main(), marketplace_main)
 
     def test_given_a_published_branch_whose_pr_merged_when_shipped_then_it_is_bumped_and_cleaned_up_unpushed(self):
         # Given
@@ -5612,6 +5617,8 @@ Commands:
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
                                 and merge its pull request, and update the marketplace. For
                                 the steps, run `improve ship --help`.
+  improve ship <id>             Show one fix and its diff, then, if you say yes, ship only
+                                that fix, merging it even when it is one you merge yourself.
   improve dismiss <id> [<reason>]
                                 Take an item off the list and keep that decision: a repeat
                                 within the window is only counted.
@@ -5663,11 +5670,12 @@ SHIP_HELP_MANUAL_MERGES = re.compile(r"(?ms)^Changes you merge yourself:\n.*?\n\
 # steps (H3, H6 and H8), what is checked before the first one (H9), and the exit codes that name gh or a merge (H3 and
 # H11).
 SHIP_HELP_KEPT = (
-    "improve ship - publish the fixes the loop prepared\n\nUsage:\n  improve ship\n  improve ship -h | --help\n\n",
+    "improve ship - publish the fixes the loop prepared\n\nUsage:\n  improve ship\n  improve ship <id>\n  improve ship -h | --help\n\n",
     "in your own terminal", "refuses to run inside an agent session",
     "Run the repo's tests in an OS sandbox, if it has a tests/ folder.",
     "\n  3  Another review or ship is running. Try again later.",
-    "\nExample:\n  improve ship        Publish every ready branch.\n",
+    "\nExamples:\n  improve ship        Publish every ready branch.\n"
+    "  improve ship 7      Show fix 7 and its diff, then ship it if you say yes.\n",
 )
 
 

@@ -184,6 +184,11 @@ class Sandbox:
         parts = [sys.executable, str(SUPPORT / "stub_claude.py"), *extra_arguments]
         return " ".join(shlex.quote(part) for part in parts)
 
+    def script_gh(self, **replies):
+        """Set what the gh stub answers to ship's check reads (stub_gh.py), counting the views from the first again."""
+        self.gh_log.with_suffix(".script.json").write_text(json.dumps(replies), encoding="utf-8")
+        self.gh_log.with_suffix(".views-read").unlink(missing_ok=True)
+
     def seed_pr(self, branch, state, merge_commit=None, head_oid=None, cross_repository=False):
         """Record a pull request the gh stub already knows about, as if an earlier ship (or a fork) opened it."""
         prs_file = self.gh_log.with_suffix(".prs.json")

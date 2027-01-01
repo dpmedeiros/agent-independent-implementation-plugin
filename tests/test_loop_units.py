@@ -2171,7 +2171,7 @@ class QuarantineReadyBranchesTests(unittest.TestCase):
 
 
 class AwaitingManualMergeMessageTests(unittest.TestCase):
-    """A58: improve.awaiting_manual_merge_message(url: str, reason: str | None) -> str."""
+    """A58: improve.awaiting_manual_merge_message(url: str, reason: str) -> str. Ship always has a reason."""
 
     URL = "https://github.com/owner/name/pull/12"
 
@@ -2180,7 +2180,7 @@ class AwaitingManualMergeMessageTests(unittest.TestCase):
 
     def test_given_a_reason_or_none_when_the_message_is_built_then_it_names_the_url_and_reason(self):
         cases = (("hooks changed: hooks/x.py", "; reason: hooks changed: hooks/x.py"),
-                 (None, "; reason: merge failed earlier"))
+                 ("the pushed commit can't be read", "; reason: the pushed commit can't be read"))
         for reason, suffix in cases:
             with self.subTest(reason=reason):
                 # When

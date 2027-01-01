@@ -54,6 +54,9 @@ UNSAFE_FILE = "unsafe-file"
 PROTECTED = "protected-path"
 OUTSIDE_ALLOWLIST = "outside-allowlist"
 UNREADABLE_BRANCH = "blocked: privacy scan could not read the branch"
+SKIPPED_CHECKS = "a commit message asks GitHub to skip its checks"
+SKIP_MARKER = re.compile(r"\[(?:skip ci|ci skip|no ci|skip actions|actions skip)\]|^skip-checks: *true[ \t\r]*$",
+                         re.IGNORECASE | re.MULTILINE)
 
 
 class ShipFailure(Exception):
@@ -339,9 +342,16 @@ def require_no_ci_changes(checkout: Path, head: str) -> None:
 
 def merge_reason(checkout: Path, head: str) -> str | None:
     """Return why the change from the default branch to head needs a manual merge, or None: the older rules' reason,
-    else the allowed kinds' reason."""
+    else the allowed kinds' reason, else a commit message that asks GitHub to skip its checks."""
     base = inspect_step(checkout, "merge-base", base_of(checkout), head, failure="could not find the merge base")
-    return merge_reason_over(checkout, base, head, changed_files(checkout, base, head))
+    return (merge_reason_over(checkout, base, head, changed_files(checkout, base, head))
+            or skipped_checks_reason(checkout, head))
+
+
+def skipped_checks_reason(checkout: Path, head: str) -> str | None:
+    """Return SKIPPED_CHECKS when a commit of head over the default branch asks GitHub to run no checks, else None."""
+    messages = run_inspection(checkout, "log", "--format=%B", f"{base_of(checkout)}..{head}", failure=UNREADABLE_BRANCH)
+    return SKIPPED_CHECKS if SKIP_MARKER.search(messages) else None
 
 
 def merge_reason_over(checkout: Path, base: str, head: str, changed: list[tuple[str, str]]) -> str | None:
@@ -374,9 +384,13 @@ def is_loop_repo(checkout: Path, base: str) -> bool:
     """Tell whether the repo at base is the one that holds this plugin's loop files (N3 of Release 5): its manifest, the
     `.claude-plugin/plugin.json` or, when that is missing, the `plugin.json`, is an object named
     `independent-implementation`. Only the base is read, so a fix can't make its repo the loop's by naming it, and a
-    manifest that is missing, unreadable or of another shape makes it not the loop's."""
+    manifest that is missing, isn't JSON or has another shape makes it not the loop's. Raises ShipFailure when git
+    can't read a manifest that the base holds: a failed read is never taken for a missing file."""
     for manifest in LOOP_MANIFESTS:
+        mode = tree_entry_mode(checkout, base, manifest)
         document = json_at(checkout, base, manifest)
+        if document is MISSING and mode in REGULAR_FILE_MODES:
+            raise ShipFailure(f"could not read {manifest}")
         if document is not MISSING:
             return isinstance(document, dict) and document.get("name") == LOOP_PLUGIN_NAME
     return False

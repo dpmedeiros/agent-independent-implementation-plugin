@@ -1,6 +1,7 @@
 """Stand-in for the gh command, with a history of pull requests per head branch.
 
-Each call appends {"argv", "cwd", "head_on_origin", "stdout_discarded"} to STUB_GH_LOG. The remote side lives in local
+Each call appends {"argv", "cwd", "head_on_origin", "stdout_discarded", "clock"} to STUB_GH_LOG; `clock` is the integer
+in the file IMPROVEMENT_LOOP_CLOCK names, or None. The remote side lives in local
 bare repositories under FAKE_SSH_ROOT, found from the origin URL of the repository in the current directory.
 Pull requests live in `<STUB_GH_LOG without suffix>.prs.json` as a list of
 {"number", "head", "base", "state", "mergeCommit", "url", "headRefOid", "isCrossRepository"}; no "base" means main.
@@ -19,12 +20,24 @@ Pull requests live in `<STUB_GH_LOG without suffix>.prs.json` as a list of
 - `pr merge <branch> --squash` squashes the head's open same-repository PR onto its base in the bare origin
   and marks it MERGED.
   The origin branch is deleted only with `--delete-branch`. STUB_GH_MERGE_EXIT sets the exit code after a
-  successful merge.
+  successful merge. With `--match-head-commit <sha>` it refuses, merging nothing, unless <sha> is the PR's head.
 - `pr view`/`pr merge` accept a PR URL in place of the branch; it stands for that PR's head.
 - STUB_GH_FAIL_ON: a command such as "pr list" that exits 1 without doing anything.
 - STUB_GH_HOOK: a JSON object {"on": <command>, "argv": [...]}. The first call of that command runs argv to the end
   before it does anything itself, and writes {"returncode", "stdout", "stderr"} to `<STUB_GH_LOG without
   suffix>.hook.json`, so a caller can act at a known point of a ship.
+
+Ship's check reads (N6 and O69 of Release 5) answer from `<STUB_GH_LOG without suffix>.script.json`, when it is there:
+{"views": [reply, ...], "permissions": reply, "workflows": reply, "merge": reply}.
+- `pr view ... --json ...statusCheckRollup` takes the next of `views` and repeats the last. Without one: the PR's head,
+  `mergeStateStatus` CLEAN and one check run that succeeded.
+- `api --hostname github.com repos/<owner>/<name>/actions/permissions` and `.../actions/workflows?per_page=100` take
+  `permissions` and `workflows`. Without one: Actions is on and the repo has no workflow.
+A reply is an object. It first does, in this order: `run` (a command, run to its end, whose result is appended to
+`<STUB_GH_LOG without suffix>.runs.json`), `move_head` (the PRs' head becomes this sha), `remove` (delete this file, such
+as the `gh` on PATH) and `sleep` (seconds). Then it answers: `fail` (print the text on stderr and exit 1), `raw` (print
+the text), `body` (print it as JSON), or, for a view, the default changed by `rollup`, `state`, `head` and `omit` (a
+list of fields to leave out).
 """
 
 import json
@@ -32,12 +45,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 HOOK_SECONDS = 20
 DEFAULT_TOKEN = "stub-gh-stored-token"
 VALUED_FLAGS = {
     "--json", "-q", "--jq", "--head", "--base", "--title", "--body", "--state", "--limit", "-L",
-    "-t", "-b", "-H", "-B", "-R", "-s", "--repo",
+    "-t", "-b", "-H", "-B", "-R", "-s", "--repo", "--match-head-commit", "--hostname",
 }
 
 
@@ -131,6 +145,82 @@ def view(head, argv):
     return 0
 
 
+GREEN = {"__typename": "CheckRun", "name": "ci", "status": "COMPLETED", "conclusion": "SUCCESS"}
+
+
+def beside_log(suffix):
+    return Path(os.environ["STUB_GH_LOG"]).with_suffix(suffix)
+
+
+def script():
+    path = beside_log(".script.json")
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def act(reply):
+    """Do what a scripted reply does before it answers. Return the exit code when it fails or prints text, else None."""
+    if "run" in reply:
+        result = subprocess.run(reply["run"], capture_output=True, text=True, timeout=HOOK_SECONDS, check=False,
+                                stdin=subprocess.DEVNULL)
+        with open(beside_log(".runs.json"), "a", encoding="utf-8") as runs:
+            runs.write(json.dumps({"returncode": result.returncode, "stderr": result.stderr}) + "\n")
+    if "move_head" in reply:
+        save_prs([{**pr, "headRefOid": reply["move_head"]} for pr in load_prs()])
+    if "remove" in reply:
+        Path(reply["remove"]).unlink()
+    time.sleep(reply.get("sleep", 0))
+    if "fail" in reply:
+        print(reply["fail"], file=sys.stderr)
+        return 1
+    if "raw" in reply:
+        print(reply["raw"])
+        return 0
+    return None
+
+
+def next_view_reply():
+    views = script().get("views")
+    if not views:
+        return {}
+    count = beside_log(".views-read")
+    with open(count, "a", encoding="utf-8") as handle:
+        handle.write("x")
+    return views[min(count.stat().st_size, len(views)) - 1]
+
+
+def view_checks(head, bare):
+    reply = next_view_reply()
+    ended = act(reply)
+    if ended is not None:
+        return ended
+    matches = prs_for(head)
+    if not matches:
+        print(f"no pull requests found for branch \"{head}\"", file=sys.stderr)
+        return 1
+    document = {"headRefOid": reply.get("head", matches[0]["headRefOid"] or origin_branch_commit(bare, head)),
+                "mergeStateStatus": reply.get("state", "CLEAN"), "statusCheckRollup": reply.get("rollup", [GREEN])}
+    for name in reply.get("omit", []):
+        del document[name]
+    print(json.dumps(document))
+    return 0
+
+
+def api(arguments):
+    kind = "permissions" if arguments[-1].endswith("/actions/permissions") else "workflows"
+    default = {"permissions": {"enabled": True}, "workflows": {"total_count": 0, "workflows": []}}[kind]
+    reply = script().get(kind, {})
+    ended = act(reply)
+    if ended is not None:
+        return ended
+    print(json.dumps(reply.get("body", default)))
+    return 0
+
+
+def clock():
+    path = os.environ.get("IMPROVEMENT_LOOP_CLOCK")
+    return int(Path(path).read_text()) if path else None
+
+
 def create(bare, head, base):
     prs = load_prs()
     existing = [pr for pr in prs_for(head) if not pr.get("isCrossRepository")]
@@ -147,13 +237,20 @@ def create(bare, head, base):
     return 0
 
 
-def merge(bare, head, delete_branch):
+def merge(bare, head, delete_branch, expected):
+    reply = script().get("merge", {})
+    ended = act(reply)
+    if ended is not None:
+        return ended
     prs = load_prs()
     open_prs = [
         pr for pr in prs if pr["head"] == head and pr["state"] == "OPEN" and not pr.get("isCrossRepository")
     ]
     if not open_prs:
         print(f"no open pull request for branch \"{head}\"", file=sys.stderr)
+        return 1
+    if expected and expected != (open_prs[0]["headRefOid"] or origin_branch_commit(bare, head)):
+        print("GraphQL: Head branch was modified. Review and try the merge again.", file=sys.stderr)
         return 1
     tree = git("--git-dir", str(bare), "rev-parse", f"{open_prs[0]['headRefOid']}^{{tree}}")
     target = f"refs/heads/{open_prs[0].get('base', 'main')}"
@@ -173,7 +270,7 @@ def stdout_is_discarded():
 
 def log_call(argv, head_on_origin):
     entry = {"argv": argv, "cwd": os.getcwd(), "head_on_origin": head_on_origin,
-             "stdout_discarded": stdout_is_discarded()}
+             "stdout_discarded": stdout_is_discarded(), "clock": clock()}
     with open(os.environ["STUB_GH_LOG"], "a", encoding="utf-8") as log:
         log.write(json.dumps(entry) + "\n")
 
@@ -201,7 +298,7 @@ def print_token(login, host):
 
 def login_problem(command, login):
     """What gh says about a `pr` command that its login can't run, or None."""
-    if login is None or not command.startswith("pr "):
+    if login is None or not command.startswith(("pr ", "api ")):
         return None
     return {"none": "To get started with GitHub CLI, please run:  gh auth login",
             "expired": "HTTP 401: Bad credentials (https://api.github.com/graphql)\nTry authenticating with:  "
@@ -227,11 +324,15 @@ def respond(command, arguments, bare, head):
     if command == "pr list":
         return list_prs(head)
     if command == "pr view":
+        if "statusCheckRollup" in (option(arguments, "--json") or ""):
+            return view_checks(head, bare)
         return view(head, arguments)
+    if arguments[:1] == ["api"]:
+        return api(arguments)
     if command == "pr create":
         return create(bare, head, option(arguments, "--base", "-B") or "main")
     if command == "pr merge":
-        return merge(bare, head, "--delete-branch" in arguments)
+        return merge(bare, head, "--delete-branch" in arguments, option(arguments, "--match-head-commit"))
     return 0
 
 

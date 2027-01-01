@@ -254,7 +254,9 @@ class EveryLineTests(PartATestCase):
 
         second = self.ship()
 
-        self.assertEnds(second, "; ship ran 3 tests", "awaiting manual merge: ")
+        # N7: the next ship settles the open pull request, and merges it.
+        self.assertSucceeded(second)
+        self.assertEnds(second, "; ship ran 3 tests", "merged ")
 
     def test_given_a_pin_that_fails_when_shipped_again_then_the_merged_line_has_the_entrys_count(self):  # R5-A1
         self.world(main=THREE_TESTS)

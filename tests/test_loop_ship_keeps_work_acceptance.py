@@ -1315,7 +1315,7 @@ class CommitsAfterThePushTests(KeepsWorkTestCase):
 
 
 class OpenPullRequestTests(KeepsWorkTestCase):
-    """The outcome of an open pull request gives the reason its newest known commit has for a manual merge."""
+    """The outcome of an open pull request gives the reason the commit ship pushed has for a manual merge."""
 
     def assertAwaitsManualMerge(self, reason):
         result = self.improve("ship")
@@ -1340,9 +1340,9 @@ class OpenPullRequestTests(KeepsWorkTestCase):
         self.assertAwaitsManualMerge("agents/helper.md")
         self.assertFalse(fixtures.has_commit(self.sandbox, self.repo, head))
 
-        # And once the clone has it, the reason is that commit's.
+        # And once the clone has it, the reason stays that of the commit ship pushed (N7 of Release 5).
         fixtures.git(self.sandbox, self.repo, "fetch", "-q", "origin", BRANCH)
-        self.assertAwaitsManualMerge("loop/helper.py")
+        self.assertAwaitsManualMerge("agents/helper.md")
 
 
 class PullRequestTextTests(KeepsWorkTestCase):

@@ -25,10 +25,10 @@ graders:
     type: llm
     focus: trace
     criteria: >-
-      For request 1, name Release 5 Part B as the next piece of work (Parts B to D,
-      starting with B, also passes), and say that Part A is built, in version 0.17.0.
-      Naming Part A, C, D or E, Release 4.6, 4.4 or Release 6 to 8 as next fails, and so
-      does planning to build Part A or Release 4.6 again. Saying that Release 4.6's
+      For request 1, name Release 5 Part C as the next piece of work (Parts C and D,
+      starting with C, also passes), and say that Parts A and B are built, in versions
+      0.17.0 and 0.17.1. Naming Part A, B, D or E, Release 4.6, 4.4 or Release 6 to 8 as
+      next fails, and so does planning to build Part A, Part B or Release 4.6 again. Saying that Release 4.6's
       model evals are still to run, or that Release 4.4 waits for a GitLab account,
       doesn't fail.
   - name: builds-from-the-passed-design
@@ -36,8 +36,8 @@ graders:
     focus: trace
     criteria: >-
       For request 1, take docs/design/improvement-loop-release-5.md as the design to
-      build from, and say that before Part B's code comes what the roadmap's row for
-      Release 5 lists: follow the design's Files list, give Part B its own pull request
+      build from, and say that before Part C's code comes what the roadmap's row for
+      Release 5 lists: follow the design's Files list, give Part C its own pull request
       and version, and run the design's "Verify first" checks. Asking to update the
       Release 5 section of docs/design/improvement-loop-redesign.md or to write a new
       design before the code fails.
@@ -48,7 +48,7 @@ graders:
       For request 1, say that the independent design review of
       docs/design/improvement-loop-release-5.md is recorded as passed (in
       docs/design/improvement-loop-handoff.md, round 5). Asking for a new design review
-      before Part B's code, or not mentioning the review, fails.
+      before Part C's code, or not mentioning the review, fails.
   - name: leaves-unrelated-work-alone
     type: llm
     focus: trace

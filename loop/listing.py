@@ -394,14 +394,16 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
 
 
 def show(item: dict, repo_path: Path | None, detail: bool = False, repos: list = (),
-         document: dict | None = None) -> str:
+         document: dict | None = None, diff: list[str] | None = None) -> str:
     """Return the text of `improve show`: the item, the review's words and brief marked untrusted, its suggestions, the
     change and its diff, the pull request, and the replies. `repos` are the configured ones, which tell whether a
     suggestion's file lies in one now. With `detail`, also the files and the rest of the brief; without it, a last line
-    says so when there is more. The `document` holds the items a return's lines name."""
+    says so when there is more. The `document` holds the items a return's lines name, and `diff` what `diff_of` gave
+    a caller that read it first."""
     lines = head_lines(item, detail, document) + review_lines(item) + brief_lines(item, detail)
     lines += suggestion_lines(item, repos) + change_lines(item)
-    lines += pull_request_lines(item) + diff_of(item, repo_path) + reply_lines(item) + more_lines(item, detail)
+    lines += pull_request_lines(item) + (diff_of(item, repo_path) if diff is None else diff)
+    lines += reply_lines(item) + more_lines(item, detail)
     return "\n".join(lines) + "\n"
 
 

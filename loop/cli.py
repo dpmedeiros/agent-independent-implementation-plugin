@@ -80,6 +80,8 @@ Commands:
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
                                 and merge its pull request, and update the marketplace, if
                                 you configured one. For the steps, run `improve ship --help`.
+  improve ship <id>             Show one fix and its diff, then, if you say yes, ship only
+                                that fix, merging it even when it is one you merge yourself.
   improve dismiss <id> [<reason>]
                                 Take an item off the list and keep that decision: a repeat
                                 within the window is only counted. Its prepared change is
@@ -144,6 +146,7 @@ improve ship - publish the fixes the loop prepared
 
 Usage:
   improve ship
+  improve ship <id>
   improve ship -h | --help
 
 Run it in your own terminal. It pushes branches, and on GitHub merges pull
@@ -165,7 +168,15 @@ For each ready branch, in this order:
   request on the host. Ship prints the link the host gives for it.
   With a gh login and an origin on github.com, it goes on:
   5. Open a pull request, based on the default branch.
-  6. Merge the pull request with a squash merge.
+  6. Squash-merge it once every check GitHub shows for the pushed commit has
+     passed. If one failed or is still running, ship names it and leaves the
+     pull request open; a later ship merges it once all have passed. If no
+     check has appeared after a minute, ship merges it when GitHub says that
+     Actions is turned off or has no active workflow in the repo, and else
+     leaves it to a ship an hour after it opened. If GitHub doesn't let
+     your gh login read the checks, ship merges a pull request it has just
+     opened at once without them, leaves one that was already open for you
+     to merge, and says so.
   7. If you configured a marketplace, point its entry at the merge commit and
      push it. Delete the branch on origin.
 
@@ -187,16 +198,25 @@ Changes you merge yourself:
   if you configured one, and clean up. Without gh or off GitHub, ship merges
   nothing: it pushes the branch and you merge it.
 
+improve ship <id>:
+  Shows one fix as improve show <id> does, with its diff, and asks before it
+  ships only that fix, at the commit shown. With your yes, ship also merges,
+  as step 6 says, a fix you would merge yourself, except a change to the
+  improvement loop's own files, which merges only on GitHub.
+
 Exit codes:
-  0  Each branch was pushed, merged or left for you to merge, or none was ready.
-  1  A branch failed or was blocked, a default branch can't be told, or the
-     marketplace can't take a bump.
+  0  Each branch was pushed, merged or left open for you or its checks, or none
+     was ready.
+  1  A branch failed or was blocked, a default branch can't be told, the
+     marketplace can't take a bump, or improve ship <id> was cancelled or its
+     fix changed since it was shown.
   2  Not run in your own terminal, git is missing, the test sandbox doesn't
-     work, or the arguments are wrong.
+     work, the arguments are wrong, or improve ship <id> can't ship that item.
   3  Another review or ship is running. Try again later.
 
-Example:
+Examples:
   improve ship        Publish every ready branch.
+  improve ship 7      Show fix 7 and its diff, then ship it if you say yes.
 """
 
 class UsageError(Exception):
@@ -307,6 +327,17 @@ def parse_fix(arguments: list[str]) -> Request:
     return Request("fix", number)
 
 
+def parse_ship(arguments: list[str]) -> Request:
+    """Parse the arguments after `ship`: nothing, or one item id."""
+    if not arguments:
+        return Request("ship")
+    if not ITEM_ID.fullmatch(arguments[0]):
+        raise refused_suggestion("ship", arguments[0]) or unknown(arguments[0])
+    if len(arguments) > 1:
+        raise unknown(arguments[1])
+    return Request("ship", item_number("ship", arguments))
+
+
 def parse_dismiss(arguments: list[str]) -> Request:
     number, suggestion = item_or_suggestion("dismiss", arguments)
     if len(arguments) > 2:
@@ -411,11 +442,9 @@ def parse(arguments: list[str]) -> Request:
         return parse_repos(arguments[1:])
     if arguments[0] in ("pause", "resume", "report"):
         return parse_plain(arguments[0], arguments[1:])
-    if arguments == ["ship"]:
-        return Request("ship")
-    if arguments[0] == "ship" and (refusal := refused_suggestion("ship", arguments[1])):
-        raise refusal
-    unknown_at = 1 if arguments[0] in ("ship", "--json") else 0
+    if arguments[0] == "ship":
+        return parse_ship(arguments[1:])
+    unknown_at = 1 if arguments[0] == "--json" else 0
     raise unknown(arguments[unknown_at])
 
 

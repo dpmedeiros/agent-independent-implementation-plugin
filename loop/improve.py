@@ -2,11 +2,11 @@
 
 `improve`, `improve show`, `improve dismiss`, `improve clear`, `improve report`, `improve pause`, `improve resume` and
 `improve repos` live in loop/commands.py, `improve review` in loop/runner.py, `improve fix` in loop/fix.py and
-`improve timer` in loop/timer.py; this module holds `improve ship`, which pushes each ready branch to its origin and,
-on GitHub with `gh` signed in, opens and merges its pull request and, when a marketplace is configured, bumps the
-marketplace entry. It is the only part of the loop that pushes or calls a GitHub write API. It records each branch's
-outcome on its item (loop/shiplog.py) before 0.2.81's cleanup deletes the refs, and stops before it publishes a branch
-whose item was dismissed.
+`improve timer` in loop/timer.py; this module holds `improve ship` and `improve ship <id>`, which push each ready
+branch, or the one shown, to its origin and, on GitHub with `gh` signed in, open its pull request, merge it once its
+checks allow and, when a marketplace is configured, bump the marketplace entry. It is the only part of the loop that
+pushes or calls a GitHub write API. It records each branch's outcome on its item (loop/shiplog.py) before 0.2.81's
+cleanup deletes the refs, and stops before it publishes a branch whose item was dismissed.
 
 A fix run's agent commits on auto-improve/* branches in per-run clones, and the run imports the one its note names into
 the user repo as a quarantine ref, refs/improvement-loop/quarantine/<repo>/<suffix>. A ready branch is a quarantine ref
@@ -16,12 +16,12 @@ deletes no local branch of the user's repos. It prepares the quarantine ref in a
 pending published.json entry and pushes the commit it prepared to the branch on origin.
 
 Two paths follow (H1). On the GitHub path, which needs a github.com origin and a `gh` login, the pending flag is
-cleared and a published branch is settled from its pull request's state: an open one is left for the user to merge, a
-merged one gets the marketplace pin and cleanup, and a closed one's quarantine ref is deleted. The pin is a commit on
-the marketplace's origin/main, made from git objects without a working tree, so ship touches none of the marketplace
-checkout's files, index or branches. On the push path, the entry is marked `push_only`, the push is the end, and the
-item is done as `pushed`: the user opens or merges the request on the host. An entry keeps the path it was made on.
-Nothing here reads or runs git in a review's run directory.
+cleared and a published branch is settled from its pull request's state: an open one is merged once its checks allow,
+unless it waits for the user, a merged one gets the marketplace pin and cleanup, and a closed one's quarantine ref is
+deleted. The pin is a commit on the marketplace's origin/main, made from git objects without a working tree, so ship
+touches none of the marketplace checkout's files, index or branches. On the push path, the entry is marked `push_only`,
+the push is the end, and the item is done as `pushed`: the user opens or merges the request on the host. An entry keeps
+the path it was made on. Nothing here reads or runs git in a review's run directory.
 
 Every git command runs with repo hooks, fsmonitor and bundle downloads disabled (common.HARDENING), and diffs and logs
 use no external diff.
@@ -43,25 +43,28 @@ if __name__ == "__main__":
         sys.exit(EARLY_EXIT)
 
 from contextlib import contextmanager  # noqa: E402
+import difflib  # noqa: E402
 import functools  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
 import secrets  # noqa: E402
+import shlex  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
-from typing import Collection, Mapping, NamedTuple  # noqa: E402
+from typing import Callable, Collection, Mapping, NamedTuple  # noqa: E402
 from urllib.parse import unquote, urlsplit  # noqa: E402
 
 from loop import (  # noqa: E402
-    apply, commands, common, config as loop_config, fix, listing, reconcile, runner, shiplog, state as loop_state,
-    suggestions, timer,
+    apply, commands, common, config as loop_config, fix, listing, privacy, reconcile, runner, shiplog,
+    state as loop_state, suggestions, timer,
 )
 from loop.checks import (  # noqa: E402
     DIRECTORY_MODE, PLUGIN, REGULAR_FILE_MODES, ShipFailure, TooLarge, base_of, budget, changed_files, inspect_step,
-    merge_reason, problem_text, repo_kind, require_no_ci_changes, require_private_text_free,
-    require_regular_manifests, run_inspection, run_step,
+    inspect_git, is_loop_repo, merge_reason, problem_text, repo_kind, require_no_ci_changes,
+    require_private_text_free, require_regular_manifests, run_inspection, run_step, skipped_checks_reason,
+    tree_entry_mode,
 )
 from loop.checks import branch_status  # noqa: E402,F401  (only the tests call it, as improve.branch_status)
 from loop.shiplog import Dismissed  # noqa: E402
@@ -87,6 +90,57 @@ REBASE_OPTIONS = ("-c", "rebase.updateRefs=false")
 MAX_REBASE_STOPS = 50
 SHIP_TOOLS = ("git",)
 PR_FIELDS = "number,state,mergeCommit,url,headRefOid,isCrossRepository"
+# What N6 of Release 5 reads before a merge, and the words of GitHub's refusal of a field to gh's login (O95).
+CHECK_FIELDS = "headRefOid,mergeStateStatus,statusCheckRollup"
+FIELD_REFUSED = "Resource not accessible by"
+CHECKS_UNREAD = "GitHub's checks can't be read"
+# How long after a pull request opened a check is awaited, and for how long one more may start while an Actions
+# workflow is active. Ship reads again every CHECKS_POLL_SECONDS, for up to CHECKS_WAIT_SECONDS.
+CHECKS_START_SECONDS = 60
+CHECKS_WAIT_SECONDS = 60
+CHECKS_APPEAR_SECONDS = 3600
+CHECKS_POLL_SECONDS = 10
+ACTIONS_TIMEOUT_SECONDS = 30
+PASSED_CONCLUSIONS = ("SUCCESS", "NEUTRAL", "SKIPPED")
+STATUS_OUTCOMES = {"SUCCESS": "passed", "FAILURE": "failed", "ERROR": "failed", "PENDING": "running",
+                   "EXPECTED": "running"}
+UNREADABLE_CHECK = "a check the loop can't read"
+MERGEABLE_STATES = ("CLEAN", "HAS_HOOKS", "UNSTABLE")
+BLOCKING_STATES = ("BEHIND", "BLOCKED", "DIRTY", "DRAFT", "UNKNOWN")
+NO_CHECK_YET = "no check has appeared on GitHub yet"
+WAITS_AN_HOUR = "; from an hour after it opened, ship merges it without one"
+# What GitHub's answer about Actions (`actions_state`) adds to a merged line, or to the reason a fix waits.
+ACTIONS_MERGES = {"off": "; GitHub Actions is turned off for this repo",
+                  "none": "; the repo has no active GitHub Actions workflows"}
+ACTIONS_WAITS = {"active": f"{NO_CHECK_YET}, and the repo has active GitHub Actions workflows{WAITS_AN_HOUR}",
+                 "unread": f"{NO_CHECK_YET}, and its GitHub Actions workflows can't be read{WAITS_AN_HOUR}"}
+NO_CHECK_APPEARED = "; no check appeared on GitHub"
+CHECKS_REFUSED = "GitHub didn't let gh's login read its checks"
+MERGED_UNCHECKED = "; GitHub didn't let gh's login read the checks, so ship merged without them"
+UNREAD_AT_QUESTION = "the pushed commit couldn't be read when ship asked"
+UNREAD_COMMIT = "the pushed commit can't be read"
+# `improve ship <id>` (N4), and R8-2's lines of Release 8. Each question is asked with ` [y/N]` after it.
+ITEM_NEEDS_TERMINAL = "run improve ship {number} in your own terminal; it asks first"
+SHIP_QUESTION = (
+    "Ship #{number} at {sha}? Ship tests it in a sandbox, pushes it unless origin has it, opens its pull request and "
+    "merges it if its checks have passed, and may also merge it when no check appears. A pull request it opens now "
+    "merges at once if GitHub doesn't let gh's login read its checks.")
+LOOP_FILES_NOTE = "#{number} changes the improvement loop's own files, which merge only on GitHub. "
+GITHUB_ONLY_QUESTION = LOOP_FILES_NOTE + (
+    "Ship #{number} at {sha}? Ship tests it in a sandbox, pushes it unless origin has it, and opens its pull request.")
+OPEN_QUESTION = (
+    "Ship #{number} at {sha}? Its pull request is {url}. If it is still open, ship merges it if its checks have "
+    "passed, and may also merge it when no check appears.")
+OPEN_GITHUB_ONLY_QUESTION = LOOP_FILES_NOTE + (
+    "Ship #{number} at {sha}? Its pull request is {url}; ship leaves it for you to merge there.")
+PUSH_QUESTION = "Ship #{number} at {sha}? Ship tests it in a sandbox and pushes it to origin."
+NOT_SHIPPED = "Cancelled; nothing was shipped."
+CHANGED_SINCE_SHOWN = "#{number} changed since it was shown; nothing was shipped"
+SAVE_FIRST = ("#{number}: nothing was shipped: an earlier ship may have pushed another version of this fix. Save this "
+              "one first: git -C {checkout} branch fix-{number}-{short} {ref}")
+SAVE_THEN = ("Then merge or close the earlier one's pull request on GitHub, if there is one, and run improve ship. It "
+             "won't ship this version unless the earlier push failed or was cut off, and if you closed the pull "
+             "request, it deletes the loop's copy of this version.")
 GH_LOGIN_SECONDS = 30
 NOT_SIGNED_IN = "gh isn't signed in; run gh auth login, then improve ship"
 NO_MARKETPLACE = "no marketplace configured"
@@ -143,6 +197,29 @@ def entry_tests(entry: dict) -> int | None:
     version wrote it."""
     count = entry.get("tests")
     return count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None
+
+
+class Shown(NamedTuple):
+    """The user's OK to `improve ship <id>`: the item it showed, the commit, where that diff forked from the default
+    branch, and whether the question offered no merge (N4, N5). It is stored nowhere."""
+
+    number: int
+    sha: str
+    fork: str
+    github_only: bool = False
+
+
+class ShownDiffers(Exception):
+    """What ship would push or merge isn't the change it showed. The text is the whole line."""
+
+
+class Verdict(NamedTuple):
+    """What N6 found about a pull request: `forbidden`, `moved`, `failed`, `running`, `not-started`, `blocked`, `green`
+    or `none`. `name` is the check's name for `failed` and `running`, the merge state for `blocked` (None for one the
+    loop doesn't know), the reason it waits for `not-started`, and what the merged line adds for `green` and `none`."""
+
+    kind: str
+    name: str | None = None
 
 
 class TestsFailed(ShipFailure):
@@ -362,10 +439,13 @@ def run_gh(repo: Path, command: str, subcommand: str, *arguments: str, failure: 
 
     Raise ShipFailure on failure.
     """
-    result = subprocess.run(
-        ["gh", command, subcommand, "--repo", github_repo(repo), *arguments], cwd=repo, capture_output=True,
-        text=True, errors="replace", stdin=subprocess.DEVNULL, check=False,
-    )
+    try:
+        result = subprocess.run(
+            ["gh", command, subcommand, "--repo", github_repo(repo), *arguments], cwd=repo, capture_output=True,
+            text=True, errors="replace", stdin=subprocess.DEVNULL, check=False,
+        )
+    except OSError as error:  # gh was removed, or can't be run, since ship asked for its login.
+        raise ShipFailure(f"{failure}: {error}") from error
     if result.returncode != 0:
         raise ShipFailure(f"{failure}: {problem_text(result)}")
     return result.stdout.strip()
@@ -692,12 +772,14 @@ def run_test_command(wrapped: list[str], command: list[str], checkout: Path, env
     return int(counted[-1]) if counted else None
 
 
-def prepare_branch(repo: Path, branch: str, quarantined: str) -> tuple[str, int | None]:
+def prepare_branch(repo: Path, branch: str, quarantined: str,
+                   shown: Shown | None = None) -> tuple[str, int | None]:
     """Rebase the quarantined commit onto the default branch, settle its version, check the manifests and run the tests.
     Return the prepared commit, read before the tests run, so a commit they make is never pushed, and the count of
     tests that `run_tests` gives. Raise ShipFailure when
     the default branch already holds the change (H5). Only a `plugin` repo, judged at the base, has its manifests
-    checked and its version raised (K8)."""
+    checked and its version raised (K8). With the user's OK, the rebased change must be the shown one, before ship
+    adds its own edit."""
     run_step(repo, "fetch", "--quiet", "--no-recurse-submodules", "origin",
              failure="git fetch origin failed")
     base = base_of(repo)
@@ -706,6 +788,8 @@ def prepare_branch(repo: Path, branch: str, quarantined: str) -> tuple[str, int 
         rebase_onto_base(run.worktree, base, plugin)
         if not change_is_left(run.worktree, base, quarantined):
             raise ShipFailure(no_change_left(repo, branch, base))
+        if shown is not None:
+            require_shown(run.worktree, shown, "HEAD")
         if plugin:
             require_regular_manifests(run.worktree, "HEAD")
             raise_version_if_needed(run.worktree, base)
@@ -715,6 +799,48 @@ def prepare_branch(repo: Path, branch: str, quarantined: str) -> tuple[str, int 
         prepared = run_step(run.worktree, "rev-parse", "HEAD", failure="could not read the prepared commit")
         tests = run_tests(run)
     return prepared, tests
+
+
+def changed_lines(checkout: Path, old: str, new: str, apart: list[str]) -> list[bytes]:
+    """Return what the change from old to new does, outside the paths in `apart`: each file's paths and modes and its
+    removed and added lines, without line numbers, context, object ids or a rename's similarity."""
+    excluded = [f":(exclude,top,literal){path}" for path in apart]
+    result = inspect_git(checkout, *common.inspection_options(
+        "diff", "--text", "-M", "--unified=0", "--inter-hunk-context=0", old, new, "--", ":(top)", *excluded))
+    if result.returncode != 0:
+        raise ShipFailure(f"could not read the change: {problem_text(common.as_text(result))}")
+    unstable = (b"@@", b"similarity index ", b"dissimilarity index ")
+    return [b" ".join([b"index", *line.split(b" ")[2:]]) if line.startswith(b"index ") else line
+            for line in result.stdout.split(b"\n") if not line.startswith(unstable)]
+
+
+def manifest_change(checkout: Path, old: str, new: str, path: str) -> tuple:
+    """Return a manifest's change from old to new with the version value ship writes left out: its two modes, and its
+    removed and added lines."""
+    modes = tree_entry_mode(checkout, old, path), tree_entry_mode(checkout, new, path)
+    before, after = (manifest_with_version(committed_text(checkout, ref, path), "0").split("\n") if mode else []
+                     for ref, mode in zip((old, new), modes))
+    lines = difflib.unified_diff(before, after, n=0, lineterm="")
+    return (*modes, [line for line in list(lines)[2:] if not line.startswith("@@")])
+
+
+def require_shown(checkout: Path, shown: Shown, candidate: str) -> None:
+    """Raise ShownDiffers unless `candidate` changes the default branch as the shown commit did: the same files, modes
+    and renames, and the same removed and added lines per file. A manifest of a `plugin` repo that holds the next patch
+    version, which ship writes, is compared without its version value. A read that fails raises: it is never "the
+    same"."""
+    fork = inspect_step(checkout, "merge-base", base_of(checkout), candidate, failure="could not find the merge base")
+    versioned = []
+    if repo_kind(checkout, fork) == PLUGIN:
+        version = base_manifest_version(checkout, fork)
+        if version is not None and parse_version(version) is not None:
+            versioned = [path for path in MANIFESTS
+                         if manifest_version(checkout, candidate, path) == next_patch(version)]
+    seen, made = ((changed_lines(checkout, old, new, versioned),
+                   [manifest_change(checkout, old, new, path) for path in versioned])
+                  for old, new in ((shown.fork, shown.sha), (fork, candidate)))
+    if seen != made:
+        raise ShownDiffers(f"#{shown.number} would ship a change that differs from the one shown; nothing was shipped")
 
 
 def change_is_left(checkout: Path, base: str, imported: str) -> bool:
@@ -759,10 +885,14 @@ def rerun_published_tests(repo: Path, sha: str) -> int | None:
 # Publishing
 
 
-def prepare_commit(repo: Path, branch: str, quarantined: str) -> tuple[str, str, int | None]:
-    """Return the quarantine tip, the commit prepared from it and the count of tests ship ran on it."""
+def prepare_commit(repo: Path, branch: str, quarantined: str,
+                   shown: Shown | None = None) -> tuple[str, str, int | None]:
+    """Return the quarantine tip, the commit prepared from it and the count of tests ship ran on it. With the user's OK,
+    a tip other than the one shown is refused (N5)."""
     imported = run_step(repo, "rev-parse", "--verify", quarantined, failure="could not read the quarantine ref")
-    return (imported, *prepare_branch(repo, branch, imported))
+    if shown is not None and imported != shown.sha:
+        raise ShipFailure(f"#{shown.number} changed since it was shown")
+    return (imported, *prepare_branch(repo, branch, imported, shown))
 
 
 def require_pushable(repo: Path, branch: str, prepared: str, published: str = shiplog.NOTHING_PUBLISHED) -> None:
@@ -786,7 +916,8 @@ def push_branch(repo: Path, branch: str, sha: str) -> str:
     return result.stderr
 
 
-def import_and_prepare(repo: Path, branch: str, quarantined: str) -> tuple[str, str | None, int | None]:
+def import_and_prepare(repo: Path, branch: str, quarantined: str,
+                       shown: Shown | None = None) -> tuple[str, str | None, int | None]:
     """Prepare the commit of the quarantine ref, scan the result and push it to the branch on origin, on the GitHub
     path.
 
@@ -794,7 +925,7 @@ def import_and_prepare(repo: Path, branch: str, quarantined: str) -> tuple[str, 
     gets a pending entry for the commit being pushed; after it, the pending flag is cleared. A failed push removes the
     entry, so the next ship finds the branch ready again.
     """
-    imported, prepared, tests = prepare_commit(repo, branch, quarantined)
+    imported, prepared, tests = prepare_commit(repo, branch, quarantined, shown)
     reason = merge_reason(repo, prepared)
     require_pushable(repo, branch, prepared)
     record_published(repo, branch, prepared, imported, pending=True, tests=tests)
@@ -807,14 +938,14 @@ def import_and_prepare(repo: Path, branch: str, quarantined: str) -> tuple[str, 
     return prepared, reason, tests
 
 
-def push_ready(repo: Path, branch: str, quarantined: str) -> Outcome:
+def push_ready(repo: Path, branch: str, quarantined: str, shown: Shown | None = None) -> Outcome:
     """Prepare and push a quarantined branch on the push path (H3), and finish its item.
 
     The pending entry is written before the push and kept when it fails: the commit may have reached an origin, so
     the next ship pushes the same one (H4).
     """
     shiplog.stop_if_dismissed(repo, branch)
-    imported, prepared, tests = prepare_commit(repo, branch, quarantined)
+    imported, prepared, tests = prepare_commit(repo, branch, quarantined, shown)
     require_pushable(repo, branch, prepared)
     record_published(repo, branch, prepared, imported, pending=True, push_only=True, tests=tests)
     reply = push_branch(repo, branch, prepared)
@@ -836,10 +967,14 @@ def record_published(repo: Path, branch: str, pushed: str, imported: str | None,
     """Record the branch in published.json with the sha pushed, or about to be pushed, and the quarantine tip it
     came from. A `push_only` entry is of the push path: no pull request is ever opened for it. `tests` is the count of
     tests ship ran on the commit (N1), kept as `tests`; None, a count not known, leaves it out, as an entry of an
-    earlier version has none."""
+    earlier version has none. A rewrite of the entry of the same pushed commit keeps its `tests` and `unattended`
+    (N7)."""
     state = common.state_dir()
     entries = published_for_update(state)
     entry = {"repo": str(repo), "branch": branch, "pushed_sha": pushed}
+    earlier = entries.get(common.published_key(repo, branch), {})
+    if earlier.get("pushed_sha") == pushed:
+        entry.update({name: earlier[name] for name in ("unattended", "tests") if name in earlier})
     if imported:
         entry["imported_sha"] = imported
     if pending:
@@ -889,14 +1024,16 @@ def open_pull_request(repo: Path, branch: str, pushed: str, tests: int | None) -
                   f"--base={base.removeprefix(common.ORIGIN_REFS)}", "--head", branch, failure="gh pr create failed")
 
 
-def merge_pull_request(repo: Path, branch: str, url: str | None) -> PullRequest:
+def merge_pull_request(repo: Path, branch: str, url: str | None, sha: str) -> PullRequest:
     """Squash-merge the branch's pull request and return it as merged, or raise ShipFailure when it isn't merged.
+    GitHub refuses the merge when the pull request's head isn't `sha`.
 
     gh can exit non-zero after merging, for example while tidying up local branches, so the state gh reports
     afterwards decides.
     """
     try:
-        run_gh(repo, "pr", "merge", url or branch, "--squash", failure="gh pr merge failed")
+        run_gh(repo, "pr", "merge", url or branch, "--squash", "--match-head-commit", sha,
+               failure="gh pr merge failed")
         detail = "the pull request is not merged"
     except ShipFailure as failure:
         detail = str(failure)
@@ -906,6 +1043,122 @@ def merge_pull_request(repo: Path, branch: str, url: str | None) -> PullRequest:
     if not merged.merge_commit:
         raise ShipFailure("merged, but gh reported no merge commit; marketplace not bumped; run improve ship again")
     return merged
+
+
+# Before a merge (N6 and O69 of Release 5)
+
+
+def read_checks(repo: Path, url: str) -> dict | None:
+    """Return gh's answer about a pull request's head, merge state and checks, or None when GitHub refuses gh's login
+    one of these fields (O95). Any other failure, and an answer that isn't a JSON object, raises ShipFailure."""
+    merge_there = f"merge {url} on GitHub, or run improve ship again"
+    try:
+        output = run_gh(repo, "pr", "view", url, "--json", CHECK_FIELDS, failure=CHECKS_UNREAD)
+    except ShipFailure as failure:
+        if FIELD_REFUSED in str(failure):
+            return None
+        raise ShipFailure(f"{failure}; {merge_there}") from failure
+    try:
+        document = json.loads(output)
+    except common.JSON_ERRORS as error:
+        raise ShipFailure(f"{CHECKS_UNREAD}: gh printed unreadable JSON: {error}; {merge_there}") from error
+    if not isinstance(document, dict):
+        raise ShipFailure(f"{CHECKS_UNREAD}: gh did not print a JSON object; {merge_there}")
+    return document
+
+
+def check_of(entry: object) -> tuple[str, str]:
+    """Return what one entry of statusCheckRollup says, `passed`, `failed` or `running`, and the check's name. An entry
+    of another shape counts as running."""
+    kind = entry.get("__typename") if isinstance(entry, dict) else None
+    outcome, name = None, None
+    if kind == "CheckRun":
+        name = entry.get("name")
+        passed = entry.get("conclusion") in PASSED_CONCLUSIONS
+        outcome = ("passed" if passed else "failed") if entry.get("status") == "COMPLETED" else "running"
+    elif kind == "StatusContext":
+        name, status = entry.get("context"), entry.get("state")
+        outcome = STATUS_OUTCOMES.get(status) if isinstance(status, str) else None
+    if outcome is None:
+        return "running", UNREADABLE_CHECK
+    return outcome, loop_state.sanitize(name) if isinstance(name, str) and name else UNREADABLE_CHECK
+
+
+def checks_problem(document: dict, sha: str) -> Verdict | None:
+    """Return the first of `moved`, `failed` and `running` that the answer gives, or None."""
+    if document.get("headRefOid") != sha:
+        return Verdict("moved")
+    rollup = document.get("statusCheckRollup", "")
+    if rollup is None:
+        return None
+    found = [check_of(entry) for entry in rollup] if isinstance(rollup, list) else [("running", UNREADABLE_CHECK)]
+    for kind in ("failed", "running"):
+        name = next((name for outcome, name in found if outcome == kind), None)
+        if name is not None:
+            return Verdict(kind, name)
+    return None
+
+
+def read_api(repo: Path, path: str) -> dict:
+    """Return GitHub's JSON object for an API path, or an empty one when it can't be read, however that fails: nothing
+    is printed (O69)."""
+    try:
+        result = subprocess.run(["gh", "api", "--hostname", "github.com", path], cwd=repo, capture_output=True,
+                                stdin=subprocess.DEVNULL, timeout=ACTIONS_TIMEOUT_SECONDS, check=False)
+        answer = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, *common.JSON_ERRORS):
+        return {}
+    return answer if isinstance(answer, dict) else {}
+
+
+def actions_state(repo: Path) -> str:
+    """Return what GitHub says about Actions in the repo: `off`, `none` (no active workflow), `active` or `unread`. The
+    permissions are read first, because GitHub lists a workflow as active also while Actions is off (O69)."""
+    path = f"repos/{github_repo(repo)}/actions"
+    if read_api(repo, f"{path}/permissions").get("enabled") is False:
+        return "off"
+    listed = read_api(repo, f"{path}/workflows?per_page=100")
+    workflows = listed.get("workflows")
+    if not isinstance(workflows, list) or not all(isinstance(each, dict) and isinstance(each.get("state"), str)
+                                                  for each in workflows):
+        return "unread"
+    if any(each["state"] == "active" for each in workflows):
+        return "active"
+    return "none" if listed.get("total_count") == len(workflows) else "unread"
+
+
+def pull_request_verdict(repo: Path, url: str, sha: str, opened_at: float | None, start: int, wait: int) -> Verdict:
+    """Read a pull request's head, checks and merge state and say whether `sha` may merge (N6). With no check, it waits
+    until `start` seconds after `opened_at` (now without one), and up to CHECKS_APPEAR_SECONDS while an Actions workflow
+    may still start. While none has appeared, or GitHub hasn't worked out the merge state, it reads again for up to
+    `wait` seconds. GitHub is asked about Actions at most once."""
+    opened_at = loop_state.ship_time() if opened_at is None else opened_at
+    waited, actions = 0, None
+    while True:
+        document = read_checks(repo, url)
+        if document is None:
+            return Verdict("forbidden")
+        verdict, note = checks_problem(document, sha), ""
+        appeared = bool(document.get("statusCheckRollup"))
+        if verdict is None and not appeared:
+            age = loop_state.ship_time() - opened_at
+            if age >= CHECKS_APPEAR_SECONDS:
+                note = NO_CHECK_APPEARED
+            elif age < start:
+                verdict = Verdict("not-started", NO_CHECK_YET)
+            else:
+                actions = actions or actions_state(repo)
+                note = ACTIONS_MERGES.get(actions, "")
+                verdict = None if note else Verdict("not-started", ACTIONS_WAITS[actions])
+        state = document.get("mergeStateStatus")
+        if verdict is None and state not in MERGEABLE_STATES:
+            verdict = Verdict("blocked", state if state in BLOCKING_STATES else None)
+        if verdict is None:
+            return Verdict("green" if appeared else "none", note)
+        if waited >= wait or not (verdict.kind == "not-started" or verdict == Verdict("blocked", "UNKNOWN")):
+            return verdict
+        loop_state.ship_wait(CHECKS_POLL_SECONDS)
+        waited += CHECKS_POLL_SECONDS
 
 
 def ship_to_marketplace(marketplace: Path, repo: Path, sha: str) -> str:
@@ -1179,7 +1432,16 @@ def takes_github_path(repo: Path) -> bool:
     return origin_on_github(repo) is not None and signed_in_to_github()
 
 
-def ship_ready(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
+def turned_down_skip(repo: Path, branch: str, shown: Shown | None) -> Outcome | None:
+    """Return the skip of a ready fix the separate review asked changes for, or None. The user's OK (`shown`) ships
+    it (N7)."""
+    if shown is not None or not (number := shiplog.turned_down(repo, branch)):
+        return None
+    return Outcome(True, f"skipped: the separate review asked for changes; see improve show {number}, then improve ship "
+                         f"{number}")
+
+
+def ship_ready(repo: Path, branch: str, marketplace: Path | None, shown: Shown | None = None) -> Outcome:
     """Ship a quarantined branch: scan it, then on the push path prepare and push it, or on the GitHub path check it
     has no PR, prepare and push it with a pending published.json entry, open its pull request and maybe merge it. The
     scan and the block on CI and git configuration come before any gh call names the branch and before any checkout,
@@ -1190,55 +1452,155 @@ def ship_ready(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
     require_no_ci_changes(repo, quarantined)
     if repo_kind(repo, base_of(repo)) == PLUGIN:
         require_regular_manifests(repo, quarantined)
+    if skipped := turned_down_skip(repo, branch, shown):
+        return skipped
     if not takes_github_path(repo):
-        return push_ready(repo, branch, quarantined)
+        return push_ready(repo, branch, quarantined, shown)
 
     existing = pull_requests(repo, branch)
     if existing:
         raise ShipFailure(f"unexpected existing PR for an unpublished branch: {existing[0].url}")
 
     shiplog.stop_if_dismissed(repo, branch)
-    pushed, reason, tests = import_and_prepare(repo, branch, quarantined)
+    pushed, reason, tests = import_and_prepare(repo, branch, quarantined, shown)
     shiplog.stop_if_dismissed(repo, branch, shiplog.PUSHED)
     url = open_pull_request(repo, branch, pushed, tests)
     shiplog.pull_request_opened(repo, branch, url)
+    return settle_open_pull_request(repo, branch, marketplace, url, pushed, reason, shown, opened_now=True)
+
+
+def ship_item_command(repo: Path, branch: str) -> str:
+    """Return the command that ships the branch's fix alone, as a line names it."""
+    number = shiplog.item_number(repo, branch)
+    return f"improve ship {number}" if number else "improve ship with its id, which improve lists"
+
+
+def is_sha(value: object) -> bool:
+    return isinstance(value, str) and loop_state.SAFE_SHA.fullmatch(value) is not None
+
+
+def is_github_only(repo: Path, sha: object) -> bool:
+    """Tell whether only GitHub merges the change from the default branch to `sha`, because it touches this plugin's own
+    loop files. It is read from the commit, never from a stored check, and one that can't be read counts as one (N5)."""
+    if not is_sha(sha):
+        return True
+    try:
+        with budget(fetch_missing=True):
+            base = inspect_step(repo, "merge-base", base_of(repo), sha, failure="could not find the merge base")
+            return privacy.touches_loop_files(changed_files(repo, base, sha)) and is_loop_repo(repo, base)
+    except (ShipFailure, TooLarge):
+        return True
+
+
+def pushed_commit_reason(repo: Path, sha: object) -> str | None:
+    """Return the manual-merge reason of the commit ship pushed, as published.json records it, or None (N7). One that
+    isn't recorded or can't be read gets UNREAD_COMMIT: a failed read is never taken for no reason."""
+    if not is_sha(sha):
+        return UNREAD_COMMIT
+    try:
+        return merge_reason(repo, sha)
+    except (ShipFailure, TooLarge):
+        return UNREAD_COMMIT
+
+
+def stopping_reason(repo: Path, sha: object, shown: Shown | None, reason: str | None) -> str | None:
+    """Return the manual-merge reason that stops this ship's merge, or None. Without the user's OK every reason does.
+    With it, only that of a commit that can't be read or that merges only on GitHub (N5)."""
+    if shown is None or reason == UNREAD_COMMIT:
+        return reason
+    if is_github_only(repo, sha):
+        return reason or UNREAD_COMMIT
+    # The question said ship leaves the pull request, whatever could be read since.
+    return (reason or UNREAD_AT_QUESTION) if shown.github_only else None
+
+
+def settle_open_pull_request(repo: Path, branch: str, marketplace: Path | None, url: str, sha: object,
+                             reason: str | None, shown: Shown | None, opened_now: bool, later: str = "") -> Outcome:
+    """Leave an open pull request for the user and say why, or merge it once its checks allow (N5 to N7). `reason` is
+    the manual-merge reason of `sha`, `opened_now` whether this ship opened the pull request, and `later` what a line
+    that leaves it open says of commits that weren't pushed."""
+    if shown is None and published_entry(repo, branch).get("unattended"):
+        command = ship_item_command(repo, branch)
+        return Outcome(True, f"pull request open: {url}; read it, then merge it there or run {command}{later}")
+    reason = stopping_reason(repo, sha, shown, reason)
     if reason:
-        return Outcome(True, f"{awaiting_manual_merge_message(url, reason)}; the change needs a manual merge")
-    return merge_and_finish(repo, branch, marketplace, url)
+        ending = "; the change needs a manual merge" if opened_now else later
+        return Outcome(True, f"{awaiting_manual_merge_message(url, reason)}{ending}")
+    if shown is not None:
+        require_shown(repo, shown, sha)
+    return merge_and_finish(repo, branch, marketplace, url, sha, opened_now, later)
 
 
-def merge_and_finish(repo: Path, branch: str, marketplace: Path | None, url: str | None) -> Outcome:
-    """Merge the branch's pull request and settle the marketplace, unless the item was dismissed before the merge, or
-    its state can't be read (R1-32).
+def merge_and_finish(repo: Path, branch: str, marketplace: Path | None, url: str, sha: str, opened_now: bool,
+                     later: str) -> Outcome:
+    """Merge the branch's pull request at `sha` and settle the marketplace, once N6 allows it, unless the item was
+    dismissed before the merge, or its state can't be read (R1-32). When GitHub doesn't let gh's login read the checks,
+    only a pull request this ship opened merges (O95).
 
     A dismissal stops the merge but not what follows it: a merged fix with no pin would fail again on every later
     `improve ship`.
     """
+    verdict = pull_request_verdict(repo, url, sha, shiplog.opened_at(repo, branch, url), CHECKS_START_SECONDS,
+                                   CHECKS_WAIT_SECONDS)
+    forbidden = verdict.kind == "forbidden"
+    if forbidden and not opened_now:
+        return Outcome(True, f"{awaiting_manual_merge_message(url, CHECKS_REFUSED)}{later}")
+    if not forbidden and verdict.kind not in ("green", "none"):
+        return left_open(repo, branch, url, sha, verdict, later)
     if shiplog.is_dismissed(repo, branch, shiplog.PULL_REQUEST_OPEN):
-        return Outcome(True, f"dismissed while it shipped; the pull request stays open: {url}")
-    return finish_merged(repo, branch, marketplace, merge_pull_request(repo, branch, url))
+        shipping = " while it shipped" if opened_now else ""
+        return Outcome(True, f"dismissed{shipping}; the pull request stays open: {url}")
+
+    note = MERGED_UNCHECKED if forbidden else verdict.name
+    merged = merge_pull_request(repo, branch, url, sha)
+    try:
+        outcome = finish_merged(repo, branch, marketplace, merged)
+    except ShipFailure as failure:
+        raise ShipFailure(f"{failure}{note}") from failure  # Merged all the same, so the line still says how.
+    return outcome._replace(message=f"{outcome.message}{note}")
 
 
-def ship_published(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
+def left_open(repo: Path, branch: str, url: str, sha: str, verdict: Verdict, later: str) -> Outcome:
+    """Record why a pull request waits for its checks or for GitHub, and say it (N6). Its entry stays, so a later ship
+    settles it."""
+    kind, name = verdict
+    if kind in ("moved", "blocked"):
+        if kind == "moved":
+            detail = f"its head on GitHub isn't {sha[:12]}"
+        elif name:
+            detail = f"GitHub reports the pull request as {name.lower()}"
+        else:
+            detail = "GitHub gives no merge state the loop knows"
+        shiplog.waits(repo, branch, "github-blocked")
+        return Outcome(True, f"{awaiting_manual_merge_message(url, detail)}{later}")
+
+    detail = {"failed": f"{name} failed", "running": f"{name} is still running"}.get(kind, name)
+    shiplog.waits(repo, branch, "checks-failed" if kind == "failed" else "waiting-for-checks")
+    command = ship_item_command(repo, branch)
+    return Outcome(True, f"awaiting checks: {url}; {detail}; run {command} once they pass{later}")
+
+
+def ship_published(repo: Path, branch: str, marketplace: Path | None, shown: Shown | None = None) -> Outcome:
     """Settle a branch an earlier ship pushed, or was pushing, by the path its entry records (H4). An entry of the
     GitHub path is settled from its newest pull request's state, and never pushes the branch; without a `gh` login it
     fails and changes nothing."""
     entry = published_entry(repo, branch)
     ShipTests.begin(entry_tests(entry))
     if entry.get("push_only"):
-        return settle_pushed(repo, branch, marketplace, entry)
+        return settle_pushed(repo, branch, marketplace, entry, shown)
     if not signed_in_to_github():
         raise ShipFailure(NOT_SIGNED_IN)
 
     pull_request = next(iter(pull_requests(repo, branch)), None)
     if pull_request is None:
-        return ship_published_without_pr(repo, branch, marketplace)
+        return ship_published_without_pr(repo, branch, marketplace, shown)
     if pull_request.state == "OPEN":
         if pull_request.url:
             shiplog.pull_request_opened(repo, branch, pull_request.url)
-        reason = published_merge_reason(repo, branch, pull_request)
         note = unpushed_note(repo, branch, imported_sha(repo, branch, pull_request))
-        return Outcome(True, f"{awaiting_manual_merge_message(pull_request.url, reason)}{note}")
+        sha = entry.get("pushed_sha")
+        return settle_open_pull_request(repo, branch, marketplace, pull_request.url, sha,
+                                        pushed_commit_reason(repo, sha), shown, opened_now=False, later=note)
     if pull_request.state == "CLOSED":
         return closed_outcome(repo, branch)
     if pull_request.state == "MERGED" and pull_request.merge_commit:
@@ -1246,7 +1608,8 @@ def ship_published(repo: Path, branch: str, marketplace: Path | None) -> Outcome
     raise ShipFailure(f"pull request {pull_request.url} is in an unexpected state: {pull_request.state}")
 
 
-def settle_pushed(repo: Path, branch: str, marketplace: Path | None, entry: dict) -> Outcome:
+def settle_pushed(repo: Path, branch: str, marketplace: Path | None, entry: dict,
+                  shown: Shown | None = None) -> Outcome:
     """Settle an entry of the push path, after a fetch (H4). One that isn't pending ends as H3 says. A pending one,
     whose push may have reached an origin, is dropped when its item was dismissed or its ref is gone, and ships the
     ref's tip as ready when the ref moved or the recorded commit is missing. Otherwise the recorded commit passes the
@@ -1261,9 +1624,11 @@ def settle_pushed(repo: Path, branch: str, marketplace: Path | None, entry: dict
         return Outcome(True, f"skipped: {shiplog.MAY_BE_ON_ORIGIN}")
     if entry_is_outdated(repo, branch, entry):
         forget_published(repo, branch)
-        return ship_ready(repo, branch, marketplace)
+        return ship_ready(repo, branch, marketplace, shown)
 
     pushed = entry["pushed_sha"]
+    if shown is not None:
+        require_shown(repo, shown, pushed)
     require_pushable(repo, branch, pushed, shiplog.MAY_BE_ON_ORIGIN)
     reply = push_branch(repo, branch, pushed)
     record_published(repo, branch, pushed, entry.get("imported_sha"), push_only=True, tests=entry_tests(entry))
@@ -1279,27 +1644,17 @@ def entry_is_outdated(repo: Path, branch: str, entry: dict) -> bool:
     return not has_commit or quarantine_tip(repo, branch) != entry.get("imported_sha")
 
 
-def awaiting_manual_merge_message(url: str, reason: str | None) -> str:
-    return f"awaiting manual merge: {url}; reason: {reason or 'merge failed earlier'}"
+def awaiting_manual_merge_message(url: str, reason: str) -> str:
+    return f"awaiting manual merge: {url}; reason: {reason}"
 
 
-def published_merge_reason(repo: Path, branch: str, pull_request: PullRequest) -> str | None:
-    """Return the manual-merge reason for the published branch, or None when none applies or it can't be read."""
-    head = pull_request.head_oid
-    if not head or common.git(repo, "cat-file", "-e", f"{head}^{{commit}}").returncode != 0:
-        head = published_entry(repo, branch).get("pushed_sha")
-    try:
-        return merge_reason(repo, head) if head else None
-    except ShipFailure:
-        return None
-
-
-def origin_branch_sha(repo: Path, branch: str) -> str | None:
-    listing = run_step(repo, "ls-remote", "origin", f"refs/heads/{branch}", failure="git ls-remote origin failed")
+def origin_branch_sha(repo: Path, branch: str, failure: str = "git ls-remote origin failed") -> str | None:
+    listing = run_step(repo, "ls-remote", "origin", f"refs/heads/{branch}", failure=failure)
     return listing.split()[0] if listing else None
 
 
-def ship_published_without_pr(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
+def ship_published_without_pr(repo: Path, branch: str, marketplace: Path | None,
+                              shown: Shown | None = None) -> Outcome:
     """Handle a recorded branch with no pull request.
 
     When the origin branch is the recorded push, open the missing pull request and go on as for a ready branch.
@@ -1315,9 +1670,11 @@ def ship_published_without_pr(repo: Path, branch: str, marketplace: Path | None)
         forget_published(repo, branch)
         # A dismissal has deleted the quarantine ref that ship_ready's scan would read, so ask about it first.
         shiplog.stop_if_dismissed(repo, branch)
-        return ship_ready(repo, branch, marketplace)
+        return ship_ready(repo, branch, marketplace, shown)
     if not pushed or on_origin != pushed:
         raise ShipFailure("published branch has no PR")
+    if shown is not None:
+        require_shown(repo, shown, pushed)
 
     shiplog.stop_if_dismissed(repo, branch, shiplog.PUSHED)
     record_published(repo, branch, pushed, entry.get("imported_sha"), tests=entry_tests(entry))
@@ -1328,9 +1685,7 @@ def ship_published_without_pr(repo: Path, branch: str, marketplace: Path | None)
     shiplog.stop_if_dismissed(repo, branch, shiplog.PUSHED)
     url = open_pull_request(repo, branch, pushed, tests)
     shiplog.pull_request_opened(repo, branch, url)
-    if reason:
-        return Outcome(True, f"{awaiting_manual_merge_message(url, reason)}; the change needs a manual merge")
-    return merge_and_finish(repo, branch, marketplace, url)
+    return settle_open_pull_request(repo, branch, marketplace, url, pushed, reason, shown, opened_now=True)
 
 
 def closed_outcome(repo: Path, branch: str) -> Outcome:
@@ -1340,12 +1695,13 @@ def closed_outcome(repo: Path, branch: str) -> Outcome:
 
 
 def unpushed_note(repo: Path, branch: str, published_sha: str | None) -> str:
-    """Return "; <n> local commit(s) not pushed" when the quarantine ref moved past what was published."""
+    """Return "; <n> local commit(s) not pushed" when the quarantine ref moved past what was published, and say so when
+    git can't count them."""
     tip = quarantine_tip(repo, branch)
     if tip is None or tip == published_sha:
         return ""
     count = common.git_output(repo, "rev-list", "--count", f"{published_sha}..{tip}") if published_sha else None
-    return f"; {count or 'some'} local commit(s) not pushed"
+    return f"; {count} local commit(s) not pushed" if count else "; local commits after it can't be counted"
 
 
 def attempt(ship_one, repo: Path, branch: str, marketplace: Path | None) -> bool:
@@ -1355,6 +1711,9 @@ def attempt(ship_one, repo: Path, branch: str, marketplace: Path | None) -> bool
     try:
         with budget(fetch_missing=True):
             outcome = ship_one(repo, branch, marketplace)
+    except ShownDiffers as stopped:
+        print(stopped, flush=True)
+        return False
     except Dismissed as stopped:
         report(repo, branch, f"skipped: {stopped}{ShipTests.said()}")
         return True
@@ -1405,15 +1764,34 @@ def needs_marketplace(published: list[tuple[Path, str]], ready: list[tuple[Path,
             or any(takes_github_path(repo) for repo, _branch in ready))
 
 
+def published_unreadable(state: Path) -> bool:
+    """Tell whether published.json doesn't parse, and say that ship can't go on when it doesn't."""
+    if common.published_state(state) is not None:
+        return False
+    print(f"cannot ship: {loop_state.sanitize(str(state / 'published.json'))} does not parse; fix or move it away",
+          file=sys.stderr)
+    return True
+
+
+def marketplace_stops(config: dict, published: list[tuple[Path, str]], ready: list[tuple[Path, str]]) -> bool:
+    """Tell whether a branch of this run needs the marketplace and it can't take a bump, and say why."""
+    problem = marketplace_problem(config) if needs_marketplace(published, ready) else None
+    if problem:
+        print(f"cannot ship: {loop_state.sanitize(problem)}", file=sys.stderr)
+    return problem is not None
+
+
+def marketplace_of(config: dict) -> Path | None:
+    return Path(config["marketplace"]) if config.get("marketplace") else None
+
+
 def ship_all(config: dict) -> int:
     """With reviews locked out: settle every published branch and ship every ready one, and check the marketplace first
     when one of them takes the GitHub path. Published branches go first, so an earlier merge is bumped before a newer
     one. Both lists are taken first, so a branch this run pushes isn't settled again in the same run. A repo whose
     default branch can't be told ships nothing and fails the run (H6)."""
     state = common.state_dir()
-    if common.published_state(state) is None:
-        print(f"cannot ship: {loop_state.sanitize(str(state / 'published.json'))} does not parse; fix or move it away",
-              file=sys.stderr)
+    if published_unreadable(state):
         return 1
     signed_in_to_github.cache_clear()
     problems = {repo: default_branch_problem(repo) for repo in common.configured_repos(config)}
@@ -1423,16 +1801,13 @@ def ship_all(config: dict) -> int:
     repos = [repo for repo, problem in problems.items() if problem is None]
     published = [(repo, branch) for repo in repos for branch in common.published_branches(repo, state)]
     ready = [(repo, branch) for repo in repos for branch in common.ready_branches(repo, state)]
-    if needs_marketplace(published, ready):
-        problem = marketplace_problem(config)
-        if problem:
-            print(f"cannot ship: {loop_state.sanitize(problem)}", file=sys.stderr)
-            return 1
+    if marketplace_stops(config, published, ready):
+        return 1
 
     document = loop_state.read_document(state) or {"items": {}}
     for line in suggestions.fix_warnings(document, {each.key for each in loop_config.repos(config) if not each.folder}):
         print(loop_state.sanitize(line), flush=True)
-    marketplace = Path(config["marketplace"]) if config.get("marketplace") else None
+    marketplace = marketplace_of(config)
     attempts = [(ship_published, repo, branch) for repo, branch in published]
     attempts += [(ship_ready, repo, branch) for repo, branch in ready]
     if not attempts and not any(problems.values()):
@@ -1441,37 +1816,171 @@ def ship_all(config: dict) -> int:
     return 0 if all(results) and not any(problems.values()) else 1
 
 
-def ship(config: dict) -> int:
-    """Ship every ready branch. Return 0 when each was pushed, merged or left for manual merge, else non-zero.
+def missing_for_ship() -> bool:
+    """Tell whether a tool or the test sandbox that ship needs is missing, and say which."""
+    missing = [tool for tool in SHIP_TOOLS if shutil.which(tool) is None]
+    if missing:
+        print(f"missing required tools: {', '.join(missing)}", file=sys.stderr)
+        return True
+    problem = common.sandbox_works(sys.platform, SHIP_TEST_PROFILE)
+    if problem:
+        print(f"cannot run branch tests in a sandbox: {loop_state.sanitize(problem)}", file=sys.stderr)
+    return problem is not None
+
+
+def under_run_lock(state: Path, shipping: Callable[[], int]) -> int:
+    """Run `shipping` with reviews locked out, and return its exit code.
 
     A review imports into the user repos' quarantine refs, so ship refuses while a review holds the run lock,
     saying who holds it (R3-4), and holds the lock itself until it is done. A `cleanup` holding it is waited for
     up to five seconds. Ship sweeps the refs of dismissed items first and last, and once more after it lets go of the
     lock, in case a dismissal came in between (R1-33).
     """
-    missing = [tool for tool in SHIP_TOOLS if shutil.which(tool) is None]
-    if missing:
-        print(f"missing required tools: {', '.join(missing)}", file=sys.stderr)
-        return EXIT_MISSING_TOOLS
-    problem = common.sandbox_works(sys.platform, SHIP_TEST_PROFILE)
-    if problem:
-        print(f"cannot run branch tests in a sandbox: {loop_state.sanitize(problem)}", file=sys.stderr)
-        return EXIT_MISSING_TOOLS
-
-    state = common.state_dir()
     lock = common.acquire_worker_lock_after_cleanup(state, "ship", "user")
     if lock is None:
         print(listing.held_text(state), file=sys.stderr)
         return EXIT_LOCK_HELD
     try:
         reconcile.sweep(state)
-        result = ship_all(config)
+        result = shipping()
         reconcile.sweep(state)
     finally:
         common.release_worker_lock(lock)
     if reconcile.has_dismissed_refs(state):
         reconcile.sweep_if_free(state, "user")
     return result
+
+
+def ship(config: dict) -> int:
+    """Ship every ready branch. Return 0 when each was pushed, merged or left open, else non-zero."""
+    if missing_for_ship():
+        return EXIT_MISSING_TOOLS
+    return under_run_lock(common.state_dir(), functools.partial(ship_all, config))
+
+
+# improve ship <id> (N4 and N5)
+
+
+def ship_refusal(item: dict, repos: list[loop_config.Repo]) -> str | None:
+    """Return why `improve ship <id>` can't ship the item, or None."""
+    number = item["id"]
+    if item.get("state") in ("dismissed", "done"):
+        return f"#{number} is {item['state']}"
+    if not item.get("change"):
+        return f"#{number} has no fix to ship; run improve fix {number}"
+    repo = next((repo for repo in repos if repo.key == item.get("repo")), None)
+    if repo is None:
+        return f"#{number} isn't in a repo you added"
+    if repo.folder:
+        return f"#{number} is a folder's fix; run improve apply {number}"
+    return None
+
+
+def ship_question(repo: Path, item: dict) -> tuple[str, bool]:
+    """Return what `improve ship <id>` asks: what ship may then do with the commit it showed, on the path it takes. And
+    tell whether it offers no merge because only GitHub merges the change."""
+    number, head, branch = item["id"], item["change"]["head"], item["change"]["branch"]
+    signed_in_to_github.cache_clear()
+    entry = published_entry(repo, branch)
+    pending = bool(entry.get("pending"))
+    # A push that was cut off, whose recorded commit is missing, ships as a ready fix does.
+    as_ready = not entry or bool(entry.get("push_only") and pending) and entry_is_outdated(repo, branch, entry)
+    words = {"number": number, "sha": head[:12]}
+    if not (takes_github_path(repo) if as_ready else not entry.get("push_only")):
+        return PUSH_QUESTION.format(**words), False
+    # What never reached origin is prepared anew, so the head says which files it changes.
+    anew = as_ready or pending and origin_branch_sha(repo, branch, "origin can't be read") is None
+    github_only = is_github_only(repo, head if anew else entry.get("pushed_sha"))
+    pull_request = item.get("pr") if isinstance(item.get("pr"), dict) else {}
+    if not anew and pull_request.get("state") == "OPEN" and pull_request.get("url"):
+        question = OPEN_GITHUB_ONLY_QUESTION if github_only else OPEN_QUESTION
+        return question.format(**words, url=pull_request["url"]), github_only
+    return (GITHUB_ONLY_QUESTION if github_only else SHIP_QUESTION).format(**words), github_only
+
+
+def ship_item(state: Path, number: int) -> int:
+    """`improve ship <id>`: show one fix with its diff, ask, and on `y` ship only that fix at the commit shown. Return 0
+    when it was pushed, merged or left open, 1 when the user said no, it changed since it was shown or it failed, 2 for
+    a refusal or a missing tool, and 3 while another run holds the lock."""
+    if not commands.at_terminal(ITEM_NEEDS_TERMINAL.format(number=number)) or missing_for_ship():
+        return EXIT_USAGE
+    commands.require_configured(state)
+    loaded = reconcile.refresh(state)
+    commands.warn_if_published_unreadable(loaded)
+    item = loop_state.item_numbered(loaded.document, number)
+    repos = loop_config.repos(loaded.settings)
+    refusal = commands.NO_ITEM.format(number=number) if item is None else ship_refusal(item, repos)
+    if refusal:
+        print(loop_state.sanitize(refusal), file=sys.stderr)
+        return EXIT_USAGE
+    if published_unreadable(state):
+        return 1
+    repo = next(repo for repo in repos if repo.key == item["repo"])
+    diff = listing.diff_of(item, repo.home)
+    if diff[:1] != ["diff:"]:  # What can't be shown whole is never approved.
+        why = diff[0] if diff else "the change can't be read"
+        print(f"#{number}: {why}", file=sys.stderr)
+        return EXIT_USAGE
+
+    head = item["change"]["head"]
+    try:
+        with budget():
+            fork = inspect_step(repo.path, "merge-base", base_of(repo.path), head,
+                                failure="could not find the merge base")
+            skips = skipped_checks_reason(repo.path, head)
+    except (ShipFailure, TooLarge) as failure:
+        print(loop_state.sanitize(f"#{number}: the change can't be read: {failure}"), file=sys.stderr)
+        return EXIT_USAGE
+    print(listing.show(item, repo.home, repos=repos, document=loaded.document, diff=diff), end="")
+    if skips:
+        print(f"#{number}: {skips}")
+    try:
+        question, github_only = ship_question(repo.path, item)
+    except ShipFailure as failure:
+        print(loop_state.sanitize(f"#{number}: {failure}"), file=sys.stderr)
+        return EXIT_USAGE
+    if not commands.confirmed(question):
+        print(NOT_SHIPPED)
+        return 1
+    shown = Shown(number, head, fork, github_only)
+    return under_run_lock(state, functools.partial(ship_shown, state, item, shown))
+
+
+def ship_shown(state: Path, seen: dict, shown: Shown) -> int:
+    """Everything after the `y`, holding the run lock: read the item again, refuse what isn't the shown commit, and ship
+    its branch alone. `seen` is the item as the user saw it, `shown` what their OK covers."""
+    number = seen["id"]
+    loaded = reconcile.refresh(state)
+    item = loop_state.item_numbered(loaded.document, number)
+    repos = loop_config.repos(loaded.settings)
+    if (item is None or ship_refusal(item, repos)
+            or (item["state"], item["change"].get("head")) != (seen["state"], seen["change"]["head"])):
+        print(CHANGED_SINCE_SHOWN.format(number=number), file=sys.stderr)
+        return 1
+    if published_unreadable(state):
+        return 1
+    repo = next(repo.path for repo in repos if repo.key == item["repo"])
+    branch, head = item["change"]["branch"], item["change"]["head"]
+    entry = published_entry(repo, branch)
+    # Only the shown commit (R8-2 of Release 8): an entry of another version may have reached origin.
+    if entry and entry.get("imported_sha") != head:
+        print(loop_state.sanitize(SAVE_FIRST.format(
+            number=number, checkout=shlex.quote(str(repo)), short=head[:12],
+            ref=shlex.quote(common.quarantine_ref(repo, branch)))))
+        print(SAVE_THEN)
+        return 1
+
+    # The login answer the question used stands: a sign-in while it asked must not turn a push into a merge.
+    problem = default_branch_problem(repo)
+    if problem:
+        print(loop_state.sanitize(f"{repo.name}: {problem}"))
+        return 1
+    config = loop_config.load(state)
+    published, ready = ([(repo, branch)], []) if entry else ([], [(repo, branch)])
+    if marketplace_stops(config, published, ready):
+        return 1
+    ship_one = functools.partial(ship_published if entry else ship_ready, shown=shown)
+    return 0 if attempt(ship_one, repo, branch, marketplace_of(config)) else 1
 
 
 def report_loading_error(error: Exception) -> int:
@@ -1530,6 +2039,8 @@ def dispatch(request: cli.Request) -> int:
     if request.command in ("repos-add", "repos-remove"):
         add = request.command == "repos-add"
         return (commands.add_repo if add else commands.remove_repo)(state, request.path)
+    if request.command == "ship" and request.number is not None:
+        return ship_item(state, request.number)
     commands.check_state(state)
     return ship(loop_config.load(state))
 

@@ -34,7 +34,7 @@ The loop is off until you install it. It works with Claude Code only, on macOS, 
 
 **6. You find out.** The next time you start Claude Code, the `SessionStart` hook prints a one-line count of what needs you, and `improve` lists the items (see [`improve`](#improve)).
 
-**7. You review, then ship.** Read an item with `improve show 7`, which prints the change and its diff, then run `improve ship` in your own terminal. Ship tests each branch in a sandbox and pushes it. On GitHub with `gh` signed in, it also opens a pull request, and it merges the pull request only when the change is of a kind that may merge by itself, and then points the marketplace at the merge, if you configured one; otherwise it leaves the merge to you, and after you merge it, `improve ship` run again updates the marketplace and cleans up. On any other host, or without a `gh` login, the push is the end: the item is done, ship prints the link the host gives for a request, and you open and merge it there. See [`improve ship`](#improve-ship).
+**7. You review, then ship.** Read an item with `improve show 7`, which prints the change and its diff, then run `improve ship` in your own terminal. Ship tests each branch in a sandbox and pushes it. On GitHub with `gh` signed in, it also opens a pull request, and it merges the pull request only when the change is of a kind that may merge by itself and [GitHub's checks allow it](#what-ship-reads-before-a-merge), and then points the marketplace at the merge, if you configured one; otherwise it leaves the pull request open, and after you merge it, `improve ship` run again updates the marketplace and cleans up. [`improve ship 7`](#improve-ship-id) shows one fix, asks, and ships only that one, merging it even when it is a kind you merge yourself. On any other host, or without a `gh` login, the push is the end: the item is done, ship prints the link the host gives for a request, and you open and merge it there. See [`improve ship`](#improve-ship).
 
 ## Requirements
 
@@ -888,13 +888,13 @@ If the loop isn't installed, `improve` prints `improvement loop not configured; 
 
 ### `improve ship`
 
-Publishes every prepared fix that you haven't dismissed. It doesn't ask which, so read them first with `improve show`. Run it in your own terminal. It pushes branches and, on GitHub, opens and merges pull requests and, when you configured a marketplace, edits it, so it's the only part of the loop that does any of that. A **ready branch** below is a fix's quarantine ref that is ahead of the repo's default branch and has no entry in `published.json`, which means ship hasn't pushed it.
+Publishes every prepared fix that you haven't dismissed. It doesn't ask which, so read them first with `improve show`, or ship one at a time with [`improve ship <id>`](#improve-ship-id). Run it in your own terminal. It pushes branches and, on GitHub, opens and merges pull requests and, when you configured a marketplace, edits it, so it's the only part of the loop that does any of that. A **ready branch** below is a fix's quarantine ref that is ahead of the repo's default branch and has no entry in `published.json`, which means ship hasn't pushed it.
 
 **Dismissed suggestions.** Before it goes on, ship prints a line for each prepared fix of a git repo that has a [dismissed suggestion](#suggestions-outside-your-repos) its fix needs, such as `12.1 dismissed: the fix can't work without it`. It still ships the fix: the line is a warning.
 
 **Two paths.** Ship asks `git remote get-url origin` for each repo.
 
-- The **GitHub path** is for a [github.com address](#which-addresses-count-as-github) when `gh` holds a login for github.com. Ship opens a pull request and, for the allowed kinds, merges it.
+- The **GitHub path** is for a [github.com address](#which-addresses-count-as-github) when `gh` holds a login for github.com. Ship opens a pull request and, for the allowed kinds, merges it once [its checks allow](#what-ship-reads-before-a-merge).
 - The **push path** is for every other case. Ship pushes the branch and stops. The item is then done, with the reason `pushed to origin; merge it there`, and you open or merge the request on the host.
 - Ship asks `gh` once per run, with `gh auth token --hostname github.com`. That reads the stored login without the network, and its output goes to `/dev/null`, so no token is read, logged or printed.
 - An expired login still counts as a login: `gh pr list`, the first `gh` call, fails before anything is pushed, and the next ship after `gh auth login` ships the fix.
@@ -925,7 +925,7 @@ Publishes every prepared fix that you haven't dismissed. It doesn't ask which, s
 
    The steps below are the GitHub path's.
 5. **Open a pull request.** Every `gh` call names your checkout's `origin` repository, and pull requests from forks are ignored. The pull request's base is the default branch, passed as `--base=<name>`. The title and body come from the fix's first commit, the oldest that the default branch lacks: its subject, cut to 256 characters, and its message body, cut to 32,000. After the body come a blank line and one line about the tests, which says only what ship observed of its own run: `Tests: ship ran <n> in the improvement loop's sandbox, and none failed.`, `Tests: ship ran none.` or, when the count is unknown, `Tests: ship ran the repo's tests in the improvement loop's sandbox, and has no count.` It never says that no test or check ran, since an agent or a git hook may have run some.
-6. **Merge, unless you must.** If every changed file is of an [allowed kind](#changes-you-merge-yourself) and no manual-merge rule applies, it squash-merges the pull request. Otherwise it reports `awaiting manual merge` and stops there.
+6. **Merge, unless you must.** If every changed file is of an [allowed kind](#changes-you-merge-yourself) and no manual-merge rule applies, it reads [GitHub's checks](#what-ship-reads-before-a-merge) and squash-merges the pull request when they allow it, with `gh pr merge <url> --squash --match-head-commit <commit>`, so GitHub refuses a head other than the commit ship pushed. It never passes `--admin`. Otherwise it reports `awaiting manual merge` or `awaiting checks` and stops there.
 7. **Update the marketplace.** With no marketplace configured, ship skips this step, and the item ends `done` with `merged`, with the note `no marketplace configured`. Otherwise it fetches the marketplace and builds the pin's commit on its `origin/main` from git objects alone, then pushes it to `main`. It runs no filter and touches none of your files or branches, so your marketplace checkout stays behind `origin/main` until you update it. With no commits of your own on the marketplace's `main`, run `git pull --ff-only` in it. If you have commits of your own there, run `git pull --rebase` and push them before the next ship: `git pull --ff-only` fails, and ship refuses to run while `main` holds unpushed commits. A checkout that is only behind the origin needs no update, and the next ship works. The commit has the identity and signing settings that apply in the checkout. Ship refuses a `marketplace.json` that isn't a regular file, such as a link, and pins only while `main` is checked out there. It never moves an entry back to an older commit: an entry already at a later commit counts as bumped, and an entry unrelated to the merge commit stops the bump. If no entry matches the repo, ship says so and doesn't bump.
 8. **Clean up.** It deletes the branch on the origin and the quarantine ref. A failed origin deletion is only reported, and after a merge, a quarantine ref that holds later commits is kept (see [Running ship again](#running-ship-again)).
 
@@ -935,11 +935,41 @@ If a step fails before the push succeeds on the GitHub path, ship removes the pe
 
 When ship finishes, it sweeps once more after it lets go of the lock, in case you dismissed a fix while it ran.
 
+#### What ship reads before a merge
+
+Before every merge, ship reads the pull request with `gh pr view <url> --json headRefOid,mergeStateStatus,statusCheckRollup`. The first of these that applies decides. Where ship merges nothing, the pull request and its `published.json` entry stay, ship exits 0 for that branch, and a later `improve ship` reads it again.
+
+| What GitHub answers | What ship prints after `<repo> <branch>: ` | What you do |
+| --- | --- | --- |
+| It doesn't let your `gh` login read one of these fields | For a pull request this ship just opened, ship merges it at once, without the checks, the head or the merge state, and the merged line adds `; GitHub didn't let gh's login read the checks, so ship merged without them`. A failing check can then go unnoticed. For one that was already open: `awaiting manual merge: <url>; reason: GitHub didn't let gh's login read its checks` | Merge it on GitHub, or sign `gh` in with a login that may read the checks. |
+| The head isn't the commit ship pushed | `awaiting manual merge: <url>; reason: its head on GitHub isn't <commit>` | Read what was added on GitHub, then merge or close it there. |
+| A check failed | `awaiting checks: <url>; <name> failed; run improve ship <id> once they pass` | Rerun or fix the check, then run `improve ship`. |
+| A check hasn't finished, or has a form the loop doesn't know | `awaiting checks: <url>; <name> is still running; run improve ship <id> once they pass` (`<name>` is `a check the loop can't read` for the second) | Run `improve ship` when the checks have finished. |
+| No check, less than 60 seconds after the pull request opened | Ship reads again every 10 seconds for up to 60 seconds. | Nothing. |
+| No check, from 60 seconds to an hour after it opened | Ship asks [whether Actions may still start one](#no-check-after-a-minute). | See that table. |
+| A merge state other than `CLEAN`, `HAS_HOOKS` or `UNSTABLE` | `awaiting manual merge: <url>; reason: GitHub reports the pull request as <state>`, or `GitHub gives no merge state the loop knows`. While it is `UNKNOWN`, ship reads again every 10 seconds for up to 60. | Do what the state asks on GitHub, such as a review for `blocked` or an update for `behind`, then run `improve ship`. |
+| Anything else | Ship merges. With no check an hour or more after the pull request opened, the line adds `; no check appeared on GitHub`. | Nothing. |
+
+A read that fails any other way, such as a network error, GitHub failing, an answer that isn't JSON or a `gh` removed while ship waited, merges nothing: `failed: GitHub's checks can't be read: <message>; merge <url> on GitHub, or run improve ship again`, and ship exits 1.
+
+##### No check after a minute
+
+Ship asks GitHub whether Actions is turned on, with `gh api repos/<owner>/<name>/actions/permissions`, and unless the answer is off, which workflows the repo has, with `.../actions/workflows?per_page=100`. Each read gets 30 seconds. A read that fails, for example because your token lacks the `repo` scope, prints nothing and counts as an answer that can't be read. This doesn't see CI outside GitHub Actions, which gets the first 60 seconds only.
+
+| What GitHub answers | What ship does |
+| --- | --- |
+| Actions is turned off | Merges, and the line adds `; GitHub Actions is turned off for this repo`. |
+| Every workflow is listed and none is active | Merges, and the line adds `; the repo has no active GitHub Actions workflows`. |
+| A workflow is active | Leaves it: `no check has appeared on GitHub yet, and the repo has active GitHub Actions workflows; from an hour after it opened, ship merges it without one`. Run `improve ship` again later. |
+| The list can't be read, or has more than 100 | The same, with `its GitHub Actions workflows can't be read`. |
+
 **Ship records each outcome on the branch's item**, before step 8 deletes the refs, so the list tells the truth at every point:
 
 | Outcome | The item becomes |
 | --- | --- |
 | The pull request is open and waits for you | `waiting`: `pull request open`. Ship records this as soon as the pull request exists. |
+| The pull request waits for its checks | `waiting`: `checks failed` or `waiting for checks`. |
+| GitHub won't merge the pull request yet, or its head moved | `waiting`: `GitHub won't merge it yet`. |
 | Merged, and the marketplace now points at the merge | `done`: `merged`. |
 | Merged, and the marketplace update failed | `merged`: `merged; marketplace not updated`. Run `improve ship` again to retry it. |
 | The pull request closed without a merge | `open`, a finding again, with its change cleared once ship has deleted the quarantine ref. It keeps its sessions, so the next review that shows the problem may prepare a new fix. |
@@ -947,7 +977,7 @@ When ship finishes, it sweeps once more after it lets go of the lock, in case yo
 | Pushed on the push path | `done`: `pushed to origin; merge it there`. |
 | Pushed on the push path, but the quarantine ref holds commits made afterwards | `waiting`: `changed since your OK`, with `kept: commits after the pushed one` in the report and exit 1. Both the ref and the entry stay, and each ship says the same until you save the later commits and delete the ref (see [Troubleshooting](#troubleshooting)), which lets the next ship finish the item. |
 
-A branch with no item records nothing. A dismissed item stays dismissed whatever ship does. Ship asks whether the item was dismissed before it runs the branch's tests, again before the push, between the push and the pull request, and before the merge, and stops when it was; a dismissed branch's tests never run. It says what had been published: `skipped: dismissed while it shipped; nothing was published`, or that the branch is pushed to origin with no pull request, or that the pull request is open and stays unmerged. If the items can't be read at one of those points, ship stops there too, with a `failed:` line that says so, and the next `improve ship` settles what was published. A dismissal doesn't stop a ship after the merge, so a merged fix still gets its marketplace step. On the push path ship asks before the tests and before the push, and not after it: a fix that was pushed is finished as pushed, also when you dismissed it meanwhile.
+A branch with no item records nothing. A dismissed item stays dismissed whatever ship does. Ship asks whether the item was dismissed before it runs the branch's tests, again before the push, between the push and the pull request, and right before the merge, after the checks, and stops when it was; a dismissed branch's tests never run. It says what had been published: `skipped: dismissed while it shipped; nothing was published`, or that the branch is pushed to origin with no pull request, or that the pull request is open and stays unmerged. At the merge, the line is `dismissed while it shipped; the pull request stays open: <url>` when this ship opened the pull request, and `dismissed; the pull request stays open: <url>` when an earlier one did. If the items can't be read at one of those points, ship stops there too, with a `failed:` line that says so, and the next `improve ship` settles what was published. A dismissal doesn't stop a ship after the merge, so a merged fix still gets its marketplace step. On the push path ship asks before the tests and before the push, and not after it: a fix that was pushed is finished as pushed, also when you dismissed it meanwhile.
 
 Each branch prints `<repo> <branch>: <outcome>`, with control characters removed. Every such line ends, after any other part, with what ship observed of the tests: `; ship ran 3 tests` (`; ship ran 1 test`), `; ship ran no tests` when the count is 0 or the line stops the fix before its tests, as a privacy block or a rebase conflict does, or `; test count not known` when a run passed without a count, the tests replaced the sandbox's directory, or the line settles an entry that an earlier version wrote. A line settling an entry says the count of the ship that pushed it. A `tests failed` or `tests timed out` line adds nothing. `; ship ran no tests` says only that ship's own sandbox ran none: the fix's agent or a git hook may have run some. An outcome can continue on the lines after it, with their line breaks kept and each indented by four spaces: a test failure adds the end of the test output, and a failed rebase or push quotes git's own message, which often takes several lines. Ship prints at most 2,000 characters of a failed command's text, with URLs cut first. The indent means no line of that output can pass for another branch's outcome line. Some examples:
 
@@ -995,7 +1025,7 @@ After a push on the push path, ship looks in the lines of git's output that star
 | None, and the origin branch is still what ship pushed | Opens the pull request, once the branch's tests pass again in the sandbox, and continues as for a ready branch. |
 | None, the record is still marked pending, and the push never reached the origin (an earlier ship was cut off before its push finished) | Ships the branch again as ready. |
 | None, in any other case: the branch is gone from the origin or isn't the commit ship pushed | Fails with `published branch has no PR`. Ship pushes nothing. See [Troubleshooting](#troubleshooting). |
-| Open | Reports `awaiting manual merge` with the reason, and any later commits the pull request doesn't include. A pull request whose merge failed earlier shows `merge failed earlier`. |
+| Open | Judges the commit ship pushed, as `published.json` records it, whatever the pull request's head is. With a [manual-merge reason](#changes-you-merge-yourself) it reports `awaiting manual merge` with that reason; for a commit that isn't recorded or can't be read, `reason: the pushed commit can't be read`. Else it reads [GitHub's checks](#what-ship-reads-before-a-merge) and merges when they allow, also after a merge that failed earlier. A line that leaves it open says how many later commits weren't pushed. |
 | Merged | Updates the marketplace and cleans up. This includes one whose marketplace update failed earlier. A quarantine ref with commits after the merged pull request is kept, and ship reports it. |
 | Closed without merge | Deletes the quarantine ref, and leaves the origin branch and your local branches alone. Its item becomes an open finding. |
 
@@ -1024,9 +1054,43 @@ That second push changes nothing where the branch is at the commit, makes it whe
 
   The last command removes the worktree, which the ref no longer needs. The next ship drops the entry and ships the amended commit as a ready branch. While the origin's branch holds another commit, such as an earlier version of the fix, that push is refused too: dismiss the item, or delete that branch on the host.
 
+#### `improve ship <id>`
+
+Ships one fix, after showing it. Run it in your own terminal: without one it prints `improve: run improve ship <id> in your own terminal; it asks first` and exits 2, and inside an agent session it refuses as `improve ship` does. It checks `git` and the test sandbox as `improve ship` does.
+
+**Before it asks**, it refuses with exit 2:
+
+| Line | What to do |
+| --- | --- |
+| `improve: no item <id>` | Run `improve` for the numbers. |
+| `#<id> is dismissed` or `#<id> is done` | Nothing to ship. |
+| `#<id> has no fix to ship; run improve fix <id>` | Prepare a fix first. |
+| `#<id> is a folder's fix; run improve apply <id>` | Use [`improve apply`](#improve-apply-id). |
+| `#<id> isn't in a repo you added` | Add the repo again with `improve repos add`. |
+| `#<id>: the change can't be read: <why>` | The diff can't be shown whole, so ship doesn't ask. Fix what the line names, such as a missing object (`git fetch`), or ship with `improve ship` once you have read the change another way. |
+
+It then prints the item as `improve show <id>` does, with its diff, then `#<id>: a commit message asks GitHub to skip its checks` when [one does](#changes-you-merge-yourself), and asks one question, which names the commit and says what ship may then do: push to origin only (without a `gh` login or off GitHub), open the pull request only (a change to the improvement loop's own files), or also merge it. Any answer but `y` prints `Cancelled; nothing was shipped.` and exits 1.
+
+**After `y`** it takes the run lock (exit 3 while another run holds it), reads the item again and ships that fix's branch only, at the commit shown. If the item or its head changed meanwhile, it prints `#<id> changed since it was shown; nothing was shipped` and exits 1; run it again to see the new version.
+
+With your `y`, a fix of a kind you [merge yourself](#changes-you-merge-yourself) merges too, and so does one the loop pushed alone. A change to the improvement loop's own files, or one ship can't read, still gets only its pull request, which you merge on GitHub. The [checks before a merge](#what-ship-reads-before-a-merge) hold as for `improve ship`.
+
+**Only the shown change.** Ship rebases the fix, and the rebase drops merge commits and changes that the default branch already has, so what it would push can differ from the diff you read. Before `ship <id>` pushes, opens a pull request for a commit an earlier ship pushed, or merges, it compares that commit's change with the one shown: the same files, modes and renames, and the same removed and added lines in each file, whatever the line numbers and the unchanged lines around them. The version value ship writes into a plugin repo's manifests, the next patch version, is left out. A difference ends with `#<id> would ship a change that differs from the one shown; nothing was shipped` and exit 1, and nothing is pushed, opened or merged; a change that can't be read fails too. Rebase the fix's branch onto the default branch yourself, or drop the fix with `improve dismiss`, then look again. The comparison doesn't see that the same lines landed in another place in a file, and it doesn't compare commit messages. Plain `improve ship` asks nothing and makes no comparison.
+
+A refusal before the question also comes when ship can't ask the origin whether a cut-off push arrived: `#<id>: origin can't be read: <message>`, exit 2.
+
+**Only the shown commit.** When `published.json` already holds an entry of the fix's branch for another commit, or one that doesn't say which, nothing is opened, pushed, merged, pinned or deleted, and ship exits 1 with two lines:
+
+```
+#7: nothing was shipped: an earlier ship may have pushed another version of this fix. Save this one first: git -C <your checkout> branch fix-7-<commit> <quarantine ref>
+Then merge or close the earlier one's pull request on GitHub, if there is one, and run improve ship. It won't ship this version unless the earlier push failed or was cut off, and if you closed the pull request, it deletes the loop's copy of this version.
+```
+
+Run the printed `git` command as it stands, before anything else: it keeps this version as a branch of your own, which ship never moves or deletes.
+
 #### Changes you merge yourself
 
-`improve ship` merges a fix by itself only when every file it changes is of an **allowed kind**, listed below, and none of the manual-merge rules after the table applies. For any other fix, on GitHub with `gh` signed in, ship opens the pull request, prints its URL and leaves the merge to you. Without `gh` or off GitHub, ship merges nothing and pushes every fix. `improve` lists a fix with a file outside the allowed kinds as `waiting: changes files you merge yourself`, and one that trips a manual-merge rule as `waiting: changes a protected path`. `improve show` prints the exact reason for either, and a reason of the first kind ends with `which doesn't merge by itself`.
+`improve ship` merges a fix by itself only when every file it changes is of an **allowed kind**, listed below, none of the manual-merge rules after the table applies, and [GitHub's checks allow it](#what-ship-reads-before-a-merge). [`improve ship <id>`](#improve-ship-id) merges others too, after you say yes. For any other fix, on GitHub with `gh` signed in, ship opens the pull request, prints its URL and leaves the merge to you. Without `gh` or off GitHub, ship merges nothing and pushes every fix. `improve` lists a fix with a file outside the allowed kinds as `waiting: changes files you merge yourself`, and one that trips a manual-merge rule as `waiting: changes a protected path`. `improve show` prints the exact reason for either, and a reason of the first kind ends with `which doesn't merge by itself`.
 
 Start a new Claude Code session after `claude plugin update` and before you run `improve ship`. Until a session starts, `improve` still runs the version you had. Versions before 0.3.3 let more fixes merge by themselves.
 
@@ -1069,15 +1133,17 @@ How the loop reads the table:
 - A changed path that names a manifest, or that differs from another path of the default branch or of the branch only in letter case, such as `.claude/Settings.json` beside `.claude/settings.json`: a case-insensitive file system treats the two as one.
 - A removed line that contains `deny`, or a JSON `deny` value that loses an entry, is deleted, is renamed or no longer parses (`removes a deny line: ...`, `weakens a deny rule in <file>`).
 
+**Commit messages that skip checks.** A fix also waits when the message of any of its commits over the default branch holds `[skip ci]`, `[ci skip]`, `[no ci]`, `[skip actions]` or `[actions skip]`, or a `skip-checks: true` line, in any letter case: GitHub may then run no check on it, so ship never merges it for finding none. The reason is `a commit message asks GitHub to skip its checks`. `improve` and `improve show` don't show this reason; only ship reports it. Your `y` to `improve ship <id>` covers it.
+
 Both sides of a rename are checked against every rule, and a path is compared whatever its letter case. A symbolic link, a submodule or a file put in the place of a protected directory counts as a change to everything under it. The loop reads each changed path from NUL-separated git output and strips nothing from it, reads a diff by its structure and JSON strictly, as the file's exact bytes. A branch you merge yourself still gets its tests run and its version checked before ship pushes it, except one with a linked manifest, which ship refuses.
 
 #### Ship's exit codes
 
 | Code | Meaning |
 | --- | --- |
-| 0 | Every branch was pushed, merged or left for you to merge, or none was ready. |
-| 1 | A branch failed or was blocked, a branch ended in an unintended state (such as kept local commits after a merge or a push), a repo's default branch can't be told, or the marketplace checkout can't take a bump. |
-| 2 | `git` is missing, the test sandbox can't run the tests, or ship was run inside an agent session. Wrong arguments to `improve` also exit 2. |
+| 0 | Every branch was pushed, merged or left open for you or its checks, or none was ready. |
+| 1 | A branch failed or was blocked, a branch ended in an unintended state (such as kept local commits after a merge or a push), a repo's default branch can't be told, the marketplace checkout can't take a bump, or `improve ship <id>` was cancelled or its fix changed since it was shown. |
+| 2 | `git` is missing, the test sandbox can't run the tests, ship was run inside an agent session, or `improve ship <id>` has no terminal or can't ship that item. Wrong arguments to `improve` also exit 2. |
 | 3 | A review, a fix run or another ship is running. Try again later. |
 
 #### Inside an agent session
@@ -1086,7 +1152,7 @@ Both sides of a rename are checked against every rule, and a path is compared wh
 
 ### Review a branch before you ship it
 
-`improve ship` merges any fix of the allowed kinds that no manual-merge rule flags, with no human review. Read what the loop prepared first: `improve show <id>` prints the change and its diff, with the review's summary and its own test result. To read it with git, run these in your own checkout (`<repo>` and `<suffix>` are as in the discard command above; use your default branch's ref, such as `refs/remotes/origin/trunk`, when it isn't `main`). The matching note in `notes.jsonl` explains why the loop made the change.
+`improve ship` merges any fix of the allowed kinds that no manual-merge rule flags and GitHub's checks allow, with no human review. Read what the loop prepared first: `improve show <id>` prints the change and its diff, with the review's summary and its own test result. To read it with git, run these in your own checkout (`<repo>` and `<suffix>` are as in the discard command above; use your default branch's ref, such as `refs/remotes/origin/trunk`, when it isn't `main`). The matching note in `notes.jsonl` explains why the loop made the change.
 
 ```sh
 git -C <your checkout> diff refs/remotes/origin/main...refs/improvement-loop/quarantine/<repo>/<suffix>
@@ -1164,7 +1230,7 @@ The installer and every `improve` command that writes `config.toml` load it, cha
 | `TMPDIR` | Installer, `improve` | Counts as a temporary area the state directory can't be in. |
 | `SSH_AUTH_SOCK` | `improve review`, `improve fix`, `improve ship` | Removed from the headless session and from ship's sandboxed tests. No review step uses it: a clone is made from your checkout, and a review contacts no remote. `improve ship`'s own `git` commands inherit it, as they inherit your other credentials. |
 
-Every loop process (`improve`, the installer and the `SessionStart` hook) drops the `GIT_*` variables a user doesn't need before it starts anything, keeping `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`, `GIT_ASKPASS`, `GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM` and the author and committer names and addresses, so an exported `GIT_DIR` or `GIT_CONFIG` can't make a clone step change another repository. The loop sets `IMPROVEMENT_LOOP_WORKER=1` in the headless session, so the hooks do nothing there, and `IMPROVEMENT_LOOP_SHIP_SANDBOX=1` for a branch's tests under ship. The test suite uses `IMPROVEMENT_LOOP_ALLOW_TEMP_STATE=1` to keep state in a temporary directory; it turns off a safety check, so don't set it yourself. Every git command the loop runs also gets `GIT_NO_REPLACE_OBJECTS=1`, so a replace ref can't show a commit as another, and the git commands that import a review's fix run with `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` set to `/dev/null` and `GIT_NO_LAZY_FETCH=1`, whatever your environment says (a git older than 2.45 doesn't know that last variable).
+Every loop process (`improve`, the installer and the `SessionStart` hook) drops the `GIT_*` variables a user doesn't need before it starts anything, keeping `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_SSH_VARIANT`, `GIT_ASKPASS`, `GIT_SSL_CAINFO`, `GIT_SSL_CAPATH`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM` and the author and committer names and addresses, so an exported `GIT_DIR` or `GIT_CONFIG` can't make a clone step change another repository. The loop sets `IMPROVEMENT_LOOP_WORKER=1` in the headless session, so the hooks do nothing there, and `IMPROVEMENT_LOOP_SHIP_SANDBOX=1` for a branch's tests under ship. The test suite uses `IMPROVEMENT_LOOP_ALLOW_TEMP_STATE=1` to keep state in a temporary directory; it turns off a safety check, so don't set it yourself. It also sets `IMPROVEMENT_LOOP_CLOCK` to a file that holds the time ship reads for its waits for checks, which shortens those waits, so don't set that one either. Every git command the loop runs also gets `GIT_NO_REPLACE_OBJECTS=1`, so a replace ref can't show a commit as another, and the git commands that import a review's fix run with `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` set to `/dev/null` and `GIT_NO_LAZY_FETCH=1`, whatever your environment says (a git older than 2.45 doesn't know that last variable).
 
 ## When reviews start
 
@@ -1429,6 +1495,11 @@ Every git command that the loop runs has repo hooks and fsmonitor turned off; fs
 | `can't read <repo>, ...; their items are shown as last seen`, or ``can't read every configured repo - run `improve` `` | A configured repo couldn't be read. See [When a repo can't be read](#when-a-repo-cant-be-read). A repo whose default branch can't be told stays unreadable until you run `git fetch origin` and `git remote set-head origin --auto` in it or take it out of `repos`. |
 | `<repo>: can't tell the default branch; run git remote set-head origin --auto`, exit 1 | `origin/HEAD` names a branch of origin that is gone, also when `origin/main` exists, or there is neither an `origin/HEAD` nor an `origin/main`. Run `git fetch origin`, then the command the line gives. Ship ships nothing from that repo until then. |
 | `run improve to see the loop's items` | The loop is installed but has no `status.json` yet. Run `improve` once. |
+| `awaiting checks: <url>; ...` or `awaiting manual merge: <url>; reason: ...` from `improve ship`, exit 0 | The pull request stays open. See [What ship reads before a merge](#what-ship-reads-before-a-merge) for each reason and what to do. |
+| `failed: GitHub's checks can't be read: ...`, exit 1 | `gh pr view` failed, so nothing was merged. Merge the pull request on GitHub, or run `improve ship` again. |
+| `pull request open: <url>; read it, then merge it there or run improve ship <id>` | The loop pushed this fix without you. `improve ship` alone never merges it. |
+| `skipped: the separate review asked for changes; see improve show <id>, then improve ship <id>` | `improve ship` alone doesn't push this fix. Read it, then ship it with `improve ship <id>` if you want it. |
+| `improve ship <id>` says `nothing was shipped: an earlier ship may have pushed another version of this fix` | See [`improve ship <id>`](#improve-ship-id). |
 | `missing requirements: ...` | Install what it names. On Linux, install `bwrap` and `socat`. If `bwrap` is present but fails, your system may restrict unprivileged user namespaces. |
 | `the state directory ... is in the temporary area ...` | Set `XDG_STATE_HOME` to a directory outside the temporary areas. The installer refuses such a directory with exit 1, and `improve` with exit 2. |
 | `<path> is a directory; move it away so the installer can write ...` | Something that isn't a file is at `~/.local/bin/improve`. Move it, then run the installer again. Nothing was written. |

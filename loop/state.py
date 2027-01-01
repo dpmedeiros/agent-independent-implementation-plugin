@@ -163,6 +163,25 @@ def now_text() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# The clock of ship's limits (N6 of Release 5). A test names a file of whole seconds here: ship reads the time from it,
+# and a wait adds to it instead of sleeping.
+CLOCK_VARIABLE = "IMPROVEMENT_LOOP_CLOCK"
+
+
+def ship_time() -> float:
+    """Return the time in seconds since the epoch, which dates a pull request and measures ship's waits."""
+    clock = os.environ.get(CLOCK_VARIABLE)
+    return int(Path(clock).read_text(encoding="utf-8")) if clock else time.time()
+
+
+def ship_wait(seconds: int) -> None:
+    clock = os.environ.get(CLOCK_VARIABLE)
+    if clock:
+        Path(clock).write_text(str(int(ship_time()) + seconds), encoding="utf-8")
+    else:
+        time.sleep(seconds)
+
+
 def today_text() -> str:
     """Return today's UTC date, which is how `last_seen` and the `expired` entries are dated (K18)."""
     return datetime.now(timezone.utc).date().isoformat()
@@ -404,10 +423,13 @@ def move_head(change: dict, head: str) -> None:
 
 
 def pull_request_record(earlier: object, pr_state: str | None, url: str | None) -> dict:
+    """Return an item's `pr` record with what ship saw. A new URL is dated afresh, so the waits for its checks don't
+    count from an earlier pull request of the item (N6)."""
+    opened = datetime.fromtimestamp(ship_time(), timezone.utc).isoformat(timespec="seconds")
     record = dict(earlier) if isinstance(earlier, dict) else {"number": None, "url": None, "state": "OPEN",
-                                                              "by_loop": True, "opened_at": now_text()}
-    if url:
-        record.update(url=url, number=pr_number(url))
+                                                              "by_loop": True, "opened_at": opened}
+    if url and url != record.get("url"):
+        record.update(url=url, number=pr_number(url), opened_at=opened)
     if pr_state:
         record["state"] = pr_state
     return record

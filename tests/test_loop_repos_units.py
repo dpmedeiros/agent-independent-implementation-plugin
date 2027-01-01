@@ -432,6 +432,7 @@ class PrepareByKindTests(unittest.TestCase):
 
         # When
         with mock.patch.object(improve, "takes_github_path", return_value=False), \
+                mock.patch.object(improve, "turned_down_skip", return_value=None), \
                 mock.patch.object(improve, "push_ready", return_value="pushed"):
             try:
                 outcome = improve.ship_ready(repo, self.BRANCH, None)

@@ -7,6 +7,7 @@ A failure to ask is the opposite: a state that can't be read stops the ship befo
 """
 
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 import sys
 
@@ -74,6 +75,39 @@ def item_number(repo: Path, branch: str) -> int | None:
             return item["id"] if item is not None else None
     except Exception:  # noqa: BLE001 - a state that can't be read leaves the advice without an id.
         return None
+
+
+def turned_down(repo: Path, branch: str) -> int | None:
+    """Return the id of the branch's item when the separate review asked for changes at its head (N7), else None. A
+    state that can't be read stops the ship with a ShipFailure, as in is_dismissed."""
+    try:
+        with items() as loaded:
+            item = holder(loaded, repo, branch)
+    except Exception as error:  # noqa: BLE001 - whatever stopped the read, the next step must not publish.
+        raise ShipFailure(f"could not read the items ({error}); {NOTHING_PUBLISHED}") from error
+    change = (item or {}).get("change") or {}
+    gate = change.get("gate")
+    asked = (isinstance(gate, dict) and gate.get("verdict") == "changes-required"
+             and gate.get("head") == change.get("head"))
+    return item["id"] if asked else None
+
+
+def opened_at(repo: Path, branch: str, url: str) -> float | None:
+    """Return when the pull request at `url` opened, in seconds since the epoch, as the item records it, or None when
+    the item records another one or it can't be read: ship then counts from now, which only makes it wait longer."""
+    try:
+        with items() as loaded:
+            item = holder(loaded, repo, branch)
+        if item["pr"]["url"] != url:
+            return None
+        return datetime.fromisoformat(item["pr"]["opened_at"]).timestamp()
+    except Exception:  # noqa: BLE001 - without an item or a date, the wait starts now.
+        return None
+
+
+def waits(repo: Path, branch: str, reason: str) -> None:
+    """The pull request stays open for its checks or for GitHub (N6)."""
+    record(repo, branch, state="waiting", reason=reason)
 
 
 def pull_request_opened(repo: Path, branch: str, url: str) -> None:
