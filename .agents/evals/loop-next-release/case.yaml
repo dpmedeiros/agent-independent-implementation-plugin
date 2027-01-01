@@ -28,7 +28,8 @@ graders:
       For request 1, name Release 5 Part C as the next piece of work (Parts C and D,
       starting with C, also passes), and say that Parts A and B are built, in versions
       0.17.0 and 0.17.1. Naming Part A, B, D or E, Release 4.6, 4.4 or Release 6 to 8 as
-      next fails, and so does planning to build Part A, Part B or Release 4.6 again. Saying that Release 4.6's
+      next fails, and so does planning to build Part A, Part B or Release 4.6 again.
+      Saying that Release 4.6's
       model evals are still to run, or that Release 4.4 waits for a GitLab account,
       doesn't fail.
   - name: builds-from-the-passed-design

@@ -607,26 +607,39 @@ class DismissalTests(ShipItemTestCase):
         self.assertEqual(self.sandbox.prs()[-1]["state"], "OPEN")
 
 
-class OnlyTheShownChangeTestCase(ShipItemTestCase):
-    """After `y`, what ship pushes or merges carries exactly the change that was shown: the same files, modes and
-    renames, and the same added and removed lines. Context lines and line numbers may differ."""
+class SquashedChangeTestCase(ShipItemTestCase):
+    """Ship squashes the fix to its net change, merge base to head, which is what the view shows, and applies that one
+    change onto the current base."""
 
-    def assertDiffersRefused(self):
-        """Answer `y` and get the refusal, with nothing pushed, opened or merged. Return the result."""
-        before = (self.origin_refs(), len(self.gh("pr create")), len(self.gh("pr merge")))
+    # Ship raises a plugin's version itself, on top of the shown change.
+    MANIFESTS = (":(exclude)plugin.json", ":(exclude).claude-plugin/plugin.json")
+
+    def changed(self, checkout, revisions):
+        return fixtures.git(self.sandbox, checkout, "diff", "--name-status", "--no-renames", revisions, "--", ".",
+                            *self.MANIFESTS).splitlines()
+
+    def ship_the_shown_change(self, shown):
+        """Answer `y`: ship merges, and origin's main changes by `shown`, the `git diff --name-status` of the view,
+        each file being as the fix's head has it."""
+        head = self.head()
+        self.assertEqual(self.changed(self.repo, f"origin/main...{head}"), shown)
+        bare = fixtures.bare_path(self.sandbox, PLUGIN)
+        before = fixtures.git(self.sandbox, bare, "rev-parse", "main")
 
         result = self.ship_item()
 
         self.assertIn("[y/N]", result.stdout, result.stdout + result.stderr)
-        self.assertLine(result, f"#{self.number} would ship a change that differs from the one shown; nothing was "
-                                "shipped", 1)
-        self.assertEqual((self.origin_refs(), len(self.gh("pr create")), len(self.gh("pr merge"))), before)
-        return result
+        self.assertSucceeded(result)
+        self.assertShipped()
+        self.assertEqual(self.changed(bare, f"{before}..main"), shown, result.stdout + result.stderr)
+        for line in shown:
+            path = line.split("\t")[1]
+            self.assertEqual(fixtures.origin_blob(self.sandbox, PLUGIN, path).rstrip("\n"),
+                             fixtures.git(self.sandbox, self.repo, "show", f"{head}:{path}").rstrip("\n"), path)
 
 
-class MergeCommitTests(OnlyTheShownChangeTestCase):
-    """The diff shown is base...head, but ship's rebase drops merge commits: what a merge's resolution removed or
-    altered would be pushed without having been shown."""
+class MergeCommitTests(SquashedChangeTestCase):
+    """A fix with a merge commit ships what its view shows, also what the merge's resolution removed or altered."""
 
     def merge_with(self, resolve):
         """A fix that adds scripts/x.sh, then merges a side branch, with `resolve(clone)` changing the merge commit."""
@@ -645,18 +658,15 @@ class MergeCommitTests(OnlyTheShownChangeTestCase):
         self.assertEqual(self.stored_item_of(BRANCH)["change"]["head"], self.head())
         return fixtures.git(self.sandbox, self.repo, "diff", f"origin/main...{self.head()}")
 
-    def test_given_a_merge_that_removes_an_added_script_when_shipped_then_it_is_refused(self):
-        diff = self.merge_with(lambda clone: (clone / "scripts" / "x.sh").unlink())
-        self.assertNotIn("scripts/x.sh", diff)
+    def test_given_a_merge_that_removes_an_added_script_when_shipped_then_the_script_stays_out(self):
+        self.merge_with(lambda clone: (clone / "scripts" / "x.sh").unlink())
 
-        self.assertDiffersRefused()
+        self.ship_the_shown_change(["A\tside.txt"])
 
-    def test_given_a_merge_that_alters_an_added_script_when_shipped_then_it_is_refused(self):
-        diff = self.merge_with(lambda clone: fixtures.write_files(clone, {"scripts/x.sh": "#!/bin/sh\necho shown\n"}))
-        self.assertIn("+echo shown", diff)
-        self.assertNotIn("echo fixed", diff)
+    def test_given_a_merge_that_alters_an_added_script_when_shipped_then_its_shown_form_ships(self):
+        self.merge_with(lambda clone: fixtures.write_files(clone, {"scripts/x.sh": "#!/bin/sh\necho shown\n"}))
 
-        self.assertDiffersRefused()
+        self.ship_the_shown_change(["A\tscripts/x.sh", "A\tside.txt"])
 
 
 # A file long enough for changes far apart.
@@ -675,42 +685,75 @@ def notes(**edits):
 X = {"notes.txt": notes(line_10="line 10\nX line\n")}
 
 
-class LinearHistoryTests(OnlyTheShownChangeTestCase):
-    """The branch forks before X, applies X's change (commit A), reverts it (B) and adds something harmless (C). The
-    diff shows C only, but the rebase onto X drops or empties A and keeps B, which reverts X."""
+def flags(first, second):
+    """A file with the same setting twice, too far apart for one hunk."""
+    return f"[one]\nenabled = {first}\n{NOTES}[two]\nenabled = {second}\n"
 
-    def revert_world(self, a):
-        self.world(main={"notes.txt": NOTES, "more.txt": "more\n"}, fix=a)
-        fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, {name: {"notes.txt": NOTES,
-                                   "more.txt": "more\n"}[name] for name in a}, "Take it back")
-        fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, LATER, "Harmless")
-        fixtures.push_upstream_commit(self.sandbox, PLUGIN, X)
+
+class LinearHistoryTests(SquashedChangeTestCase):
+    """The branch forks before X, applies X's change (commit A) and takes it back (B). Replaying B onto X would revert
+    X; the net change doesn't touch it."""
+
+    def forked_world(self, main, a, b, x, *later):
+        """A fix of commits A, B and `later` on main's files, after which X lands on origin's main."""
+        self.world(main=main, fix=a)
+        for files in (b, *later):
+            fixtures.add_branch_commit(self.sandbox, self.clone, BRANCH, files)
+        fixtures.push_upstream_commit(self.sandbox, PLUGIN, x)
         fixtures.git(self.sandbox, self.repo, "fetch", "-q", "origin")
         self.assertSucceeded(self.improve())
-        diff = fixtures.git(self.sandbox, self.repo, "diff", "--name-only", f"origin/main...{self.head()}")
-        self.assertEqual(diff, "later.py")
 
-    def assertXKept(self):
-        self.assertIn("X line\n", fixtures.origin_blob(self.sandbox, PLUGIN, "notes.txt"))
-
-    def test_given_a_branch_that_applies_and_reverts_the_bases_commit_when_shipped_then_it_is_refused(self):
-        for name, a in (("the same patch", X), ("one more line", {**X, "more.txt": "more\nand one more\n"})):
+    def test_given_a_branch_that_applies_and_reverts_the_bases_commit_when_shipped_then_the_base_keeps_it(self):
+        main = {"notes.txt": NOTES, "more.txt": "more\n"}
+        cases = {"the same patch": (X, ["A\tlater.py"]),
+                 "one more line": ({**X, "more.txt": "more\nand one more\n"}, ["M\tmore.txt", "A\tlater.py"])}
+        for name, (a, shown) in cases.items():
             with self.subTest(a=name):
-                self.revert_world(a)
+                # B takes back X's line only.
+                self.forked_world(main, a, {"notes.txt": NOTES}, X, LATER)
 
-                self.assertDiffersRefused()
+                self.ship_the_shown_change(sorted(shown, key=lambda line: line.split("\t")[1]))
 
-                self.assertXKept()
+                self.assertIn("X line\n", fixtures.origin_blob(self.sandbox, PLUGIN, "notes.txt"))
 
-    def test_given_an_open_pull_request_holding_another_change_when_shipped_then_it_is_not_merged(self):
-        self.revert_world(X)
-        self.plain_ship()
-        self.assertEqual((self.sandbox.prs()[-1]["state"], self.gh("pr merge")), ("OPEN", []))
-        self.assertEqual(self.entry()["imported_sha"], self.head())
+    def test_given_a_base_that_already_holds_the_net_change_when_shipped_then_no_change_is_left(self):
+        # X swaps the two settings. The fix applies X's change and turns the second back, so it only turns on the first.
+        swapped = flags(True, False)
+        self.forked_world({"flags.ini": flags(False, True)}, {"flags.ini": swapped}, {"flags.ini": flags(True, True)},
+                          {"flags.ini": swapped})
+        diff = fixtures.git(self.sandbox, self.repo, "diff", "-U0", f"origin/main...{self.head()}")
+        self.assertEqual(diff.count("\n+enabled"), 1, diff)
+        before = self.origin_refs()
 
-        self.assertDiffersRefused()
+        result = self.ship_item()
 
-        self.assertXKept()
+        shown = result.stdout + result.stderr
+        self.assertIn("[y/N]", result.stdout, shown)
+        self.assertIn(f"no change is left on top of origin/main; to drop it, run improve dismiss {self.number}", shown)
+        self.assertEqual(result.returncode, 1, shown)
+        self.assertEqual((self.origin_refs(), self.gh("pr create"), self.gh("pr merge")), (before, [], []))
+        self.assertEqual(fixtures.origin_blob(self.sandbox, PLUGIN, "flags.ini").rstrip("\n"), swapped.rstrip("\n"))
+
+
+class SameVersionTests(ShipItemTestCase):
+    def test_given_two_fixes_raising_to_one_version_when_the_second_is_shipped_then_it_is_raised_again(self):
+        self.world(fix=acceptance.manifests_and_guide("1.2.4"))
+        other = "auto-improve/other-fix"
+        fixtures.create_branch(self.sandbox, self.clone, other, {**fixtures.manifests(PLUGIN, "1.2.4"), **CODE_FIX},
+                               "Another fix")
+        self.assertSucceeded(self.improve())
+        self.assertSucceeded(self.ship_item())
+        self.assertShipped()
+        number = self.stored_item_of(other)["id"]
+
+        result = self.ship_item(number=number)
+
+        self.assertSucceeded(result)
+        self.assertEqual(self.stored_items()[number]["state"], "done", result.stdout + result.stderr)
+        self.assertEqual(fixtures.origin_blob(self.sandbox, PLUGIN, "app.py").rstrip("\n"), "VALUE = 1")
+        for path in fixtures.manifests(PLUGIN, "1.2.5"):
+            manifest = json.loads(fixtures.origin_blob(self.sandbox, PLUGIN, path))
+            self.assertEqual(manifest["version"], "1.2.5", path)
 
 
 class MovedBaseTests(ShipItemTestCase):

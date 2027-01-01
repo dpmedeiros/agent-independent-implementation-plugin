@@ -43,7 +43,6 @@ if __name__ == "__main__":
         sys.exit(EARLY_EXIT)
 
 from contextlib import contextmanager  # noqa: E402
-import difflib  # noqa: E402
 import functools  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
@@ -62,9 +61,8 @@ from loop import (  # noqa: E402
 )
 from loop.checks import (  # noqa: E402
     DIRECTORY_MODE, PLUGIN, REGULAR_FILE_MODES, ShipFailure, TooLarge, base_of, budget, changed_files, inspect_step,
-    inspect_git, is_loop_repo, merge_reason, problem_text, repo_kind, require_no_ci_changes,
+    is_loop_repo, merge_reason, problem_text, repo_kind, require_no_ci_changes,
     require_private_text_free, require_regular_manifests, run_inspection, run_step, skipped_checks_reason,
-    tree_entry_mode,
 )
 from loop.checks import branch_status  # noqa: E402,F401  (only the tests call it, as improve.branch_status)
 from loop.shiplog import Dismissed  # noqa: E402
@@ -200,17 +198,12 @@ def entry_tests(entry: dict) -> int | None:
 
 
 class Shown(NamedTuple):
-    """The user's OK to `improve ship <id>`: the item it showed, the commit, where that diff forked from the default
-    branch, and whether the question offered no merge (N4, N5). It is stored nowhere."""
+    """The user's OK to `improve ship <id>`: the item it showed, the commit, and whether the question offered no merge
+    (N4, N5). It is stored nowhere."""
 
     number: int
     sha: str
-    fork: str
     github_only: bool = False
-
-
-class ShownDiffers(Exception):
-    """What ship would push or merge isn't the change it showed. The text is the whole line."""
 
 
 class Verdict(NamedTuple):
@@ -559,6 +552,29 @@ def default_branch(base: str) -> str:
     return base.removeprefix("refs/remotes/")
 
 
+def squash_fix(checkout: Path, base: str, head: str) -> None:
+    """Replace the checked-out fix with one commit on its merge base with the base that has its head's tree, so the
+    rebase merges exactly the change `improve show` prints, and drops no merge's resolution and no later revert. The
+    commit keeps the head's author and holds every message, oldest first, so a later ship still reads a message that
+    skips checks. A fix that is one commit there already stays as it is."""
+    fork = inspect_step(checkout, "merge-base", base, head, failure="could not find the merge base")
+    parents = inspect_step(checkout, "rev-parse", f"{head}^@", failure="could not read the branch")
+    if parents.split() == [fork]:
+        return
+    messages = run_inspection(checkout, "log", "--reverse", "--topo-order", "--format=%B", f"{fork}..{head}",
+                              failure="could not read the commit messages")
+    message = checkout.parent / "message"
+    message.write_text(f"{messages}\n", encoding="utf-8")
+    author = inspect_step(checkout, "log", "-1", "--no-mailmap", "--format=%an%x00%ae%x00%aI", head,
+                          failure="could not read the branch").split("\0")
+    environment = dict(zip(("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_AUTHOR_DATE"), author))
+    # commit-tree signs only when it is told to. A replay onto a newer base signs by itself.
+    signed = ["-S"] if common.git_output(checkout, "config", "--type=bool", "commit.gpgsign") == "true" else []
+    squashed = run_step(checkout, "commit-tree", *signed, f"{head}^{{tree}}", "-p", fork, "-F", str(message),
+                        env=environment, failure="could not squash the fix")
+    run_step(checkout, "reset", "--quiet", "--soft", squashed, failure="could not squash the fix")
+
+
 def rebase_onto_base(checkout: Path, base: str, plugin: bool) -> None:
     """Rebase the checked-out branch onto the base. In a `plugin` repo, conflicts that touch only the manifests are
     resolved.
@@ -566,9 +582,9 @@ def rebase_onto_base(checkout: Path, base: str, plugin: bool) -> None:
     A manifest conflict means the default branch released a version meanwhile, so the branch takes its manifest at the
     next patch version. Any other failure aborts the rebase and raises ShipFailure with git's message.
     """
-    # Merges are dropped, whatever rebase.rebaseMerges says, so the pushed branch is the linear history that was scanned
-    # and tested (R1-58). No other branch moves, whatever rebase.updateRefs says: a fix built on the user's own branch
-    # would otherwise take that branch along (R1-65).
+    # squash_fix leaves one commit to replay. No merge is recreated, whatever rebase.rebaseMerges says, so the pushed
+    # branch is the linear history that is scanned and tested (R1-58). No other branch moves, whatever rebase.updateRefs
+    # says: a fix built on the user's own branch would otherwise take that branch along (R1-65).
     result = common.git(checkout, *REBASE_OPTIONS, "rebase", "--quiet", "--no-rebase-merges", base)
     try:
         for _ in range(MAX_REBASE_STOPS):
@@ -772,24 +788,20 @@ def run_test_command(wrapped: list[str], command: list[str], checkout: Path, env
     return int(counted[-1]) if counted else None
 
 
-def prepare_branch(repo: Path, branch: str, quarantined: str,
-                   shown: Shown | None = None) -> tuple[str, int | None]:
-    """Rebase the quarantined commit onto the default branch, settle its version, check the manifests and run the tests.
-    Return the prepared commit, read before the tests run, so a commit they make is never pushed, and the count of
-    tests that `run_tests` gives. Raise ShipFailure when
-    the default branch already holds the change (H5). Only a `plugin` repo, judged at the base, has its manifests
-    checked and its version raised (K8). With the user's OK, the rebased change must be the shown one, before ship
-    adds its own edit."""
+def prepare_branch(repo: Path, branch: str, quarantined: str) -> tuple[str, int | None]:
+    """Rebase the quarantined commit's net change, as one commit, onto the default branch, settle its version, check the
+    manifests and run the tests. Return the prepared commit, read before the tests run, so a commit they make is never
+    pushed, and the count of tests that `run_tests` gives. Raise ShipFailure when the default branch already holds the
+    change (H5). Only a `plugin` repo, judged at the base, has its manifests checked and its version raised (K8)."""
     run_step(repo, "fetch", "--quiet", "--no-recurse-submodules", "origin",
              failure="git fetch origin failed")
     base = base_of(repo)
     plugin = repo_kind(repo, base) == PLUGIN
     with ship_worktree(repo, quarantined) as run:
+        squash_fix(run.worktree, base, quarantined)
         rebase_onto_base(run.worktree, base, plugin)
         if not change_is_left(run.worktree, base, quarantined):
             raise ShipFailure(no_change_left(repo, branch, base))
-        if shown is not None:
-            require_shown(run.worktree, shown, "HEAD")
         if plugin:
             require_regular_manifests(run.worktree, "HEAD")
             raise_version_if_needed(run.worktree, base)
@@ -799,48 +811,6 @@ def prepare_branch(repo: Path, branch: str, quarantined: str,
         prepared = run_step(run.worktree, "rev-parse", "HEAD", failure="could not read the prepared commit")
         tests = run_tests(run)
     return prepared, tests
-
-
-def changed_lines(checkout: Path, old: str, new: str, apart: list[str]) -> list[bytes]:
-    """Return what the change from old to new does, outside the paths in `apart`: each file's paths and modes and its
-    removed and added lines, without line numbers, context, object ids or a rename's similarity."""
-    excluded = [f":(exclude,top,literal){path}" for path in apart]
-    result = inspect_git(checkout, *common.inspection_options(
-        "diff", "--text", "-M", "--unified=0", "--inter-hunk-context=0", old, new, "--", ":(top)", *excluded))
-    if result.returncode != 0:
-        raise ShipFailure(f"could not read the change: {problem_text(common.as_text(result))}")
-    unstable = (b"@@", b"similarity index ", b"dissimilarity index ")
-    return [b" ".join([b"index", *line.split(b" ")[2:]]) if line.startswith(b"index ") else line
-            for line in result.stdout.split(b"\n") if not line.startswith(unstable)]
-
-
-def manifest_change(checkout: Path, old: str, new: str, path: str) -> tuple:
-    """Return a manifest's change from old to new with the version value ship writes left out: its two modes, and its
-    removed and added lines."""
-    modes = tree_entry_mode(checkout, old, path), tree_entry_mode(checkout, new, path)
-    before, after = (manifest_with_version(committed_text(checkout, ref, path), "0").split("\n") if mode else []
-                     for ref, mode in zip((old, new), modes))
-    lines = difflib.unified_diff(before, after, n=0, lineterm="")
-    return (*modes, [line for line in list(lines)[2:] if not line.startswith("@@")])
-
-
-def require_shown(checkout: Path, shown: Shown, candidate: str) -> None:
-    """Raise ShownDiffers unless `candidate` changes the default branch as the shown commit did: the same files, modes
-    and renames, and the same removed and added lines per file. A manifest of a `plugin` repo that holds the next patch
-    version, which ship writes, is compared without its version value. A read that fails raises: it is never "the
-    same"."""
-    fork = inspect_step(checkout, "merge-base", base_of(checkout), candidate, failure="could not find the merge base")
-    versioned = []
-    if repo_kind(checkout, fork) == PLUGIN:
-        version = base_manifest_version(checkout, fork)
-        if version is not None and parse_version(version) is not None:
-            versioned = [path for path in MANIFESTS
-                         if manifest_version(checkout, candidate, path) == next_patch(version)]
-    seen, made = ((changed_lines(checkout, old, new, versioned),
-                   [manifest_change(checkout, old, new, path) for path in versioned])
-                  for old, new in ((shown.fork, shown.sha), (fork, candidate)))
-    if seen != made:
-        raise ShownDiffers(f"#{shown.number} would ship a change that differs from the one shown; nothing was shipped")
 
 
 def change_is_left(checkout: Path, base: str, imported: str) -> bool:
@@ -892,7 +862,7 @@ def prepare_commit(repo: Path, branch: str, quarantined: str,
     imported = run_step(repo, "rev-parse", "--verify", quarantined, failure="could not read the quarantine ref")
     if shown is not None and imported != shown.sha:
         raise ShipFailure(f"#{shown.number} changed since it was shown")
-    return (imported, *prepare_branch(repo, branch, imported, shown))
+    return (imported, *prepare_branch(repo, branch, imported))
 
 
 def require_pushable(repo: Path, branch: str, prepared: str, published: str = shiplog.NOTHING_PUBLISHED) -> None:
@@ -1008,12 +978,14 @@ def tests_line(tests: int | None) -> str:
 
 
 def open_pull_request(repo: Path, branch: str, pushed: str, tests: int | None) -> str:
-    """Open the branch's pull request with the subject and body of the fix's first commit, the oldest of the pushed
-    commits that the default branch lacks, which are the ones the privacy scan read. The body is cut at BODY_LIMIT, and
-    a blank line and the `Tests:` line for `tests` follow it. `--base=<name>` names the base in one argument, so a name
-    that starts with a dash is no option of gh's."""
+    """Open the branch's pull request with the subject and body of the fix's first commit, the oldest that the default
+    branch lacks of those `pushed` was prepared from, which are the ones the privacy scan read. The body is cut at
+    BODY_LIMIT, and a blank line and the `Tests:` line for `tests` follow it. `--base=<name>` names the base in one
+    argument, so a name that starts with a dash is no option of gh's."""
     base = base_of(repo)
-    messages = run_inspection(repo, "log", "--reverse", "--topo-order", "--format=%s%x00%b%x00", f"{base}..{pushed}",
+    # The pushed commit of a fix of several holds all their messages; the entry names the commit they are on.
+    source = published_entry(repo, branch).get("imported_sha") or pushed
+    messages = run_inspection(repo, "log", "--reverse", "--topo-order", "--format=%s%x00%b%x00", f"{base}..{source}",
                               failure="could not read the commit message")
     if not messages:
         raise ShipFailure(f"{pushed} is already on {default_branch(base)}; there is nothing to open")
@@ -1526,8 +1498,6 @@ def settle_open_pull_request(repo: Path, branch: str, marketplace: Path | None, 
     if reason:
         ending = "; the change needs a manual merge" if opened_now else later
         return Outcome(True, f"{awaiting_manual_merge_message(url, reason)}{ending}")
-    if shown is not None:
-        require_shown(repo, shown, sha)
     return merge_and_finish(repo, branch, marketplace, url, sha, opened_now, later)
 
 
@@ -1627,8 +1597,6 @@ def settle_pushed(repo: Path, branch: str, marketplace: Path | None, entry: dict
         return ship_ready(repo, branch, marketplace, shown)
 
     pushed = entry["pushed_sha"]
-    if shown is not None:
-        require_shown(repo, shown, pushed)
     require_pushable(repo, branch, pushed, shiplog.MAY_BE_ON_ORIGIN)
     reply = push_branch(repo, branch, pushed)
     record_published(repo, branch, pushed, entry.get("imported_sha"), push_only=True, tests=entry_tests(entry))
@@ -1673,8 +1641,6 @@ def ship_published_without_pr(repo: Path, branch: str, marketplace: Path | None,
         return ship_ready(repo, branch, marketplace, shown)
     if not pushed or on_origin != pushed:
         raise ShipFailure("published branch has no PR")
-    if shown is not None:
-        require_shown(repo, shown, pushed)
 
     shiplog.stop_if_dismissed(repo, branch, shiplog.PUSHED)
     record_published(repo, branch, pushed, entry.get("imported_sha"), tests=entry_tests(entry))
@@ -1711,9 +1677,6 @@ def attempt(ship_one, repo: Path, branch: str, marketplace: Path | None) -> bool
     try:
         with budget(fetch_missing=True):
             outcome = ship_one(repo, branch, marketplace)
-    except ShownDiffers as stopped:
-        print(stopped, flush=True)
-        return False
     except Dismissed as stopped:
         report(repo, branch, f"skipped: {stopped}{ShipTests.said()}")
         return True
@@ -1925,8 +1888,6 @@ def ship_item(state: Path, number: int) -> int:
     head = item["change"]["head"]
     try:
         with budget():
-            fork = inspect_step(repo.path, "merge-base", base_of(repo.path), head,
-                                failure="could not find the merge base")
             skips = skipped_checks_reason(repo.path, head)
     except (ShipFailure, TooLarge) as failure:
         print(loop_state.sanitize(f"#{number}: the change can't be read: {failure}"), file=sys.stderr)
@@ -1942,7 +1903,7 @@ def ship_item(state: Path, number: int) -> int:
     if not commands.confirmed(question):
         print(NOT_SHIPPED)
         return 1
-    shown = Shown(number, head, fork, github_only)
+    shown = Shown(number, head, github_only)
     return under_run_lock(state, functools.partial(ship_shown, state, item, shown))
 
 

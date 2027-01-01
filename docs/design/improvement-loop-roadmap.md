@@ -52,7 +52,8 @@ path <path>`. `common.CHECK_RULES` is 5.
 
 **Built in 0.17.1.** Release 5's Part B. `improve ship <id>` shows one fix and its diff, asks, and ships only that
 commit, also a fix the user merges, except this plugin's loop files; Release 8's R8-2 holds, so a `published.json` entry
-of another commit ships nothing and prints how to save the shown one. Before every merge `improve.pull_request_verdict`
+of another commit ships nothing and prints how to save the shown one. Ship pushes a fix as one commit holding its net
+change, so what it pushes is the change it showed. Before every merge `improve.pull_request_verdict`
 reads the pull request's head, checks and merge state, waits as O69 says, and merges with `--match-head-commit`. Plain
 `improve ship` now merges a pull request it left for its checks once they are green, judging the pushed commit. Part C
 (`repos set` and hold windows) is next.
