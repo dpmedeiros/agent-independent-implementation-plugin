@@ -425,3 +425,17 @@ def branch_sha(sandbox, checkout, branch):
 def worktree_paths(sandbox, checkout):
     lines = git(sandbox, checkout, "worktree", "list", "--porcelain").splitlines()
     return [Path(line.removeprefix("worktree ")).resolve() for line in lines if line.startswith("worktree ")]
+
+
+def merge_on_host(sandbox, name, url=None):
+    """What the user does on GitHub with the gh stub's pull request (the only one, or the one at `url`): squash it onto
+    its base and mark it merged. Return the merge commit. It calls no gh, so the log holds the loop's calls alone."""
+    (pr,) = [each for each in sandbox.prs() if url in (None, each["url"])]
+    bare = str(bare_path(sandbox, name))
+    at = lambda *arguments: git(sandbox, sandbox.root, "--git-dir", bare, *arguments)  # noqa: E731
+    base = pr.get("base") or "main"
+    tree = at("rev-parse", f"{pr['headRefOid']}^{{tree}}")
+    commit = at("commit-tree", tree, "-p", f"refs/heads/{base}", "-m", "Squash")
+    at("update-ref", f"refs/heads/{base}", commit)
+    sandbox.settle_pr(pr["url"], "MERGED", commit)
+    return commit

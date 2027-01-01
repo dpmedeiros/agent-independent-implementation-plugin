@@ -41,20 +41,20 @@ class Checkouts:
         return self.present[repo.key]
 
 
-def reach_problem(item: dict, checkouts: Checkouts, entries: dict) -> str | None:
-    """Return why an item with a change can't be deleted now, or None: its ref can't be deleted because its repo isn't
-    configured or can't be read (the ref would come back as a new item, 6.6), or a published.json entry names its
-    branch, which the loop still follows. An item without a change has none."""
-    change = item.get("change")
-    if not isinstance(change, dict):
+def reach_problem(item: dict, checkouts: Checkouts) -> str | None:
+    """Return why an item can't be deleted now, or None: it is unsettled, which `improve ship` still follows, or it has
+    a change whose ref can't be deleted because its repo isn't configured or can't be read (the ref would come back as
+    a new item, 6.6)."""
+    why = loop_state.unsettled(item)
+    if why:
+        return why
+    if not isinstance(item.get("change"), dict):
         return None
     repo = checkouts.repos.get(item.get("repo"))
     if repo is None:
         return "its repo isn't configured, so its branch can't be deleted"
     if checkouts.refs_of(repo) is None:
         return "its repo can't be read, so its branch can't be deleted"
-    if change["branch"] in reconcile.published_branches(repo, entries):
-        return "its branch is pushed to origin"
     return None
 
 
@@ -135,12 +135,9 @@ def is_old(item: dict, days: int) -> bool:
 
 def clean_items(state: Path) -> None:
     """Delete the old items and their refs in one hold of the state lock, and count the open findings the window
-    removed. With published.json unreadable nothing is deleted, as no one can tell which branches were published."""
+    removed."""
     with loop_state.transaction(state) as loaded:
-        entries = common.published_state(state) if reconcile.apply(loaded) else None
-        if entries is None:
-            common.log_line(state, "cleanup deleted no item and no ref: published.json does not parse")
-            return
+        reconcile.apply(loaded)
         days, usable = loop_config.findings_days(loaded.settings)
         if not usable:
             common.log_line(state, "findings_days in config.toml isn't a whole number from 7 to 365; the window is "
@@ -148,7 +145,7 @@ def clean_items(state: Path) -> None:
         document, checkouts = loaded.document, Checkouts(loaded.settings)
         gone = removed_open = 0
         for item in loop_state.all_items(document):
-            if not is_old(item, days) or reach_problem(item, checkouts, entries):
+            if not is_old(item, days) or reach_problem(item, checkouts):
                 continue
             if delete_item(document, item, checkouts):
                 gone, removed_open = gone + 1, removed_open + (item["state"] == "open")
@@ -274,25 +271,22 @@ class ClearPlan(NamedTuple):
     checkouts: Checkouts
 
 
-def clear_blocker(item: dict, checkouts: Checkouts, entries: dict) -> str | None:
-    """Return why an item can't be cleared now (K44), or None: its branch is being shipped, it has an open pull request,
-    or `reach_problem` says its ref can't be deleted or is followed."""
-    pull_request = item.get("pr")
+def clear_blocker(item: dict, checkouts: Checkouts) -> str | None:
+    """Return why an item can't be cleared now (K44), or None: its branch is being shipped, or what `reach_problem`
+    says."""
     if item.get("state") == "shipping":
         return "its branch is being shipped"
-    if isinstance(pull_request, dict) and pull_request.get("state") == "OPEN":
-        return "it has an open pull request"
-    return reach_problem(item, checkouts, entries)
+    return reach_problem(item, checkouts)
 
 
-def plan_clear(document: dict, settings: dict, entries: dict, number: int | None = None) -> ClearPlan:
+def plan_clear(document: dict, settings: dict, number: int | None = None) -> ClearPlan:
     """Sort the items, or only item `number`, into those `improve clear` may delete and those it keeps."""
     checkouts = Checkouts(settings)
     items, kept = [], {}
     for item in loop_state.all_items(document):
         if number is not None and item["id"] != number:
             continue
-        why = clear_blocker(item, checkouts, entries)
+        why = clear_blocker(item, checkouts)
         if why:
             kept[item["id"]] = why
         else:

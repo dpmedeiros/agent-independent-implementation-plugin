@@ -22,7 +22,8 @@ NONE_RAN = "; ship ran no tests"
 BODY_UNKNOWN = "Tests: ship ran the repo's tests in the improvement loop's sandbox, and has no count."
 BODY_NONE = "Tests: ship ran none."
 FORBIDDEN = ("no tests ran", "no check ran", "no checks")
-# A change outside the allowed kinds: its pull request stays open, so its published.json entry can be read.
+URL = "https://github.com/example/pull/1"
+OPENED = f"draft pull request opened: {URL}"
 CODE_FIX = {"app.py": "VALUE = 1\n"}
 LOOP_FIX = {"loop/x.py": "VALUE = 1\n"}
 LOOP_NAME = "independent-implementation"
@@ -92,20 +93,15 @@ class PartATestCase(acceptance.LoopCommandTestCase):
         # Said once, at the end.
         self.assertEqual(said.count("; ship ran ") + said.count(UNKNOWN), 1, said)
 
-    def entry(self):
-        return fixtures.read_published(self.sandbox)[f"{PLUGIN}/{BRANCH}"]
+    def pushed_name(self):
+        """The name ship gives the branch of item 1 on the origin."""
+        return f"auto-improve/1-{fixtures.quarantine_sha(self.sandbox, PLUGIN, BRANCH)[:12]}"
 
     def pull_request_body(self):
         create = acceptance.calls_named(self.sandbox.gh_calls(), "pr create")
         self.assertEqual(len(create), 1)
         arguments = create[0]["argv"]
         return arguments[arguments.index("--body") + 1]
-
-    def set_pull_request(self, **fields):
-        path = self.sandbox.gh_log.with_suffix(".prs.json")
-        prs = self.sandbox.prs()
-        prs[0].update(fields)
-        path.write_text(json.dumps(prs), encoding="utf-8")
 
     def improve_command(self, *arguments):
         return [sys.executable, str(PLUGIN_ROOT / acceptance.IMPROVE), *arguments]
@@ -114,44 +110,43 @@ class PartATestCase(acceptance.LoopCommandTestCase):
 class CountedTestsTests(PartATestCase):
     """N1, N2: the count ship keeps, prints and writes into the pull request's body."""
 
-    def assertCounted(self, main, suffix, body, kept):
-        """One ship of a fix left for a manual merge says the suffix, keeps the count and writes the body's line, and a
-        later ship that settles it says the same."""
+    def assertCounted(self, main, suffix, body):
+        """One ship that opens the pull request says the suffix and writes the body's line. A later ship, which ran no
+        tests for it, says the count isn't known."""
         self.world(main=main, fix=CODE_FIX)
         first = self.ship()
         self.assertSucceeded(first)
-        self.assertEnds(first, f"; the change needs a manual merge{suffix}", "awaiting manual merge: ")
-        self.assertEqual(self.entry().get("tests"), kept)
-        self.assertEqual(self.pull_request_body().strip(), body)
+        self.assertEnds(first, suffix, OPENED)
+        self.assertEqual(self.pull_request_body().rstrip("\n").split("\n")[-1], body)
         second = self.ship()
         self.assertSucceeded(second)
-        self.assertEnds(second, suffix, "awaiting manual merge: ")
+        self.assertEnds(second, UNKNOWN, f"pull request open: {URL}")
 
     def test_given_three_tests_one_skipped_when_shipped_then_both_patterns_are_summed(self):  # R5-A1
-        self.assertCounted(THREE_TESTS, "; ship ran 3 tests", body_ran(3), 3)
+        self.assertCounted(THREE_TESTS, "; ship ran 3 tests", body_ran(3))
 
     def test_given_one_test_when_shipped_then_it_is_said_in_the_singular(self):  # R5-A1
         # The `*_test.py` command finds nothing here, which counts as zero.
-        self.assertCounted(None, "; ship ran 1 test", body_ran(1), 1)
+        self.assertCounted(None, "; ship ran 1 test", body_ran(1))
 
     def test_given_only_the_second_pattern_finds_tests_when_shipped_then_the_first_counts_zero(self):  # R5-A1, A2
         main = {"tests/test_ok.py": None, "tests/b_test.py": test_module(("one", "pass"), ("two", "pass"))}
-        self.assertCounted(main, "; ship ran 2 tests", body_ran(2), 2)
+        self.assertCounted(main, "; ship ran 2 tests", body_ran(2))
 
     def test_given_no_tests_folder_when_shipped_then_no_tests_are_said(self):  # R5-A2
-        self.assertCounted(NO_TESTS, NONE_RAN, BODY_NONE, 0)
+        self.assertCounted(NO_TESTS, NONE_RAN, BODY_NONE)
 
     def test_given_only_rust_files_under_tests_when_shipped_then_no_tests_are_said(self):  # R5-A2
         main = {"tests/test_ok.py": None, "tests/parses.rs": "#[test]\nfn parses() {}\n"}
-        self.assertCounted(main, NONE_RAN, BODY_NONE, 0)
+        self.assertCounted(main, NONE_RAN, BODY_NONE)
 
     def test_given_tests_in_a_subfolder_without_a_package_file_when_shipped_then_no_tests_are_said(self):  # R5-A2
         main = {"tests/test_ok.py": None, "tests/deep/test_a.py": test_module(PASSES)}
-        self.assertCounted(main, NONE_RAN, BODY_NONE, 0)
+        self.assertCounted(main, NONE_RAN, BODY_NONE)
 
     def test_given_a_test_that_ends_python_when_shipped_then_the_count_is_not_known(self):  # R5-A2
         # The other command's one counted test doesn't make the sum known.
-        self.assertCounted(EXITS, UNKNOWN, BODY_UNKNOWN, None)
+        self.assertCounted(EXITS, UNKNOWN, BODY_UNKNOWN)
 
     def test_given_an_empty_tests_folder_on_each_python_when_shipped_then_no_tests_are_said(self):  # R5-A2
         pythons = [sys.executable, *filter(None, map(shutil.which, ("python3.11", "python3.12")))]
@@ -166,7 +161,7 @@ class CountedTestsTests(PartATestCase):
 
                 # Then
                 self.assertSucceeded(result)
-                self.assertEnds(result, NONE_RAN, "awaiting manual merge: ")
+                self.assertEnds(result, NONE_RAN, OPENED)
 
     def test_given_a_test_that_prints_its_own_count_when_shipped_then_the_last_line_counts(self):  # R5-A1
         cases = {
@@ -190,31 +185,27 @@ class PullRequestBodyTests(PartATestCase):
     def test_given_a_commit_body_when_shipped_then_a_blank_line_and_the_tests_line_follow_it(self):  # R5-A1
         self.world(main=THREE_TESTS, message="Improve the guidance\n\nWhy it changed.")
         self.assertSucceeded(self.ship())
-        self.assertEqual(self.pull_request_body().rstrip("\n"), f"Why it changed.\n\n{body_ran(3)}")
+        self.assertEqual([line for line in self.pull_request_body().split("\n") if line],
+                         ["```", "Improve the guidance", "Why it changed.", "```", body_ran(3)])
 
     def test_given_a_commit_body_over_the_limit_when_shipped_then_the_body_still_ends_with_the_line(self):  # R5-A1
         self.world(message="Improve the guidance\n\n" + "long words " * 4000)
         self.assertSucceeded(self.ship())
         body = self.pull_request_body()
-        self.assertTrue(body.startswith("long words "), body[:60])
+        self.assertTrue(body.startswith("```\nImprove the guidance\n\nlong words "), body[:60])
         self.assertTrue(body.rstrip("\n").endswith(f"\n\n{body_ran('1')}"), body[-200:])
 
 
 class EveryLineTests(PartATestCase):
     """N2: each kind of line ship prints for a fix."""
 
-    def test_given_an_allowed_fix_when_merged_then_the_merged_line_ends_with_the_count(self):  # R5-A1
-        self.world(main=THREE_TESTS)
-        result = self.ship()
-        self.assertSucceeded(result)
-        self.assertEnds(result, "; ship ran 3 tests", "merged ")
-
     def test_given_no_gh_login_when_pushed_then_the_line_ends_with_the_count_after_its_text(self):  # R5-A1
         self.world()
+        name = self.pushed_name()
         result = self.ship(STUB_GH_LOGIN="none")
         self.assertSucceeded(result)
-        self.assertEqual(self.said(result),
-                         f"{PREFIX}pushed to origin; no gh login, so open the pull request there; ship ran 1 test")
+        self.assertEqual(self.said(result), f"{PREFIX}pushed to origin as {name}; no gh login, so open the pull "
+                                            "request there; ship ran 1 test")
 
     def test_given_a_failed_push_of_the_push_path_when_shipped_again_then_the_entrys_count_is_said(self):  # R5-A1
         self.world(main=THREE_TESTS)
@@ -223,13 +214,12 @@ class EveryLineTests(PartATestCase):
         fixtures.reject_pushes_while(self.sandbox, PLUGIN, flag)
         first = self.ship(STUB_GH_LOGIN="none")
         self.assertEnds(first, "; ship ran 3 tests", "failed: git push failed: ")
-        self.assertEqual(self.entry().get("tests"), 3)
         flag.unlink()
 
         second = self.ship(STUB_GH_LOGIN="none")
 
         self.assertSucceeded(second)
-        self.assertEnds(second, "; ship ran 3 tests", "pushed to origin; ")
+        self.assertEnds(second, "; ship ran 3 tests", "pushed to origin as ")
 
     def test_given_a_push_that_fails_after_the_tests_then_the_failure_ends_with_the_count(self):  # R5-A1
         self.world(main=THREE_TESTS)
@@ -244,66 +234,32 @@ class EveryLineTests(PartATestCase):
         self.world(main=THREE_TESTS)
         result = self.ship(STUB_GH_FAIL_ON="pr create")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertEnds(result, "; ship ran 3 tests", "failed: gh pr create failed: ")
-        self.assertEqual(self.entry().get("tests"), 3)
+        self.assertEnds(result, "; ship ran 3 tests", "failed: pushed to origin as ")
 
-    def test_given_a_merge_that_fails_then_both_ships_end_with_the_count(self):  # R5-A1
+    def test_given_a_pin_that_fails_when_shipped_again_then_both_merged_lines_have_no_count(self):  # R5-A1
         self.world(main=THREE_TESTS)
-        first = self.ship(STUB_GH_FAIL_ON="pr merge")
-        self.assertEnds(first, "; branch kept; ship ran 3 tests", "failed: gh pr merge failed: ")
-
-        second = self.ship()
-
-        self.assertEnds(second, "; ship ran 3 tests", "awaiting manual merge: ")
-
-    def test_given_a_pin_that_fails_when_shipped_again_then_the_merged_line_has_the_entrys_count(self):  # R5-A1
-        self.world(main=THREE_TESTS)
+        self.assertSucceeded(self.ship())
+        fixtures.merge_on_host(self.sandbox, PLUGIN)
         flag = self.sandbox.root / "reject"
         flag.touch()
         fixtures.reject_pushes_while(self.sandbox, fixtures.MARKETPLACE_NAME, flag)
         first = self.ship()
-        self.assertEnds(first, "; ship ran 3 tests", "failed: merged; marketplace bump failed ")
+        self.assertEnds(first, UNKNOWN, "failed: merged; marketplace bump failed ")
         flag.unlink()
 
         second = self.ship()
 
         self.assertSucceeded(second)
-        self.assertEnds(second, "; ship ran 3 tests", "merged ")
+        self.assertEnds(second, UNKNOWN, "merged ")
 
-    def test_given_an_open_entry_with_a_later_local_commit_then_the_count_follows_that_note(self):  # R5-A1
+    def test_given_a_closed_pull_request_then_the_line_has_no_count(self):  # R5-A1
         self.world(main=THREE_TESTS, fix=CODE_FIX)
         self.assertSucceeded(self.ship())
-        fixtures.add_branch_commit(self.sandbox, acceptance.clone_of(self.sandbox), BRANCH, {"later.py": "X = 1\n"})
-        result = self.ship()
-        self.assertEnds(result, "; 1 local commit(s) not pushed; ship ran 3 tests", "awaiting manual merge: ")
-
-    def test_given_a_closed_pull_request_then_the_line_has_the_entrys_count(self):  # R5-A1
-        self.world(main=THREE_TESTS, fix=CODE_FIX)
-        self.assertSucceeded(self.ship())
-        self.set_pull_request(state="CLOSED")
+        self.sandbox.settle_pr(URL, "CLOSED")
         result = self.ship()
         self.assertSucceeded(result)
         self.assertEqual(self.said(result), f"{PREFIX}closed without merge; deleted its quarantine ref; the origin "
-                                            "branch is kept; ship ran 3 tests")
-
-    def test_given_an_entry_of_an_older_version_when_settled_then_the_count_is_not_known(self):  # R5-A2
-        for state in ("OPEN", "CLOSED"):
-            with self.subTest(pull_request=state):
-                self.world()
-                head = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-                self.sandbox.seed_pr(BRANCH, state, head_oid=head)
-                result = self.ship()
-                self.assertSucceeded(result)
-                self.assertEnds(result, UNKNOWN)
-
-    def test_given_a_pushed_entry_without_a_pull_request_then_this_ships_own_count_is_said(self):  # R5-A1
-        self.world(main=THREE_TESTS, fix=CODE_FIX)
-        fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-        result = self.ship()
-        self.assertSucceeded(result)
-        self.assertEnds(result, "; the change needs a manual merge; ship ran 3 tests", "awaiting manual merge: ")
-        self.assertEqual(self.pull_request_body().strip(), body_ran(3))
-        self.assertEqual(self.entry().get("tests"), 3)
+                                            f"branch is kept{UNKNOWN}")
 
     def test_given_a_dismissal_after_the_tests_then_the_line_ends_with_the_count(self):  # R5-A1
         self.world(main=THREE_TESTS)
@@ -311,7 +267,7 @@ class EveryLineTests(PartATestCase):
         hook = json.dumps({"on": "pr create", "argv": self.improve_command("dismiss", "1")})
         result = self.ship(STUB_GH_HOOK=hook)
         self.assertSucceeded(result)
-        self.assertEnds(result, "; ship ran 3 tests", "dismissed while it shipped; the pull request stays open: ")
+        self.assertEnds(result, "; ship ran 3 tests", OPENED)
 
     def test_given_a_dismissal_before_the_tests_then_no_tests_are_said(self):  # R5-A2
         self.world()
@@ -345,12 +301,6 @@ class StoppedBeforeTheTestsTests(PartATestCase):
         self.world(fix=CODE_FIX)
         fixtures.push_upstream_commit(self.sandbox, PLUGIN, CODE_FIX)
         self.assertStopped(self.ship(), "failed: no change is left on top of ")
-
-    def test_given_an_unexpected_pull_request_then_no_tests_are_said(self):  # R5-A2
-        self.world()
-        self.sandbox.seed_pr(BRANCH, "OPEN")
-        self.assertStopped(self.ship(), "failed: unexpected existing PR ")
-
 
 class FailedTestRunTests(PartATestCase):
     """N2: a `tests failed` or `tests timed out` line adds nothing."""
@@ -416,20 +366,23 @@ class LoopRepoTests(PartATestCase):
     def assertHeld(self, github_only, detail):
         listed = self.listed()
         self.assertEqual((listed["reason"], listed["protected"], listed["github_only"]),
-                         ("protected-path", True, github_only))
-        self.assertEqual(self.stored_item_of(BRANCH)["detail"], detail)
+                         ("ready-to-ship", True, github_only))
+        shown = self.improve("show", "1")
+        self.assertIn(detail, shown.stdout)
 
-    def test_given_the_loops_own_repo_when_a_loop_file_changes_then_only_github_merges_it(self):
+    def assertShippedAsProtected(self):
+        self.assertEnds(self.ship(), "; ship ran 1 test", OPENED)
+        self.assertIn("Changes a protected path.", self.pull_request_body())
+
+    def test_given_the_loops_own_repo_when_a_loop_file_changes_then_it_is_held_for_github(self):
         self.world(main=fixtures.manifests(LOOP_NAME, "1.2.3"), fix=LOOP_FIX)
         self.assertHeld(True, self.OWN)
-        result = self.ship()
-        self.assertEnds(result, f"; reason: {self.OWN}; the change needs a manual merge; ship ran 1 test")
+        self.assertShippedAsProtected()
 
     def test_given_another_repo_when_a_loop_file_changes_then_it_is_only_a_protected_path(self):
         self.world(fix=LOOP_FIX)
         self.assertHeld(False, self.ELSEWHERE)
-        result = self.ship()
-        self.assertEnds(result, f"; reason: {self.ELSEWHERE}; the change needs a manual merge; ship ran 1 test")
+        self.assertShippedAsProtected()
 
     def test_given_another_repo_when_a_guard_hook_changes_then_it_is_a_protected_path(self):
         self.world(fix={"hooks/shell_guard.py": "VALUE = 1\n"})
@@ -472,7 +425,7 @@ class LoopRepoTests(PartATestCase):
         path.write_text(json.dumps(document), encoding="utf-8")
 
         self.assertHeld(False, self.ELSEWHERE)
-        self.assertEqual(self.stored_item_of(BRANCH)["change"]["check"]["rules"], 5)
+        self.assertEqual(self.stored_item_of(BRANCH)["change"]["check"]["rules"], 6)
 
 
 if __name__ == "__main__":

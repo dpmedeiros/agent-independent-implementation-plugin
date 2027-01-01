@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import stat
@@ -59,15 +60,17 @@ class ProgramLookupTests(acceptance.ImproveTestCase):
     def outcome(self, sandbox, result):
         """What the user and the remotes see of a ship, with the sandbox's own location taken out."""
         def located(text):
-            return text.replace(str(sandbox.root), "<root>")
+            # Each sandbox commits at its own time, so the id in ship's branch name differs between them.
+            return re.sub(r"(auto-improve/\d+)-[0-9a-f]{12}", r"\1-<id>", text.replace(str(sandbox.root), "<root>"))
 
+        pushed = fixtures.git(sandbox, fixtures.bare_path(sandbox, acceptance.PLUGIN), "for-each-ref",
+                              "refs/heads/auto-improve/")
         return {
             "exit": result.returncode,
             "stdout": located(result.stdout),
             "stderr": located(result.stderr),
-            "branch pushed": fixtures.origin_ref(sandbox, acceptance.PLUGIN,
-                                                 f"refs/heads/{acceptance.BRANCH}") is not None,
-            "pull requests": [(pr["head"], pr["state"]) for pr in sandbox.prs()],
+            "branch pushed": bool(pushed),
+            "pull requests": [(located(pr["head"]), pr["state"]) for pr in sandbox.prs()],
         }
 
     def planted_runs(self, sandbox):

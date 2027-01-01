@@ -914,19 +914,5 @@ class LargeFixShipTests(ItemsTestCase):
         self.assertStopped(result, "the checks read more than 3 MiB from git")
         self.assertNotShipped(sha=self.sha)
 
-    def test_given_a_pushed_fix_without_a_pull_request_when_its_checks_stop_then_none_is_opened(self):
-        # Given what an earlier ship pushed before it was cut short.
-        fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-        self.improve()
-        self.git_that(LOUD_LOG)
-
-        # When
-        result = self.patched("ship")
-
-        # Then
-        self.assertStopped(result, PRINTED_TOO_MUCH)
-        self.assertEqual(self.sandbox.prs(), [])
-
-
 if __name__ == "__main__":
     unittest.main()

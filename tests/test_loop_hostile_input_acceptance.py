@@ -97,12 +97,12 @@ class HostileInputTestCase(RecoveryTestCase):
             self.prepare_change(make, branches[name])
         return branches
 
-    def assertAllProtected(self, branches, reason="protected-path", **expected):
-        """Every branch, by the name of its case, lists as a change that needs a manual merge."""
+    def assertAllProtected(self, branches, **expected):
+        """Every branch, by the name of its case, lists as ready to ship and as a protected change."""
         listed = self.listed_by_branch()
         for name, branch in branches.items():
             with self.subTest(change=name):
-                self.assertItem(listed[branch], state="waiting", reason=reason, protected=True, **expected)
+                self.assertItem(listed[branch], state="waiting", reason="ready-to-ship", protected=True, **expected)
 
 
 class LinkedManifestTests(HostileInputTestCase):
@@ -185,28 +185,19 @@ class LinkedManifestTests(HostileInputTestCase):
 
 
 class ManualMergeTestCase(HostileInputTestCase):
-    def assertLeftForManualMerge(self, *branches, reason="protected-path"):
-        """Every branch lists as protected for that reason, and ship opens its pull request without merging or pinning
-        it."""
+    def assertLeftForManualMerge(self, *branches, protected=True):
+        """Every branch lists as ready to ship, and ship opens its pull request without merging or pinning it."""
         main, pin = self.origin_main(), self.pinned_sha()
         listed = self.listed_by_branch()
         for branch in branches:
             with self.subTest(branch=branch):
-                self.assertItem(listed[branch], state="waiting", reason=reason, protected=True)
+                self.assertItem(listed[branch], state="waiting", reason="ready-to-ship")
+                if protected:
+                    self.assertIs(listed[branch]["protected"], True)
         self.improve("ship")
-        self.assertEqual({pull_request["head"]: pull_request["state"] for pull_request in self.sandbox.prs()},
-                         {branch: "OPEN" for branch in branches})
+        self.assertEqual([pull_request["state"] for pull_request in self.sandbox.prs()], ["OPEN"] * len(branches))
         self.assertEqual(self.origin_main(), main, "a protected change was merged")
         self.assertEqual(self.pinned_sha(), pin, "a protected change was pinned")
-
-    def assertMergesByItself(self):
-        listed = self.only_listed_item()
-        result = self.improve("ship")
-        self.assertItem(listed, reason="ready-to-ship", protected=False)
-        self.assertSucceeded(result)
-        (pull_request,) = self.sandbox.prs()
-        self.assertEqual(pull_request["state"], "MERGED")
-        self.assertEqual(self.pinned_sha(), pull_request["mergeCommit"])
 
     def set_git_option(self, name, value):
         """Set an option in the user's own git configuration, which is the sandbox's."""
@@ -329,7 +320,7 @@ class ProtectedChangeTests(ManualMergeTestCase):
         self.prepare_notes_that_name_extension_keys("")
 
         # When / Then
-        self.assertAllProtected({"notes": BRANCH}, reason="outside-allowlist")
+        self.assertItem(self.only_listed_item(), state="waiting", reason="ready-to-ship")
 
     def prepare_skill_edit_with_manifests(self, **fields):
         """A skill edit and a bump of manifests that already register hooks, which the change leaves alone."""
@@ -338,19 +329,12 @@ class ProtectedChangeTests(ManualMergeTestCase):
         self.prepared_branch(files={ROOT_MANIFEST: manifest("1.2.4", **fields),
                                     NESTED_MANIFEST: manifest("1.2.4", **fields, **hooks), **SKILL_CHANGE})
 
-    def test_given_a_version_bump_and_a_skill_edit_when_shipped_then_the_change_merges_by_itself(self):
-        # Given
-        self.prepare_skill_edit_with_manifests()
-
-        # When / Then
-        self.assertMergesByItself()
-
     def test_given_a_new_description_and_a_skill_edit_when_shipped_then_it_is_left_for_a_manual_merge(self):
         # Given
         self.prepare_skill_edit_with_manifests(description="A clearer example")
 
         # When / Then
-        self.assertLeftForManualMerge(BRANCH, reason="outside-allowlist")
+        self.assertLeftForManualMerge(BRANCH, protected=False)
 
 
 def add_files(files):
@@ -439,14 +423,6 @@ class StrictJsonTests(ManualMergeTestCase):
         """The files with the four characters JSON allows around a text."""
         return {path: f"\n \t\r\n{text} \t\r\n\n" for path, text in texts.items()}
 
-    def test_given_json_white_space_around_the_manifests_when_shipped_then_the_change_merges_by_itself(self):
-        # Given
-        self.prepared_branch(files=self.with_white_space_around(
-            {ROOT_MANIFEST: manifest("1.2.4"), NESTED_MANIFEST: manifest("1.2.4")}))
-
-        # When / Then
-        self.assertMergesByItself()
-
     def test_given_white_space_around_settings_when_shipped_then_only_the_allowed_kinds_hold_them_back(self):
         # Given settings that keep every deny rule, so R1-55's reader has nothing against them.
         self.add_to_main({self.SETTINGS: deny_file("Bash(rm:*)")})
@@ -455,7 +431,7 @@ class StrictJsonTests(ManualMergeTestCase):
             NESTED_MANIFEST: manifest("1.2.4")}))
 
         # When / Then
-        self.assertLeftForManualMerge(BRANCH, reason="outside-allowlist")
+        self.assertLeftForManualMerge(BRANCH, protected=False)
 
 
 class ManifestNameTests(ManualMergeTestCase):
@@ -610,7 +586,7 @@ class ProtectedNameTests(ManualMergeTestCase):
         self.prepare_change(add_files({"scripts/h.sh": "exit 1\n"}))
 
         # When / Then
-        self.assertLeftForManualMerge(BRANCH, reason="outside-allowlist")
+        self.assertLeftForManualMerge(BRANCH, protected=False)
 
     def test_given_a_link_a_submodule_and_capitals_when_shipped_then_none_merges(self):
         # Given
@@ -717,16 +693,6 @@ class LostTestTests(ManualMergeTestCase):
 class OrdinaryChangeTests(ManualMergeTestCase):
     """R1-49 and R1-50 leave these alone, so only the allowed kinds decide whether they merge (O8, O10)."""
 
-    def test_given_edits_of_files_near_protected_names_when_shipped_then_the_change_merges_by_itself(self):
-        # Given paths that only resemble protected ones.
-        names = ("docs/hooks.md", "skills/x/agents.md")
-        self.add_to_main({name: "Before.\n" for name in names})
-        self.prepared_branch(files={**fixtures.manifests(PLUGIN, "1.2.4"), **SKILL_CHANGE,
-                                    **{name: "After.\n" for name in names}})
-
-        # When / Then
-        self.assertMergesByItself()
-
     def test_given_moved_and_new_files_near_protected_names_when_shipped_then_they_are_left_for_a_manual_merge(self):
         # Given a skill file that moves, and paths that only resemble protected ones.
         self.add_to_main({"skills/x/old-steps.md": "Read the guide.\nThen write the test.\n"})
@@ -736,7 +702,7 @@ class OrdinaryChangeTests(ManualMergeTestCase):
                                          "docs/hooks.md": "How hooks work.\n", "skills/x/agents.md": "Roles.\n"})))
 
         # When / Then
-        self.assertLeftForManualMerge(BRANCH, reason="outside-allowlist")
+        self.assertLeftForManualMerge(BRANCH, protected=False)
 
     def test_given_a_new_package_file_when_shipped_then_it_is_left_for_a_manual_merge(self):
         # Given
@@ -745,7 +711,7 @@ class OrdinaryChangeTests(ManualMergeTestCase):
                                     **fixtures.manifests(PLUGIN, "1.2.4")})
 
         # When / Then
-        self.assertLeftForManualMerge(BRANCH, reason="outside-allowlist")
+        self.assertLeftForManualMerge(BRANCH, protected=False)
 
     def test_given_a_test_renamed_to_another_test_when_shipped_then_it_is_left_for_a_manual_merge(self):
         # Given
@@ -753,7 +719,7 @@ class OrdinaryChangeTests(ManualMergeTestCase):
         self.prepare_change(move("tests/test_guard.py", "tests/test_guard_rules.py"))
 
         # When / Then
-        self.assertLeftForManualMerge(BRANCH, reason="outside-allowlist")
+        self.assertLeftForManualMerge(BRANCH, protected=False)
 
 
 class GitOptionTests(ManualMergeTestCase):
@@ -823,23 +789,6 @@ class LetterCaseTwinTests(ManualMergeTestCase):
 
         # When / Then
         self.assertLeftForManualMerge(*branches.values())
-
-    def test_given_directory_twins_on_main_when_a_file_below_one_is_edited_then_the_change_merges_by_itself(self):
-        # Given
-        self.add_to_main({"docs/one.md": "One.\n", "Docs/two.md": "Two.\n"})
-        self.prepared_branch(files={"docs/one.md": "First.\n", **fixtures.manifests(PLUGIN, "1.2.4")})
-
-        # When / Then
-        self.assertMergesByItself()
-
-    def test_given_twins_already_on_main_when_another_file_changes_then_the_change_merges_by_itself(self):
-        # Given
-        self.add_to_main({"docs/notes.md": "One.\n", "docs/NOTES.md": "Two.\n"})
-        self.prepared_branch(files={**SKILL_CHANGE, **fixtures.manifests(PLUGIN, "1.2.4")})
-
-        # When / Then
-        self.assertMergesByItself()
-
 
 class RawCommitTests(ManualMergeTestCase):
     """R1-62: the privacy scan reads what is pushed, not only what git prints."""
@@ -934,7 +883,7 @@ class UserCheckoutTests(ManualMergeTestCase):
         self.assertEqual([line for line in listed.splitlines() if line.startswith("?")], [])
 
     def assertShips(self):
-        result = self.improve("ship")
+        result = self.ship_to_merge()
         self.assertSucceeded(result)
         self.assertEqual([pull_request["state"] for pull_request in self.sandbox.prs()], ["MERGED"], result.stdout)
 
@@ -1079,7 +1028,7 @@ class MergedRootCommitTests(ManualMergeTestCase):
         result = self.improve("ship")
 
         # Then
-        pushed = fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{BRANCH}")
+        pushed = fixtures.origin_ref(self.sandbox, PLUGIN, f"refs/heads/{self.sandbox.prs()[0]['head']}")
         self.assertIsNotNone(pushed, result.stdout + result.stderr)
         merges = fixtures.git(self.sandbox, fixtures.bare_path(self.sandbox, PLUGIN), "rev-list", "--merges",
                               f"main..{pushed}")
@@ -1157,7 +1106,7 @@ class ProtectedTestAreaTests(HostileInputTestCase):
         self.prepare_tests_that_run(self.READ_ONLY)
 
         # When / Then
-        self.assertMerged(self.improve("ship"))
+        self.assertMerged(self.ship_to_merge())
         self.assertNothingLeft()
 
     def test_given_a_read_only_worktree_and_a_refused_push_when_shipped_again_then_the_fix_merges(self):
@@ -1173,7 +1122,7 @@ class ProtectedTestAreaTests(HostileInputTestCase):
         refused.unlink()
 
         # When / Then
-        self.assertMerged(self.improve("ship"))
+        self.assertMerged(self.ship_to_merge())
         self.assertNothingLeft()
 
     def test_given_tests_that_leave_a_very_deep_tree_when_shipped_then_the_branch_is_still_freed(self):
@@ -1184,7 +1133,7 @@ class ProtectedTestAreaTests(HostileInputTestCase):
         self.prepare_tests_that_run(self.DEEP)
 
         # When / Then
-        self.assertMerged(self.improve("ship"))
+        self.assertMerged(self.ship_to_merge())
 
 
 class MovedSandboxPathTests(HostileInputTestCase):
@@ -1455,7 +1404,7 @@ class ShownItemTests(HostileInputTestCase):
         output = self.show()
 
         # Then
-        self.assertRegex(output, r"(?m)^check: protected-path")
+        self.assertRegex(output, r"(?m)^check: ready \(")
         self.assertNotIn("42 passed", output)
 
     def test_given_a_cause_that_imitates_the_shown_fields_when_shown_then_every_line_of_it_is_indented(self):

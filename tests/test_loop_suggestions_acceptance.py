@@ -35,7 +35,7 @@ NOTES = "field-notes"
 BASE_FILES = {"notes.md": "# Notes\n\nFirst line.\nSecond line.\n", "docs/guide.md": "Read the notes first.\n"}
 NOTES_FIX = {"notes.md": "# Notes\n\nFirst line.\nOne better line.\n"}
 SKILL = fixtures.SKILL_FRONTMATTER + "Prefer the longer form.\n"
-READY = ("waiting", "outside-allowlist")
+READY = ("waiting", "ready-to-ship")
 
 
 def suggestion(source=ONE, needed="yes", change="Drop the second step there."):
@@ -575,7 +575,7 @@ class ShipWarningTests(SuggestedItems, items_tests.ReviewTestCase):
         self.assertWarned(dismissed_line("1.1", "likely"))
 
         # When
-        result = self.improve("ship")
+        result = self.ship_to_merge()
 
         # Then
         self.assertExit(result, 0)

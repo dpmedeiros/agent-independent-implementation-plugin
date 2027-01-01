@@ -149,7 +149,7 @@ class ShippedDateTests(DatedAssertions, RepeatTestCase):
         before = this_second()
 
         # When
-        self.assertSucceeded(self.improve("ship"))
+        self.assertSucceeded(self.ship_to_merge())
 
         # Then
         self.assertState(1, "done", "shipped")

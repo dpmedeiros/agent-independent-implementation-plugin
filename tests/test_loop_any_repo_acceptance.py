@@ -337,13 +337,13 @@ class ReposCommandTests(AnyRepoTestCase):
         other_branch = self.prepare_other_branch()
         self.prepared_branch()
         self.prepared_branch(SECOND_BRANCH, SECOND_CHANGE)
-        published = fixtures.publish_branch(self.sandbox, self.repo, BRANCH)
-        fixtures.publish_branch(self.sandbox, self.other, other_branch)
+        pushed = fixtures.publish_branch(self.sandbox, self.repo, BRANCH, record=False)
+        fixtures.publish_branch(self.sandbox, self.other, other_branch, record=False)
         self.assertSucceeded(self.improve())
         self.seed()
         self.seed(state="dismissed")
-        self.stage(published)
-        fixtures.git(self.sandbox, self.repo, "branch", BRANCH, published)
+        self.stage(pushed)
+        fixtures.git(self.sandbox, self.repo, "branch", BRANCH, pushed)
         self.assertEqual((len(self.items_of(PLUGIN)), len(self.quarantined()), len(self.items_of(OTHER_PLUGIN))),
                          (4, 2, 1))
 
@@ -357,10 +357,6 @@ class ReposCommandTests(AnyRepoTestCase):
 
     def items_of(self, name):
         return {number: item for number, item in self.items().items() if item["repo"] == name}
-
-    def entries_of(self, name):
-        return {key: entry for key, entry in fixtures.read_published(self.sandbox).items()
-                if key.startswith(f"{name}/")}
 
     def is_configured(self):
         config = self.config()
@@ -376,12 +372,12 @@ class ReposCommandTests(AnyRepoTestCase):
                    for name in (PLUGIN, OTHER_PLUGIN)]
         files = {str(path.relative_to(self.repo)): path.read_bytes() for path in sorted(self.repo.rglob("*"))
                  if path.is_file() and ".git" not in path.relative_to(self.repo).parts}
-        other = (self.items_of(OTHER_PLUGIN), self.entries_of(OTHER_PLUGIN), self.loop_refs(OTHER_PLUGIN),
+        other = (self.items_of(OTHER_PLUGIN), self.loop_refs(OTHER_PLUGIN),
                  self.config().get("repo", {}).get(str(self.other)))
         return own_refs, origins, files, other
 
     def assertRemoved(self):
-        self.assertEqual((self.items_of(PLUGIN), self.entries_of(PLUGIN), self.is_configured()), ({}, {}, False))
+        self.assertEqual((self.items_of(PLUGIN), self.is_configured()), ({}, False))
         self.assertEqual(self.config()["repos"], [str(self.other)])
 
     def test_given_a_repo_with_loop_data_when_removed_then_only_that_data_and_its_entry_go(self):
@@ -413,20 +409,16 @@ class ReposCommandTests(AnyRepoTestCase):
         self.sandbox.write_config([link, other], self.marketplace)
         self.prepare_other_branch()
 
-        # And two fixes and an entry of the link's, and a ref in its checkout that carries the other repo's name.
+        # And two fixes of the link's, and a ref in its checkout that carries the other repo's name.
         for number, files in enumerate((SKILL_CHANGE, SECOND_CHANGE)):
             branch = loop_branch(link.name, number)
             sha = fixtures.create_branch(self.sandbox, linked, branch, files)
             fixtures.set_quarantine_ref(self.sandbox, link.name, branch, sha)
-        fixtures.write_published_entry(self.sandbox, link, branch, sha)
         others_ref = fixtures.quarantine_ref(OTHER_PLUGIN, loop_branch(OTHER_PLUGIN, 5))
         fixtures.git(self.sandbox, linked, "update-ref", others_ref, sha)
-        other_branch = loop_branch(OTHER_PLUGIN)
-        fixtures.write_published_entry(self.sandbox, other, other_branch,
-                                       fixtures.quarantine_sha(self.sandbox, OTHER_PLUGIN, other_branch))
         self.assertSucceeded(self.improve())
         self.assertEqual((len(self.items_of(link.name)), len(self.items_of(OTHER_PLUGIN))), (2, 1))
-        before = (self.items_of(OTHER_PLUGIN), self.entries_of(OTHER_PLUGIN), self.loop_refs(OTHER_PLUGIN))
+        before = (self.items_of(OTHER_PLUGIN), self.loop_refs(OTHER_PLUGIN))
 
         # When
         result = self.remove(path=link)
@@ -435,16 +427,15 @@ class ReposCommandTests(AnyRepoTestCase):
         self.assertExit(result, 0)
         self.assertIn(f"Remove {link.name} and delete the loop's 2 items and 2 branches for it? [y/N]",
                       joined(result.stdout))
-        self.assertEqual((self.items_of(link.name), self.entries_of(link.name)), ({}, {}))
+        self.assertEqual(self.items_of(link.name), {})
         self.assertEqual(self.loop_refs(link.name), {others_ref: sha})
         self.assertEqual(self.config()["repos"], [str(other)])
         self.assertTrue(link.is_symlink())
-        self.assertEqual((self.items_of(OTHER_PLUGIN), self.entries_of(OTHER_PLUGIN), self.loop_refs(OTHER_PLUGIN)),
-                         before)
+        self.assertEqual((self.items_of(OTHER_PLUGIN), self.loop_refs(OTHER_PLUGIN)), before)
 
     def configure_two_names(self, reverse=False):
-        """Configure a checkout and a link to it, and give each name an item with a branch, a dismissed item, a staging
-        ref and an entry. Return both paths in the order of the configuration."""
+        """Configure a checkout and a link to it, and give each name an item with a branch, a dismissed item and a staging
+        ref. Return both paths in the order of the configuration."""
         checkout = self.create_repo("new-name")
         link = checkout.with_name("old-name")
         link.symlink_to(checkout)
@@ -456,18 +447,17 @@ class ReposCommandTests(AnyRepoTestCase):
             fixtures.set_quarantine_ref(self.sandbox, path.name, branch, sha)
             fixtures.git(self.sandbox, checkout, "update-ref",
                          f"{fixtures.INCOMING}/crashed-run/{path.name}/20260101000000", sha)
-            fixtures.write_published_entry(self.sandbox, path, branch, sha)
             self.seed(path.name, state="dismissed")
         self.assertSucceeded(self.improve())
         for path in paths:
-            self.assertEqual([len(part) for part in self.data_of(path)[:3]], [2, 1, 2])
+            self.assertEqual([len(part) for part in self.data_of(path)[:2]], [2, 2])
         return paths
 
     def data_of(self, path):
-        """The items, entries and loop refs that carry the name of this path, and its place in the configuration."""
+        """The items and loop refs that carry the name of this path, and its place in the configuration."""
         config, named = self.config(), {ref: sha for ref, sha in self.loop_refs(path.name).items()
                                         if f"/{path.name}/" in ref}
-        return (self.items_of(path.name), self.entries_of(path.name), named, str(path) in config["repos"],
+        return (self.items_of(path.name), named, str(path) in config["repos"],
                 config.get("repo", {}).get(str(path)))
 
     def test_given_two_configured_names_of_one_checkout_when_one_is_removed_then_the_other_keeps_everything(self):
@@ -487,7 +477,7 @@ class ReposCommandTests(AnyRepoTestCase):
                     self.assertExit(result, 0)
                     self.assertIn(f"Remove {named.name} and delete the loop's 2 items and 1 branch for it? [y/N]",
                                   joined(result.stdout))
-                    self.assertEqual(self.data_of(named), ({}, {}, {}, False, None))
+                    self.assertEqual(self.data_of(named), ({}, {}, False, None))
                     self.assertEqual(self.data_of(other), before)
 
     def third_path(self, checkout):
@@ -527,7 +517,7 @@ class ReposCommandTests(AnyRepoTestCase):
 
                 # Then
                 self.assertExit(result, 0)
-                self.assertEqual(self.data_of(configured), ({}, {}, {}, False, None))
+                self.assertEqual(self.data_of(configured), ({}, {}, False, None))
                 self.assertEqual(self.data_of(other), before)
                 self.assertEqual(self.config()["repos"], [str(self.repo)])
 
@@ -599,7 +589,7 @@ class ReposCommandTests(AnyRepoTestCase):
 
     def what_is_left(self):
         """Whether anything is left of each step's data, in the order in which K5 deletes it."""
-        return [bool(self.loop_refs() or self.entries_of(PLUGIN)), bool(self.items_of(PLUGIN)), self.is_configured()]
+        return [bool(self.loop_refs()), bool(self.items_of(PLUGIN)), self.is_configured()]
 
     def remove_killed_before(self, step):
         """Remove the repo with a command that is killed before this step. Return the result and the steps it took."""
@@ -621,7 +611,7 @@ class ReposCommandTests(AnyRepoTestCase):
             left = self.what_is_left()
             self.assertEqual(left, sorted(left), f"left after {steps}")
             if result.returncode == 0:
-                self.assertLessEqual({"update-ref", "published.json", "state.json", "config.toml"}, set(steps))
+                self.assertLessEqual({"update-ref", "state.json", "config.toml"}, set(steps))
                 return
             self.assertExit(result, -signal.SIGKILL)
 
@@ -722,19 +712,6 @@ class ReposCommandTests(AnyRepoTestCase):
         self.assertEqual(result.stdout.splitlines()[-1], f"removed {PLUGIN}; deleted 4 items and 2 branches")
         self.assertRemoved()
         self.assertEqual(self.loop_refs(), {})
-
-    def test_given_entries_that_do_not_parse_when_removing_then_exit_is_1_and_the_path_stays(self):
-        # Given
-        self.give_the_loop_data()
-        fixtures.published_file(self.sandbox).write_text("{not json", encoding="utf-8")
-
-        # When
-        result = self.remove()
-
-        # Then
-        self.assertExit(result, 1)
-        self.assertTrue(self.is_configured())
-        self.assertEqual(fixtures.published_file(self.sandbox).read_text(encoding="utf-8"), "{not json")
 
     def test_given_a_ref_that_git_will_not_delete_when_removing_then_the_path_stays_until_it_can(self):
         # Given
@@ -1015,7 +992,7 @@ class NoMarketplaceTests(AnyRepoTestCase):
         pinned = self.origin_main_of(MARKETPLACE)
 
         # When
-        result = self.improve("ship")
+        result = self.ship_to_merge()
 
         # Then
         self.assertSucceeded(result)
@@ -1076,10 +1053,15 @@ class OrdinaryShipTests(AnyRepoTestCase):
         return fixtures.create_branch(self.sandbox, clone, self.branch, change)
 
     def assertPushedAsPrepared(self, result, fix):
-        """The origin has the fix's own commit: its base hasn't moved, and ship added nothing."""
+        """The origin has the fix's own tree: its base hasn't moved, and ship added nothing."""
         self.assertExit(result, 0)
-        self.assertEqual((result.stdout, result.stderr), (f"{APP} {self.branch}: {PUSHED}; ship ran no tests\n", ""))
-        self.assertEqual(self.on_origin(self.branch, APP), fix)
+        name = f"auto-improve/1-{fix[:12]}"
+        where = PUSHED.replace("pushed to origin;", f"pushed to origin as {name};")
+        self.assertEqual((result.stdout, result.stderr), (f"{APP} {self.branch}: {where}; ship ran no tests\n", ""))
+        pushed = self.on_origin(name, APP)
+        bare = fixtures.bare_path(self.sandbox, APP)
+        self.assertEqual(fixtures.git(self.sandbox, bare, "rev-parse", f"{pushed}^{{tree}}"),
+                         fixtures.git(self.sandbox, self.app, "rev-parse", f"{fix}^{{tree}}"))
         self.assertState(1, "done", "pushed")
 
     def test_given_a_repo_without_a_manifest_when_shipped_then_its_fix_goes_out_as_it_is(self):
@@ -1112,10 +1094,11 @@ class OrdinaryShipTests(AnyRepoTestCase):
         self.assertExit(result, 0)
         self.assertEqual(len(calls_named(self.sandbox.gh_calls(), "pr create")), 1, result.stdout)
         (pull_request,) = self.sandbox.prs()
-        self.assertEqual(pull_request["head"], self.branch)
+        name = f"auto-improve/1-{fix[:12]}"
+        self.assertEqual(pull_request["head"], name)
         self.assertNotIn("manifest check", result.stdout)
         tree = fixtures.git(self.sandbox, self.app, "rev-parse", f"{fix}^{{tree}}")
-        shipped = pull_request["mergeCommit"] or self.on_origin(self.branch, APP)
+        shipped = self.on_origin(name, APP)
         self.assertEqual(fixtures.git(self.sandbox, fixtures.bare_path(self.sandbox, APP), "rev-parse",
                                       f"{shipped}^{{tree}}"), tree)
 
@@ -1140,7 +1123,10 @@ class OrdinaryShipTests(AnyRepoTestCase):
         # When / Then
         self.assertPushed(self.improve("ship"))
         for path in fixtures.manifests(PLUGIN, "1.2.4"):
-            manifest = json.loads(fixtures.origin_file(self.sandbox, PLUGIN, path, BRANCH))
+            name = next(ref for ref in fixtures.git(self.sandbox, fixtures.bare_path(self.sandbox, PLUGIN),
+                                                    "for-each-ref", "--format=%(refname:short)", "refs/heads").split()
+                        if ref.startswith("auto-improve/1-"))
+            manifest = json.loads(fixtures.origin_file(self.sandbox, PLUGIN, path, name))
             self.assertEqual(manifest["version"], "1.2.4")
 
     def test_given_a_plugin_repo_whose_fix_removes_the_manifests_when_shipped_then_the_check_still_runs(self):
@@ -1821,7 +1807,7 @@ class FixRunTests(FixTestCase):
         self.assertPushed(self.improve("ship"))
 
     def test_given_a_change_that_needs_care_when_the_run_ends_then_its_checks_decide_its_state(self):
-        cases = {"protected": (AGENT_CHANGE, "waiting", "protected-path"),
+        cases = {"protected": (AGENT_CHANGE, "waiting", "ready-to-ship"),
                  "continuous integration": (CI_CHANGE, "blocked", "ci-config")}
         for label, (files, state, reason) in cases.items():
             with self.subTest(change=label):

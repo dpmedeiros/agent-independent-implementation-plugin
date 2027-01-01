@@ -119,8 +119,6 @@ class ReposRemoveTests(ReposTestCase):
         other = self.add_other_plugin()
         self.prepare_other_branch()
         self.sandbox.write_config([self.repo, other], self.marketplace, model="a-model")
-        for repo in (self.repo, other):
-            fixtures.write_published_entry(self.sandbox, repo, f"auto-improve/{repo.name}-pushed", "a" * 40)
         self.assertGreaterEqual(len(self.listed()), 2)
         kept_refs = self.quarantined(OTHER_PLUGIN)
         kept_items = {number: item for number, item in self.items().items() if item["repo"] == OTHER_PLUGIN}
@@ -132,7 +130,6 @@ class ReposRemoveTests(ReposTestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.items(), kept_items)
         self.assertEqual((self.quarantined(), self.quarantined(OTHER_PLUGIN)), ({}, kept_refs))
-        self.assertEqual([entry["repo"] for entry in fixtures.read_published(self.sandbox).values()], [str(other)])
         settings = self.settings()
         self.assertEqual((settings["repos"], list(settings["repo"])), ([str(other)], [str(other)]))
         self.assertEqual((settings["marketplace"], settings["model"]), (str(self.marketplace), "a-model"))
@@ -154,8 +151,6 @@ class ReposRemoveTests(ReposTestCase):
         others = {f"{fixtures.QUARANTINE}/{other.name}/fix", *staged[other.name]}
         for ref in others | staged[PLUGIN]:
             fixtures.git(self.sandbox, self.repo, "update-ref", ref, sha)
-        for repo in (self.repo, other):
-            fixtures.write_published_entry(self.sandbox, repo, "auto-improve/pushed", "a" * 40)
         self.seed()
         self.seed(other.name)
         before = self.refs_of(self.repo)
@@ -169,7 +164,6 @@ class ReposRemoveTests(ReposTestCase):
         own = {fixtures.quarantine_ref(PLUGIN, BRANCH), *staged[PLUGIN]}
         self.assertEqual(self.refs_of(self.repo), before - own)
         self.assertEqual(self.items(), kept_items)
-        self.assertEqual(list(fixtures.read_published(self.sandbox)), [f"{other.name}/auto-improve/pushed"])
         self.assertEqual(self.configured(), [other])
 
     def test_given_a_symbolic_ref_among_the_loops_when_removed_then_the_branch_it_names_stays(self):
@@ -296,12 +290,6 @@ class ReposRemoveTests(ReposTestCase):
     def test_given_a_branch_replaced_while_the_question_waits_when_answered_then_nothing_is_deleted(self):
         self.assertStopsWhenReplaced(self.replace_branch)
 
-    def test_given_a_published_file_that_does_not_parse_when_removed_then_the_repo_stays_until_it_does(self):
-        path = self.sandbox.state / "published.json"
-        path.write_text("{", encoding="utf-8")
-        self.assertStopsThenFinishes(path.unlink)
-        self.assertFalse(path.exists())
-
     def test_given_a_ref_git_does_not_delete_when_removed_then_the_repo_stays_until_it_does(self):
         lock = self.repo / ".git" / f"{fixtures.quarantine_ref(PLUGIN, BRANCH)}.lock"
         lock.parent.mkdir(parents=True, exist_ok=True)
@@ -385,6 +373,8 @@ class PrepareByKindTests(unittest.TestCase):
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True, timeout=30)
         repo.mkdir()
         git(repo, "init", "-q", "-b", "main")
+        git(repo, "config", "user.name", "Test")
+        git(repo, "config", "user.email", "test@example.com")
         fixtures.write_files(repo, files)
         commit_all(repo, "Base")
         git(repo, "remote", "add", "origin", str(origin))
@@ -399,12 +389,15 @@ class PrepareByKindTests(unittest.TestCase):
         """Prepare the checkout's HEAD as ship does, and return the commit, or the reason ship gives."""
         head = self.read(repo, "rev-parse", "HEAD")
         try:
-            prepared, tests = load("improve").prepare_branch(repo, self.BRANCH, head)
+            prepared, tests = load("improve").prepare_branch(repo, self.BRANCH, head, "Fix for an item")
         except load("checks").ShipFailure as refused:
             return f"refused: {refused}"
         # These repos have no tests/ folder, which N1 of Release 5 counts as zero.
         self.assertEqual(tests, 0)
         return prepared
+
+    def tree(self, repo, commit):
+        return self.read(repo, "rev-parse", f"{commit}^{{tree}}")
 
     def test_given_a_repo_without_a_manifest_when_prepared_then_the_fix_is_pushed_as_it_is(self):
         fixes = {"an edit": {"README.md": "Fixed.\n"}, "a new manifest without a version": {"plugin.json": "{}\n"},
@@ -415,7 +408,7 @@ class PrepareByKindTests(unittest.TestCase):
                     repo = self.make_repo(f"{kind}-{name.replace(' ', '-')}", {"README.md": "Base.\n", **base})
                     fixtures.write_files(repo, files)
                     commit_all(repo, "Fix")
-                    self.assertEqual(self.prepared(repo), self.read(repo, "rev-parse", "HEAD"))
+                    self.assertEqual(self.tree(repo, self.prepared(repo)), self.tree(repo, "HEAD"))
 
     def test_given_a_plugin_whose_fix_deletes_its_manifests_when_prepared_then_the_manifest_check_still_runs(self):
         repo = self.make_repo("plugin", {"README.md": "Base.\n", **fixtures.manifests("sample", "1.0.0")})
@@ -432,7 +425,11 @@ class PrepareByKindTests(unittest.TestCase):
 
         # When
         with mock.patch.object(improve, "takes_github_path", return_value=False), \
-                mock.patch.object(improve, "push_ready", return_value="pushed"):
+                mock.patch.object(improve.shiplog, "stop_if_dismissed"), \
+                mock.patch.object(improve.shiplog, "item_number", return_value=1), \
+                mock.patch.object(improve, "require_pushable"), \
+                mock.patch.object(improve, "push_fix", return_value=""), \
+                mock.patch.object(improve, "finish_pushed", return_value="pushed"):
             try:
                 outcome = improve.ship_ready(repo, self.BRANCH, None)
             except load("checks").ShipFailure as refused:
@@ -440,7 +437,7 @@ class PrepareByKindTests(unittest.TestCase):
 
         # Then
         self.assertEqual(outcome, "pushed")
-        self.assertEqual(self.prepared(repo), self.read(repo, "rev-parse", "HEAD"))
+        self.assertEqual(self.tree(repo, self.prepared(repo)), self.tree(repo, "HEAD"))
 
     def test_given_an_ordinary_repo_with_a_conflict_in_a_manifests_name_when_prepared_then_it_is_like_any_other(self):
         # Given a base that drops a file the fix changes, and so holds no manifest
@@ -499,10 +496,10 @@ class RefHelperTests(unittest.TestCase):
         load("refs").delete_staging(self.repo, "run-1")
         self.assertEqual(self.refs(), ["refs/heads/main", "refs/heads/topic"])
 
-    def test_given_a_symbolic_quarantine_ref_when_a_shipped_fix_is_cleaned_up_then_the_branch_it_names_stays(self):
+    def test_given_a_symbolic_quarantine_ref_when_a_shipped_fixs_ref_is_deleted_then_the_branch_it_names_stays(self):
         git(self.repo, "branch", "topic")
         git(self.repo, "symbolic-ref", f"{fixtures.QUARANTINE}/outer/fix", "refs/heads/topic")
-        self.assertIsNone(load("improve").clean_up(self.repo, "auto-improve/fix"))
+        self.assertIsNone(load("improve").delete_quarantine_ref(self.repo, "auto-improve/fix"))
         self.assertEqual(self.refs(), ["refs/heads/main", "refs/heads/topic"])
 
 

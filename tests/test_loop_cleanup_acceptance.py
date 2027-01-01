@@ -45,7 +45,6 @@ EXPIRED = ("{count} findings expired in the last {days} days: no review saw them
            "them")
 QUESTION = r"Clear {count} items?\? Nothing about (them|it) is kept\. \[y/N\]"
 CHANGED_MEANWHILE = "the items changed; nothing was cleared"
-PUBLISHED_UNREADABLE = "published.json can't be read; nothing was cleared"
 NOT_DELETED = "#{number} wasn't cleared: git refused to delete its branch"
 HELP_LINES = (
     r"improve dismiss <id>( \[<reason>\])? Take an item off the list and keep that decision: a repeat within the "
@@ -276,10 +275,9 @@ class CleanupTests(OldItemsTestCase):
                  item(4, repo=OTHER_PLUGIN, change=self.change(loop_branch(OTHER_PLUGIN, 4)), **dismissed),
                  self.item_with_ref(5, "done", OTHER_PLUGIN, changed=91),
                  item(6, repo=OTHER_PLUGIN, **dismissed)]
-        self.store(*items)
         for stored in items[:2]:
-            fixtures.write_published_entry(self.sandbox, self.repo, stored["change"]["branch"],
-                                           stored["change"]["head"])
+            stored["pr"] = open_pull_request()
+        self.store(*items)
         away = other.rename(other.with_name("moved-away"))
 
         # When
@@ -289,8 +287,9 @@ class CleanupTests(OldItemsTestCase):
         self.assertEqual(self.numbers(), {1, 2, 3, 4, 5})
         self.assertEqual(self.quarantined(), {self.ref_of(items[0]): items[0]["change"]["head"]})
 
-        # And when the entries are gone and the repo can be read
-        fixtures.published_file(self.sandbox).unlink()
+        # And when their pull requests are closed and the repo can be read
+        for number in (1, 2):
+            self.edit_item(number, pr={**open_pull_request(), "state": "CLOSED"})
         away.rename(other)
         self.assertEqual(self.quarantined(OTHER_PLUGIN), {self.ref_of(items[4]): items[4]["change"]["head"]})
         self.clean_up()
@@ -317,28 +316,6 @@ class CleanupTests(OldItemsTestCase):
 
         # And when git can delete it
         lock.unlink()
-        self.clean_up()
-
-        # Then
-        self.assertEqual((self.items(), self.quarantined()), ({}, {}))
-
-    def test_given_published_json_does_not_parse_when_cleaned_up_then_nothing_goes_until_it_is_repaired(self):
-        # Given
-        self.store(self.item_with_ref(1, "done", changed=91), item(2, seen=40), item(3, "dismissed", seen=40))
-        before, refs = self.items(), self.quarantined()
-        published = fixtures.published_file(self.sandbox)
-        published.write_text("{not json", encoding="utf-8")
-
-        # When
-        self.clean_up(code=2)
-
-        # Then
-        self.assertEqual((self.items(), self.quarantined()), (before, refs))
-        self.assertIn("published.json", self.worker_log())
-        self.assertFalse(self.stored_state().get("expired"))
-
-        # And when
-        published.unlink()
         self.clean_up()
 
         # Then
@@ -466,7 +443,7 @@ class CleanupTests(OldItemsTestCase):
         self.edit_item(1, last_seen=day(29))
         self.assertItem(self.item(1), state="waiting", reason="pull-request-open")
 
-        # When ship is killed right after the write that makes the item open, before anything is deleted.
+        # When ship is killed right after the write that makes the item open.
         steps = []
         for step in range(1, MOST_STEPS):
             _, steps = self.killed_before(step, self.improve, "ship")
@@ -476,10 +453,9 @@ class CleanupTests(OldItemsTestCase):
         # Then that write renewed it.
         self.assertItem(self.item(1), state="open")
         self.assertEqual(last_seen_on(self.item(1)), day(0), f"killed after {steps}")
-        self.assertIsNotNone(self.item(1)["change"])
-        self.assertIn(f"{PLUGIN}/{BRANCH}", fixtures.read_published(self.sandbox))
+        self.assertIsNone(self.item(1)["change"])
 
-        # And when a later ship reads the same closed pull request, the next day
+        # And when a later ship runs, the next day
         self.edit_item(1, last_seen=day(1))
         self.assertSucceeded(self.improve("ship"))
 
@@ -1079,16 +1055,14 @@ class ClearTests(OldItemsTestCase):
         self.assertNotAsked(result)
 
     def test_given_items_the_loop_still_follows_when_cleared_then_each_is_refused_with_its_reason(self):
-        # Given #5 with a pull request, #6 that ships, #7 with only an entry and #8 with only an open pull request.
+        # Given #5 with a pull request, #6 that ships and #8 with only an open pull request.
         items = [self.item_with_ref(5, reason="pull-request-open", pr=open_pull_request()),
-                 self.item_with_ref(6, "shipping"), self.item_with_ref(7, "done"),
+                 self.item_with_ref(6, "shipping"),
                  self.item_with_ref(8, pr=open_pull_request())]
         self.store(*items)
-        for stored in (items[0], items[2]):
-            fixtures.publish_branch(self.sandbox, self.repo, stored["change"]["branch"])
         self.settle()
         before, called = self.loop_data(), self.sandbox.gh_calls()
-        for number in (5, 6, 7, 8):
+        for number in (5, 6, 8):
             with self.subTest(number=number):
                 # When
                 result = self.clear(number)
@@ -1207,33 +1181,6 @@ class ClearTests(OldItemsTestCase):
                 if not has_failed:
                     break
             self.assertFalse(has_failed, "clear never got to its end")
-
-    def test_given_published_json_does_not_parse_when_clearing_then_nothing_is_cleared(self):
-        # Given
-        self.store(item(1), self.item_with_ref(2))
-        self.settle()
-        before, refs = self.stored_state(), self.quarantined()
-        published = fixtures.published_file(self.sandbox)
-        published.write_text("{not json", encoding="utf-8")
-        for argument in ("1", "2", "--all"):
-            with self.subTest(argument=argument):
-                # When
-                result = self.clear(argument)
-
-                # Then
-                self.assertExit(result, 1)
-                self.assertIn(PUBLISHED_UNREADABLE, joined(result.stdout + result.stderr))
-                self.assertEqual((self.stored_state(), self.quarantined()), (before, refs))
-
-        # And when it stops parsing only once the question is asked
-        published.unlink()
-        waiting = self.start_and_wait("--all")
-        published.write_text("{not json", encoding="utf-8")
-        result = waiting.answer("y\n")
-
-        # Then
-        self.assertExit(result, 1)
-        self.assertEqual((self.stored_state(), self.quarantined()), (before, refs))
 
     def test_given_an_item_that_changed_while_it_asked_when_y_is_typed_then_nothing_is_cleared(self):
         changes = {"its text": lambda: self.edit_item(1, summary="Something else."),

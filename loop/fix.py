@@ -58,7 +58,6 @@ def fix_command(state: Path, number: int) -> int:
         return EXIT_USAGE
     commands.require_configured(state)
     loaded = reconcile.refresh(state)
-    commands.warn_if_published_unreadable(loaded)
     item = loop_state.item_numbered(loaded.document, number)
     if item is None:
         runner.say(commands.NO_ITEM.format(number=number), sys.stderr)
@@ -106,9 +105,7 @@ def run_under_lock(state: Path, lock, number: int, seen: dict) -> int:
         runner.say(runner.MISSING_GIT, sys.stderr)
         return EXIT_USAGE
     runner.delete_stale_staging(state)
-    if not runner.load_state(state):
-        runner.say(f"improve: {state / 'published.json'} does not parse; fix or move it away", sys.stderr)
-        return EXIT_USAGE
+    runner.load_state(state)
     reconcile.sweep(state)
     config = runner.current_config(state)
     repo = repo_of_unchanged_item(state, config, number, seen)

@@ -34,8 +34,6 @@ BLOCKING_STATUSES = ("privacy", "ci-config", "too-large")
 PUBLISHED_REASONS = ("shipped", "pushed", "applied")
 # The first version of the merge rules whose stored results name kinds and places, in short text (K21).
 FIRST_SHORT_RULES = 4
-# The check statuses, and item reasons, that hold a change back from merging by itself.
-MERGE_CODES = ("protected-path", "outside-allowlist")
 FINISHED_DAYS = 7
 FAILED_RUN_SECONDS = 24 * 3600
 MAX_REPLY_CHARACTERS = 2000
@@ -64,12 +62,9 @@ ITEM_TYPES = {
 REASON_TEXTS = {
     "ready-to-ship": "ready to ship",
     "pull-request-open": "pull request open",
-    "protected-path": "changes a protected path",
-    "outside-allowlist": "changes files you merge yourself",
     "instruction-text": "changes a plugin's or skill's instructions",
     "gate-changes-requested": "the separate review asked for changes",
     "revised": "revised; needs your OK",
-    "commit-changed": "changed since your OK",
     "rebase-conflict": "conflicts with the default branch",
     "checks-failed": "checks failed",
     "no-tests-ran": "no check passed on GitHub, and ship ran no tests that count for this fix",
@@ -291,33 +286,44 @@ def owner_of(document: dict, repo_key: str, branch: str, sha: str | None = None)
     return min(held, key=lambda item: (item.get("state") == "dismissed", -item["id"]), default=None)
 
 
-def apply_check(item: dict, check: dict, published: bool) -> None:
+def unsettled(item: dict) -> str | None:
+    """Return why an item is unsettled, or None: its pull request is open, or it merged and the marketplace pin failed.
+    `improve ship` settles such an item; nothing else moves or deletes it."""
+    pull_request, delivery = item.get("pr"), item.get("delivery")
+    if isinstance(pull_request, dict) and pull_request.get("state") == "OPEN":
+        return "it has an open pull request"
+    if isinstance(delivery, dict) and delivery.get("pinned") is False:
+        return "the marketplace isn't updated for its merge yet"
+    return None
+
+
+def ready_names(document: dict, repo_key: str) -> set[str]:
+    """Return the branch names of the repo's items whose fix may be ready: `waiting` or `blocked`, and not unsettled."""
+    return {item["change"].get("branch") for item in all_items(document)
+            if item.get("repo") == repo_key and isinstance(item.get("change"), dict)
+            and item.get("state") in ("waiting", "blocked") and not unsettled(item)}
+
+
+def apply_check(item: dict, check: dict) -> None:
     """Store a check result on its item and let it decide the item's reason, as the design's R1-4 says.
 
-    A check always sets what `protected` and `github_only` report. It replaces `ready-to-ship` with
-    `protected-path` or `outside-allowlist` and keeps `pull-request-open` and `commit-changed`. It blocks an item
-    whose branch has no published.json entry, because a published branch has already left the machine.
+    A check always sets what `protected` and `github_only` report. It blocks an item, or makes a `waiting` or `blocked`
+    one `ready to ship`. An unsettled item is never moved: its fix has left the machine.
     """
     before = snapshot(item)
     item["change"]["check"] = dict(check)
-    if item["state"] in CHECKED_STATES:
-        place(item, check, published)
+    if item["state"] in CHECKED_STATES and not unsettled(item):
+        place(item, check)
     finish(item, before)
 
 
-def place(item: dict, check: dict, published: bool) -> None:
-    status, detail = check["status"], check["detail"]
+def place(item: dict, check: dict) -> None:
+    status = check["status"]
     if status in BLOCKING_STATUSES:
-        if not published:
-            set_state(item, "blocked", status, detail)
-            item["approval"] = None
-    elif item["state"] == "blocked":
-        held_back = status in MERGE_CODES
-        set_state(item, "waiting", status if held_back else "ready-to-ship", detail if held_back else None)
-    elif status in MERGE_CODES and item["reason"] in ("ready-to-ship", *MERGE_CODES):
-        set_state(item, item["state"], status, detail)
-    elif status == "ready" and item["reason"] in MERGE_CODES:
-        set_state(item, item["state"], "ready-to-ship")
+        set_state(item, "blocked", status, check["detail"])
+        item["approval"] = None
+    elif item["state"] in ("waiting", "blocked"):
+        set_state(item, "waiting", "ready-to-ship")
 
 
 def current_check(item: dict) -> dict | None:
@@ -355,22 +361,21 @@ def pr_number(url: object) -> int | None:
 
 
 def record_outcome(item: dict, state: str | None = None, reason: str | None = None, pr_state: str | None = None,
-                   url: str | None = None, delivery: dict | None = None, head: str | None = None) -> None:
+                   url: str | None = None, delivery: dict | None = None) -> None:
     """Record how a ship step ended on the item that holds the branch.
 
     A dismissed item stays dismissed whatever ship records; only what happened to its pull request and its merge is
-    noted. `head` replaces the change's head when a merged branch moved on.
+    noted. An item that becomes `open` again loses its change.
     """
     before = snapshot(item)
     if pr_state or url:
         item["pr"] = pull_request_record(item.get("pr"), pr_state, url)
     if delivery is not None:
         item["delivery"] = {**(item.get("delivery") or {}), **delivery}
-    if head is not None and isinstance(item.get("change"), dict):
-        move_head(item["change"], head)
     if state is not None and item["state"] != "dismissed":
         if state == "open" and item["state"] != "open":
             item["last_seen"] = today_text()  # The problem is unfixed again, so the findings window starts over (K18).
+            item["change"] = None
         set_state(item, state, reason)
         item["approval"] = None
     finish(item, before)
@@ -463,7 +468,6 @@ class Loaded:
         self.original = original
         self.unreadable: list[str] = []
         self.dismissed_refs: list = []
-        self.published_unreadable = False
         self.status: dict | None = None
         self.defer_status = False
         self.defer_save = False
@@ -723,8 +727,8 @@ def status_item(item: dict) -> dict:
 
 
 def protected_flag(check: dict | None) -> bool | None:
-    status = check.get("status") if check else None
-    return status in MERGE_CODES if status in ("ready", *MERGE_CODES) else None
+    """A `ready` check's detail is why the change is to a protected path (checks.protected_reason)."""
+    return bool(check.get("detail")) if check and check.get("status") == "ready" else None
 
 
 def github_only_flag(check: dict | None) -> bool | None:

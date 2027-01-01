@@ -28,38 +28,13 @@ class DueCheck(NamedTuple):
 # Reconciliation
 
 
-def apply(loaded: loop_state.Loaded) -> bool:
-    """Reconcile every configured repo with the document in `loaded`, in place. Nothing is saved here.
-
-    Return False when published.json doesn't parse: nothing was reconciled, and a first load saves nothing.
-    """
-    entries = common.published_state(loaded.state)
-    if entries is None:
-        common.log_line(loaded.state, "published.json does not parse; items are left as they are until it does")
-        loaded.defer_save = loaded.fresh
-        loaded.published_unreadable = True
-        return False
+def apply(loaded: loop_state.Loaded) -> None:
+    """Reconcile every configured repo with the document in `loaded`, in place. Nothing is saved here."""
     for repo in loop_config.repos(loaded.settings):
-        reconcile_repo(loaded, repo, entries)
-    return True
+        reconcile_repo(loaded, repo)
 
 
-def repo_entries(repo: Repo, entries: dict) -> list[dict]:
-    prefix = common.published_prefix(repo.path)
-    return [entry for key, entry in entries.items() if key.startswith(prefix) and isinstance(entry.get("branch"), str)]
-
-
-def published_branches(repo: Repo, entries: dict) -> set[str]:
-    return {entry["branch"] for entry in repo_entries(repo, entries)}
-
-
-def pull_request_branches(repo: Repo, entries: dict) -> set[str]:
-    """Return the published branches whose entry is of the GitHub path. An entry of the push path (`push_only`) never
-    gets a pull request, so no item of it is `pull-request-open` (H4)."""
-    return {entry["branch"] for entry in repo_entries(repo, entries) if not entry.get("push_only")}
-
-
-def reconcile_repo(loaded: loop_state.Loaded, repo: Repo, entries: dict) -> None:
+def reconcile_repo(loaded: loop_state.Loaded, repo: Repo) -> None:
     """Reconcile one repo. A repo that can't be read in full, or any error while reading or reconciling it, leaves its
     items exactly as they were loaded, lists it as unreadable and logs why, so one bad repo or ref never stops the
     others (R1-35)."""
@@ -67,7 +42,7 @@ def reconcile_repo(loaded: loop_state.Loaded, repo: Repo, entries: dict) -> None
     try:
         reads = refs.read_repo(repo)
         if reads is not None:
-            reconcile_reads(loaded, repo, reads, entries)
+            reconcile_reads(loaded, repo, reads)
             return
         common.log_line(loaded.state, f"can't read {repo.key} ({repo.path}); its items stay as last seen")
     except Exception:  # noqa: BLE001 - whatever went wrong, the other repos go on.
@@ -92,72 +67,53 @@ def restore_items(document: dict, key: str, kept: tuple[dict, int]) -> None:
     document["next_id"] = next_id
 
 
-def reconcile_reads(loaded: loop_state.Loaded, repo: Repo, reads: dict[str, QuarantinedRef], entries: dict) -> None:
-    published, with_pull_request = published_branches(repo, entries), pull_request_branches(repo, entries)
+def reconcile_reads(loaded: loop_state.Loaded, repo: Repo, reads: dict[str, QuarantinedRef]) -> None:
     document = loaded.document
     for item in [item for item in loop_state.all_items(document) if item.get("repo") == repo.key]:
-        if isinstance(item.get("change"), dict):
-            reconcile_item(item, repo, reads, published, with_pull_request)
-    add_new_items(loaded, repo, reads, with_pull_request)
+        if isinstance(item.get("change"), dict) and not loop_state.unsettled(item):
+            reconcile_item(item, reads)
+    add_new_items(loaded, repo, reads)
     loaded.dismissed_refs += dismissed_refs(document, repo, reads)
 
 
-def reconcile_item(item: dict, repo: Repo, reads: dict[str, QuarantinedRef], published: set[str],
-                   with_pull_request: set[str]) -> None:
+def reconcile_item(item: dict, reads: dict[str, QuarantinedRef]) -> None:
     before = loop_state.snapshot(item)
-    branch = item["change"].get("branch")
-    ref = reads.get(branch)
+    ref = reads.get(item["change"].get("branch"))
     if item["state"] in loop_state.CHECKED_STATES:
-        reconcile_unfinished(item, ref, branch in published, branch in with_pull_request)
-    elif item["state"] == "open" and ref is None and branch not in published:
+        reconcile_unfinished(item, ref)
+    elif item["state"] == "open" and ref is None:
         item["change"] = None
     loop_state.finish(item, before)
 
 
-def reconcile_unfinished(item: dict, ref: QuarantinedRef | None, is_published: bool, has_pull_request: bool) -> None:
+def reconcile_unfinished(item: dict, ref: QuarantinedRef | None) -> None:
     """Apply the design's 6.6 rules to an item in `waiting`, `approved` or `blocked`."""
     if ref is None or not ref.ahead:
-        if not is_published:
-            loop_state.set_state(item, "done", "gone")
-            item["approval"] = None
-        return
-    if ref.sha != item["change"].get("head"):
+        loop_state.set_state(item, "done", "gone")
+        item["approval"] = None
+    elif ref.sha != item["change"].get("head"):
         loop_state.move_head(item["change"], ref.sha)
         item["change"]["head_date"] = None
-        loop_state.set_state(item, "waiting", "commit-changed")
+        loop_state.set_state(item, "waiting", "ready-to-ship")
         item["approval"] = None
-    elif item["state"] == "waiting" and item["reason"] == "ready-to-ship" and has_pull_request:
-        loop_state.set_state(item, "waiting", "pull-request-open")
-    elif item["state"] == "waiting" and item["reason"] == "pull-request-open" and not has_pull_request:
-        settle_without_entry(item)
 
 
-def settle_without_entry(item: dict) -> None:
-    """A failed push removed the entry a load had seen: the reason is the one the item's check gives."""
-    loop_state.set_state(item, "waiting", "ready-to-ship")
-    check = loop_state.current_check(item)
-    if check is not None:
-        loop_state.place(item, check, False)
-
-
-def add_new_items(loaded: loop_state.Loaded, repo: Repo, reads: dict[str, QuarantinedRef],
-                  with_pull_request: set[str]) -> None:
+def add_new_items(loaded: loop_state.Loaded, repo: Repo, reads: dict[str, QuarantinedRef]) -> None:
     document = loaded.document
     for branch in sorted(reads):
         ref = reads[branch]
         if ref.ahead and loop_state.owner_of(document, repo.key, branch, ref.sha) is None:
-            add_item_for_ref(loaded, repo, branch, ref, branch in with_pull_request)
+            add_item_for_ref(loaded, repo, branch, ref)
 
 
-def add_item_for_ref(loaded: loop_state.Loaded, repo: Repo, branch: str, ref: QuarantinedRef,
-                     has_pull_request: bool) -> None:
+def add_item_for_ref(loaded: loop_state.Loaded, repo: Repo, branch: str, ref: QuarantinedRef) -> None:
     """Add a `waiting` item for a quarantine ref no item holds. A first load that migrates 0.2.81's state summarizes
     it by its head commit's subject; a later load says it was prepared outside the item list."""
     summary = FOUND_OUTSIDE
     if loaded.fresh:
         summary = (refs.commit_subject(repo.path, ref.sha) or branch)[:500]
-    reason = "pull-request-open" if has_pull_request else "ready-to-ship"
-    item = loop_state.new_item(loaded.document, state="waiting", reason=reason, repo=repo.key, summary=summary)
+    item = loop_state.new_item(loaded.document, state="waiting", reason="ready-to-ship", repo=repo.key,
+                               summary=summary)
     item["change"] = loop_state.new_change(branch, ref.sha, refs.commit_date(repo.path, ref.sha))
 
 
@@ -203,12 +159,10 @@ def run_checks(state_dir, due: list[DueCheck]) -> list[tuple[DueCheck, dict]]:
 
 def store_checks(loaded: loop_state.Loaded, results: list[tuple[DueCheck, dict]]) -> None:
     """Store each result on its item, unless the item changed head, branch or state since the check began."""
-    entries = common.published_state(loaded.state)
     for change, check in results:
         item = loop_state.item_numbered(loaded.document, change.number)
         if item is not None and still_due(item, change):
-            published = entries is None or change.branch in published_branches(change.repo, entries)
-            loop_state.apply_check(item, check, published)
+            loop_state.apply_check(item, check)
 
 
 def still_due(item: dict, change: DueCheck) -> bool:
@@ -231,7 +185,6 @@ def refresh(state_dir) -> loop_state.Loaded:
     results = run_checks(state_dir, due)
     with loop_state.transaction(state_dir) as second:
         second.unreadable, second.dismissed_refs = first.unreadable, first.dismissed_refs
-        second.published_unreadable = first.published_unreadable
         store_checks(second, results)
     return second
 

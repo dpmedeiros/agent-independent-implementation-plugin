@@ -2113,12 +2113,10 @@ class GitObjectTests(unittest.TestCase):
 
 
 class QuarantineReadyBranchesTests(unittest.TestCase):
-    """A50/A57: common.ready_branches(repo: Path, state: Path) -> list[str], from quarantine refs in the user repo."""
+    """A50/A57: common.ready_branches(repo: Path, names: set[str]) -> list[str], from quarantine refs in the user repo."""
 
     def setUp(self):
         self.root = make_temp_dir(self)
-        self.state = self.root / "xdg" / "improvement-loop"
-        self.state.mkdir(parents=True)
         isolated_environment(self, self.root, XDG_STATE_HOME=str(self.root / "xdg"))
         self.repo = self.root / "sample-repo"
         self.repo.mkdir()
@@ -2132,26 +2130,17 @@ class QuarantineReadyBranchesTests(unittest.TestCase):
     def quarantine(self, repo_name, suffix, target):
         git(self.repo, "update-ref", f"refs/improvement-loop/quarantine/{repo_name}/{suffix}", target)
 
-    def publish(self, suffix, **extra):
-        path = self.state / "published.json"
-        entries = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-        branch = f"auto-improve/{suffix}"
-        entries[f"sample-repo/{branch}"] = {"repo": str(self.repo), "branch": branch, "pushed_sha": "0" * 40, **extra}
-        path.write_text(json.dumps(entries), encoding="utf-8")
-
-    def test_given_quarantine_refs_and_published_entries_when_listed_then_only_unpublished_ahead_refs_are_ready(self):
+    def test_given_quarantine_refs_and_a_set_of_names_when_listed_then_only_the_named_ahead_refs_are_ready(self):
         # Given
         self.quarantine("sample-repo", "ready-one", "HEAD")
         self.quarantine("sample-repo", "not-ahead", "HEAD~1")
-        self.quarantine("sample-repo", "published", "HEAD")
-        self.quarantine("sample-repo", "pending", "HEAD")
+        self.quarantine("sample-repo", "unnamed", "HEAD")
         self.quarantine("other-repo", "elsewhere", "HEAD")
         git(self.repo, "update-ref", "refs/heads/auto-improve/local-only", "HEAD")
-        self.publish("published")
-        self.publish("pending", pending=True)
+        names = {f"auto-improve/{name}" for name in ("ready-one", "not-ahead", "elsewhere", "local-only")}
 
         # When
-        result = load("common").ready_branches(self.repo, self.state)
+        result = load("common").ready_branches(self.repo, names)
 
         # Then
         self.assertEqual(result, ["auto-improve/ready-one"])
@@ -2164,30 +2153,10 @@ class QuarantineReadyBranchesTests(unittest.TestCase):
             self.quarantine("sample-repo", name, "HEAD")
 
         # When
-        result = load("common").ready_branches(self.repo, self.state)
+        result = load("common").ready_branches(self.repo, {f"auto-improve/{name}" for name in names})
 
         # Then
         self.assertEqual(set(result), {f"auto-improve/{name}" for name in names})
-
-
-class AwaitingManualMergeMessageTests(unittest.TestCase):
-    """A58: improve.awaiting_manual_merge_message(url: str, reason: str | None) -> str."""
-
-    URL = "https://github.com/owner/name/pull/12"
-
-    def setUp(self):
-        isolated_environment(self, make_temp_dir(self))
-
-    def test_given_a_reason_or_none_when_the_message_is_built_then_it_names_the_url_and_reason(self):
-        cases = (("hooks changed: hooks/x.py", "; reason: hooks changed: hooks/x.py"),
-                 (None, "; reason: merge failed earlier"))
-        for reason, suffix in cases:
-            with self.subTest(reason=reason):
-                # When
-                result = load("improve").awaiting_manual_merge_message(self.URL, reason)
-
-                # Then
-                self.assertEqual(result, f"awaiting manual merge: {self.URL}{suffix}")
 
 
 class ReportTests(unittest.TestCase):
@@ -3687,8 +3656,11 @@ class CiConfigBlockUseTests(unittest.TestCase):
         untouched = mock.Mock(side_effect=AssertionError("must not run for a blocked branch"))
 
         # When
-        with mock.patch.object(improve, "pull_requests", untouched), \
-                mock.patch.object(improve, "import_and_prepare", untouched), \
+        with mock.patch.object(improve.shiplog, "stop_if_dismissed"), \
+                mock.patch.object(improve.shiplog, "item_number", return_value=1), \
+                mock.patch.object(improve, "pull_requests", untouched), \
+                mock.patch.object(improve, "prepare_branch", untouched), \
+                mock.patch.object(improve, "push_branch", untouched), \
                 mock.patch.object(improve, "open_pull_request", untouched):
             with self.assertRaises(improve.ShipFailure) as raised:
                 improve.ship_ready(self.repo, branch, self.root / "marketplace")

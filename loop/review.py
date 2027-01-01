@@ -534,7 +534,7 @@ def attach(target: dict, branch: str, found: Inspected, tests: dict | None) -> N
     target["change"] = loop_state.new_change(branch, found.sha, found.date, tests)
     loop_state.set_state(target, "waiting", "ready-to-ship")
     if found.check is not None:
-        loop_state.apply_check(target, found.check, False)
+        loop_state.apply_check(target, found.check)
     loop_state.finish(target, before)
 
 
@@ -566,11 +566,9 @@ def apply_note(state_dir: Path, note: dict, session: SessionInfo, bases: dict[st
     repos = loop_config.repos(loop_config.with_defaults(settings or {}))
     diagnoses = [diagnosis_of(state_dir, finding, repos, session.id, bases) for finding in findings]
     with loop_state.transaction(state_dir) as loaded:
-        published_readable = reconcile.apply(loaded)
+        reconcile.apply(loaded)
         if not findings:
             return []
-        if not published_readable:
-            raise loop_state.StateFileError(f"{state_dir / 'published.json'} does not parse; fix or move it away")
         return apply_findings(loaded, findings, diagnoses, loop_config.repos(loaded.settings), session)
 
 
@@ -606,25 +604,22 @@ def inspect_candidates(candidates: dict, repos: list[Repo]) -> dict[tuple[str, s
     return inspected
 
 
-def held_by_dismissed(document: dict, repo: Repo, branch: str) -> bool:
-    """Tell whether a dismissed item holds the branch name. Such a name isn't imported again, by the rule that a
-    published one follows (R1-53): the fix is recorded without the branch."""
-    return any(item["state"] == "dismissed" for item in loop_state.holders_of(document, repo.key, branch))
+def name_is_held(document: dict, repo: Repo, branch: str) -> bool:
+    """Tell whether a dismissed or unsettled item holds the branch name. Such a name isn't imported again (R1-53): ship
+    finds an unsettled item by its name, and the fix is recorded without the branch."""
+    return any(item["state"] == "dismissed" or loop_state.unsettled(item)
+               for item in loop_state.holders_of(document, repo.key, branch))
 
 
-def accepted_branches(repos: list[Repo], candidates: dict, entries: dict) -> set[tuple[str, str]]:
-    """Keep the candidates that have no quarantine ref yet, in a repo whose refs could be listed, and whose name has no
-    published.json entry: a name that was pushed is used once (R1-48)."""
+def accepted_branches(repos: list[Repo], candidates: dict) -> set[tuple[str, str]]:
+    """Keep the candidates that have no quarantine ref yet, in a repo whose refs could be listed."""
     present = {}
-    published = {}
     named = {key for key, _ in candidates}
     for repo in (each for each in repos if each.key in named):
         listing = refs.listing(repo.path, common.quarantine_prefix(repo.path))
         present[repo.key] = None if listing is None else set(listing)
-        published[repo.key] = reconcile.published_branches(repo, entries)
     return {(key, branch) for (key, branch) in candidates
-            if present.get(key) is not None and branch.removeprefix(common.LOOP_BRANCH_PREFIX) not in present[key]
-            and branch not in published[key]}
+            if present.get(key) is not None and branch.removeprefix(common.LOOP_BRANCH_PREFIX) not in present[key]}
 
 
 def run_transactions(state: Path, commands: dict[str, tuple[Repo, list[str]]]) -> set[str]:
@@ -680,7 +675,7 @@ def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict
 
     A `changed` note keeps the branch it names under 6.5's rule 5, as for a review that once did: the item is still
     `open` with no change, the branch was staged by this run, is named for the repo, has commits ahead of the default
-    branch, has no quarantine ref and no published name, and no dismissed item holds its name. The ref and the item
+    branch, has no quarantine ref, and no dismissed or unsettled item holds its name. The ref and the item
     change in one hold of the state lock, and with them the note's suggestions, which join the item's (K34). A note that
     prepares nothing leaves them all. Raises when it can't: the worker records the run as `failed`.
     """
@@ -691,20 +686,17 @@ def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict
     inspected = inspect_candidates(candidates, repos)
     listed = checked_suggestions(state_dir, note["suggestions"], repos) if changed else suggestions.Listed([], [])
     with loop_state.transaction(state_dir) as loaded:
-        published_readable = reconcile.apply(loaded)
+        reconcile.apply(loaded)
         item = loop_state.item_numbered(loaded.document, number)
         if item is None:
             return NOT_KEPT_CHANGED
         if not changed:
             return record_fix(item, fix_note_result(note))
-        if not published_readable:
-            raise loop_state.StateFileError(f"{state_dir / 'published.json'} does not parse; fix or move it away")
         if item.get("state") != "open" or item.get("change") or item.get("repo") != repo.key:
             return record_fix(item, NOT_KEPT_CHANGED)
         branch = note["branch"]
-        accepted = accepted_branches(loop_config.repos(loaded.settings), candidates,
-                                     common.published_state(state_dir) or {})
-        if (repo.key, branch) not in accepted or held_by_dismissed(loaded.document, repo, branch):
+        accepted = accepted_branches(loop_config.repos(loaded.settings), candidates)
+        if (repo.key, branch) not in accepted or name_is_held(loaded.document, repo, branch):
             named = branch if BRANCH_SHAPE.fullmatch(branch or "") else "(not a plain branch name)"
             common.log_line(state_dir, f"the branch of the fix for #{number} was refused: {named}")
             return record_fix(item, NOT_KEPT_REFUSED)

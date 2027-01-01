@@ -853,6 +853,8 @@ class ShipFlagsTests(ImproveTestCase):
         environment, log = install_git_call_logger(sandbox)
 
         # When
+        self.assertSucceeded(self.improve("ship", **environment))
+        fixtures.merge_on_host(sandbox, PLUGIN)
         result = self.improve("ship", **environment)
 
         # Then the fix shipped and was pinned.
@@ -860,7 +862,7 @@ class ShipFlagsTests(ImproveTestCase):
         self.assertEqual([pull_request["state"] for pull_request in sandbox.prs()], ["MERGED"])
         self.assertEqual(self.marketplace_document()["plugins"][0]["source"]["sha"],
                          fixtures.origin_ref(sandbox, PLUGIN, "refs/heads/main"))
-        self.assertEqual(len(calls_named(sandbox.gh_calls(), "pr merge")), 1)
+        self.assertEqual(calls_named(sandbox.gh_calls(), "pr merge"), [])
 
         # And neither the submodule's remote nor the bundle was used.
         self.assertEqual((fixtures.local_refs(sandbox, host), sandbox.snapshot(host)), before)
