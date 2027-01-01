@@ -86,7 +86,8 @@ Commands:
   improve clear <id>            Delete an item and all record of it: if the problem comes
                                 back, it is new. <id>.<n> clears one suggestion.
   improve clear --all           Delete every item the loop has, after showing what goes.
-  improve repos                 List the repos the loop may change, with the kind of each.
+  improve repos                 List the repos the loop may change, with the kind of each,
+                                and where they differ from your marketplace.
   improve repos add <path>      Let the loop change the repo at <path>. Asks first.
   improve repos remove <path>   Stop the loop from changing the repo at <path>, and delete
                                 the loop's items and branches for it. Asks first. The repo
@@ -167,9 +168,10 @@ For each ready fix, in this order:
 Before that, ship reads each pull request it has open. Run `improve ship` again
 after you merge or close one: after a merge it points your marketplace at it, if
 you configured one, and deletes the branch on origin; after a close the item is
-open again. With a marketplace configured, ship first checks, when there is a
-pull request to read, that its checkout is on main with nothing uncommitted or
-unpushed.
+open again. At the end it updates the plugin installed in Claude Code from that
+marketplace, and says to restart sessions. With a marketplace configured, ship
+first checks, when there is a pull request to read, that its checkout is on main
+with nothing uncommitted or unpushed.
 
 Exit codes:
   0  No line says failed and every default branch could be told.

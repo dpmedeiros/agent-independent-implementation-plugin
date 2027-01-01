@@ -1644,13 +1644,14 @@ class BumpMarketplaceTests(unittest.TestCase):
             self.plugin_entry("alpha-mirror", "https://github.com/owner/sample-plugin/", self.OLD_SHA),
         ])
         document["plugins"][0]["source"]["sha"] = self.NEW_SHA
+        document["plugins"][3]["source"]["sha"] = self.NEW_SHA  # The `repo` form names the repo too.
         document["plugins"][4]["source"]["sha"] = self.NEW_SHA
 
         # When
         new_text, names = self.bump(text, "git@github.com:owner/sample-plugin.git")
 
         # Then
-        self.assertCountEqual(names, ["alpha", "alpha-mirror"])
+        self.assertCountEqual(names, ["alpha", "repo-source", "alpha-mirror"])
         expected_text = json.dumps(document, indent=2, ensure_ascii=False) + "\n"
         self.assertEqual(new_text, expected_text)
 

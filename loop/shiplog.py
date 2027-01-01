@@ -58,6 +58,16 @@ def record(repo: Path, branch: str, **outcome) -> None:
         print(loop_state.sanitize(f"could not record the outcome of {branch} on its item: {error}"), file=sys.stderr)
 
 
+def upgraded(plugin: str, version: str, improvements: int) -> None:
+    """Record the upgrade of an installed plugin, in place of an earlier one of the same plugin."""
+    try:
+        with items() as loaded:
+            loaded.document.setdefault("upgrades", {})[plugin] = {
+                "version": version, "improvements": improvements, "at": loop_state.now_text()}
+    except Exception as error:  # noqa: BLE001 - the plugin is updated already.
+        print(loop_state.sanitize(f"could not record the upgrade of {plugin}: {error}"), file=sys.stderr)
+
+
 def item_number(repo: Path, branch: str) -> int | None:
     """Return the id of the item that holds the branch, or None when none does or the state can't be read: the id is
     only advice for the user, so it never stops a ship."""
@@ -76,7 +86,7 @@ def pull_request_opened(repo: Path, branch: str, url: str) -> None:
 def merged(repo: Path, branch: str, merge_commit: str, url: str | None) -> None:
     """The merge happened; the marketplace pin is still to come."""
     record(repo, branch, state="merged", reason="marketplace-not-updated", pr_state="MERGED", url=url,
-           delivery={"merge_commit": merge_commit, "pinned": False, "upgraded": None})
+           delivery={"merge_commit": merge_commit, "pinned": False})
 
 
 def pinned(repo: Path, branch: str) -> None:

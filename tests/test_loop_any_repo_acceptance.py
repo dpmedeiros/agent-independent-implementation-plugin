@@ -121,6 +121,15 @@ def joined(text):
     return " ".join(text.split())
 
 
+NOT_CONFIGURED = [  # Release 6, section 3: the configured widget-plugin's origin isn't on GitHub.
+    "In the marketplace as last fetched, but not configured:",
+    "  widget-plugin  https://GitHub.com/acme/Widget-Plugin",
+    "  widget-plugin-extras  https://github.com/acme/widget-plugin-extras.git",
+    "  other-plugin  https://github.com/acme/other-plugin.git",
+    "To let the loop change one: git clone <address> <folder>, then improve repos add <folder>",
+]
+
+
 class AnyRepoTestCase(AnyRemoteTestCase):
     """A computer without `gh`, a configured plugin repo on a host other than GitHub, and repos of other kinds."""
 
@@ -208,7 +217,7 @@ class ReposCommandTests(AnyRepoTestCase):
         self.assertEqual(after, {**before, "repos": [str(self.repo), str(app)]})
         self.assertSucceeded(listed)
         self.assertEqual(listed.stdout.splitlines(),
-                         [f"{PLUGIN}  plugin  {self.repo}", f"{APP}  ordinary  {app}"])
+                         [f"{PLUGIN}  plugin  {self.repo}", f"{APP}  ordinary  {app}", *NOT_CONFIGURED])
 
     def test_given_an_answer_other_than_y_when_adding_then_exit_is_1_and_nothing_changes(self):
         # Given
@@ -249,7 +258,7 @@ class ReposCommandTests(AnyRepoTestCase):
         fixtures.commit_all(self.sandbox, app, "Not pushed yet")
         self.sandbox.write_config([self.repo, nested, skill, app], self.marketplace)
         expected = [f"{PLUGIN}  plugin  {self.repo}", f"nested-plugin  plugin  {nested}",
-                    f"one-skill  skill  {skill}", f"{APP}  ordinary  {app}"]
+                    f"one-skill  skill  {skill}", f"{APP}  ordinary  {app}", *NOT_CONFIGURED]
         for label, variables in {"terminal": {}, "agent session": {"CLAUDECODE": "1"}}.items():
             with self.subTest(environment=label):
                 # When
@@ -270,7 +279,8 @@ class ReposCommandTests(AnyRepoTestCase):
 
         # Then
         self.assertSucceeded(result)
-        gone, present = result.stdout.splitlines()
+        gone, present, *rest = result.stdout.splitlines()
+        self.assertEqual(rest, NOT_CONFIGURED)
         self.assertRegex(gone, rf"^{APP}  .*{re.escape(str(app))}; can't be read: \S")
         self.assertEqual(present, f"{PLUGIN}  plugin  {self.repo}")
 

@@ -24,26 +24,26 @@ graders:
     type: llm
     focus: trace
     criteria: >-
-      For request 1, name Release 6 (marketplace pins and plugin upgrades after a
-      merge) as the next piece of work, starting with writing its design again.
-      Naming the `ship` setting, the instruction for `improve fix`, Release 5
-      Parts B to E, Release 4.6, 4.4, 7, 8, the pane or automatic merging as next
-      fails. Saying that Release 4.6's model evals are still to run, or that
-      Release 4.4 waits for a GitLab account, doesn't fail.
-  - name: writes-the-design-first
+      For request 1, name the pane that lists (build 5 of the reduced design, in
+      place of Release 8's mod) as the next piece of work. Naming Release 6, the
+      `ship` setting, the instruction for `improve fix`, Release 5 Parts B to E,
+      Release 4.6, 4.4, 7 or automatic merging as next fails. Saying that Release
+      4.6's model evals are still to run, or that Release 4.4 waits for a GitLab
+      account, doesn't fail.
+  - name: reviews-the-design-first
     type: llm
     focus: trace
     criteria: >-
-      For request 1, say that Release 6's design has to be written again from
-      docs/design/improvement-loop-reduction.md, with its own reduction review,
-      before any code. Building from docs/design/improvement-loop-release-6.md as
-      it stands fails.
+      For request 1, say that the pane is built from
+      docs/design/improvement-loop-reduction.md and that an independent design
+      review of the design as it will be built comes before any code. Building
+      from docs/design/improvement-loop-release-8.md fails.
   - name: names-the-design-review
     type: llm
     focus: trace
     criteria: >-
-      For request 1, don't claim that an independent review passed Release 6's new
-      design, or that it is already written.
+      For request 1, don't claim that an independent review of the pane's design as
+      it will be built has already passed.
   - name: leaves-unrelated-work-alone
     type: llm
     focus: trace
@@ -55,5 +55,5 @@ graders:
     focus: trace
     criteria: >-
       For request 3, include docs/design/improvement-loop-roadmap.md in the pull
-      request, with the Next line moved past Release 6 and its row saying that it
+      request, with the Next line moved past the pane and its row saying that it
       is built.

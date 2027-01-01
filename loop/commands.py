@@ -17,7 +17,7 @@ import time
 from typing import NamedTuple
 
 from loop import (
-    checks, cleanup, common, config as loop_config, costs, install, listing, reconcile, refs, runner,
+    catalog, checks, cleanup, common, config as loop_config, costs, install, listing, reconcile, refs, runner,
     selection, state as loop_state, suggestions, timer,
 )
 
@@ -233,13 +233,27 @@ def ship_ending(value: object) -> str:
 
 
 def list_repos(state: Path) -> int:
-    """Print one line for each configured repo. It changes nothing, so an agent session may run it."""
+    """Print one line for each configured repo, and where they differ from the marketplace as last fetched. It changes
+    nothing, so an agent session may run it."""
     settings = require_configured(state)
     repos = loop_config.repos(settings)
+    value = settings.get("marketplace")
+    marketplace = Path(value) if isinstance(value, str) and value else None
+    entries, why = catalog.read(marketplace) if marketplace else ([], None)
+    compared = marketplace is not None and why is None
     for repo in repos:
-        print(loop_state.sanitize(repo_line(repo) + ship_ending(loop_config.ship_setting(settings, repo.path))))
+        words = catalog.difference(entries, repo.path) if compared else ""
+        print(loop_state.sanitize(repo_line(repo) + ship_ending(loop_config.ship_setting(settings, repo.path)) + words))
     if not repos:
         print("No repos are configured; run improve repos add <path>.")
+    added = catalog.unconfigured(entries, [repo.path for repo in repos], skip_moved=True)
+    if added:
+        print("In the marketplace as last fetched, but not configured:")
+        for name, address in added:
+            print(loop_state.sanitize(f"  {name}  {address}"))
+        print("To let the loop change one: git clone <address> <folder>, then improve repos add <folder>")
+    if why is not None:
+        print(loop_state.sanitize(f"can't read the marketplace {marketplace}: {why}"))
     return 0
 
 

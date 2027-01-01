@@ -1,10 +1,10 @@
 """Install, discover or uninstall the opt-in improvement loop, which works with Claude Code on macOS, Linux and WSL2.
 
-install.py [--repos PATH ...] [--marketplace PATH] [--search DIR] [--timer] [--yes] [--discover]
+install.py [--repos PATH ...] [--clone-to DIR] [--marketplace PATH] [--search DIR] [--timer] [--yes] [--discover]
            [--uninstall [--purge]]
 
 `--timer` also installs the timer that reviews sessions every 15 minutes (Linux only). `--uninstall` turns the timer
-off first.
+off first. `--clone-to` clones each address among `--repos` into DIR and configures the clone.
 """
 
 import os
@@ -24,6 +24,7 @@ import json  # noqa: E402
 from pathlib import Path  # noqa: E402
 import re  # noqa: E402
 import shutil  # noqa: E402
+import subprocess  # noqa: E402
 import tempfile  # noqa: E402
 import textwrap  # noqa: E402
 from typing import NamedTuple  # noqa: E402
@@ -43,7 +44,7 @@ if sys.version_info < (3, 11):
     print("improvement loop needs Python 3.11+", file=sys.stderr)
     sys.exit(1)
 
-from loop import common, config as loop_config, privacy, state as loop_state, timer  # noqa: E402
+from loop import catalog, common, config as loop_config, privacy, state as loop_state, timer  # noqa: E402
 from loop.launcher import shell_double_quoted, shim_text  # noqa: E402,F401 - shell_double_quoted stays importable from here.
 
 REQUIRED_TOOLS = ("git", "jq", "claude")
@@ -77,7 +78,9 @@ def parse_arguments(arguments: list[str]) -> argparse.Namespace:
         prog="install.py",
         description="Set up the opt-in improvement loop for Claude Code. It works on macOS, Linux and WSL2.",
     )
-    parser.add_argument("--repos", nargs="+", metavar="PATH", help="git checkouts the loop may change")
+    parser.add_argument("--repos", nargs="+", metavar="PATH",
+                        help="git checkouts the loop may change, or, with --clone-to, addresses to clone")
+    parser.add_argument("--clone-to", metavar="DIR", help="directory to clone each address in --repos into")
     parser.add_argument("--marketplace", metavar="PATH",
                         help="checkout containing .claude-plugin/marketplace.json (optional)")
     parser.add_argument("--search", metavar="DIR", help="directory to discover checkouts in (default: cwd)")
@@ -91,6 +94,8 @@ def parse_arguments(arguments: list[str]) -> argparse.Namespace:
     options = parser.parse_args(arguments)
     if options.purge and not options.uninstall:
         parser.error("--purge requires --uninstall")
+    if options.clone_to and not any(map(is_address, options.repos or [])):
+        parser.error("--clone-to needs an address in --repos")
     return options
 
 
@@ -164,20 +169,29 @@ def origin_repo(path: Path) -> str | None:
     return common.normalize_repo_url(url) if url else None
 
 
+def is_address(value: str) -> bool:
+    """Tell whether a --repos value is an address to clone rather than a path."""
+    return "://" in value or common.normalize_repo_url(value) is not None
+
+
+def clone_target(address: str, directory: str) -> Path:
+    """Return the folder an address is cloned into: `directory` and the address's last part without `.git`."""
+    name = re.split("[/:]", address.rstrip("/"))[-1].removesuffix(".git")
+    target = Path(directory).resolve() / name
+    if REPO_NAME.fullmatch(name) is None:
+        raise InstallError(f"{common.failure_text(address)}: the folder name can't be used in git refs; rename the "
+                           "folder")
+    return target
+
+
 def marketplace_repos(marketplace: Path) -> set[str]:
     try:
         document = json.loads((marketplace / MARKETPLACE_FILE).read_text(encoding="utf-8"))
     except (OSError, *common.JSON_ERRORS):
         return set()
     plugins = document.get("plugins") if isinstance(document, dict) else None
-    urls = [entry_url(entry) for entry in plugins] if isinstance(plugins, list) else []
-    return {repo for url in urls if url and (repo := common.normalize_repo_url(url))}
-
-
-def entry_url(entry: object) -> str | None:
-    source = entry.get("source") if isinstance(entry, dict) else None
-    url = source.get("url") if isinstance(source, dict) else None
-    return url if isinstance(url, str) else None
+    entries = plugins if isinstance(plugins, list) else []
+    return {repo for entry in entries if (repo := catalog.entry_repo(entry))}
 
 
 def listed_origin(path: Path) -> str | None:
@@ -189,16 +203,36 @@ def listed_origin(path: Path) -> str | None:
         return None
 
 
-def discover(search: Path) -> dict:
-    """Find the marketplace and the plugin checkouts it lists, in search and its immediate subdirectories."""
+def checkouts_in(search: Path) -> list[Path]:
+    """Return the checkouts among search and its immediate subdirectories."""
     if not search.is_dir():
         raise InstallError(f"search directory does not exist: {search}")
     candidates = [search, *sorted(child for child in search.iterdir() if child.is_dir())]
-    checkouts = [path.resolve() for path in candidates if common.is_checkout(path)]
+    return [path.resolve() for path in candidates if common.is_checkout(path)]
+
+
+def discover(search: Path) -> dict:
+    """Find the marketplace and the plugin checkouts it lists, in search and its immediate subdirectories."""
+    checkouts = checkouts_in(search)
     marketplace = next((path for path in checkouts if os.path.isfile(path / MARKETPLACE_FILE)), None)
     listed = marketplace_repos(marketplace) if marketplace else set()
     repos = [path for path in checkouts if path != marketplace and listed_origin(path) in listed]
     return {"marketplace": str(marketplace) if marketplace else None, "repos": [str(path) for path in repos]}
+
+
+def missing_entries(options: argparse.Namespace, found: str | None) -> list[dict[str, str]]:
+    """Return the marketplace's entries that neither a checkout in the search nor a configured repo has as its origin.
+    The marketplace is chosen as an install chooses it."""
+    existing = existing_config()
+    marketplace = options.marketplace or existing.get("marketplace") or found
+    if not isinstance(marketplace, str):
+        return []
+    repos = [*checkouts_in(Path(options.search or os.getcwd())), *map(Path, loop_config.repo_paths(existing))]
+    path = Path(marketplace).resolve()
+    entries, why = catalog.read(path)
+    if why is not None:
+        say(f"can't read the marketplace {path}: {why}", sys.stderr)
+    return [{"name": name, "address": address} for name, address in catalog.unconfigured(entries, repos)]
 
 
 def installs_listing() -> list[dict[str, str]]:
@@ -211,7 +245,11 @@ def resolve_targets(options: argparse.Namespace, configured: str | None = None) 
     is the flag's, else the configured one, else the one discovered, else none (K6)."""
     needs_search = not options.repos or not (options.marketplace or configured)
     found = discover(Path(options.search or os.getcwd())) if needs_search else None
-    repos = [Path(path).resolve() for path in options.repos] if options.repos else [Path(p) for p in found["repos"]]
+    if options.repos:
+        repos = [clone_target(value, options.clone_to) if is_address(value) else Path(value).resolve()
+                 for value in options.repos]
+    else:
+        repos = [Path(path) for path in found["repos"]]
     marketplace = options.marketplace or configured or (found["marketplace"] if found else None)
     if not repos:
         raise InstallError("no plugin checkouts found; pass --repos")
@@ -279,12 +317,15 @@ def identity_refusal(checkouts: list[Path]) -> str | None:
     return f"git identity would publish private text; change it first: {listing}"
 
 
-def validate(repos: list[Path], marketplace: Path | None, configured: list[Path]) -> None:
+def validate(repos: list[Path], marketplace: Path | None, configured: list[Path], uncloned: tuple = ()) -> None:
     """Refuse a new path that K1 or K2 refuses, and a configured repo that K2 refuses. Check the marketplace when there
-    is one, and every git identity."""
+    is one, and every git identity. Of a folder in `uncloned`, which is still to be cloned, only the name is checked."""
     taken = list(configured)
     for repo in repos:
-        if repo in configured:
+        if repo in uncloned:
+            problem = name_refusal(repo, taken)
+            taken.append(repo)
+        elif repo in configured:
             problem = checkout_refusal(repo)
         else:
             problem = repo_refusal(repo, taken)
@@ -296,7 +337,8 @@ def validate(repos: list[Path], marketplace: Path | None, configured: list[Path]
             raise InstallError(f"not a git checkout with an origin: {marketplace}")
         if not (marketplace / MARKETPLACE_FILE).is_file():
             raise InstallError(f"{marketplace} has no {MARKETPLACE_FILE}")
-    problem = identity_refusal([*repos, *([marketplace] if marketplace is not None else [])])
+    checkouts = [repo for repo in repos if repo not in uncloned]
+    problem = identity_refusal([*checkouts, *([marketplace] if marketplace is not None else [])])
     if problem:
         raise InstallError(problem)
 
@@ -364,9 +406,9 @@ def say(text: str = "", stream=None, multiline: bool = False) -> None:
     print(loop_state.sanitize(text, multiline), file=stream or sys.stdout)
 
 
-def describe_install(repos: list[Path], marketplace: Path | None, units: list) -> None:
+def describe_install(repos: list[Path], marketplace: Path | None, units: list, clones: dict[Path, str]) -> None:
     """Print everything the install adds, what it turns on, and the repos and marketplace it may change. `units` are the
-    timer's files, when it is to be installed."""
+    timer's files, when it is to be installed. `clones` holds the address of each repo still to be cloned."""
     say("The installer will add:")
     for entry in installed_paths(common.state_dir()):
         say(f"  {entry.path}")
@@ -376,7 +418,7 @@ def describe_install(repos: list[Path], marketplace: Path | None, units: list) -
     say()
     say("Repos the loop may change:")
     for path in repos:
-        say(f"  {path}")
+        say(f"  {path} (cloned from {common.failure_text(clones[path])})" if path in clones else f"  {path}")
     say(f"Marketplace: {marketplace if marketplace is not None else 'none'}")
     say()
     if units:
@@ -388,6 +430,19 @@ def confirm() -> bool:
     answer = sys.stdin.readline().strip()
     print()
     return answer == "y"
+
+
+def clone(address: str, target: Path) -> None:
+    """Clone an address with the user's own git configuration and credentials."""
+    shown = common.failure_text(address)
+    say(f"cloning {shown} into {target}")
+    sys.stdout.flush()
+    result = subprocess.run(["git", "clone", "--", address, str(target)], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, errors="replace", check=False)
+    if result.returncode != 0:
+        why = common.failure_text(" ".join(result.stderr.split()))
+        raise InstallError(f"couldn't clone {shown}: {why}; a clone already made stays, so name its folder in --repos "
+                           "next time")
 
 
 def state_file_contents() -> dict[str, str]:
@@ -461,15 +516,28 @@ def install_timer() -> int:
 def install(options: argparse.Namespace) -> int:
     existing = existing_config()
     configured = existing.get("marketplace")
+    addresses = [value for value in options.repos or [] if is_address(value)]
+    if addresses and not options.clone_to:
+        raise InstallError(f"{common.failure_text(addresses[0])} is an address; name the folder to clone it into with "
+                           "--clone-to")
     repos, marketplace = resolve_targets(options, configured if isinstance(configured, str) else None)
+    clones = [(address, clone_target(address, options.clone_to)) for address in addresses]
+    targets = {target: address for address, target in clones}
+    if len(targets) < len(clones):
+        shown = ", ".join(common.failure_text(address) for address, _ in clones)
+        raise InstallError(f"two addresses would be cloned into one folder; name each once: {shown}")
     configured_paths = [Path(path) for path in loop_config.repo_paths(existing)]
-    validate(repos, marketplace, configured_paths)
+    validate(repos, marketplace, configured_paths, tuple(targets))
     config_text(existing, repos, marketplace)
     listed = all_repos(existing, repos)
-    describe_install(listed, marketplace, timer_files(options))
+    describe_install(listed, marketplace, timer_files(options), targets)
     if not options.yes and not confirm():
         print("Cancelled; nothing was written.")
         return 1
+    for address, target in clones:
+        clone(address, target)
+    if clones:
+        validate(repos, marketplace, configured_paths)
     write_install(repos, marketplace)
     warn_if_shim_unreachable()
     print_next_commands()
@@ -542,7 +610,8 @@ def main(arguments: list[str]) -> int:
             say("missing requirements: " + "; ".join(missing), sys.stderr)
             return 1
         if options.discover:
-            found = {**discover(Path(options.search or os.getcwd())), "installs": installs_listing()}
+            found = discover(Path(options.search or os.getcwd()))
+            found |= {"missing": missing_entries(options, found["marketplace"]), "installs": installs_listing()}
             print(json.dumps(found, indent=2))
             return 0
         refusal = common.temp_state_reason(common.state_dir(), os.environ, tempfile.gettempdir())

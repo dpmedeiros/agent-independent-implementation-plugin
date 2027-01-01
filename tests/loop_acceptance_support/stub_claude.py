@@ -21,6 +21,12 @@ Each run appends one JSON line to STUB_CLAUDE_RECORD with:
 - `stdout`: what its standard output is: whether it is a `regular` file, its count of `links` (0 when no path names
   it), its permission `mode`, and whether it is `also_stderr`
 
+A `claude plugin ...` call is no run. It appends one JSON line to `<STUB_CLAUDE_RECORD>.plugin` with its `argv`, `cwd`,
+`env`, `stdin` (all it could read), `stdin_is_null` and `own_group`, and then answers from STUB_CLAUDE_PLUGIN, a JSON
+object whose keys are `marketplace-update`, `update` or `update <id>`. A value is {"answer": <object>, "output": <text
+instead of it>, "noise": <text before it>, "exit": <code>, "sleep": <seconds>, "child_pid_file": <path>}, each
+optional. Without a value a marketplace update is ok, and a plugin update goes from 1.2.3 to 1.2.4 at user scope.
+
 It prints a marker to stdout and to stderr, and goes on when stderr can't be written, as on a full disk. Optional behavior, all from the environment, where a fix run's session id
 is `fix:<item id>`:
 - STUB_CLAUDE_EXIT_CODES: a JSON object mapping a session id to the exit code for that session.
@@ -425,7 +431,32 @@ def kill_parent_if_requested(entry):
     os.kill(entry["ppid"], signal.SIGKILL)
 
 
+def answer_plugin(argv):
+    marketplace = argv[1:2] == ["marketplace"]
+    entry = {"argv": argv, "cwd": os.getcwd(), "env": dict(os.environ), "stdin": sys.stdin.read(),
+             "stdin_is_null": os.fstat(0).st_rdev == os.stat(os.devnull).st_rdev,
+             "own_group": os.getpgrp() == os.getpid()}
+    with open(os.environ["STUB_CLAUDE_RECORD"] + ".plugin", "a", encoding="utf-8") as record:
+        record.write(json.dumps(entry) + "\n")
+    replies = json.loads(os.environ.get("STUB_CLAUDE_PLUGIN", "{}"))
+    kind = "marketplace-update" if marketplace else "update"
+    default = {"answer": {"command": "marketplace-update", "outcome": "ok", "marketplace": argv[-1]} if marketplace
+               else {"command": "update", "outcome": "ok", "plugin": argv[-1], "pluginId": argv[-1], "scope": "user",
+                     "updateOutcome": "updated", "oldVersion": "1.2.3", "newVersion": "1.2.4"}}
+    reply = replies.get(f"{kind} {argv[-1]}", replies.get(kind, default))
+    if "child_pid_file" in reply:
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        Path(reply["child_pid_file"]).write_text(str(child.pid), encoding="utf-8")
+    time.sleep(reply.get("sleep", 0))
+    sys.stdout.write(reply.get("noise", ""))
+    print(reply["output"] if "output" in reply else json.dumps(reply.get("answer", default["answer"])))
+    return reply.get("exit", 0)
+
+
 arguments = sys.argv[1:]
+if arguments[:1] == ["plugin"]:
+    sys.exit(answer_plugin(arguments))
 review_input, is_file = read_input(prompt_argument(arguments))
 session_id = session_key(review_input)
 own_record = record_run(arguments, review_input, is_file)
