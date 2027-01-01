@@ -19,6 +19,7 @@ while git=$(command -v git) && case $git in */.claude/*) ;; *) false ;; esac; do
   done
   unset IFS
   set +f
+  [ "$rest" != "$PATH" ] || { echo "cannot take $guard off PATH: tests not run" >&2; exit 1; }
   PATH=$rest
 done
 if [ -n "$guard" ]; then

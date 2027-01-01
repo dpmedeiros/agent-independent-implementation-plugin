@@ -16,8 +16,7 @@ python3 -B -m unittest discover -s tests -v
 # Use this, also for single files (add their names): it avoids the cloud container's git guard, which breaks loop tests.
 sh tools/run_tests.sh
 
-# One file, then one test by name substring
-python3 -B -m unittest discover -s tests -p test_hook_routing.py -v
+# One test by name substring
 python3 -B -m unittest discover -s tests -p test_evaluations.py -k wrong_verdict -v
 
 # List eval cases (offline, no model calls)
