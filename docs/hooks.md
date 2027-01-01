@@ -2,8 +2,6 @@
 
 For coding work, select [Independent Implementation](../skills/independent-implementation/SKILL.md) if it is missing from context. For a code review, use [Code Review](../skills/code-review/SKILL.md), including when another skill specifies the report format. Apply the project’s selected revision and permissions.
 
-Neither host gets a reminder for ordinary prompts.
-
 ## Claude Code
 
 Typing `/review`, `/code-review` or `/independent-implementation:code-review` in [Claude Code](../hooks/hooks.json) runs [routing.py](../hooks/routing.py), which adds a reminder about independent assessment and the requested report format. An assigned reviewer returns their own assessment. The reminder cannot establish whether a reviewer is isolated. [Formal reviews](../skills/independent-implementation/references/review.md) stay pending without the required controls and evidence.
