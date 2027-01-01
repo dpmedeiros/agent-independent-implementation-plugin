@@ -204,7 +204,7 @@ ship makes right after `gh pr create`, for a change of an allowed kind, goes too
 user, whatever it changes.
 
 Automatic merging and D11's review, a Claude run of its own that reads the exact commit before the loop merges it, come
-back together in [their own release](improvement-loop-roadmap.md#releases). `checks.merge_reason` and its rules stay in
+back together in [their own release](improvement-loop-roadmap.md#releases). `checks.merge_status` and its rules stay in
 the code, unchanged, and that release decides with them what may merge. Ship asks only `checks.protected_reason`, for
 the line in the pull request.
 

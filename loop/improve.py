@@ -57,6 +57,7 @@ import re  # noqa: E402
 import secrets  # noqa: E402
 import shlex  # noqa: E402
 import shutil  # noqa: E402
+import stat  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
 from typing import Collection, Mapping, NamedTuple  # noqa: E402
@@ -1040,8 +1041,16 @@ def delete_quarantine_ref(repo: Path, branch: str, expected: str | None = None) 
     or None."""
     quarantined = common.quarantine_ref(repo, branch)
     found = common.git(repo, "rev-parse", "--verify", "--quiet", quarantined)
-    if found.returncode == 1:  # No such ref. Any other failure says nothing about the ref.
-        return None
+    if found.returncode == 1:  # No such ref, or a ref file git can't read: only a file that isn't there is gone.
+        path = repo / common.git_output(repo, "rev-parse", "--git-path", quarantined).strip()
+        try:
+            if stat.S_ISDIR(os.lstat(path).st_mode):  # Only refs below this name.
+                return None
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError as error:
+            return f"could not read {quarantined}: {error}"
+        return f"could not read {quarantined}: git can't read {path}"
     if found.returncode != 0:
         return f"could not read {quarantined}: {problem_text(found)}"
     old = [expected] if expected else []

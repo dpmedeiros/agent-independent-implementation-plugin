@@ -506,11 +506,18 @@ def drop_old_details(document: dict) -> None:
     """Set `detail` to None in each stored check whose `rules` isn't an integer of FIRST_SHORT_RULES or more, and in its
     item: a result names its matches by kind and place, and a result under earlier rules is checked again (K21).
 
-    A fix of a folder without git, which no command applies any more, makes its item an open finding again."""
+    A fix of a folder without git, which no command applies any more, makes its item an open finding again. An item in
+    a removed state returns to `waiting` when it has a change, else to `open`, so that it is listed."""
     for item in all_items(document):
+        if item.get("state") in ("revising", "approved", "shipping"):
+            if item.get("change"):
+                set_state(item, "waiting", "ready-to-ship")
+            else:
+                set_state(item, "open", None)
         if item.get("state") in CHECKED_STATES and item.get("reason") in ("ready-to-apply", "unsafe-file"):
             set_state(item, "open", None)
             item.update(change=None, last_seen=today_text())
+            item.pop("approval", None)  # Earlier versions stored one.
         check = item["change"].get("check") if isinstance(item.get("change"), dict) else None
         if isinstance(check, dict) and not (is_integer(check.get("rules")) and check["rules"] >= FIRST_SHORT_RULES):
             check["detail"] = item["detail"] = None

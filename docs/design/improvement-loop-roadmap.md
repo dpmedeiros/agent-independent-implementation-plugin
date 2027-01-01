@@ -68,8 +68,8 @@ a checkout's own `false`.
 `improve ship` ends every line about a fix with `; ship ran <n> tests`, `; ship ran no tests` or `; test count not
 known`, and its pull request body with a `Tests:` line; nothing it says claims that no check or test ran, since an agent
 or a git hook may have run some. `checks.is_loop_repo` reads the base manifest: only a repo named
-`independent-implementation` has `github_only` changes, and elsewhere the same paths are protected as `changes protected
-path <path>`. `common.CHECK_RULES` is 5.
+`independent-implementation` had `github_only` changes then (a rule since removed), and elsewhere the same paths were
+protected as `changes protected path <path>`. `common.CHECK_RULES` is 5.
 
 **Fixed in 0.16.5.** The loop started `bwrap`, `sandbox-exec`, `gh`, `git`, `claude` and `socat` by name, often in a
 checkout or an agent's worktree, so an empty or relative `PATH` entry (`.`, `tools`) ahead of the real folder could

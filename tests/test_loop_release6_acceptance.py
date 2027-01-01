@@ -985,6 +985,17 @@ exec {shlex.quote(REAL_GIT)} "$@"
         self.assertIn(str(self.into / "x"), result.stdout)
         self.assertFalse((self.into / secret).exists())
 
+    def test_given_a_password_with_a_url_delimiter_when_installed_then_no_part_of_it_is_shown_or_names_the_folder(self):
+        for delimiter in "#?/":
+            with self.subTest(delimiter):
+                address = f"https://me:qzx{delimiter}wvk@host/org/repo.git"
+
+                result = self.clone_install(address, extra=(), stdin="n\n")
+
+                self.assertIn(f"  {self.into / 'repo'} (cloned from ", result.stdout, result.stderr)
+                for part in ("qzx", "wvk"):
+                    self.assertNotIn(part, result.stdout + result.stderr)
+
     def test_given_clone_to_without_an_address_when_installed_then_the_arguments_are_refused(self):
         result = self.clone_install(self.plain)
 

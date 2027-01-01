@@ -1467,6 +1467,27 @@ exec {shlex.quote(REAL_GIT)} "$@"
         self.assertItem(self.only_listed_item(), id=1, pr=None)
         self.assertIsNone(self.item(1)["pr"])
 
+    def test_given_a_corrupt_quarantine_ref_when_its_pull_request_closed_then_the_item_stays_unsettled(self):
+        # Given a protected fix whose pull request closed, and whose ref file git can't read.
+        self.review(S1, self.noted(finding(target=str(self.repo))))
+        branch = loop_branch(PLUGIN, 0)
+        self.prepare_fix(1, branch, AGENT_CHANGE)
+        self.assertSucceeded(self.improve("ship"))
+        self.set_pull_request_state("CLOSED")
+        ref = self.repo / ".git" / fixtures.quarantine_ref(PLUGIN, branch)
+        ref.write_text("garbage\n", encoding="utf-8")
+
+        # When
+        result = self.improve("ship")
+        self.status()
+
+        # Then
+        self.assertIn(f"failed: could not read {fixtures.quarantine_ref(PLUGIN, branch)}", result.stdout)
+        self.assertTrue(ref.exists())
+        self.assertEqual(set(self.items()), {"1"})
+        self.assertItem(self.item(1)["pr"], state="OPEN")
+        self.assertItem(self.item(1)["change"], branch=branch)
+
     def test_given_items_in_every_state_when_one_note_names_each_with_a_branch_then_each_is_only_counted(self):
         """K37, C4: not even the open one that another session showed gets its branch."""
         # Given a ready fix, a blocked one and a dismissed one from an earlier session, a finding only s1 showed, and

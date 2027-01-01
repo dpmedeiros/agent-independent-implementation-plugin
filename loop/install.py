@@ -175,8 +175,10 @@ def is_address(value: str) -> bool:
 
 def clone_target(address: str, directory: str) -> Path:
     """Return the folder an address is cloned into: `directory` and the address's last part without `.git`."""
-    # A query or fragment can hold a token, and its last part must not become the printed folder name.
-    name = re.split("[/:]", re.split("[?#]", address)[0].rstrip("/"))[-1].removesuffix(".git")
+    # No part of a password or token may become the printed folder name. A password may hold `?`, `#` or `/`, so the
+    # user part goes first, as in common.host_and_path, and then the query and fragment.
+    rest = address.rpartition("@")[2] if "://" in address else address
+    name = re.split("[/:]", re.split("[?#]", rest)[0].rstrip("/"))[-1].removesuffix(".git")
     target = Path(directory).resolve() / name
     if REPO_NAME.fullmatch(name) is None:
         raise InstallError(f"{common.failure_text(address)}: the folder name can't be used in git refs; rename the "

@@ -115,7 +115,8 @@ def last_seen_of(item: dict) -> str | None:
 
 def is_old(item: dict, days: int) -> bool:
     """Tell whether an item is old enough to go (K18): a `done` item 90 days after its last change; a dismissed item and
-    an `open` finding with no change more than `days` dates after the day it was last seen. An item with any other state, or an open one with a change, never is."""
+    an `open` finding with no change more than `days` dates after the day it was last seen. An item with any other
+    state, or an open one with a change, never is."""
     state = item.get("state")
     if state == "done":
         age = loop_state.days_since(item.get("updated"))

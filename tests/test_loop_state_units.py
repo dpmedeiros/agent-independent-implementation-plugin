@@ -368,6 +368,21 @@ class MovedHeadTests(unittest.TestCase):
         self.assertIsNone(item["change"]["tests"])
 
 
+class RemovedStateTests(unittest.TestCase):
+    def test_given_an_item_in_a_removed_state_when_loaded_then_it_is_listed(self):
+        state = load("state")
+        for removed in ("revising", "approved", "shipping"):
+            for change, expected in ((None, "open"), (state.new_change("auto-improve/a-1", "a" * 40, None), "waiting")):
+                with self.subTest(removed, change=change):
+                    document = state.new_document()
+                    item = state.new_item(document, state=removed, change=change)
+
+                    state.drop_old_details(document)
+
+                    self.assertEqual(item["state"], expected)
+                    self.assertTrue(state.is_listed(item))
+
+
 class ReconcileContainmentTests(unittest.TestCase):
     """R1-35: an error part way through one repo undoes that repo's changes and touches no other."""
 
