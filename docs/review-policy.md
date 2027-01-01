@@ -2,7 +2,7 @@
 
 A review policy file sets two things for a project or a person: whether reviewers may read the web themselves, and how many reviews of each type a piece of work may have. A script, the resolver, reads the files and reports the value of each setting and where it came from. The coordinator, the agent that runs the work and starts reviewers, runs it before it starts or reuses a reviewer, as [Code Review](../skills/code-review/SKILL.md) describes.
 
-Both files are optional. Without them the reviewer network policy is strict and each review type has a maximum of two.
+Both files are optional. For a setting that no file sets, trusted prose policy still applies. Without that, the reviewer network policy is strict and each review type has a maximum of two.
 
 ## What the files control
 
@@ -34,7 +34,7 @@ The files also do not change what a reviewer may write, which credentials it get
 | Project | `.agents/independent-implementation.json` at the top of the project's Git repository | A named Git revision only |
 | User | `~/.agents/independent-implementation.json` | The file system |
 
-The user file follows symlinks, so you can keep it in a dotfiles folder. A project file that is a symlink, or sits in a symlinked `.agents` folder, is invalid.
+The user file follows symlinks, so you can keep it in a dotfiles folder. A symlink with a missing target, anywhere on its path, is invalid. A user file that is a symlink into a repository under review is read live, so that change can set its own policy. A project file that is a symlink, or sits in a symlinked `.agents` folder, is invalid.
 
 A submodule is its own repository. A project file inside one applies when the resolver is pointed at that submodule.
 
@@ -42,7 +42,7 @@ A submodule is its own repository. A project file inside one applies when the re
 
 A change under review must not set the rules of its own review. So the resolver never reads the project file from the working tree or the index, Git's staging area. It reads the file as it was committed at the revision the coordinator passes with `--rev`.
 
-The coordinator passes the commit that the candidate will merge into, which Code Review calls the base. It never passes a commit that contains the candidate's changes. A full commit ID is best, because a branch and a tag can share a name.
+The coordinator passes the commit that the candidate will merge into, which Code Review calls the base. It passes the full commit ID, because a same-named ref can shadow a branch or tag name. It never passes a commit that contains the candidate's changes. It runs the resolver from the installed plugin, never a copy inside the candidate.
 
 As a result, a new or edited project file takes effect only after it reaches the base branch. The change that adds it is reviewed under the earlier policy.
 
@@ -84,6 +84,8 @@ Two results of this order may surprise you:
 
 - A project file can allow `"web"` when your user file says `"strict"`, because the project is consulted first.
 - A user file wins over a project's prose. A project that wants its rule to beat a user file must put it in the project file.
+
+A user file that says `"web"`, and the project file of a repository you cloned, also apply in repositories you do not control.
 
 Prose in the candidate is not trusted policy.
 
@@ -143,9 +145,9 @@ The resolver writes no files. It runs Git without your system or user Git config
 | `project_file.path` | The path looked for in the repository. |
 | `project_file.rev` | The `--rev` value as given, or `null` without one. |
 | `project_file.commit` | The full ID of the commit it resolved to, or `null`. |
-| `project_file.present` | Whether the commit has an entry at that path, or a symlink or file where the `.agents` folder belongs. It is `false` when the resolver did not look or could not read the revision. |
-| `user_file.path` | The absolute path looked for. |
-| `user_file.present` | `false` when nothing is at that path. |
+| `project_file.present` | Whether the commit has an entry at that path, or a symlink or file where the `.agents` folder belongs. It is `false` when the resolver did not look, could not read the revision or found the entry but could not read its content (the blob). |
+| `user_file.path` | The literal `~/.agents/independent-implementation.json` without `--user-file`, so the output does not reveal your home folder. With it, the absolute path of the file given. |
+| `user_file.present` | `false` when the file is missing. `true` for a broken symlink on the path or a path that cannot be checked. |
 | `issues` | Only when invalid. Each entry has `file`, which is `project` or `user`, and `problem`, a sentence. Problems with the revision or repository use `project`. |
 
 The coordinator records the whole object with the review.
@@ -186,7 +188,7 @@ Here the project file holds `{"review": {"network": "strict", "max_reviews": {"s
     "present": true
   },
   "user_file": {
-    "path": "/home/example/.agents/independent-implementation.json",
+    "path": "~/.agents/independent-implementation.json",
     "present": true
   }
 }
@@ -228,7 +230,7 @@ Here the user file holds `{"review": {"netwrok": "web"}}`. The valid project fil
     "present": true
   },
   "user_file": {
-    "path": "/home/example/.agents/independent-implementation.json",
+    "path": "~/.agents/independent-implementation.json",
     "present": true
   },
   "issues": [
@@ -260,13 +262,13 @@ Words in capitals stand for the part that varies.
 
 ### With the repository or the project file
 
-These have `"file": "project"`.
+These have `"file": "project"`. In a `DETAIL` from Git, your home folder appears as `~`.
 
 | Problem | Cause | Fix |
 | --- | --- | --- |
 | `The project root is not an existing directory.` | A wrong `--project-root`. | Pass the repository's folder. |
-| `The revision must not start with a hyphen.` | The revision looks like a Git option. | Pass a commit ID, branch or tag. |
-| `Git could not resolve the revision to a commit: DETAIL` | A misspelled or unfetched revision, a repository with no commits, a revision that names a file or folder, a folder outside any repository, Git missing, or a repository that Git refuses because another user owns it. | Fetch the base branch or pass its commit ID. For an ownership refusal, run as the owner: the resolver ignores the `safe.directory` setting. |
+| `The revision must not start with a hyphen.` | The revision looks like a Git option. This message appears only with `--rev=-x`. With `--rev -x` you get a usage error and no JSON. | Pass a commit ID, branch or tag. |
+| `Git could not resolve the revision to a commit: DETAIL` | A misspelled or unfetched revision, a repository with no commits, a revision that names a file or folder, a folder outside any repository, Git missing, Git taking over 30 seconds, or a repository that Git refuses because another user owns it. | Fetch the base branch or pass its commit ID. For an ownership refusal, run as the owner: the resolver ignores the `safe.directory` setting. |
 | `Git could not read the project file from the revision: DETAIL` | A damaged repository, an object missing from a partial clone, or Git taking over 30 seconds. | Fetch the object yourself or repair the repository. |
 | `PATH in the revision is a symlink or another unexpected kind of entry.` | `.agents` is not a folder, or the project file is not a regular file. | Commit a real folder and a real file to the base branch. |
 
@@ -278,6 +280,7 @@ These have `"file": "user"`.
 | --- | --- | --- |
 | `The file cannot be checked: REASON.` | Part of the path is not a folder, or permissions block it. | Fix the path or permissions. |
 | `The path is not a regular file.` | A folder, pipe or device is at the path. | Replace it with a file. |
+| `A folder on the path is a symlink whose target is missing.` | A parent folder, such as `~/.agents`, is a broken symlink. | Fix or remove the link. |
 | `The file cannot be read: REASON.` | No read permission, or a symlink whose target is gone. | Fix the permission or the link. |
 
 A missing user file is not a problem.

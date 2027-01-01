@@ -108,6 +108,10 @@ def read_project(root, rev):
         return commit, True, *parse(git(root, "cat-file", "blob", object_id))
     except (OSError, subprocess.SubprocessError) as error:
         detail = (getattr(error, "stderr", None) or b"").decode(errors="replace").strip() or type(error).__name__
+        # Git can name paths under the home folder, which the output must not reveal.
+        home = os.path.expanduser("~").rstrip("/")
+        if home:
+            detail = detail.replace(home, "~")
         what = "read the project file from the revision" if commit else "resolve the revision to a commit"
         return commit, False, {}, [f"Git could not {what}: {detail}"]
 
@@ -117,6 +121,9 @@ def read_user(path):
     try:
         os.lstat(path)
     except FileNotFoundError:
+        # A dangling symlink as a parent folder is a broken file, not a missing one.
+        if any(os.path.islink(parent) and not os.path.exists(parent) for parent in Path(path).parents):
+            return True, {}, ["A folder on the path is a symlink whose target is missing."]
         return False, {}, []
     except OSError as error:
         return True, {}, [f"The file cannot be checked: {error.strerror}."]
@@ -135,10 +142,12 @@ def main():
     parser = argparse.ArgumentParser(description="Resolve the review policy.", allow_abbrev=False)
     parser.add_argument("--project-root", required=True, help="a folder in the project's Git repository")
     parser.add_argument("--rev", help="the base commit to read the project file from; omitted, it is not read")
-    parser.add_argument("--user-file", default=os.path.expanduser(USER_FILE), help=f"default: {USER_FILE}")
+    parser.add_argument("--user-file", help=f"default: {USER_FILE}")
     arguments = parser.parse_args()
 
-    user_path = str(Path(arguments.user_file).absolute())
+    user_path = str(Path(arguments.user_file or os.path.expanduser(USER_FILE)).absolute())
+    # The default path is reported unexpanded, so that records do not reveal the home folder.
+    reported_user_path = USER_FILE if arguments.user_file is None else user_path
     commit, project_present, project, project_problems = read_project(arguments.project_root, arguments.rev)
     user_present, user, user_problems = read_user(user_path)
     issues = [
@@ -158,7 +167,7 @@ def main():
         "network": resolve("network", "strict"),
         "max_reviews": {review_type: resolve(review_type, 2) for review_type in REVIEW_TYPES},
         "project_file": {"path": PROJECT_FILE, "rev": arguments.rev, "commit": commit, "present": project_present},
-        "user_file": {"path": user_path, "present": user_present},
+        "user_file": {"path": reported_user_path, "present": user_present},
     }
     if issues:
         output["issues"] = issues

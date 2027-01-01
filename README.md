@@ -59,7 +59,7 @@ A `.agents/independent-implementation.json` file, committed to a project or kept
 }
 ```
 
-The project file counts once it is on the branch a change merges into. Some reviews stay strict whatever the file says. See [review policy files](docs/review-policy.md).
+The project file counts once it is on the branch a change merges into. `"web"` has no effect where the packaged reviewer exists, as in Claude Code, because that reviewer has no network tool. Some reviews stay strict whatever the file says. See [review policy files](docs/review-policy.md).
 
 ## Use the engineering roles
 
