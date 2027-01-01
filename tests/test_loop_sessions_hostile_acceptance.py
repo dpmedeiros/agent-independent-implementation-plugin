@@ -246,6 +246,9 @@ class HostileSessionsTestCase(LoopCommandTestCase):
         self.control_repo = self.make_repo("control", [
             Commit(self.ago(4), files={"plugin.json": b'{"name": "control", "version": "1.0.0"}\n'})], checkout=True)
         self.git(self.control_repo, "config", "user.email", USER)
+        # A configured repo is configured work only with an origin and its default branch.
+        self.git(self.control_repo, "remote", "add", "origin", str(self.sandbox.root / "origins" / "control.git"))
+        self.git(self.control_repo, "update-ref", "refs/remotes/origin/main", "HEAD")
         self.configure(self.control_repo)
         self.control = self.session(self.control_repo, session_id=CONTROL_ID)
 
@@ -998,6 +1001,8 @@ class GitCostTests(HostileSessionsTestCase):
         """R2-22. The repo may be the configured one, which would change the verdict."""
         # Given no configured plugin, and a reviewed session with new lines in a repo without commits since it started.
         plain = self.make_repo("plain", [Commit(self.ago(4))])
+        self.git(plain, "remote", "add", "origin", str(self.sandbox.root / "origins" / "plain.git"))
+        self.git(plain, "update-ref", "refs/remotes/origin/main", "HEAD")
         repo = self.make_repo("api", [Commit(self.ago(100))])
         worktree = self.src / "api-worktree"
         self.git(repo, "worktree", "add", "-q", "--detach", str(worktree))

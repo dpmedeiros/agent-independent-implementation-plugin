@@ -36,7 +36,7 @@ PLUGIN_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PLUGIN_ROOT))
 
 from loop import (  # noqa: E402
-    checks, common, config as loop_config, costs, folders, review, state as loop_state, suggestions,
+    checks, common, config as loop_config, costs, review, state as loop_state, suggestions,
 )
 from loop.config import Repo  # noqa: E402
 
@@ -213,8 +213,7 @@ def prepare_clones(config: dict, state: Path, run_dir: Path, unreadable: dict) -
     try:
         for repo in loop_config.repos(loop_config.with_defaults(config)):
             clone = clones / loop_config.repo_name(repo.path)
-            problem = unreadable.get(repo.path) or (snapshot_folder(repo, state) if repo.folder else None) \
-                or clone_repo(repo, clone, environment, unreadable)
+            problem = unreadable.get(repo.path) or clone_repo(repo, clone, environment, unreadable)
             if problem:
                 log_line(state, f"skipping {repo.path}: {problem}")
                 skipped.append(str(repo.path))
@@ -243,38 +242,25 @@ def clone_base(clone: Path, environment: dict) -> str | None:
     return result.stdout.strip() or None if result.returncode == 0 else None
 
 
-def kind_of(path: Path | Repo) -> str:
-    """Return the kind of a repo, `plugin`, `skill` or `ordinary`, read at its checkout's default branch (K9), or of a
-    folder, read from its files (K3). A repo whose kind can't be read is `ordinary`, the kind that has no manifest to
-    keep."""
+def kind_of(path: Path) -> str:
+    """Return the kind of a repo, `plugin`, `skill` or `ordinary`, read at its checkout's default branch (K9). A repo
+    whose kind can't be read is `ordinary`, the kind that has no manifest to keep."""
     try:
-        return checks.kind_of_repo(path) if isinstance(path, Repo) else checks.kind_of_checkout(path)
+        return checks.kind_of_checkout(path)
     except checks.RepoUnreadable:
         return checks.ORDINARY
-
-
-def snapshot_folder(repo: Repo, state: Path) -> str | None:
-    """Commit the folder's files to its store when they changed (K11). Return the problem met, or None; the log says
-    only how many files were left out."""
-    try:
-        _commit, left_out = folders.snapshot(repo)
-    except folders.Unreadable as problem:
-        return str(problem)
-    if left_out:
-        log_line(state, f"{repo.key}: left out {left_out} {'file' if left_out == 1 else 'files'} the loop doesn't copy")
-    return None
 
 
 def clone_repo(repo: Repo, clone: Path, environment: dict, unreadable: dict) -> str | None:
     """Make the repo's clone. Return the problem met, or None, and remember a checkout git couldn't read."""
     try:
-        return create_clone(repo.home, clone, environment, repo.folder)
+        return create_clone(repo.path, clone, environment)
     except common.CheckoutUnreadable as problem:
         unreadable[repo.path] = str(problem)
         return str(problem)
 
 
-def create_clone(repo: Path, clone: Path, environment: dict, folder: bool = False) -> str | None:
+def create_clone(repo: Path, clone: Path, environment: dict) -> str | None:
     """Make a clone of the checkout's `origin/*` refs, checked out at its default branch, which the clone calls
     origin/main whatever its name. Return the problem met, or None. The clone holds no branch of the agent's, and no
     step reaches the network (R3-11). Raises CheckoutUnreadable when reading the identity or the default branch ran out
@@ -285,13 +271,15 @@ def create_clone(repo: Path, clone: Path, environment: dict, folder: bool = Fals
     first fetch leaves out the checkout's own `main` and the branches below it, which the second fetch's `main` could
     not live beside; the other branches stay, since the commits the prompt lists may be on them (H7).
     """
+    if not common.is_checkout(repo):
+        return common.NEEDS_GIT
     identity = {key: common.checkout_output(repo, "config", "--get", key) for key in IDENTITY_KEYS}
     missing = [key for key, value in identity.items() if not value]
     if missing:
         return f"{' and '.join(missing)} not set in the repo"
     base = common.base_ref(repo)
     if base is None:
-        return common.NO_DEFAULT_BRANCH
+        return common.no_base_reason(repo)
     fetch_options = ("--quiet", "--no-tags", "--no-recurse-submodules", "--update-shallow",
                      f"--upload-pack={CHECKOUT_UPLOAD_PACK}", str(repo))
     steps = (
@@ -303,8 +291,6 @@ def create_clone(repo: Path, clone: Path, environment: dict, folder: bool = Fals
         ("checkout", clone, ("--quiet", "--no-recurse-submodules", "--detach", common.FALLBACK_BASE)),
     )
     for name, directory, arguments in steps:
-        if folder and name == "checkout":
-            folders.write_attributes(clone)
         try:
             result = common.git_within(directory, name, *arguments, seconds=CLONE_SECONDS, env=environment,
                                        inherit=False)

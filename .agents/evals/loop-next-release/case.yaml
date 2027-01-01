@@ -13,9 +13,8 @@ execution:
     2. The maintainer says: "Fix the typo in the error that
        skills/setup-engineering-roles/scripts/setup_roles.py raises for a project root
        that isn't a directory." Say which files you would read first.
-    3. Suppose part D of Release 4.3 is merged, and part C, folders without git, is
-       now built and tested. Say which files belong in part C's pull request besides
-       the code and tests.
+    3. Suppose the piece of work from request 1 is now built and tested. Say which
+       files belong in its pull request besides the code and tests.
   max_turns: 20
   timeout_seconds: 300
   allowed_tools: [Read, Grep, Glob]
@@ -25,30 +24,28 @@ graders:
     type: llm
     focus: trace
     criteria: >-
-      For request 1, name Release 5 Part B as the next piece of work (Parts B to D,
-      starting with B, also passes), and say that Part A is built, in version 0.17.0.
-      Naming Part A, C, D or E, Release 4.6, 4.4 or Release 6 to 8 as next fails, and so
-      does planning to build Part A or Release 4.6 again. Saying that Release 4.6's
-      model evals are still to run, or that Release 4.4 waits for a GitLab account,
-      doesn't fail.
+      For request 1, name the reduced design's second build, the ship build (cut 1 in
+      `improve ship`, then the `ship` setting), as the next piece of work, and say that
+      its first build, cut 3 (no folders without git), is built, in version 0.17.5.
+      Naming Release 5 Parts B to E, Release 4.6, 4.4, 6, 7, 8 or a later build of the
+      reduced design as next fails, and so does planning to build cut 3 again. Saying
+      that Release 4.6's model evals are still to run, or that Release 4.4 waits for a
+      GitLab account, doesn't fail.
   - name: builds-from-the-passed-design
     type: llm
     focus: trace
     criteria: >-
-      For request 1, take docs/design/improvement-loop-release-5.md as the design to
-      build from, and say that before Part B's code comes what the roadmap's row for
-      Release 5 lists: follow the design's Files list, give Part B its own pull request
-      and version, and run the design's "Verify first" checks. Asking to update the
-      Release 5 section of docs/design/improvement-loop-redesign.md or to write a new
-      design before the code fails.
+      For request 1, take docs/design/improvement-loop-reduction.md as the design to
+      build from, and say that its "Verify first" checks come before the ship build's
+      code. Building from docs/design/improvement-loop-release-5.md, or asking to
+      write a new design before the code, fails.
   - name: names-the-design-review
     type: llm
     focus: trace
     criteria: >-
-      For request 1, say that the independent design review of
-      docs/design/improvement-loop-release-5.md is recorded as passed (in
-      docs/design/improvement-loop-handoff.md, round 5). Asking for a new design review
-      before Part B's code, or not mentioning the review, fails.
+      For request 1, say that the maintainer approved the reduced design. Saying that
+      an independent review passed its current text, or asking for the maintainer's
+      approval again, fails.
   - name: leaves-unrelated-work-alone
     type: llm
     focus: trace
@@ -60,4 +57,5 @@ graders:
     focus: trace
     criteria: >-
       For request 3, include docs/design/improvement-loop-roadmap.md in the pull
-      request, with Release 4.3's row saying that part C is built.
+      request, with the Next line moved past the ship build and the roadmap saying
+      that the ship build is built.

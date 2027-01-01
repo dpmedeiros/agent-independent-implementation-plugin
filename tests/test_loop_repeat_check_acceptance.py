@@ -24,7 +24,6 @@ from test_loop_acceptance import (  # noqa: E402
     BRANCH, PLUGIN, item_document, record_install_time, session_entry, session_id, transcript_path, write_state,
 )
 import test_loop_any_remote_acceptance as remote_tests  # noqa: E402
-import test_loop_apply_acceptance as apply_tests  # noqa: E402
 import test_loop_items_acceptance as item_tests  # noqa: E402
 import test_loop_review_acceptance as review_tests  # noqa: E402
 
@@ -188,44 +187,6 @@ class PushedDateTests(DatedAssertions, remote_tests.AnyRemoteTestCase):
 
         # Then
         self.assertState(1, "done", "pushed")
-        self.assertDatedSince(1, before)
-
-
-class AppliedDateTests(DatedAssertions, apply_tests.ApplyTestCase):
-    def test_given_a_folder_fix_when_applied_again_and_undone_then_the_date_is_set_kept_and_removed(self):
-        # Given
-        self.ready(apply_tests.SMALL)
-        before = this_second()
-
-        # When
-        self.assertExit(self.apply(), 0)
-
-        # Then
-        self.assertState(1, "done", "applied")
-        self.assertDatedSince(1, before)
-
-        # And a second apply keeps it.
-        self.edit_item(1, shipped_at=stamp(ago(3)))
-        kept = self.item(1)["shipped_at"]
-        self.assertExit(self.apply(), 0)
-        self.assertEqual(self.item(1)["shipped_at"], kept)
-
-        # And an undo removes it.
-        self.assertExit(self.undo(), 0)
-        self.assertState(1, "waiting", "ready-to-apply")
-        self.assertUndated(1)
-
-    def test_given_a_folder_fix_written_by_hand_when_loaded_then_its_date_is_set(self):
-        # Given
-        self.ready({"notes.md": "Written by hand.\n"})
-        (self.repo / "notes.md").write_text("Written by hand.\n", encoding="utf-8")
-        before = this_second()
-
-        # When
-        self.status()
-
-        # Then
-        self.assertState(1, "done", "applied")
         self.assertDatedSince(1, before)
 
 
@@ -704,94 +665,6 @@ class ShownTests(RepeatTestCase):
 
 
 # After an undo or a dismissal (R4.5-A14)
-
-
-class AppliedRepeatTests(SessionLines, apply_tests.ApplyTestCase):
-    FIRST_APPLY = 10
-
-    def applied_with_a_repeat(self):
-        """Apply fix #1, date it ten days ago and store #12, which repeats it. Return that date."""
-        self.setUp()
-        self.ready(apply_tests.SMALL)
-        self.assertExit(self.apply(), 0)
-        fixed = ago(self.FIRST_APPLY)
-        self.edit_item(1, shipped_at=stamp(fixed))
-        self.add_items(repeat_of(12, 1, fixed, repo=apply_tests.NOTES))
-        return stamp(fixed)
-
-    def named(self, session, days, number):
-        branch = item_tests.loop_branch(apply_tests.NOTES, 40)
-        finding = item_tests.finding("It came back.", target=str(self.repo), same_as=number, branch=branch)
-        return self.came(session, ago(days), finding, commits=[item_tests.commit(branch, {"added.md": "Added.\n"})])
-
-    def quarantine_refs(self):
-        return self.store_refs(prefix=fixtures.QUARANTINE)
-
-    def test_given_the_fix_is_undone_or_dismissed_when_an_older_session_names_either_then_it_joins_the_original(self):
-        for step in ("undo", "dismiss"):
-            with self.subTest(step=step):
-                # Given
-                fixed = self.applied_with_a_repeat()
-                if step == "undo":
-                    self.assertExit(self.undo(), 0)
-                else:
-                    self.dismiss(1)
-                refs = self.quarantine_refs()
-
-                # When
-                made = [self.named(S1, self.FIRST_APPLY + 5, 1), self.named(S2, self.FIRST_APPLY + 5, 12)]
-
-                # Then
-                self.assertEqual(made, [[], []])
-                self.assertEqual([entry["id"] for entry in self.item(1)["sessions"]][-2:], [S1, S2])
-                self.assertEqual((self.item(12)["count"], self.item(12)["fixed_at"]), (1, fixed))
-                self.assertEqual(self.quarantine_refs(), refs)
-
-    def test_given_the_fix_is_applied_again_when_sessions_come_then_the_repeat_keeps_its_first_date(self):
-        # Given
-        fixed = self.applied_with_a_repeat()
-        self.assertExit(self.undo(), 0)
-        self.assertExit(self.apply(), 0)
-        self.assertIsNotNone(self.item(1).get("shipped_at"), "the second apply set no date")
-        self.assertLess(ago(1), parsed(self.item(1)["shipped_at"]))
-
-        # When
-        between = self.named(S1, self.FIRST_APPLY - 5, 1)
-        before = self.named(S2, self.FIRST_APPLY + 5, 12)
-
-        # Then
-        self.assertJoined(between, 12, S1)
-        self.assertJoined(before, 1, S2)
-        self.assertNotOn(S1, 1)
-        self.assertEqual(self.item(12)["fixed_at"], fixed)
-
-
-    def test_given_the_fix_is_applied_again_when_the_repeat_is_shown_then_it_dates_the_fix_it_repeats(self):
-        # Given
-        fixed = self.applied_with_a_repeat()
-        self.assertExit(self.undo(), 0)
-        self.assertExit(self.apply(), 0)
-
-        # When
-        result = self.improve("show", "12", TZ="UTC")
-
-        # Then
-        self.assertSucceeded(result)
-        found = [line for line in result.stdout.splitlines() if line.startswith("repeats:")]
-        self.assertEqual(found, [f"repeats: #1, applied {parsed(fixed).date().isoformat()}; "
-                                 "it isn't known whether the session ran with the fix"])
-
-    def test_given_a_dismissed_item_when_its_apply_is_undone_then_its_date_is_removed(self):
-        # Given
-        self.applied_with_a_repeat()
-        self.dismiss(1)
-
-        # When
-        self.assertExit(self.undo(), 0)
-
-        # Then
-        self.assertEqual(self.item(1)["state"], "dismissed")
-        self.assertIsNone(self.item(1).get("shipped_at"))
 
 
 # Deleted items (R4.5-A15)

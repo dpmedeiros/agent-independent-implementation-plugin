@@ -2,7 +2,7 @@
 
 The requirements are the rules K1 to K8 and the rows R4-A33 to R4-A37 of Release 4.3 in
 docs/design/improvement-loop-release-4.md, for repos with an `origin`;
-tests/test_loop_folders_acceptance.py has the folders without one.
+tests/test_loop_no_folders_acceptance.py has the refusal of any other folder.
 `improve fix` follows the rules K38 to K40 and the rows R4-A59 and R4-A60.
 """
 
@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import signal
 import sys
@@ -21,13 +22,15 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
 import git_fixtures as fixtures  # noqa: E402
-from loop_sandbox import PLUGIN_ROOT, SUPPORT, read_json_lines, run  # noqa: E402
+from loop_sandbox import (  # noqa: E402
+    PLUGIN_ROOT, REAL_GIT, SUPPORT, install_stub_git, read_json_lines, run, write_executable,
+)
 from session_fixtures import Transcript  # noqa: E402
 from terminal import WaitingCommand, run_on_terminal  # noqa: E402
 import timer_fixtures as timers  # noqa: E402
 from test_loop_acceptance import (  # noqa: E402
     BRANCH, EARLIER_SESSION, INSTALL, PLUGIN, InstallTestCase, calls_named, credential_environment, lock_is_free,
-    loop_branch, process_alive, session_entry, wait_until,
+    item_document, loop_branch, process_alive, session_entry, wait_until,
 )
 from test_loop_any_remote_acceptance import (  # noqa: E402
     GUIDE_FIX, NO_CHANGE_LEFT, OTHER_HOST, PUSHED, AnyRemoteTestCase,
@@ -36,6 +39,7 @@ from test_loop_auto_acceptance import noon_zone  # noqa: E402
 from test_loop_items_acceptance import (  # noqa: E402
     AGENT_CHANGE, CI_CHANGE, HIDDEN_TEXT, NO_PLAN, OTHER_PLUGIN, S1, S2, SKILL_CHANGE, commit, finding,
 )
+from test_loop_program_lookup_acceptance import binding_modes_prefix  # noqa: E402
 from test_loop_review_acceptance import CONTROL_TEXT, MORE_THAN_ANY_DISK  # noqa: E402
 from test_loop_ship_keeps_work_acceptance import MARKETPLACE, SECOND_BRANCH, SECOND_CHANGE  # noqa: E402
 
@@ -100,7 +104,7 @@ FIX_CONSENT = (
     "you run improve ship."
 )
 FIX_HELP = ("improve fix <id> Prepare a fix for an item: a model run that follows its brief. Nothing changes until you "
-            "ship it or apply it.")
+            "ship it.")
 FIX_PREPARED = "prepared a fix for #{number}; run improve show {number}"
 FIX_REFUSED = "not kept: the branch was refused"
 # A brief as a review's finding gives it, and as the loop stores one (K42).
@@ -675,6 +679,36 @@ class ReposCommandTests(AnyRepoTestCase):
                 self.assertEqual({item["change"]["head"] for item in again.values()}, set(refs.values()))
                 self.assertEqual(set(again) & numbers, set())
 
+    def test_given_a_checkout_the_user_cannot_enter_when_listed_or_removed_then_it_counts_as_unread(self):
+        prefix = binding_modes_prefix()
+        if prefix is None:
+            self.skipTest("modes don't bind this process, and setpriv can't drop the capabilities that override them")
+        # Given
+        self.give_the_loop_data()
+        refs = self.quarantined()
+        mode = self.repo.stat().st_mode
+        self.addCleanup(os.chmod, self.repo, mode)
+        os.chmod(self.repo, 0)
+
+        def bound(*arguments):
+            return run_on_terminal([*prefix, *self.improve_command(*arguments)], self.sandbox.env(),
+                                   self.sandbox.root, "y\n")
+
+        # When
+        listed, removed = bound("repos"), bound("repos", "remove", str(self.repo))
+
+        # Then
+        self.assertExit(listed, 0)
+        (line,) = [line for line in listed.stdout.splitlines() if line.startswith(f"{PLUGIN} ")]
+        self.assertIn("; can't be read: ", line)
+        self.assertNotIn("needs git and an origin", line)
+        self.assertExit(removed, 0)
+        self.assertIn(f"Remove {PLUGIN} and delete the loop's 4 items for it? [y/N]", joined(removed.stdout))
+        self.assertIn(f"removed {PLUGIN}; deleted 4 items; couldn't delete its branches in {self.repo}",
+                      joined(removed.stdout))
+        os.chmod(self.repo, mode)
+        self.assertEqual(self.quarantined(), refs)
+
     def test_given_no_default_branch_when_removed_then_its_branches_are_deleted_all_the_same(self):
         # Given
         self.give_the_loop_data()
@@ -720,6 +754,179 @@ class ReposCommandTests(AnyRepoTestCase):
         self.assertExit(self.remove(), 0)
         self.assertRemoved()
         self.assertEqual(self.loop_refs(), {})
+
+
+class ConfiguredCheckoutTests(AnyRepoTestCase):
+    """O38, R3-19: a git command the loop runs in a configured checkout has no transport and no lazy fetch."""
+
+    BOUNDED = {"GIT_ALLOW_PROTOCOL": "/" * 4096, "GIT_NO_LAZY_FETCH": "1"}
+
+    def git(self, checkout, *arguments):
+        return fixtures.git(self.sandbox, checkout, *arguments)
+
+    def test_given_a_partial_checkout_with_unpeeled_packed_refs_when_reviewed_then_deleting_staging_runs_nothing(self):
+        # Given a leftover staging ref, packed beside a tag of a missing object in a file that says nothing about peeled
+        # tags: deleting the ref rewrites the file, and git then reads the tag's object to peel it.
+        checkout = self.create_repo("tools")
+        self.sandbox.write_config([checkout], self.marketplace)
+        contacts, program = self.sandbox.root / "contacts", self.sandbox.root / "serve"
+        write_executable(program, f"#!/bin/sh\necho contacted >> {shlex.quote(str(contacts))}\nexit 1\n")
+        for key, value in (("core.repositoryFormatVersion", "1"), ("extensions.partialClone", "objects"),
+                           ("remote.objects.promisor", "true"), ("remote.objects.partialclonefilter", "blob:none"),
+                           ("remote.objects.url", str(checkout)), ("remote.objects.uploadpack", str(program)),
+                           ("core.sshCommand", str(program))):
+            self.git(checkout, "config", key, value)
+        staging = "refs/improvement-loop/incoming/old/tools/fix"
+        packed = f"{self.git(checkout, 'rev-parse', 'HEAD')} {staging}\n{'1' * 40} refs/tags/gone\n"
+        (checkout / ".git" / "packed-refs").write_text(packed, encoding="utf-8")
+        control = self.sandbox.root / "control"
+        shutil.copytree(checkout, control)
+        run([REAL_GIT, "-C", str(control), "update-ref", "-d", staging], self.sandbox.env())
+        if not contacts.exists():
+            self.skipTest("this git fetches nothing while it peels, so it can't show the fault")
+        contacts.unlink()
+
+        # When
+        self.assertExit(self.improve("review"), 0)
+
+        # Then
+        self.assertFalse(contacts.exists(), "a program of the repository's ran")
+        self.assertEqual(self.git(checkout, "for-each-ref", "refs/improvement-loop/incoming/"), "")
+
+    def test_given_a_configured_checkout_when_any_command_but_ship_uses_it_then_every_git_call_there_is_bounded(self):
+        """`improve ship` fetches by design and is not run here. Two other kinds of call are not bounded this way, and
+        each is named below: the clone's fetch and the import of a fix."""
+        # Given
+        folder, added = self.create_repo("tools"), self.create_repo("other-tools")
+        self.sandbox.write_config([folder], self.marketplace)
+        self.seed("tools")
+        head = self.git(folder, "rev-parse", "HEAD")
+        held = self.git(folder, "commit-tree", "HEAD^{tree}", "-p", head, "-m", "Held")
+        log = install_stub_git(self.sandbox.bin, self.sandbox.root)
+        # The clone's fetch runs in the clone and names the checkout. Its upload-pack command bounds the checkout's side.
+        upload_pack = "--upload-pack=" + " ".join(f"{name}={value}" for name, value in self.BOUNDED.items())
+        upload_pack += " git-upload-pack"
+        loose, seen, imports = set(), set(), []
+
+        def inside(path):
+            return any(Path(path).resolve().is_relative_to(each.resolve()) for each in (folder, added))
+
+        def use(step, command):
+            before = len(read_json_lines(log)) if log.exists() else 0
+            command()
+            for call in read_json_lines(log)[before:] if log.exists() else []:
+                argv, env, words = call["argv"], call["env"], list(call["argv"])
+                place = Path(call["cwd"])
+                if "-C" in words:
+                    place /= words[words.index("-C") + 1]
+                    del words[words.index("-C"):words.index("-C") + 2]
+                while "-c" in words:
+                    del words[words.index("-c"):words.index("-c") + 2]
+                bounded = {name: env.get(name) for name in self.BOUNDED} == self.BOUNDED
+                if inside(place):
+                    seen.add((step, words[0]))
+                    if not bounded:
+                        loose.add((step, " ".join(words[:2])))
+                elif inside(env.get("GIT_OBJECT_DIRECTORY", place)):
+                    # The import of a fix: it runs in a repository of the loop's own, so it reads no config of the
+                    # checkout, and it writes into the checkout's object folder by a fetch over a local path.
+                    imports.append((words[0], place.is_relative_to(self.sandbox.state / "runs"),
+                                    env.get("GIT_NO_LAZY_FETCH"), env.get("GIT_CONFIG_GLOBAL")))
+                elif any(str(each) in word for each in (folder, added) for word in argv):
+                    if not (words[0] == "fetch" and upload_pack in words):
+                        loose.add((step, "names the checkout: " + " ".join(words[:2])))
+
+        def quarantine(second):
+            self.git(folder, "update-ref", fixtures.quarantine_ref("tools", loop_branch("tools", second)), held)
+
+        def leave_staging():
+            self.git(folder, "update-ref", "refs/improvement-loop/incoming/old/tools/fix", head)
+
+        def succeeded(*command):
+            self.assertExit(self.on_terminal(*command), 0)
+
+        def ran(*command):
+            """Run a command whose answer doesn't matter here."""
+            self.on_terminal(*command)
+
+        def reviewed():
+            leave_staging()
+            self.review(S1, {"verdict": "clean"}, cwd=folder)
+
+        def fixed():
+            leave_staging()
+            branch = loop_branch("tools")
+            self.prepare_fix(1, branch, commits=[commit(branch, {"new.md": "New.\n"}, repo="tools")])
+
+        def cleared():
+            quarantine(2)
+            (number,) = [item["id"] for item in self.status()["items"] if item["id"] != 1]
+            succeeded("clear", str(number))
+
+        def cleaned_up():
+            branch = loop_branch("tools", 3)
+            quarantine(3)
+            change = {"branch": branch, "head": held, "head_date": None, "check": None, "shown": None,
+                      "tests": None, "gate": None}
+            stored = self.stored_state()
+            stored["items"]["9"] = item_document(9, "done", reason="shipped", repo="tools", change=change,
+                                                 last_seen="2026-01-01", updated="2026-01-01T00:00:00+00:00")
+            stored["next_id"] = 10
+            self.state_file("state.json").write_text(json.dumps(stored), encoding="utf-8")
+            self.assertExit(self.improve("review"), 0)
+
+        def removed():
+            quarantine(4)
+            leave_staging()
+            succeeded("repos", "remove", str(folder))
+
+        # When
+        for step, command in (
+                ("repos add", lambda: succeeded("repos", "add", added)),
+                ("repos", lambda: self.assertExit(self.improve("repos"), 0)),
+                ("review --dry-run", lambda: self.assertExit(self.improve("review", "--dry-run"), 0)),
+                ("review", reviewed), ("fix", fixed), ("list", self.status),
+                ("show", lambda: self.shown(1)), ("show --detail", lambda: self.shown(1, "--detail")),
+                ("report", lambda: ran("report")), ("review --auto", lambda: ran("review", "--auto")),
+                ("dismiss", lambda: self.dismiss(1)), ("clear", cleared), ("cleanup", cleaned_up),
+                ("install", lambda: self.assertExit(self.run_command(INSTALL, ["--repos", str(folder), "--yes"]), 0)),
+                ("repos remove", removed)):
+            with self.subTest(step):
+                use(step, command)
+
+        # Then
+        writers = {"review", "fix", "dismiss", "clear", "cleanup", "repos remove"}
+        self.assertLessEqual({(step, "update-ref") for step in writers}, seen, "a step deleted or wrote no ref")
+        self.assertEqual(self.git(folder, "for-each-ref", "refs/improvement-loop/"), "")
+        self.assertIn("fetch", [word for word, *_ in imports], "no fix was imported")
+        self.assertEqual({tuple(settings) for _, *settings in imports}, {(True, "1", "/dev/null")})
+        self.assertEqual(sorted(loose), [])
+
+
+class ReservedPlaceTests(AnyRepoTestCase):
+    """K2: a git checkout with an origin is added wherever it lies."""
+
+    def test_given_a_checkout_in_the_home_or_claude_directory_when_added_or_installed_then_it_is_configured(self):
+        home, claude = self.sandbox.home, self.sandbox.home / ".claude"
+        moved = self.create_repo("dotfiles")
+        shutil.move(moved / ".git", home / ".git")
+        plugin = self.create_repo("app", parent=str((claude / "plugins" / "marketplaces").relative_to(
+            self.sandbox.root)))
+        start = self.config_file().read_bytes()
+        for label, path in {"the home directory": home, "in the Claude directory's plugins": plugin}.items():
+            for command, add in (("repos add", lambda: self.on_terminal("repos", "add", str(path))),
+                                 ("install.py", lambda: self.run_command(INSTALL, ["--repos", str(path), "--yes"]))):
+                with self.subTest(label, command=command):
+                    # Given
+                    self.config_file().write_bytes(start)
+
+                    # When
+                    result = add()
+
+                    # Then
+                    self.assertExit(result, 0)
+                    self.assertIn(str(path), self.config()["repos"])
+                    self.assertIn(f"{path.name}  ordinary  {path}\n", self.improve("repos").stdout)
 
 
 class RefusalTests(AnyRepoTestCase):

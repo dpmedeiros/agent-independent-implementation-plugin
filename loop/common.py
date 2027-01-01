@@ -20,7 +20,7 @@ from typing import Mapping
 from urllib.parse import urlsplit
 
 from loop import cli
-from loop.config import is_folder, repo_name
+from loop.config import repo_name
 from loop.transcripts import read_bytes, read_regular_file
 
 LOOP_BRANCH_PREFIX = "auto-improve/"
@@ -31,6 +31,7 @@ ORIGIN_REFS = "refs/remotes/origin/"
 ORIGIN_HEAD = f"{ORIGIN_REFS}HEAD"
 FALLBACK_BASE = f"{ORIGIN_REFS}main"
 NO_DEFAULT_BRANCH = "can't tell the default branch; run git remote set-head origin --auto"
+NEEDS_GIT = "needs git and an origin"
 SCP_URL = re.compile(r"[^@/\s]+@([^:/\s]+):(.+)")
 URL_SCHEMES = {"http", "https", "ssh", "git"}
 # A scheme is short, so each start of the scan ends within SCHEME_LENGTH characters; a URL ends at white space only, so
@@ -266,23 +267,15 @@ def is_safe_session_id(value: object) -> bool:
 
 
 def is_checkout(path: Path) -> bool:
-    """Tell whether a folder is the root of a git checkout: it has its own .git, a directory or a file."""
+    """Tell whether a folder is the root of a git checkout: it has its own .git, a directory or a file. Only a missing
+    one says no: one that can't be examined counts, so that git's read of it fails and is reported as a failure."""
     try:
-        return (path / ".git").exists()
-    except OSError:  # Python 3.11 and 3.12 raise when a folder above can't be searched.
+        os.stat(path / ".git")
+    except (FileNotFoundError, NotADirectoryError):
         return False
-
-
-def is_store(repo: Path | str) -> bool:
-    """Tell whether a path is a folder's store (K11): a `<name>.git` directly in a `folders` directory. Git reads it with
-    --git-dir, so that `safe.bareRepository=explicit` doesn't stop the loop's own store."""
-    path = Path(repo)
-    return path.name.endswith(".git") and path.parent.name == "folders" and not (path / ".git").exists()
-
-
-def git_prefix(repo: Path | str) -> list[str]:
-    """Return what starts a loop git command in a checkout or a store, up to HARDENING."""
-    return ["git", "-C", str(repo), *(["--git-dir=."] if is_store(repo) else [])]
+    except OSError:
+        pass
+    return True
 
 
 def git_raw(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = True,
@@ -294,7 +287,7 @@ def git_raw(repo: Path, *arguments: str, env: dict | None = None, inherit: bool 
     the command reads; with none, it reads nothing.
     """
     return subprocess.run(
-        [*git_prefix(repo), *HARDENING, *arguments], capture_output=True, check=False, input=stdin,
+        ["git", "-C", str(repo), *HARDENING, *arguments], capture_output=True, check=False, input=stdin,
         stdin=None if stdin is not None else subprocess.DEVNULL, env=git_environment(env, inherit),
     )
 
@@ -423,7 +416,7 @@ def git_within(repo: Path, *arguments: str, seconds: float, env: dict | None = N
             input_file.write(stdin)
             input_file.seek(0)
         process = subprocess.Popen(
-            [*git_prefix(repo), *HARDENING, *arguments],
+            ["git", "-C", str(repo), *HARDENING, *arguments],
             stdin=input_file if stdin is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=git_environment(env, inherit, drop),
             start_new_session=True,
@@ -450,16 +443,14 @@ def checkout_seconds() -> int:
     return seconds_from_environment(SCAN_TIMEOUT_VARIABLE, DEFAULT_SCAN_SECONDS)
 
 
-def checkout_git(repo: Path, *arguments: str, text: bool = True, stdin: bytes | None = None
-                 ) -> subprocess.CompletedProcess:
+def checkout_git(repo: Path, *arguments: str, text: bool = True) -> subprocess.CompletedProcess:
     """Run git in a configured checkout like the selector runs it in a transcript's folder (R3-19): no transport and no
     lazy fetch, within `checkout_seconds()`, 64 MiB of output and, on Linux, 1 GiB of memory. Raises CheckoutUnreadable
-    when it runs out of time or prints too much. Anything else, a failing exit included, is the result's. `stdin` is
-    what the command reads."""
+    when it runs out of time or prints too much. Anything else, a failing exit included, is the result's."""
     seconds = checkout_seconds()
     try:
         return git_within(repo, *arguments, seconds=seconds, env=BOUNDED_ENVIRONMENT, text=text,
-                          max_output=OUTPUT_LIMIT, memory=MEMORY_LIMIT, drop=LOCATING_VARIABLES, stdin=stdin)
+                          max_output=OUTPUT_LIMIT, memory=MEMORY_LIMIT, drop=LOCATING_VARIABLES)
     except subprocess.TimeoutExpired:
         unit = "second" if seconds == 1 else "seconds"
         raise CheckoutUnreadable(f"git {subcommand_of(arguments)} ran out of time after {seconds} {unit}") from None
@@ -489,13 +480,26 @@ def base_ref(checkout: Path) -> str | None:
     refs/remotes/origin/ and names a commit, or `refs/remotes/origin/main` when origin/HEAD is no symbolic ref and that
     names a commit. It is a local read, bounded like every read of a configured checkout, and never fetches. The
     branch's name is the origin owner's text: callers pass this ref to git as it is, never to a shell, and never print
-    it unsanitized. Raises CheckoutUnreadable when a read runs out of time or prints too much."""
+    it unsanitized. A path without a `.git` of its own has none, and no git runs there, so a folder inside a repository
+    is never taken for that repository. Raises CheckoutUnreadable when a read runs out of time or prints too much."""
+    if not is_checkout(checkout):
+        return None
     named = checkout_output(checkout, "symbolic-ref", "--quiet", ORIGIN_HEAD)
     ref = named or FALLBACK_BASE
     if not ref.startswith(ORIGIN_REFS):
         return None
     committed = checkout_output(checkout, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
     return ref if committed else None
+
+
+def no_base_reason(checkout: Path) -> str:
+    """Return why base_ref answers nothing for a configured path: it lacks `.git` or an origin, or its default branch
+    can't be told. `git remote get-url` exits 2 only for a remote that isn't there; a `.git` git can't read exits
+    otherwise.
+    Raises CheckoutUnreadable as base_ref does."""
+    if not is_checkout(checkout) or checkout_git(checkout, "remote", "get-url", "origin").returncode == 2:
+        return NEEDS_GIT
+    return NO_DEFAULT_BRANCH
 
 
 def kill_process_group(process: subprocess.Popen) -> None:
@@ -874,8 +878,8 @@ def skipped_message(state: Path, count: int) -> str:
 
 
 def configured_repos(config: dict) -> list[Path]:
-    """Return the configured git repos, which ship publishes from. A folder is never shipped (K12)."""
-    return [Path(repo) for repo in config.get("repos", []) if isinstance(repo, str) and not is_folder(config, repo)]
+    """Return the configured repos, which ship publishes from."""
+    return [Path(repo) for repo in config.get("repos", []) if isinstance(repo, str)]
 
 
 def make_private_directory(path: Path) -> Path:

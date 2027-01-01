@@ -16,12 +16,10 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_support"))
 
-import folder_fixtures as folders  # noqa: E402
 import git_fixtures as fixtures  # noqa: E402
-from test_loop_acceptance import item_document, loop_branch  # noqa: E402
-import test_loop_folders_acceptance as folder_tests  # noqa: E402
+from terminal import run_on_terminal  # noqa: E402
+from test_loop_acceptance import IMPROVE, PLUGIN_ROOT, item_document, loop_branch, write_state  # noqa: E402
 import test_loop_items_acceptance as items_tests  # noqa: E402
-from test_loop_folders_acceptance import BASE_FILES, NOTES, NOTES_FIX, READY, SKILL  # noqa: E402
 from test_loop_items_acceptance import S1, S2, S3, S4, brief, commit, finding, fix_key  # noqa: E402
 
 ONE, TWO, THREE = "~/skills/report/SKILL.md", "plugin:writer/skills/draft/SKILL.md", "/opt/shared/rules.md"
@@ -33,6 +31,11 @@ SINCE_ADDED = ("{number} suggested by a review (untrusted) in {repo}, which you 
 NEEDED = {"yes": "the fix can't work without it", "likely": "the fix is unlikely to work without it"}
 NOT_KEPT = "and {count} more needed changes outside your repos that the loop didn't keep"
 NO_PLAN = "no planned change in your repos; only the changes it strongly suggests can fix it"
+NOTES = "field-notes"
+BASE_FILES = {"notes.md": "# Notes\n\nFirst line.\nSecond line.\n", "docs/guide.md": "Read the notes first.\n"}
+NOTES_FIX = {"notes.md": "# Notes\n\nFirst line.\nOne better line.\n"}
+SKILL = fixtures.SKILL_FRONTMATTER + "Prefer the longer form.\n"
+READY = ("waiting", "outside-allowlist")
 
 
 def suggestion(source=ONE, needed="yes", change="Drop the second step there."):
@@ -83,8 +86,37 @@ class SuggestedItems:
                 self.assertEqual(sorted(found), sorted(lines))
 
 
-class SuggestionTestCase(SuggestedItems, folder_tests.FolderTestCase):
-    """The configured folder `field-notes`, whose sessions show problems that need changes elsewhere."""
+class SuggestionTestCase(SuggestedItems, items_tests.ReviewTestCase):
+    """The configured repo `field-notes`, whose sessions show problems that need changes elsewhere."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.new_checkout(NOTES, BASE_FILES)
+        self.configure(self.repo)
+
+    def new_checkout(self, name, files=None, parent="work"):
+        return fixtures.create_checkout(self.sandbox, name, {"notes.txt": "Notes.\n"} if files is None else files, parent)
+
+    def configure(self, *repos):
+        self.sandbox.write_config(list(repos), self.marketplace)
+
+    def add_items(self, *items):
+        path = self.sandbox.state / "state.json"
+        known = list(json.loads(path.read_text(encoding="utf-8"))["items"].values()) if path.exists() else []
+        write_state(self.sandbox, *known, *items)
+
+    def on_terminal(self, *arguments, typed="y\n", **env):
+        """Run improve as a person at a terminal who types this."""
+        command = [sys.executable, str(PLUGIN_ROOT / IMPROVE), *map(str, arguments)]
+        result = run_on_terminal(command, self.sandbox.env(**env), self.sandbox.root, typed, True)
+        self.assertNotIn("Traceback", result.stdout + result.stderr)
+        return result
+
+    def assertExit(self, result, code):
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+
+    def assertNotAsked(self, result):
+        self.assertNotIn("[y/N]", result.stdout)
 
     def try_fix(self, reason, number=1, **note):
         """A fix run that prepares nothing for this reason."""
@@ -286,7 +318,7 @@ class SuggestionTests(SuggestionTestCase):
         # Given
         api = fixtures.create_checkout(self.sandbox, "api", {"x.md": "X\n"}, "home/src")
         self.assertEqual(api, self.sandbox.home / "src" / "api")
-        self.configure(self.repo, repos=[api])
+        self.configure(self.repo, api)
         dropped = ("api:x.md", "~/src/api/x.md", str(api / "x.md"), f"{NOTES}:notes.md", str(self.repo / "new.md"),
                    "/" + "x" * 200, "/opt/../x.md", "/opt/a\nb.md", ONE, 7, None)
         log = len(self.worker_log())
@@ -389,7 +421,7 @@ class SuggestionTests(SuggestionTestCase):
         before = self.item(1)
 
         # When / Then
-        for command in ("show", "fix", "ship", "apply"):
+        for command in ("show", "fix", "ship"):
             for name in ("1.1", "#1.1"):
                 with self.subTest(command=command, name=name):
                     result = self.on_terminal(command, name)
@@ -411,23 +443,9 @@ class SuggestionTests(SuggestionTestCase):
         self.assertExit(self.improve("dismiss", "1.1", CLAUDECODE="1"), 2)
         self.assertEqual(self.item(1), before)
 
-    def test_given_a_fix_and_a_dismissed_needed_suggestion_when_applied_then_the_line_comes_first(self):
-        # Given
-        self.suggest(suggestion(ONE))
-        self.fix_it()
-        self.dismiss_suggestion("1.1")
-
-        # When
-        result = self.on_terminal("apply", "1")
-
-        # Then
-        self.assertExit(result, 0)
-        self.assertIn(dismissed_line("1.1"), result.stdout.partition("[y/N]")[0])
-        self.assertEqual((self.repo / "notes.md").read_text(encoding="utf-8"), NOTES_FIX["notes.md"])
-
     def test_given_the_same_outside_cause_in_two_repos_when_one_is_dismissed_then_the_other_stays(self):
         # Given
-        other = self.new_folder("other-notes")
+        other = self.new_checkout("other-notes")
         self.configure(self.repo, other)
         self.suggest(suggestion(ONE))
         self.review(S2, self.noted(self.finding_with(suggestion(ONE), target=str(other), source="notes.txt")))
@@ -513,29 +531,14 @@ class ClearSuggestionTests(SuggestionTestCase):
             self.assertExit(self.on_terminal("clear", "1.1"), 3)
         self.assertEqual(self.item(1), before)
 
-    def test_given_a_folder_fix_when_its_item_is_cleared_then_its_objects_go_at_the_next_pack(self):
-        # Given
-        head = self.prepare(NOTES_FIX)
-        self.assertTrue(folders.has_object(self.sandbox, self.store(), head))
-
-        # When
-        self.assertExit(self.on_terminal("clear", "1"), 0)
-
-        # Then
-        self.assertEqual((self.items(), self.store_refs(prefix=folder_tests.LOOP_REFS)), ({}, {}))
-        self.clean_review(S1)
-        self.assertFalse(folders.has_object(self.sandbox, self.store(), head))
-        self.assertEqual(folders.entries_of(self.repo), folders.as_entries(BASE_FILES))
-
-
 class AddedSinceTests(SuggestionTestCase):
-    """R4-A57: a suggestion whose file's folder the user adds later (K34, K38)."""
+    """R4-A57: a suggestion whose file's repo the user adds later (K34, K38)."""
 
     def add_the_skill(self):
-        self.skill = self.new_folder("report", {"SKILL.md": SKILL}, "home/skills")
+        self.skill = self.new_checkout("report", {"SKILL.md": SKILL}, "home/skills")
         self.configure(self.repo, self.skill)
 
-    def test_given_a_suggestion_when_the_user_adds_its_folder_then_the_problem_becomes_that_folders_own(self):
+    def test_given_a_suggestion_when_the_user_adds_its_repo_then_the_problem_becomes_that_repos_own(self):
         for same_as in (None, 1):
             with self.subTest(same_as=same_as):
                 # Given

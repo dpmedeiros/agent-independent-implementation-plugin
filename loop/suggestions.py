@@ -87,8 +87,7 @@ def sources_of(item: dict) -> list[str]:
 
 
 def dismissed_lines(item: dict) -> list[str]:
-    """The line for each dismissed entry whose `needed` isn't `no` (K34), which `show`, the list, `ship` and `apply`
-    print."""
+    """The line for each dismissed entry whose `needed` isn't `no` (K34), which `show`, the list and `ship` print."""
     return [f"{name_of(item, entry)} dismissed: {WARNINGS[needed_of(entry)]}" for entry in entries_of(item)
             if is_dismissed(entry) and needed_of(entry) != "no"]
 

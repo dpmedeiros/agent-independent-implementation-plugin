@@ -64,7 +64,7 @@ from typing import Collection, Mapping, NamedTuple  # noqa: E402
 from urllib.parse import unquote, urlsplit  # noqa: E402
 
 from loop import (  # noqa: E402
-    apply, commands, common, config as loop_config, fix, listing, reconcile, runner, shiplog, state as loop_state,
+    commands, common, config as loop_config, fix, listing, reconcile, runner, shiplog, state as loop_state,
     suggestions, timer,
 )
 from loop.checks import (  # noqa: E402
@@ -1391,7 +1391,7 @@ def default_branch_problem(repo: Path) -> str | None:
     if not common.is_directory(repo):
         return None
     try:
-        return None if common.base_ref(repo) else common.NO_DEFAULT_BRANCH
+        return None if common.base_ref(repo) else common.no_base_reason(repo)
     except common.CheckoutUnreadable as problem:
         return str(problem)
 
@@ -1439,7 +1439,7 @@ def ship_all(config: dict) -> int:
             return 1
 
     document = loop_state.read_document(state) or {"items": {}}
-    for line in suggestions.fix_warnings(document, {each.key for each in loop_config.repos(config) if not each.folder}):
+    for line in suggestions.fix_warnings(document, {each.key for each in loop_config.repos(config)}):
         print(loop_state.sanitize(line), flush=True)
     marketplace = Path(config["marketplace"]) if config.get("marketplace") else None
     attempts = [(ship_published, repo, branch) for repo, branch in published]
@@ -1516,12 +1516,8 @@ def dispatch(request: cli.Request) -> int:
     if request.command in ("timer-on", "timer-off"):
         commands.require_configured(state)
         return timer.timer_on(state) if request.command == "timer-on" else timer.timer_off(state)
-    if request.command == "show" and request.patch:
-        return apply.patch_command(state, request.number)
     if request.command == "show":
         return commands.show_item(state, request.number, request.as_json, request.detail)
-    if request.command == "apply":
-        return apply.command(state, request.number, request.undo)
     if request.command == "fix":
         return fix.fix_command(state, request.number)
     if request.command == "dismiss" and request.suggestion is not None:

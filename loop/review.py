@@ -22,7 +22,7 @@ import re
 from typing import NamedTuple
 
 from loop import (
-    checks, common, config as loop_config, folders, privacy, reconcile, refs, repeats, state as loop_state, suggestions,
+    checks, common, config as loop_config, privacy, reconcile, refs, repeats, state as loop_state, suggestions,
 )
 from loop.config import Repo
 from loop.suggestions import Listed
@@ -414,14 +414,14 @@ def import_branches(state: Path, repo: Repo, clone: Path, run_id: str, branches:
                     staged: dict[str, str]) -> None:
     for branch in branches:
         suffix = branch.removeprefix(common.LOOP_BRANCH_PREFIX)
-        problem = refs.stage(repo.home, clone, run_id, repo.key, suffix, staged)
+        problem = refs.stage(repo.path, clone, run_id, repo.key, suffix, staged)
         if problem:
             common.log_line(state, f"could not import {branch} into {repo.path}: {problem}")
 
 
 def delete_staging(repos: list[Repo], run_id: str) -> None:
     for repo in repos:
-        refs.delete_staging(repo.home, run_id)
+        refs.delete_staging(repo.path, run_id)
 
 
 # Applying a review's note
@@ -528,13 +528,13 @@ def take_diagnosis(target: dict, entry: Resolved, state: Path) -> None:
     loop_state.finish(target, before)
 
 
-def attach(target: dict, branch: str, found: Inspected, tests: dict | None, folder: bool = False) -> None:
+def attach(target: dict, branch: str, found: Inspected, tests: dict | None) -> None:
     """Give an item the branch a fix run made for it."""
     before = loop_state.snapshot(target)
     target["change"] = loop_state.new_change(branch, found.sha, found.date, tests)
-    loop_state.set_state(target, "waiting", "ready-to-apply" if folder else "ready-to-ship")
+    loop_state.set_state(target, "waiting", "ready-to-ship")
     if found.check is not None:
-        loop_state.apply_check(target, found.check, False, folder)
+        loop_state.apply_check(target, found.check, False)
     loop_state.finish(target, before)
 
 
@@ -577,16 +577,6 @@ def apply_note(state_dir: Path, note: dict, session: SessionInfo, bases: dict[st
 # Applying a fix run's note
 
 
-def has_snapshot_root(repo: Repo, sha: str) -> bool:
-    """Tell whether a folder's fix has the folder's latest snapshot as its one commit without a parent. A store git
-    can't read, or with no snapshot, says no: two reads that both found nothing don't match."""
-    try:
-        root, snapshot = folders.root_commit(repo.home, sha), folders.rev(repo.home, folders.SNAPSHOT)
-    except folders.Unreadable:
-        return False
-    return root is not None and root == snapshot
-
-
 def candidate_branches(findings: list[Finding], repos: list[Repo], staged: dict[str, dict[str, str]]) -> dict:
     """Return {(repo key, branch): sha} for the branches that pass every rule that needs no state: named by one
     finding whose target is the repo, `auto-improve/<repo key>-` named, staged by this run, and ahead of the base."""
@@ -599,9 +589,7 @@ def candidate_branches(findings: list[Finding], repos: list[Repo], staged: dict[
         if repo is None or branch not in unique or not plain_branch(branch, repo):
             continue
         sha = staged.get(repo.key, {}).get(branch.removeprefix(common.LOOP_BRANCH_PREFIX))
-        if sha is not None and repo.folder and not has_snapshot_root(repo, sha):
-            continue  # A folder's fix has the run's snapshot as the one commit without a parent (K11).
-        if sha is not None and refs.commits_ahead(repo.home, sha):
+        if sha is not None and refs.commits_ahead(repo.path, sha):
             found[(repo.key, branch)] = sha
     return found
 
@@ -612,9 +600,9 @@ def inspect_candidates(candidates: dict, repos: list[Repo]) -> dict[tuple[str, s
     inspected = {}
     for (key, branch), sha in candidates.items():
         repo = by_key[key]
-        check = checks.evaluate_folder(repo, branch, sha) if repo.folder else checks.evaluate(repo.path, branch, sha)
+        check = checks.evaluate(repo.path, branch, sha)
         inspected[(key, branch)] = Inspected(sha, check._asdict() if check is not None else None,
-                                             refs.commit_date(repo.home, sha))
+                                             refs.commit_date(repo.path, sha))
     return inspected
 
 
@@ -629,8 +617,9 @@ def accepted_branches(repos: list[Repo], candidates: dict, entries: dict) -> set
     published.json entry: a name that was pushed is used once (R1-48)."""
     present = {}
     published = {}
-    for repo in repos:
-        listing = refs.listing(repo.home, common.quarantine_prefix(repo.path))
+    named = {key for key, _ in candidates}
+    for repo in (each for each in repos if each.key in named):
+        listing = refs.listing(repo.path, common.quarantine_prefix(repo.path))
         present[repo.key] = None if listing is None else set(listing)
         published[repo.key] = reconcile.published_branches(repo, entries)
     return {(key, branch) for (key, branch) in candidates
@@ -642,7 +631,7 @@ def run_transactions(state: Path, commands: dict[str, tuple[Repo, list[str]]]) -
     """Run each repo's ref transaction. Return the keys of the repos where it succeeded; a failure is logged."""
     done = set()
     for key, (repo, lines) in commands.items():
-        if refs.update_refs(repo.home, lines):
+        if refs.update_refs(repo.path, lines):
             done.add(key)
         else:
             common.log_line(state, f"git refused the ref changes for {key}; the fix is recorded without a change")
@@ -724,7 +713,7 @@ def apply_fix(state_dir: Path, number: int, repo: Repo, note: dict, staged: dict
         if repo.key not in run_transactions(state_dir, commands):
             return record_fix(item, NOT_KEPT_REFUSED)
         log_dropped(state_dir, suggestions.merge_fix_note(item, listed))
-        attach(item, branch, inspected[(repo.key, branch)], tests_of(note), repo.folder)
+        attach(item, branch, inspected[(repo.key, branch)], tests_of(note))
         return None
 
 
@@ -734,7 +723,7 @@ def unkept_branches(repos: list[Repo], staged: dict[str, dict[str, str]]) -> lis
     turns out needless costs less than a commit nobody is told of."""
     found = []
     for repo in repos:
-        held = set((refs.listing(repo.home, common.quarantine_prefix(repo.path)) or {}).values())
+        held = set((refs.listing(repo.path, common.quarantine_prefix(repo.path)) or {}).values())
         for suffix, sha in sorted(staged.get(repo.key, {}).items()):
             if sha not in held:
                 found.append((f"{common.LOOP_BRANCH_PREFIX}{suffix}", repo.key, sha))

@@ -10,6 +10,7 @@ VERSION = "2.1.358"
 STEP = timedelta(seconds=47)
 MAKE_COMMAND = "make release-notes VERSION=0.3.1"
 NOTES = "# 0.3.1\n\n## Added\n- Start the demo plugin\n"
+TRIP_TABLE = "| Cost | EUR |\n| --- | --- |\n| Lunch | 20.00 |\n| Ferry | 34.00 |\n"  # What runs S1 and S2 commit.
 
 
 class Session(NamedTuple):

@@ -29,7 +29,7 @@ NOT_CONFIGURED = "improvement loop not configured; run install.py (see the guide
 LISTED_STATES = ("open", "revising", "waiting", "blocked", "approved", "shipping", "merged")
 CHECKED_STATES = ("waiting", "approved", "blocked")
 FIX_STATES = ("revising", "approved", "shipping", "merged", "done")
-BLOCKING_STATUSES = ("privacy", "ci-config", "too-large", "unsafe-file")
+BLOCKING_STATUSES = ("privacy", "ci-config", "too-large")
 # The reasons of a `done` item whose fix reached its origin, as a merge or as a branch.
 PUBLISHED_REASONS = ("shipped", "pushed", "applied")
 # The first version of the merge rules whose stored results name kinds and places, in short text (K21).
@@ -90,14 +90,8 @@ REASON_TEXTS = {
     "owner-must-pin": "merged; the marketplace owner must update it",
     "gone": "removed outside the loop",
 }
-
-# The reasons only a folder's fix has (K31); a text may hold the item's `{id}`.
-FOLDER_REASON_TEXTS = {
-    "ready-to-apply": "ready: run improve apply {id}",
-    "unsafe-file": "changes a path apply won't write",
-    "applied": "applied to the folder",
-}
-ALL_REASON_TEXTS = {**REASON_TEXTS, **FOLDER_REASON_TEXTS}
+# No command sets this any more; an item an earlier version applied keeps it.
+RETIRED_REASON_TEXTS = {"applied": "applied to the folder"}
 
 
 class NewerStateError(Exception):
@@ -201,8 +195,8 @@ def is_listed(item: dict) -> bool:
 
 def reason_text(item: dict) -> str | None:
     """Return the fixed text of an item's reason code, or None when it has no known one."""
-    text = ALL_REASON_TEXTS.get(item.get("reason"))
-    return text.replace("{id}", str(item.get("id"))) if text else None
+    reason = item.get("reason")
+    return REASON_TEXTS.get(reason) or RETIRED_REASON_TEXTS.get(reason)
 
 
 def state_text(item: dict) -> str:
@@ -297,7 +291,7 @@ def owner_of(document: dict, repo_key: str, branch: str, sha: str | None = None)
     return min(held, key=lambda item: (item.get("state") == "dismissed", -item["id"]), default=None)
 
 
-def apply_check(item: dict, check: dict, published: bool, folder: bool = False) -> None:
+def apply_check(item: dict, check: dict, published: bool) -> None:
     """Store a check result on its item and let it decide the item's reason, as the design's R1-4 says.
 
     A check always sets what `protected` and `github_only` report. It replaces `ready-to-ship` with
@@ -307,21 +301,8 @@ def apply_check(item: dict, check: dict, published: bool, folder: bool = False) 
     before = snapshot(item)
     item["change"]["check"] = dict(check)
     if item["state"] in CHECKED_STATES:
-        place_folder(item, check) if folder else place(item, check, published)
+        place(item, check, published)
     finish(item, before)
-
-
-def place_folder(item: dict, check: dict) -> None:
-    """Place a folder's fix (K12): blocked as usual or for an unsafe file, else waiting to be applied, with what a git
-    repo's check would hold back for a person to merge named in the detail."""
-    status, detail = check["status"], check["detail"]
-    if status in BLOCKING_STATUSES:
-        set_state(item, "blocked", status, detail)
-        item["approval"] = None
-    elif item["state"] in ("waiting", "blocked", "approved"):
-        held = f"{REASON_TEXTS[status]}: {detail}" if status in MERGE_CODES and detail else None
-        set_state(item, "waiting", "ready-to-apply", held)
-        item["approval"] = None
 
 
 def place(item: dict, check: dict, published: bool) -> None:
@@ -542,8 +523,13 @@ def load(state: Path) -> Loaded:
 
 def drop_old_details(document: dict) -> None:
     """Set `detail` to None in each stored check whose `rules` isn't an integer of FIRST_SHORT_RULES or more, and in its
-    item: a result names its matches by kind and place, and a result under earlier rules is checked again (K21)."""
+    item: a result names its matches by kind and place, and a result under earlier rules is checked again (K21).
+
+    A fix of a folder without git, which no command applies any more, makes its item an open finding again."""
     for item in all_items(document):
+        if item.get("state") in CHECKED_STATES and item.get("reason") in ("ready-to-apply", "unsafe-file"):
+            set_state(item, "open", None)
+            item.update(change=None, approval=None, last_seen=today_text())
         check = item["change"].get("check") if isinstance(item.get("change"), dict) else None
         if isinstance(check, dict) and not (is_integer(check.get("rules")) and check["rules"] >= FIRST_SHORT_RULES):
             check["detail"] = item["detail"] = None
@@ -728,7 +714,7 @@ def status_item(item: dict) -> dict:
     sessions = item.get("sessions") if isinstance(item.get("sessions"), list) else []
     return {
         "id": item["id"], "label": label(item), "state": item["state"],
-        "reason": item["reason"] if item.get("reason") in ALL_REASON_TEXTS else None, "repo": safe_name(item.get("repo")),
+        "reason": item["reason"] if item.get("reason") in {*REASON_TEXTS, *RETIRED_REASON_TEXTS} else None, "repo": safe_name(item.get("repo")),
         "head": change.get("head") if SAFE_SHA.fullmatch(str(change.get("head"))) else None,
         "protected": protected_flag(check), "github_only": github_only_flag(check), "via_agent": via_agent(item),
         "sessions": [entry["id"] for entry in sessions if isinstance(entry, dict) and common.is_safe_session_id(

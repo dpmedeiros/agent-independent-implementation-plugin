@@ -301,22 +301,14 @@ class TransportTests(PartialCloneTestCase):
         self.check_control(ran)
 
     def test_given_a_partial_clone_that_names_a_transport_when_the_loop_reads_it_then_nothing_runs(self):
-        common, folders, listing = load("common"), load("folders"), load("listing")
+        common, listing = load("common"), load("listing")
         complete = self.checkout("complete", "--filter=blob:none")
-        sparse = self.checkout("sparse", "--filter=blob:none", "--sparse")
-        self.git(sparse, "sparse-checkout", "set", "docs")
         head = self.fix_head(complete)
         old_notes = self.git(complete, "rev-parse", "HEAD~1:notes.md")
-        ignore_file = self.git(sparse, "rev-parse", "HEAD:src/.gitignore")
         self.assertIn(f"?{old_notes}", self.missing(complete))
-        self.assertIn(f"?{ignore_file}", self.missing(sparse))
 
         def read(checkout):
             self.assertNotEqual(common.checkout_git(checkout, "cat-file", "-p", old_notes).returncode, 0)
-
-        def list_folder(checkout):
-            with contextlib.suppress(folders.Unreadable):
-                folders.listed_paths(checkout)
 
         def clone(checkout):
             shutil.rmtree(self.root / "clone", ignore_errors=True)
@@ -325,7 +317,7 @@ class TransportTests(PartialCloneTestCase):
         def show(checkout):
             self.assertIn("can't be read", "\n".join(listing.diff_of({"change": {"head": head}}, checkout)))
 
-        operations = (("read", complete, old_notes, read), ("folder listing", sparse, ignore_file, list_folder),
+        operations = (("read", complete, old_notes, read),
                       ("clone", complete, old_notes, clone), ("show", complete, old_notes, show))
         for operation, base, blob, use in operations:
             # The attacks use the name the loop allows for this operation, as the code has it.
@@ -509,7 +501,7 @@ class OldGitFsmonitorTests(CheckoutTestCase):
         return checkout
 
     def assert_the_loop_runs_nothing(self, checkout):
-        common, folders = load("common"), load("folders")
+        common = load("common")
 
         def cloned():
             problem, clone = self.create_clone(checkout)
@@ -517,7 +509,6 @@ class OldGitFsmonitorTests(CheckoutTestCase):
             return clone
 
         for label, use in (
-                ("folder read", lambda: folders.read_folder(checkout)),
                 ("read of a checkout", lambda: common.checkout_git(checkout, "status", "--porcelain")),
                 ("clone, then a read of it", lambda: common.checkout_git(cloned(), "status", "--porcelain"))):
             with self.subTest(label):

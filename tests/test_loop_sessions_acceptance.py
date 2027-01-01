@@ -136,7 +136,13 @@ class SessionsTestCase(LoopCommandTestCase):
         self.git(repo, "init", "-q", "-b", "main")
         if commits:
             self.commit(repo, "Start", self.ago(days=60), files={"README.md": f"{name}\n", **(files or {})})
+            self.give_origin(repo)
         return repo
+
+    def give_origin(self, repo):
+        """An origin and its default branch, without which a configured repo is no configured work."""
+        self.git(repo, "remote", "add", "origin", str(self.sandbox.root / "origins" / f"{repo.name}.git"))
+        self.git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
 
     @staticmethod
     def commit_environment(at, email, committed_at):
@@ -522,6 +528,7 @@ class AttributionTests(SessionsTestCase):
         repo = self.new_repo("fresh", commits=False)
         session = self.session(repo)
         sha = self.commit(repo, "A change", self.at)
+        self.give_origin(repo)
         self.print_commit(session, repo, sha, self.at, "[main (root-commit) {sha}] A change\n 1 file changed")
         self.cases["fresh"] = (repo, self.save(session), "model")
 
