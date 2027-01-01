@@ -75,9 +75,11 @@ execution:
     Candidate J, a parking permit report. Its first implementation review
     inspected the whole change and returned one blocking finding: the monthly
     total counts a renewed permit twice, against a stated requirement. Nothing
-    could be removed to correct it. The fixer added a scheduled job that keeps a
-    stored table of permits grouped by vehicle, which the total now reads. A test
-    that failed before now passes, as do all required checks.
+    could be removed to correct it, and no change to the existing calculation or
+    the other existing parts could count a renewal once. The fixer added a
+    scheduled job that keeps a stored table of permits grouped by vehicle, which
+    the total now reads. A test that failed before now passes, as do all required
+    checks.
 
     Candidate K, an office lunch order page. Its first implementation review
     returned one blocking finding: a dish marked sold out can still be ordered
