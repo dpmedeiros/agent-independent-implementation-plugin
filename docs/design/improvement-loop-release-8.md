@@ -12,9 +12,10 @@ design's Release 8 section, and its 5.2, 8.7 and 10 where they differ. Its first
 2027-01-01, asked for changes: one click could merge a protected change nobody had seen (R8-2), the mod guessed how its
 ship ended (R8-3a, R8-10), and the pane could pass the engine's limits (R8-11). Its second, of `88920e8` on the same
 day, closed those three and found a fourth: one click could still merge, unseen, a pull request the loop had opened
-alone (R8-2, R8-10). That is corrected here and not reviewed yet. Not built. Before the build: a review of that
-correction, a version per part (minor per release), and [V1 and V2](#verify-first). R8, R8-A, H, Q8 and V numbers are
-this file's.
+alone (R8-2, R8-10). Its third, of `0c2281b` on the same day, closed that and found a fifth: once a fix's ref had moved,
+Merge in the pane could merge the earlier version, which the loop had already pushed (R8-2). That is corrected here and
+not reviewed yet. Not built. Before the build: a review of that correction, a version per part (minor per release), and
+[V1 and V2](#verify-first). R8, R8-A, H, Q8 and V numbers are this file's.
 
 ## Why
 
@@ -122,6 +123,32 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
   request is open, and any other waits open when its checks haven't passed (N6). Without `gh` or its login it pushes and
   opens no pull request, as N6 says. Exit codes are `improve ship`'s.
 
+  **Only the shown commit.** `ship <id>`, with `--commit` or after N4's `y`, settles or ships the commit that was shown
+  and no other. `improve.ship_item` checks this in one place: under the run lock, after it reads the item again and
+  before it calls `ship_published` or `ship_ready`. A `published.json` entry of the fix's branch, of either path,
+  pending or not, with a pull request or without, needs `<sha>` as its `imported_sha`, whether the view counts or not.
+  Otherwise, also when the entry has no `imported_sha`, ship prints the line below and ends with exit 1, `failed`.
+  Nothing is opened, pushed, merged, pinned or deleted, the entry and the ref stay, and Release 6's delivery step (its
+  N5) doesn't run; after a ship that passes, that step also pins the repo's other fixes that are already merged, as
+  Release 6 says. A `published.json` that doesn't parse ends ship too, with today's `cannot ship:` line, exit 1. What
+  was checked stays true, since only a holder of the run lock writes an entry. A fix without an entry ships its
+  quarantine tip, which `prepare_commit` refuses unless it is `<sha>` (N5's `expected`).
+
+  A pending entry whose push never reached origin gets the same check, because ship hasn't asked origin yet. When it is
+  of `<sha>`, ship goes on as today: on the GitHub path it drops the entry and ships the fix as ready, with `<sha>`
+  still as `expected`; on the push path it pushes the recorded commit again. When it is of another commit, ship refuses,
+  and plain `improve ship` drops the entry and ships the ref's tip by its own rules.
+
+  Release 5's Part B builds the check for `ship <id>`. In its N5 this sentence replaces the one that begins `An open
+  pull request's entry needs the shown sha`, whose line names a pull request that may not exist:
+
+  > `ship <id>` settles or ships only the shown commit: under the run lock, after it reads the item again and before
+  > `ship_published` or `ship_ready` runs, a `published.json` entry of the fix's branch, of either path, pending or not,
+  > with a pull request or without, needs the shown sha as its `imported_sha`; else, also when it has none, `#<id>: an
+  > earlier ship may have pushed another version of this fix, so nothing was shipped; run improve ship to settle that
+  > one, and merge or close its pull request on GitHub if one stays open`, exit 1, and nothing is opened, pushed,
+  > merged, pinned or deleted.
+
   **`--seen`** says that the user had that commit's whole diff drawn above the button. Only the pane's Merge passes it
   (R8-11), and it counts only when `change.shown`, read with the item under the run lock, is `<sha>`. Without it, N5's
   OK isn't given: ship stops wherever plain `improve ship` would stop on this fix, whatever the stored check says. A
@@ -140,14 +167,14 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
   So when the default branch gains a manifest that makes the fix's file a protected one before ship pushes it, a press
   from the row stops where plain ship does, though the stored check, which no move of the base makes due
   (`state.check_is_due`), still says `ready`.
-- **R8-3. `--detach`**, only with `--commit`, runs R8-2's checks, exits 3 when the run lock is held, then starts the
-  same command without `--detach`, with `start_new_session`, standard input on `/dev/null`, output and error appended to
-  `logs/ship-<id>.log` (`common.open_private_append`; cleanup deletes such a log 14 days after its last change, since
-  `common.is_own_run_log` takes its name), prints `#<id>'s ship started in the background; its output goes to <log>` and
-  exits 0. A log that can't be opened, or a child that can't start, prints `#<id>'s ship didn't start: <error>`, exit 1.
-  Detaching is needed because a ship's tests may run for 30 minutes (`improve.TEST_TIMEOUT_SECONDS`) and `$.process.run`
-  kills its child after at most ten (5.5). The log is needed because R8-3a records only codes, and the reason of a
-  failed test or a refused push is in ship's output alone.
+- **R8-3. `--detach`**, only with `--commit`, makes R8-2's refusals of exit 2, exits 3 when the run lock is held, then
+  starts the same command, which makes every check itself, without `--detach`, with `start_new_session`, standard input
+  on `/dev/null`, output and error appended to `logs/ship-<id>.log` (`common.open_private_append`; cleanup deletes such
+  a log 14 days after its last change, since `common.is_own_run_log` takes its name), prints `#<id>'s ship started in
+  the background; its output goes to <log>` and exits 0. A log that can't be opened, or a child that can't start, prints
+  `#<id>'s ship didn't start: <error>`, exit 1. Detaching is needed because a ship's tests may run for 30 minutes
+  (`improve.TEST_TIMEOUT_SECONDS`) and `$.process.run` kills its child after at most ten (5.5). The log is needed
+  because R8-3a records only codes, and the reason of a failed test or a refused push is in ship's output alone.
 - **R8-3a. A `--commit` ship records how it ended.** The ship that runs, never the parent of `--detach`, whose exit code
   its caller gets, sets its item's `ship` to `{"sha", "at", "exit", "outcome"}`: the `<sha>` it was given, the time
   (UTC, to the millisecond), its exit code and the first of these that holds:
@@ -230,9 +257,11 @@ for these rows. Observed on 2026-12-31 on Linux, in a terminal under tmux, logge
   - **A poll finds its record** in `ships`: its id, its head, and an `at` no earlier than the press. Row 1 shows the
     outcome until [Later]. Only `not-merged` shows nothing of its own, since the item's own row then mostly says why:
     `waiting for checks` is the usual end of a first press in a repo with CI (O63), and after a pull request closed on
-    GitHub the item is a finding again. Two endings leave the row as it was before the press, and only
-    `logs/ship-<id>.log` has the reason: gh's login can't read the checks of a pull request that was already open (O95),
-    or a hold began while the ship ran. The loop doesn't watch the checks; a later press ships the same head.
+    GitHub the item is a finding again. Three endings leave their reason only in `logs/ship-<id>.log`: gh's login can't
+    read the checks of a pull request that was already open (O95), the commit pushed for it can't be read (N5), or a
+    hold began while the ship ran. After the first two the row says only `pull request open`. After a hold it says what
+    it said before the press or, once the branch was pushed, `pull request open`, even before one is. The loop doesn't
+    watch the checks; a later press ships the same head.
   - **60 minutes pass without a record**, because the ship still runs, was killed or couldn't save one: row 1 says
     `no result from #7's ship after 60 minutes`.
 
@@ -405,7 +434,7 @@ Every session reads the same `status.json`, so a press in one updates the others
 | R8-A1 | `ship 7 --commit <head> --detach` without a terminal, on a ready fix with a fake remote: exit 0 in under 2 s while the child still runs; the caller's pipes reach EOF at once; the item ends as `improve ship 7` would; `logs/ship-7.log`, mode 600, holds ship's line, also `tests failed` for a fix whose tests fail. A log path that can't be opened: exit 1, no child | R8-2, R8-3 |
 | R8-A1a | The record, each in `ships` with the sha, the exit code and an `at` after the start: a merge, `merged`, 0, the item `done`; a merge whose marketplace step gives exit 1, `merged`, 1; no `gh` login, and an origin off GitHub, `pushed`, 0, the item `done`; checks still running, a `github_only` fix, an item dismissed meanwhile, a pull request closed on GitHub and a hold that begins during the tests, `not-merged`, 0; on an item already `waiting-for-checks`, a login GitHub rejects, a checks read that fails and a run lock taken after the parent looked, `failed`, 1, 1 and 3, its reason unchanged; failed tests, `failed`. `running` is null in the same file. A second ship replaces the record; one over a day old isn't listed. A state file that can't be written: the line in the log, ship's own exit code. `CLAUDECODE=1`, an unknown id and the parent of `--detach`: no record | R8-3a |
 | R8-A2 | Exit 2 with its text: `CLAUDECODE=1`, a short or other sha, `--detach` or `--seen` without `--commit`, a folder fix, a dismissed or done item, a `revising` fix, and a diff that can't be read, protected or `ready`, with N4's line. Exit 3 with the lock held. A protected fix with `--seen`, shown at its head, merges; a `github_only` one stops at its pull request | R8-1, R8-2 |
-| R8-A2a | Blocker 1: a fix with the stored check `ready`; then `origin/<default>` gains a manifest that registers the file the fix edits, and, apart, a letter-case twin of it. `ship 7 --commit <head>`: the pull request open, no `gh pr merge` call, exit 0, `view-first`; the same on a second run, its pull request open and its checks green; the same when `show 7` recorded the view but `--seen` is missing, and when `--seen` is there but nothing was recorded, an older head was, or `show` ran in an agent session. After `show 7`, with `--seen`: it merges. A `ready` fix whose gate asked for changes: without a view nothing is pushed, N7's line, `view-first`; with one it ships. A `ready` fix on an unmoved base merges without a view. Blocker 4: an open `unattended` entry, its stored check `ready` and all its checks green, once with the base unmoved and once after `origin/<default>` gained a manifest that registers the fix's file: `ship 7 --commit <head>`, and the same with `--seen` but no view recorded, print N7's line and make no `gh pr merge` call, pull request open, exit 0, `view-first`; the same for such an entry without a pull request, which ship opens first. After `show 7`, with `--seen`: each merges | R8-2 |
+| R8-A2a | Blocker 1: a fix with the stored check `ready`; then `origin/<default>` gains a manifest that registers the file the fix edits, and, apart, a letter-case twin of it. `ship 7 --commit <head>`: the pull request open, no `gh pr merge` call, exit 0, `view-first`; the same on a second run, its pull request open and its checks green; the same when `show 7` recorded the view but `--seen` is missing, and when `--seen` is there but nothing was recorded, an older head was, or `show` ran in an agent session. After `show 7`, with `--seen`: it merges. A `ready` fix whose gate asked for changes: without a view nothing is pushed, N7's line, `view-first`; with one it ships. A `ready` fix on an unmoved base merges without a view. Blocker 4: an open `unattended` entry, its stored check `ready` and all its checks green, once with the base unmoved and once after `origin/<default>` gained a manifest that registers the fix's file: `ship 7 --commit <head>`, and the same with `--seen` but no view recorded, print N7's line and make no `gh pr merge` call, pull request open, exit 0, `view-first`; the same for such an entry without a pull request, which ship opens first. After `show 7`, with `--seen`: each merges. Blocker 5: an `unattended` entry with `imported_sha` A, its branch on origin and no pull request; the ref moves to B, and `show 7` records B. `ship 7 --commit B --seen`: R8-2's line, no push, `gh pr create` or `gh pr merge`, entry and ref kept, exit 1, `failed`. The same with its pull request open and all green, and with it merged on GitHub: no pin and no remote deletion. The same without `--seen`, for `ship 7` after `y` (which records no outcome), and for an entry that isn't `unattended`, is pending with nothing on origin, is `push_only`, or has no `imported_sha`. A pending entry of B with nothing on origin: B ships as a ready fix; when the ref moves to C after the check, no push, `failed` | R8-2 |
 | R8-A3 | `show 7` records `change.shown` once outside an agent session; not with `--json`, `--patch`, `CLAUDECODE=1`, or a diff that can't be read; its stdout is byte-identical to before, also when the record can't be saved, with exit 0 and a line on stderr | R8-1 |
 | R8-A4 | A loop question, a review question and other items give `question` `loop`, `review`, null; a change under `hooks/mod/` is `github_only`. Once `improve ship`, `improve fix` and a timer's review have ended, and after Ctrl+C in `improve ship`, `status.json`'s `running` is null with no further command, and a holder that still runs stays named. `review --dry-run` and `report` leave `status.json` as it was, also with an out-of-date `running` in it | R8-4 |
 | R8-A5 | Mounted on `terminal` and `desktop`: each row of [the table](#rows) from a fixture, exactly, with Pause or Resume last; the priority and ` · <n> more`; a folder's fix whose check is `protected` gives row 6, a git fix with `gate-changes-requested` or `pull-request-open` row 5 without [Merge]; a `merged` fix alone gives row 13's count, never `no items` | R8-8, Rows |
@@ -474,11 +503,12 @@ Their designs are final (5 and 7 passed, 6 approved, at the commits in [Status](
 a change in a build changes this design.
 
 - **5:** N4's `ship <id>` with its refusals, the unreadable diff's among them, and its re-read of the item under the run
-  lock; N5's `expected` and its manual-merge reason, found on the commit being shipped; `github_only` stopping at the
-  pull request; N6's reasons on an item whose pull request stays open, with exit 0 (O63), and its push without a pull
-  request when `gh` or its login is missing; N7's three stops, among them the one at an `unattended` entry, which
-  `record_published` keeps. No `approved` state. N2's text of `no-tests-ran` in `state.REASON_TEXTS`, which R8-7
-  copies. Built already: `state.new_change`'s `shown` field.
+  lock; N5's `expected`, its check of an entry's `imported_sha` with the sentence R8-2 gives it, and its manual-merge
+  reason, found on the commit being shipped; `github_only` stopping at the pull request; N6's reasons on an item whose
+  pull request stays open, with exit 0 (O63), and its push without a pull request when `gh` or its login is missing;
+  N7's three stops, among them the one at an `unattended` entry, which `record_published` keeps. No `approved` state.
+  N2's text of `no-tests-ran` in `state.REASON_TEXTS`, which R8-7 copies. Built already: `state.new_change`'s `shown`
+  field.
 - **6:** `status.json`'s `upgrades` entries `{"plugin": "<name>@<marketplace>", "version", "improvements", "at",
   "items"}`, at most 7 days old (N17), names and versions by N1's patterns; loop questions with `question.origin`
   `loop` and no choices, answered by the commands their text names (O80).
@@ -504,7 +534,11 @@ a change in a build changes this design.
   that the user's own ship opened and left for its checks then merges, once they are green, by a press from the row as
   by plain `improve ship` (N5, N7). One that the loop opened alone merges by neither (R8-2).
 - **A fix that takes more than 80,000 bytes to draw**, which a diff of many short lines reaches early, has no Merge in
-  the pane. A protected one then merges only from `improve ship <id>` in a terminal.
+  the pane. One that the row offers no Merge for either (protected, or `pull-request-open`), or that the loop pushed
+  alone, then merges only on GitHub or from `improve ship <id>` in a terminal.
+- **A fix whose ref moved after a push** doesn't ship its later version from a press or `ship <id>` until `improve ship`
+  has settled the earlier one (R8-2). Once the earlier one is merged, no ship sends the later commit, as today:
+  `finish_merged` keeps the ref and the entry, and says so.
 - **A repo with CI takes two presses per fix**, since the loop doesn't watch checks (O63). For a fix the loop pushed
   alone both are the pane's: once the first left it `waiting for checks`, row 4 offers Merge, which ends `view-first`.
 - **The mod's API is young.** `claude plugin test` in CI catches a changed engine only when the pin moves; H1 to H8
