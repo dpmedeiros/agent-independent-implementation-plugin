@@ -17,7 +17,7 @@ from loop import cli
 
 BARE_KEY = re.compile(r"[A-Za-z0-9_-]+")
 REPO_TABLE = "repo"
-DEFAULT_SHIP = "prepare"
+DEFAULT_SHIP, SHIP_PR = "prepare", "pr"
 REFUSAL = "config.toml has a value improve can't rewrite: "
 DEFAULT_FINDINGS_DAYS = 14
 FINDINGS_DAYS_RANGE = range(7, 366)
@@ -113,6 +113,15 @@ def repo_key(document: dict, path: str) -> str:
     table = repo_tables(document).get(path)
     key = table.get("key") if isinstance(table, dict) else None
     return key if isinstance(key, str) and key else repo_name(path)
+
+
+def ship_setting(document: dict, path: Path) -> object:
+    """Return the `ship` value of a configured repo's table, `prepare` without one. Only `pr` acts as anything else."""
+    for entry in repo_paths(document):
+        if Path(entry) == path:
+            table = repo_tables(document).get(entry)
+            return table.get("ship", DEFAULT_SHIP) if isinstance(table, dict) else DEFAULT_SHIP
+    return DEFAULT_SHIP
 
 
 class Repo(NamedTuple):

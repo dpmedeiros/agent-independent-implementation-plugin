@@ -1401,7 +1401,7 @@ class PromptTests(unittest.TestCase):
 
     INPUT = {"session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "repos", "user_repos",
              "marketplace", "kinds", "plugin_root", "post_mortem", "exclude", "commits", "issues", "item",
-             "left_out"}
+             "left_out", "instruction", "earlier_diff"}
     # Whole list items, by the section that holds them; 0 is what comes before section 1.
     LIST_ITEMS = (
         (3, "- `note-only`: a problem or a repeat, but no change qualifies under the rules below."),

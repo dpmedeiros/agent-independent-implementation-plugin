@@ -225,11 +225,19 @@ def repo_line(repo: loop_config.Repo) -> str:
         return f"{repo.key}  unknown  {repo.path}; can't be read: {problem or 'git gave no reason'}"
 
 
+def ship_ending(value: object) -> str:
+    """Return what the line of a repo ends with for its `ship` setting (`improve repos`)."""
+    if value == loop_config.DEFAULT_SHIP:
+        return ""
+    return f"; ship = {value}" if value == loop_config.SHIP_PR else f"; ship = {value}, which acts as prepare"
+
+
 def list_repos(state: Path) -> int:
     """Print one line for each configured repo. It changes nothing, so an agent session may run it."""
-    repos = loop_config.repos(require_configured(state))
+    settings = require_configured(state)
+    repos = loop_config.repos(settings)
     for repo in repos:
-        print(loop_state.sanitize(repo_line(repo)))
+        print(loop_state.sanitize(repo_line(repo) + ship_ending(loop_config.ship_setting(settings, repo.path))))
     if not repos:
         print("No repos are configured; run improve repos add <path>.")
     return 0

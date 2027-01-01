@@ -26,9 +26,10 @@ NO_TIMER = "No timer is installed."
 CONSENT = ("If you install the timer, every 15 minutes it starts a background Claude session to review each Claude "
            "Code session you have left for two hours whose repos got commits, at most 2 each time and 10 a day. "
            "Without the timer, reviews run only when you run improve review. Reviews use your tokens. Nothing is "
-           "pushed until you run improve ship.")
+           "pushed until you run improve ship, unless you set a repo to ship = \"pr\".")
 CONSENT_MACOS = ("Reviews run only when you run improve review; the timer isn't available on macOS yet. Reviews use "
-                 "your tokens. Nothing is pushed until you run improve ship.")
+                 "your tokens. Nothing is pushed until you run improve ship, unless you set a repo to "
+                 "ship = \"pr\".")
 NO_TIMER_LISTED = ("Automatic reviews now need the timer: run improve timer on. To keep reviewing by hand, ask Claude "
                    "in a new session to set up the improvement loop again.")
 NO_TIMER_LISTED_MACOS = ("Automatic reviews aren't available on macOS yet. To keep reviewing by hand with improve "

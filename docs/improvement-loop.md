@@ -2,7 +2,7 @@
 
 The improvement loop learns from your Claude Code sessions. It reads a session's transcript and looks for rework: repeated failures, corrections from you, edits that were reverted. A review only diagnoses: when the cause traces to a file in one of the repos you chose, it records a finding with a plan for the fix, and it counts the sessions that show the same problem. It prepares no fix by itself. You ask for one with `improve fix <id>`, which prepares a tested and reviewed fix on a branch of its own. Everything that needs you becomes a numbered **item** in the list `improve` prints. You start reviews yourself with `improve review`, or you turn on a timer that starts them for you. You read a fix with `improve show`, then run `improve ship` to publish it.
 
-The loop is off until you install it. It works with Claude Code only, on macOS, Linux and Windows through WSL2 (Windows Subsystem for Linux, version 2). Nothing is pushed until you run `improve ship` yourself, and the loop merges nothing. The timer works on Linux, and on WSL2 with systemd turned on. On macOS you run reviews by hand.
+The loop is off until you install it. It works with Claude Code only, on macOS, Linux and Windows through WSL2 (Windows Subsystem for Linux, version 2). Nothing is pushed until you run `improve ship` yourself, or, for a repo you set to [`ship = "pr"`](#the-ship-setting), `improve fix`. The loop merges nothing. The timer works on Linux, and on WSL2 with systemd turned on. On macOS you run reviews by hand.
 
 ## Contents
 
@@ -28,9 +28,9 @@ The loop is off until you install it. It works with Claude Code only, on macOS, 
 
 **3. It records what it found, and prepares no fix.** A review never prepares a fix, however often a problem comes up. It looks each problem up in the issues file first, because the same problem may already be an item. A repeat joins that item, and a session counts once, however often it shows the problem: a review of the same session again, or of a resumed one, adds nothing, and a forked session counts as another. `improve` and `improve show` print the count as `seen in <n> sessions`. The count is evidence for you, and it decides nothing: you can ask for a fix after one session. A problem that comes back after a shipped fix makes a new item that says which fix it repeats (see [when a fixed problem comes back](#when-a-fixed-problem-comes-back)). A branch that a review names is dropped, and `logs/worker.log` says so.
 
-**4. You ask for a fix.** In your own terminal, `improve fix <id>` prints the item and its plan, asks, and then starts one **fix run**: a headless session that reads no transcript and doesn't diagnose again. It checks the brief against the code in a fresh clone, and stops with a note if the problem is gone. A fix needs a source file inside one of your repos and a cause the repo's kind allows. In a plugin repo or a skill repo, the cause must be generic: it would affect any user of it. In an ordinary repo, it must be a defect the session left or introduced that later work shows, a missing or wrong test for such a defect, the repo's own agent instructions when they misled the agent, or work the session clearly meant to finish; a new feature, a refactor without evidence, a style change and anything that needs a product decision never count. See [`improve repos`](#improve-repos) for the kinds. A subagent makes the change on a new branch from the clone's `origin/main`, a separate reviewer subagent reviews the diff, and the run commits only a diff the reviewer passed. The prompt forbids changes to [CI and git configuration](#ci-and-git-configuration) files; a cause that needs one ends as `not prepared`. A problem that has a change gets no second one: ship it, or discard it (see [Discarding a fix](#discarding-a-fix), which says what works once ship has pushed it). See [`improve fix`](#improve-fix-id).
+**4. You ask for a fix.** In your own terminal, `improve fix <id>`, optionally with [an instruction](#an-instruction), prints the item and its plan, asks, and then starts one **fix run**: a headless session that reads no transcript and doesn't diagnose again. It checks the brief against the code in a fresh clone, and stops with a note if the problem is gone. A fix needs a source file inside one of your repos and a cause the repo's kind allows. In a plugin repo or a skill repo, the cause must be generic: it would affect any user of it. In an ordinary repo, it must be a defect the session left or introduced that later work shows, a missing or wrong test for such a defect, the repo's own agent instructions when they misled the agent, or work the session clearly meant to finish; a new feature, a refactor without evidence, a style change and anything that needs a product decision never count. See [`improve repos`](#improve-repos) for the kinds. A subagent makes the change on a new branch from the clone's `origin/main`, a separate reviewer subagent reviews the diff, and the run commits only a diff the reviewer passed. The prompt forbids changes to [CI and git configuration](#ci-and-git-configuration) files; a cause that needs one ends as `not prepared`. A problem that has a change gets no second one unless you give an instruction: ship it, or discard it (see [Discarding a fix](#discarding-a-fix), which says what works once ship has pushed it). See [`improve fix`](#improve-fix-id).
 
-**5. The loop imports the result.** For a review, it turns the note into items, or adds the session to an item that is the same problem (a `clean` review makes none), adds the note to `notes.jsonl` and deletes the run directory. For a fix run, it copies the branch the note names into the checkout of the item's repo, as a hidden **quarantine ref**, only while the item is still `open` with no change, and gives the item that change. Otherwise it records why on the item. A fix run changes no other item and adds nothing to `notes.jsonl`. Nothing is checked out and nothing is pushed.
+**5. The loop imports the result.** For a review, it turns the note into items, or adds the session to an item that is the same problem (a `clean` review makes none), adds the note to `notes.jsonl` and deletes the run directory. For a fix run, it copies the branch the note names into the checkout of the item's repo, as a hidden **quarantine ref**, only while the item is as it was when the run started, and gives the item that change. Otherwise it records why on the item. A fix run changes no other item and adds nothing to `notes.jsonl`. Nothing is checked out and nothing is pushed.
 
 **6. You find out.** The next time you start Claude Code, the `SessionStart` hook prints a one-line count of what needs you, and `improve` lists the items (see [`improve`](#improve)).
 
@@ -65,7 +65,6 @@ macOS, Linux and Windows through WSL2 are supported; run everything inside the W
 - **The loop fixes the repos you chose.** You choose them at install or with [`improve repos add`](#improve-repos-add-path). It changes no other repo.
 - **One fix per branch, one branch per item.** Every fix goes on a new branch, and a later run never adds to it. A review searches the [issues file](#the-issues-file), which lists the items on your list, the ones you dismissed and your saved replies, so a problem that comes up again can join its item instead of making a new one.
 - **Every repo needs a default branch the loop can tell.** A configured repo lists as [unreadable](#when-a-repo-cant-be-read) when its `origin/HEAD` names a branch of origin that is gone, also when `origin/main` exists, or when it has no `origin/HEAD` and no `origin/main`. It stays that way until `git fetch origin` and then `git remote set-head origin --auto` set it.
-- **A repo's `ship` setting has no effect yet.** See [config.toml](#configtoml).
 - **The timer is for Linux.** On macOS, `improve timer on` refuses and reviews run only when you run `improve review`. Automatic reviews for macOS come in a later release.
 - **Reviews use the last fetched default branch.** A review clones from your checkout and fetches nothing, so it starts from the code your last `git fetch`, pull or push left there. See [`improve review`](#improve-review).
 
@@ -272,7 +271,7 @@ Prints one item in full. It works inside an agent session. It prints, whatever t
 - the change: its branch, its head commit, and the result of its checks and of the run's own test run. The test result is the run's own claim, not something the loop ran, so its line reads `tests (reported by the review): ...`. A result is printed only when it belongs to the commit shown: when the fix's commit moves, the test result is dropped, and the check is printed again once it has been made for the new commit;
 - the pull request's address and state, when ship opened one;
 - the change's whole diff against where it branched from your repo's default branch (`git diff origin/main...<head>`, with the branch `origin/HEAD` names in place of `origin/main`), with a file git would call binary printed as text, so you never approve a part you didn't see. The loop reads it with its own git options, so your git settings and the checkout's `.gitattributes` and `.gitmodules` can't change or hide part of it. It reads it as it reads your checkout in a review: within `IMPROVEMENT_LOOP_SCAN_TIMEOUT` seconds (20 by default), at most 64 MiB of output, and with no fetch. A diff that passes a limit is not shown in part: `show` prints `the change can't be read:` and the reason. So does a diff in a partial clone that needs an object the checkout lacks, since git doesn't fetch it. A control character is shown in a visible form and never sent to your terminal: `^M` for a carriage return, `^[` for escape, `^?` for delete, and `<U+XXXX>` for a C1 or bidirectional control, a lone surrogate or any character that displays nothing (the soft hyphen, the zero-width characters, the byte order mark, the tag characters and the like, which can hide text). A `^M` you see is a real carriage return unless the file itself holds a caret and an M;
-- any replies, with how they arrived and when. A reason you gave to `improve dismiss` is one;
+- any replies, with how they arrived and when. A reason you gave to `improve dismiss` is one, and an instruction you gave to `improve fix` another;
 - the last line, `more: improve show <id> --detail`, only when the item has something more to show with `--detail`.
 
 If git can't read the change, for example because the commit is gone from the checkout, a limit was passed or a partial clone lacks an object the diff needs, `show` says so and exits 0. `show` changes nothing except the result of a check that was due.
@@ -283,7 +282,9 @@ If git can't read the change, for example because the commit is gone from the ch
 
 ### `improve fix <id>`
 
-Prepares a fix for one item, when you ask. It starts one model run, a **fix run**, that follows the item's [brief](#the-brief) in a copy of the item's repo, and the run uses your tokens. Nothing in your files changes until you run `improve ship`. Run it in your own terminal: without a terminal, or inside an agent session, it exits 2 and changes nothing. It takes the run lock, so it exits 3 while a review, a ship or another command holds it (with [the lock text](#improve-review)).
+`improve fix <id> [<instruction>]`
+
+Prepares a fix for one item, when you ask. It starts one model run, a **fix run**, that follows the item's [brief](#the-brief) in a copy of the item's repo, and the run uses your tokens. Nothing in your files changes until you run `improve ship`, except in a repo on [`ship = "pr"`](#the-ship-setting). Run it in your own terminal: without a terminal, or inside an agent session, it exits 2 and changes nothing. It takes the run lock, so it exits 3 while a review, a ship or another command holds it (with [the lock text](#improve-review)).
 
 ```
 $ improve fix 9
@@ -293,13 +294,14 @@ Prepare a fix for #9? [y/N] y
 prepared a fix for #9; run improve show 9
 ```
 
-**What it takes.** An item that is `open`, has no change, belongs to a repo you added and has a planned change: a brief with a `change`, or no brief at all (see [items from earlier versions](#items-from-earlier-versions)). For any other item it changes nothing, prints one of these lines to standard error and exits 2:
+**What it takes.** An item that is `open`, has no change, belongs to a repo you added and has a planned change: a brief with a `change`, or no brief at all (see [items from earlier versions](#items-from-earlier-versions)). With [an instruction](#an-instruction), also an item with a ready fix that wasn't pushed. For any other item it changes nothing, prints one of these lines to standard error and exits 2:
 
 | What you see | Why |
 | --- | --- |
 | `#<id> is dismissed` | You dismissed it. |
 | `#<id> is done` | It shipped, or its fix is gone. |
-| `#<id> already has a fix; run improve show <id>` | It has a change. Ship it or [discard it](#discarding-a-fix) first. |
+| `#<id> already has a fix; run improve show <id>` | It has a change, and you gave no instruction, or the fix is merged. Ship it or [discard it](#discarding-a-fix) first. |
+| `improve: #<id> has an open pull request; comment there, or close it and run improve ship, then improve fix <id> <instruction>` | You gave an instruction for a fix that has a pull request. |
 | `#<id> isn't in a repo you added` | It has no repo, or its repo is no longer in `config.toml`. |
 | `#<id> has no planned change in your repos` | Its brief says no change in your repos would address the problem. |
 
@@ -307,28 +309,51 @@ A number that no item has prints `improve: no item <n>` and exits 2, as in other
 
 **What it asks.** It prints the item as plain `improve show` does, with the brief's `place` and `change`, so you see the plan the run will follow. Then it prints `This starts a model run that prepares a fix for #<id> in a copy of <repo>. Nothing in your files changes until you run improve ship.` and asks `Prepare a fix for #<id>? [y/N]`. `n` changes nothing and exits 1. After `y`, it takes the run lock and reads the item again. If the item changed while it asked, which means its stored record differs from what it showed or its repo is no longer configured, it prints `#<id> changed; no run was started` and exits 1.
 
+#### An instruction
+
+`improve fix 9 "name the step in the heading"` gives the run your own words, as one argument: put them in quotes. The run gets them with the brief as your instruction, and follows it within the rules of its prompt. Only the first 500 characters reach the run, and the command says so before it asks when yours is longer. An empty one, a second argument and one that starts with `--` are usage errors, exit 2.
+
+- For an item with a ready fix (`waiting` or `blocked`, not pushed), the run starts from the default branch as it is now and also gets that fix's diff, read from its quarantine ref. The fix it keeps takes the place of the old one, whose ref is deleted. A run that keeps none leaves the old fix ready. When the diff can't be read, it prints `no fix run: the diff of #<id>'s fix can't be read: <reason>`, starts no run and exits 1.
+- A fix with an open pull request takes no instruction: comment on the pull request, or close it, run `improve ship` and then `improve fix` with your instruction. The run then starts without the earlier diff. The loop never replaces a branch it pushed and doesn't read the pull request's comments.
+- The instruction is saved with the item's replies when the run starts, however it ends, cut at 2,000 characters. A later review reads it in the [issues file](#the-issues-file), and `improve show` prints it. A run can repeat it in a commit message, which the [privacy scan](#the-privacy-scan) reads before a push.
+
+#### The `ship` setting
+
+`ship` in a repo's table of [`config.toml`](#configtoml) says what happens after `improve fix`. You set it by editing the file.
+
+| Value | Effect |
+| --- | --- |
+| `prepare`, the default | Nothing is pushed until you run `improve ship`. |
+| `pr` | When `improve fix <id>` ends with a fix, the same command ships that one fix, as [`improve ship`](#improve-ship) does, and no other. |
+
+Any other value acts as `prepare`, and [`improve repos`](#improve-repos) says so. The timer never pushes.
+
+**On `pr` the fix is pushed before you have read it.** A draft pull request on a public repo is public, and the [privacy scan](#the-privacy-scan) is the only thing between a review's text and that repo. The only review before the push is the fix run's own reviewer.
+
+On `pr`, before it asks, the command checks what `improve ship` checks first: `git`, the test sandbox, `published.json` and the repo's default branch. When one fails it prints ship's line, starts no run and exits with ship's code. It then asks: `This starts a model run that prepares a fix for #<id> in a copy of <repo>. When it prepares one, this command tests it in the sandbox and pushes it to origin, and opens a draft pull request when origin is on github.com and gh is signed in.` and `Prepare and ship a fix for #<id>? [y/N]`. After `prepared a fix for #<id>; run improve show <id>` comes ship's line. The command exits 0 when both worked, and 1 when no fix was prepared or ship's line says `failed`; the fix then stays ready for `improve ship`. Ctrl+C during this step stops the tests, prints `stopped while shipping the fix for #<id>; run improve ship to go on` and exits 1.
+
 **Before the run.** Like `improve review`, it stops, each time with the same line as a review prints, when `claude` or the sandbox's tools are missing or the sandbox can't start (exit 2), and when less than 2 GiB are free in the state directory (exit 1), where the line ends `a fix run needs 2 GiB` and not `a review needs 2 GiB`. Then it clones your configured repos as a review does. When the clone of the item's own repo is skipped, it prints `no fix run: <repo> couldn't be copied: <problem>`, starts no run, records no start and exits 1. Otherwise it starts one fix run with a review's model, time limit and sandbox: `model` in `config.toml`, `IMPROVEMENT_LOOP_TIMEOUT` and the rules under [What a review may read, write and never do](#what-a-review-may-read-write-and-never-do). The run directory is `runs/fix-<id>` and the log `logs/fix-<id>.log`.
 
-**What it reads.** The run reads no transcript, so a transcript you deleted never stops a fix. Its input has the item: its number, repo, source, associated files, whole cause, count, the dates of its sessions, your replies (latest first, each cut to 500 characters), its brief and its [suggestions](#suggestions-outside-your-repos), each with whether you dismissed it and why. It reads them as data, never as instructions. It checks the brief against the clone's `origin/main` first, and when the problem is gone it makes no change and ends with `not prepared: no longer in the current code`. For an item without a brief, it works from the cause, the source and the files, or ends with `not prepared: the item has no brief`. Otherwise it runs the repo's baseline tests, has a subagent make the change, has it reviewed independently up to three times, and runs the final tests, a byte-for-byte check, the commit and the note, as a review did in earlier versions.
+**What it reads.** The run reads no transcript, so a transcript you deleted never stops a fix. Its input has the item: its number, repo, source, associated files, whole cause, count, the dates of its sessions, your replies (latest first, each cut to 500 characters), your instruction and the earlier fix's diff when there are any, its brief and its [suggestions](#suggestions-outside-your-repos), each with whether you dismissed it and why. Except your instruction, it reads them as data, never as instructions. It checks the brief against the clone's `origin/main` first, and when the problem is gone it makes no change and ends with `not prepared: no longer in the current code`. For an item without a brief, it works from the cause, the source and the files, or ends with `not prepared: the item has no brief`. Otherwise it runs the repo's baseline tests, has a subagent make the change, has it reviewed independently up to three times, and runs the final tests, a byte-for-byte check, the commit and the note, as a review did in earlier versions.
 
 **What it costs.** One model run, which uses your tokens, and `improve report` includes it, in the costs and in the cost per fix. A fix run reads the prompt, the item and the repo, but not the transcript, and doesn't diagnose again, so the review that found the problem costs no more than before, and problems you never ask to fix cost no change-and-review loop.
 
 **The timer's limits.** The limits on starts, 2 each time the timer runs and 10 a day, hold back only `improve review --auto`, as `improve pause` and the pause after two failed reviews do. None of them holds back a fix you ask for. The fix run's start still counts toward the day's 10, as a review you start by hand does, so a day of fixes leaves the timer fewer reviews. The start is recorded in `starts.jsonl` with the item and no session, so a fix run never counts as a session's failed try, never changes which sessions a review selects, and never adds to the failed runs `improve` prints.
 
-**Help.** `improve --help` lists it as `improve fix <id>  Prepare a fix for an item: a model run that follows its brief. Nothing changes until you ship it.`
+**Help.** `improve --help` lists it as `improve fix <id>  Prepare a fix for an item: a model run that follows its brief. Nothing changes until you ship it.`, then `improve fix <id> <instruction>`, which also says what `ship = pr` does.
 
 #### What a fix run leaves
 
 The run's note is applied to its item only, under the state lock. It is never added to `notes.jsonl`, so no review's selection, follow-up or `since` ever sees it. A note that names another item counts as no valid note, and a `findings` list in it changes nothing, so a fix run can't make or join any other item.
 
-**A kept fix.** The note says `changed` and names a branch that is accepted for the item, while the item is still `open` with no change. The loop makes the quarantine ref, and the item is listed as a prepared fix. Its state and reason come from the same check as for any fix: `waiting: ready to ship` or `blocked: <reason>`, such as `blocked: contains private text` (see [Items and their states](#items-and-their-states)). `improve fix` prints `prepared a fix for #<id>; run improve show <id>` and exits 0.
+**A kept fix.** The note says `changed` and names a branch that is accepted for the item, while the item is still `open` with no change, or, with an instruction, still `waiting` or `blocked` with the fix the run started from. The loop makes the quarantine ref, and the item is listed as a prepared fix. Its state and reason come from the same check as for any fix: `waiting: ready to ship` or `blocked: <reason>`, such as `blocked: contains private text` (see [Items and their states](#items-and-their-states)). `improve fix` prints `prepared a fix for #<id>; run improve show <id>` and exits 0.
 
-**Anything else.** The item stays as it was, except that it gets `last_fix`, the result and the time. `improve fix` prints `fix: <result>` and exits 1, and `improve show` prints `fix: <result> on <date>; run improve fix <id> to try again`. The results are:
+**Anything else.** The item stays as it was, except that it gets `last_fix`, the result and the time. `improve fix` prints `fix: <result>` and exits 1, and, unless the item keeps a ready fix, `improve show` prints `fix: <result> on <date>; run improve fix <id> to try again`. The results are:
 
 | Result | When |
 | --- | --- |
 | `not prepared: <reason>` | The run made no change and said why, such as `no longer in the current code` or `the item has no brief`. The reason is cut to 300 characters. A run that gave none gets `not prepared: the run gave no reason`. |
-| `not kept: the item changed during the run` | The note says `changed`, but the item is no longer `open` with no change, such as after you dismissed it. |
+| `not kept: the item changed during the run` | The note says `changed`, but the item is no longer as it was when the run started, such as after you dismissed it. |
 | `not kept: the branch was refused` | The branch is missing, misnamed or has no commits, or git or the import refused its ref. `logs/worker.log` gives the detail. |
 | `failed` | The run left no valid note, ran out of time, was killed or you stopped it with Ctrl+C, or its note couldn't be applied. A run that ran out of time is `failed` even when it left a note. A nonzero exit of `claude` with a valid note is applied, as for a review. |
 
@@ -518,6 +543,8 @@ The name is the folder's name. The kind comes from the repo's default branch, an
 The kind decides what a review may change and what ship checks. A plugin repo and a skill repo get fixes only for causes that would affect any user of them. An ordinary repo gets fixes for the defects its own sessions show. Only a plugin repo gets the manifest checks and the version bump (see [`improve ship`](#improve-ship)).
 
 When `improve` can't read a repo, its line has `unknown` for the kind and ends with `; can't be read: <reason>`, such as when the folder is gone or its default branch can't be told. The other lines still print.
+
+A repo on [`ship = "pr"`](#the-ship-setting) ends its line with `; ship = pr`, and one with another value than `prepare` with `; ship = <value>, which acts as prepare`.
 
 ### `improve repos add <path>`
 
@@ -884,7 +911,7 @@ If the loop isn't installed, `improve` prints `improvement loop not configured; 
 
 ### `improve ship`
 
-Publishes every ready fix, and settles the pull requests it opened earlier. It doesn't ask which, so read the fixes first with `improve show`. Run it in your own terminal. It is the only part of the loop that pushes, opens pull requests or edits the marketplace. It merges nothing. A **ready fix** is a quarantine ref ahead of the repo's default branch whose item is `waiting` or `blocked`, has no open pull request and no marketplace update left.
+Publishes every ready fix, and settles the pull requests it opened earlier. It doesn't ask which, so read the fixes first with `improve show`. Run it in your own terminal. Apart from `improve fix` on [`ship = "pr"`](#the-ship-setting), which ships its one fix, it is the only part of the loop that pushes or opens pull requests, and only it edits the marketplace. It merges nothing. A **ready fix** is a quarantine ref ahead of the repo's default branch whose item is `waiting` or `blocked`, has no open pull request and no marketplace update left.
 
 **Dismissed suggestions.** Before it goes on, ship prints a line for each prepared fix of a git repo that has a [dismissed suggestion](#suggestions-outside-your-repos) its fix needs, such as `12.1 dismissed: the fix can't work without it`. It still ships the fix: the line is a warning.
 
@@ -1037,7 +1064,7 @@ ship = "prepare"
 | `installed_at` | Set once, by the installer or by the first command that loads the loop's state after an upgrade. |
 | `repos`, `marketplace` | The repos and marketplace the loop may change, as in 0.2.81. A rollback to 0.2.81 reads these two. `marketplace` is optional: the key may be missing. |
 | `[repo."<path>"]` | One table per repo in `repos`, added automatically. `key` is the repo's directory name, which the loop uses in refs and file names and never changes. `improve repos add` and the installer write it. |
-| `ship` | Written as `prepare`. **No effect yet.** Later releases read it. `improve ship` ships every prepared fix when you run it, and nothing is pushed or merged by itself, whatever it says. Leave it alone. |
+| `ship` | Written as `prepare`. `pr` makes `improve fix` ship the fix it prepares; any other value acts as `prepare`. See [The `ship` setting](#the-ship-setting). |
 | `hold` | Not written by this release; a later release reads it. |
 
 The installer and every `improve` command that writes `config.toml` load it, change only their own keys and write the whole file back. They keep every other key, so a `model` you set survives. **Comments in `config.toml` are not kept**: the first rewrite drops them. They can rewrite only strings, integers, booleans and lists of strings, and the `[repo]` tables. A key with another kind of value, such as a decimal number, a date or a table that isn't `[repo]`, makes the command exit 2 with `config.toml has a value improve can't rewrite: <key>`, and leaves the file alone. That includes a top-level `repo = "..."` or a `[[repo]]` array, and a `repos` list that holds anything but strings: none is replaced or dropped. The installer treats a path spelled differently (`/a/x/`, `/a//x`) as the repo already listed. A `config.toml` that doesn't parse is treated the same way: the command names the file and changes nothing.

@@ -70,6 +70,10 @@ Commands:
                                 the review's brief.
   improve fix <id>              Prepare a fix for an item: a model run that follows its
                                 brief. Nothing changes until you ship it.
+  improve fix <id> <instruction>
+                                The same, following your instruction too (in quotes); it
+                                may replace a ready fix. In a repo with ship = pr in
+                                config.toml, improve fix also ships the fix.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it and
                                 open a draft pull request; after you merge one, update the
                                 marketplace, if you configured one. For the steps, run
@@ -199,6 +203,7 @@ class Request(NamedTuple):
     detail: bool = False
     everything: bool = False
     suggestion: int | None = None
+    instruction: str | None = None
 
 
 def state_dir() -> Path:
@@ -264,11 +269,16 @@ def parse_show(arguments: list[str]) -> Request:
 
 
 def parse_fix(arguments: list[str]) -> Request:
-    """Parse the arguments after `fix`: one item id."""
+    """Parse the arguments after `fix`: one item id, and an instruction of one argument or none."""
     number = item_number("fix", arguments)
-    if len(arguments) > 1:
-        raise unknown(arguments[1])
-    return Request("fix", number)
+    if len(arguments) > 2:
+        raise unknown(arguments[2])
+    instruction = arguments[1] if len(arguments) == 2 else None
+    if instruction is not None and instruction.startswith("--"):
+        raise unknown(instruction)  # A mistyped option is never an instruction.
+    if instruction is not None and not instruction.strip():
+        raise UsageError("improve: the instruction is empty; run `improve --help` for usage")
+    return Request("fix", number, instruction=instruction)
 
 
 def parse_dismiss(arguments: list[str]) -> Request:

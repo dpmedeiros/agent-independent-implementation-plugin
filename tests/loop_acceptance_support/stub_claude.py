@@ -16,6 +16,8 @@ Each run appends one JSON line to STUB_CLAUDE_RECORD with:
   (None when HEAD is detached), `head_sha`, its `remotes`, whether it is `shallow`, and `files`, the text of each
   top-level regular file
 - `lock`: `<state>/worker.lock` as JSON, or None
+- `run_files`: each regular file under the run directory, outside the clones and at most 1 MiB, by its relative path, with its bytes
+  read as latin-1 so that they survive as they are
 - `stdout`: what its standard output is: whether it is a `regular` file, its count of `links` (0 when no path names
   it), its permission `mode`, and whether it is `also_stderr`
 
@@ -77,6 +79,7 @@ import uuid
 
 GATE_SECONDS = 30
 HOLDER_SECONDS = 10
+RUN_FILE_BYTES = 1024 * 1024
 FENCED_JSON = re.compile(r"```json\s*\n(.*?)\n\s*```", re.DOTALL)
 
 
@@ -152,6 +155,17 @@ def json_file(path):
         return None
 
 
+def run_files(directory):
+    found = {}
+    for folder, subfolders, names in os.walk(directory):
+        subfolders[:] = [name for name in subfolders if not os.path.exists(os.path.join(folder, name, ".git"))]
+        for name in names:
+            path = Path(folder) / name
+            if path.is_file() and not path.is_symlink() and path.stat().st_size <= RUN_FILE_BYTES:
+                found[str(path.relative_to(directory))] = path.read_bytes().decode("latin-1")
+    return found
+
+
 def gh_config_entries():
     config = os.environ.get("GH_CONFIG_DIR")
     return sorted(os.listdir(config)) if config and os.path.isdir(config) else None
@@ -203,7 +217,7 @@ def record_run(argv, data, from_file):
         "session": session_key(data), "input": data, "input_file": from_file, "prompt": prompt_argument(argv),
         "starts": lines_of(state / "starts.jsonl"), "gh_config_entries": gh_config_entries(),
         "lock": json_file(state / "worker.lock"), "clones": {str(repo): describe_clone(repo) for repo in repos},
-        "stdout": describe_stdout(),
+        "stdout": describe_stdout(), "run_files": run_files(Path.cwd()),
     }
     with open(os.environ["STUB_CLAUDE_RECORD"], "a", encoding="utf-8") as record:
         record.write(json.dumps(entry) + "\n")
