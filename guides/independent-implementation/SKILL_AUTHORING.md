@@ -32,7 +32,7 @@ Before handoff obtain independent implementation review under the [review proced
 
 ### Authoring review criteria
 
-At design review check the proposed workflow and verification plan. At final implementation and integration review check the shipped workflow even without a reviewed design. Unmet criteria block approval.
+At design review check the proposed workflow and verification plan. At final implementation and integration review check the shipped workflow even without a reviewed design, and check any claim an edit is mechanical. Unmet criteria block approval.
 
 - Where [evals are required](#evaluate-guidance-changes), reconcile changed and uncovered behavior with the maintained case inventory. Verify authorization, run limits, grading and threshold results for every required case on the exact candidate. State separately what observed behavior and offline checks establish and what remains unverified.
 - Trace entry points through handoffs, including isolated readers. Verify rule access, automation, result checks, authorization and opportunities to remove redundant work while preserving controls and coverage.

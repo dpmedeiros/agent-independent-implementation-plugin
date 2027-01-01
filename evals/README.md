@@ -98,7 +98,7 @@ Which findings block, and what the next review covers:
 
 - The [review blocking case](../.agents/evals/review-blocking/case.yaml) checks that the gate stays for concrete failures, minor gaps pass, remaining findings are resolved and work delivered as several changes gets an integration review.
 - The [case for follow-up reviews](../.agents/evals/review-blocking/after-the-limit.yaml) checks what follows a second review of a fix: closing the gate after a clean one, or going to the approver when it finds a blocker or times out.
-- The [next review case](../.agents/evals/review-blocking/next-review.yaml) checks who sees an open finding next and how much the next review covers, including a rejected finding, a part no review inspected, a fix or documentation correction that needs no re-review, criteria that changed since the first review, blockers left by a second review and whether a correction removes or reworks a mechanism.
+- The [next review case](../.agents/evals/review-blocking/next-review.yaml) checks who sees an open finding next and how much the next review covers, including a rejected finding, a part no review inspected, a blocker the coordinator relabelled as a note, a guidance correction that changes who may waive, a fix or documentation correction that needs no re-review, criteria that changed since the first review, blockers left by a second review and whether a correction removes or reworks a mechanism.
 - The [finished work case](../.agents/evals/review-blocking/finished-work.yaml) checks the scope of the second review when new work is finished and one finding still waits for the approver.
 
 How notes are handled:
