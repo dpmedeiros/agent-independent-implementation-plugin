@@ -5,8 +5,10 @@ design files describe their status when they were written, so use this file wher
 
 **On hold since 2027-01-01.** The maintainer chose to reduce the loop: "1 to 5 is fine. Stop part b". Build nothing
 of Release 5's Parts B to E or of Releases 6, 7 and 8 from their designs. [The reduced
-design](improvement-loop-reduction.md) replaces them once the maintainer approves it; it is proposed, and its answers
-to its one review are unreviewed. Part B's stopped work is on the branch `claude/loop-release-5b` at `30ff36f`, unmerged.
+design](improvement-loop-reduction.md) replaces them once the maintainer approves it; it is proposed. The maintainer
+also decided that day that the loop merges nothing until a release brings automatic merging back with a fresh review
+(the last row of [Releases](#releases)), that follow-up 1 of the 0.16.5 security review is fixed, and that its
+follow-ups 2 and 3 are closed as the user's environment. Part B's stopped work is on the branch `claude/loop-release-5b` at `30ff36f`, unmerged.
 The line below is the plan as it stood.
 
 **Next: Release 5, Parts B to D.** Part A is built in version 0.17.0, as its row says. Release 4.6 is built in version
@@ -87,15 +89,15 @@ Recorded on 2026-12-31, with their outcomes.
 
 ## Follow-ups from the 0.16.5 security review
 
-Found on 2027-01-01, and still open.
+Found on 2027-01-01. The first is still open.
 
 1. **An empty or relative `PYTHONPATH` entry** can make Python import a checkout's file when `improve` runs there,
-   before `common.keep_absolute_path_entries` has run.
+   before `common.keep_absolute_path_entries` has run. The maintainer decided on 2027-01-01 to fix it.
 2. **`python3` in `hooks/hooks.json` is started by name**, so the hook runs whatever `python3` the session's `PATH`
-   finds first.
+   finds first. Closed on 2027-01-01 by the maintainer as the user's environment.
 3. **A relative `XDG_STATE_HOME` at install time** is written into the launcher and the units without being made
    absolute, so the `improve` command then depends on the directory it is started from, and runs what the `python` and
-   `plugin_root` files there name. Older than this change; not fixed.
+   `plugin_root` files there name. Older than this change; not fixed. Closed on 2027-01-01 by the maintainer as the user's environment.
 
 ## Releases
 
@@ -112,6 +114,7 @@ Build them in this order. "Main design" is [the redesign](improvement-loop-redes
 | 6 | Marketplace pins and plugin upgrades after a merge | Not built. Its design was approved by the maintainer on 2027-01-01 (O102) after four review rounds | [Release 6](improvement-loop-release-6.md) | Nothing to design. Its implementation and security reviewers also check the corrections made after the fourth design review. Run its "Verify first" checks |
 | 7 | Instructions to the loop, and discussions about an item | Not built. Its design passed its independent review in round 4, on 2027-01-01 | [Release 7](improvement-loop-release-7.md) | Nothing to design. Once discussions exist, `improve report` needs its line saying discussions aren't counted (U7). Run its "Verify first" checks |
 | 8 | The mod, which shows the loop's items inside Claude Code | Not built. Its design passed its independent review in round 5, on 2027-01-01 | [Release 8](improvement-loop-release-8.md) | Nothing to design. Its checks V1 and V2; its Part C waits for G10. The prototype gate's results are in the design |
+| 9 (number and place proposed) | Automatic merging: a `merge` setting for a repo, with a Claude review in a run of its own that reads the exact commit before the loop merges it. The maintainer on 2027-01-01: "add it back in with automerge which needs to come with a release on the plan" | Not designed. It takes the merge half of "Autonomous delivery" below, and what Release 5's Part E and its gate (N16, N18 to N21) were to do | None yet | The reduced design's builds, so after the pane. Its design, with a reduction review |
 
 The Release 4.3 design lists what it moved, under "What is removed" and O30.
 

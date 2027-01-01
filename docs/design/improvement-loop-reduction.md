@@ -6,7 +6,9 @@ cuts that day: "1 to 5 is fine. Stop part b". Nothing here is built. It replaces
 [Release 8](improvement-loop-release-8.md). [Release 6](improvement-loop-release-6.md) keeps its requirements, and
 [its design has to be written again](#release-6). One independent review read the first draft and asked for changes
 (five blockers, three major findings). A second reviewer checked the answers, found them resolved, and found one new
-blocker in the recorded push commit, which this text removes; that last change is unreviewed. It also takes up the
+blocker in the recorded push commit, which this text removes. The maintainer then decided, on the same day, that the
+loop merges nothing until [a later release](#the-loop-merges-nothing) brings automatic merging back together with a
+fresh review, and that the `PYTHONPATH` follow-up is fixed while the other two are closed. It also takes up the
 four findings that Part B's reviews left for any design that pushes a model's branch. D, P and O numbers are the
 [main design's](improvement-loop-redesign.md#2-requirements); N numbers are Release 5's.
 
@@ -98,42 +100,46 @@ applies the repo's branch protection, so the loop holds no approval and compares
 
 ### The `ship` setting
 
-`config.toml` already has a `ship` value for each repo, which does nothing today. It gets three values. The user
-edits the file; there is no `improve repos set`.
+`config.toml` already has a `ship` value for each repo, which does nothing today. It gets two values. The user edits
+the file; there is no `improve repos set`.
 
 | Value | Effect |
 | --- | --- |
 | `prepare`, the default | As above: nothing is pushed until `improve ship` |
 | `pr` | When `improve fix <id>` ends with a fix, the same command goes on to ship that one fix |
-| `merge` | As `pr`. When `checks.merge_reason` gives no reason and this ship opens the pull request itself, it opens it ready for review, runs `gh pr merge --squash --match-head-commit <pushed commit>`, and on a merge goes on as for `MERGED` above |
 
-- `pr` and `merge` act only at the end of an `improve fix` the user started in a terminal, which is O46. The timer
-  never pushes, opens or merges. The ship step runs inside the run lock that `improve fix` already holds. Ship's
+- `pr` acts only at the end of an `improve fix` the user started in a terminal, which is O46. The timer never pushes
+  and never opens a pull request. The ship step runs inside the run lock that `improve fix` already holds. Ship's
   checks of the sandbox and the marketplace run before the consent question, and the question says that the run will
-  push, or push and merge.
-- The loop never merges a pull request that was already open when ship started. The user merges that one.
-- A change to hooks, scripts, permissions, settings or another protected path has a `merge_reason`, so it is never
-  merged by the loop, in any mode. CI and git configuration changes are still refused before any push.
-- Ship never passes `--admin`. When GitHub refuses the merge, for a required check or review, the pull request stays
-  open and `improve show` prints GitHub's message. The next `improve ship` finds it merged or still open.
-- D11 asks for a separate Claude review before a push or a merge the loop makes alone. The only review left is the
-  fix run's reviewer subagent. Release 5's review at ship time (N16, `gate.py`) is not built; see
-  [what is lost](#what-is-lost).
+  push.
+- Any other value, `merge` included, is refused when `config.toml` is read, with the values it takes.
+
+### The loop merges nothing
+
+The maintainer decided on 2027-01-01: "Drop it now but add it back in with automerge which needs to come with a
+release on the plan". So this design has no `merge` setting and calls `gh pr merge` nowhere. The merge that today's
+ship makes right after `gh pr create`, for a change of an allowed kind, goes too. Every pull request waits for the
+user, whatever it changes.
+
+Automatic merging and D11's review, a Claude run of its own that reads the exact commit before the loop merges it,
+come back together in [their own release](improvement-loop-roadmap.md#releases). `checks.merge_reason` and its rules
+stay in the code, unchanged: this design uses them for the line in the pull request, and that release decides with
+them what may merge.
 
 ### What goes
 
 - From `loop/improve.py`: `ship_published`, `ship_published_without_pr`, `settle_pushed`, `entry_is_outdated`,
   `finish_pushed`'s and `finish_merged`'s comparison of the quarantine tip, `unpushed_note`, `published_merge_reason`,
   `imported_sha`, `rerun_published_tests`, `record_published`, `forget_published`, `published_entry`,
-  `needs_marketplace`'s entry cases, and the merge that follows `gh pr create` in a repo that isn't set to `merge`.
+  `needs_marketplace`'s entry cases, and `merge_pull_request` and `merge_and_finish`.
 - `published.json`, its helpers in `loop/common.py`, and its readers: `reconcile.apply` and `store_checks`,
   `state.place`, `cleanup.py`, `commands.py` and `fix.py`. `reconcile` today marks an unfinished item with no entry as
   `ready-to-ship` or `gone`; it leaves an item that holds a pull request address as it is, and `improve clear` keeps
   such an item where it keeps one with an entry today.
 - The reasons `changed since your OK` and `changes a protected path` as item states. The second becomes a line in the
   pull request and in `improve show`.
-- The dismissal checks between the push and the pull request. Those at the start, before the push and before a merge
-  stay.
+- The dismissal checks between the push and the pull request, and before the merge. Those at the start and before
+  the push stay.
 - Release 5's Parts B to E: `improve ship <id>` and its OK (N4, N5), the verdict read before every merge and the wait
   for checks (N6, N7), `repos set` and hold windows (N8, N9, `holds.py`), the unattended step in `review --auto`
   (N12), `authorized` (N13), `push_reason` (N15), the gate (N16) and the loop's own merge from the timer (N19, N20).
@@ -146,17 +152,17 @@ version pushed; finish them on the host, then delete the file`.
 
 | Lost | Requirement | What the user does instead |
 | --- | --- | --- |
-| Merging from a terminal through `improve` | D14, O2 | Merges on GitHub, or with `gh pr merge` |
+| Merging from a terminal through `improve`, and today's merge of an allowed kind right after ship opens its pull request | D14, O2, O6, O8 to O13 | Merges on GitHub, or with `gh pr merge`, until the automatic merge release |
 | Hold windows | P8 | Doesn't run `improve ship`, or leaves the repo on `prepare` |
-| The loop waiting for checks that aren't required | O69, O73, O74 | Makes the check required in branch protection. In `merge` mode a repo whose checks aren't required merges before they finish |
-| A Claude review in a run of its own before a push or merge the loop makes alone | D11, N16 | Leaves the repo on `prepare`. The fix run's reviewer is a step its own prompt asks for, inside the run this design distrusts, and it passes the fix before ship rebases it and settles the version |
+| The loop waiting for checks before a merge | O69, O73, O74 | Reads the checks on the pull request before merging it |
+| A Claude review in a run of its own before a push the loop makes alone | D11, N16 | Leaves the repo on `prepare`. On `pr`, the only review before the push is the fix run's reviewer, a step its own prompt asks for, inside the run this design distrusts |
 | Recovery when ship dies between a push and the pull request, and the default branch moves before the next ship | today's `pending` entries | Deletes the branch on the origin, as ship's message says |
 | The model's wording as the pull request's title | today's `open_pull_request` | Reads it in the body |
-| `pr` and `merge` from the timer | N12 | Runs `improve fix <id>`, which O46 already required |
+| `pr` from the timer | N12 | Runs `improve fix <id>`, which O46 already required |
 | One list that shows a pull request's state without the network | 6.7 | Runs `improve ship`, which reads it |
 
 A draft pull request on a public repo is public. On `prepare` the user has read the fix before `improve ship` pushes
-it. On `pr` and `merge` the fix is pushed before the user has read it, and the privacy scan is the only thing between
+it. On `pr` the fix is pushed before the user has read it, and the privacy scan is the only thing between
 a review's text and the public repo; the guide must say so where it describes the setting.
 
 ## 2. The user's checkout and environment are the user's
@@ -174,7 +180,9 @@ is out of scope, and a reviewer reports it as a note.
 What that settles now:
 
 - The three open follow-ups of the 0.16.5 security review (a relative `PYTHONPATH` entry, `python3` by name in
-  `hooks/hooks.json`, a relative `XDG_STATE_HOME`) are the user's environment. Proposed: close them as accepted.
+  `hooks/hooks.json`, a relative `XDG_STATE_HOME`). The maintainer decided on 2027-01-01: the first is fixed, in a small
+  pull request of its own, because a shell setup can leave an empty entry in `PYTHONPATH` by accident; the other two
+  are the user's environment and are closed as accepted.
 - The tests that need an old git in `LOOP_TEST_OLD_GIT` guard configured checkouts against git releases before 2.45.
   They are deleted with the next change to that file.
 - Ship's guards against what a branch's tests leave in the worktree (`remove_tree`, `require_unmoved`,
@@ -253,14 +261,14 @@ test count. Release 4.4 (GitLab) stays postponed, and on the push path it needs 
 
 | Requirement | Change |
 | --- | --- |
-| D9, P1 | `ship` is set in `config.toml`, and `pr` and `merge` act at the end of `improve fix` |
-| D11 | Its review is the fix run's reviewer. Protected paths never merge. Branch protection is GitHub's to apply |
+| D9, P1 | `ship` is set in `config.toml`, `pr` acts at the end of `improve fix`, and `merge` waits for its release |
+| D11 | The loop merges nothing, so its review before a merge waits for the automatic merge release. Before a push on `pr` there is only the fix run's reviewer. Branch protection is GitHub's to apply |
 | D14 | Questions and merges leave `improve`: there are no questions, and merges happen on the host |
 | D15, P14 | Dropped, except that an instruction starts a new fix run |
 | D5, P12 | The mod has Pause and links, and no button that merges |
 | P8 | Dropped |
 | P10 | A folder must be a git checkout with an `origin`; for any other place the loop shows a suggestion |
-| O2, O63, O69, O73, O74, O95, O96 | No longer apply: the loop merges only in `merge` mode, right after it opens the pull request |
+| O2, O6, O8 to O13, O63, O69, O73, O74, O95, O96 | Wait for the automatic merge release: the loop merges nothing |
 
 ## Order of the builds
 
@@ -269,13 +277,13 @@ test count. Release 4.4 (GitLab) stays postponed, and on the push path it needs 
 3. The instruction for `improve fix`.
 4. Release 6, after its design is written again.
 5. The pane.
+6. Automatic merging with its review, which has no design yet.
 
 Each is one pull request into `improvement-loop` with its own version, tests first, as the roadmap says.
 
 ## Verify first
 
 - Whether `gh pr create --draft` is refused on a private repo of the maintainer's plan, and what the refusal says.
-- That `gh pr merge --match-head-commit` is in the oldest `gh` that passes ship's login check (2.17.0).
 - That GitHub notifies nobody and links no issue for a mention or a `closes #n` inside a code block of a pull
   request's body.
 
@@ -286,8 +294,6 @@ Each is one pull request into `improvement-loop` with its own version, tests fir
   prepared commit differs, git refuses the push, and the user deletes the branch on the origin.
 - **Closing keywords in a code block.** The body relies on GitHub reading no mention and no `closes #n` inside a code
   block. It is in "Verify first".
-- **`merge` mode without required checks** merges what ship's sandboxed tests passed, and
-  nothing else. The guide says to require checks first.
 - **The size estimates** come from line counts of whole files and functions. Cut 1 removes roughly 300 to 400 lines of
   `improve.py` and most of what Releases 5, 7 and 8 would have added; no count was made of the tests it removes.
 - **Two independent reviews**, as the status says. The change after the second is unreviewed.
