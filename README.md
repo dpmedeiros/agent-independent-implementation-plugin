@@ -13,6 +13,8 @@ codex plugin marketplace add dpmedeiros/agent-plugin-marketplace --ref main
 codex plugin add independent-implementation@agent-plugin-marketplace
 ```
 
+The plugin adds no Codex hook. On Claude Code it adds one [reminder for typed review commands](docs/hooks.md).
+
 ### Claude Code
 
 ```sh

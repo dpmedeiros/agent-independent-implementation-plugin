@@ -13,7 +13,8 @@
         "displayName": "Independent Implementation",
         "shortDescription": "Coding and authoring checks",
         "category": "Productivity"
-      }
+      },
+      "hooks": "./hooks/codex/hooks.json"
     }
   }
 }

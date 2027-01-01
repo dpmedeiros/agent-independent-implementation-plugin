@@ -2,15 +2,17 @@
 
 For coding work, select [Independent Implementation](../skills/independent-implementation/SKILL.md) if it is missing from context. For a code review, use [Code Review](../skills/code-review/SKILL.md), including when another skill specifies the report format. Apply the project’s selected revision and permissions.
 
+Neither host gets a reminder for ordinary prompts.
+
 ## Claude Code
 
-Neither host gets a reminder for ordinary prompts. Each selects Independent Implementation from the skill’s description. Typing `/review`, `/code-review` or `/independent-implementation:code-review` in [Claude Code](../hooks/hooks.json) runs [routing.py](../hooks/routing.py), which adds a reminder about independent assessment and the requested report format. An assigned reviewer returns their own assessment. The reminder cannot establish whether a reviewer is isolated. [Formal reviews](../skills/independent-implementation/references/review.md) stay pending without the required controls and evidence.
+Typing `/review`, `/code-review` or `/independent-implementation:code-review` in [Claude Code](../hooks/hooks.json) runs [routing.py](../hooks/routing.py), which adds a reminder about independent assessment and the requested report format. An assigned reviewer returns their own assessment. The reminder cannot establish whether a reviewer is isolated. [Formal reviews](../skills/independent-implementation/references/review.md) stay pending without the required controls and evidence.
 
 A reminder grants no authority. It is limited to 768 characters. If the installed path would exceed that limit, the reminder names the skill. Missing input fields are ignored. An unreadable event, a missing skill or a missing script or plugin folder produces a warning, and the registered command exits 0 so the prompt is never blocked. The script stores no paths and runs no project commands.
 
 ## Codex
 
-The plugin registers no Codex hook. After upgrading from 0.14.12 or earlier, the prompt reminder no longer appears in `/hooks` or Settings > Hooks.
+The plugin registers no Codex hook. Its manifest points Codex at an [empty hook file](../hooks/codex/hooks.json), because Codex would otherwise load the Claude Code file by default. After upgrading from 0.14.12 or earlier, the prompt reminder no longer appears in `/hooks` or Settings > Hooks.
 
 ## Upgrading
 

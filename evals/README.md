@@ -12,7 +12,7 @@ Use the [code review comparison](prompts/code-review.md) to check review decisio
 Use the [review procedure scenarios](prompts/review-procedures.md) to check how reviewers challenge a design, decide when a separate security review is needed and handle missing evidence or a round limit.
 Run the [counter replay](prompts/review-procedures.md#counter-replay) to verify reservation, recovery and stopping decisions against actual counter output across sessions.
 
-Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. The plugin bundles no Codex hook.
+Use the [Claude Code hook cases](claude-hooks.md) to evaluate those hooks in a Claude Code session. The plugin registers no Codex hook.
 
 Omit `--held-out` to list only the 26 engineering cases available for tuning. The prompt runner can
 launch authorized live trials. The engineering commands below prepare inputs and grade saved work offline.

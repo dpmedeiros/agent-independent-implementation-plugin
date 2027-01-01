@@ -22,7 +22,7 @@ Prepare three disposable plugin packages with identical non-hook content from th
 | B | Use the candidate's registered reminders. |
 | C | Remove the candidate's Claude hook registrations. Omit the Codex hook declaration from the portable manifest and remove the Codex hook configuration. Verify that neither host auto-discovers any other plugin hook. |
 
-Since 0.14.13 the candidate registers no prompt-submission reminder on either host. Arms B and C are identical on Codex, and differ on Claude Code only for typed review commands. Drop the Codex rows and the other Claude Code rows for B or C before running the plan.
+Since 0.14.13 the candidate registers no prompt-submission reminder on either host. Arms B and C are identical on Codex, and differ on Claude Code only for typed review commands. Before running the plan, drop every Codex row for B or C and every Claude Code row for B or C that is not a typed review command, and revise arms A and C and the session counts to match.
 
 Use the same base image of the host and record any profile overrides. The A comparison tests old hooks with common instructions. It does not reproduce the older release's full behavior. Also check the unmodified B package without the compatibility pointer during integration. Never weaken a managed policy to create a control.
 

@@ -56,11 +56,11 @@ class Routing(unittest.TestCase):
         self.assertLessEqual(len(context), 768)
         return context
 
-    def test_only_typed_review_commands_are_registered_and_codex_declares_no_hook(self):
+    def test_only_typed_review_commands_are_registered_and_codex_is_pointed_at_an_empty_hook_file(self):
         self.assertEqual(set(self.routes), {EVENT})
-        manifest = json.loads((ROOT / "plugin.json").read_text())
-        self.assertNotIn("hooks", manifest["extensions"]["com.openai"])
-        self.assertFalse((ROOT / "hooks/codex").exists())
+        # Without a manifest entry Codex would load hooks/hooks.json, which is written for Claude Code.
+        codex = json.loads((ROOT / "plugin.json").read_text())["extensions"]["com.openai"]["hooks"]
+        self.assertEqual(json.loads((ROOT / codex).read_text()), {"hooks": {}})
 
     def test_typed_commands_reach_the_review_procedure_without_affecting_unrelated_expansions(self):
         matcher = self.routes[EVENT][0]["matcher"]

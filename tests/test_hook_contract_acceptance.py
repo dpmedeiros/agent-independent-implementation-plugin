@@ -52,7 +52,8 @@ class HookContract(unittest.TestCase):
         # Only typed review commands are routed, and only on Claude Code.
         self.assertIn(EXPAND, self.registrations)
         self.assertNotIn(SUBMIT, self.registrations)
-        self.assertNotIn("hooks", json.loads((ROOT / "plugin.json").read_text())["extensions"]["com.openai"])
+        codex = json.loads((ROOT / "plugin.json").read_text())["extensions"]["com.openai"]["hooks"]
+        self.assertEqual(json.loads((ROOT / codex).read_text())["hooks"], {})
 
     def test_a_coding_request_gets_no_reminder_even_if_the_script_receives_it(self):
         self.assertIsNone(self.invoke(SUBMIT, prompt="Please fix\nthe hook."))
