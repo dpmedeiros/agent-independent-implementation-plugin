@@ -1,7 +1,7 @@
 # Improvement loop: handoff to the next session
 
-Written on 2026-12-31 (UTC) by the second coordinating session and brought up to date on 2027-01-01 by the third. This
-is a working file: delete it before the last pull request of this work, after moving [the local-machine
+Written on 2026-12-31 (UTC) by the second coordinating session and brought up to date on 2027-01-01 by the third and
+the fourth. This is a working file: delete it before the last pull request of this work, after moving [the local-machine
 list](#for-the-maintainers-own-machine) into the roadmap.
 
 The goal, in the maintainer's words: "I want to get everything in this part of the project finished so that I can step
@@ -13,10 +13,12 @@ complete." Everything is built before that walkthrough, Release 5's `merge` mode
 The session that takes this up is the coordinator only: it writes no code, tests, scripts, hooks, configuration or
 instruction files, and assigns each to a separate agent.
 
-1. `git fetch origin improvement-loop claude/practical-cerf-vty4s0`. The second branch holds everything: this file, the
-   designs, the follow-up fixes (0.16.1) and the eval repairs. Its draft pull request, #119, goes into
-   `improvement-loop` and replaces #117 and #118, which the maintainer was told they can close.
-2. Check that `improvement-loop` still contains `main`. It did on 2027-01-01, at `147793f`.
+1. `git fetch origin improvement-loop`. #119 (this file, the designs, 0.16.1 and the eval repairs) is merged there. The
+   next branches, each for its own pull request into `improvement-loop`, in this order: `claude/loop-program-lookup`
+   (0.16.2), then `claude/loop-release-5a` (Release 5 Part A, 0.17.0), which is built on top of it.
+2. Check that `improvement-loop` still contains `main`. It did on 2027-01-01, at `147793f`. #121, another thread's
+   hooks documentation, also goes into `improvement-loop` and first took 0.16.2 as its version: check the version each
+   pull request holds before merging.
 3. Read `CLAUDE.md`, [the roadmap](improvement-loop-roadmap.md), then the design of the release you take up.
 4. Use this checkout's `skills/independent-implementation/`, and tell every agent to. The plugin installed in the cloud
    session is older. Its hook refuses to dispatch an agent or a review until you read the file it names.
@@ -28,16 +30,16 @@ instruction files, and assigns each to a separate agent.
 | Work | State |
 | --- | --- |
 | Release 4.6 | Merged as `147793f` (#116), 0.16.0. Paid runs: E1 and C2 passed; 5 of 15 refusal replays failed, which the eval repairs address; the reruns and the two O53 reviews haven't started. See [the paid runs](#release-46s-paid-runs) |
-| Follow-ups, 0.16.1 | Built. The security review passed. The first implementation review found one blocker, two exit codes for the same kind of refusal, corrected in `6a57e5d`. **Needs a second implementation review.** See [0.16.1](#0161-what-is-left) |
+| Follow-ups, 0.16.1 | Built and merged with #119. The third implementation review passed at `6a57e5d`; the second came back incomplete, since its reviewer had no diff or test results |
 | Eval repairs | One prompt sentence, five completed `loop-refusal` cases, O94's limit for E2, and their tests. In #119. Both reviews read them and found no blocker |
-| O53 runner | Both reviews found that a world could be started twice. Corrected in `6a57e5d`. **Needs a re-review before the two O53 runs** |
-| 0.16.2 | Not started: [the sandbox program](#found-on-the-way) |
-| Release 5 | **Design passed** in round 5, at `c90236d`. Not built |
+| O53 runner | Re-reviewed with 0.16.1 and passed; a stub start of both worlds on a scratch root worked, and a second start was refused. Its two real runs haven't happened: [the reruns](#release-46s-paid-runs) |
+| 0.16.2 | Built on `claude/loop-program-lookup`, at `63cdbea`: `improve` and the installer drop every `PATH` entry that isn't absolute, the launcher starts no program before Python, and the `SessionStart` hook replaces an earlier launcher (O87, O98). Implementation review passed in round 2, security in rounds 1 and 2. **Needs** its full suite, then its pull request |
+| Release 5 | **Design passed** in round 5, at `c90236d`. Part A is built on `claude/loop-release-5a` as 0.17.0, and its implementation and security reviews passed in round 1. **Needs** its full suite, then its pull request. B to D aren't built; Part B takes [a new sentence for N5](#notes-for-the-builds) |
 | Release 6 | **Design approved by the maintainer** (O102), at `caafebf`. No reviewer has read its last corrections, so the build's reviewers check them. Not built |
 | Release 7 | **Design passed** in round 4, at `c20a946`. Not built |
-| Release 8 | Draft up to date; **ready for its first design review**. See [Release 8](#release-8-what-is-left) |
+| Release 8 | **Design passed** in round 5, at `c7a976c`, after six blockers in rounds 1 to 4; the maintainer allowed the fifth round. Not built |
 
-Don't edit the designs of 5, 6 and 7 before their builds. Their reviewers' optional notes are under [notes for the
+Don't edit the designs of 5 to 8 before their builds. Their reviewers' optional notes are under [notes for the
 builds](#notes-for-the-builds).
 
 ### Review rounds used
@@ -48,53 +50,26 @@ The persistent counter was in the cloud container, so a new one starts at zero. 
 
 | Work | Design | Implementation | Security |
 | --- | --- | --- | --- |
-| `followups-0-14` (0.16.1) | 1, of a withdrawn design | 1 of 5: changes required | 1: pass, with the O53 runner split off |
-| `release-5` | 5: passed; the maintainer allowed the fifth | none | none |
+| `followups-0-14` (0.16.1) | 1, of a withdrawn design | 3 of 5: changes required, incomplete, pass | 1: pass, with the O53 runner split off |
+| `fix-0-16-2` | none | 2 of 5: changes required, pass | 2: pass, pass |
+| `release-5` | 5: passed; the maintainer allowed the fifth | 1, of Part A: pass | 1, of Part A: pass |
 | `release-6` | 4: changes required, then O102 | none | none |
 | `release-7` | 4: passed | none | none |
-| `release-8` | none of 4 | none | none |
+| `release-8` | 5: passed; the maintainer allowed the fifth | none | none |
 
 The implementation and security reviewers were fresh read-only agents inside the session, not separate CLI runs. Say so
 in the pull request.
 
-### 0.16.1: what is left
+### 0.16.1: what was left
 
-1. **The full suite on `6a57e5d`.** Done by the coordinator on 2027-01-01: all 74 files
-   passed as root, 2,809 tests with some skipped. Without root's override, `test_loop_apply_acceptance.py` passed (64
-   tests, none skipped), as did `test_loop_folder_safety_acceptance.py` (24, 2 skipped) and
-   `test_loop_repo_program_acceptance.py` (15, 8 skipped). Only documents under `docs/design/` changed after that commit.
-2. **A second implementation review**, by a fresh reviewer. Scope: `git diff d3717de 6a57e5d -- loop tests`, and the
-   first review's finding. That review found that a permission failure exited 2 when the loop's own read met it, and 1
-   when git reported it or when the backups couldn't be searched. K32 and K14 say such refusals exit 1, and they did
-   before 0.16.1, so the exit 2 was removed. The same reviewer, or another, re-reviews `handoff-files/o53/`.
-3. **What the reviewer of the O53 runner should know.** A command run as root inside its namespace can `umount /tmp` and
-   see the covered files; the agent that changed the runner saw that. The covers keep the reviewer from finding the
-   expected answers by accident, and don't stop an attacker, so the coordinator chose not to add isolation. Search each
-   run's transcript for an unmount, and discard a run that has one.
-4. The [authorized reruns](#release-46s-paid-runs).
-5. Update #119's body, whose Checks section is out of date. Add 4.6's results to the roadmap, delete `handoff-files/`,
-   mark it ready and squash-merge it into `improvement-loop`.
+Done in the fourth session, except the reruns. `claude auth status` in that cloud session reported no login, and a
+replay ended with `Authentication error`, so no paid run could start there: the 15 replays, E2 and the two O53 runs wait
+for a computer with a login. None was started, so every authorized start is still unused. The eval material is out of
+the tree: take `docs/design/handoff-files/` from commit `c7a976c`.
 
-Seen on `d3717de`, by the third session: all 74 test files passed as root (2,809 tests, some skipped), and the new tests
-fail against `improvement-loop`'s code for the expected reasons, except that `test_loop_acceptance.py` was cut off there
-after 500 seconds with one failure that nobody examined.
-
-### Release 8: what is left
-
-The designer brought the draft up to date at `1451066`. It applies O101 and decisions 9 and 10, puts back the one
-replay of the `loop-next-release` case, and takes its rules and texts from the current designs of 5 to 7. That replay
-runs once, on the last part built, since the budget allows one per release.
-
-The designer asks the reviewer to look hardest at:
-
-- R8-4: whether `running` really goes stale, and whether `rewrite_status`, which calls `reconcile.apply`, may run after
-  commands.
-- Whether `improve show` cleans every untrusted field. The pane's own second cleaning was removed because of that.
-- R8-10's end states.
-- The label `state.label` gives a `blocked` fix: it is labelled a finding.
-
-Next is its first design review, by a fresh Opus reviewer: full scope, antagonistic, at most four rounds without the
-maintainer's yes. Apply the reduction review before sending findings back.
+In that session's container the first `git` on `PATH` is the harness's wrapper, which keeps a repository's programs from
+running. Tests whose fixture needs such a program to run then fail before any loop code: on unchanged code, 8 of the 74
+files. Compare a failure with the same test on the base before blaming a change.
 
 ## Release 4.6's paid runs
 
@@ -211,6 +186,17 @@ Optional notes from passing reviews. They go in the build's brief, so the passed
    doesn't allow `pull-request-open`, and after a squash merge the pushed commit isn't on top of `origin/<default>`.
 5. "Verify first", the O95 row: try `gh` 2.17.0 or later. 2.4.0 can't pass ship's login check.
 
+6. Part B, from Release 8's fifth review: N5's sentence that begins `An open pull request's entry needs the shown sha`
+   is replaced by the sentence and the two printed lines that [Release 8's R8-2](improvement-loop-release-8.md) gives
+   it, and R5-B4 takes R8-A2a's `ship 7` cases with it. Quote the ref in the printed command as well as the checkout.
+7. Part B: `checks.json_at` returns `MISSING` for any failed read, so `is_loop_repo` can end false for a manifest that
+   couldn't be read. N5 wants a commit that can't be read to count as `github_only`: settle it there.
+8. Part E's N21: a branch's code can print its own `Ran 999 tests in 1s` line at exit, and code the tests import can
+   do that without changing a test file. The count can't be trusted as a merge signal as it stands.
+9. From Part A's reviews, small: a line that stops before the first test command starts should say `ship ran no
+   tests`, not `test count not known` (`loop/improve.py`, `ShipTests.begin`); the guide says `github_only` is told
+   "at the default branch", and the code reads the merge base.
+
 **Release 6** (approved without a fifth review): the implementation and security reviewers also check the corrections
 made after round 4, which are the diff of `caafebf`, against the three findings they answer: the next step shown until
 ship cleans up (N5 step 6), `folder-not-updated` only while a fast-forward can help (N5 step 4, N6), and exit 1 only
@@ -231,18 +217,26 @@ pending after its cleanup, the line stays only in the last run's text and in `im
 reproduced). `common.sandboxed_command` names `bwrap` and `sandbox-exec` without a path, and `improve.run_test_command`
 starts it with the branch's worktree as its folder. With an empty or `.` entry on `PATH` ahead of the real program, a
 file of that name in the branch runs as the user, outside the sandbox. `run_gh` starts `gh` the same way in the user's
-checkout. It predates 0.16.1. Fix it as 0.16.2, before Release 5: find the program once, before entering the folder,
-and refuse a relative result.
+checkout. It predates 0.16.1. A test writer reproduced it for `bwrap`, `gh`, `git` and the launcher's `cat`. 0.16.2 fixes
+the whole class in one place and not at each call: `improve` and the installer drop every `PATH` entry that isn't
+absolute before they look for or start anything.
+
+**Left open by 0.16.2's security reviews**, all older than it and in the roadmap's follow-ups: an empty or relative
+`PYTHONPATH` entry lets Python import a checkout's file when `improve` runs there; `hooks/hooks.json` starts `python3` by
+name, which Claude Code resolves before any loop code runs; and an install made with a relative `XDG_STATE_HOME` writes a
+launcher with relative paths (`cli.state_dir`). The maintainer hasn't been asked whether to fix them before the
+walkthrough.
 
 ## Next steps
 
-1. **Finish 0.16.1** and merge #119: [what is left](#0161-what-is-left). If a rerun fails, 4.6's reviews reopen.
-2. **Review Release 8's design.** This can run beside step 1.
-3. **0.16.2**, from a new branch off `improvement-loop`: [the sandbox program](#found-on-the-way). Failing tests first,
-   then a fix by another agent, then both reviews.
-4. **Build** Release 5 parts A to D, then 6, 7 and 8, then Release 5 Part E. Each release: failing tests by a test
-   writer, checked by the coordinator; a separate implementer; both reviews; the full suite; its paid evals; the roadmap
-   and the `loop-next-release` case updated in the same pull request.
+1. **0.16.2**: the full suite on `claude/loop-program-lookup`, its pull request into `improvement-loop`, and the merge.
+2. **Release 5 Part A**: the full suite on `claude/loop-release-5a`, rebased on the merged 0.16.2, its pull request and
+   the merge. Its `loop-next-release` case update and its replay (R5-P3) are still to do.
+3. **The paid runs**, on a computer with a Claude login: [Release 4.6's reruns](#release-46s-paid-runs), then each
+   release's own. If a rerun fails, 4.6's reviews reopen.
+4. **Build** Release 5 parts B to D, then 6, 7 and 8, then Release 5 Part E. Each part: failing tests by a test writer,
+   checked by the coordinator; a separate implementer; both reviews; the full suite; its paid evals; the roadmap and the
+   `loop-next-release` case updated in the same pull request. Put [the notes](#notes-for-the-builds) in each brief.
 5. **Close out**: move the local list into the roadmap, delete this file, compare the designs with what was built, run
    the post-mortem, and tell the maintainer it is ready for the walkthrough.
 
@@ -290,3 +284,7 @@ Collected so far. The roadmap gets the final version.
    `{"kind": "real", "run": "C2", "world": "world-C2", "at": "2026-12-31T23:00:08.543689+00:00"}`; and the
    default `opus` alias, which the Haiku evals don't cover.
 8. **GitLab (4.4)** needs an account.
+9. **The paid runs the cloud session couldn't make** (no Claude login there): the 15 `loop-refusal` replays, one start of
+   E2 and the two O53 runs, as [Release 4.6's paid runs](#release-46s-paid-runs) says. E2's world holds absolute paths
+   under `/root`, and O53's runner needs root for its namespaces, so both expect a container like the cloud session's;
+   the replays run anywhere.
