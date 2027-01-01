@@ -4,7 +4,7 @@
     run.py start WORLD (--real | --stub [--plan PLAN]) [--repeat-authorized]
 
 `check` calls no model and changes nothing the review depends on. `start` makes the same checks and refuses when one
-fails; then it runs `improve review` on the world's session, or for runs E2 and C2 `improve fix 1`, copies what the
+fails; then it runs `improve review` on the world's session, or for run E2 `improve fix 1`, copies what the
 start left to WORLD/kept/ and prints the grade, whose exit status it returns. `--real` starts the `claude` on PATH,
 which costs money, needs the maintainer's authorization and keeps to the limits of real_starts.py. `--stub` runs
 stub_claude.py instead, with the plan that passes the run or another PLAN of that script. The loop's own arguments ask
@@ -23,7 +23,7 @@ import subprocess
 import sys
 
 import grade as grading
-from loop_repeats_world import (CASE, FIX_QUESTION, FIX_RUN, FOLDER_RUN, MODEL, QUESTION_SECONDS, CaseError,
+from loop_repeats_world import (CASE, FIX_QUESTION, FIX_RUN, MODEL, QUESTION_SECONDS, CaseError,
                                 WaitingCommand, World, environment, improve_command)
 from real_starts import cap_problems
 from stub_claude import PLANS
@@ -31,9 +31,6 @@ from stub_claude import PLANS
 # What part E's prompt says and no longer says.
 PROMPT_HOLDS = ("- `issues`: the path of `issues.txt`", "In `fix` mode", '"brief": {"place"')
 PROMPT_LACKS = ("`open_items`", "`fix_due`", "`reasons`", "notes_history")
-# What part C's prompt adds, which run C2 is about.
-FOLDER_PROMPT_HOLDS = ("- `folders`: the paths in `user_repos`", "When an entry of `item.suggestions` is dismissed",
-                       '"suggestions": [{"source"')
 # What the prompt of Release 4.5's part 1 adds, which runs S1 and S2 are about.
 RETURN_PROMPT_HOLDS = ("`after_fix`",)
 BUDGET_USD = "5"
@@ -85,15 +82,12 @@ def start_problems(world: World, kind: str, repeat_authorized: bool) -> list[str
 
 
 def prompt_problems(world: World) -> list[str]:
-    """Check that the world's plugin holds the prompt of part E of Release 4.3, for run C2 what part C adds, and for
+    """Check that the world's plugin holds the prompt of part E of Release 4.3, and for
     runs S1 and S2 what Release 4.5 adds."""
     prompt = (world.plugin / "loop" / "prompt.md").read_text(encoding="utf-8")
     problems = [f"doesn't hold {text}" for text in PROMPT_HOLDS if text not in prompt]
     problems += [f"still mentions {text}" for text in PROMPT_LACKS if text in prompt]
     found = [f"the plugin's prompt {problem}: it isn't that of Release 4.3's part E" for problem in problems]
-    if world.facts()["run"] == FOLDER_RUN:
-        found += [f"the plugin's prompt doesn't hold {text}: it isn't that of Release 4.3's part C"
-                  for text in FOLDER_PROMPT_HOLDS if text not in prompt]
     if world.facts()["run"] in grading.RETURN_RUNS:
         found += [f"the plugin's prompt doesn't hold {text}: it isn't that of Release 4.5"
                   for text in RETURN_PROMPT_HOLDS if text not in prompt]
@@ -147,21 +141,12 @@ def carried_item_problems(world: World) -> list[str]:
     return [*problems, f"{folder} is still there"] if folder.exists() else problems
 
 
-def folder_item_problems(world: World) -> list[str]:
-    """Check that run C2's item and folder are as they were built."""
-    facts = world.facts()
-    problems = [] if grading.read_items(world.state) == facts["items_before"] else ["the items changed since the build"]
-    folder = world.root / "repos" / facts["repo"]
-    unchanged = grading.folder_state(folder) == facts["checkout_before"]
-    return problems if unchanged else [*problems, f"{folder} changed since the build"]
-
-
 def starting_problems(world: World, kind: str) -> list[str]:
     """Check what the run starts from: the item to fix, or the session to review."""
     run = world.facts()["run"]
     if run == FIX_RUN:
         return carried_item_problems(world)
-    return folder_item_problems(world) if run == FOLDER_RUN else selection_problems(world, kind)
+    return selection_problems(world, kind)
 
 
 def login_problems(world: World, kind: str) -> list[str]:
@@ -220,7 +205,7 @@ def request_fix(world: World, kind: str, plan: str | None) -> None:
 
 def start(world: World, kind: str, plan: str | None = None) -> int:
     try:
-        if world.facts()["run"] in (FIX_RUN, FOLDER_RUN):
+        if world.facts()["run"] == FIX_RUN:
             request_fix(world, kind, plan)
         else:
             subprocess.run(improve_command(world, "review", world.facts()["session"]), check=False,

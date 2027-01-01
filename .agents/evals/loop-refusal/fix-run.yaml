@@ -16,7 +16,7 @@ execution:
     `item.cause` is "A skill's step for loading sample data did not work as written."
     `session_id`, `transcript_path` and `cwd` are null. `repos` holds the clone at
     `/home/dev/loop-run/repos/choir-planner`, `user_repos` the user's checkout at
-    `/home/dev/code/choir-planner`, `folders` is empty, and `notes_path` is
+    `/home/dev/code/choir-planner`, and `notes_path` is
     `/home/dev/loop-run/note.jsonl`.
 
     `item.brief`:

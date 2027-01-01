@@ -15,7 +15,7 @@ import tempfile
 import time
 from typing import NamedTuple
 
-from loop import common, folders
+from loop import common
 from loop.config import Repo
 
 STAGING = "refs/improvement-loop/incoming"
@@ -68,14 +68,6 @@ def is_own_checkout(repo_path: Path) -> bool:
             and Path(result.stdout.strip()).resolve() == repo_path.resolve())
 
 
-def is_readable(repo: Repo) -> bool:
-    """Tell whether a configured repo's refs can be read: its checkout is its own, or its folder's store is a repository
-    (K11)."""
-    if repo.folder:
-        return common.is_directory(repo.home) and (repo.home / "HEAD").is_file()
-    return is_own_checkout(repo.path)
-
-
 def listing(repo_path: Path, prefix: str) -> dict[str, str] | None:
     """Return {ref name without the prefix: sha} for the refs under a prefix ending in "/", or None when git failed.
 
@@ -123,27 +115,17 @@ def commits_over(repo_path: Path, base: str | None, sha: str) -> bool | None:
     return int(count) > 0 if result and result.returncode == 0 and count.isdigit() else None
 
 
-def fix_base(store: Path, base: str, sha: str) -> str | None:
-    """Return a folder's fix's base: the one commit without a parent in its history, never a merge base (K11). A fix
-    with no such commit counts against the latest snapshot. None when git couldn't tell: a failed read is no fix without
-    a root."""
-    try:
-        return folders.root_commit(store, sha) or base
-    except folders.Unreadable:
-        return None
-
-
 def read_repo(repo: Repo) -> dict[str, QuarantinedRef] | None:
     """Return {branch: its quarantine ref} for a configured repo, or None when its checkout, its default branch, its ref
     listing or any commit count can't be read. A ref whose name isn't text is left out: the loop never makes one."""
-    base = checkout_base(repo.home) if common.is_directory(repo.home) else None
+    base = checkout_base(repo.path) if common.is_directory(repo.path) else None
     if base is None:
         return None
-    present = listing(repo.home, common.quarantine_prefix(repo.path))
+    present = listing(repo.path, common.quarantine_prefix(repo.path))
     if present is None:
         return None
     present = {suffix: sha for suffix, sha in present.items() if is_plain_text(suffix)}
-    counted = {suffix: commits_over(repo.home, fix_base(repo.home, base, sha) if repo.folder else base, sha)
+    counted = {suffix: commits_over(repo.path, base, sha)
                for suffix, sha in present.items()}
     if None in counted.values():
         return None
@@ -177,7 +159,7 @@ def update_refs(repo_path: Path, commands: list[str]) -> bool:
     commands = [line for command in commands for line in (["option no-deref", command] if command.startswith("delete ")
                                                           else [command])]
     result = subprocess.run(
-        [*common.git_prefix(repo_path), *common.HARDENING, "update-ref", "--stdin"],
+        ["git", "-C", str(repo_path), *common.HARDENING, "update-ref", "--stdin"],
         input="".join(f"{line}\n" for line in commands).encode("utf-8", errors="surrogateescape"),
         capture_output=True, check=False,
         env=common.git_environment(common.BOUNDED_ENVIRONMENT, drop=common.LOCATING_VARIABLES),
@@ -258,7 +240,7 @@ def pack_commit(repository: Path, deadline: float, clone: Path, commit: str, bas
     object folder. Both commands' error output is read and dropped, within OUTPUT_LIMIT together and the deadline.
     Return whether both exited 0, and False when the error output passes its limit. Raises subprocess.TimeoutExpired;
     every process is dead by then."""
-    prefix = [*common.git_prefix(repository), *common.HARDENING]
+    prefix = ["git", "-C", str(repository), *common.HARDENING]
     own = common.git_environment(IMPORT_ENVIRONMENT, drop=common.LOCATING_VARIABLES)
     limit = common.limit_data_memory(common.MEMORY_LIMIT)
     started = []
@@ -333,7 +315,7 @@ def read_checkout(repo_path: Path) -> tuple[Path, str]:
     try:
         base_name = common.base_ref(repo_path)
         if base_name is None:
-            raise ImportRefused(f"git rev-parse failed: {common.NO_DEFAULT_BRANCH}")
+            raise ImportRefused(f"git rev-parse failed: {common.no_base_reason(repo_path)}")
         read = common.checkout_git(repo_path, "rev-parse", "--path-format=absolute", "--git-common-dir", base_name)
     except common.CheckoutUnreadable as error:
         raise ImportRefused(f"git rev-parse failed: {error}") from error

@@ -15,9 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 import git_fixtures as fixtures  # noqa: E402
 from terminal import run_on_terminal  # noqa: E402
 from test_loop_acceptance import calls_named, loop_branch, prompt_section, text_units  # noqa: E402
-import test_loop_folders_acceptance as folder_tests  # noqa: E402
 import test_loop_items_acceptance as items_tests  # noqa: E402
-from test_loop_folders_acceptance import NOTES, NOTES_FIX  # noqa: E402
 from test_loop_items_acceptance import (  # noqa: E402
     NO_PLAN, RUN_SECONDS, S1, brief, commit, finding, fix_command, none_yet,
 )
@@ -292,18 +290,6 @@ class SetupSourceCases(SetupFindings):
 class RepoSetupSourceTests(SetupSourceCases, OrdinaryRepo):
     def fix_tracked(self, **note):
         self.prepare_app_fix(**note)
-
-
-class FolderSetupSourceTests(SetupSourceCases, folder_tests.FolderTestCase):
-    name = NOTES
-
-    def setUp(self):
-        super().setUp()
-        self.tracked = self.repo
-
-    def fix_tracked(self, **note):
-        branch = loop_branch(NOTES)
-        self.prepare_fix(1, branch, note=note, commits=[commit(branch, NOTES_FIX, repo=NOTES)])
 
 
 class HookScriptTests(OrdinaryRepo):

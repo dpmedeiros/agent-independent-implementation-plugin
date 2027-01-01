@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 from loop import (
-    common, config as loop_config, folders, repeats, selection, state as loop_state, suggestions, timer,
+    common, config as loop_config, repeats, selection, state as loop_state, suggestions, timer,
 )
 
 INDENT = "    "
@@ -286,7 +286,7 @@ def brief_lines(item: dict, detail: bool) -> list[str]:
 
 def suggestion_heading(item: dict, entry: dict, repos: list) -> str:
     """Return the line that names one suggestion and says where its source lies: in a repo's Claude Code setup, which
-    the loop never changes (J3); in a repo or folder the user added since; or outside every one."""
+    the loop never changes (J3); in a repo the user added since; or outside every one."""
     name, source = suggestions.name_of(item, entry), clean(entry["source"])
     setup, home = suggestions.setup_holder_of(entry["source"], repos), suggestions.holder_of(entry["source"], repos)
     if setup:
@@ -301,7 +301,7 @@ def suggestion_heading(item: dict, entry: dict, repos: list) -> str:
 
 def suggestion_lines(item: dict, repos: list) -> list[str]:
     """Return the item's suggestions (K34): each with its number, `strongly suggested by a review (untrusted)` and its
-    source, or, once its file lies in a repo or folder the user added, where it is now; then its change, and the warning
+    source, or, once its file lies in a repo the user added, where it is now; then its change, and the warning
     that its fix needs it. After them come the count the cut left out, and a line for each dismissed one that the fix
     needs."""
     lines = []
@@ -370,19 +370,11 @@ def diff_of(item: dict, repo_path: Path | None) -> list[str]:
         return ["the change can't be read: its repo is not configured"]
     try:
         base = common.base_ref(repo_path)
+        if base is None:
+            return [f"the change can't be read: {common.no_base_reason(repo_path)}"]
     except common.CheckoutUnreadable as problem:
         return [loop_state.sanitize(f"the change can't be read: {problem}")]
-    if base is None:
-        return [f"the change can't be read: {common.NO_DEFAULT_BRANCH}"]
     revisions = f"{base}...{change['head']}"
-    if common.is_store(repo_path):  # A folder's fix is read from its own base, never a merge base (K11).
-        try:
-            root = folders.root_commit(repo_path, change["head"])
-        except folders.Unreadable as problem:
-            return [loop_state.sanitize(f"the change can't be read: {problem}")]
-        if root is None:
-            return ["the change can't be read: it has no single first commit"]
-        revisions = f"{root}..{change['head']}"
     try:
         result = common.checkout_git(repo_path, *common.inspection_options("diff", "--no-color", "--text", revisions))
     except common.CheckoutUnreadable as problem:
@@ -406,8 +398,8 @@ def show(item: dict, repo_path: Path | None, detail: bool = False, repos: list =
 
 
 def repo_path_of(item: dict, repos: list) -> Path | None:
-    """Return where git reads the item's repo: its checkout, or for a folder its store."""
-    return next((repo.home for repo in repos if repo.key == item.get("repo")), None)
+    """Return the checkout of the item's repo."""
+    return next((repo.path for repo in repos if repo.key == item.get("repo")), None)
 
 
 # improve review --dry-run

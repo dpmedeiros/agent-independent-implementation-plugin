@@ -1109,7 +1109,7 @@ class InputFileTests(ManualReviewTestCase):
     """A16."""
 
     FIELDS = {"session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "repos", "user_repos",
-              "marketplace", "kinds", "folders", "plugin_root", "post_mortem", "exclude", "commits", "issues", "item",
+              "marketplace", "kinds", "plugin_root", "post_mortem", "exclude", "commits", "issues", "item",
               "left_out"}
 
     def test_given_repos_of_each_kind_when_reviewed_then_the_input_gives_each_kind_in_the_order_of_the_repos(self):

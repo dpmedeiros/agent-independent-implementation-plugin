@@ -25,8 +25,6 @@ from loop import config as loop_config
 NO_TERMINAL = "improve fix asks you to confirm; run it in a terminal"
 CONSENT = ("This starts a model run that prepares a fix for #{number} in a copy of {repo}. Nothing in your files "
            "changes until you run improve ship.")
-FOLDER_CONSENT = ("This starts a model run that prepares a fix for #{number} in a copy of {repo}. Nothing in the folder "
-                  "changes until you run improve apply.")
 QUESTION = "Prepare a fix for #{number}?"
 PREPARED = "prepared a fix for #{number}; run improve show {number}"
 CHANGED = "#{number} changed; no run was started"
@@ -71,8 +69,7 @@ def fix_command(state: Path, number: int) -> int:
         runner.say(refusal, sys.stderr)
         return EXIT_USAGE
     print(listing.show(item, listing.repo_path_of(item, repos), repos=repos, document=loaded.document), end="")
-    is_folder = next((repo.folder for repo in repos if repo.key == item["repo"]), False)
-    runner.say((FOLDER_CONSENT if is_folder else CONSENT).format(number=number, repo=item["repo"]))
+    runner.say(CONSENT.format(number=number, repo=item["repo"]))
     if not commands.confirmed(QUESTION.format(number=number)):
         return EXIT_FAILED
     try:

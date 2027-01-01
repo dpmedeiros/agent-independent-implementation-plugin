@@ -54,7 +54,7 @@ PLUGIN = "widget-plugin"
 INPUT_KEYS = {
     "session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "repos", "user_repos", "marketplace",
     "plugin_root", "post_mortem", "exclude", "commits", "left_out",
-    "kinds", "folders", "issues", "item",  # K9, "The prompt", K41 and K39 of Release 4.3.
+    "kinds", "issues", "item",  # K9, "The prompt", K41 and K39 of Release 4.3.
 }
 DENIED_COMMANDS = ["git push", "gh pr", "gh api", "gh issue", "gh release", "gh repo"]
 DEFERRED_SESSION_TOOLS = ["ScheduleWakeup", "CronCreate", "CronDelete", "Monitor", "RemoteTrigger", "PushNotification"]
@@ -5610,7 +5610,7 @@ Commands:
   improve show <id> --detail    Also show the files tied to the problem and the rest of
                                 the review's brief.
   improve fix <id>              Prepare a fix for an item: a model run that follows its
-                                brief. Nothing changes until you ship it or apply it.
+                                brief. Nothing changes until you ship it.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it, open
                                 and merge its pull request, and update the marketplace. For
                                 the steps, run `improve ship --help`.
@@ -5681,8 +5681,7 @@ class ImproveHelpTests(ImproveTestCase):
                   ("dismiss", "-h"), ("review", "--help"), ("review", "-h"), ("review", "--dry-run", "--help"),
                   ("review", "--auto", "-h"), ("pause", "--help"), ("resume", "-h"), ("timer", "--help"),
                   ("timer", "on", "-h"), ("timer", "off", "--help"), ("repos", "--help"), ("repos", "add", "-h"),
-                  ("repos", "remove", "--help"), ("clear", "--help"), ("clear", "-h"), ("apply", "--help"),
-                  ("apply", "-h"), ("report", "--help"), ("report", "-h"))
+                  ("repos", "remove", "--help"), ("clear", "--help"), ("clear", "-h"), ("report", "--help"), ("report", "-h"))
     SHIP_HELP_FORMS = (("ship", "-h"), ("ship", "--help"))
 
     def setUp(self):
@@ -5760,13 +5759,11 @@ class ImproveHelpTests(ImproveTestCase):
                   r"(?ms)^Inside a Claude Code session.*?\n\n", r"(?ms)^  1  .*?(?=^  2  )")
     # The entries whose words K44 of Release 4.3 gives; tests/test_loop_cleanup_acceptance.py checks them.
     CLEARING_ENTRIES = r"(?m)^  improve (dismiss <id>|clear (<id>|--all)).*\n"
-    # The entries for a folder's fix, whose words are open, whether an option has its own or not.
-    FOLDER_ENTRIES = r"(?m)^  (improve apply <id>|improve show <id> --patch|--undo |--patch ).*\n"
 
     def without_open_parts(self, text):
         """The unwrapped help without the parts whose words are open."""
         text = self.unwrapped(text)
-        for part in (*self.OPEN_PARTS, self.CLEARING_ENTRIES, self.FOLDER_ENTRIES):
+        for part in (*self.OPEN_PARTS, self.CLEARING_ENTRIES):
             text = re.sub(part, "", text)
         return text
 
@@ -5828,15 +5825,12 @@ class ImproveHelpTests(ImproveTestCase):
         self.assertRegex(section, r"(?i)\bguide\b|improvement-loop\.md")
         self.assertRegex(section, r"(?i)\bopens (the|its|a) pull request\b")
 
-    def test_given_the_help_when_read_then_it_lists_the_commands_for_a_folders_fix_and_for_one_suggestion(self):
+    def test_given_the_help_when_read_then_it_names_the_form_for_one_suggestion(self):
         # When
         commands = self.unwrapped(self.help_text("--help")).partition("\nCommands:\n")[2]
 
         # Then
-        self.assertRegex(commands, r"(?m)^  improve apply <id>.* [A-Z]")
-        for name in ("--undo", "--patch", "<id>.<n>"):
-            with self.subTest(name=name):
-                self.assertIn(name, commands)
+        self.assertIn("<id>.<n>", commands)
 
     def test_given_the_help_when_read_then_it_names_no_later_command_or_option(self):
         # `improve repos` came with Release 4.3's K3 to K5; its `repos set` didn't come with them.

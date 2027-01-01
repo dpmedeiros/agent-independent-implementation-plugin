@@ -1360,7 +1360,7 @@ class ReviewHelpTests(ImproveTestCase):
         """K38, K42 of Release 4.3."""
         text = " ".join(self.help.split())
         for entry in ("improve fix <id> Prepare a fix for an item: a model run that follows its brief. Nothing changes "
-                      "until you ship it or apply it. ",
+                      "until you ship it. ",
                       "improve show <id> --detail Also show the files tied to the problem and the rest of the review's "
                       "brief. "):
             with self.subTest(entry=entry):
@@ -1400,7 +1400,7 @@ class PromptTests(unittest.TestCase):
     what Release 4.3 changed in it."""
 
     INPUT = {"session_id", "transcript_path", "cwd", "mode", "since", "notes_path", "repos", "user_repos",
-             "marketplace", "kinds", "folders", "plugin_root", "post_mortem", "exclude", "commits", "issues", "item",
+             "marketplace", "kinds", "plugin_root", "post_mortem", "exclude", "commits", "issues", "item",
              "left_out"}
     # Whole list items, by the section that holds them; 0 is what comes before section 1.
     LIST_ITEMS = (
@@ -1410,18 +1410,13 @@ class PromptTests(unittest.TestCase):
     BY_KIND = (
         (0, "- `repos`: fresh clones of the configured repos, made for this run inside your run directory "
             "from the user's checkouts, at their `origin/main`. Create branches, worktrees and commits only "
-            "in these clones. Change no other repository. A repo in `folders` has a clone too, made from the "
-            "loop's copy of its files. Its one commit is that copy, not anyone's work, so judge what the session "
-            "changed there from the transcript and `commits`. Your change reaches it only when the user applies "
-            "it."),
+            "in these clones. Change no other repository."),
         (0, "- `user_repos`: the user's own checkouts of the same repos, in the same order. Read them if "
-            "useful, but never change them. For a repo in `folders`, this is the folder itself."),
+            "useful, but never change them."),
         (0, "- `marketplace`: the marketplace checkout, or null when none is configured. Read it if useful, "
             "but never change it."),
         (0, "- `kinds`: each repo's kind, in the same order: `plugin` (it has `plugin.json`), `skill` (a "
             "`SKILL.md` at its top and no `plugin.json`) or `ordinary`."),
-        (0, "- `folders`: the paths in `user_repos` that the loop tracks as folders. It keeps a copy of their files "
-            "and changes them only when the user applies a fix."),
         (3, "- In a `plugin` or `skill` repo, the cause is generic: it would affect any user of it. A cause "
             "that depends on a particular employer, its products, internal hosts, ticket keys or private "
             "projects is not generic, and neither is one that `loop/privacy.py` under `plugin_root` would "
@@ -1436,8 +1431,7 @@ class PromptTests(unittest.TestCase):
             " private text, and the user applies it by hand. In `fix` mode, the brief's `evidence` stands in for "
             "the session and its later work."),
         (3, "- The change needs no CI or git configuration file: none that `CI_PATHS` in `loop/privacy.py` "
-            "under `plugin_root` names, no `.lfsconfig` and no `.gitattributes`, and, in a repo in `folders`, no "
-            "`.gitignore`. Otherwise record `note-only` and end `cause` with `; not changed: CI or git "
+            "under `plugin_root` names, no `.lfsconfig` and no `.gitattributes`. Otherwise record `note-only` and end `cause` with `; not changed: CI or git "
             "configuration is changed by hand`."),
         (3, "- When the change edits instruction text (skills, guides, agent definitions, `CLAUDE.md` or "
             "`AGENTS.md`), the change subagent in step 4 can follow the authoring rules: the "
@@ -1708,8 +1702,7 @@ class PromptTests(unittest.TestCase):
         self.assertTrue(paragraphs[2][1].startswith("In `fix` mode, don't read `diagnose.md`"), paragraphs[2][1])
         self.assertTrue(paragraphs[2][-1].startswith("For each finding with a `target`"), paragraphs[2][-1])
         self.assertTrue(paragraphs[5][-1].startswith("`branch` names the branch you committed."), paragraphs[5][-1])
-        for number, *starts in ((0, "- `mode`:", "- `item`:"), (0, "- `kinds`:", "- `folders`:"),
-                                (5, "- `target` is", "- `files` lists", "- `brief` is", "- `suggestions` is")):
+        for number, *starts in ((0, "- `mode`:", "- `item`:"), (5, "- `target` is", "- `files` lists", "- `brief` is", "- `suggestions` is")):
             with self.subTest(section=number, starts=starts):
                 first = next(index for index, line in enumerate(paragraphs[number]) if line.startswith(starts[0]))
                 following = paragraphs[number][first:first + len(starts)]

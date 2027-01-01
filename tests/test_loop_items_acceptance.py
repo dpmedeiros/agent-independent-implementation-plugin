@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -2964,6 +2965,23 @@ class StatusContentTests(ReviewTestCase):
         self.assertEqual(printed["warnings"], {"unreadable_sessions": 0, "failed_runs": 0, "skipped_repos": 0,
                                                "sessions_not_read": 0, "waiting_sessions": 0, "waiting_reason": None,
                                                "messages": []})
+
+
+class ShowLimitTests(ReviewTestCase):
+    """R1-36: a diff that passes the bounded read's limit is reported as unreadable, never shown in part."""
+
+    def test_given_a_diff_past_the_output_limit_when_shown_then_the_reason_is_given_and_no_part_of_it(self):
+        self.prepared_branch()
+        self.status()
+        write_executable(self.sandbox.bin / "git",
+                         "#!/bin/sh\ncase \" $* \" in *' diff '*' --text '*..*) "
+                         f'{shlex.quote(shutil.which("head"))} -c 70000000 /dev/zero; exit;; '
+                         f'esac\nexec {shlex.quote(REAL_GIT)} "$@"\n')
+
+        shown = "\n".join(self.shown())
+
+        self.assertIn("the change can't be read: git diff printed more than 64 MiB", shown)
+        self.assertNotIn("diff:", shown)
 
 
 if __name__ == "__main__":
