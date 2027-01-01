@@ -275,7 +275,7 @@ one](https://code.claude.com/docs/en/plugins/loading#updates-during-a-running-se
 | File | Holds | After a plugin update |
 | --- | --- | --- |
 | `plugin_root` | The plugin's folder | The hook names the new one, as today, or N5 step 5 does |
-| `~/.local/bin/improve`, the launcher | One `sh` command that runs `loop/improve.py` under `plugin_root` with the Python that `python` names. Its text depends only on the state directory | Kept in this release; 0.16.2 built O98's rewrite |
+| `~/.local/bin/improve`, the launcher | One `sh` command that runs `loop/improve.py` under `plugin_root` with the Python that `python` names. Its text depends only on the state directory | Kept in this release; 0.16.4 built O98's rewrite |
 | `improvement-loop.service` and `.timer`, the units | The launcher's path, the schedule, and `PATH`, `XDG_STATE_HOME`, `GH_CONFIG_DIR` and `XDG_CONFIG_HOME` as the shell that wrote them had them | Never written; a notice when their format is behind (N16) |
 | `python`, `claude_dir` | One path each, from the installer's run | Kept: a path has no format to fall behind |
 | `config.toml`, `state.json` | Settings and items | `state.load` migrates them, as today |
@@ -312,7 +312,7 @@ old launcher runs the new code until the next session start, and wherever the re
 `loop/improve.py` must work when started by every earlier text. A repo's settings that set `XDG_STATE_HOME` for the hook
 change the expected text, so nothing matches.
 
-0.16.2 built it.
+0.16.4 built it.
 
 ## Part B: clones
 
@@ -631,7 +631,7 @@ that names the one command, never a rewrite without the user (Q6.7).
 **O97**: when the login can't read the marketplace's rules, `improve ship` at a terminal says what it couldn't read and
 asks before it pushes the pin; the timer never pushes it, and leaves it pending with a line (was Q6.8). A yes is the
 user's decision, which the loop doesn't guard against (N2). **O98**: the launcher's silent rewrite isn't built in this
-release, since nothing here changes the launcher's text. O87's rule stands, and 0.16.2 built the rewrite
+release, since nothing here changes the launcher's text. O87's rule stands, and 0.16.4 built the rewrite
 ([what it needs](#installed-files-after-a-plugin-update)).
 
 Review round 1's notes: N2 (the flag, the push's stderr), N5 (the order in `--auto`), N1 (skill repos), N13 (paths),

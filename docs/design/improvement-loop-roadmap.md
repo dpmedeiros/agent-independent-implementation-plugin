@@ -45,7 +45,7 @@ a file, a changed path or an OS error, names the backup when the item has one. `
 `GIT_SSH_COMMAND` to `/usr/bin/false` and not `false`, which git looked up on `PATH`, so an empty or `.` entry could run
 a checkout's own `false`.
 
-**Fixed in 0.16.2.** The loop started `bwrap`, `sandbox-exec`, `gh`, `git`, `claude` and `socat` by name, often in a
+**Fixed in 0.16.4.** The loop started `bwrap`, `sandbox-exec`, `gh`, `git`, `claude` and `socat` by name, often in a
 checkout or an agent's worktree, so an empty or relative `PATH` entry (`.`, `tools`) ahead of the real folder could
 run a file of that name from the branch or the checkout, outside the sandbox. `improve` and the installer now call
 `common.keep_absolute_path_entries` first, which drops every entry that isn't an absolute path; a `PATH` left with none
@@ -73,7 +73,7 @@ Recorded on 2026-12-31, with their outcomes.
 5. **Refusals of `apply` and `--undo` that predate 0.14.7:** fixed in 0.16.1.
 6. **`GIT_SSH_COMMAND=false`:** fixed in 0.16.1.
 
-## Follow-ups from the 0.16.2 security review
+## Follow-ups from the 0.16.4 security review
 
 Found on 2027-01-01, and still open.
 
@@ -81,6 +81,9 @@ Found on 2027-01-01, and still open.
    before `common.keep_absolute_path_entries` has run.
 2. **`python3` in `hooks/hooks.json` is started by name**, so the hook runs whatever `python3` the session's `PATH`
    finds first.
+3. **A relative `XDG_STATE_HOME` at install time** is written into the launcher and the units without being made
+   absolute, so the `improve` command then depends on the directory it is started from, and runs what the `python` and
+   `plugin_root` files there name. Older than this change; not fixed.
 
 ## Releases
 

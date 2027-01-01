@@ -221,7 +221,7 @@ class LauncherTestCase(acceptance.InstallTestCase):
         self.shim = self.sandbox.home / ".local" / "bin" / "improve"
         self.install_world()
 
-    def plugin_copy(self, directory, version="0.16.2"):
+    def plugin_copy(self, directory, version="0.16.4"):
         for part in ("hooks", "loop"):
             shutil.copytree(acceptance.PLUGIN_ROOT / part, directory / part,
                             ignore=shutil.ignore_patterns("__pycache__"))
