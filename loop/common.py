@@ -99,7 +99,7 @@ LOG_FLAGS = ("--no-mailmap",)
 # The version of the merge rules a stored check was made under. A check made under another version is run again. It
 # rises with any later released change to the rules in checks.py or privacy.py that decide which changes merge or ship
 # without a person.
-CHECK_RULES = 4
+CHECK_RULES = 5
 # Claude Code's sandbox needs these on Linux; macOS needs nothing extra.
 LINUX_SANDBOX_TOOLS = ("bwrap", "socat")
 SANDBOX_CHECK_SECONDS = 30

@@ -74,6 +74,8 @@ MARKETPLACE_BASE = "refs/remotes/origin/main"
 VERSION = re.compile(r"\d+(?:\.\d+)*")
 VERSION_FIELD = re.compile(r'("version"\s*:\s*")[^"\\]*(")')
 NO_TESTS_FOUND = 5
+# The count unittest ends a run with: the last line that starts so, at most nine digits (N1).
+RAN_TESTS = re.compile(r"^Ran (\d{1,9}) tests? in ", re.MULTILINE)
 TEST_TIMEOUT_SECONDS = 1800
 # What ship keeps of a test run's standard error, and shows of it when the run failed.
 TEST_OUTPUT_KEPT = 64 * 1024
@@ -110,6 +112,41 @@ class Outcome(NamedTuple):
 
     intended: bool
     message: str
+
+
+class ShipTests:
+    """What ship's lines about the fix in hand say of its tests (N2): the count of the run this ship made, or of the one
+    that pushed the fix when the line settles an entry. It starts at 0 for each fix, so a line that stops the fix before
+    its tests says that ship ran none; None means the count isn't known. `run_tests` sets it, and the entries that
+    settle a fix set it from their `tests`."""
+
+    count: int | None = 0
+
+    @classmethod
+    def begin(cls, count: int | None = 0) -> None:
+        cls.count = count
+
+    @classmethod
+    def said(cls) -> str:
+        """Return the end of a line about a fix: what ship observed of its tests."""
+        if cls.count is None:
+            return "; test count not known"
+        return f"; ship ran {tests_phrase(cls.count)}"
+
+
+def tests_phrase(count: int) -> str:
+    return "no tests" if count == 0 else f"{count} test" if count == 1 else f"{count} tests"
+
+
+def entry_tests(entry: dict) -> int | None:
+    """Return the count of tests an entry of published.json keeps, or None for an entry without one, as an earlier
+    version wrote it."""
+    count = entry.get("tests")
+    return count if isinstance(count, int) and not isinstance(count, bool) and count >= 0 else None
+
+
+class TestsFailed(ShipFailure):
+    """A test run ended in failure or timed out: the line about it says nothing more of the tests (N2)."""
 
 
 class PullRequest(NamedTuple):
@@ -570,9 +607,11 @@ def git_common_dir(worktree: Path) -> Path:
     return (Path(worktree) / result).resolve()
 
 
-def run_tests(run: ShipRun) -> None:
+def run_tests(run: ShipRun) -> int | None:
     """Run both unittest discovery patterns in the OS sandbox when the repo has tests/. A run that finds no tests
-    passes.
+    passes. Return the sum of the counts the runs ended with, 0 without a tests/ folder (O61 b), or None when a run
+    passed without a count: a test that ends Python before unittest does leaves none (N1). `ShipTests` gets the same
+    count, and None from the first run on, so a run that stops halfway leaves it unknown.
 
     The worktree, tmp and home are resolved once, before any branch code runs, and their identities recorded. Each
     run starts only while all three are still those directories: the first run's tests can write to them, and could
@@ -580,12 +619,15 @@ def run_tests(run: ShipRun) -> None:
     sandbox command takes those resolved paths as given (R1-61).
     """
     if not (run.worktree / "tests").is_dir():
-        return
+        ShipTests.begin(0)
+        return 0
+    ShipTests.begin(None)
     directories = [Path(directory).resolve() for directory in run]
     identities = [common.directory_identity(directory) for directory in directories]
     worktree, tmp, home = directories
     real_home = Path(os.environ.get("HOME") or Path.home()).resolve()
     environment = ship_test_environment(os.environ, tmp, home)
+    counts = []
     try:
         # Both commands are built now, before any branch code runs: building one resolves the common git directory, a
         # path the first run's leftovers could redirect (R1-61).
@@ -595,9 +637,13 @@ def run_tests(run: ShipRun) -> None:
                                      git_common_dir=common_dir) for command in commands]
         for command, sandboxed in zip(commands, wrapped):
             require_unmoved(directories, identities)
-            run_test_command(sandboxed, command, worktree, environment)
+            counts.append(run_test_command(sandboxed, command, worktree, environment))
     finally:
         common.remove_tree(Path(environment["GH_CONFIG_DIR"]))
+    known = all(isinstance(count, int) for count in counts)
+    total = sum(counts) if known else None
+    ShipTests.begin(total)
+    return total
 
 
 def unittest_command(pattern: tuple[str, ...]) -> list[str]:
@@ -614,13 +660,16 @@ def require_unmoved(directories: list[Path], identities: list[tuple[int, int] | 
         raise ShipFailure(f"the tests replaced the sandbox directory {', '.join(moved)}; no further tests were run")
 
 
-def run_test_command(wrapped: list[str], command: list[str], checkout: Path, environment: dict) -> None:
+def run_test_command(wrapped: list[str], command: list[str], checkout: Path, environment: dict) -> int | None:
     """Run the wrapped test command in a new session, then kill its whole process group, however the run ended: on a
     timeout ShipFailure is raised, and a process the tests left behind doesn't outlive the run. The run's standard
     output goes to /dev/null, and of its standard error ship keeps the last TEST_OUTPUT_KEPT bytes (K23).
 
     A process that starts a session of its own is not in the group. On Linux the sandbox's PID namespace ends it with
     the run; on macOS only the sandbox profile limits it, which is why ship resolves nothing again afterwards (R1-61).
+
+    Return the count on the last line of the kept standard error that starts `Ran <n> test(s) in `, which counts skipped
+    tests too, or None when the run passed without such a line (N1).
     """
     description = " ".join(command[2:])
     try:
@@ -631,19 +680,22 @@ def run_test_command(wrapped: list[str], command: list[str], checkout: Path, env
     try:
         stderr = common.read_tail(process, TEST_TIMEOUT_SECONDS, TEST_OUTPUT_KEPT)
     except subprocess.TimeoutExpired as timeout:
-        raise ShipFailure(f"tests timed out: {description}") from timeout
+        raise TestsFailed(f"tests timed out: {description}") from timeout
     finally:
         common.kill_group(process)
         process.stderr.close()
         process.wait()
     if process.returncode not in (0, NO_TESTS_FOUND):
         text = stderr.decode("utf-8", errors="replace").strip()[-FAILURE_TEXT_SHOWN:]
-        raise ShipFailure(f"tests failed: {description}\n{text}")
+        raise TestsFailed(f"tests failed: {description}\n{text}")
+    counted = RAN_TESTS.findall(stderr.decode("utf-8", errors="replace"))
+    return int(counted[-1]) if counted else None
 
 
-def prepare_branch(repo: Path, branch: str, quarantined: str) -> str:
+def prepare_branch(repo: Path, branch: str, quarantined: str) -> tuple[str, int | None]:
     """Rebase the quarantined commit onto the default branch, settle its version, check the manifests and run the tests.
-    Return the prepared commit, read before the tests run, so a commit they make is never pushed. Raise ShipFailure when
+    Return the prepared commit, read before the tests run, so a commit they make is never pushed, and the count of
+    tests that `run_tests` gives. Raise ShipFailure when
     the default branch already holds the change (H5). Only a `plugin` repo, judged at the base, has its manifests
     checked and its version raised (K8)."""
     run_step(repo, "fetch", "--quiet", "--no-recurse-submodules", "origin",
@@ -661,8 +713,8 @@ def prepare_branch(repo: Path, branch: str, quarantined: str) -> str:
             if error:
                 raise ShipFailure(f"manifest check failed: {error}")
         prepared = run_step(run.worktree, "rev-parse", "HEAD", failure="could not read the prepared commit")
-        run_tests(run)
-    return prepared
+        tests = run_tests(run)
+    return prepared, tests
 
 
 def change_is_left(checkout: Path, base: str, imported: str) -> bool:
@@ -698,19 +750,19 @@ def no_change_left(repo: Path, branch: str, base: str) -> str:
     return f"no change is left on top of {default_branch(base)}; to drop it, run {drop}"
 
 
-def rerun_published_tests(repo: Path, sha: str) -> None:
-    """Rerun the tests on a commit an earlier ship pushed, in a detached ship worktree."""
+def rerun_published_tests(repo: Path, sha: str) -> int | None:
+    """Rerun the tests on a commit an earlier ship pushed, in a detached ship worktree, and return their count."""
     with ship_worktree(repo, sha) as run:
-        run_tests(run)
+        return run_tests(run)
 
 
 # Publishing
 
 
-def prepare_commit(repo: Path, branch: str, quarantined: str) -> tuple[str, str]:
-    """Return the quarantine tip and the commit prepared from it."""
+def prepare_commit(repo: Path, branch: str, quarantined: str) -> tuple[str, str, int | None]:
+    """Return the quarantine tip, the commit prepared from it and the count of tests ship ran on it."""
     imported = run_step(repo, "rev-parse", "--verify", quarantined, failure="could not read the quarantine ref")
-    return imported, prepare_branch(repo, branch, imported)
+    return (imported, *prepare_branch(repo, branch, imported))
 
 
 def require_pushable(repo: Path, branch: str, prepared: str, published: str = shiplog.NOTHING_PUBLISHED) -> None:
@@ -734,25 +786,25 @@ def push_branch(repo: Path, branch: str, sha: str) -> str:
     return result.stderr
 
 
-def import_and_prepare(repo: Path, branch: str, quarantined: str) -> tuple[str, str | None]:
+def import_and_prepare(repo: Path, branch: str, quarantined: str) -> tuple[str, str | None, int | None]:
     """Prepare the commit of the quarantine ref, scan the result and push it to the branch on origin, on the GitHub
     path.
 
-    Return the pushed commit and its manual-merge reason. Before the push, published.json gets a pending entry for the
-    commit being pushed; after it, the pending flag is cleared. A failed push removes the entry, so the next ship
-    finds the branch ready again.
+    Return the pushed commit, its manual-merge reason and the count of tests ship ran. Before the push, published.json
+    gets a pending entry for the commit being pushed; after it, the pending flag is cleared. A failed push removes the
+    entry, so the next ship finds the branch ready again.
     """
-    imported, prepared = prepare_commit(repo, branch, quarantined)
+    imported, prepared, tests = prepare_commit(repo, branch, quarantined)
     reason = merge_reason(repo, prepared)
     require_pushable(repo, branch, prepared)
-    record_published(repo, branch, prepared, imported, pending=True)
+    record_published(repo, branch, prepared, imported, pending=True, tests=tests)
     try:
         push_branch(repo, branch, prepared)
     except Exception:
         forget_published(repo, branch)
         raise
-    record_published(repo, branch, prepared, imported)
-    return prepared, reason
+    record_published(repo, branch, prepared, imported, tests=tests)
+    return prepared, reason, tests
 
 
 def push_ready(repo: Path, branch: str, quarantined: str) -> Outcome:
@@ -762,11 +814,11 @@ def push_ready(repo: Path, branch: str, quarantined: str) -> Outcome:
     the next ship pushes the same one (H4).
     """
     shiplog.stop_if_dismissed(repo, branch)
-    imported, prepared = prepare_commit(repo, branch, quarantined)
+    imported, prepared, tests = prepare_commit(repo, branch, quarantined)
     require_pushable(repo, branch, prepared)
-    record_published(repo, branch, prepared, imported, pending=True, push_only=True)
+    record_published(repo, branch, prepared, imported, pending=True, push_only=True, tests=tests)
     reply = push_branch(repo, branch, prepared)
-    record_published(repo, branch, prepared, imported, push_only=True)
+    record_published(repo, branch, prepared, imported, push_only=True, tests=tests)
     return finish_pushed(repo, branch, reply)
 
 
@@ -780,9 +832,11 @@ def published_for_update(state: Path) -> dict[str, dict]:
 
 
 def record_published(repo: Path, branch: str, pushed: str, imported: str | None, pending: bool = False,
-                     push_only: bool = False) -> None:
+                     push_only: bool = False, tests: int | None = None) -> None:
     """Record the branch in published.json with the sha pushed, or about to be pushed, and the quarantine tip it
-    came from. A `push_only` entry is of the push path: no pull request is ever opened for it."""
+    came from. A `push_only` entry is of the push path: no pull request is ever opened for it. `tests` is the count of
+    tests ship ran on the commit (N1), kept as `tests`; None, a count not known, leaves it out, as an entry of an
+    earlier version has none."""
     state = common.state_dir()
     entries = published_for_update(state)
     entry = {"repo": str(repo), "branch": branch, "pushed_sha": pushed}
@@ -792,6 +846,8 @@ def record_published(repo: Path, branch: str, pushed: str, imported: str | None,
         entry["pending"] = True
     if push_only:
         entry["push_only"] = True
+    if tests is not None:
+        entry["tests"] = tests
     entries[common.published_key(repo, branch)] = entry
     common.write_published(state, entries)
 
@@ -807,17 +863,29 @@ def published_entry(repo: Path, branch: str) -> dict:
     return common.read_published(common.state_dir()).get(common.published_key(repo, branch), {})
 
 
-def open_pull_request(repo: Path, branch: str, pushed: str) -> str:
+def tests_line(tests: int | None) -> str:
+    """Return the line that ends a pull request's body (N2): what ship observed of its own run of the tests."""
+    if tests is None:
+        return "Tests: ship ran the repo's tests in the improvement loop's sandbox, and has no count."
+    if tests == 0:
+        return "Tests: ship ran none."
+    return f"Tests: ship ran {tests} in the improvement loop's sandbox, and none failed."
+
+
+def open_pull_request(repo: Path, branch: str, pushed: str, tests: int | None) -> str:
     """Open the branch's pull request with the subject and body of the fix's first commit, the oldest of the pushed
-    commits that the default branch lacks, which are the ones the privacy scan read. `--base=<name>` names the base
-    in one argument, so a name that starts with a dash is no option of gh's."""
+    commits that the default branch lacks, which are the ones the privacy scan read. The body is cut at BODY_LIMIT, and
+    a blank line and the `Tests:` line for `tests` follow it. `--base=<name>` names the base in one argument, so a name
+    that starts with a dash is no option of gh's."""
     base = base_of(repo)
     messages = run_inspection(repo, "log", "--reverse", "--topo-order", "--format=%s%x00%b%x00", f"{base}..{pushed}",
                               failure="could not read the commit message")
     if not messages:
         raise ShipFailure(f"{pushed} is already on {default_branch(base)}; there is nothing to open")
     title, body = messages.split("\0")[:2]
-    return run_gh(repo, "pr", "create", "--title", title[:TITLE_LIMIT], "--body", body[:BODY_LIMIT],
+    body = body[:BODY_LIMIT].rstrip()
+    body = f"{body}\n\n{tests_line(tests)}" if body else tests_line(tests)
+    return run_gh(repo, "pr", "create", "--title", title[:TITLE_LIMIT], "--body", body,
                   f"--base={base.removeprefix(common.ORIGIN_REFS)}", "--head", branch, failure="gh pr create failed")
 
 
@@ -1116,6 +1184,7 @@ def ship_ready(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
     has no PR, prepare and push it with a pending published.json entry, open its pull request and maybe merge it. The
     scan and the block on CI and git configuration come before any gh call names the branch and before any checkout,
     and the block is checked again on the rebased branch before it is pushed."""
+    ShipTests.begin()
     quarantined = common.quarantine_ref(repo, branch)
     require_private_text_free(repo, branch, quarantined)
     require_no_ci_changes(repo, quarantined)
@@ -1129,9 +1198,9 @@ def ship_ready(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
         raise ShipFailure(f"unexpected existing PR for an unpublished branch: {existing[0].url}")
 
     shiplog.stop_if_dismissed(repo, branch)
-    pushed, reason = import_and_prepare(repo, branch, quarantined)
+    pushed, reason, tests = import_and_prepare(repo, branch, quarantined)
     shiplog.stop_if_dismissed(repo, branch, shiplog.PUSHED)
-    url = open_pull_request(repo, branch, pushed)
+    url = open_pull_request(repo, branch, pushed, tests)
     shiplog.pull_request_opened(repo, branch, url)
     if reason:
         return Outcome(True, f"{awaiting_manual_merge_message(url, reason)}; the change needs a manual merge")
@@ -1155,6 +1224,7 @@ def ship_published(repo: Path, branch: str, marketplace: Path | None) -> Outcome
     GitHub path is settled from its newest pull request's state, and never pushes the branch; without a `gh` login it
     fails and changes nothing."""
     entry = published_entry(repo, branch)
+    ShipTests.begin(entry_tests(entry))
     if entry.get("push_only"):
         return settle_pushed(repo, branch, marketplace, entry)
     if not signed_in_to_github():
@@ -1196,7 +1266,7 @@ def settle_pushed(repo: Path, branch: str, marketplace: Path | None, entry: dict
     pushed = entry["pushed_sha"]
     require_pushable(repo, branch, pushed, shiplog.MAY_BE_ON_ORIGIN)
     reply = push_branch(repo, branch, pushed)
-    record_published(repo, branch, pushed, entry.get("imported_sha"), push_only=True)
+    record_published(repo, branch, pushed, entry.get("imported_sha"), push_only=True, tests=entry_tests(entry))
     return finish_pushed(repo, branch, reply)
 
 
@@ -1250,12 +1320,13 @@ def ship_published_without_pr(repo: Path, branch: str, marketplace: Path | None)
         raise ShipFailure("published branch has no PR")
 
     shiplog.stop_if_dismissed(repo, branch, shiplog.PUSHED)
-    record_published(repo, branch, pushed, entry.get("imported_sha"))
+    record_published(repo, branch, pushed, entry.get("imported_sha"), tests=entry_tests(entry))
     require_private_text_free(repo, branch, pushed)
-    rerun_published_tests(repo, pushed)
+    tests = rerun_published_tests(repo, pushed)
+    record_published(repo, branch, pushed, entry.get("imported_sha"), tests=tests)
     reason = merge_reason(repo, pushed)
     shiplog.stop_if_dismissed(repo, branch, shiplog.PUSHED)
-    url = open_pull_request(repo, branch, pushed)
+    url = open_pull_request(repo, branch, pushed, tests)
     shiplog.pull_request_opened(repo, branch, url)
     if reason:
         return Outcome(True, f"{awaiting_manual_merge_message(url, reason)}; the change needs a manual merge")
@@ -1278,25 +1349,30 @@ def unpushed_note(repo: Path, branch: str, published_sha: str | None) -> str:
 
 
 def attempt(ship_one, repo: Path, branch: str, marketplace: Path | None) -> bool:
-    """Ship one branch with ship_one and report the outcome. Return whether it ended as intended."""
+    """Ship one branch with ship_one and report the outcome. Return whether it ended as intended. Each line ends with
+    what ship observed of its tests (N2), except one that says the tests failed or timed out."""
+    ShipTests.begin()
     try:
         with budget(fetch_missing=True):
             outcome = ship_one(repo, branch, marketplace)
     except Dismissed as stopped:
-        report(repo, branch, f"skipped: {stopped}")
+        report(repo, branch, f"skipped: {stopped}{ShipTests.said()}")
         return True
-    except ShipFailure as failure:
+    except TestsFailed as failure:
         report(repo, branch, f"failed: {failure}")
         return False
+    except ShipFailure as failure:
+        report(repo, branch, f"failed: {failure}{ShipTests.said()}")
+        return False
     except TooLarge as stopped:
-        report(repo, branch, f"failed: the checks stopped: {stopped}")
+        report(repo, branch, f"failed: the checks stopped: {stopped}{ShipTests.said()}")
         return False
     except common.LinkedDirectory:
         raise  # A linked ship-tmp/ stops ship, whatever branch is next (R3-21); `main` prints it and exits 1.
     except Exception as error:  # noqa: BLE001 - one broken branch must not stop the others.
-        report(repo, branch, f"failed: unexpected error: {error!r}")
+        report(repo, branch, f"failed: unexpected error: {error!r}{ShipTests.said()}")
         return False
-    report(repo, branch, outcome.message)
+    report(repo, branch, f"{outcome.message}{ShipTests.said()}")
     return outcome.intended
 
 

@@ -1082,7 +1082,7 @@ class CheckLimitTests(unittest.TestCase):
                 check = self.evaluate()
                 self.assertIsNotNone(check, "the check stays unset, so every listing runs it again")
                 self.assertEqual(check._asdict(), {"sha": self.head, "status": "too-large", "detail": text,
-                                                   "github_only": None, "rules": 4})
+                                                   "github_only": None, "rules": 5})
 
     def test_given_any_check_when_it_runs_git_then_no_transport_or_lazy_fetch_is_allowed_and_no_variable_moves_it(self):
         """The selector's environment, so a missing object is a failed read (R3-20)."""

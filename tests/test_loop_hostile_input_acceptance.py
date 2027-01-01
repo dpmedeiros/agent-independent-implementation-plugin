@@ -523,7 +523,8 @@ class ProtectedNameTests(ManualMergeTestCase):
     }
 
     def test_given_a_loop_path_written_another_way_when_listed_then_it_needs_a_manual_merge_on_github(self):
-        # Given
+        # Given the repo that holds the loop (N3 of Release 5).
+        self.add_to_main(fixtures.manifests("independent-implementation", "1.2.3"))
         branches = self.prepare_cases(self.LOOP_CASES)
 
         # When / Then

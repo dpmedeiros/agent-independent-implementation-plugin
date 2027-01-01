@@ -35,6 +35,9 @@ NOT_SIGNED_IN = "failed: gh isn't signed in; run gh auth login, then improve shi
 MAY_BE_ON_ORIGIN = "skipped: its branch may be on origin"
 KEPT = "kept: commits after the pushed one"
 NO_CHANGE_LEFT = "failed: no change is left on top of "
+# N2 of Release 5: how each line about a fix ends.
+RAN_ONE = "; ship ran 1 test"
+COUNT_UNKNOWN = "; test count not known"
 LINK_SITE = "https://git.example.invalid/acme/widget-plugin"
 LINK_LIMIT = 1000
 # What may stand between ship's words and the link, which the design leaves open.
@@ -131,15 +134,17 @@ class AnyRemoteTestCase(KeepsWorkTestCase):
         result = self.improve("ship", **env)
         return result, [call["argv"] for call in read_json_lines(log)]
 
-    def assertReported(self, result, line, link=None, branch=BRANCH):
+    def assertReported(self, result, line, link=None, branch=BRANCH, count=RAN_ONE):
         """Ship printed this line for the branch, with the link when there is one, and nothing else."""
         self.assertEqual(result.stderr, "")
         start = f"{PLUGIN} {branch}: {line}"
         if link is None:
-            self.assertEqual(result.stdout, f"{start}\n")
+            self.assertEqual(result.stdout, f"{start}{count}\n")
             return
         self.assertTrue(result.stdout.startswith(start), result.stdout)
         rest = result.stdout.removeprefix(start)
+        self.assertTrue(rest.endswith(f"{count}\n"), result.stdout)
+        rest = rest.removesuffix(f"{count}\n") + "\n"
         self.assertEqual((rest.count(link), rest.count("\n"), rest[-1:]), (1, 1, "\n"), result.stdout)
         self.assertRegex(rest.replace(link, ""), rf"\A{AROUND_A_LINK.pattern}\Z")
 
@@ -153,10 +158,10 @@ class AnyRemoteTestCase(KeepsWorkTestCase):
         self.assertLessEqual({tuple(call["argv"][:2]) for call in self.sandbox.gh_calls()}, {("auth", "token")})
         self.assertEqual(self.sandbox.prs(), [])
 
-    def assertPushed(self, result, line=PUSHED, link=None):
+    def assertPushed(self, result, line=PUSHED, link=None, count=RAN_ONE):
         """Ship pushed the only fix, said so, finished its item and asked gh for no more than a login."""
         self.assertSucceeded(result)
-        self.assertReported(result, line, link)
+        self.assertReported(result, line, link, count=count)
         self.assertIsNotNone(self.on_origin())
         self.assertFinished()
         self.assertOnlyAskedForALogin()
@@ -166,9 +171,9 @@ class AnyRemoteTestCase(KeepsWorkTestCase):
         self.assertIn(message, result.stdout)
         self.assertNotIn("Traceback", result.stdout + result.stderr)
 
-    def assertSkipped(self, result):
+    def assertSkipped(self, result, count=RAN_ONE):
         self.assertSucceeded(result)
-        self.assertReported(result, MAY_BE_ON_ORIGIN)
+        self.assertReported(result, MAY_BE_ON_ORIGIN, count=count)
         self.assertEqual(fixtures.read_published(self.sandbox), {})
 
 
@@ -196,7 +201,7 @@ class PushPathTests(AnyRemoteTestCase):
                 result = self.improve("ship")
 
                 # Then the origin has the commit that was tested, on top of its main.
-                self.assertPushed(result)
+                self.assertPushed(result, count="; ship ran 2 tests")
                 pushed = self.on_origin()
                 self.assertEqual(pushed, tested.read_text(encoding="utf-8").strip())
                 self.assertNotEqual(pushed, fix)
@@ -260,7 +265,7 @@ class PushPathTests(AnyRemoteTestCase):
 
         # Then
         self.assertSucceeded(result)
-        self.assertIn(f"{PLUGIN} {BRANCH}: {PUSHED}\n", result.stdout)
+        self.assertIn(f"{PLUGIN} {BRANCH}: {PUSHED}{RAN_ONE}\n", result.stdout)
         self.assertEqual([(pr["head"], pr["state"]) for pr in self.sandbox.prs()], [(on_github, "MERGED")])
         self.assertIsNotNone(self.on_origin())
         self.assertIsNone(self.on_origin(on_github, OTHER_PLUGIN))
@@ -325,7 +330,8 @@ exec {shlex.quote(REAL_GIT)} "$@"
                 # Then
                 self.assertSucceeded(result)
                 self.assertEqual(self.item(1)["state"], "dismissed")
-                self.assertReported(result, "skipped: dismissed while it shipped; its branch may be on origin")
+                self.assertReported(result, "skipped: dismissed while it shipped; its branch may be on origin",
+                                    count=COUNT_UNKNOWN)
                 self.assertEqual(self.on_origin(), pushed if arrived else None)
 
     # github.com without a login
@@ -368,7 +374,7 @@ exec {shlex.quote(REAL_GIT)} "$@"
         # Then
         self.assertSucceeded(result)
         self.assertEqual(sorted(result.stdout.splitlines()),
-                         sorted(f"{PLUGIN} {branch}: {PUSHED_TO_GITHUB}" for branch in (BRANCH, second)))
+                         sorted(f"{PLUGIN} {branch}: {PUSHED_TO_GITHUB}{RAN_ONE}" for branch in (BRANCH, second)))
         self.assertEqual([call["argv"] for call in self.sandbox.gh_calls()],
                          [["auth", "token", "--hostname", "github.com"]])
         self.assertTrue(self.sandbox.gh_calls()[0]["stdout_discarded"], "ship could read what gh printed")
@@ -529,7 +535,7 @@ sys.exit(result.returncode)
         self.host_replies(f"{LINK_SITE}/new/{BRANCH}\n")
 
         # When / Then
-        self.assertPushed(self.improve("ship"))
+        self.assertPushed(self.improve("ship"), count=COUNT_UNKNOWN)
         self.assertEqual(self.on_origin(), pushed)
 
 
@@ -553,7 +559,7 @@ class ShipPathTests(AnyRemoteTestCase):
 
                     # Then
                     self.assertSucceeded(result)
-                    self.assertReported(result, PUSHED)
+                    self.assertReported(result, PUSHED, count=COUNT_UNKNOWN if settled else RAN_ONE)
                     self.assertFinished()
                     mirrored = self.on_origin(name="widget-mirror")
                     self.assertIsNotNone(mirrored)
@@ -608,7 +614,7 @@ class ShipPathTests(AnyRemoteTestCase):
 
                 # Then
                 self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-                self.assertReported(result, NOT_SIGNED_IN)
+                self.assertReported(result, NOT_SIGNED_IN, count=COUNT_UNKNOWN)
                 self.assertEqual(self.observed(), before)
                 self.assertLessEqual({tuple(call["argv"][:2]) for call in self.sandbox.gh_calls()},
                                      {("auth", "token")})
@@ -633,7 +639,7 @@ class ShipPathTests(AnyRemoteTestCase):
 
         # Then
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertReported(result, NOT_SIGNED_IN)
+        self.assertReported(result, NOT_SIGNED_IN, count=COUNT_UNKNOWN)
 
     # An entry of the push path
 
@@ -650,7 +656,8 @@ class ShipPathTests(AnyRemoteTestCase):
 
                 # Then: the design doesn't say which of its two lines a login that came later gives.
                 self.assertSucceeded(result)
-                self.assertIn(result.stdout, [f"{PLUGIN} {BRANCH}: {line}\n" for line in (PUSHED, PUSHED_TO_GITHUB)])
+                self.assertIn(result.stdout, [f"{PLUGIN} {BRANCH}: {line}{COUNT_UNKNOWN}\n"
+                                              for line in (PUSHED, PUSHED_TO_GITHUB)])
                 self.assertFinished()
                 self.assertOnlyAskedForALogin()
                 self.assertEqual(self.on_origin(), pushed)
@@ -792,7 +799,7 @@ exec {shlex.quote(REAL_GIT)} "$@"
                 result, calls = self.ship_logged()
 
                 # Then
-                self.assertPushed(result)
+                self.assertPushed(result, count=COUNT_UNKNOWN if stop == self.stopped_after_the_flag else RAN_ONE)
                 self.assertEqual([argv for argv in calls if {"push", "ls-remote"} & set(argv)], [])
 
     def test_given_a_finished_fix_when_its_ref_comes_back_at_the_same_commit_then_no_item_is_made(self):
@@ -900,7 +907,7 @@ done
         self.assertNotEqual(self.quarantined(), {}, "the ref was to stay")
 
         # When / Then
-        self.assertSkipped(self.improve("ship"))
+        self.assertSkipped(self.improve("ship"), count=COUNT_UNKNOWN)
         self.assertIsNone(self.on_origin())
         lock.unlink()
 
@@ -986,7 +993,7 @@ done
         result, calls = self.ship_logged()
 
         # Then
-        self.assertPushed(result)
+        self.assertPushed(result, count=COUNT_UNKNOWN)
         self.assertPushedAgain(calls, pushed)
         self.assertEqual(self.on_origin(), pushed)
 
@@ -1072,7 +1079,7 @@ class AlreadyOnDefaultTests(AnyRemoteTestCase):
     """R4-A23: a fix whose change the default branch already has isn't shipped as a version of its own."""
 
     NOTHING_LEFT = re.compile(
-        rf"(?m)^{PLUGIN} {BRANCH}: {re.escape(NO_CHANGE_LEFT)}(origin/)?main; to drop it, run improve dismiss 1$")
+        rf"(?m)^{PLUGIN} {BRANCH}: {re.escape(NO_CHANGE_LEFT)}(origin/)?main; to drop it, run improve dismiss 1; ship ran no tests$")
 
     def start_on(self, on_github):
         """Start in a new world, on GitHub's path or the push path."""

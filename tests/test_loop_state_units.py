@@ -532,7 +532,7 @@ class ReasonTextTests(unittest.TestCase):
         "commit-changed": "changed since your OK",
         "rebase-conflict": "conflicts with the default branch",
         "checks-failed": "checks failed",
-        "no-tests-ran": "no tests ran",
+        "no-tests-ran": "no check passed on GitHub, and ship ran no tests that count for this fix",
         "github-blocked": "GitHub won't merge it yet",
         "push-failed": "push failed",
         "marketplace-moved": "the marketplace moved this plugin",
@@ -592,7 +592,7 @@ CHECK_DETAILS = {"ready": None, "protected-path": "changes guard hook hooks/read
 
 def make_check(status, **changes):
     """A stored check of the item's head, made with the current rules. A None in `changes` leaves its field out."""
-    check = {"sha": HEAD, "status": status, "detail": CHECK_DETAILS[status], "github_only": False, "rules": 4,
+    check = {"sha": HEAD, "status": status, "detail": CHECK_DETAILS[status], "github_only": False, "rules": 5,
              **changes}
     return {name: value for name, value in check.items() if name not in changes or value is not None}
 
@@ -671,8 +671,8 @@ class CurrentCheckTests(unittest.TestCase):
             "null rules": {**make_check("ready"), "rules": None},
             "much older rules": make_check("ready", rules=1),
             "older rules": make_check("ready", rules=3),
-            "later rules": make_check("ready", rules=5),
-            "rules as text": make_check("ready", rules="4"),
+            "later rules": make_check("ready", rules=6),
+            "rules as text": make_check("ready", rules="5"),
             "another head": make_check("ready", sha="b" * 40),
         }
         for name, check in cases.items():
@@ -684,10 +684,10 @@ class CurrentCheckTests(unittest.TestCase):
 
     def test_given_the_rules_change_when_a_stored_check_is_read_then_it_is_due_again(self):
         state, item = load("state"), self.item(make_check("ready"))
-        with mock.patch.object(load("common"), "CHECK_RULES", 5, create=True):
+        with mock.patch.object(load("common"), "CHECK_RULES", 6, create=True):
             self.assertIsNone(state.current_check(item))
             self.assertIs(state.check_is_due(item), True)
-            self.assertIsNotNone(state.current_check(self.item(make_check("ready", rules=5))))
+            self.assertIsNotNone(state.current_check(self.item(make_check("ready", rules=6))))
 
     def reloaded(self, item):
         """Store the item, open and close a transaction as every command does, and return what is stored then."""

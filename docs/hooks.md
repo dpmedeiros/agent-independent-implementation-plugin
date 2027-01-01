@@ -33,7 +33,7 @@ It is the only loop hook: ending a session starts no review. [Improvement loop g
 
 ## Codex
 
-The plugin registers no Codex hook. Its manifest points Codex at an [empty hook file](../hooks/codex/hooks.json), because Codex would otherwise load the Claude Code file by default. After upgrading from 0.16.5 or earlier, the prompt reminder no longer appears in `/hooks` or Settings > Hooks.
+The plugin registers no Codex hook. Its manifest points Codex at an [empty hook file](../hooks/codex/hooks.json), because Codex would otherwise load the Claude Code file by default. After upgrading from 0.17.0 or earlier, the prompt reminder no longer appears in `/hooks` or Settings > Hooks.
 
 ## Upgrading
 

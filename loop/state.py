@@ -72,7 +72,7 @@ REASON_TEXTS = {
     "commit-changed": "changed since your OK",
     "rebase-conflict": "conflicts with the default branch",
     "checks-failed": "checks failed",
-    "no-tests-ran": "no tests ran",
+    "no-tests-ran": "no check passed on GitHub, and ship ran no tests that count for this fix",
     "github-blocked": "GitHub won't merge it yet",
     "push-failed": "push failed",
     "marketplace-moved": "the marketplace moved this plugin",

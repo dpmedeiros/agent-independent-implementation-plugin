@@ -592,7 +592,8 @@ class OlderRuleTests(AllowedKindsTestCase):
         super().setUp()
         self.skip_without_letter_case()
         self.add_to_main({
-            NESTED_MANIFEST: hostile.manifest("1.2.3", agents=["./skills/x/helper.md"]), self.SETUP_SKILL: "Before.\n",
+            NESTED_MANIFEST: hostile.manifest("1.2.3", name="independent-implementation",
+                                              agents=["./skills/x/helper.md"]), self.SETUP_SKILL: "Before.\n",
             "skills/x/helper.md": "Before.\n", "docs/x.md": "Intro.\nAlways deny deletes.\n",
             "docs/a.md": "Before.\n", "docs/A.md": "Before.\n"})
         self.cases = {
@@ -677,7 +678,7 @@ class StaleResultTests(AllowedKindsTestCase):
 
     def test_given_a_ready_check_of_other_rules_when_listed_then_the_fix_is_checked_again(self):
         self.status()
-        for name, fields in {"no rules": {}, "earlier rules": {"rules": 3}, "later rules": {"rules": 5}}.items():
+        for name, fields in {"no rules": {}, "earlier rules": {"rules": 3}, "later rules": {"rules": 6}}.items():
             with self.subTest(check=name):
                 # Given
                 self.store_ready_check(**fields)
@@ -689,7 +690,7 @@ class StaleResultTests(AllowedKindsTestCase):
                 self.assertItem(listed, state="waiting", reason=OUTSIDE, protected=True, github_only=False)
                 self.assertItem(self.item(1), detail=self.DETAIL)
                 self.assertItem(self.item(1)["change"]["check"], sha=self.head, status=OUTSIDE, detail=self.DETAIL,
-                                rules=4)
+                                rules=5)
 
     def test_given_a_stale_ready_check_when_the_new_one_cannot_run_then_protected_is_unknown(self):
         # Given the privacy scan's log fails.
@@ -769,7 +770,8 @@ class OutputTests(AllowedKindsTestCase):
         self.assertItem(item, state="waiting", reason=OUTSIDE, protected=True, github_only=False)
 
     def test_given_a_loop_file_and_a_file_outside_the_allowed_kinds_when_listed_then_github_only_stays_set(self):
-        # Given
+        # Given the repo that holds the loop (N3 of Release 5).
+        self.add_to_main(fixtures.manifests("independent-implementation", "1.2.3"))
         self.prepared_branch(files={APP: "VALUE = 2\n", "loop/extra.py": "VALUE = 1\n"})
 
         # When / Then

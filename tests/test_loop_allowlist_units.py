@@ -838,6 +838,8 @@ class GitSettingsTests(AllowlistTestCase):
 class LayerTests(AllowlistTestCase):
     """The older rules, alone in protected_reason, and both layers in merge_reason_over and evaluate."""
 
+    # N3 of Release 5: the loop's own files are its own only in the repo whose base manifest names it.
+    PLUGIN = {ROOT_MANIFEST: manifest(name="independent-implementation")}
     REGISTERED = manifest(agents="./skills/x/helper.md")
     # Name: (base, head, the older rules' reason, whether it is one of the loop's own files).
     PROTECTED = {
@@ -943,14 +945,14 @@ class LayerTests(AllowlistTestCase):
         for name, (base, head, status, detail, github_only) in cases.items():
             with self.subTest(case=name):
                 self.assertEqual(self.evaluate(base, head)._asdict(), {
-                    "sha": "HEAD", "status": status, "detail": detail, "github_only": github_only, "rules": 4})
+                    "sha": "HEAD", "status": status, "detail": detail, "github_only": github_only, "rules": 5})
 
     def test_given_a_change_that_is_blocked_when_evaluated_then_the_check_still_names_its_rules(self):
         cases = {"ci-config": {".github/workflows/ci.yml": PLAIN}, "privacy": {"docs/x.md": b"password: sample\n"}}
         for status, head in cases.items():
             with self.subTest(status=status):
                 check = self.evaluate({}, head)
-                self.assertEqual((check.status, check.github_only, check.rules), (status, None, 4))
+                self.assertEqual((check.status, check.github_only, check.rules), (status, None, 5))
 
     def test_given_a_read_of_the_allowed_kinds_that_fails_when_evaluated_then_the_check_stays_unset(self):
         path = "docs/x.md"
@@ -1274,7 +1276,7 @@ class PathBudgetTests(LimitedTestCase):
         """R4-A88, K29."""
         name = "a" * 4000
         cases = {"ci-config": (f".github/{name}", f".github/{name}"),
-                 "protected-path": (f"loop/{name}", f"changes the improvement loop's own file loop/{name}"),
+                 "protected-path": (f"loop/{name}", f"changes protected path loop/{name}"),
                  "outside-allowlist": (f"{name}.txt", waits(f"adds {name}.txt"))}
         for status, (path, reason) in cases.items():
             with self.subTest(status=status):
@@ -1285,9 +1287,9 @@ class PathBudgetTests(LimitedTestCase):
 
 class CheckRulesTests(unittest.TestCase):
     def test_given_a_check_made_under_earlier_rules_when_read_then_it_runs_again(self):
-        """R4-A25 and R4-A88: a stored result counts only under the rules in force, 4 since K29."""
+        """R4-A25 and R4-A88: a stored result counts only under the rules in force, 5 since N3."""
         state, head = load("state"), "a" * 40
-        for rules, due in ((2, True), (3, True), (4, False)):
+        for rules, due in ((2, True), (3, True), (4, True), (5, False)):
             with self.subTest(rules=rules):
                 check = {"sha": head, "status": "ready", "detail": None, "github_only": False, "rules": rules}
                 item = {"state": "waiting", "change": {"branch": "auto-improve/x", "head": head, "check": check}}
@@ -1296,7 +1298,7 @@ class CheckRulesTests(unittest.TestCase):
 
     def test_given_a_check_without_rules_when_made_then_it_gets_the_current_ones(self):
         checks, common = load("checks"), load("common")
-        self.assertEqual(common.CHECK_RULES, 4)
+        self.assertEqual(common.CHECK_RULES, 5)
         self.assertEqual(checks.Check("a" * 40, "ready", None, False).rules, common.CHECK_RULES)
         self.assertEqual(checks.Check._fields, ("sha", "status", "detail", "github_only", "rules"))
 

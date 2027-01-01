@@ -871,7 +871,7 @@ class OrdinaryShipTests(AnyRepoTestCase):
     def assertPushedAsPrepared(self, result, fix):
         """The origin has the fix's own commit: its base hasn't moved, and ship added nothing."""
         self.assertExit(result, 0)
-        self.assertEqual((result.stdout, result.stderr), (f"{APP} {self.branch}: {PUSHED}\n", ""))
+        self.assertEqual((result.stdout, result.stderr), (f"{APP} {self.branch}: {PUSHED}; ship ran no tests\n", ""))
         self.assertEqual(self.on_origin(self.branch, APP), fix)
         self.assertState(1, "done", "pushed")
 
@@ -923,7 +923,7 @@ class OrdinaryShipTests(AnyRepoTestCase):
         # Then
         self.assertExit(result, 1)
         self.assertRegex(result.stdout, rf"(?m)^{APP} {re.escape(self.branch)}: {re.escape(NO_CHANGE_LEFT)}"
-                                        r"(origin/)?main; to drop it, run improve dismiss 1$")
+                                        r"(origin/)?main; to drop it, run improve dismiss 1; ship ran no tests$")
         self.assertIsNone(self.on_origin(self.branch, APP))
 
     def test_given_a_plugin_repo_when_shipped_then_its_version_is_raised_in_both_manifests(self):

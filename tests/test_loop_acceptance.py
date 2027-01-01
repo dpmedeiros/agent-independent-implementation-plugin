@@ -3545,8 +3545,8 @@ class ImproveShipHappyPathTests(ImproveTestCase):
         self.assertEqual(arguments.count("--base=main"), 1, arguments)
         arguments.remove("--base=main")
         self.assertEqual(
-            sorted(zip(arguments[2::2], arguments[3::2], strict=True)),
-            [("--body", ""), ("--head", BRANCH), ("--title", "Improve the guidance")],
+            sorted((flag, value.strip()) for flag, value in zip(arguments[2::2], arguments[3::2], strict=True)),
+            [("--body", "Tests: ship ran 1 in the improvement loop's sandbox, and none failed."), ("--head", BRANCH), ("--title", "Improve the guidance")],
         )
         self.assertTrue(create[0]["head_on_origin"], "the branch was not pushed before the PR was created")
         merge = calls_named(calls, "pr merge")
