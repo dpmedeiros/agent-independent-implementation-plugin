@@ -117,6 +117,7 @@ class Outcome(NamedTuple):
     intended: bool
     message: str
     delivered: tuple = ()
+    ending: str = ""  # What ends the line, after what ship observed of its tests.
 
 
 class ShipTests:
@@ -696,25 +697,43 @@ def run_test_command(wrapped: list[str], command: list[str], checkout: Path, env
     return int(counted[-1]) if counted else None
 
 
-def prepare_branch(repo: Path, branch: str, sha: str, message: str) -> tuple[str, int | None]:
+def fetch_branch(repo: Path, name: str) -> str:
+    """Fetch the one branch of the origin by name and return its ref. A fetch of all branches doesn't prune, so only
+    this one fails for a branch that was deleted there."""
+    ref = common.ORIGIN_REFS + name
+    run_step(repo, "fetch", "--quiet", "--no-recurse-submodules", "origin", f"+refs/heads/{name}:{ref}",
+             failure=f"could not fetch {name} from origin")
+    return ref
+
+
+def prepare_branch(repo: Path, branch: str, sha: str, message: str, target: dict | None = None,
+                   number: int | None = None) -> tuple[str, int | None]:
     """Make the commit to push for the fix at `sha`, and run the tests on it. The fix is squashed to one commit on its
-    merge base and rebased onto the default branch, its version is settled, and the result is committed again with the
-    message, the committer time of `sha` and the checkout's identity and signing setting. Return that commit, made
-    before the tests run, so a commit they make is never pushed, and the count of tests that `run_tests` gives. Raise
-    ShipFailure when the default branch already holds the change (H5). Only a `plugin` repo, judged at the base, has its
-    manifests checked and its version raised (K8)."""
+    merge base and rebased onto the default branch, or the branch of the item's `target`, its version is settled, and
+    the result is committed again with the message, the committer time of `sha` and the checkout's identity and signing
+    setting. Return that commit, made before the tests run, so a commit they make is never pushed, and the count of
+    tests that `run_tests` gives. Raise ShipFailure when the default branch already holds the change (H5). Only a
+    `plugin` repo, judged at the base, has its manifests checked and its version raised (K8)."""
     run_step(repo, "fetch", "--quiet", "--no-recurse-submodules", "origin",
              failure="git fetch origin failed")
-    base = base_of(repo)
+    if target:
+        try:
+            base = fetch_branch(repo, target["branch"])
+        except ShipFailure as failure:
+            raise ShipFailure(f"{failure}; to use another branch, run improve fix {number} --rebase <branch>") from None
+    else:
+        base = base_of(repo)
     plugin = repo_kind(repo, base) == PLUGIN
     # Without a setting, git would guess a name and address from the system's, which would then be published.
     missing = [key for key in ("user.name", "user.email") if not common.git_output(repo, "config", "--get", key)]
     if missing:
         raise ShipFailure(f"{COMMIT_FAILED}: {' and '.join(missing)} not set in the repo")
-    fork = inspect_step(repo, "merge-base", base, sha, failure="could not find the merge base")
+    # Where the shown diff starts, so nothing the diff lacks is pushed or reversed.
+    fork = inspect_step(repo, "merge-base", target["base"] if target else base, sha,
+                        failure="could not find the merge base")
     squashed, dates = squash_fix(repo, sha, fork, message)
     with ship_worktree(repo, squashed) as run:
-        rebase_onto_base(run.worktree, base, plugin)
+        rebase_onto_base(run.worktree, base, plugin, *(("--onto", base, "HEAD^") if target else ()))
         if not change_is_left(run.worktree, base, fork, sha):
             raise ShipFailure(no_change_left(repo, branch, base))
         if plugin:
@@ -747,45 +766,63 @@ def commit_head(repo: Path, worktree: Path, message: str, dates: dict, *options:
     return commit_fix(repo, tree, parent, message, dates, *options)
 
 
-def rebase_fix(repo: Path, number: int, branch: str, sha: str) -> str:
-    """Bring the ready fix at `sha` onto the newest commit of the default branch, as one commit, and return the line to
-    print. It pushes nothing, runs no test and changes only the fix's quarantine ref and item. The fix's change is
-    measured before the fetch, and one that changes CI or git configuration stops before any checkout. Raise
-    ShipFailure, Conflict among them, or TooLarge, each of which leaves the fix as it was."""
+def rebase_fix(repo: Path, number: int, change: dict, onto: str | None) -> str:
+    """Bring the ready fix of the item's `change` onto the newest commit of its target, as one commit, and return the
+    line to print. The target is the branch `onto` when given, else the one stored, else the default branch. It pushes
+    nothing, runs no test and changes only the fix's quarantine ref and item. The fix's change is measured before the
+    fetch, and one that changes CI or git configuration stops before any checkout. Raise ShipFailure, Conflict among
+    them, or TooLarge, each of which leaves the fix as it was."""
+    branch, sha, stored = change["branch"], change["head"], change.get("target")
     with budget(fetch_missing=True):
-        base = base_of(repo)
-        fork = inspect_step(repo, "merge-base", base, sha, failure="could not find the merge base")
-        require_no_ci_changes(repo, sha)
-        name = base.removeprefix(common.ORIGIN_REFS)
-        run_step(repo, "fetch", "--quiet", "--no-recurse-submodules", "origin", f"+refs/heads/{name}:{base}",
-                 failure=f"could not fetch {name} from origin")
-        if inspect_step(repo, "rev-list", "--count", f"{sha}..{base}",
-                        failure="could not compare the fix with its base") == "0":
+        default = base_of(repo).removeprefix(common.ORIGIN_REFS)
+        start = stored["base"] if stored else common.ORIGIN_REFS + default
+        fork = inspect_step(repo, "merge-base", start, sha, failure="could not find the merge base")
+        require_no_ci_changes(repo, sha, start)
+        kept = stored["branch"] if stored else None
+        name = onto or kept or default
+        aim = kept if onto is None else None if onto == default else onto  # The target to store.
+        base = fetch_branch(repo, name)
+        if aim == kept and inspect_step(repo, "rev-list", "--count", f"{sha}..{base}",
+                                        failure="could not compare the fix with its base") == "0":
             return f"the fix for #{number} is up to date with {default_branch(base)}"
         plugin = repo_kind(repo, base) == PLUGIN
         message = first_message(repo, fork, sha)[:BODY_LIMIT].rstrip()
         squashed, dates = squash_fix(repo, sha, fork, message)
         with ship_worktree(repo, squashed) as run:
             # --onto HEAD^ moves the squashed commit and nothing else, whatever became of the branch's history.
-            rebase_onto_base(run.worktree, base, plugin, "--onto", base, "HEAD^")
+            try:
+                rebase_onto_base(run.worktree, base, plugin, "--onto", base, "HEAD^")
+            except Conflict as conflict:
+                conflict.branch = aim
+                raise
             if not change_is_left(run.worktree, base, fork, sha):
                 raise ShipFailure(no_change_left(repo, branch, base))
             moved = commit_head(repo, run.worktree, message, dates)
-        replace_fix(repo, number, branch, sha, moved)
+        target = None
+        if aim:
+            put_on = inspect_step(repo, "rev-parse", "--verify", f"{moved}^", failure="could not read the new commit")
+            target = {"branch": aim, "base": put_on}
+        replace_fix(repo, number, change, moved, target)
     return f"rebased the fix for #{number} onto {default_branch(base)}; run improve show {number}"
 
 
-def replace_fix(repo: Path, number: int, branch: str, old: str, new: str) -> None:
-    """Move the fix's quarantine ref from `old` to `new` and point its item there, in one hold of the state lock. Raise
-    ShipFailure, and change neither, when the item or the ref is no longer at `old`."""
+def replace_fix(repo: Path, number: int, change: dict, new: str, target: dict | None) -> None:
+    """Move the fix's quarantine ref from the head of `change` to `new`, and point its item there with the `target`, in
+    one hold of the state lock. Raise ShipFailure, and change neither, when the item or the ref is no longer as
+    `change` was read."""
+    branch, old = change["branch"], change["head"]
     state = common.state_dir()
     with loop_state.transaction(state) as loaded:
         item = loop_state.item_numbered(loaded.document, number)
-        if item is not None and loop_state.ready_fix(item) and item["change"].get("head") == old:
+        if (item is not None and loop_state.ready_fix(item) and item["change"].get("head") == old
+                and loop_state.target_of(item) == change.get("target")):
             # Named before the ref moves, so the old commit can be found until git prunes it.
             common.log_line(state, f"rebasing {branch} of {item['repo']}; it was commit {old}")
             if refs.update_refs(repo, [f"update {common.quarantine_ref(repo, branch)} {new} {old}"]):
+                before = loop_state.snapshot(item)
+                loop_state.set_target(item["change"], target)
                 reconcile.reconcile_item(item, {branch: refs.QuarantinedRef(new, True)})
+                loop_state.finish(item, before)
                 return
     raise ShipFailure("the fix changed or its ref couldn't be updated; it was left as it is")
 
@@ -834,11 +871,11 @@ def no_change_left(repo: Path, branch: str, base: str) -> str:
 # Publishing
 
 
-def require_pushable(repo: Path, branch: str, prepared: str) -> None:
+def require_pushable(repo: Path, branch: str, prepared: str, base: str | None) -> None:
     """Scan the commit for private text and for CI and git configuration, then stop for a dismissal: the last steps
-    before it is pushed."""
-    require_private_text_free(repo, branch, prepared)
-    require_no_ci_changes(repo, prepared)
+    before it is pushed. `base` is the commit it was put on when that isn't the default branch."""
+    require_private_text_free(repo, branch, prepared, base)
+    require_no_ci_changes(repo, prepared, base)
     shiplog.stop_if_dismissed(repo, branch)
 
 
@@ -1127,9 +1164,13 @@ def finish_merged(repo: Path, branch: str, marketplace: Path | None, merged: Pul
     then record the item as done. A failed pin or ref deletion leaves the item unsettled, so a re-run retries it. A
     failed origin deletion is only reported."""
     shiplog.merged(repo, branch, merged.merge_commit, merged.url)
+    target = shiplog.target_of(repo, branch)
     delivered = []
     try:
-        if marketplace is None:
+        default = base_of(repo).removeprefix(common.ORIGIN_REFS) if target else None
+        if target and target["branch"] != default:
+            summary = f"its target is {target['branch']}, not {default}, so the marketplace isn't moved"
+        elif marketplace is None:
             summary = NO_MARKETPLACE + left_to_do(repo, merged.merge_commit)
         else:
             summary, delivered = ship_to_marketplace(marketplace, repo, merged.merge_commit)
@@ -1180,21 +1221,24 @@ def settle_unsettled(url: str, repo: Path, branch: str, marketplace: Path | None
     return settle(repo, branch, marketplace, view_pull_request(repo, url))
 
 
-def finish_pushed(repo: Path, branch: str, name: str, sha: str, reply: str, marketplace: Path | None) -> Outcome:
+def finish_pushed(repo: Path, branch: str, name: str, sha: str, reply: str, marketplace: Path | None,
+                  into: str | None = None) -> Outcome:
     """End a fix of the push path once its commit is on origin (H3): the item is done as `pushed`, and the quarantine
     ref goes, unless it moved from `sha` meanwhile."""
     shiplog.pushed(repo, branch)
-    line = pushed_message(repo, name, reply) + catalog.moved_words(marketplace, repo)
+    line = pushed_message(repo, name, reply, into) + catalog.moved_words(marketplace, repo)
     problem = delete_quarantine_ref(repo, branch, sha)
     if problem:
         raise ShipFailure(f"{line}; {problem}")
     return Outcome(True, line)
 
 
-def pushed_message(repo: Path, name: str, reply: str) -> str:
-    """Say where the user goes on, with the host's link when its reply gave one."""
-    where = ("no gh login, so open the pull request there"
-             if origin_on_github(repo) and not signed_in_to_github() else "merge it there")
+def pushed_message(repo: Path, name: str, reply: str, into: str | None) -> str:
+    """Say where the user goes on, with the host's link when its reply gave one. `into` is the branch of a fix whose
+    target isn't the default branch."""
+    branch = f" into {into}" if into else ""
+    where = (f"no gh login, so open the pull request{branch} there"
+             if origin_on_github(repo) and not signed_in_to_github() else f"merge it{branch} there")
     line = f"pushed to origin as {name}; {where}"
     link = host_link(reply, name)
     return f"{line}: {link}" if link else line
@@ -1256,10 +1300,12 @@ def ship_ready(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
     number = shiplog.item_number(repo, branch)
     if number is None:
         raise ShipFailure("could not read the item of this fix")
+    target = shiplog.target_of(repo, branch)
+    base = target["base"] if target else None
     name = f"{common.LOOP_BRANCH_PREFIX}{number}-{sha[:12]}"
-    require_private_text_free(repo, branch, sha)
-    require_no_ci_changes(repo, sha)
-    if repo_kind(repo, base_of(repo)) == PLUGIN:
+    require_private_text_free(repo, branch, sha, base)
+    require_no_ci_changes(repo, sha, base)
+    if repo_kind(repo, base or base_of(repo)) == PLUGIN:
         require_regular_manifests(repo, sha)
     on_github = takes_github_path(repo)
     if on_github:
@@ -1276,23 +1322,27 @@ def ship_ready(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
     shiplog.stop_if_dismissed(repo, branch)
     title = f"Improvement loop: fix for item {number}"
     try:
-        prepared, tests = prepare_branch(repo, branch, sha, title)
+        prepared, tests = prepare_branch(repo, branch, sha, title, target, number)
     except Conflict as conflict:
         raise ShipFailure(f"{conflict}; run improve fix {number} --rebase") from conflict
+    into = target["branch"] if target else None
     if on_github:  # Read before the push, so a read that fails or passes a limit publishes nothing.
-        base = base_of(repo)
-        body = pull_request_body(repo, base, sha, prepared, tests)
-    require_pushable(repo, branch, prepared)
+        pr_base = common.ORIGIN_REFS + into if into else base_of(repo)
+        # From the stored base, not the branch: a rewritten branch could give a withdrawn message that no scan read.
+        body = pull_request_body(repo, base or pr_base, sha, prepared, tests)
+    # The prepared commit's one parent is the target just fetched, so the scan covers exactly what the push adds.
+    require_pushable(repo, branch, prepared, f"{prepared}^" if target else None)
     reply = push_fix(repo, name, prepared)
     if not on_github:
-        return finish_pushed(repo, branch, name, sha, reply, marketplace)
+        return finish_pushed(repo, branch, name, sha, reply, marketplace, into)
     try:
-        url, refused = open_pull_request(repo, base, name, title, body)
+        url, refused = open_pull_request(repo, pr_base, name, title, body)
     except ShipFailure as failure:
         raise ShipFailure(f"pushed to origin as {name}, but {failure}") from failure
     shiplog.pull_request_opened(repo, branch, url)
     moved = catalog.moved_words(marketplace, repo)
-    return Outcome(True, f"{'' if refused else 'draft '}pull request opened: {url}{refused}{moved}")
+    ending = f"; its base is {into}" if into else ""
+    return Outcome(True, f"{'' if refused else 'draft '}pull request opened: {url}{refused}{moved}", ending=ending)
 
 
 def attempt(ship_one, repo: Path, branch: str, marketplace: Path | None, delivered: list | None = None) -> bool:
@@ -1320,7 +1370,7 @@ def attempt(ship_one, repo: Path, branch: str, marketplace: Path | None, deliver
     except Exception as error:  # noqa: BLE001 - one broken branch must not stop the others.
         report(repo, branch, f"failed: unexpected error: {error!r}{ShipTests.said()}")
         return False
-    report(repo, branch, f"{outcome.message}{ShipTests.said()}")
+    report(repo, branch, f"{outcome.message}{ShipTests.said()}{outcome.ending}")
     if delivered is not None:
         delivered.extend(outcome.delivered)
     return outcome.intended
@@ -1526,7 +1576,7 @@ def dispatch(request: cli.Request) -> int:
         return commands.show_item(state, request.number, request.as_json, request.detail)
     if request.command == "fix":
         if request.rebase:
-            return fix.rebase_command(state, request.number, rebase_fix, ship_checks, ship_fix)
+            return fix.rebase_command(state, request.number, request.onto, rebase_fix, ship_checks, ship_fix)
         return fix.fix_command(state, request.number, request.instruction, ship_checks, ship_fix)
     if request.command == "dismiss" and request.suggestion is not None:
         return commands.dismiss_suggestion(state, request.number, request.suggestion, request.reason)

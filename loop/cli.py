@@ -73,8 +73,12 @@ Commands:
                                 The same, following your instruction too (in quotes); it
                                 may replace a ready fix. In a repo with ship = pr in
                                 config.toml, improve fix also ships the fix.
-  improve fix <id> --rebase     Rebase a ready fix onto the newest default branch. No
-                                model run, unless it conflicts: then it asks before one.
+  improve fix <id> --rebase [<branch>]
+                                Rebase a ready fix onto the newest commit of its target,
+                                the default branch unless you named another. With
+                                <branch>, a branch of the origin, that becomes the target
+                                and is kept with the fix. No model run, unless it
+                                conflicts: then it asks before one.
   improve ship                  Ship every prepared fix: test it in a sandbox, push it and
                                 open a draft pull request; after you merge one, update the
                                 marketplace, if you configured one. For the steps, run
@@ -156,9 +160,11 @@ For each ready fix, in this order:
      and Jenkinsfile, .lfsconfig and .gitattributes. A fix that fails is
      blocked, and nothing is checked out or pushed.
   2. Squash it to one commit with a fixed message and rebase that onto the
-     default branch that origin/HEAD names. In a plugin repo, raise the version
-     if needed and check the plugin manifests. A fix the default branch already
-     has stops here, and you drop it with improve dismiss.
+     default branch that origin/HEAD names, or the branch you gave the fix with
+     improve fix <id> --rebase <branch>, which is then the pull request's base.
+     In a plugin repo, raise the version if needed and check the plugin
+     manifests. A fix that branch already has stops here, and you drop it with
+     improve dismiss.
   3. Run the repo's tests in an OS sandbox, if it has a tests/ folder.
   4. Push the commit to auto-improve/<id>-<commit> on origin.
   Without a gh login, or when origin is not on github.com, ship ends at the
@@ -168,7 +174,7 @@ For each ready fix, in this order:
 
 Before that, ship reads each pull request it has open. Run `improve ship` again
 after you merge or close one: after a merge it points your marketplace at it, if
-you configured one, and deletes the branch on origin; after a close the item is
+you configured one and the fix went to the default branch, and deletes the branch on origin; after a close the item is
 open again. At the end it updates the plugin installed in Claude Code from that
 marketplace, and says to restart sessions. With a marketplace configured, ship
 first checks, when there is a pull request to read, that its checkout is on main
@@ -195,7 +201,8 @@ class Request(NamedTuple):
     resume, timer-on, timer-off, repos, repos-add, repos-remove, fix, clear or report. `session` is the argument of a
     `review`, as typed, `path` that of `repos add` or `repos remove`, `detail` whether `show` was given `--detail` and
     `everything` whether `clear` was given `--all`. `suggestion` is the `<n>` of the `<id>.<n>` that a `dismiss` or a
-    `clear` was given, with `number` the `<id>` (K34). `rebase` is whether `fix` was given `--rebase`."""
+    `clear` was given, with `number` the `<id>` (K34). `rebase` is whether `fix` was given `--rebase`, and `onto` the
+    branch after it."""
 
     command: str
     number: int | None = None
@@ -208,6 +215,7 @@ class Request(NamedTuple):
     suggestion: int | None = None
     instruction: str | None = None
     rebase: bool = False
+    onto: str | None = None
 
 
 def state_dir() -> Path:
@@ -273,13 +281,18 @@ def parse_show(arguments: list[str]) -> Request:
 
 
 def parse_fix(arguments: list[str]) -> Request:
-    """Parse the arguments after `fix`: one item id, and `--rebase`, an instruction of one argument or nothing."""
+    """Parse the arguments after `fix`: one item id, and `--rebase` with a branch or none, an instruction of one
+    argument or nothing."""
     number = item_number("fix", arguments)
-    if len(arguments) > 2:
-        raise unknown(arguments[2])
-    instruction = arguments[1] if len(arguments) == 2 else None
-    if instruction == "--rebase":
-        return Request("fix", number, rebase=True)
+    instruction = arguments[1] if len(arguments) > 1 else None
+    rebase = instruction == "--rebase"
+    if len(arguments) > (3 if rebase else 2):
+        raise unknown(arguments[3 if rebase else 2])
+    if rebase:
+        onto = arguments[2] if len(arguments) == 3 else None
+        if onto is not None and onto.startswith("-"):
+            raise unknown(onto)
+        return Request("fix", number, rebase=True, onto=onto)
     if instruction is not None and instruction.startswith("--"):
         raise unknown(instruction)  # A mistyped option is never an instruction.
     if instruction is not None and not instruction.strip():

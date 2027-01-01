@@ -199,12 +199,14 @@ def first_line(text: str, fallback: str) -> str:
     return lines[0] if lines else fallback
 
 
-def prepare_clones(config: dict, state: Path, run_dir: Path, unreadable: dict) -> Workspace:
+def prepare_clones(config: dict, state: Path, run_dir: Path, unreadable: dict,
+                   targets: dict | None = None) -> Workspace:
     """Clone each configured repo from its checkout into <run>/clones/, unable to push, and record the repos left out
     in skipped.json. `unreadable` holds the repos whose checkout a read of this run couldn't finish, with the problem:
     later reviews of the run leave them out without running git there again (R3-19).
 
-    A repo without a git identity, or whose clone fails, is logged and left out of this run."""
+    A repo without a git identity, or whose clone fails, is logged and left out of this run. `targets` holds
+    {repo key: ref} for a repo whose clone gets that ref in place of the default branch."""
     clones = common.make_private_directory(run_dir / "clones")
     workspace = Workspace([], [], [], {}, {})
     skipped = []
@@ -213,7 +215,8 @@ def prepare_clones(config: dict, state: Path, run_dir: Path, unreadable: dict) -
     try:
         for repo in loop_config.repos(loop_config.with_defaults(config)):
             clone = clones / loop_config.repo_name(repo.path)
-            problem = unreadable.get(repo.path) or clone_repo(repo, clone, environment, unreadable)
+            problem = unreadable.get(repo.path) or clone_repo(repo, clone, environment, unreadable,
+                                                            (targets or {}).get(repo.key))
             if problem:
                 log_line(state, f"skipping {repo.path}: {problem}")
                 skipped.append(str(repo.path))
@@ -242,30 +245,30 @@ def clone_base(clone: Path, environment: dict) -> str | None:
     return result.stdout.strip() or None if result.returncode == 0 else None
 
 
-def kind_of(path: Path) -> str:
-    """Return the kind of a repo, `plugin`, `skill` or `ordinary`, read at its checkout's default branch (K9). A repo
-    whose kind can't be read is `ordinary`, the kind that has no manifest to keep."""
+def kind_of(path: Path, base: str | None = None) -> str:
+    """Return the kind of a repo, `plugin`, `skill` or `ordinary`, read at `base` or its checkout's default branch (K9).
+    A repo whose kind can't be read is `ordinary`, the kind that has no manifest to keep."""
     try:
-        return checks.kind_of_checkout(path)
+        return checks.kind_of_checkout(path, base)
     except checks.RepoUnreadable:
         return checks.ORDINARY
 
 
-def clone_repo(repo: Repo, clone: Path, environment: dict, unreadable: dict) -> str | None:
+def clone_repo(repo: Repo, clone: Path, environment: dict, unreadable: dict, target: str | None) -> str | None:
     """Make the repo's clone. Return the problem met, or None, and remember a checkout git couldn't read."""
     try:
-        return create_clone(repo.path, clone, environment)
+        return create_clone(repo.path, clone, environment, target)
     except common.CheckoutUnreadable as problem:
         unreadable[repo.path] = str(problem)
         return str(problem)
 
 
-def create_clone(repo: Path, clone: Path, environment: dict) -> str | None:
-    """Make a clone of the checkout's `origin/*` refs, checked out at its default branch, which the clone calls
-    origin/main whatever its name. Return the problem met, or None. The clone holds no branch of the agent's, and no
-    step reaches the network (R3-11). Raises CheckoutUnreadable when reading the identity or the default branch ran out
-    of time or printed too much (R3-19), or a clone step ran out of time: the repo is then left out for the rest of the
-    run (K27).
+def create_clone(repo: Path, clone: Path, environment: dict, target: str | None = None) -> str | None:
+    """Make a clone of the checkout's `origin/*` refs, checked out at `target` or its default branch, which the clone
+    calls origin/main whatever its name. Return the problem met, or None. The clone holds no branch of the agent's, and
+    no step reaches the network (R3-11). Raises CheckoutUnreadable when reading the identity or the default branch ran
+    out of time or printed too much (R3-19), or a clone step ran out of time: the repo is then left out for the rest of
+    the run (K27).
 
     The identity is checked first, so no clone is made for a repo that can't commit under the user's identity. The
     first fetch leaves out the checkout's own `main` and the branches below it, which the second fetch's `main` could
@@ -277,7 +280,7 @@ def create_clone(repo: Path, clone: Path, environment: dict) -> str | None:
     missing = [key for key, value in identity.items() if not value]
     if missing:
         return f"{' and '.join(missing)} not set in the repo"
-    base = common.base_ref(repo)
+    base = target or common.base_ref(repo)
     if base is None:
         return common.no_base_reason(repo)
     fetch_options = ("--quiet", "--no-tags", "--no-recurse-submodules", "--update-shallow",
@@ -678,7 +681,7 @@ def apply_review(state: Path, note: dict, workspace: Workspace, session: review.
 
 
 def apply_fix(state: Path, number: int, repo: Repo, note: dict, workspace: Workspace, run_id: str,
-              replaced: dict | None, staged: dict[str, dict[str, str]]) -> str | None:
+              replaced: dict | None, staged: dict[str, dict[str, str]], target: dict | None = None) -> str | None:
     """Stage the branch a fix run's note names, apply the note to its item, and return None when the fix was kept, else
     the result the item now holds (K40). A note's `findings` change nothing, and the log says so without their text.
     However this ends, it logs each branch that wasn't kept and then deletes the staging refs."""
@@ -687,7 +690,7 @@ def apply_fix(state: Path, number: int, repo: Repo, note: dict, workspace: Works
         log_line(state, f"the fix note for #{number} held findings, which change nothing")
     try:
         review.stage_branches(state, pairs, run_id, [review.fix_finding(repo, note)], staged)
-        return review.apply_fix(state, number, repo, note, staged, replaced)
+        return review.apply_fix(state, number, repo, note, staged, replaced, target)
     finally:
         log_unkept_branches(state, workspace.user_repos, staged)
         review.delete_staging(workspace.user_repos, run_id)

@@ -79,6 +79,20 @@ def item_number(repo: Path, branch: str) -> int | None:
         return None
 
 
+def target_of(repo: Path, branch: str) -> dict | None:
+    """Return the target (loop.state.target_of) of the item that holds the branch, or None for the default branch. A
+    state that can't be read stops the ship with a ShipFailure: an unread target is never taken for the default branch,
+    which would push there or pin a merge into another branch. A loop that isn't configured has no items."""
+    try:
+        with items() as loaded:
+            item = holder(loaded, repo, branch)
+            return loop_state.target_of(item) if item is not None else None
+    except Exception as error:  # noqa: BLE001 - whatever stopped the read, the pin must not move.
+        if str(error) == loop_state.NOT_CONFIGURED:
+            return None
+        raise ShipFailure(f"could not read the items ({error})") from error
+
+
 def pull_request_opened(repo: Path, branch: str, url: str) -> None:
     record(repo, branch, state="waiting", reason="pull-request-open", pr_state="OPEN", url=url)
 

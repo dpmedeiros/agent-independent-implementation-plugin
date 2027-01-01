@@ -65,6 +65,7 @@ class Conflict(ShipFailure):
     def __init__(self, message: str, target: str, paths: list[str]) -> None:
         super().__init__(message)
         self.target, self.paths = target, paths
+        self.branch: str | None = None  # The target a plain rebase was moving to; None for the default branch.
 
 
 class TooLarge(Exception):
@@ -192,9 +193,9 @@ def problem_text(result: subprocess.CompletedProcess) -> str:
 # Privacy scan and manual-merge rules
 
 
-def privacy_hits(checkout: Path, branch: str, head: str) -> list[str]:
-    """Scan everything the branch would publish: its name and every commit from the default branch to head. Return each
-    match as its kind and its place, none of the text found, at most MATCH_LIMIT of them.
+def privacy_hits(checkout: Path, branch: str, head: str, base: str | None = None) -> list[str]:
+    """Scan everything the branch would publish: its name and every commit from `base`, or the default branch, to head.
+    Return each match as its kind and its place, none of the text found, at most MATCH_LIMIT of them.
 
     The commits are read in parts, because each shows what the others hide (R1-62). The patch, as git prints it for
     the commits: `--cc` shows a merge only where it differs from every parent, `--text` prints a file git would call
@@ -203,7 +204,7 @@ def privacy_hits(checkout: Path, branch: str, head: str) -> list[str]:
     set; its header and its message are scanned apart. And the paths each commit changes, unquoted, since git's quoting
     puts digits beside a non-ASCII letter. A commit that can't be read as text is a hit of its own.
     """
-    base = base_of(checkout)
+    base = base or base_of(checkout)
     printed = inspect_git(checkout, *common.inspection_options(
         "log", "-p", "--cc", "--text", "--format=", "--no-color", f"{base}..{head}",
         settings=("-c", "core.quotePath=false")))
@@ -286,8 +287,8 @@ def tree_paths(checkout: Path, shas: list[str], merge_option: str) -> list[str]:
     return result.stdout.decode("utf-8", errors="replace").split("\0")
 
 
-def require_private_text_free(checkout: Path, branch: str, head: str) -> None:
-    hits = privacy_hits(checkout, branch, head)
+def require_private_text_free(checkout: Path, branch: str, head: str, base: str | None = None) -> None:
+    hits = privacy_hits(checkout, branch, head, base)
     if hits:
         raise ShipFailure(f"blocked: privacy ({', '.join(hits)})")
 
@@ -326,13 +327,13 @@ def commit_paths(checkout: Path, default: str, head: str) -> list[str]:
     return combined_paths(checkout, commits.split())
 
 
-def require_no_ci_changes(checkout: Path, head: str) -> None:
-    """Raise ShipFailure with the `blocked: ...` status when the change from the default branch to head, or one commit
-    of it, touches what configures CI or git (H8).
+def require_no_ci_changes(checkout: Path, head: str, base: str | None = None) -> None:
+    """Raise ShipFailure with the `blocked: ...` status when the change from `base`, or the default branch, to head, or
+    one commit of it, touches what configures CI or git (H8).
 
     A pushed branch runs its host's CI with the project's secrets, so this check must come before any checkout or push.
     """
-    default = base_of(checkout)
+    default = base or base_of(checkout)
     base = inspect_step(checkout, "merge-base", default, head, failure="could not find the merge base")
     path = configuring_path(checkout, default, head, changed_files(checkout, base, head))
     if path:
@@ -996,9 +997,9 @@ class RepoUnreadable(Exception):
     """A configured repo's kind can't be read. The text says why, and is fit to print after it is sanitized."""
 
 
-def kind_of_checkout(checkout: Path) -> str:
-    """Return the kind of a configured checkout, read at its default branch (K3). Raises RepoUnreadable when the folder
-    or its git data can't be read, or when it has no default branch."""
+def kind_of_checkout(checkout: Path, base: str | None = None) -> str:
+    """Return the kind of a configured checkout, read at `base` or its default branch (K3). Raises RepoUnreadable when
+    the folder or its git data can't be read, or when it has no default branch."""
     if not common.is_directory(checkout):
         raise RepoUnreadable("the folder doesn't exist")
     if not common.is_checkout(checkout):
@@ -1008,7 +1009,7 @@ def kind_of_checkout(checkout: Path) -> str:
         if opened.returncode != 0:
             raise RepoUnreadable(common.failure_text(opened.stderr).splitlines()[0] if opened.stderr.strip()
                                  else "git can't read it")
-        base = common.base_ref(checkout)
+        base = base or common.base_ref(checkout)
         if base is None:
             raise RepoUnreadable(common.no_base_reason(checkout))
         return repo_kind(checkout, base)
@@ -1059,27 +1060,27 @@ def what_changed(entry: Entry) -> str:
 # Listing
 
 
-def evaluate(repo: Path, branch: str, head: str) -> Check | None:
+def evaluate(repo: Path, branch: str, head: str, base: str | None = None) -> Check | None:
     """Run the privacy scan, the CI and git configuration block and the protected-path rules on a commit, in that order,
-    and return what they found, or None when a git read failed: a check that can't run says nothing, and the next
-    listing retries.
+    each from `base`, the stored base of a fix with a target, or else the default branch, and return what they found, or
+    None when a git read failed: a check that can't run says nothing, and the next listing retries.
 
     A limit of R3-20 gives `too-large`, with the limit's text.
     """
     try:
         with budget():
-            return evaluate_within(repo, branch, head)
+            return evaluate_within(repo, branch, head, base)
     except TooLarge as stopped:
         return Check(head, "too-large", str(stopped))
     except (ShipFailure, RecursionError):
         return None
 
 
-def evaluate_within(repo: Path, branch: str, head: str) -> Check:
-    hits = privacy_hits(repo, branch, head)
+def evaluate_within(repo: Path, branch: str, head: str, base: str | None) -> Check:
+    hits = privacy_hits(repo, branch, head, base)
     if hits:
         return Check(head, "privacy", ", ".join(hits))
-    default = base_of(repo)
+    default = base or base_of(repo)
     base = inspect_step(repo, "merge-base", default, head, failure="could not find the merge base")
     changed = changed_files(repo, base, head)
     path = configuring_path(repo, default, head, changed)

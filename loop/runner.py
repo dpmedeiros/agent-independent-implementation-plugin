@@ -290,14 +290,15 @@ def review_input(context: Context, work: selection.Work, run_dir: Path, workspac
     return worker.build_input(fixed, work.commits, work.notes)
 
 
-def run_input(config: dict, run_dir: Path, workspace: worker.Workspace) -> dict:
+def run_input(config: dict, run_dir: Path, workspace: worker.Workspace, targets: dict | None = None) -> dict:
     """Return what the input of a review and of a fix run have in common: where the note goes, the clones and the
-    checkouts they were made from, their kinds, the marketplace and the plugin."""
+    checkouts they were made from, their kinds, each read at its ref in `targets` if it has one, the marketplace and the
+    plugin."""
     return {
         "notes_path": str(run_dir / "note.jsonl"), "repos": [str(clone) for clone in workspace.clones],
         "user_repos": [str(repo.path) for repo in workspace.user_repos],
         "marketplace": config.get("marketplace") or None,
-        "kinds": [worker.kind_of(repo.path) for repo in workspace.user_repos],
+        "kinds": [worker.kind_of(repo.path, (targets or {}).get(repo.key)) for repo in workspace.user_repos],
         "plugin_root": str(worker.PLUGIN_ROOT),
     }
 
