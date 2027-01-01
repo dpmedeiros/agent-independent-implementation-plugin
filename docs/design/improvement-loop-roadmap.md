@@ -3,6 +3,12 @@
 This file says what to build next. It is the current record of the order and status of the loop's releases. Older
 design files describe their status when they were written, so use this file where they differ.
 
+**On hold since 2027-01-01.** The maintainer chose to reduce the loop: "1 to 5 is fine. Stop part b". Build nothing
+of Release 5's Parts B to E or of Releases 6, 7 and 8 from their designs. [The reduced
+design](improvement-loop-reduction.md) replaces them once the maintainer approves it; it is proposed, and its answers
+to its one review are unreviewed. Part B's stopped work is on the branch `claude/loop-release-5b` at `30ff36f`, unmerged.
+The line below is the plan as it stood.
+
 **Next: Release 5, Parts B to D.** Part A is built in version 0.17.0, as its row says. Release 4.6 is built in version
 0.16.0; its row says which of its model evals have run. Release 4.5 is built and its paid runs have passed. Release 4.3 is complete. Release 4.4 waits for a
 GitLab account.
