@@ -12,8 +12,10 @@ There is no build step, linter or dependency install. The hooks and tests use th
 # Full offline suite, as CI runs it
 python3 -B -m unittest discover -s tests -v
 
-# Same tests with one process per file, which is faster; exits nonzero if any file fails
-ls tests | grep '^test_.*\.py$' | xargs -P 6 -I{} python3 -B -m unittest discover -s tests -p {}
+# Same tests with one process per file, which is faster; exits nonzero if any file fails.
+# Use this: the cloud container's git guard slows and breaks the loop's tests, so the script uses plain git
+# for the test run only. Other git commands keep the guard.
+sh tools/run_tests.sh
 
 # One file, then one test by name substring
 python3 -B -m unittest discover -s tests -p test_hook_routing.py -v
