@@ -34,7 +34,7 @@ At the start of a session, the improvement loop's `SessionStart` hook prints one
 - automatic reviews that are paused, or that need the timer after an upgrade
 - a setup problem: no status file yet, a `python3` older than 3.11, or a session that uses a different Claude Code directory from the loop's
 
-The hook does nothing until you install the loop, and nothing in the sessions that a review starts. It reads the counts from the loop's `status.json`, so they are as of the last `improve` command or review. It runs no git and reads no transcript. It writes only in the loop's state directory: `plugin_root`, so that `improve` finds the installed plugin, and an empty `queue` file that stops hooks left over from 0.4.1. An error never stops the session from starting, and most errors are silent, so run `improve` if you expect a message and see none.
+The hook does nothing until you install the loop, and nothing in the sessions that a review starts. It reads the counts from the loop's `status.json`, so they are as of the last `improve` command or review. It runs no git and reads no transcript. It writes in the loop's state directory: `plugin_root`, so that `improve` finds the installed plugin, and an empty `queue` file that stops hooks left over from 0.4.1. Once after an update it also replaces the `improve` command that an earlier version installed with the current one, without a message; it leaves a command you changed yourself alone. An error never stops the session from starting, and most errors are silent, so run `improve` if you expect a message and see none.
 
 It is the only loop hook: ending a session starts no review. [Improvement loop guide](improvement-loop.md#the-sessionstart-hook)
 

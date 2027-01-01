@@ -573,6 +573,26 @@ def drop_git_variables() -> None:
         del os.environ[name]
 
 
+def keep_absolute_path_entries() -> None:
+    """Drop every PATH entry that isn't an absolute path from this process's environment, so each program lookup the
+    loop makes, and each program it starts, sees only absolute entries.
+
+    An empty entry, `.` or `tools` names a folder relative to the working directory, and the loop often runs in a
+    repository's checkout or an agent's branch worktree. A program named by a bare name (bwrap, gh, git, claude) would
+    then run a file from that folder as the user, outside the sandbox; shutil.which also returns a relative path for
+    such an entry. Call this first in each command, before any program is looked for or started.
+
+    An unset PATH stays unset, so Python and execvp use their default, as before. A PATH left with no entry is set to
+    os.devnull, which names no folder: an empty PATH would be read as the current folder. A program reachable only
+    through a dropped entry is then not found, as when it is nowhere.
+    """
+    path = os.environ.get("PATH")
+    if path is None:
+        return
+    kept = [entry for entry in path.split(os.pathsep) if os.path.isabs(entry)]
+    os.environ["PATH"] = os.pathsep.join(kept) if kept else os.devnull
+
+
 def is_one_absolute_path(text: str) -> bool:
     """Tell whether text is one absolute path with no control character: none below U+0020, so no line break, and no
     U+007F (R3-1)."""
@@ -742,7 +762,8 @@ def sandboxed_command(platform: str, command: list[str], worktree: Path, tmp: Pa
     tests can replace a directory with a link at any moment, and a path resolved here would follow it (R1-61). The
     caller resolves them once, before any branch code runs. The command can write only to the worktree, tmp and home,
     has no network, can't start or reach programs outside the sandbox, and can't read the real home's credentials.
-    The tool is named, never given as a path, so PATH decides which one runs.
+    The tool is named, never given as a path, so PATH decides which one runs. The command has already dropped every
+    PATH entry that isn't absolute (keep_absolute_path_entries), so no file of that name in the worktree can run.
 
     On Linux, git_common_dir, when given, is the user repository's common git directory, which no test can replace. It
     is resolved here and bound read-only so git works in the linked worktree, whose `.git` file points into it. macOS

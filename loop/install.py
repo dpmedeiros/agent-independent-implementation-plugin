@@ -35,6 +35,7 @@ if sys.version_info < (3, 11):
     sys.exit(1)
 
 from loop import common, config as loop_config, folders, privacy, state as loop_state, timer  # noqa: E402
+from loop.launcher import shell_double_quoted, shim_text  # noqa: E402,F401 - shell_double_quoted stays importable from here.
 
 REQUIRED_TOOLS = ("git", "jq", "claude")
 REPO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
@@ -422,18 +423,6 @@ def all_repos(existing: dict, repos: list[Path]) -> list[Path]:
     return [*configured, *(repo for repo in repos if repo not in configured)]
 
 
-def shell_double_quoted(text: str) -> str:
-    """Escape text for use inside double quotes in sh."""
-    return "".join("\\" + character if character in '\\"$`' else character for character in text)
-
-
-def shim_text(state: Path) -> str:
-    """Return the `improve` shim, which runs improve.py with the interpreter that ran the installer."""
-    python_file = shell_double_quoted(str(state / "python"))
-    plugin_root_file = shell_double_quoted(str(state / "plugin_root"))
-    return f'#!/bin/sh\nexec "$(cat "{python_file}")" "$(cat "{plugin_root_file}")/loop/improve.py" "$@"\n'
-
-
 def write_if_changed(path: Path, content: str, mode: int | None = None) -> bool:
     """Write the file atomically, only when its content or mode differs. Return whether anything changed."""
     changed = not path.is_file() or path.read_bytes() != content.encode("utf-8")
@@ -624,6 +613,7 @@ def uninstall(purge: bool) -> int:
 
 def main(arguments: list[str]) -> int:
     options = parse_arguments(arguments)
+    common.keep_absolute_path_entries()
     common.drop_git_variables()
     if options.uninstall:
         return uninstall(options.purge)

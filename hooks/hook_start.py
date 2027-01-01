@@ -1,8 +1,8 @@
 """SessionStart hook: record the plugin root, and tell the user how many items wait for them.
 
 It reads status.json, which the loop writes, and prints a fixed-format line from its counts and warnings. It runs no
-git or other program, reads no transcript and writes nothing but plugin_root and the empty file `queue` that replaces
-0.4.1's directory. It always exits 0. Without config.toml, or in a session a review started, it prints and writes
+git or other program, reads no transcript and writes nothing but plugin_root, the empty file `queue` that replaces
+0.4.1's directory and, in its own copy of the plugin, the `improve` launcher that 0.2.77 to 0.16.4 installed. It always exits 0. Without config.toml, or in a session a review started, it prints and writes
 nothing. With a config but a Python older than 3.11, it says so instead of failing silently.
 
 Claude Code runs this hook for everyone who installs the plugin, under whatever `python3` is on PATH. So this file
@@ -121,6 +121,20 @@ def record_plugin_root(state: Path, common) -> None:
         common.write_atomically(path, content)
 
 
+def replace_earlier_launcher(state: Path, common) -> None:
+    """Replace the launcher that 0.2.77 to 0.16.4 installed with the new text, silently, when plugin_root names this
+    hook's own folder (N14: the copy that is recorded acts). Takes no state lock: the rename is atomic. Creates nothing,
+    and leaves any other file or link alone."""
+    from loop import launcher
+
+    try:
+        recorded = (state / "plugin_root").read_text(encoding="utf-8").strip()
+    except OSError:
+        return
+    if recorded and os.path.realpath(recorded) == str(PLUGIN_ROOT):
+        launcher.replace_earlier_shim(common.shim_path(), state)
+
+
 # The message
 
 
@@ -226,6 +240,7 @@ def run(state: Path) -> None:
     common.drop_git_variables()
     attempt(common.replace_queue, state)  # 0.4.1's `queue/` becomes an empty file, which stops its hooks (R3-26).
     attempt(record_plugin_root, state, common)
+    attempt(replace_earlier_launcher, state, common)
     parts = message_parts(read_status(state), state, common)
     if directory_mismatch(os.environ, state):
         parts.append(DIRECTORY_MISMATCH_MESSAGE)

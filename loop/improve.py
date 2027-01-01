@@ -1459,6 +1459,7 @@ def dispatch(request: cli.Request) -> int:
 
 
 def main(arguments: list[str]) -> int:
+    common.keep_absolute_path_entries()
     code = cli.gate(arguments)
     if code is not None:
         return code
