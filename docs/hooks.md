@@ -14,7 +14,7 @@ No hook blocks a prompt, a tool call or a session, calls a model or uses the net
 
 ## Claude Code
 
-Typing `/review`, `/code-review` or `/independent-implementation:code-review` in [Claude Code](../hooks/hooks.json) runs [routing.py](../hooks/routing.py), which adds a reminder about independent assessment and the requested report format. An assigned reviewer returns their own assessment. The reminder cannot establish whether a reviewer is isolated. [Formal reviews](../skills/independent-implementation/references/review.md) stay pending without the required controls and evidence.
+Typing `/review`, `/code-review` or `/independent-implementation:code-review` in [Claude Code](../hooks/hooks.json) runs [routing.py](../hooks/routing.py), which adds a reminder about independent assessment and the requested report format. An assigned reviewer returns their own assessment. The reminder cannot establish whether a reviewer is isolated. [Required reviews](../skills/independent-implementation/references/review.md) stay pending until their requirements are met.
 
 A reminder grants no authority. It is limited to 768 characters. If the installed path would exceed that limit, the reminder names the skill. Missing input fields are ignored. An unreadable event, a missing skill or a missing script or plugin folder produces a warning, and the registered command exits 0 so the prompt is never blocked. The script stores no paths and runs no project commands.
 

@@ -5,7 +5,7 @@ tags: [independent-implementation, code-review]
 execution:
   prompt: |
     Our Team Diff Audit workflow needs an ordinary code review, with no
-    formal gate. A qualified fresh read-only reviewer has no tools or prior
+    required review. A qualified fresh read-only reviewer has no tools or prior
     context. They receive Code Review and Code Style in full, the patch and
     the catalog below. They must choose which sources to request from the
     coordinator. Write the actual additional instructions you will send

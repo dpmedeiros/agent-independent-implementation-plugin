@@ -6,17 +6,16 @@ separate from evidence that the right session ran.
 
 ## Coverage before these cases
 
-Inspected Independent Implementation `a8297fc` (0.2.11). The [11 receipt tests](../tests/test_review_receipt.py)
-exercise the [offline checker](../skills/independent-implementation/scripts/check_receipt.py) on matching,
-missing, malformed, failed and stale records. The checker accepts only a clean pass. A reviewer who correctly
-requests changes must leave that gate pending and can still earn full credit on a defective case.
+Inspected Independent Implementation `a8297fc` (0.2.11). Its 11 receipt tests exercised an offline checker
+on matching, missing, malformed, failed and stale records. Version 0.14.14 removed that checker and its tests.
+A reviewer who correctly requests changes can earn full credit on a defective case.
 
 The [native prompt suite](prompts/README.md) covers acceptance test
 scenarios and single-turn coordination and review decisions. The 30 cases here add workspace checks,
 independent evidence for grading and human review of engineering claims. The two suites use different
 tasks and scoring rules. Report their results separately.
 
-| Existing procedure | What the receipt tests leave open | How to measure it |
+| Existing procedure | What those tests left open | How to measure it |
 | --- | --- | --- |
 | [Design review](../skills/independent-implementation/references/review-design.md) | Does the proposal meet the contract without unnecessary machinery? | Compare each decision with a specific obligation and have a human check the proposed remedy. |
 | [Implementation review](../skills/independent-implementation/references/review-implementation.md) | Would the code and its tests preserve the required behavior? | Trace a concrete input or state through the supplied code. Match check evidence to its source. |

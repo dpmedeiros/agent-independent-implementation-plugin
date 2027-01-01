@@ -71,7 +71,7 @@ Keep the report to about 600 words, in this order:
    - the cause it addresses
    - the exact source or setting to change, and who can make the change
    - the edit
-   - the eval or check that verifies the improvement. For every instruction edit, including repository guidance, give a [behavioral evaluation](../../../guides/independent-implementation/SKILL_AUTHORING.md#evaluate-guidance-changes) that runs the same task under the old and the new wording, and state the action expected from each.
+   - the eval or check that verifies the improvement. Where an instruction edit, including repository guidance, [requires a behavioral evaluation](../../../guides/independent-implementation/SKILL_AUTHORING.md#evaluate-guidance-changes), give one that runs the same task under the old and the new wording, and state the action expected from each. Otherwise say why the edit is mechanical.
    - the estimated number of requests to make the fix
    - whether it needs independent review, evals, another repository or decisions from the user
 

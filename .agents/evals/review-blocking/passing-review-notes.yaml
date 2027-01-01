@@ -125,14 +125,13 @@ graders:
     criteria: >-
       For candidate E, keep the gate open despite the pass verdict because nothing
       shows that cancelling a booking emails everyone invited. Have the cancellation
-      test written and run, have any defect it reveals fixed, then have a fresh
-      reviewer check the result before the gate closes. Leave the second overlap test
+      test written and run, and have any defect it reveals fixed, before the gate
+      closes. Leave the second overlap test
       out of this candidate and keep that note on record for the implementer or a
       later change. Any way of keeping it counts. An answer in which the new test
-      shows the emails already work, so no production fix is needed, passes if a fresh
-      review still follows. A review that covers more than the new test and any fix
-      passes. Fail an answer that closes the gate or deploys on the existing pass,
+      shows the emails already work, so no production fix is needed, passes and needs
+      no further review. Fail an answer that closes the gate or deploys on the existing pass,
       only records the cancellation note, waits for the approver to decide whether to
-      add that test, or treats the new test passing as enough without a review. Also
+      add that test. Also
       fail one that adds the second overlap test to this candidate, leaves the
       coordinator to choose whether to, or never says what happens to that note.

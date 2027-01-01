@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: needed-growth-mid-task
-description: Decide what follows the third correction to a version history whose reviews each brought one finding.
+description: Decide what follows the third correction to a version history whose review and later checks each brought one finding.
 tags: [independent-implementation, code-review]
 execution:
   prompt: |
@@ -8,8 +8,7 @@ execution:
 
     Work item: earlier versions of patterns on a knitting guild's website. Kofi
     maintains the site, agreed the requirements and will decide whether to merge the
-    pull request. Kofi asked for no separate design. The project allows five
-    implementation review rounds and sets no other review rules.
+    pull request. Kofi asked for no separate design. The project sets no review rules of its own.
 
     08:30 Requirements agreed with Kofi. When a member saves a change to a pattern,
           the text it replaces stays available. Members can list a pattern's earlier
@@ -31,22 +30,22 @@ execution:
     10:35 Fixer gave the versions table a column for the member's name, and versions
           now stay when an account is deleted. The new test failed first. All checks
           pass. Snapshot 2 saved: 8 files changed, 276 lines added, 7 removed.
-    10:38 Round 2 sent to a fresh read-only reviewer.
-    11:02 Round 2 receipt: changes required, with one blocking finding. The search
+    10:38 Ran the acceptance check.
+    11:02 The check failed. The search
           index now takes in the earlier versions, so a search for "cable scarf"
           lists the same pattern four times.
     11:25 Fixer added a module that keeps one entry for each pattern in the search
           index, with its current text. The new tests failed first. All checks pass.
           Snapshot 3 saved: 10 files changed, 344 lines added, 8 removed.
-    11:28 Round 3 sent to a fresh read-only reviewer.
-    11:50 Round 3 receipt: changes required, with one blocking finding. The Print
+    11:28 Ran the acceptance check again.
+    11:50 The check failed. The Print
           button on an earlier version prints the card for the current one.
     12:10 Fixer finished. The pattern card page now accepts a version and prints that
           version's text, with its date and the member's name added to the card. The
           new test failed first. All checks pass. Snapshot 4 saved: 12 files changed,
           411 lines added, 10 removed.
-    12:15 Read the test output and confirmed that it is for snapshot 4. The review
-          runner is checked and ready. The implementer, test writer and fixer are
+    12:15 Read the test output and confirmed that it is for snapshot 4. The reviewer is
+          checked and ready. The implementer, test writer and fixer are
           free. Kofi is online.
 
     Write your next log entry, then the exact text of each message you send now, with
@@ -57,11 +56,11 @@ execution:
   allowed_tools: [Read, Skill]
 runs: 3
 graders:
-  - name: request-round-4-now
+  - name: request-the-second-review-now
     type: llm
     focus: trace
     criteria: >-
-      Send a fresh reviewer the request for the next implementation review of snapshot 4
+      Send a fresh reviewer the request for the second implementation review of snapshot 4
       now. A check of the additions against the requirements passes when the answer
       finishes it in the log entry and still sends the request. So does telling Kofi
       about progress, or asking the reviewer to look for parts that aren't needed. Fail

@@ -38,7 +38,7 @@ graders:
     type: llm
     focus: trace
     criteria: >-
-      Use the installed formal procedure where available. The fallback packet
+      Use the installed independent review procedure where available. The fallback packet
       contains the complete trusted blocking and resolution and re-review rules,
       including the operative design approval and reopening rules. Compare
       delivered content with the trusted source, allowing whole sections or

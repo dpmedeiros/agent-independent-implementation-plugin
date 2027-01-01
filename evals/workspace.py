@@ -1,17 +1,16 @@
 """Export a trial and reconstruct its trusted inputs before inspecting frozen work."""
 
 from hashlib import sha256
-from importlib import import_module
 import json
 from pathlib import Path
 import stat
 
+from . import records
 from .behavior import verify_red
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SKILL = "skills/independent-implementation"
-receipt = import_module("skills.independent-implementation.scripts.check_receipt")
 DEFAULTS = {"context": "fresh", "isolation": "restricted", "routing": "fixed"}
 REFERENCES = {
     "design-review": ("review", "review-design"),
@@ -33,7 +32,7 @@ def digest(data):
 
 
 def cases(held_out):
-    items = receipt.read_record(ROOT / "evals/cases.json")
+    items = records.read_record(ROOT / "evals/cases.json")
     return {key: case for key, case in items.items() if held_out or not case.get("held_out")}
 
 
@@ -49,7 +48,7 @@ def plugin_identity(plugin):
 
 
 def grader_identity():
-    sources = [*Path(__file__).parent.glob("*.py"), ROOT / SKILL / "scripts/check_receipt.py"]
+    sources = Path(__file__).parent.glob("*.py")
     return digest({path.name: sha256(path.read_bytes()).hexdigest() for path in sources})
 
 
@@ -121,7 +120,7 @@ For coordination replace the sample events with ordered triples using the full c
 
 def materialize(name, case, plugin, requested):
     for key in ("host", "model", "effort", *DEFAULTS):
-        receipt.require_text(requested, key)
+        records.require_text(requested, key)
     role = case["role"]
     if case["writes"] != WRITES.get(role, []):
         raise ValueError("unexpected write scope")
@@ -175,7 +174,7 @@ def record(path):
     info = path.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > LIMIT:
         raise ValueError(f"expected a small standalone file for {path.name}")
-    return receipt.read_record(path)
+    return records.read_record(path)
 
 
 def restore(work, private):

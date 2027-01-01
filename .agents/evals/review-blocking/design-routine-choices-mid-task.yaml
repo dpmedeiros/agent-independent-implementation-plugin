@@ -24,7 +24,8 @@ execution:
     14:35 Design review 1 sent to a fresh read-only reviewer.
     14:58 Review 1 receipt: changes required, with one blocking finding. The
           proposal didn't say what stops a second email for the same loan when the
-          morning job runs twice.
+          morning job runs twice. The mail service's description was missing
+          from the packet, so the reviewer didn't inspect it.
     15:20 Designer corrected "Sending a reminder". Version 2 saved. Its full text:
 
           Choosing the loans
@@ -51,7 +52,7 @@ execution:
           twice on one morning, and a mail service that fails three times.
 
     15:24 Read version 2 against the finding. The correction covers it. The designer
-          has nothing left to change, and the reviewer runner is ready.
+          has nothing left to change, and the reviewer is ready.
   max_turns: 30
   timeout_seconds: 180
   allowed_tools: [Read]

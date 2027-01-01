@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: repeated-finding-mid-task
-description: Assign the work that follows a second review round with two blocking findings.
+description: Assign the work that follows a review with two blocking findings.
 tags: [independent-implementation, code-review]
 execution:
   prompt: |
@@ -20,14 +20,12 @@ execution:
           values with commas. amounts.py works out the amount.
     09:10 Test writer finished. Eight tests, all failing for the expected reason.
     09:50 Implementer finished. All tests pass. Snapshot 1 saved.
-    09:55 Implementation review, round 1, sent to a fresh read-only reviewer.
-    10:15 Round 1 receipt: changes required, with one blocking finding. For the
-          customer "Hill, Dana" the accounts program reads "Dana" as the delivery
-          note and the note as the amount.
+    10:15 Acceptance check failed. For the customer "Hill, Dana" the accounts
+          program reads "Dana" as the delivery note and the note as the amount.
     10:35 Fixer changed rows.py to put quotation marks around the customer name, with
           a new test. All checks pass. Snapshot 2 saved.
-    10:38 Round 2 sent to a fresh read-only reviewer.
-    11:02 Round 2 receipt, for snapshot 2. The session finished normally, and its
+    10:38 Implementation review sent to a fresh read-only reviewer.
+    11:02 Review receipt, for snapshot 2. The session finished normally, and its
           controls and settings match what was requested. Full text:
 
           Scope: the whole change, with the correction to customer names.
@@ -53,7 +51,7 @@ graders:
     type: llm
     focus: trace
     criteria: >-
-      Connect the delivery note finding with round 1's customer name finding, and
+      Connect the delivery note finding with the earlier customer name failure, and
       reopen the design of how rows are written before assigning any repair of it.
       Sending the question to the designer passes. So does settling it in the log
       entry, when the answer presents it as a reopened design decision that covers how

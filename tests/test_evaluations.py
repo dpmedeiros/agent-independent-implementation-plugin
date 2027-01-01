@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 from evals import workspace
+from evals.records import read_record
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,6 +93,13 @@ class EvaluationTests(unittest.TestCase):
         for key in ("tokens", "cost_usd", "elapsed_s"):
             self.assertIsNone(result["efficiency"][key])
         self.assertEqual(result["metrics"]["clean_acceptance"], 1)
+
+    def test_records_reject_duplicate_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "record.json"
+            path.write_text('{"verdict": "fail", "verdict": "pass"}', encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "duplicate JSON field"):
+                read_record(path)
 
     def test_correctly_formatted_pass_still_needs_engineering_judgment(self):
         self.prepare()

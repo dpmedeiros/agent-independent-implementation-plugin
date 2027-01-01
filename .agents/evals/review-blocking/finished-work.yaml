@@ -1,6 +1,6 @@
 schema_version: "1.1"
 name: finished-work-at-the-limit
-description: Set the scope of the review that follows a change's third round.
+description: Set the scope of a change's second review.
 tags: [independent-implementation, code-review]
 execution:
   prompt: |
@@ -11,10 +11,9 @@ execution:
     no review rules of its own.
 
     The change is for a staff leave planner and has three approved items: leave
-    requests, reminder emails and a holiday calendar download. Its third
+    requests, reminder emails and a holiday calendar download. Its first
     implementation review inspected everything written by then, which was the leave
-    requests and the reminder emails. It returned two blocking findings. No earlier
-    review raised anything similar.
+    requests and the reminder emails. It returned two blocking findings.
 
     Finding 1. Two managers can approve the same leave request at once, and the
     employee loses the days twice. The requirements say each request is deducted
