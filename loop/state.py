@@ -70,19 +70,14 @@ REASON_TEXTS = {
     "no-tests-ran": "no check passed on GitHub, and ship ran no tests that count for this fix",
     "github-blocked": "GitHub won't merge it yet",
     "push-failed": "push failed",
-    "marketplace-moved": "the marketplace moved this plugin",
     "waiting-for-checks": "waiting for checks",
     "held": "held by the repo's hold window",
     "privacy": "contains private text",
     "ci-config": "changes CI or git configuration",
     "too-large": "too large to check",
-    "no-github-repo": "no GitHub repo: apply it yourself",
     "marketplace-not-updated": "merged; marketplace not updated",
-    "marketplace-protected": "merged; the marketplace branch is protected",
-    "upgrade-failed": "merged; plugin update failed",
     "shipped": "merged",
     "pushed": "pushed to origin; merge it there",
-    "owner-must-pin": "merged; the marketplace owner must update it",
     "gone": "removed outside the loop",
 }
 # No command sets this any more; an item an earlier version applied keeps it.
@@ -408,8 +403,7 @@ def pull_request_record(earlier: object, pr_state: str | None, url: str | None) 
 
 
 def new_document() -> dict:
-    return {"schema": SCHEMA, "next_id": 1, "items": {}, "repos": {},
-            "catalog": {"name": None, "seen": {}, "declined": []}, "skipped_repos": []}
+    return {"schema": SCHEMA, "next_id": 1, "items": {}, "repos": {}, "skipped_repos": []}
 
 
 def read_document(state: Path) -> dict | None:
@@ -647,7 +641,8 @@ def status_document(loaded: Loaded) -> dict:
     messages = ["repo-unreadable"] if loaded.unreadable else []
     return {
         "schema": 1, "generation": 0, "paused": common.is_paused(state), "running": running_status(state),
-        "items": [status_item(item) for item in all_items(document) if is_listed(item)], "upgrades": [],
+        "items": [status_item(item) for item in all_items(document) if is_listed(item)],
+        "upgrades": [{"plugin": plugin, **record} for plugin, record in sorted(document.get("upgrades", {}).items())],
         "finished": finished_sessions(state, document), "warnings": warnings_of(state, document, messages),
         "expired": expired_total(document, loop_config.findings_days(loaded.settings)[0]),
     }

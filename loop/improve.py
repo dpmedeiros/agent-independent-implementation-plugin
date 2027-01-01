@@ -16,7 +16,7 @@ commit to auto-improve/<id>-<commit> on origin.
 
 On the GitHub path, which needs a github.com origin and a `gh` login, the pull request is what ship keeps of the fix: an
 unsettled item is settled from its state, which `gh` reports. An open one is left for the user, a merged one gets the
-marketplace pin and cleanup, and a closed one's quarantine ref is deleted. The pin is a commit on the marketplace's
+marketplace pin, cleanup and, at the end of the run, the upgrade of the installed plugin (loop/upgrade.py), and a closed one's quarantine ref is deleted. The pin is a commit on the marketplace's
 origin/main, made from git objects without a working tree, so ship touches none of the marketplace checkout's files,
 index or branches. On the push path, the push is the end, and the item is done as `pushed`. Nothing here reads or runs
 git in a review's run directory.
@@ -55,6 +55,7 @@ import functools  # noqa: E402
 import json  # noqa: E402
 import re  # noqa: E402
 import secrets  # noqa: E402
+import shlex  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import tempfile  # noqa: E402
@@ -62,14 +63,15 @@ from typing import Collection, Mapping, NamedTuple  # noqa: E402
 from urllib.parse import unquote, urlsplit  # noqa: E402
 
 from loop import (  # noqa: E402
-    commands, common, config as loop_config, fix, listing, reconcile, runner, shiplog, state as loop_state,
-    suggestions, timer,
+    catalog, commands, common, config as loop_config, fix, listing, reconcile, runner, shiplog, state as loop_state,
+    suggestions, timer, upgrade,
 )
 from loop.checks import (  # noqa: E402
-    DIRECTORY_MODE, PLUGIN, REGULAR_FILE_MODES, ShipFailure, TooLarge, base_of, budget, changed_files, inspect_step,
+    DIRECTORY_MODE, PLUGIN, REGULAR_FILE_MODES, SKILL, ShipFailure, TooLarge, base_of, budget, changed_files, inspect_step,
     problem_text, protected_reason, repo_kind, require_no_ci_changes, require_private_text_free,
     require_regular_manifests, run_inspection, run_step,
 )
+from loop.catalog import entry_repo  # noqa: E402
 from loop.checks import branch_status  # noqa: E402,F401  (only the tests call it, as improve.branch_status)
 from loop.shiplog import Dismissed  # noqa: E402
 
@@ -112,10 +114,12 @@ LEFT_BEHIND = "left-behind-"
 
 
 class Outcome(NamedTuple):
-    """How one branch ended: whether that was the intended result, and the line reported for it."""
+    """How one branch ended: whether that was the intended result, the line reported for it, and the marketplace
+    entries its settled merge is in."""
 
     intended: bool
     message: str
+    delivered: tuple = ()
 
 
 class ShipTests:
@@ -221,7 +225,7 @@ def version_at(repo: Path, ref: str) -> str:
 
 
 def bump_marketplace(text: str, repo_url: str, sha: str, keep: Collection[str] = ()) -> tuple[str, list[str]]:
-    """Set source.sha on every entry of a marketplace.json text whose source.url names the repo. Return the new text
+    """Set source.sha on every entry of a marketplace.json text whose source names the repo. Return the new text
     and the updated names.
 
     Entries whose current sha is in `keep` are left alone. The text is returned unchanged when no entry is updated.
@@ -242,16 +246,9 @@ def bump_marketplace(text: str, repo_url: str, sha: str, keep: Collection[str] =
 
 
 def matching_entries(document: object, target: str) -> list[dict]:
-    """Return the marketplace entries whose source.url normalizes to target."""
+    """Return the marketplace entries whose source names target."""
     plugins = document.get("plugins", []) if isinstance(document, dict) else []
     return [entry for entry in plugins if entry_repo(entry) == target]
-
-
-def entry_repo(entry: object) -> str | None:
-    """Return the normalized repo of a marketplace entry, or None when it has no usable source.url."""
-    source = entry.get("source") if isinstance(entry, dict) else None
-    url = source.get("url") if isinstance(source, dict) else None
-    return common.normalize_repo_url(url) if isinstance(url, str) else None
 
 
 def split_by_ancestry(repo: Path, entries: list[dict], sha: str) -> tuple[list[dict], list[dict]]:
@@ -863,9 +860,9 @@ def open_pull_request(repo: Path, base: str, name: str, title: str, body: str) -
     return url, ""
 
 
-def ship_to_marketplace(marketplace: Path, repo: Path, sha: str) -> str:
+def ship_to_marketplace(marketplace: Path, repo: Path, sha: str) -> tuple[str, list[upgrade.Delivery]]:
     """Point the marketplace entries for the repo at the merge commit, on the marketplace's origin/main. Return a
-    summary.
+    summary and the entries the merge is in.
 
     The pin is made without a working tree. The checkout's files, index and branches stay as they are, so it is behind
     origin/main until the user pulls.
@@ -878,32 +875,62 @@ def ship_to_marketplace(marketplace: Path, repo: Path, sha: str) -> str:
     return pin_entries(marketplace, base, repo, sha)
 
 
-def pin_entries(marketplace: Path, base: str, repo: Path, sha: str) -> str:
-    """Change the matching entries of the catalog at the marketplace commit `base`, and publish that. Return a summary.
+def left_to_do(repo: Path, sha: str) -> str:
+    """Return what the line about a merge no marketplace entry delivers adds, by the repo's kind."""
+    try:
+        kind = repo_kind(repo, base_of(repo))
+    except (ShipFailure, TooLarge, OSError, common.CheckoutUnreadable):
+        return ""
+    if kind not in (PLUGIN, SKILL):
+        return ""
+    folder = shlex.quote(str(repo))
+    entry = f"; if a marketplace lists it, its owner has to point the entry at {sha[:12]}" if kind == PLUGIN else ""
+    return f"{entry}; if Claude Code loads it from {folder}, run git -C {folder} pull --ff-only"
 
-    An entry whose sha already descends from the merge commit is left as it is and counts as pinned.
+
+def pin_entries(marketplace: Path, base: str, repo: Path, sha: str) -> tuple[str, list[upgrade.Delivery]]:
+    """Change the matching entries of the catalog at the marketplace commit `base`, and publish that. Return a summary
+    and the entries the merge is in.
+
+    An entry whose sha already descends from the merge commit is left as it is and counts as pinned, and so does one
+    with neither `sha` nor `ref`, which follows the default branch.
     """
     repo_url = run_step(repo, "remote", "get-url", "origin", failure="could not read the origin URL")
     target = common.normalize_repo_url(repo_url)
     text, trees = catalog_at(marketplace, base)
-    entries = matching_entries(json.loads(text), target) if target else []
+    document = json.loads(text)
+    entries = matching_entries(document, target) if target else []
     if not entries:
         name = target.removeprefix("github.com/") if target else "origin"
-        return f"no marketplace entry matches {name}; marketplace not bumped"
+        return f"no marketplace entry matches {name}; marketplace not bumped{left_to_do(repo, sha)}", []
 
     run_step(repo, "fetch", "--quiet", "--no-recurse-submodules", "origin",
              failure="git fetch origin failed")
-    forward, included = split_by_ancestry(repo, entries, sha)
+    following = [entry for entry in entries if not {"sha", "ref"} & entry["source"].keys()]
+    forward, included = split_by_ancestry(repo, [entry for entry in entries if entry not in following], sha)
+    commits = [(entry, sha) for entry in forward]
+    commits += [(entry, entry["source"]["sha"]) for entry in included]
+    if following:
+        head = object_id(repo, "rev-parse", "--verify", f"{base_of(repo)}^{{commit}}",
+                         failure="could not read the default branch")
+        commits += [(entry, head) for entry in following]
+    catalog_name = document.get("name")
+    delivered = [upgrade.Delivery(catalog_name, entry, repo, commit) for entry, commit in commits
+                 if isinstance(catalog_name, str) and isinstance(entry.get("name"), str)]
+
     notes = [f"marketplace already includes {sha[:12]} ({entry.get('name')})" for entry in included]
-    new_text, names = bump_marketplace(text, repo_url, sha, keep={entry["source"]["sha"] for entry in included})
+    notes += [f"marketplace entry {entry.get('name')} names no commit, so there is nothing to move"
+              for entry in following]
+    keep = {entry["source"].get("sha") for entry in [*included, *following]}
+    new_text, names = bump_marketplace(text, repo_url, sha, keep=keep)
     if not names:
-        return "; ".join(notes)
+        return "; ".join(notes), delivered
     if new_text == text:
-        return "; ".join([*notes, f"marketplace already points at {sha}"])
+        return "; ".join([*notes, f"marketplace already points at {sha}"]), delivered
 
     message = f"Ship {', '.join(names)} {version_at(repo, sha)}"
     publish_marketplace(marketplace, base, trees, new_text, message)
-    return "; ".join([*notes, f"marketplace committed and pushed: {message}"])
+    return "; ".join([*notes, f"marketplace committed and pushed: {message}"]), delivered
 
 
 def catalog_at(checkout: Path, commit: str) -> tuple[str, tuple[dict, dict]]:
@@ -1028,8 +1055,13 @@ def finish_merged(repo: Path, branch: str, marketplace: Path | None, merged: Pul
     then record the item as done. A failed pin or ref deletion leaves the item unsettled, so a re-run retries it. A
     failed origin deletion is only reported."""
     shiplog.merged(repo, branch, merged.merge_commit, merged.url)
+    delivered = []
     try:
-        summary = NO_MARKETPLACE if marketplace is None else ship_to_marketplace(marketplace, repo, merged.merge_commit)
+        if marketplace is None:
+            summary = NO_MARKETPLACE + left_to_do(repo, merged.merge_commit)
+        else:
+            summary, delivered = ship_to_marketplace(marketplace, repo, merged.merge_commit)
+            summary += catalog.moved_words(marketplace, repo)
     except (ShipFailure, OSError, *common.JSON_ERRORS) as failure:
         raise ShipFailure(f"merged; marketplace bump failed (sha {merged.merge_commit}): {failure}") from failure
 
@@ -1041,7 +1073,7 @@ def finish_merged(repo: Path, branch: str, marketplace: Path | None, merged: Pul
     if problem:
         raise ShipFailure("; ".join([*notes, problem]))
     shiplog.pinned(repo, branch)
-    return Outcome(True, "; ".join(notes))
+    return Outcome(True, "; ".join(notes), tuple(delivered))
 
 
 def finish_closed(repo: Path, branch: str) -> Outcome:
@@ -1076,11 +1108,11 @@ def settle_unsettled(url: str, repo: Path, branch: str, marketplace: Path | None
     return settle(repo, branch, marketplace, view_pull_request(repo, url))
 
 
-def finish_pushed(repo: Path, branch: str, name: str, sha: str, reply: str) -> Outcome:
+def finish_pushed(repo: Path, branch: str, name: str, sha: str, reply: str, marketplace: Path | None) -> Outcome:
     """End a fix of the push path once its commit is on origin (H3): the item is done as `pushed`, and the quarantine
     ref goes, unless it moved from `sha` meanwhile."""
     shiplog.pushed(repo, branch)
-    line = pushed_message(repo, name, reply)
+    line = pushed_message(repo, name, reply) + catalog.moved_words(marketplace, repo)
     problem = delete_quarantine_ref(repo, branch, sha)
     if problem:
         raise ShipFailure(f"{line}; {problem}")
@@ -1174,18 +1206,20 @@ def ship_ready(repo: Path, branch: str, marketplace: Path | None) -> Outcome:
     require_pushable(repo, branch, prepared)
     reply = push_fix(repo, name, prepared)
     if not on_github:
-        return finish_pushed(repo, branch, name, sha, reply)
+        return finish_pushed(repo, branch, name, sha, reply, marketplace)
     try:
         url, refused = open_pull_request(repo, base, name, title, body)
     except ShipFailure as failure:
         raise ShipFailure(f"pushed to origin as {name}, but {failure}") from failure
     shiplog.pull_request_opened(repo, branch, url)
-    return Outcome(True, f"{'' if refused else 'draft '}pull request opened: {url}{refused}")
+    moved = catalog.moved_words(marketplace, repo)
+    return Outcome(True, f"{'' if refused else 'draft '}pull request opened: {url}{refused}{moved}")
 
 
-def attempt(ship_one, repo: Path, branch: str, marketplace: Path | None) -> bool:
-    """Ship one branch with ship_one and report the outcome. Return whether it ended as intended. Each line ends with
-    what ship observed of its tests (N2), except one that says the tests failed or timed out."""
+def attempt(ship_one, repo: Path, branch: str, marketplace: Path | None, delivered: list | None = None) -> bool:
+    """Ship one branch with ship_one and report the outcome. Return whether it ended as intended, and add to `delivered`
+    the marketplace entries of a merge it settled. Each line ends with what ship observed of its tests (N2), except one
+    that says the tests failed or timed out."""
     ShipTests.begin()
     try:
         with budget(fetch_missing=True):
@@ -1208,6 +1242,8 @@ def attempt(ship_one, repo: Path, branch: str, marketplace: Path | None) -> bool
         report(repo, branch, f"failed: unexpected error: {error!r}{ShipTests.said()}")
         return False
     report(repo, branch, f"{outcome.message}{ShipTests.said()}")
+    if delivered is not None:
+        delivered.extend(outcome.delivered)
     return outcome.intended
 
 
@@ -1276,7 +1312,10 @@ def ship_all(config: dict) -> int:
     attempts += [(ship_ready, repo, branch) for repo, branch in ready]
     if not attempts and not any(problems.values()):
         print("no improvements ready")
-    results = [attempt(ship_one, repo, branch, marketplace) for ship_one, repo, branch in attempts]
+    delivered = []
+    results = [attempt(ship_one, repo, branch, marketplace, delivered) for ship_one, repo, branch in attempts]
+    if delivered:
+        upgrade.upgrade_all(delivered, marketplace, common.configured_repos(config))
     return 0 if all(results) and not any(problems.values()) else 1
 
 

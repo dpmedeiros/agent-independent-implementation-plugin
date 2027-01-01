@@ -34,7 +34,7 @@ The loop is off until you install it. It works with Claude Code only, on macOS, 
 
 **6. You find out.** The next time you start Claude Code, the `SessionStart` hook prints a one-line count of what needs you, and `improve` lists the items (see [`improve`](#improve)).
 
-**7. You review, then ship.** Read an item with `improve show 7`, which prints the change and its diff, then run `improve ship` in your own terminal. Ship tests each fix in a sandbox and pushes it. On GitHub with `gh` signed in, it also opens a draft pull request, which you read and merge there; run `improve ship` again afterwards to update the marketplace, if you configured one, and clean up. On any other host, or without a `gh` login, the push is the end: the item is done, ship prints the link the host gives for a request, and you open and merge it there. See [`improve ship`](#improve-ship).
+**7. You review, then ship.** Read an item with `improve show 7`, which prints the change and its diff, then run `improve ship` in your own terminal. Ship tests each fix in a sandbox and pushes it. On GitHub with `gh` signed in, it also opens a draft pull request, which you read and merge there; run `improve ship` again afterwards to update the marketplace, if you configured one, [update the installed plugin](#the-plugin-upgrade) and clean up. On any other host, or without a `gh` login, the push is the end: the item is done, ship prints the link the host gives for a request, and you open and merge it there. See [`improve ship`](#improve-ship).
 
 ## Requirements
 
@@ -58,7 +58,7 @@ macOS, Linux and Windows through WSL2 are supported; run everything inside the W
 ### Limits today
 
 - **Claude Code only.** The installer refuses to install or discover in a Codex session; `--help` and `--uninstall` still work there. Codex doesn't load the setup skill and doesn't register the loop's hooks.
-- **A marketplace checkout is optional.** The installer and `config.toml` may name none. Without one, ship runs no marketplace check, and a merged GitHub fix ends `done` with `merged`, and ship's line says `no marketplace configured`. With one, `improve ship` updates the marketplace's pins.
+- **A marketplace checkout is optional.** The installer and `config.toml` may name none. Without one, ship runs no marketplace check, and a merged GitHub fix ends `done` with `merged`, and ship's line says `no marketplace configured`. With one, `improve ship` updates the marketplace's pins and [the plugin installed from it](#the-plugin-upgrade).
 - **Pull requests only on GitHub.** Ship opens pull requests only for a repo whose `origin` is a [github.com address](#which-addresses-count-as-github) and while `gh` is signed in. Every other origin gets the branch pushed and nothing more. A marketplace you configure must be a git checkout with an origin, and [the marketplace pin](#improve-ship) works on GitHub only.
 - **The default branch is the base.** Branches rebase onto the branch your checkout's `origin/HEAD` names, or `origin/main` when `origin/HEAD` names nothing, and pull requests target that branch. The marketplace checkout must be on `main`.
 - **Any git repo, checked by its kind.** A repo with a manifest, `plugin.json` or `.claude-plugin/plugin.json`, on its default branch is a plugin repo. Only a plugin repo gets the manifest checks and the version bump when ship prepares a fix, so its version must be made of dot-separated integers such as `0.4.7`. Another repo ships its fix as it is.
@@ -134,17 +134,31 @@ The repo list holds every repo the loop will be able to change, the ones already
 
 | Option | What it does |
 | --- | --- |
-| `--repos PATH ...` | The git checkouts the loop may change: plugin repos, skill repos or ordinary repos, on any host. Give one or more paths. |
+| `--repos PATH ...` | The git checkouts the loop may change: plugin repos, skill repos or ordinary repos, on any host. Give one or more paths. With `--clone-to`, a value can be an address: one that holds `://`, or the `git@github.com:<owner>/<name>.git` form. |
+| `--clone-to DIR` | Clones each address in `--repos` into `DIR/<name>`, `<name>` being its last part without `.git`, and configures the clone. Without an address it exits 2. See [Cloning at install](#cloning-at-install). |
 | `--marketplace PATH` | Optional. The checkout that holds `.claude-plugin/marketplace.json`. |
 | `--search DIR` | Where to look for checkouts you didn't name. The default is the current directory. Discovery looks in `DIR` and its immediate subdirectories, takes the first checkout that holds a `marketplace.json`, and treats a checkout as a plugin repo when its origin is listed there. |
-| `--discover` | Prints the marketplace and the plugin checkouts that marketplace lists as JSON, with the paths an install would add, and writes nothing. It still checks the requirements first. |
+| `--discover` | Prints the marketplace and the plugin checkouts that marketplace lists as JSON, with the entries you have no checkout of and the paths an install would add, and writes nothing. It still checks the requirements first. |
 | `--yes` | Prints the same list of what will be added, then skips only the question. Use it in scripts. The setup skill uses it after you've confirmed. |
 | `--timer` | Also installs the timer: two systemd user unit files that run `improve review --auto` every 15 minutes. The one confirmation covers them, and `--yes` skips their question too. It needs a systemd user manager, so it works on Linux and on WSL2 with systemd turned on. On macOS it exits 2 and writes nothing. When the timer can't be installed, the loop stays installed, and the installer prints `the loop is installed, but the timer isn't: <reason>; run improve timer on later` and exits 1. |
 | `--uninstall` | Turns the timer off, then removes the `improve` command, `config.toml`, `plugin_root` and `python`. See [Uninstall](#uninstall). |
 | `--purge` | With `--uninstall`, deletes the whole state directory. When it is a link, empties what it leads to and removes the link. |
 | `--help` | Describes these options and changes nothing. |
 
-`--discover` prints JSON with `marketplace`, `repos` and `installs`, which lists the same six paths as the confirmation, in the same order, each as `{"path": ..., "purpose": ...}`.
+`--discover` prints JSON with `marketplace`, `repos`, `missing` and `installs`. `missing` holds, as `{"name": ..., "address": ...}`, each marketplace entry with a github.com address that neither a checkout in the search nor a configured repo has as its origin, read from the checkout's `origin/main` without a fetch. It is empty without a marketplace or when that file can't be read. `installs` lists the same six paths as the confirmation, in the same order, each as `{"path": ..., "purpose": ...}`.
+
+### Cloning at install
+
+With `--clone-to`, the screen lists each clone to come as `<folder> (cloned from <address>)`. After your yes, and not before, the installer prints `cloning <address> into <folder>` and runs `git clone -- <address> <folder>` with your own git configuration and credentials, then checks every repo, the clones included.
+
+| What happened | What you see. Nothing is installed |
+| --- | --- |
+| An address without `--clone-to` | `error: <address> is an address; name the folder to clone it into with --clone-to`, exit 1 |
+| `--clone-to` without an address | `install.py: error: --clone-to needs an address in --repos`, exit 2 |
+| A clone fails, such as for access or a folder that holds files | `error: couldn't clone <address>: <git's text>; a clone already made stays, so name its folder in --repos next time`, exit 1 |
+| A clone is refused by the checks below | Their line, exit 1. The clone stays |
+
+A password in an address is left out of what is printed. Git keeps the address, password included, in the clone's configuration. Later, add another repo with `git clone <address> <folder>`, then `improve repos add <folder>`.
 
 ### What the installer refuses
 
@@ -546,6 +560,22 @@ When `improve` can't read a repo, its line has `unknown` for the kind and ends w
 
 A repo on [`ship = "pr"`](#the-ship-setting) ends its line with `; ship = pr`, and one with another value than `prepare` with `; ship = <value>, which acts as prepare`.
 
+With a marketplace configured, the list also says where the two differ. It reads `marketplace.json` from the checkout's `origin/main` without a fetch (`improve ship` fetches it at each pin), and compares only github.com addresses.
+
+```
+foo  plugin  /home/you/src/foo
+bar  plugin  /home/you/src/bar; no marketplace entry has its name or address
+baz  plugin  /home/you/src/baz; the marketplace has baz from github.com/new/baz, not from this repo
+In the marketplace as last fetched, but not configured:
+  qux  https://github.com/acme/qux.git
+To let the loop change one: git clone <address> <folder>, then improve repos add <folder>
+```
+
+- A plugin repo whose address and manifest name no entry has ends `no marketplace entry has its name or address`. Its fixes stay and ship as before; run `improve repos remove` when you want it gone.
+- A plugin that an entry of its name has at another address ends `the marketplace has <name> from <repo>, not from this repo`. `improve ship` adds the same words to its line when it opens a pull request or pushes a fix for that repo, and to the merge line. Nothing is held: on the push path no pull request asks you to confirm the move before the push.
+- Each other entry that no configured repo has as its origin is listed with its address. The loop never adds one.
+- When the file can't be read, the repos print as usual, then `can't read the marketplace <path>: <why>`, exit 0.
+
 ### `improve repos add <path>`
 
 Lets the loop change one more repo. Run it in your own terminal. Inside an agent session, or when input or output is not a terminal, it exits 2 and changes nothing. A relative path starts in the folder where you run it.
@@ -870,7 +900,7 @@ With no timer installed it prints `No timer is installed.`, runs nothing and exi
 
 ### `improve --json`
 
-Prints the loop's summary as JSON, the same document `status.json` holds in the state directory, and works inside an agent session. It never holds text a review, a transcript, GitHub or a marketplace wrote: only numbers, codes, commit ids, times, paths and repo keys.
+Prints the loop's summary as JSON, the same document `status.json` holds in the state directory, and works inside an agent session. It never holds text a review, a transcript or GitHub wrote: only numbers, codes, commit ids, times, paths and repo keys, and in `upgrades` the plugin ids and versions, which are stored only when each name and the version hold nothing but ASCII letters, digits, `.`, `_` and `-`, at most 100 characters.
 
 | Field | Meaning |
 | --- | --- |
@@ -879,7 +909,7 @@ Prints the loop's summary as JSON, the same document `status.json` holds in the 
 | `paused` | `true` while automatic reviews are paused. |
 | `running` | `null`, or the run that holds the lock: `what` is `review`, `fix`, `ship` or `cleanup`, `started_by` is `timer`, `user` or `session-end` (a review from a 0.4.1 worker), `started_at` is its start, and `repo` is `null`. |
 | `items` | The listed items. `label` and `state` are the words above. `reason` is a code such as `ready-to-ship`, not its text. `head` is the fix's commit, or `null`. `protected` says the fix changes a protected path, and is `null` until checked. `github_only` says the change touches this plugin's own loop files; it is true only in the repo whose default branch's manifest names this plugin. `via_agent` is `false` until later releases let an agent session send instructions. `sessions` are session ids, `project` and `date` those of the first one, and `pr` is `null` or `{"number": 41, "by_loop": true}`. |
-| `upgrades` | Always empty in this release. |
+| `upgrades` | The plugins `improve ship` has [updated](#the-plugin-upgrade), one for each plugin id, as `{"plugin", "version", "improvements", "at"}`: the id, the version installed, how many fixes it delivered and when. |
 | `finished` | The sessions whose review ended in the last 7 days, with the numbers of the items they made or touched. A `failed` review isn't counted. |
 | `expired` | How many open findings [cleanup](#what-the-loop-deletes) deleted within the findings window, a whole number, `0` for none. Only counts still inside the window are added up. |
 | `warnings` | `unreadable_sessions` and `sessions_not_read` are the counts of the last review or timer run (see [`improve review`](#improve-review)). `failed_runs` counts, from the last 24 hours, the `failed` notes, the notes with `unapplied`, and reviews that started and left no note. `skipped_repos` is the count `improve` prints. `waiting_sessions` and `waiting_reason` say how many qualifying sessions the last automatic run didn't start, and why when you can act on it. `messages` holds codes: `repo-unreadable`. |
@@ -947,6 +977,29 @@ The model wrote the text in the code block. A repo set to squash with the pull r
 
 When ship finishes, it sweeps once more after it lets go of the lock, in case you dismissed a fix while it ran. A dismissal stops a ship before the push and not after it.
 
+#### The plugin upgrade
+
+At the end of its run, `improve ship` updates each plugin whose merge it settled in that run and whose marketplace entry it matched, once for each plugin. It runs, from the state directory, `claude plugin marketplace update --json -- <marketplace>` and then `claude plugin update --json -- <plugin>@<marketplace>`, each for at most 300 seconds. `claude` is the program the reviews use. The first command is skipped when Claude Code's own clone of the marketplace is your configured marketplace or a configured repo, because a refresh replaces that folder. The timer never runs either command, and `improve fix` doesn't.
+
+No line of the upgrade changes ship's exit code: the fix is merged and pinned, so each line says what is left to you.
+
+| What happened | The line starts `<plugin>@<marketplace>: ` and goes on |
+| --- | --- |
+| Updated to the merged fix's version | `updated from <old> to <version> at <scope> scope (1 fix); restart Claude Code sessions to use it` |
+| At that version already | `was at <version> already, ...; if an earlier commit had that version too, this install may lack the fix until the plugin's version is raised` |
+| At another version | `is at <new>, not <version>, so it may lack the fix; if Claude Code reads the marketplace from <folder>, run git -C <folder> pull --ff-only, then claude plugin update <id>` |
+| The version can't be told | `is at <new>; the loop can't tell whether that has the fix` |
+| Claude Code doesn't have it | `isn't installed in Claude Code here, so nothing was updated` |
+| This plugin's repo at a commit without `loop/improve.py` | `not updated, because <commit> has no improvement loop and the update would remove it` |
+| Anything else | `couldn't be updated (<why>); run claude plugin marketplace update <marketplace>, then claude plugin update <id>` |
+
+- The version compared is the one in `.claude-plugin/plugin.json` at the commit the entry names, in the entry's `path` when it has one. Without a `version` there, and with none and no `path` in the entry, it is the commit's first 12 digits.
+- If ship is stopped after the pin and before the update, no later ship updates the plugin. Run the two commands.
+- A fix that went out on the push path gets no pin and no upgrade, because the loop never sees its merge. After you update the marketplace, run `claude plugin marketplace update <marketplace>`, then `claude plugin update <plugin>@<marketplace>`.
+- When several pull requests of one plugin are open, merge them before one `improve ship`: they can carry one version, and a second install of the same version changes nothing.
+- A repo that pins the plugin itself may need a pull request of its own. Ship doesn't open one.
+- The update is Claude Code's choice of install. Another install of the plugin at another scope stays as it is.
+
 #### A pull request that is open
 
 Each `improve ship` reads the pull request of every item that has one open, or whose marketplace update failed, a dismissed item included, with `gh pr view`. A dismissed item stays dismissed.
@@ -958,6 +1011,10 @@ Each `improve ship` reads the pull request of every item that has one open, or w
 | Merged, and the marketplace update fails | The item is `merged; marketplace not updated`, and the next ship tries again. |
 | Closed without merge | Deletes the quarantine ref and makes the item an open finding. The branch on the origin is kept. |
 | `gh` fails, isn't installed or has no login | Changes nothing, and says which: `failed: gh isn't installed; ...` or `failed: gh isn't signed in; run gh auth login, then improve ship`. |
+
+An entry names its repo with `url`, or with `"source": "github"` and `repo`. An entry with neither `sha` nor `ref` follows the default branch, so ship leaves it (`marketplace entry <name> names no commit, so there is nothing to move`); one with a `ref` and no `sha` is refused. Without a marketplace, or when no entry matches, a plugin repo's merge line says that a marketplace's owner has to point the entry at the merge, and a plugin or skill repo's line gives `git -C <checkout> pull --ff-only` for when Claude Code loads it from your checkout.
+
+The pin is a direct push to the marketplace's `main`. GitHub refuses it where a branch rule applies to your account; an account that may bypass the rules, such as an admin's, passes them.
 
 Commits added to the quarantine ref after the pull request opened are deleted with it; add them to the pull request's branch instead. The marketplace pin is built on the marketplace's `origin/main` from git objects alone and pushed to `main`, so your marketplace checkout stays behind until you run `git pull --ff-only` in it (`git pull --rebase`, then push, when you have commits of your own there). The commit has the identity and signing settings that apply in that checkout. Ship never moves an entry back to an older commit.
 

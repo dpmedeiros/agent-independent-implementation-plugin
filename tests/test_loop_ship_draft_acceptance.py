@@ -567,13 +567,15 @@ class OpenPullRequestTests(DraftShipTestCase):
 
     def test_given_no_marketplace_and_a_branch_the_host_deleted_when_merged_then_the_item_is_done(self):
         _, name = self.opened()
-        self.merge_on_host()
+        commit = self.merge_on_host()
         self.in_origin("update-ref", "-d", f"refs/heads/{name}")
         self.sandbox.write_config([self.repo], None)
 
         result = self.ship()
 
-        self.assertLineStarts(result, f"merged {URL}; no marketplace configured; could not delete the origin "
+        left = (f"; if a marketplace lists it, its owner has to point the entry at {commit[:12]}; if Claude Code "
+                f"loads it from {self.repo}, run git -C {self.repo} pull --ff-only")
+        self.assertLineStarts(result, f"merged {URL}; no marketplace configured{left}; could not delete the origin "
                               "branch: ", code=0, end=NOT_KNOWN)
         self.assertEqual(self.standing()[:2], ("done", "shipped"))
         self.assertIsNone(self.quarantine())

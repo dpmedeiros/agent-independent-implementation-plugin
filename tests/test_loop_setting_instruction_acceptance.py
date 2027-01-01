@@ -304,7 +304,9 @@ class ShipSettingTests(FixAndShipTestCase):
 
     def test_given_each_value_when_repos_are_listed_then_the_line_says_what_acts(self):
         self.set_ship("prepare")
-        (plain,) = self.improve("repos").stdout.splitlines()
+        plain, *rest = self.improve("repos").stdout.splitlines()
+        # Release 6, section 3: the marketplace's other entries follow the repos.
+        self.assertEqual(rest[:1], ["In the marketplace as last fetched, but not configured:"])
         self.assertNotIn("ship", plain.replace(str(self.repo), ""))
         for value, ending in (("pr", "; ship = pr"), ("merge", "; ship = merge, which acts as prepare"),
                               ("sometimes", "; ship = sometimes, which acts as prepare")):
@@ -313,7 +315,7 @@ class ShipSettingTests(FixAndShipTestCase):
 
                 result = self.improve("repos")
 
-                self.assertEqual(result.stdout.splitlines(), [plain + ending], result.stderr)
+                self.assertEqual(result.stdout.splitlines(), [plain + ending, *rest], result.stderr)
 
     def test_given_pr_when_the_fix_is_prepared_then_the_same_command_opens_a_draft(self):
         # Given

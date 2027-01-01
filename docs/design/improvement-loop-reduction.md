@@ -5,7 +5,7 @@
 and the first build's design review reads it as a whole. It replaces Parts B to E of
 [Release 5](improvement-loop-release-5.md), and the designs of [Release 7](improvement-loop-release-7.md) and
 [Release 8](improvement-loop-release-8.md). [Release 6](improvement-loop-release-6.md) keeps its requirements, and
-[its design has to be written again](#release-6). One independent review read the first draft and asked for changes
+[its design is written again](#release-6). One independent review read the first draft and asked for changes
 (five blockers, three major findings). A second reviewer checked the answers, found them resolved, and found one new
 blocker in the recorded push commit, which this text removes. A third, narrow check of that removal found four major
 faults, three of them in replacing a pushed branch for a revision; this text no longer replaces one, and that answer was
@@ -443,11 +443,11 @@ that let a button pass the refusal of `improve ship` inside an agent session (5.
 
 ## Release 6
 
-Its requirements stand (D10, D12, D13, P11, and P10 as [changed below](#requirements-that-change)). Its design doesn't:
-its rules N2, N3, N5, N9 and N11 call `improve.authorized`, hold windows, `published.json` entries and
-`ship_unattended`, its Part C makes `question` items, it treats a checkout without an `origin` as a folder, and N17
-cites Release 8's rules. It is written again from this file before its build, with its own reduction review. That design
-decides what replaces Part C's questions.
+Its requirements stand (D10, D12, D13, P11, and P10 as [changed below](#requirements-that-change)). Its design was
+written again from this file on 2027-01-01: [plugin upgrades and marketplace changes](improvement-loop-release-6.md). It
+is proposed, was corrected after one review, and leaves three decisions to the maintainer. In place of the earlier design's questions,
+`improve repos` and `improve ship` say where the marketplace and the configured repos differ. It adds no approval, hold,
+pending delivery or push from the timer. It defines the data of the pane's upgrade row (P13).
 
 ## What stays as built
 
@@ -473,7 +473,7 @@ test count. Release 4.4 (GitLab) stays postponed, and on the push path it needs 
 1. Cut 3.
 2. Cut 1 in `improve ship`, then the `ship` setting.
 3. The instruction for `improve fix`.
-4. Release 6, after its design is written again.
+4. [Release 6](#release-6), once the corrections to its new design are checked and the maintainer has decided its open questions.
 5. The pane.
 6. Automatic merging with its review, which has no design yet.
 

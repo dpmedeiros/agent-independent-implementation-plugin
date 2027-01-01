@@ -532,19 +532,14 @@ class ReasonTextTests(unittest.TestCase):
         "no-tests-ran": "no check passed on GitHub, and ship ran no tests that count for this fix",
         "github-blocked": "GitHub won't merge it yet",
         "push-failed": "push failed",
-        "marketplace-moved": "the marketplace moved this plugin",
         "waiting-for-checks": "waiting for checks",
         "held": "held by the repo's hold window",
         "privacy": "contains private text",
         "ci-config": "changes CI or git configuration",  # H8 of Release 4.2
         "too-large": "too large to check",  # R3-20
-        "no-github-repo": "no GitHub repo: apply it yourself",
         "marketplace-not-updated": "merged; marketplace not updated",
-        "marketplace-protected": "merged; the marketplace branch is protected",
-        "upgrade-failed": "merged; plugin update failed",
         "shipped": "merged",
         "pushed": "pushed to origin; merge it there",  # H3 of Release 4.2
-        "owner-must-pin": "merged; the marketplace owner must update it",
         "gone": "removed outside the loop",
     }
 
