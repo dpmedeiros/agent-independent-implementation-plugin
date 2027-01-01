@@ -59,9 +59,10 @@ in the pull request.
 
 ### 0.16.1: what is left
 
-1. **The full suite on `6a57e5d`.** It was running when this was written: 42 of the 74 files had
-   passed and none had failed. Unless a final result is recorded here, run it again. The implementer ran 15 related
-   files without root's override, and all passed, some with skips.
+1. **The full suite on `6a57e5d`.** Done by the coordinator on 2027-01-01: all 74 files
+   passed as root, 2,809 tests with some skipped. Without root's override, `test_loop_apply_acceptance.py` passed (64
+   tests, none skipped), as did `test_loop_folder_safety_acceptance.py` (24, 2 skipped) and
+   `test_loop_repo_program_acceptance.py` (15, 8 skipped). Only documents under `docs/design/` changed after that commit.
 2. **A second implementation review**, by a fresh reviewer. Scope: `git diff d3717de 6a57e5d -- loop tests`, and the
    first review's finding. That review found that a permission failure exited 2 when the loop's own read met it, and 1
    when git reported it or when the backups couldn't be searched. K32 and K14 say such refusals exit 1, and they did
