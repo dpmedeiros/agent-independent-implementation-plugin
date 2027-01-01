@@ -280,7 +280,7 @@ one](https://code.claude.com/docs/en/plugins/loading#updates-during-a-running-se
 | `python`, `claude_dir` | One path each, from the installer's run | Kept: a path has no format to fall behind |
 | `config.toml`, `state.json` | Settings and items | `state.load` migrates them, as today |
 
-The launcher's text is the same in every version from 0.2.77 to 0.16.1. The units' text changed once, in 0.8.0, which
+The launcher's text is the same in every version from 0.2.77 to 0.16.3. The units' text changed once, in 0.8.0, which
 added the lines for `GH_CONFIG_DIR` and `XDG_CONFIG_HOME`. For a user who sets either one, a review started by units
 from 0.5.0 to 0.7.x doesn't know the folder, so it isn't denied the credentials there
 (`worker.configured_credential_paths`). Neither `improve` nor the hook says so today.

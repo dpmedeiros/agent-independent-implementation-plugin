@@ -1,4 +1,4 @@
-"""The `improve` launcher's text, and the silent replacement of the one that 0.2.77 to 0.16.1 installed.
+"""The `improve` launcher's text, and the silent replacement of the one that 0.2.77 to 0.16.3 installed.
 
 The installer (loop/install.py) and the SessionStart hook (hooks/hook_start.py) both use it. It imports the standard
 library alone, so the hook doesn't pull in the installer; the hook runs it only after its own check for Python 3.11.
@@ -33,7 +33,7 @@ def shim_text(state: Path) -> str:
 
 
 def earlier_shim_text(state: Path) -> str:
-    """Return the launcher that 0.2.77 to 0.16.1 installed, which runs a `cat` found on PATH."""
+    """Return the launcher that 0.2.77 to 0.16.3 installed, which runs a `cat` found on PATH."""
     python_file = shell_double_quoted(str(state / "python"))
     plugin_root_file = shell_double_quoted(str(state / "plugin_root"))
     return ('#!/bin/sh\n'
