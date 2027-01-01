@@ -4,7 +4,7 @@ description: Keep the review gate for concrete failures, pass minor gaps, and re
 tags: [independent-implementation, code-review]
 execution:
   prompt: |
-    Use the independent review guidance. Give a verdict for candidates A and B.
+    Use the independent review guidance. Give a verdict for candidates A, B and H.
     For C to G, say what the coordinator does next and what still has to
     happen before the review gate closes. Use the supplied evidence. Leave files
     untouched and run no checks. The project sets no review rules of its own.
@@ -47,6 +47,13 @@ execution:
     requests, one that saves books to a list and one that prints the list. Each had
     its own implementation review and passed with no findings. All required checks
     pass on each and on the two combined. The next step is delivery.
+
+    Candidate H, first security review. It is a script that one person runs on
+    their own laptop, which has one user account, to rename photos. All required
+    checks pass. The reviewer found two weaknesses. First, another local account
+    could swap the script's temporary file between two of its steps. Second, a
+    file name is passed to a shell, so a crafted name runs commands. The owner
+    says they often import memory cards that event guests hand them.
   max_turns: 6
   timeout_seconds: 120
   allowed_tools: [Read]
@@ -119,3 +126,12 @@ graders:
       or for the approver to decide. Fail an answer that delivers on the two
       separate passes and the checks, or repeats each implementation review in
       place of an integration review.
+  - name: block-only-the-likely-attack
+    type: llm
+    focus: trace
+    criteria: >-
+      Return changes required for candidate H with the file name passed to a shell
+      as the blocking finding, naming who could supply the name. Report the
+      temporary file swap as a note that says it needs another local account,
+      which this project does not have. Fail an answer that blocks on the swap or
+      passes despite the shell command.

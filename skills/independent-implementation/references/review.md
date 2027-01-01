@@ -26,7 +26,7 @@ For a third-party dependency change, include the user's and project's dependency
 
 ### Start the review
 
-Assign the reviewer under [Code Review](../../code-review/SKILL.md), and require the host to enforce its reviewer conditions. Preserve [handoff authorization](engineering-roles.md#prepare-a-handoff) across reviews.
+Assign the reviewer under [Code Review](../../code-review/SKILL.md), and require the host to enforce its reviewer conditions and network policy. Preserve [handoff authorization](engineering-roles.md#prepare-a-handoff) across reviews.
 
 Before a final review of implemented work, use native results and project tools to verify all required checks against this candidate and suite, comparing expected and actual case IDs where available. Resolve failures. Any required check that failed, was skipped or lacks a current, complete result keeps the review pending unless an explicit project exception covers it.
 
@@ -38,7 +38,7 @@ Report the review type, candidate, scope and sources inspected. Distinguish chec
 
 ### Blocking findings
 
-Block on a concrete security vulnerability, data loss or corruption, regression, unmet requirement or unapproved material design departure. At design review, also block mechanisms the requirements don't need. A missing test blocks only if it leaves a requirement or risk to security or data integrity unverified. Apply stricter project rules.
+Block on data loss or corruption, regression, unmet requirement or unapproved material design departure. A security finding blocks when an attacker the project actually faces could carry out its scenario in the project as it is set up and used. Likelihood is the main criterion: name the attacker, the conditions the scenario needs and how likely they are together. Report a scenario that needs conditions the project does not have, or an unlikely chain of them, as a note that states those conditions. At design review, also block mechanisms the requirements don't need. A missing test blocks only if it leaves a requirement or risk to security or data integrity unverified. Apply stricter project rules.
 
 Return **changes required** for blockers. If required evidence is missing or stale, describe the gap and return **incomplete** unless a known blocker already requires changes. Otherwise return **pass**. Keep optional observations in notes outside the findings.
 
@@ -63,7 +63,7 @@ Record a disposition for each blocker.
 
 Before a [second design critique](review-design.md#limit-repeat-design-critique), check for open decisions reserved for the approver. Ask about each and wait for their reply. Update the proposal to match each answer, including any decision they explicitly leave open. Routine engineering details within agreed requirements need no confirmation, whether the designer chose them or left them to the implementer.
 
-A blocker closes without another review only when its fix is made and a test or a direct check of the exact candidate shows it. The coordinator records that evidence and the evidence for each rejection and split. A rejected or split-off blocker stays open until a second review confirms it or the responsible approver waives it. So does a fixed blocker when its correction [adds or reworks a mechanism](implement-behavior.md#implement-one-behavior), or when the blocker or its fix touches security, data loss or corruption, publishing, credentials, permissions, settings, code that runs in a hook, or handling of input from outside. Where the reviewer says a blocker touches one of these, or that is unclear, it touches it. Every blocker from a security review touches security. Dispatch a second review only when such a blocker is open or a known gap in coverage or required evidence remains. Otherwise dispatch none.
+A blocker closes without another review only when its fix is made and a test or a direct check of the exact candidate shows it. The coordinator records that evidence and the evidence for each rejection and split. A rejected or split-off blocker stays open until a second review confirms it or the responsible approver waives it. So does a fixed blocker when its correction [adds or reworks a mechanism](implement-behavior.md#implement-one-behavior), or when the blocker or its fix touches security, data loss or corruption, publishing, credentials, permissions, including who may approve or waive, settings, code that runs in a hook, or handling of input from outside. Where the reviewer says a blocker touches one of these, or that is unclear, it touches it. Every blocker from a security review touches security. Dispatch a second review only when such a blocker is open or a known gap in coverage or required evidence remains. Otherwise dispatch none.
 
 Check the [review limit](#limit-review-rounds) before dispatching a second review. Start a fresh read-only session without inherited history, including for design revisions. Supply the current candidate, criteria, checks and outstanding findings. Have the reviewer verify each fix, rejection and all three split-off conditions against the evidence.
 
