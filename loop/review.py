@@ -617,7 +617,8 @@ def accepted_branches(repos: list[Repo], candidates: dict, entries: dict) -> set
     published.json entry: a name that was pushed is used once (R1-48)."""
     present = {}
     published = {}
-    for repo in repos:
+    named = {key for key, _ in candidates}
+    for repo in (each for each in repos if each.key in named):
         listing = refs.listing(repo.path, common.quarantine_prefix(repo.path))
         present[repo.key] = None if listing is None else set(listing)
         published[repo.key] = reconcile.published_branches(repo, entries)

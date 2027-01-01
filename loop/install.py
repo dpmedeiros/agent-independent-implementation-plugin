@@ -195,7 +195,7 @@ def discover(search: Path) -> dict:
         raise InstallError(f"search directory does not exist: {search}")
     candidates = [search, *sorted(child for child in search.iterdir() if child.is_dir())]
     checkouts = [path.resolve() for path in candidates if common.is_checkout(path)]
-    marketplace = next((path for path in checkouts if (path / MARKETPLACE_FILE).is_file()), None)
+    marketplace = next((path for path in checkouts if os.path.isfile(path / MARKETPLACE_FILE)), None)
     listed = marketplace_repos(marketplace) if marketplace else set()
     repos = [path for path in checkouts if path != marketplace and listed_origin(path) in listed]
     return {"marketplace": str(marketplace) if marketplace else None, "repos": [str(path) for path in repos]}

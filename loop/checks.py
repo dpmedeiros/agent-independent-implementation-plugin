@@ -95,18 +95,16 @@ def seconds_text(count: int) -> str:
     return f"{count} second" if count == 1 else f"{count} seconds"
 
 
-def inspect_git(checkout: Path, *arguments: str, stdin: bytes | None = None,
-                env: dict | None = None) -> subprocess.CompletedProcess:
+def inspect_git(checkout: Path, *arguments: str, stdin: bytes | None = None) -> subprocess.CompletedProcess:
     """Run a git command that reads a branch's commits, within R3-20's limits, and return its output as bytes. Raises
-    TooLarge when a limit is reached. A command that fails any other way is the result's, as in common.git_raw. `env`
-    adds variables to the command's environment."""
+    TooLarge when a limit is reached. A command that fails any other way is the result's, as in common.git_raw."""
     with budget() as fix:
         seconds, size = min(COMMAND_SECONDS, fix.seconds), min(COMMAND_BYTES, fix.size)
         started = time.monotonic()
         try:
             result = common.git_within(checkout, *arguments, seconds=seconds, text=False, max_output=size,
                                        memory=sessiongit.MEMORY_LIMIT, stdin=stdin,
-                                       env={**({} if fix.fetch_missing else common.BOUNDED_ENVIRONMENT), **(env or {})},
+                                       env={} if fix.fetch_missing else common.BOUNDED_ENVIRONMENT,
                                        drop=common.LOCATING_VARIABLES)
         except subprocess.TimeoutExpired:
             raise TooLarge(f"git ran out of time after {seconds_text(COMMAND_SECONDS)}" if seconds == COMMAND_SECONDS

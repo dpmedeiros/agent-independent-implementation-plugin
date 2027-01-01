@@ -8,6 +8,7 @@ as the versions before the cut wrote it: its `[repo."<path>"]` table holds `fold
 from datetime import date, datetime, timezone
 import json
 from pathlib import Path
+import shutil
 import sys
 import tomllib
 import unittest
@@ -17,9 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "loop_acceptance_suppor
 import git_fixtures as fixtures  # noqa: E402
 from loop_sandbox import install_stub_git, read_json_lines  # noqa: E402
 from test_loop_acceptance import HOOK_START, INSTALL, item_document, loop_branch, write_state  # noqa: E402
-from test_loop_any_repo_acceptance import APP, AnyRepoTestCase  # noqa: E402
+from test_loop_any_repo_acceptance import APP, PLUGIN, AnyRepoTestCase  # noqa: E402
 import test_loop_items_acceptance as items_tests  # noqa: E402
-from test_loop_items_acceptance import S1, brief, finding  # noqa: E402
+from test_loop_items_acceptance import S1, brief, commit, finding  # noqa: E402
 import test_loop_sessions_acceptance as sessions_tests  # noqa: E402
 
 REFUSAL = ("{path} needs git and an origin; run what is missing of these there, then add it again: git init, git add "
@@ -319,11 +320,46 @@ class FolderEntryTests(AnyRepoTestCase):
         self.assertTrue(backups.is_dir())
 
 
+class DamagedCheckoutTests(AnyRepoTestCase):
+    """A configured checkout with an origin whose `.git` is empty or damaged has no default branch to tell; it does not
+    lack git or an origin."""
+
+    def empty_git(self, checkout):
+        shutil.rmtree(checkout / ".git")
+        (checkout / ".git").mkdir()
+
+    def lose_head(self, checkout):
+        (checkout / ".git" / "HEAD").unlink()
+
+    def test_given_an_empty_or_damaged_git_directory_when_used_then_no_command_says_it_needs_an_origin(self):
+        for damage in (self.empty_git, self.lose_head):
+            with self.subTest(damage.__name__):
+                # Given an item with a fix in the checkout.
+                self.setUp()
+                self.prepared_branch()
+                self.status()
+                damage(self.repo)
+
+                # When
+                repos = self.improve("repos")
+                shown = "\n".join(self.shown())
+                shipped = self.on_terminal("ship")
+
+                # Then
+                self.assertSucceeded(repos)
+                self.assertIn("; can't be read: fatal: not a git repository", repos.stdout)
+                self.assertIn(f"the change can't be read: {NO_DEFAULT}", shown)
+                self.assertExit(shipped, 1)
+                self.assertIn(f"{PLUGIN}: {NO_DEFAULT}", shipped.stdout + shipped.stderr)
+                for output in (repos.stdout, shown, shipped.stdout + shipped.stderr):
+                    self.assertNotIn("needs git and an origin", output)
+
+
 class EnclosingRepositoryTests(AnyRepoTestCase):
     """A listed folder inside a repository is never taken for that repository."""
 
-    def test_given_a_folder_entry_inside_a_repository_when_reviewed_then_none_of_its_refs_is_listed_or_deleted(self):
-        # Given an enclosing repository that holds a staging ref, and a quarantine ref of a dismissed item.
+    def enclosed_entry(self):
+        """A listed folder inside a repository that holds two refs of the loop's under the folder's name."""
         outer = self.create_repo("outer")
         folder = outer / "notes"
         folder.mkdir()
@@ -338,19 +374,34 @@ class EnclosingRepositoryTests(AnyRepoTestCase):
         change = {"branch": branch, "head": head, "head_date": None, "check": None, "shown": None, "tests": None,
                   "gate": None}
         write_state(self.sandbox, item_document(1, "dismissed", repo="notes", change=change))
-        log = install_stub_git(self.sandbox.bin, self.sandbox.root)
+        return outer, folder, refs
 
-        # When
-        self.assertExit(self.improve("review"), 0)
-
-        # Then
+    def assertLeftAlone(self, outer, folder, refs, log, commands):
         listed = fixtures.git(self.sandbox, outer, "for-each-ref", "--format=%(refname)", "refs/improvement-loop/")
         self.assertEqual(sorted(listed.split()), sorted(refs))
         inside = [call["argv"] for call in read_json_lines(log)
                   if any(word in (str(outer), str(folder)) for word in call["argv"])
-                  and {"for-each-ref", "update-ref", "show-ref"} & set(call["argv"])]
+                  and commands & set(call["argv"])]
         self.assertEqual(inside, [])
         self.assertNotRegex(self.worker_log(), r"could not list the refs|refused to delete")
+
+    def test_given_a_folder_entry_inside_a_repository_when_reviewed_then_none_of_its_refs_is_listed_or_deleted(self):
+        outer, folder, refs = self.enclosed_entry()
+        log = install_stub_git(self.sandbox.bin, self.sandbox.root)
+
+        self.assertExit(self.improve("review"), 0)
+
+        self.assertLeftAlone(outer, folder, refs, log, {"for-each-ref", "update-ref", "show-ref"})
+
+    def test_given_a_folder_entry_inside_a_repository_when_a_good_repo_gets_a_fix_then_its_refs_are_not_listed(self):
+        outer, folder, refs = self.enclosed_entry()
+        number, branch = self.seed(), loop_branch(PLUGIN)
+        log = install_stub_git(self.sandbox.bin, self.sandbox.root)
+
+        self.prepare_fix(number, branch, commits=[commit(branch, {"docs/fix.md": "Fixed.\n"})])
+
+        # A fetch from the folder would list the enclosing repository's refs as much as for-each-ref there does.
+        self.assertLeftAlone(outer, folder, refs, log, {"for-each-ref", "update-ref", "show-ref", "fetch", "ls-remote"})
 
 
 class RemovedCommandTests(AnyRepoTestCase):
@@ -416,6 +467,21 @@ class FolderSessionTests(sessions_tests.SessionsTestCase):
                 note = (f"note: the configured repo tools can't be read: {reason}, so a repo of this session that isn't "
                         "known to be configured may be it")
                 self.assertIn(note, self.details(listing, only))
+
+    def test_given_a_listed_checkout_with_an_empty_git_directory_when_listed_then_the_note_names_the_branch(self):
+        tools = self.new_repo("tools")
+        shutil.rmtree(tools / ".git")
+        (tools / ".git").mkdir()
+        self.configure(self.api, tools)
+        docs = self.new_repo("docs")
+        self.commit(docs, "By hand", self.end)
+        session = self.saved_session(docs)
+
+        listing = self.dry_run()
+
+        self.assertVerdicts(listing, {"elsewhere": (session, sessions_tests.NOT_CONFIGURED)})
+        self.assertIn(f"note: the configured repo tools can't be read: {NO_DEFAULT}, so a repo of this session that "
+                      "isn't known to be configured may be it", self.details(listing, session))
 
     def test_given_a_listed_plugin_without_an_origin_when_listed_then_it_makes_no_other_session_worth_a_review(self):
         plugin = self.new_repo("tools", {"plugin.json": "{}\n"})

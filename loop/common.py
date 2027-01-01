@@ -267,11 +267,15 @@ def is_safe_session_id(value: object) -> bool:
 
 
 def is_checkout(path: Path) -> bool:
-    """Tell whether a folder is the root of a git checkout: it has its own .git, a directory or a file."""
+    """Tell whether a folder is the root of a git checkout: it has its own .git, a directory or a file. Only a missing
+    one says no: one that can't be examined counts, so that git's read of it fails and is reported as a failure."""
     try:
-        return (path / ".git").exists()
-    except OSError:  # Python 3.11 and 3.12 raise when a folder above can't be searched.
+        os.stat(path / ".git")
+    except (FileNotFoundError, NotADirectoryError):
         return False
+    except OSError:
+        pass
+    return True
 
 
 def git_raw(repo: Path, *arguments: str, env: dict | None = None, inherit: bool = True,
@@ -439,16 +443,14 @@ def checkout_seconds() -> int:
     return seconds_from_environment(SCAN_TIMEOUT_VARIABLE, DEFAULT_SCAN_SECONDS)
 
 
-def checkout_git(repo: Path, *arguments: str, text: bool = True, stdin: bytes | None = None
-                 ) -> subprocess.CompletedProcess:
+def checkout_git(repo: Path, *arguments: str, text: bool = True) -> subprocess.CompletedProcess:
     """Run git in a configured checkout like the selector runs it in a transcript's folder (R3-19): no transport and no
     lazy fetch, within `checkout_seconds()`, 64 MiB of output and, on Linux, 1 GiB of memory. Raises CheckoutUnreadable
-    when it runs out of time or prints too much. Anything else, a failing exit included, is the result's. `stdin` is
-    what the command reads."""
+    when it runs out of time or prints too much. Anything else, a failing exit included, is the result's."""
     seconds = checkout_seconds()
     try:
         return git_within(repo, *arguments, seconds=seconds, env=BOUNDED_ENVIRONMENT, text=text,
-                          max_output=OUTPUT_LIMIT, memory=MEMORY_LIMIT, drop=LOCATING_VARIABLES, stdin=stdin)
+                          max_output=OUTPUT_LIMIT, memory=MEMORY_LIMIT, drop=LOCATING_VARIABLES)
     except subprocess.TimeoutExpired:
         unit = "second" if seconds == 1 else "seconds"
         raise CheckoutUnreadable(f"git {subcommand_of(arguments)} ran out of time after {seconds} {unit}") from None
@@ -492,9 +494,10 @@ def base_ref(checkout: Path) -> str | None:
 
 def no_base_reason(checkout: Path) -> str:
     """Return why base_ref answers nothing for a configured path: it lacks `.git` or an origin, or its default branch
-    can't be told. `git config --get` exits 1 only for a value that isn't set; a `.git` git can't read exits otherwise.
+    can't be told. `git remote get-url` exits 2 only for a remote that isn't there; a `.git` git can't read exits
+    otherwise.
     Raises CheckoutUnreadable as base_ref does."""
-    if not is_checkout(checkout) or checkout_git(checkout, "config", "--get", "remote.origin.url").returncode == 1:
+    if not is_checkout(checkout) or checkout_git(checkout, "remote", "get-url", "origin").returncode == 2:
         return NEEDS_GIT
     return NO_DEFAULT_BRANCH
 

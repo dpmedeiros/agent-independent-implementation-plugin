@@ -39,6 +39,7 @@ from test_loop_auto_acceptance import noon_zone  # noqa: E402
 from test_loop_items_acceptance import (  # noqa: E402
     AGENT_CHANGE, CI_CHANGE, HIDDEN_TEXT, NO_PLAN, OTHER_PLUGIN, S1, S2, SKILL_CHANGE, commit, finding,
 )
+from test_loop_program_lookup_acceptance import binding_modes_prefix  # noqa: E402
 from test_loop_review_acceptance import CONTROL_TEXT, MORE_THAN_ANY_DISK  # noqa: E402
 from test_loop_ship_keeps_work_acceptance import MARKETPLACE, SECOND_BRANCH, SECOND_CHANGE  # noqa: E402
 
@@ -678,6 +679,36 @@ class ReposCommandTests(AnyRepoTestCase):
                 self.assertEqual({item["change"]["head"] for item in again.values()}, set(refs.values()))
                 self.assertEqual(set(again) & numbers, set())
 
+    def test_given_a_checkout_the_user_cannot_enter_when_listed_or_removed_then_it_counts_as_unread(self):
+        prefix = binding_modes_prefix()
+        if prefix is None:
+            self.skipTest("modes don't bind this process, and setpriv can't drop the capabilities that override them")
+        # Given
+        self.give_the_loop_data()
+        refs = self.quarantined()
+        mode = self.repo.stat().st_mode
+        self.addCleanup(os.chmod, self.repo, mode)
+        os.chmod(self.repo, 0)
+
+        def bound(*arguments):
+            return run_on_terminal([*prefix, *self.improve_command(*arguments)], self.sandbox.env(),
+                                   self.sandbox.root, "y\n")
+
+        # When
+        listed, removed = bound("repos"), bound("repos", "remove", str(self.repo))
+
+        # Then
+        self.assertExit(listed, 0)
+        (line,) = [line for line in listed.stdout.splitlines() if line.startswith(f"{PLUGIN} ")]
+        self.assertIn("; can't be read: ", line)
+        self.assertNotIn("needs git and an origin", line)
+        self.assertExit(removed, 0)
+        self.assertIn(f"Remove {PLUGIN} and delete the loop's 4 items for it? [y/N]", joined(removed.stdout))
+        self.assertIn(f"removed {PLUGIN}; deleted 4 items; couldn't delete its branches in {self.repo}",
+                      joined(removed.stdout))
+        os.chmod(self.repo, mode)
+        self.assertEqual(self.quarantined(), refs)
+
     def test_given_no_default_branch_when_removed_then_its_branches_are_deleted_all_the_same(self):
         # Given
         self.give_the_loop_data()
@@ -791,7 +822,6 @@ class ConfiguredCheckoutTests(AnyRepoTestCase):
                     del words[words.index("-C"):words.index("-C") + 2]
                 while "-c" in words:
                     del words[words.index("-c"):words.index("-c") + 2]
-                words = [word for word in words if word != "--git-dir=."]
                 bounded = {name: env.get(name) for name in self.BOUNDED} == self.BOUNDED
                 if inside(place):
                     seen.add((step, words[0]))
