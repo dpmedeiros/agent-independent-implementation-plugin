@@ -1,0 +1,11 @@
+{
+  "review": {
+    "network": "strict",
+    "max_reviews": {
+      "design": 2,
+      "implementation": 2,
+      "integration": 2,
+      "security": 3
+    }
+  }
+}
