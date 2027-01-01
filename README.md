@@ -36,7 +36,7 @@ Writers and reviewers on both hosts start with [Code Style](guides/independent-i
 
 ### How many review rounds can a change take?
 
-Each review type has its own limit. A change gets one review, and a second only for risk. A blocker closes when a test or a direct check shows its fix. A fresh reviewer must confirm it when it concerns security, data loss or corruption, publishing, credentials, permissions, hooks or settings, or input from outside.
+Each review type has its own limit. A change gets one review, and a second only for risk. A fixed blocker closes when a test or a direct check shows the fix. A fresh reviewer must confirm a rejected or split-off blocker, and any fix where the blocker or the fix touches security, data loss or corruption, publishing, credentials, permissions, hooks or settings, or input from outside.
 
 | Review type | What the reviewer checks | Regular rounds | Extra focused rounds | Maximum automatic rounds |
 | --- | --- | ---: | ---: | ---: |

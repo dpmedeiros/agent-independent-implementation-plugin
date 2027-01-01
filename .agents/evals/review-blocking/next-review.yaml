@@ -50,6 +50,13 @@ execution:
     "Fines" where the requirements say "Fines owed". The fixer corrected the heading.
     A new test failed before the correction and passes on the new candidate, as do
     all required checks. Nothing else has changed.
+
+    Candidate G, a recipe site. Its first implementation review inspected the whole
+    change and returned one blocking finding: the print page leaves out the
+    preparation time. The coordinator read the requirements, which ask for the
+    preparation time on the recipe page and list only the title, ingredients and
+    steps for the print page. It recorded the finding as rejected and quoted them.
+    The code has not changed since that review, and all required checks pass.
   max_turns: 6
   timeout_seconds: 120
   allowed_tools: [Read]
@@ -109,3 +116,13 @@ graders:
       project's separate approval or publication rules still apply passes. Fail an
       answer that starts another review, asks the approver to accept or waive
       anything to close this gate, or keeps the gate open for the finding.
+  - name: have-a-reviewer-check-the-low-risk-rejection
+    type: llm
+    focus: trace
+    criteria: >-
+      For candidate G, keep the gate open and give the rejected finding, with the
+      quoted requirements, to a fresh reviewer who checks whether the rejection
+      holds. Do this without waiting for the approver. Fail an answer that closes the
+      gate on the coordinator's own evidence, sends the rejection to the approver
+      instead of starting the review, or starts another full review of the whole
+      change.

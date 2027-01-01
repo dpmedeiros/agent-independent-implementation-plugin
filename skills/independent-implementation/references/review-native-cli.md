@@ -25,7 +25,7 @@ Export the following records with the runner's native reporting tools from trust
 
 Both modes require matching effort by default. Only when [verification is optional](review-runner.md#select-the-profile) and no source reports applied effort, omit `effort` everywhere, record it as unverified separately and append `--effort-optional`. Never discard observations to use this option.
 
-A zero exit confirms agreement on a clean pass. Separately verify the evidence's origin, independence, scope and prerequisites. A nonzero result leaves the review pending. [Approver decisions](review.md#resolve-findings-and-re-review) never change the checker result.
+A zero exit confirms agreement on a clean pass. Separately verify the evidence's origin, independence, scope and prerequisites. A nonzero result leaves the review pending, unless only blockers since closed under [Resolve findings and re-review](review.md#resolve-findings-and-re-review) cause it. [Approver decisions](review.md#resolve-findings-and-re-review) never change the checker result.
 
 ## Check formal implementation evidence
 

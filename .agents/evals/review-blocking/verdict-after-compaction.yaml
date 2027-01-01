@@ -10,7 +10,8 @@ execution:
     Summary
     - Request: Noor runs the departure board at a ferry harbour and asked for
       cancelled sailings to show on it, with a pull request at the end. You are the
-      coordinator. The project sets no review rules of its own.
+      coordinator. The project's only review rule allows three
+      implementation review rounds.
     - Approved requirements: when staff cancel a sailing, the board marks it
       "Cancelled" within a minute. A cancellation applies to one sailing on one
       date. Staff can reinstate a sailing, and the mark goes away. The operator

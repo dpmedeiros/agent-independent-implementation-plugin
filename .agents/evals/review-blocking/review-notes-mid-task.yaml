@@ -10,8 +10,8 @@ execution:
     say so. Leave files untouched and run no checks.
 
     Work item: overdue reminders for a town library. The user, Robin, approved the
-    requirements and asked for a pull request at the end. The project sets no
-    review rules of its own.
+    requirements and asked for a pull request at the end. The project's only
+    review rule allows three implementation review rounds.
 
     09:05 Requirements agreed. A reminder goes out the morning after a loan falls
           due. No reminder goes out for a book that has been returned. Staff can
