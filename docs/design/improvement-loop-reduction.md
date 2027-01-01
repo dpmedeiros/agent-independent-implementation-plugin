@@ -5,7 +5,8 @@ cuts that day: "1 to 5 is fine. Stop part b". Nothing here is built. It replaces
 [Release 5](improvement-loop-release-5.md), and the designs of [Release 7](improvement-loop-release-7.md) and
 [Release 8](improvement-loop-release-8.md). [Release 6](improvement-loop-release-6.md) keeps its requirements, and
 [its design has to be written again](#release-6). One independent review read the first draft and asked for changes
-(five blockers, three major findings); this text answers them and hasn't been reviewed again. It also takes up the
+(five blockers, three major findings). A second reviewer checked the answers, found them resolved, and found one new
+blocker in the recorded push commit, which this text removes; that last change is unreviewed. It also takes up the
 four findings that Part B's reviews left for any design that pushes a model's branch. D, P and O numbers are the
 [main design's](improvement-loop-redesign.md#2-requirements); N numbers are Release 5's.
 
@@ -57,13 +58,14 @@ For each ready fix, in one pass under the run lock:
    What is pushed is then the diff `improve show` printed, moved onto the default branch: a merge commit, or a commit
    that is repeated and reverted, can't add content nobody was shown. The rebase has one stop at most, so
    `MAX_REBASE_STOPS` and the rules about merges go. The manifest conflict resolver runs only when the fix changes
-   nothing in a manifest but `version`; any other manifest conflict fails with `run improve fix <id> again`.
+   nothing in a manifest but `version`; any other manifest conflict fails as every other conflict does today.
 4. Scan the prepared commit again and ask once more whether the item was dismissed (`require_pushable`, unchanged):
    `improve dismiss` takes no run lock, and the tests can run for an hour.
-5. Push the prepared commit to the item's branch on the origin with `--force-with-lease=<branch>:<expected>`.
-   `<expected>` is the item's `change.pushed`, or empty when it has none, which makes git refuse unless the branch is
-   absent. After a push that git reports as done, ship records the commit as `change.pushed`. When git refuses, ship
-   says `origin has other commits on <branch>; delete that branch there, then run improve ship`, and records nothing.
+5. Push the prepared commit to the item's branch on the origin, as today (`push_branch`): a plain push, which git
+   refuses when the origin has that branch at a commit the push doesn't descend from. Ship then says `origin already
+   has <branch>; delete that branch there, then run improve ship`. Only a [revision](#4-release-7-an-instruction-is-an-argument)
+   of a fix whose pull request is open replaces a branch, with `--force-with-lease=<branch>:<head>`, where `<head>`
+   is the head GitHub reports for that pull request in this ship. The loop stores no pushed commit.
 6. **On the GitHub path** (a github.com origin and a `gh` login, as today): read the branch's open pull request with
    `gh pr list --head`. With none, `gh pr create --draft`. Its title is fixed text, `Improvement loop: fix for
    #<id>`, and its body is the squashed commit's message inside a code block, then the `Tests:` line, then one more
@@ -74,10 +76,11 @@ For each ready fix, in one pass under the run lock:
    as today, and ship deletes the quarantine ref.
 
 The quarantine ref of an item with an open pull request stays until that pull request is merged or closed. It is not
-ready: a ready fix is a quarantine ref ahead of the default branch whose item isn't `pull request open`.
+ready: a ready fix is a quarantine ref ahead of the default branch whose item isn't `pull request open`, which
+`common.ready_branches` reads from the item where it reads `published.json` today.
 
-Before the ready fixes, ship reads each item that is `waiting: pull request open` with one `gh pr view <address>
---json state,mergeCommit`:
+Before the ready fixes, ship reads each item that holds a pull request address with one `gh pr view <address> --json
+state,mergeCommit,headRefOid`. For an item that is `waiting: pull request open`:
 
 - `MERGED`: pin the marketplace when one is configured (`ship_to_marketplace`, unchanged until Release 6), delete the
   branch on the origin and the quarantine ref, and the item is `done`. A failed pin leaves `merged; marketplace not
@@ -85,6 +88,10 @@ Before the ready fixes, ship reads each item that is `waiting: pull request open
 - `CLOSED`: ship deletes the quarantine ref, and the item is `open` again with its change cleared. The branch on the
   origin is left, as today.
 - `OPEN`, or a read that fails: ship prints the address, or the failure, and changes nothing.
+
+For an item with a revision that is ready to ship: `OPEN` gives step 5 its `<head>`. `MERGED` or `CLOSED` clears the
+address and keeps the revision, which then ships as a fix without a pull request, and ship says so. A read that fails
+ships nothing of that item.
 
 The user reads, discusses and merges the pull request on GitHub. GitHub shows the diff of the commit it merges, and
 applies the repo's branch protection, so the loop holds no approval and compares no commits.
@@ -121,7 +128,8 @@ edits the file; there is no `improve repos set`.
   `needs_marketplace`'s entry cases, and the merge that follows `gh pr create` in a repo that isn't set to `merge`.
 - `published.json`, its helpers in `loop/common.py`, and its readers: `reconcile.apply` and `store_checks`,
   `state.place`, `cleanup.py`, `commands.py` and `fix.py`. `reconcile` today marks an unfinished item with no entry as
-  `ready-to-ship` or `gone`; it leaves an item that holds a pull request address as it is.
+  `ready-to-ship` or `gone`; it leaves an item that holds a pull request address as it is, and `improve clear` keeps
+  such an item where it keeps one with an entry today.
 - The reasons `changed since your OK` and `changes a protected path` as item states. The second becomes a line in the
   pull request and in `improve show`.
 - The dismissal checks between the push and the pull request. Those at the start, before the push and before a merge
@@ -142,7 +150,7 @@ version pushed; finish them on the host, then delete the file`.
 | Hold windows | P8 | Doesn't run `improve ship`, or leaves the repo on `prepare` |
 | The loop waiting for checks that aren't required | O69, O73, O74 | Makes the check required in branch protection. In `merge` mode a repo whose checks aren't required merges before they finish |
 | A Claude review in a run of its own before a push or merge the loop makes alone | D11, N16 | Leaves the repo on `prepare`. The fix run's reviewer is a step its own prompt asks for, inside the run this design distrusts, and it passes the fix before ship rebases it and settles the version |
-| Recovery when ship dies between a push and recording it | today's `pending` entries | Deletes the branch on the origin, as ship's message says |
+| Recovery when ship dies between a push and the pull request, and the default branch moves before the next ship | today's `pending` entries | Deletes the branch on the origin, as ship's message says |
 | The model's wording as the pull request's title | today's `open_pull_request` | Reads it in the body |
 | `pr` and `merge` from the timer | N12 | Runs `improve fix <id>`, which O46 already required |
 | One list that shows a pull request's state without the network | 6.7 | Runs `improve ship`, which reads it |
@@ -184,7 +192,7 @@ on the same machine.
 
 A problem that a review traces to a file outside the configured repos, such as a skill under `~/.claude/skills/`, is
 recorded as a [suggestion](../improvement-loop.md#suggestions-outside-your-repos), as today: the file, the change and
-whether the fix needs it. The user makes the change by hand. This cut only removes.
+whether the fix needs it. The user makes the change by hand. Apart from the refusal's text, this cut only removes.
 
 **What goes.** `loop/folders.py`, `loop/apply.py`, `improve apply`, `improve show --patch`, the store, the backup, the
 `.improve-tmp` name, the `folder` kind in `config.toml`, the installer and the listing, the rule that counts changed
@@ -205,7 +213,7 @@ takes it back. Sessions that worked only in such a place are no longer reviewed 
   instruction and the earlier diff as bytes, read from the item's quarantine ref. The run makes a new branch, as
   every fix run does. The import stores its commit under the item's existing quarantine ref and branch name, and the
   item is `waiting: ready to ship` again, with its pull request address kept. The next ship pushes it over the same
-  branch on the origin (step 5's lease is the earlier `change.pushed`), so the pull request and its comments stay.
+  branch on the origin (step 5's lease), so the pull request and its comments stay.
 - The instruction is saved with the item's replies, where a later review reads it through the issues file, as a
   dismissal's reason is today.
 - A discussion is the pull request's comments. The loop doesn't read them: they are text anyone can write.
@@ -256,7 +264,7 @@ test count. Release 4.4 (GitLab) stays postponed, and on the push path it needs 
 
 ## Order of the builds
 
-1. Cut 3, which only removes.
+1. Cut 3.
 2. Cut 1 in `improve ship`, then the `ship` setting.
 3. The instruction for `improve fix`.
 4. Release 6, after its design is written again.
@@ -267,21 +275,19 @@ Each is one pull request into `improvement-loop` with its own version, tests fir
 ## Verify first
 
 - Whether `gh pr create --draft` is refused on a private repo of the maintainer's plan, and what the refusal says.
-- That `git push --force-with-lease=<branch>:` with an empty expected value refuses an existing branch on the git
-  versions the loop supports.
 - That `gh pr merge --match-head-commit` is in the oldest `gh` that passes ship's login check (2.17.0).
 - That GitHub notifies nobody and links no issue for a mention or a `closes #n` inside a code block of a pull
   request's body.
 
 ## Risks
 
-- **A push and no pull request.** If ship stops after step 5 recorded the push and before `gh pr create`, the next
-  ship pushes over its own branch and opens the pull request then. If it dies between the push and the record, the
-  next ship is refused by the lease until the user deletes the branch on the origin.
+- **A push and no pull request.** If ship stops between step 5 and `gh pr create`, the next ship pushes the same
+  commit again, which changes nothing, and opens the pull request. If the default branch moved in between, the
+  prepared commit differs, git refuses the push, and the user deletes the branch on the origin.
 - **Closing keywords in a code block.** The body relies on GitHub reading no mention and no `closes #n` inside a code
   block. It is in "Verify first".
-- **`merge` mode without required checks** merges what the fix run's reviewer and ship's sandboxed tests passed, and
+- **`merge` mode without required checks** merges what ship's sandboxed tests passed, and
   nothing else. The guide says to require checks first.
 - **The size estimates** come from line counts of whole files and functions. Cut 1 removes roughly 300 to 400 lines of
   `improve.py` and most of what Releases 5, 7 and 8 would have added; no count was made of the tests it removes.
-- **One independent review** read the first draft. Nobody has reviewed the answers to it.
+- **Two independent reviews**, as the status says. The change after the second is unreviewed.
