@@ -13,7 +13,7 @@ codex plugin marketplace add dpmedeiros/agent-plugin-marketplace --ref main
 codex plugin add independent-implementation@agent-plugin-marketplace
 ```
 
-Review and trust the [workflow reminder](docs/hooks.md) in `/hooks` or Settings > Hooks.
+The plugin adds no Codex hook. On Claude Code it adds one [reminder for typed review commands](docs/hooks.md).
 
 ### Claude Code
 
